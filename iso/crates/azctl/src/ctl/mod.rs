@@ -1875,6 +1875,22 @@ pub enum TestCmd {
         layout: String,
         #[arg(long)]
         verbose: bool,
+        /// The v1 store's simulation: placement, receipts, repair and map changes under faults.
+        #[arg(long)]
+        store: bool,
+        /// With --store: 0 one server x 12 disks, 1 three datacenters x 1 server, 2 three x 2,
+        /// 3 three x 3.
+        #[arg(long, default_value_t = 0)]
+        stage: u8,
+        /// With --store: simulated hours of faults per seed (healing time comes after).
+        #[arg(long, default_value_t = 12)]
+        hours: u64,
+        /// With --store: objects written per seed.
+        #[arg(long, default_value_t = 400)]
+        writes: usize,
+        /// With --store: faults per simulated hour.
+        #[arg(long, default_value_t = 6)]
+        faults_per_hour: u32,
     },
 }
 
@@ -3239,7 +3255,29 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 clients,
                 layout,
                 verbose,
+                store,
+                stage,
+                hours,
+                writes,
+                faults_per_hour,
             } => {
+                if store {
+                    let o = testing::sim_store::StoreSimOpts {
+                        seeds,
+                        start_seed,
+                        hours,
+                        writes,
+                        stage,
+                        faults_per_hour,
+                        verbose,
+                    };
+                    say!(
+                        "== store sim: {seeds} seeds from {start_seed}, stage {stage}, {hours} h of faults ({faults_per_hour}/h), {writes} writes"
+                    );
+                    let suite =
+                        tokio::task::spawn_blocking(move || testing::sim_store::run(&o)).await?;
+                    return Ok(testing::summary(&[suite]));
+                }
                 let (k, m) = control::parse_layout(&layout)?;
                 let o = testing::sim::SimOpts {
                     seeds,

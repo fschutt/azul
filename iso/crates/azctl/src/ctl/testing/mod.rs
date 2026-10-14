@@ -19,6 +19,8 @@ pub mod providers;
 pub mod s3tests;
 #[cfg(feature = "dev")]
 pub mod sim;
+#[cfg(feature = "dev")]
+pub mod sim_store;
 pub mod store_view;
 pub mod warp;
 

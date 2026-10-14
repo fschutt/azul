@@ -1,0 +1,2414 @@
+//! `azctl test sim --store --seeds N`: the deterministic simulation of the v1 store. One seed is
+//! one schedule of faults over simulated hours: disks dying, going away and coming back (some
+//! with stale contents), filling up; servers down; one-way network cuts; duplicated and
+//! reordered messages; clock jumps; new map epochs racing the writes; two maps signed for one
+//! epoch; an old signed map replayed; a forged one; a reader with a stale map.
+//!
+//! What runs is the production logic where it exists: the placement ([`Placer`]: effective
+//! placement, candidates, substitutes), the liveness overlay's rules, the signed map chain and
+//! what a node accepts ([`sign::accept`]), the receipts ([`Receipt`]) and the 4+2 code
+//! ([`ec`]). Around it the simulation models the servers, the disks, the network, the ingest
+//! path (mode b), the metadata group's commit check, repair and the watcher. The model of the
+//! commit's receipt check ([`ack_check`]) and of repair stand in until the metadata group and
+//! the PG engine exist; then the simulation calls theirs.
+//!
+//! The invariants are checked after every event: no acknowledged object loses its data, every
+//! "saved" rests on 5 receipts that satisfy the rule and name shards that are on disk, no server
+//! takes a map off the operator's chain or goes back an epoch, memory stays bounded. At the end:
+//! repair converges once the faults stop, a stale reader finds every object, and every placement
+//! group that sat at 4 of 6 for more than an hour had an alert. Everything draws from one seeded
+//! generator and iterates in order, so a failing seed replays exactly: the run's trace hash is
+//! the same every time.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use azinit::s3d::ec::{self, Layout};
+use azlin_proto::master::Trust;
+use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
+use azlin_proto::placement::map::{
+    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Rule, Server, ServerId,
+};
+use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow};
+use azlin_proto::placement::{pg_of, Placer, DATA_SHARDS, SHARDS};
+use azlin_proto::receipt::Receipt;
+use ed25519_dalek::SigningKey;
+use serde::Serialize;
+
+use super::Suite;
+
+/// Milliseconds of simulated time.
+type Ms = u64;
+
+const SEC: Ms = 1000;
+const MIN: Ms = 60 * SEC;
+const HOUR: Ms = 60 * MIN;
+
+/// The simulated wall clock starts here (unix seconds), so map keys and liveness see real-looking
+/// times.
+const T0: i64 = 1_760_000_000;
+/// The cluster's name in the maps.
+const CLUSTER: &str = "sim";
+/// Bytes of one simulated chunk: small, so a seed codes thousands of them in seconds; the code
+/// and the placement do not depend on the size.
+const CHUNK: usize = 2048;
+/// How long a writer waits for a shard's answer before it counts the attempt failed.
+const SHARD_TIMEOUT: Ms = 2 * SEC;
+/// A position gets this many attempts per disk before the writer moves to the next candidate.
+const TRIES_PER_DISK: u8 = 2;
+/// A write gives up after this many disks for one position.
+const DISKS_PER_POSITION: usize = 6;
+/// Candidates a disk server accepts a shard for: the home and the next ones in the order.
+const CANDIDATE_DEPTH: usize = 12;
+/// Repair work one server does per tick.
+const REPAIR_BUDGET: usize = 64;
+/// The bounds the invariants check: events queued, writes open at one ingest, map rows.
+const MAX_EVENTS: usize = 200_000;
+const MAX_OPEN_WRITES: usize = 64;
+const MAX_MAP_ROWS: usize = 256;
+/// Commits a write sends without an answer before it gives up.
+const MAX_COMMITS: u8 = 30;
+/// A PG at 4 of 6 for longer than this must have an alert.
+const PAGE_AFTER: Ms = HOUR;
+/// Reports older than this make the watcher alert that it is blind (node down, stale reports).
+const REPORT_STALE: Ms = 10 * MIN;
+
+#[derive(Debug, Clone)]
+pub struct StoreSimOpts {
+    pub seeds: u64,
+    pub start_seed: u64,
+    /// Simulated hours of faults per seed; healing time is added after them.
+    pub hours: u64,
+    /// Objects the client tries to write over the run.
+    pub writes: usize,
+    /// 0: one server with 12 disks; 1: three datacenters of one server; 2: three of two; 3: three
+    /// of three.
+    pub stage: u8,
+    /// Faults per simulated hour.
+    pub faults_per_hour: u32,
+    pub verbose: bool,
+}
+
+impl Default for StoreSimOpts {
+    fn default() -> Self {
+        StoreSimOpts {
+            seeds: 20,
+            start_seed: 1,
+            hours: 12,
+            writes: 400,
+            stage: 0,
+            faults_per_hour: 6,
+            verbose: false,
+        }
+    }
+}
+
+/// splitmix64: every draw of a seed comes from here, in event order.
+#[derive(Debug, Clone)]
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+    fn chance(&mut self, per_mille: u64) -> bool {
+        self.below(1000) < per_mille
+    }
+}
+
+type ChunkId = [u8; 16];
+
+/// Who sends and receives messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Node {
+    Client,
+    Server(ServerId),
+}
+
+/// One fault of the schedule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Fault {
+    /// The disk dies: its shards are gone for good.
+    DiskDies(DiskId),
+    /// The disk keeps a copy of its contents now; a later `DiskReturnsStale` brings it back.
+    DiskSnapshot(DiskId),
+    /// A dead disk comes back with the copy: stale shards, missing everything written since.
+    DiskReturnsStale(DiskId),
+    /// The disk does not answer for a while, then answers with what it had.
+    DiskAway(DiskId, Ms),
+    /// The disk refuses new shards for a while.
+    DiskFull(DiskId, Ms),
+    /// The server's process is down for a while; its disks keep their contents.
+    ServerDown(ServerId, Ms),
+    /// Messages from one node to another are lost for a while (one direction only).
+    Cut(Node, Node, Ms),
+    /// For a while, messages are duplicated and delayed (so they arrive out of order).
+    Jitter(Ms),
+    /// The server's clock jumps by this many seconds.
+    ClockJump(ServerId, i64),
+    /// The operator signs and publishes an epoch with a disk's weight changed.
+    Reweight(DiskId, u32),
+    /// The operator adds a disk to a server (burn-in passed) in a new epoch.
+    AddDisk(ServerId),
+    /// The operator drains a disk; it goes out once it is empty.
+    Drain(DiskId),
+    /// Two different maps are signed for the same next epoch and both published.
+    Fork,
+    /// An old signed map row is put back into Turso.
+    ReplayOld,
+    /// A map signed by a key nobody vouched for is published.
+    Forged,
+    /// A client with the map of the first epoch reads every acknowledged object.
+    StaleRead,
+}
+
+/// What travels between nodes.
+#[derive(Debug, Clone)]
+enum Msg {
+    /// The client's object to the ingest server.
+    Put { obj: u64, data: Vec<u8> },
+    /// One shard to the server of its disk.
+    Shard {
+        write: u64,
+        ci: usize,
+        pos: u8,
+        disk: DiskId,
+        epoch: u64,
+        chunk: ChunkId,
+        bytes: Vec<u8>,
+    },
+    /// The shard is durable: its receipt.
+    Receipt {
+        write: u64,
+        ci: usize,
+        receipt: Receipt,
+    },
+    /// The disk did not take the shard.
+    Refused {
+        write: u64,
+        ci: usize,
+        pos: u8,
+        disk: DiskId,
+    },
+    /// The writer's map is older than the disk server's.
+    StaleMap {
+        write: u64,
+        ci: usize,
+        pos: u8,
+        epoch: u64,
+    },
+    /// The ingest's commit to the metadata group's leader.
+    Commit {
+        write: u64,
+        obj: u64,
+        chunks: Vec<CommittedChunk>,
+    },
+    /// The metadata group's answer.
+    Committed { write: u64, ok: bool, why: String },
+    /// The ingest's answer to the client.
+    Saved { obj: u64, ok: bool },
+}
+
+/// A chunk as the metadata group records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CommittedChunk {
+    id: ChunkId,
+    len: usize,
+    blake3: [u8; 32],
+    receipts: Vec<Receipt>,
+}
+
+#[derive(Debug, Clone)]
+enum Event {
+    Deliver {
+        from: Node,
+        to: Node,
+        msg: Msg,
+    },
+    /// A shard attempt's timer at the ingest.
+    ShardTimeout {
+        server: ServerId,
+        write: u64,
+        ci: usize,
+        pos: u8,
+        attempt: u32,
+    },
+    /// The ingest gives up on a commit it heard nothing about.
+    CommitTimeout {
+        server: ServerId,
+        write: u64,
+    },
+    Fault(Fault),
+    /// The end of a timed fault.
+    Heal(Fault),
+    ClientWrite,
+    RepairTick(ServerId),
+    MonitorTick,
+    PollTick(ServerId),
+    WatchTick,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SimDisk {
+    server: ServerId,
+    /// What is on the disk: (chunk, position) -> bytes.
+    shards: BTreeMap<(ChunkId, u8), Vec<u8>>,
+    dead: bool,
+    away_until: Ms,
+    full_until: Ms,
+    snapshot: Option<BTreeMap<(ChunkId, u8), Vec<u8>>>,
+}
+
+/// A chunk an ingest is writing.
+#[derive(Debug, Clone)]
+struct ChunkWrite {
+    id: ChunkId,
+    pg: u32,
+    len: usize,
+    blake3: [u8; 32],
+    shards: Vec<Vec<u8>>,
+    receipts: BTreeMap<u8, Receipt>,
+    /// The disk each position is being sent to now.
+    target: [Option<DiskId>; SHARDS],
+    /// Attempts on the current disk of each position.
+    tries: [u8; SHARDS],
+    /// The attempt counter per position, so a late timeout of an old attempt is ignored.
+    attempt: [u32; SHARDS],
+    /// Disks that failed for this chunk: substitutes leave them out.
+    failed: BTreeSet<DiskId>,
+}
+
+#[derive(Debug, Clone)]
+struct Write {
+    obj: u64,
+    chunks: Vec<ChunkWrite>,
+    committing: bool,
+    done: bool,
+    /// Commits sent without an answer; the write gives up after [`MAX_COMMITS`].
+    commits: u8,
+}
+
+#[derive(Debug, Clone)]
+struct SimServer {
+    key: SigningKey,
+    down_until: Ms,
+    clock_offset: i64,
+    /// What `sign::accept` remembers, and the map it installed.
+    held: Option<MapMemory>,
+    map: ClusterMap,
+    /// The overlay as this server last heard it from the leader.
+    out_view: OutSet,
+    skip_view: OutSet,
+    writes: BTreeMap<u64, Write>,
+}
+
+/// The metadata group, one logical service on its leader.
+#[derive(Debug, Default)]
+struct Meta {
+    objects: BTreeMap<u64, Vec<CommittedChunk>>,
+    /// The liveness overlay.
+    overlay: BTreeMap<Subject, Liveness>,
+    /// The PG health the leader last reported to Turso, and when.
+    report: BTreeMap<u32, u8>,
+    report_at: Option<Ms>,
+}
+
+/// What a seed's run found.
+#[derive(Debug, Default, Serialize)]
+pub struct StoreSeedReport {
+    pub seed: u64,
+    pub writes: u64,
+    pub acked: u64,
+    pub failed: u64,
+    pub faults: usize,
+    pub repaired: u64,
+    pub refused_maps: u64,
+    /// Commits the metadata group refused: the writer's view of the overlay differed from the
+    /// leader's. Not a loss (nothing was acknowledged), an availability cost.
+    pub refused_commits: u64,
+    pub alerts: u64,
+    pub max_events: usize,
+    pub trace: String,
+    pub ok: bool,
+    pub problems: Vec<String>,
+}
+
+struct Sim {
+    now: Ms,
+    seq: u64,
+    queue: BTreeMap<(Ms, u64), Event>,
+    rng: Rng,
+    trace: blake3::Hasher,
+    servers: BTreeMap<ServerId, SimServer>,
+    disks: BTreeMap<DiskId, SimDisk>,
+    meta: Meta,
+    /// Turso's `cluster_maps` rows.
+    rows: Vec<MapRow>,
+    trust: Trust,
+    operator_key: MapKey,
+    /// The operator's chain: epoch -> (hash, map).
+    chain: BTreeMap<u64, (String, ClusterMap)>,
+    /// One-way cuts until a time.
+    cuts: BTreeMap<(Node, Node), Ms>,
+    jitter_until: Ms,
+    /// The client's acknowledged objects: obj -> BLAKE3 of the data.
+    acked: BTreeMap<u64, [u8; 32]>,
+    /// Objects the client sent: obj -> data (to check what was saved).
+    sent: BTreeMap<u64, Vec<u8>>,
+    next_obj: u64,
+    next_write: u64,
+    writes_left: usize,
+    /// The truth: when each PG first fell to 4 of 6 or below, while it stays there.
+    degraded_since: BTreeMap<u32, Ms>,
+    /// The watcher's view: when each PG was first reported at 4 of 6 or below.
+    reported_since: BTreeMap<u32, Ms>,
+    /// PGs the watcher has an alert open for.
+    alerted: BTreeSet<u32>,
+    /// Since when the leader's reports are stale, and whether the watcher alerted for that.
+    blind_since: Option<Ms>,
+    blind_alert: bool,
+    /// When the operator last signed a placement-changing epoch: it signs at most one per half
+    /// hour, the stand-in for `azctl`'s rule of at most two unsettled epochs.
+    last_change: Option<Ms>,
+    /// The first epoch's map, for the stale reader.
+    first_map: ClusterMap,
+    report: StoreSeedReport,
+    /// When the faults stop; healing runs after.
+    faults_end: Ms,
+    layout: Layout,
+    /// The end of the run.
+    end: Ms,
+}
+
+/// The simulated map of a stage, with each server's key.
+fn stage_map(stage: u8, keys: &BTreeMap<ServerId, SigningKey>) -> ClusterMap {
+    let (n_dc, n_srv, rule) = match stage {
+        0 => (1, 1, Rule::ONE_SERVER),
+        1 => (3, 1, Rule::THREE_DCS_ONE_SERVER),
+        2 => (3, 2, Rule::THREE_DCS_TWO_SERVERS),
+        _ => (3, 3, Rule::THREE_DCS),
+    };
+    let mut m = ClusterMap::first(CLUSTER, rule, T0);
+    let mut sid = 0;
+    let mut kid = 0;
+    for d in 1..=n_dc {
+        m.dcs.push(Dc {
+            id: d,
+            name: format!("dc{d}"),
+            metro: "sim".into(),
+        });
+        for _ in 0..n_srv {
+            sid += 1;
+            let pubkey = keys
+                .get(&sid)
+                .map(|k| azlin_proto::b64(k.verifying_key().as_bytes()))
+                .unwrap_or_default();
+            m.servers.push(Server {
+                id: sid,
+                dc: d,
+                name: format!("s{sid}"),
+                sign_pubkey: pubkey,
+                cluster_addr: format!("10.0.{d}.{sid}:7000"),
+                public_url: String::new(),
+            });
+            for _ in 0..12 {
+                kid += 1;
+                m.disks.push(Disk {
+                    id: kid,
+                    server: sid,
+                    tag: format!("d{kid}"),
+                    capacity_gb: 16_000,
+                    state: DiskState::In,
+                    weight_milli: 1000,
+                });
+            }
+        }
+    }
+    m.meta_voters = m
+        .dcs
+        .iter()
+        .filter_map(|d| m.servers.iter().find(|s| s.dc == d.id).map(|s| s.id))
+        .collect();
+    m
+}
+
+/// Servers in a stage.
+fn stage_servers(stage: u8) -> u32 {
+    match stage {
+        0 => 1,
+        1 => 3,
+        2 => 6,
+        _ => 9,
+    }
+}
+
+/// The receipt check of a commit, as the metadata group must make it (a model until the metadata
+/// group's own check exists): at least 5 receipts for distinct positions of this chunk, each
+/// signed by the key the map of its epoch lists for its disk's server, each disk a candidate for
+/// its position at that epoch, no disk twice, and no server or datacenter above the rule's
+/// limits after the loosening the current out set needs.
+fn ack_check(
+    maps: &BTreeMap<u64, (String, ClusterMap)>,
+    current: &ClusterMap,
+    skip: &OutSet,
+    chunk: &CommittedChunk,
+) -> Result<(), String> {
+    let pg = pg_of(&chunk.id);
+    let mut positions = BTreeSet::new();
+    let mut disks = BTreeSet::new();
+    let mut per_server: BTreeMap<ServerId, u8> = BTreeMap::new();
+    let mut per_dc: BTreeMap<DcId, u8> = BTreeMap::new();
+    for r in &chunk.receipts {
+        if r.chunk != chunk.id {
+            return Err(format!(
+                "a receipt for another chunk {}",
+                azlin_proto::hex(&r.chunk)
+            ));
+        }
+        let Some((_, map)) = maps.get(&r.epoch) else {
+            return Err(format!(
+                "a receipt under epoch {}, which is not on the chain",
+                r.epoch
+            ));
+        };
+        let disk = map
+            .disk(r.disk)
+            .ok_or_else(|| format!("disk {} is not in epoch {}", r.disk, r.epoch))?;
+        let server = map
+            .server(disk.server)
+            .ok_or("the disk's server is not in the map")?;
+        let vk = azlin_proto::keys::ed::verifying_key_from_b64(&server.sign_pubkey)
+            .map_err(|e| format!("server {} key: {e:?}", server.id))?;
+        r.verify(&vk).map_err(|e| format!("disk {}: {e}", r.disk))?;
+        let placer = Placer::new(map);
+        let placement = placer.place(pg).map_err(|e| e.to_string())?;
+        if !placer
+            .candidates(pg, &placement, r.pos, CANDIDATE_DEPTH)
+            .contains(&r.disk)
+        {
+            return Err(format!(
+                "disk {} is not a candidate for position {} of PG {pg}",
+                r.disk, r.pos
+            ));
+        }
+        if !positions.insert(r.pos) {
+            continue;
+        }
+        if !disks.insert(r.disk) {
+            return Err(format!("disk {} holds two shards of one chunk", r.disk));
+        }
+        *per_server.entry(server.id).or_default() += 1;
+        *per_dc.entry(server.dc).or_default() += 1;
+    }
+    if positions.len() < SHARDS - 1 {
+        return Err(format!("{} receipts, the rule wants 5", positions.len()));
+    }
+    let relax = Placer::with_out(current, skip)
+        .relax()
+        .map_err(|e| e.to_string())?;
+    let (dl, sl) = current.rule.limits(relax);
+    if per_server.values().any(|n| *n > sl) || per_dc.values().any(|n| *n > dl) {
+        return Err(format!(
+            "the receipts' spread {per_server:?} / {per_dc:?} passes the limits {sl} / {dl}"
+        ));
+    }
+    Ok(())
+}
+
+/// The fault schedule of a seed. Disks die at least two hours apart and at most two within six
+/// hours: an acknowledged chunk (5 of 6 at least) survives one death at once, and a second
+/// once repair had the time to rebuild what the first took. The store must keep every
+/// acknowledged object through that, so a loss is a bug, never bad luck.
+fn schedule(
+    rng: &mut Rng,
+    o: &StoreSimOpts,
+    disks: &[DiskId],
+    servers: &[ServerId],
+) -> Vec<(Ms, Fault)> {
+    let total = o.hours.saturating_mul(HOUR).max(HOUR);
+    let n = o.hours.saturating_mul(u64::from(o.faults_per_hour));
+    let mut out: Vec<(Ms, Fault)> = Vec::new();
+    let mut deaths: Vec<Ms> = Vec::new();
+    let pick_disk = |rng: &mut Rng| {
+        disks
+            .get(rng.below(disks.len() as u64) as usize)
+            .copied()
+            .unwrap_or(1)
+    };
+    let pick_server = |rng: &mut Rng| {
+        servers
+            .get(rng.below(servers.len() as u64) as usize)
+            .copied()
+            .unwrap_or(1)
+    };
+    let node = |rng: &mut Rng| {
+        if rng.below(4) == 0 {
+            Node::Client
+        } else {
+            Node::Server(pick_server(rng))
+        }
+    };
+    for _ in 0..n {
+        let t = HOUR / 4 + rng.below(total);
+        let disk = pick_disk(rng);
+        let f = match rng.below(16) {
+            0 | 1 => {
+                let near = deaths.iter().filter(|d| t.abs_diff(**d) < 6 * HOUR).count();
+                let close = deaths.iter().any(|d| t.abs_diff(*d) < 2 * HOUR);
+                if near < 2 && !close {
+                    deaths.push(t);
+                    if rng.chance(500) {
+                        // a copy now, the death later, the copy back after that
+                        out.push((t.saturating_sub(rng.below(HOUR)), Fault::DiskSnapshot(disk)));
+                        out.push((
+                            t + 30 * MIN + rng.below(3 * HOUR),
+                            Fault::DiskReturnsStale(disk),
+                        ));
+                    }
+                    Fault::DiskDies(disk)
+                } else {
+                    Fault::DiskAway(disk, MIN + rng.below(30 * MIN))
+                }
+            }
+            2 | 3 => Fault::DiskAway(disk, MIN + rng.below(30 * MIN)),
+            4 => Fault::DiskFull(disk, MIN + rng.below(HOUR)),
+            5 => Fault::ServerDown(pick_server(rng), MIN + rng.below(20 * MIN)),
+            6 => {
+                let (a, b) = (node(rng), node(rng));
+                if a == b {
+                    Fault::Jitter(MIN + rng.below(10 * MIN))
+                } else {
+                    Fault::Cut(a, b, MIN + rng.below(20 * MIN))
+                }
+            }
+            7 => Fault::Jitter(MIN + rng.below(10 * MIN)),
+            8 => {
+                let secs = 60 + rng.below(7200) as i64;
+                Fault::ClockJump(pick_server(rng), if rng.chance(500) { secs } else { -secs })
+            }
+            9 => Fault::Reweight(disk, 500 + rng.below(1000) as u32),
+            10 => Fault::AddDisk(pick_server(rng)),
+            11 => Fault::Drain(disk),
+            12 => Fault::Fork,
+            13 => Fault::ReplayOld,
+            14 => Fault::Forged,
+            _ => Fault::StaleRead,
+        };
+        out.push((t, f));
+    }
+    out.sort_by_key(|(t, _)| *t);
+    out
+}
+
+impl Sim {
+    fn new(seed: u64, o: &StoreSimOpts) -> Sim {
+        let mut rng = Rng(seed.wrapping_mul(0xA24B_AED4_963E_E407) ^ 0x5851_F42D_4C95_7F2D);
+        let seed32 = |rng: &mut Rng| {
+            let mut b = [0u8; 32];
+            for c in b.chunks_mut(8) {
+                c.copy_from_slice(&rng.next().to_le_bytes());
+            }
+            b
+        };
+        let mut keys = BTreeMap::new();
+        for sid in 1..=stage_servers(o.stage) {
+            keys.insert(sid, SigningKey::from_bytes(&seed32(&mut rng)));
+        }
+        let map = stage_map(o.stage, &keys);
+        let operator_key = MapKey::from_seed(0, seed32(&mut rng));
+        let trust = sign::key_trust(
+            &[operator_key.pin(0)],
+            &[],
+            &[operator_key.root_row(T0)],
+            false,
+        );
+        let mut servers = BTreeMap::new();
+        for s in &map.servers {
+            let Some(key) = keys.get(&s.id).cloned() else {
+                continue;
+            };
+            servers.insert(
+                s.id,
+                SimServer {
+                    key,
+                    down_until: 0,
+                    clock_offset: 0,
+                    held: None,
+                    map: map.clone(),
+                    out_view: OutSet::default(),
+                    skip_view: OutSet::default(),
+                    writes: BTreeMap::new(),
+                },
+            );
+        }
+        let disks = map
+            .disks
+            .iter()
+            .map(|d| {
+                (
+                    d.id,
+                    SimDisk {
+                        server: d.server,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let faults_end = o.hours.saturating_mul(HOUR).max(HOUR);
+        let mut sim = Sim {
+            now: 0,
+            seq: 0,
+            queue: BTreeMap::new(),
+            rng,
+            trace: blake3::Hasher::new(),
+            servers,
+            disks,
+            meta: Meta::default(),
+            rows: Vec::new(),
+            trust,
+            operator_key,
+            chain: BTreeMap::new(),
+            cuts: BTreeMap::new(),
+            jitter_until: 0,
+            acked: BTreeMap::new(),
+            sent: BTreeMap::new(),
+            next_obj: 1,
+            next_write: 1,
+            writes_left: o.writes,
+            degraded_since: BTreeMap::new(),
+            reported_since: BTreeMap::new(),
+            alerted: BTreeSet::new(),
+            blind_since: None,
+            blind_alert: false,
+            last_change: None,
+            first_map: map.clone(),
+            report: StoreSeedReport {
+                seed,
+                ..Default::default()
+            },
+            faults_end,
+            layout: Layout::new(DATA_SHARDS as u32, (SHARDS - DATA_SHARDS) as u32),
+            end: faults_end + 6 * HOUR,
+        };
+        sim.publish(map);
+        let ids: Vec<ServerId> = sim.servers.keys().copied().collect();
+        for sid in &ids {
+            sim.poll(*sid);
+            let d = sim.rng.below(30 * SEC);
+            sim.at(d, Event::PollTick(*sid));
+            let d = sim.rng.below(60 * SEC);
+            sim.at(d, Event::RepairTick(*sid));
+        }
+        sim.at(30 * SEC, Event::MonitorTick);
+        sim.at(60 * SEC, Event::WatchTick);
+        // the writes come at random times over the fault period
+        for _ in 0..o.writes {
+            let t = sim.rng.below(faults_end);
+            sim.at(t, Event::ClientWrite);
+        }
+        let disk_ids: Vec<DiskId> = sim.disks.keys().copied().collect();
+        let faults = schedule(&mut sim.rng, o, &disk_ids, &ids);
+        sim.report.faults = faults.len();
+        for (t, f) in faults {
+            sim.at(t, Event::Fault(f));
+        }
+        sim
+    }
+
+    fn at(&mut self, delay: Ms, ev: Event) {
+        self.seq += 1;
+        self.queue
+            .insert((self.now.saturating_add(delay), self.seq), ev);
+    }
+
+    /// Mixes one step into the run's trace, so two runs of a seed can be compared.
+    fn trace(&mut self, tag: &str, a: u64, b: u64) {
+        self.trace.update(&self.now.to_le_bytes());
+        self.trace.update(tag.as_bytes());
+        self.trace.update(&a.to_le_bytes());
+        self.trace.update(&b.to_le_bytes());
+    }
+
+    /// A server's wall clock in unix seconds, its offset included.
+    fn clock(&self, sid: ServerId) -> i64 {
+        let off = self.servers.get(&sid).map(|s| s.clock_offset).unwrap_or(0);
+        T0 + (self.now / SEC) as i64 + off
+    }
+
+    fn current(&self) -> &ClusterMap {
+        self.chain
+            .values()
+            .next_back()
+            .map(|(_, m)| m)
+            .unwrap_or(&self.first_map)
+    }
+
+    fn leader(&self) -> Option<ServerId> {
+        self.current()
+            .meta_voters
+            .iter()
+            .copied()
+            .find(|v| self.server_up(*v))
+    }
+
+    fn server_up(&self, sid: ServerId) -> bool {
+        self.servers
+            .get(&sid)
+            .is_some_and(|s| s.down_until <= self.now)
+    }
+
+    fn link_up(&self, from: Node, to: Node) -> bool {
+        let up = |n: Node| match n {
+            Node::Client => true,
+            Node::Server(s) => self.server_up(s),
+        };
+        up(from)
+            && up(to)
+            && self
+                .cuts
+                .get(&(from, to))
+                .map(|t| *t <= self.now)
+                .unwrap_or(true)
+    }
+
+    /// Both directions between two servers work (a server always reaches itself).
+    fn reach(&self, a: ServerId, b: ServerId) -> bool {
+        (a == b && self.server_up(a))
+            || (self.link_up(Node::Server(a), Node::Server(b))
+                && self.link_up(Node::Server(b), Node::Server(a)))
+    }
+
+    fn disk_answers(&self, id: DiskId) -> bool {
+        self.disks
+            .get(&id)
+            .is_some_and(|d| !d.dead && d.away_until <= self.now && self.server_up(d.server))
+    }
+
+    /// The overlay's out set and skip set on the leader's clock.
+    fn overlay_sets(&self) -> (OutSet, OutSet) {
+        let lnow = self.leader().map(|l| self.clock(l)).unwrap_or(T0);
+        let entries: Vec<(Subject, Liveness)> =
+            self.meta.overlay.iter().map(|(s, l)| (*s, *l)).collect();
+        (
+            liveness::out_set(entries.iter(), lnow),
+            liveness::skip_set(entries.iter(), lnow),
+        )
+    }
+
+    /// Sends a message: lost on a cut link, 1-20 ms on the way; under jitter up to 2 s more and
+    /// sometimes twice, so messages pass each other and arrive again.
+    fn send(&mut self, from: Node, to: Node, msg: Msg) {
+        if !self.link_up(from, to) {
+            return;
+        }
+        let mut delay = 1 + self.rng.below(20);
+        if self.jitter_until > self.now {
+            delay += self.rng.below(2000);
+            if self.rng.chance(100) {
+                let again = delay + self.rng.below(2000);
+                self.at(
+                    again,
+                    Event::Deliver {
+                        from,
+                        to,
+                        msg: msg.clone(),
+                    },
+                );
+            }
+        }
+        self.at(delay, Event::Deliver { from, to, msg });
+    }
+
+    /// The operator signs `map` and publishes it to Turso as the newest epoch of the chain.
+    fn publish(&mut self, map: ClusterMap) {
+        match self.operator_key.sign(&map) {
+            Ok(row) => {
+                self.chain
+                    .insert(map.epoch, (row.hash.trim().to_ascii_lowercase(), map));
+                self.rows.push(row);
+            }
+            Err(e) => self
+                .report
+                .problems
+                .push(format!("the operator could not sign: {e}")),
+        }
+    }
+
+    /// The next epoch of the chain with `change` applied; none while the last change is younger
+    /// than half an hour.
+    fn next_epoch(&mut self, change: impl FnOnce(&mut ClusterMap)) -> Option<ClusterMap> {
+        if self
+            .last_change
+            .is_some_and(|t| self.now.saturating_sub(t) < 30 * MIN)
+        {
+            return None;
+        }
+        self.last_change = Some(self.now);
+        let mut next = self.current().successor(T0 + (self.now / SEC) as i64);
+        change(&mut next);
+        Some(next)
+    }
+
+    /// A server's control poll: the map rows through `sign::accept`; the overlay from the
+    /// leader when both can reach each other.
+    fn poll(&mut self, sid: ServerId) {
+        if !self.server_up(sid) {
+            return;
+        }
+        let now = self.clock(sid);
+        let held = self.servers.get(&sid).and_then(|s| s.held.clone());
+        // a node reads only the newest rows of each poll, as production does
+        let from = self.rows.len().saturating_sub(sign::POLL_ROWS);
+        let rows = self.rows.get(from..).unwrap_or_default();
+        let out = sign::accept(&self.trust, held.as_ref(), CLUSTER, rows, now);
+        self.report.refused_maps += out.refused.len() as u64;
+        if let Some((row, map)) = out.take {
+            let hash = row.hash.trim().to_ascii_lowercase();
+            if self
+                .chain
+                .get(&row.epoch)
+                .map(|(h, _)| h != &hash)
+                .unwrap_or(true)
+            {
+                self.report.problems.push(format!(
+                    "server {sid} took epoch {} with hash {}, not the operator's",
+                    row.epoch,
+                    hash.get(..12).unwrap_or("")
+                ));
+            }
+            if held.as_ref().is_some_and(|h| h.epoch >= row.epoch) {
+                self.report.problems.push(format!(
+                    "server {sid} went from epoch {:?} to {}",
+                    held.map(|h| h.epoch),
+                    row.epoch
+                ));
+            }
+            if let Some(s) = self.servers.get_mut(&sid) {
+                s.held = Some(MapMemory {
+                    cluster: row.cluster.clone(),
+                    epoch: row.epoch,
+                    hash,
+                });
+                s.map = map;
+            }
+            self.trace("map", u64::from(sid), row.epoch);
+        }
+        if let Some(l) = self.leader() {
+            if self.reach(sid, l) {
+                let (out_set, skip) = self.overlay_sets();
+                if let Some(s) = self.servers.get_mut(&sid) {
+                    s.out_view = out_set;
+                    s.skip_view = skip;
+                }
+            }
+        }
+    }
+
+    /// The leader's monitor: who answers, into the overlay; and its PG health report.
+    fn monitor(&mut self) {
+        let Some(l) = self.leader() else { return };
+        let lnow = self.clock(l);
+        let mut updates: Vec<(Subject, bool, bool)> = Vec::new();
+        let sids: Vec<ServerId> = self.servers.keys().copied().collect();
+        for sid in &sids {
+            updates.push((Subject::Server(*sid), self.reach(l, *sid), false));
+        }
+        for (id, d) in &self.disks {
+            // a server that cannot be reached says nothing about its disks
+            if self.reach(l, d.server) {
+                updates.push((
+                    Subject::Disk(*id),
+                    !d.dead && d.away_until <= self.now,
+                    d.dead,
+                ));
+            }
+        }
+        for dc in &self.current().dcs {
+            let any = self
+                .current()
+                .servers
+                .iter()
+                .filter(|s| s.dc == dc.id)
+                .any(|s| self.reach(l, s.id));
+            updates.push((Subject::Dc(dc.id), any, false));
+        }
+        for (subj, up, io_errors) in updates {
+            let entry = self.meta.overlay.entry(subj).or_insert(Liveness::Up);
+            *entry = match (*entry, up) {
+                (_, true) => Liveness::Up,
+                (Liveness::Down { since, .. }, false) => Liveness::Down { since, io_errors },
+                (_, false) => Liveness::Down {
+                    since: lnow,
+                    io_errors,
+                },
+            };
+        }
+        let health = self.pg_health();
+        // the truth, for the alert check at the end of each watcher round
+        for (pg, n) in &health {
+            if *n <= DATA_SHARDS as u8 {
+                self.degraded_since.entry(*pg).or_insert(self.now);
+            }
+        }
+        self.degraded_since
+            .retain(|pg, _| health.get(pg).is_some_and(|n| *n <= DATA_SHARDS as u8));
+        // the leader's report reaches Turso with its heartbeat
+        self.meta.report = health;
+        self.meta.report_at = Some(self.now);
+    }
+
+    /// Where the shards of committed chunks are: chunk -> positions on disks that exist.
+    fn positions(&self) -> BTreeMap<ChunkId, BTreeSet<u8>> {
+        let mut out: BTreeMap<ChunkId, BTreeSet<u8>> = BTreeMap::new();
+        for d in self.disks.values().filter(|d| !d.dead) {
+            for (c, p) in d.shards.keys() {
+                out.entry(*c).or_default().insert(*p);
+            }
+        }
+        out
+    }
+
+    /// The fewest shards any committed chunk of a PG has on disks that exist.
+    fn pg_health(&self) -> BTreeMap<u32, u8> {
+        let at = self.positions();
+        let mut out: BTreeMap<u32, u8> = BTreeMap::new();
+        for c in self.meta.objects.values().flatten() {
+            let n = at.get(&c.id).map(|s| s.len()).unwrap_or(0) as u8;
+            let e = out.entry(pg_of(&c.id)).or_insert(SHARDS as u8);
+            *e = (*e).min(n);
+        }
+        out
+    }
+
+    /// No acknowledged object has lost its data: every chunk keeps 4 shards on disks that exist.
+    fn check_durable(&mut self, after: &str) {
+        let at = self.positions();
+        let mut lost = Vec::new();
+        for obj in self.acked.keys() {
+            for c in self.meta.objects.get(obj).into_iter().flatten() {
+                let n = at.get(&c.id).map(|s| s.len()).unwrap_or(0);
+                if n < DATA_SHARDS {
+                    lost.push(format!(
+                        "object {obj} chunk {} at {n} of 6",
+                        azlin_proto::hex(&c.id)
+                    ));
+                }
+            }
+        }
+        if let Some(first) = lost.first() {
+            if self.report.problems.len() < 40 {
+                self.report.problems.push(format!(
+                    "{} acknowledged chunks lost after {after} at {} s: {first}",
+                    lost.len(),
+                    self.now / SEC
+                ));
+            }
+        }
+    }
+
+    /// The bounds: events queued, writes open, map rows, overlay entries.
+    fn check_bounded(&mut self) {
+        self.report.max_events = self.report.max_events.max(self.queue.len());
+        let open = self
+            .servers
+            .values()
+            .map(|s| s.writes.len())
+            .max()
+            .unwrap_or(0);
+        let subjects = self.disks.len() + self.servers.len() + self.current().dcs.len();
+        let over = [
+            (self.queue.len() > MAX_EVENTS, "events queued"),
+            (open > MAX_OPEN_WRITES, "writes open at one ingest"),
+            (self.rows.len() > MAX_MAP_ROWS, "map rows"),
+            (self.meta.overlay.len() > subjects, "overlay entries"),
+        ];
+        for (bad, what) in over {
+            if bad && self.report.problems.len() < 40 {
+                self.report
+                    .problems
+                    .push(format!("unbounded: {what} at {} s", self.now / SEC));
+            }
+        }
+    }
+
+    fn client_write(&mut self) {
+        if self.writes_left == 0 {
+            return;
+        }
+        self.writes_left -= 1;
+        self.report.writes += 1;
+        let obj = self.next_obj;
+        self.next_obj += 1;
+        let chunks = 1 + self.rng.below(3) as usize;
+        let len = (chunks - 1) * CHUNK + 1 + self.rng.below(CHUNK as u64) as usize;
+        let mut data = vec![0u8; len];
+        let mut h = blake3::Hasher::new();
+        h.update(&obj.to_le_bytes());
+        h.update(&self.rng.next().to_le_bytes());
+        h.finalize_xof().fill(&mut data);
+        self.sent.insert(obj, data.clone());
+        // the client picks an ingest the balancer believes up
+        let up: Vec<ServerId> = self
+            .servers
+            .keys()
+            .copied()
+            .filter(|s| self.server_up(*s))
+            .collect();
+        if let Some(sid) = up.get(self.rng.below(up.len() as u64) as usize).copied() {
+            self.send(Node::Client, Node::Server(sid), Msg::Put { obj, data });
+        } else {
+            self.report.failed += 1;
+        }
+    }
+
+    /// The ingest's start of a write: chunk, code, place, send.
+    fn ingest(&mut self, sid: ServerId, obj: u64, data: Vec<u8>) {
+        let open = self.servers.get(&sid).map(|s| s.writes.len()).unwrap_or(0);
+        if open >= MAX_OPEN_WRITES {
+            // admission control: a busy ingest answers 503
+            self.send(
+                Node::Server(sid),
+                Node::Client,
+                Msg::Saved { obj, ok: false },
+            );
+            return;
+        }
+        let write = self.next_write;
+        self.next_write += 1;
+        let mut chunks = Vec::new();
+        for (i, piece) in data.chunks(CHUNK).enumerate() {
+            // the session's nonce makes the id; the client cannot pick it
+            let mut kh = blake3::Hasher::new_keyed(&[7u8; 32]);
+            kh.update(&write.to_le_bytes());
+            kh.update(&(i as u64).to_le_bytes());
+            let mut id = [0u8; 16];
+            id.copy_from_slice(&kh.finalize().as_bytes()[..16]);
+            let shards = match ec::encode(self.layout, piece) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.report.problems.push(format!("encode: {e}"));
+                    return;
+                }
+            };
+            chunks.push(ChunkWrite {
+                id,
+                pg: pg_of(&id),
+                len: piece.len(),
+                blake3: *blake3::hash(piece).as_bytes(),
+                shards,
+                receipts: BTreeMap::new(),
+                target: [None; SHARDS],
+                tries: [0; SHARDS],
+                attempt: [0; SHARDS],
+                failed: BTreeSet::new(),
+            });
+        }
+        let n = chunks.len();
+        if let Some(s) = self.servers.get_mut(&sid) {
+            s.writes.insert(
+                write,
+                Write {
+                    obj,
+                    chunks,
+                    committing: false,
+                    done: false,
+                    commits: 0,
+                },
+            );
+        }
+        self.trace("ingest", obj, write);
+        for ci in 0..n {
+            self.retarget(sid, write, ci);
+            for pos in 0..SHARDS as u8 {
+                self.send_shard(sid, write, ci, pos);
+            }
+        }
+    }
+
+    /// The disks the open positions of one chunk go to now: the effective placement under the
+    /// ingest's map and out view, with substitutes for what it skips and what failed.
+    fn retarget(&mut self, sid: ServerId, write: u64, ci: usize) {
+        let Some(s) = self.servers.get(&sid) else {
+            return;
+        };
+        let Some(c) = s.writes.get(&write).and_then(|w| w.chunks.get(ci)) else {
+            return;
+        };
+        let placer = Placer::with_out(&s.map, &s.out_view);
+        let Ok(placement) = placer.place(c.pg) else {
+            return;
+        };
+        let mut dead = s.skip_view.clone();
+        dead.disks.extend(c.failed.iter().copied());
+        let subs = placer.substitutes(c.pg, &placement, &dead);
+        let Some(c) = self
+            .servers
+            .get_mut(&sid)
+            .and_then(|s| s.writes.get_mut(&write))
+            .and_then(|w| w.chunks.get_mut(ci))
+        else {
+            return;
+        };
+        for pos in 0..SHARDS {
+            if c.receipts.contains_key(&(pos as u8)) {
+                continue;
+            }
+            let new = subs.get(pos).copied().flatten();
+            if c.target.get(pos).copied().flatten() != new {
+                if let Some(t) = c.target.get_mut(pos) {
+                    *t = new;
+                }
+                if let Some(t) = c.tries.get_mut(pos) {
+                    *t = 0;
+                }
+            }
+        }
+    }
+
+    /// The next attempt of one position: none when the position is done (or the write is
+    /// gone), `Some(None)` when every candidate failed.
+    fn prepare_shard(
+        &mut self,
+        sid: ServerId,
+        write: u64,
+        ci: usize,
+        pos: u8,
+    ) -> Option<Option<(Msg, DiskId, u32)>> {
+        let p = usize::from(pos);
+        let s = self.servers.get_mut(&sid)?;
+        let epoch = s.map.epoch;
+        let c = s.writes.get_mut(&write)?.chunks.get_mut(ci)?;
+        if c.receipts.contains_key(&pos) {
+            return None;
+        }
+        let bytes = c.shards.get(p).cloned()?;
+        let Some(disk) = c.target.get(p).copied().flatten() else {
+            return Some(None);
+        };
+        if let Some(a) = c.attempt.get_mut(p) {
+            *a += 1;
+        }
+        if let Some(t) = c.tries.get_mut(p) {
+            *t = t.saturating_add(1);
+        }
+        let attempt = c.attempt.get(p).copied().unwrap_or(0);
+        let msg = Msg::Shard {
+            write,
+            ci,
+            pos,
+            disk,
+            epoch,
+            chunk: c.id,
+            bytes,
+        };
+        Some(Some((msg, disk, attempt)))
+    }
+
+    fn send_shard(&mut self, sid: ServerId, write: u64, ci: usize, pos: u8) {
+        let (msg, disk, attempt) = match self.prepare_shard(sid, write, ci, pos) {
+            None => return,
+            // no disk is left for the position: the write fails and the client hears it
+            Some(None) => {
+                self.abandon(sid, write);
+                return;
+            }
+            Some(Some(x)) => x,
+        };
+        if let Some(to) = self.disks.get(&disk).map(|d| d.server) {
+            self.send(Node::Server(sid), Node::Server(to), msg);
+        }
+        self.at(
+            SHARD_TIMEOUT,
+            Event::ShardTimeout {
+                server: sid,
+                write,
+                ci,
+                pos,
+                attempt,
+            },
+        );
+    }
+
+    /// A disk's server takes a shard: the epoch, the candidate check, the disk; a receipt after
+    /// the shard is on the disk.
+    #[allow(clippy::too_many_arguments)]
+    fn on_shard(
+        &mut self,
+        to: ServerId,
+        from: ServerId,
+        write: u64,
+        ci: usize,
+        pos: u8,
+        disk: DiskId,
+        epoch: u64,
+        chunk: ChunkId,
+        bytes: Vec<u8>,
+    ) {
+        let mine = self.servers.get(&to).map(|s| s.map.epoch).unwrap_or(0);
+        if epoch < mine {
+            self.send(
+                Node::Server(to),
+                Node::Server(from),
+                Msg::StaleMap {
+                    write,
+                    ci,
+                    pos,
+                    epoch: mine,
+                },
+            );
+            return;
+        }
+        if epoch > mine {
+            // lazy propagation: a newer epoch on a message makes the server fetch it
+            self.poll(to);
+        }
+        let Some(srv) = self.servers.get(&to) else {
+            return;
+        };
+        let pg = pg_of(&chunk);
+        let placer = Placer::with_out(&srv.map, &srv.out_view);
+        let valid = placer
+            .place(pg)
+            .map(|pl| {
+                placer
+                    .candidates(pg, &pl, pos, CANDIDATE_DEPTH)
+                    .contains(&disk)
+            })
+            .unwrap_or(false);
+        let receipt_epoch = srv.map.epoch;
+        let key = srv.key.clone();
+        let full = self
+            .disks
+            .get(&disk)
+            .is_some_and(|d| d.full_until > self.now);
+        if !valid || full || !self.disk_answers(disk) {
+            self.send(
+                Node::Server(to),
+                Node::Server(from),
+                Msg::Refused {
+                    write,
+                    ci,
+                    pos,
+                    disk,
+                },
+            );
+            return;
+        }
+        let receipt = Receipt {
+            epoch: receipt_epoch,
+            bucket: 1,
+            chunk,
+            pos,
+            disk,
+            len: bytes.len() as u32,
+            blake3: *blake3::hash(&bytes).as_bytes(),
+            sig: [0; 64],
+        }
+        .signed(&key);
+        if let Some(d) = self.disks.get_mut(&disk) {
+            // a repeat of the same shard is the same bytes: its receipt comes again
+            d.shards.insert((chunk, pos), bytes);
+        }
+        self.trace("shard", u64::from(disk), u64::from(pos));
+        self.send(
+            Node::Server(to),
+            Node::Server(from),
+            Msg::Receipt { write, ci, receipt },
+        );
+    }
+
+    fn on_receipt(&mut self, sid: ServerId, write: u64, ci: usize, receipt: Receipt) {
+        let ready = {
+            let Some(w) = self
+                .servers
+                .get_mut(&sid)
+                .and_then(|s| s.writes.get_mut(&write))
+            else {
+                return;
+            };
+            if let Some(c) = w.chunks.get_mut(ci) {
+                // one receipt per position, and never two positions on one disk (a late receipt
+                // of an old target can name a disk another position moved to)
+                let taken = c.receipts.values().any(|r| r.disk == receipt.disk);
+                if !taken && !c.receipts.contains_key(&receipt.pos) {
+                    c.receipts.insert(receipt.pos, receipt);
+                }
+            }
+            !w.committing && !w.done && w.chunks.iter().all(|c| c.receipts.len() >= SHARDS - 1)
+        };
+        if ready {
+            self.commit(sid, write);
+        }
+    }
+
+    fn commit(&mut self, sid: ServerId, write: u64) {
+        let msg = {
+            let Some(w) = self
+                .servers
+                .get_mut(&sid)
+                .and_then(|s| s.writes.get_mut(&write))
+            else {
+                return;
+            };
+            w.committing = true;
+            w.commits = w.commits.saturating_add(1);
+            if w.commits > MAX_COMMITS {
+                // no leader answered for minutes: the client hears a failure, nothing is acked
+                self.abandon(sid, write);
+                return;
+            }
+            Msg::Commit {
+                write,
+                obj: w.obj,
+                chunks: w
+                    .chunks
+                    .iter()
+                    .map(|c| CommittedChunk {
+                        id: c.id,
+                        len: c.len,
+                        blake3: c.blake3,
+                        receipts: c.receipts.values().copied().collect(),
+                    })
+                    .collect(),
+            }
+        };
+        if let Some(leader) = self.leader() {
+            self.send(Node::Server(sid), Node::Server(leader), msg);
+        }
+        self.at(10 * SEC, Event::CommitTimeout { server: sid, write });
+    }
+
+    /// The metadata group's commit: the receipt check, then the object, once: a repeat of the
+    /// same commit answers the first result.
+    fn on_commit(
+        &mut self,
+        leader: ServerId,
+        from: ServerId,
+        write: u64,
+        obj: u64,
+        chunks: Vec<CommittedChunk>,
+    ) {
+        if Some(leader) != self.leader() {
+            return;
+        }
+        if self.meta.objects.contains_key(&obj) {
+            self.send(
+                Node::Server(leader),
+                Node::Server(from),
+                Msg::Committed {
+                    write,
+                    ok: true,
+                    why: String::new(),
+                },
+            );
+            return;
+        }
+        let (_, skip) = self.overlay_sets();
+        let current = self.current().clone();
+        for c in &chunks {
+            if let Err(why) = ack_check(&self.chain, &current, &skip, c) {
+                self.send(
+                    Node::Server(leader),
+                    Node::Server(from),
+                    Msg::Committed {
+                        write,
+                        ok: false,
+                        why,
+                    },
+                );
+                return;
+            }
+        }
+        self.check_dc_rule(obj, &current, &chunks);
+        self.meta.objects.insert(obj, chunks);
+        self.trace("commit", obj, write);
+        self.send(
+            Node::Server(leader),
+            Node::Server(from),
+            Msg::Committed {
+                write,
+                ok: true,
+                why: String::new(),
+            },
+        );
+    }
+
+    /// The datacenter rule of the design: more shards in one datacenter than the rule allows
+    /// only once some datacenter has been down for 5 minutes (before that, writes wait and retry).
+    /// At stage 1' a datacenter is one server, so a server's outage follows this rule too.
+    fn check_dc_rule(&mut self, obj: u64, current: &ClusterMap, chunks: &[CommittedChunk]) {
+        let lnow = self.leader().map(|l| self.clock(l)).unwrap_or(T0);
+        let dc_down = self.meta.overlay.iter().any(|(s, l)| {
+            matches!(s, Subject::Dc(_))
+                && matches!(l, Liveness::Down { since, .. } if lnow - since >= liveness::DC_SUBSTITUTE_SECS)
+        });
+        if dc_down {
+            return;
+        }
+        for c in chunks {
+            let mut per_dc: BTreeMap<DcId, u8> = BTreeMap::new();
+            for r in &c.receipts {
+                let dc = current
+                    .disk(r.disk)
+                    .and_then(|d| current.server(d.server))
+                    .map(|s| s.dc);
+                if let Some(dc) = dc {
+                    *per_dc.entry(dc).or_default() += 1;
+                }
+            }
+            if per_dc.values().any(|n| *n > current.rule.max_per_dc)
+                && self.report.problems.len() < 40
+            {
+                self.report.problems.push(format!(
+                    "object {obj} was committed with {per_dc:?} shards per datacenter before any datacenter was down for 5 minutes"
+                ));
+                return;
+            }
+        }
+    }
+
+    fn on_committed(&mut self, sid: ServerId, write: u64, ok: bool, why: String) {
+        let Some(obj) = self
+            .servers
+            .get_mut(&sid)
+            .and_then(|s| s.writes.remove(&write))
+            .map(|w| w.obj)
+        else {
+            return;
+        };
+        if !ok {
+            // the writer's view of the overlay differed from the leader's: an availability cost,
+            // shown in the report with the last reason
+            self.report.refused_commits += 1;
+            self.trace("refused", obj, why.len() as u64);
+        }
+        self.send(Node::Server(sid), Node::Client, Msg::Saved { obj, ok });
+    }
+
+    fn on_saved(&mut self, obj: u64, ok: bool) {
+        if !ok {
+            self.report.failed += 1;
+            return;
+        }
+        if self.acked.contains_key(&obj) {
+            return;
+        }
+        let Some(data) = self.sent.get(&obj) else {
+            return;
+        };
+        let hash = *blake3::hash(data).as_bytes();
+        if let Err(e) = self.saved_check(obj, data) {
+            self.report
+                .problems
+                .push(format!("object {obj} was acknowledged but {e}"));
+        }
+        self.acked.insert(obj, hash);
+        self.report.acked += 1;
+    }
+
+    /// "Saved" means: committed, every chunk with at least 5 receipts that passed the check
+    /// (the metadata group commits nothing else), and the chunks are the object's bytes.
+    fn saved_check(&self, obj: u64, data: &[u8]) -> Result<(), String> {
+        let chunks = self.meta.objects.get(&obj).ok_or("it is not committed")?;
+        let pieces: Vec<&[u8]> = data.chunks(CHUNK).collect();
+        if pieces.len() != chunks.len() {
+            return Err(format!(
+                "it has {} chunks, the commit {}",
+                pieces.len(),
+                chunks.len()
+            ));
+        }
+        for (piece, c) in pieces.iter().zip(chunks) {
+            if c.len != piece.len() || blake3::hash(piece).as_bytes() != &c.blake3 {
+                return Err(format!(
+                    "chunk {} is not its bytes",
+                    azlin_proto::hex(&c.id)
+                ));
+            }
+            if c.receipts.len() < SHARDS - 1 {
+                return Err(format!(
+                    "chunk {} has {} receipts",
+                    azlin_proto::hex(&c.id),
+                    c.receipts.len()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The chunk's bytes from any 4 of its shards on disks that exist, checked against its
+    /// BLAKE3; none when fewer are left.
+    fn read_chunk(&self, c: &CommittedChunk) -> Option<Vec<u8>> {
+        let mut have: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
+        for d in self.disks.values().filter(|d| !d.dead) {
+            for ((id, pos), bytes) in d.shards.range((c.id, 0)..=(c.id, u8::MAX)) {
+                if *id == c.id && shard_ok(c, *pos, bytes) {
+                    have.entry(*pos).or_insert_with(|| bytes.clone());
+                }
+            }
+        }
+        let pieces: Vec<(usize, Vec<u8>)> =
+            have.into_iter().map(|(p, b)| (usize::from(p), b)).collect();
+        let out = ec::decode(self.layout, c.len, &pieces).ok()?;
+        (blake3::hash(&out).as_bytes() == &c.blake3).then_some(out)
+    }
+
+    fn on_timeout(&mut self, sid: ServerId, write: u64, ci: usize, pos: u8, attempt: u32) {
+        let Some(c) = self
+            .servers
+            .get(&sid)
+            .and_then(|s| s.writes.get(&write))
+            .and_then(|w| w.chunks.get(ci))
+        else {
+            return;
+        };
+        let p = usize::from(pos);
+        if c.receipts.contains_key(&pos) || c.attempt.get(p).copied() != Some(attempt) {
+            return;
+        }
+        let tries = c.tries.get(p).copied().unwrap_or(0);
+        let disk = c.target.get(p).copied().flatten();
+        if tries >= TRIES_PER_DISK {
+            self.fail_disk(sid, write, ci, pos, disk);
+        } else {
+            self.send_shard(sid, write, ci, pos);
+        }
+    }
+
+    /// A position's disk failed twice or refused: the next candidate gets the shard. After too
+    /// many disks the write fails.
+    fn fail_disk(&mut self, sid: ServerId, write: u64, ci: usize, pos: u8, disk: Option<DiskId>) {
+        let give_up = {
+            let Some(c) = self
+                .servers
+                .get_mut(&sid)
+                .and_then(|s| s.writes.get_mut(&write))
+                .and_then(|w| w.chunks.get_mut(ci))
+            else {
+                return;
+            };
+            if let Some(d) = disk {
+                c.failed.insert(d);
+            }
+            c.failed.len() > DISKS_PER_POSITION * 2 || disk.is_none()
+        };
+        if give_up {
+            self.abandon(sid, write);
+            return;
+        }
+        self.retarget(sid, write, ci);
+        self.send_shard(sid, write, ci, pos);
+    }
+
+    fn abandon(&mut self, sid: ServerId, write: u64) {
+        let obj = self
+            .servers
+            .get_mut(&sid)
+            .and_then(|s| s.writes.remove(&write))
+            .map(|w| w.obj);
+        if let Some(obj) = obj {
+            self.send(
+                Node::Server(sid),
+                Node::Client,
+                Msg::Saved { obj, ok: false },
+            );
+        }
+    }
+
+    /// One server's repair: chunks whose effective placement puts a position on this server's
+    /// disks that lack it are rebuilt from any 4 shards it can reach, the chunks with the least
+    /// redundancy first, within a budget; strays are deleted once every position of their chunk
+    /// has its holder.
+    fn repair(&mut self, sid: ServerId) {
+        if !self.server_up(sid) {
+            return;
+        }
+        let Some(l) = self.leader() else { return };
+        if !self.reach(sid, l) {
+            return;
+        }
+        let Some(srv) = self.servers.get(&sid) else {
+            return;
+        };
+        let placer = Placer::with_out(&srv.map, &srv.out_view);
+        let skip = srv.skip_view.clone();
+        // the disks this server can read now, and where each chunk's shards are on them
+        let usable: BTreeSet<DiskId> = self
+            .disks
+            .iter()
+            .filter(|(_, d)| {
+                !d.dead
+                    && d.away_until <= self.now
+                    && self.server_up(d.server)
+                    && self.reach(sid, d.server)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let mut held: BTreeMap<ChunkId, BTreeMap<u8, DiskId>> = BTreeMap::new();
+        for id in &usable {
+            if let Some(d) = self.disks.get(id) {
+                for (c, p) in d.shards.keys() {
+                    held.entry(*c).or_default().entry(*p).or_insert(*id);
+                }
+            }
+        }
+        let mut todo: Vec<(usize, CommittedChunk, u8, DiskId)> = Vec::new();
+        let mut keep: BTreeMap<ChunkId, Vec<(DiskId, u8)>> = BTreeMap::new();
+        for c in self.meta.objects.values().flatten() {
+            let pg = pg_of(&c.id);
+            let Ok(pl) = placer.place(pg) else { continue };
+            let subs = placer.substitutes(pg, &pl, &skip);
+            let present = held.get(&c.id).map(|h| h.len()).unwrap_or(0);
+            for (pos, home) in subs.iter().enumerate() {
+                let Some(home) = *home else { continue };
+                keep.entry(c.id).or_default().push((home, pos as u8));
+                let mine = self.disks.get(&home).is_some_and(|d| d.server == sid);
+                let has = self
+                    .disks
+                    .get(&home)
+                    .is_some_and(|d| d.shards.contains_key(&(c.id, pos as u8)));
+                if mine && usable.contains(&home) && !has {
+                    todo.push((present, c.clone(), pos as u8, home));
+                }
+            }
+        }
+        todo.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.id.cmp(&b.1.id)).then(a.2.cmp(&b.2)));
+        for (_, c, pos, home) in todo.into_iter().take(REPAIR_BUDGET) {
+            let mut pieces: Vec<(usize, Vec<u8>)> = Vec::new();
+            for (p, disk) in held.get(&c.id).into_iter().flatten() {
+                let bytes = self.disks.get(disk).and_then(|d| d.shards.get(&(c.id, *p)));
+                if let Some(bytes) = bytes.filter(|b| shard_ok(&c, *p, b)) {
+                    pieces.push((usize::from(*p), bytes.clone()));
+                }
+            }
+            if pieces.len() < DATA_SHARDS {
+                continue;
+            }
+            let Ok(chunk) = ec::decode(self.layout, c.len, &pieces) else {
+                continue;
+            };
+            // a rebuild is checked against the chunk's BLAKE3 before it is written
+            if blake3::hash(&chunk).as_bytes() != &c.blake3 {
+                self.report.problems.push(format!(
+                    "a rebuild of {} did not match its BLAKE3",
+                    azlin_proto::hex(&c.id)
+                ));
+                continue;
+            }
+            let Ok(all) = ec::encode(self.layout, &chunk) else {
+                continue;
+            };
+            if let (Some(bytes), Some(d)) = (
+                all.into_iter().nth(usize::from(pos)),
+                self.disks.get_mut(&home),
+            ) {
+                d.shards.insert((c.id, pos), bytes);
+                self.report.repaired += 1;
+                self.trace("repair", u64::from(home), u64::from(pos));
+            }
+        }
+        // strays on this server's disks: shards of committed chunks no position wants there,
+        // deleted only once every position of the chunk has its holder
+        let mine: Vec<DiskId> = usable
+            .iter()
+            .copied()
+            .filter(|id| self.disks.get(id).is_some_and(|d| d.server == sid))
+            .collect();
+        let mut deleted = false;
+        for id in mine {
+            let strays: Vec<(ChunkId, u8)> = self
+                .disks
+                .get(&id)
+                .map(|d| {
+                    d.shards
+                        .keys()
+                        .filter(|(c, p)| keep.get(c).is_some_and(|k| !k.contains(&(id, *p))))
+                        .copied()
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (c, p) in strays {
+                let settled = keep.get(&c).is_some_and(|k| {
+                    k.len() == SHARDS
+                        && k.iter().all(|(d, kp)| {
+                            usable.contains(d)
+                                && self
+                                    .disks
+                                    .get(d)
+                                    .is_some_and(|disk| disk.shards.contains_key(&(c, *kp)))
+                        })
+                });
+                if settled {
+                    if let Some(d) = self.disks.get_mut(&id) {
+                        d.shards.remove(&(c, p));
+                        deleted = true;
+                    }
+                }
+            }
+        }
+        if deleted {
+            self.check_durable("deleting strays");
+        }
+    }
+
+    /// The watcher: an alert for every PG the leader reported at 4 of 6 or below for an hour,
+    /// and a blind alert while the leader's reports are stale. Then the check: every PG that
+    /// truly sat at 4 of 6 or below for an hour (and a little: the reports' period) has one.
+    fn watch(&mut self) {
+        let fresh = self
+            .meta
+            .report_at
+            .is_some_and(|t| self.now.saturating_sub(t) <= REPORT_STALE);
+        if fresh {
+            self.blind_since = None;
+            self.blind_alert = false;
+        } else {
+            let since = *self.blind_since.get_or_insert(self.now);
+            if self.now.saturating_sub(since) >= REPORT_STALE && !self.blind_alert {
+                self.blind_alert = true;
+                self.report.alerts += 1;
+            }
+        }
+        let report = self.meta.report.clone();
+        let low = |n: &u8| *n <= DATA_SHARDS as u8;
+        for (pg, n) in &report {
+            if low(n) {
+                let now = self.now;
+                let since = *self.reported_since.entry(*pg).or_insert(now);
+                if now.saturating_sub(since) >= PAGE_AFTER && self.alerted.insert(*pg) {
+                    self.report.alerts += 1;
+                }
+            }
+        }
+        self.reported_since
+            .retain(|pg, _| report.get(pg).is_some_and(low));
+        self.alerted.retain(|pg| report.get(pg).is_some_and(low));
+        let late: Vec<u32> = self
+            .degraded_since
+            .iter()
+            .filter(|(_, t)| self.now.saturating_sub(**t) >= PAGE_AFTER + 2 * REPORT_STALE)
+            .map(|(pg, _)| *pg)
+            .filter(|pg| !self.alerted.contains(pg) && !self.blind_alert)
+            .collect();
+        if let Some(pg) = late.first() {
+            if self.report.problems.len() < 40 {
+                self.report.problems.push(format!(
+                    "PG {pg} sat at 4 of 6 or below for over an hour without an alert ({} s)",
+                    self.now / SEC
+                ));
+            }
+        }
+    }
+
+    fn fault(&mut self, f: Fault) {
+        match &f {
+            Fault::DiskDies(d) => {
+                if let Some(disk) = self.disks.get_mut(d) {
+                    disk.dead = true;
+                    disk.shards.clear();
+                }
+                self.trace("dies", u64::from(*d), 0);
+                self.check_durable("a disk died");
+            }
+            Fault::DiskSnapshot(d) => {
+                if let Some(disk) = self.disks.get_mut(d) {
+                    if !disk.dead {
+                        disk.snapshot = Some(disk.shards.clone());
+                    }
+                }
+            }
+            Fault::DiskReturnsStale(d) => {
+                if let Some(disk) = self.disks.get_mut(d) {
+                    if disk.dead {
+                        if let Some(old) = disk.snapshot.take() {
+                            disk.dead = false;
+                            disk.shards = old;
+                        }
+                    }
+                }
+                self.trace("returns", u64::from(*d), 0);
+            }
+            Fault::DiskAway(d, ms) => {
+                let until = self.now + ms;
+                if let Some(disk) = self.disks.get_mut(d) {
+                    disk.away_until = disk.away_until.max(until);
+                }
+            }
+            Fault::DiskFull(d, ms) => {
+                let until = self.now + ms;
+                if let Some(disk) = self.disks.get_mut(d) {
+                    disk.full_until = disk.full_until.max(until);
+                }
+            }
+            Fault::ServerDown(s, ms) => {
+                let until = self.now + ms;
+                if let Some(srv) = self.servers.get_mut(s) {
+                    srv.down_until = srv.down_until.max(until);
+                    // a crash loses what the process held in memory: its open writes
+                    srv.writes.clear();
+                }
+            }
+            Fault::Cut(a, b, ms) => {
+                let until = self.now + ms;
+                let e = self.cuts.entry((*a, *b)).or_insert(0);
+                *e = (*e).max(until);
+            }
+            Fault::Jitter(ms) => self.jitter_until = self.jitter_until.max(self.now + ms),
+            Fault::ClockJump(s, by) => {
+                if let Some(srv) = self.servers.get_mut(s) {
+                    srv.clock_offset = srv.clock_offset.saturating_add(*by);
+                }
+            }
+            Fault::Reweight(d, milli) => {
+                let (d, milli) = (*d, *milli);
+                if let Some(next) = self.next_epoch(|m| {
+                    if let Some(k) = m.disk_mut(d) {
+                        if k.state == DiskState::In {
+                            k.weight_milli = milli;
+                        }
+                    }
+                }) {
+                    self.publish(next);
+                }
+            }
+            Fault::AddDisk(s) => {
+                let s = *s;
+                let mut added = None;
+                if let Some(next) = self.next_epoch(|m| {
+                    let id = m.next_disk_id();
+                    m.disks.push(Disk {
+                        id,
+                        server: s,
+                        tag: format!("d{id}"),
+                        capacity_gb: 16_000,
+                        state: DiskState::In,
+                        weight_milli: 1000,
+                    });
+                    added = Some(id);
+                }) {
+                    if let Some(id) = added {
+                        self.disks.insert(
+                            id,
+                            SimDisk {
+                                server: s,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    self.publish(next);
+                }
+            }
+            Fault::Drain(d) => {
+                let d = *d;
+                if let Some(next) = self.next_epoch(|m| {
+                    if let Some(k) = m.disk_mut(d) {
+                        if k.state == DiskState::In {
+                            k.state = DiskState::Draining;
+                        }
+                    }
+                }) {
+                    self.publish(next);
+                }
+            }
+            Fault::Fork => {
+                // two operators sign the same next epoch differently; the chain goes on from
+                // the first, the second only lands in Turso
+                let ids: Vec<DiskId> = self.current().disks.iter().map(|k| k.id).collect();
+                let (a, b) = (
+                    ids.first().copied().unwrap_or(1),
+                    ids.get(1).copied().unwrap_or(2),
+                );
+                if let Some(first) = self.next_epoch(|m| {
+                    if let Some(k) = m.disk_mut(a) {
+                        k.weight_milli = 900;
+                    }
+                }) {
+                    let mut second = first.clone();
+                    if let Some(k) = second.disk_mut(a) {
+                        k.weight_milli = 1000;
+                    }
+                    if let Some(k) = second.disk_mut(b) {
+                        k.weight_milli = 900;
+                    }
+                    self.publish(first);
+                    if let Ok(row) = self.operator_key.sign(&second) {
+                        self.rows.push(row);
+                    }
+                }
+            }
+            Fault::ReplayOld => {
+                if let Some(old) = self.rows.first().cloned() {
+                    self.rows.push(old);
+                }
+            }
+            Fault::Forged => {
+                let mut rogue_seed = [0u8; 32];
+                for c in rogue_seed.chunks_mut(8) {
+                    c.copy_from_slice(&self.rng.next().to_le_bytes());
+                }
+                let rogue = MapKey::from_seed(0, rogue_seed);
+                let mut forged = self.current().successor(T0 + (self.now / SEC) as i64);
+                if let Some(k) = forged.disks.first_mut() {
+                    k.state = DiskState::Out;
+                }
+                if let Ok(row) = rogue.sign(&forged) {
+                    self.rows.push(row);
+                }
+            }
+            Fault::StaleRead => self.stale_read(),
+        }
+        self.schedule_heal(&f);
+    }
+
+    /// Timed faults end on their own; the end is an event too, so a heal and a new fault of the
+    /// same kind order the same way on every run.
+    fn schedule_heal(&mut self, f: &Fault) {
+        let ms = match f {
+            Fault::DiskAway(_, ms)
+            | Fault::DiskFull(_, ms)
+            | Fault::ServerDown(_, ms)
+            | Fault::Cut(_, _, ms)
+            | Fault::Jitter(ms) => *ms,
+            _ => return,
+        };
+        self.at(ms, Event::Heal(f.clone()));
+    }
+
+    /// A reader with the first epoch's map: for every acknowledged chunk, it tries each
+    /// position's candidates under that map; where it finds fewer than 4, it fetches the current
+    /// map (the 409 a server answers) and tries again. Every object must read.
+    fn stale_read(&mut self) {
+        let old = Placer::new(&self.first_map);
+        let new = Placer::new(self.current());
+        let at = |sim: &Sim, c: &CommittedChunk, placer: &Placer| -> usize {
+            let pg = pg_of(&c.id);
+            let Ok(pl) = placer.place(pg) else { return 0 };
+            (0..SHARDS as u8)
+                .filter(|pos| {
+                    placer
+                        .candidates(pg, &pl, *pos, CANDIDATE_DEPTH)
+                        .iter()
+                        .any(|d| {
+                            sim.disk_answers(*d)
+                                && sim
+                                    .disks
+                                    .get(d)
+                                    .is_some_and(|k| k.shards.contains_key(&(c.id, *pos)))
+                        })
+                })
+                .count()
+        };
+        let mut missing = Vec::new();
+        for obj in self.acked.keys() {
+            for c in self.meta.objects.get(obj).into_iter().flatten() {
+                if at(self, c, &old) < DATA_SHARDS && at(self, c, &new) < DATA_SHARDS {
+                    // only a problem when the shards exist: unreachable ones are a reachability
+                    // question, which the durability check covers
+                    let exist = self.positions().get(&c.id).map(|s| s.len()).unwrap_or(0);
+                    let reachable: usize = (0..SHARDS as u8)
+                        .filter(|p| {
+                            self.disks.iter().any(|(id, d)| {
+                                self.disk_answers(*id) && d.shards.contains_key(&(c.id, *p))
+                            })
+                        })
+                        .count();
+                    if exist >= DATA_SHARDS && reachable >= DATA_SHARDS {
+                        missing.push(format!("object {obj}"));
+                    }
+                }
+            }
+        }
+        if let Some(first) = missing.first() {
+            self.report.problems.push(format!(
+                "a reader with a stale map did not find {} chunks even after refreshing, first {first}",
+                missing.len()
+            ));
+        }
+    }
+
+    fn heal(&mut self, f: Fault) {
+        if let Fault::Cut(a, b, _) = f {
+            if self.cuts.get(&(a, b)).is_some_and(|t| *t <= self.now) {
+                self.cuts.remove(&(a, b));
+            }
+        }
+    }
+
+    fn step(&mut self, ev: Event) {
+        match ev {
+            Event::Deliver { from, to, msg } => {
+                let Node::Server(sid) = to else {
+                    if let Msg::Saved { obj, ok } = msg {
+                        self.on_saved(obj, ok);
+                    }
+                    return;
+                };
+                if !self.server_up(sid) {
+                    return;
+                }
+                let from_sid = match from {
+                    Node::Server(s) => s,
+                    Node::Client => 0,
+                };
+                match msg {
+                    Msg::Put { obj, data } => self.ingest(sid, obj, data),
+                    Msg::Shard {
+                        write,
+                        ci,
+                        pos,
+                        disk,
+                        epoch,
+                        chunk,
+                        bytes,
+                    } => self.on_shard(sid, from_sid, write, ci, pos, disk, epoch, chunk, bytes),
+                    Msg::Receipt { write, ci, receipt } => self.on_receipt(sid, write, ci, receipt),
+                    Msg::Refused {
+                        write,
+                        ci,
+                        pos,
+                        disk,
+                    } => self.fail_disk(sid, write, ci, pos, Some(disk)),
+                    Msg::StaleMap {
+                        write,
+                        ci,
+                        pos,
+                        epoch,
+                    } => {
+                        // the newer map, then the positions whose disk changed get their shard
+                        self.trace("stale", write, epoch);
+                        self.poll(sid);
+                        self.retarget(sid, write, ci);
+                        self.send_shard(sid, write, ci, pos);
+                    }
+                    Msg::Commit { write, obj, chunks } => {
+                        self.on_commit(sid, from_sid, write, obj, chunks)
+                    }
+                    Msg::Committed { write, ok, why } => self.on_committed(sid, write, ok, why),
+                    Msg::Saved { .. } => {}
+                }
+            }
+            Event::ShardTimeout {
+                server,
+                write,
+                ci,
+                pos,
+                attempt,
+            } => self.on_timeout(server, write, ci, pos, attempt),
+            Event::CommitTimeout { server, write } => {
+                let pending = self
+                    .servers
+                    .get(&server)
+                    .and_then(|s| s.writes.get(&write))
+                    .is_some_and(|w| w.committing && !w.done);
+                if pending && self.server_up(server) {
+                    // a commit without an answer is sent again: the metadata group answers a
+                    // repeat with the first result
+                    self.commit(server, write);
+                }
+            }
+            Event::Fault(f) => {
+                if self.now < self.faults_end {
+                    self.fault(f);
+                }
+            }
+            Event::Heal(f) => self.heal(f),
+            Event::ClientWrite => self.client_write(),
+            Event::RepairTick(sid) => {
+                self.repair(sid);
+                self.at(60 * SEC, Event::RepairTick(sid));
+            }
+            Event::MonitorTick => {
+                self.monitor();
+                self.check_durable("a monitor round");
+                self.at(30 * SEC, Event::MonitorTick);
+            }
+            Event::PollTick(sid) => {
+                self.poll(sid);
+                self.at(30 * SEC, Event::PollTick(sid));
+            }
+            Event::WatchTick => {
+                self.watch();
+                self.at(60 * SEC, Event::WatchTick);
+            }
+        }
+    }
+
+    /// After the faults: everything that can come back does (dead disks stay dead), and repair
+    /// must bring every chunk to 6 of 6 on its placement with no strays left.
+    fn heal_all(&mut self) {
+        self.cuts.clear();
+        self.jitter_until = 0;
+        for d in self.disks.values_mut() {
+            d.away_until = 0;
+            d.full_until = 0;
+        }
+        for s in self.servers.values_mut() {
+            s.down_until = 0;
+            s.clock_offset = 0;
+        }
+    }
+
+    fn final_checks(&mut self) {
+        let mut problems = Vec::new();
+        let placer = Placer::with_out(self.current(), &self.overlay_sets().0);
+        let mut short = 0usize;
+        let mut strays = 0usize;
+        let mut wanted: BTreeSet<(DiskId, ChunkId, u8)> = BTreeSet::new();
+        for c in self.meta.objects.values().flatten() {
+            let pg = pg_of(&c.id);
+            let Ok(pl) = placer.place(pg) else { continue };
+            for (pos, d) in pl.disks.iter().enumerate() {
+                wanted.insert((*d, c.id, pos as u8));
+                if !self
+                    .disks
+                    .get(d)
+                    .is_some_and(|k| !k.dead && k.shards.contains_key(&(c.id, pos as u8)))
+                {
+                    short += 1;
+                }
+            }
+        }
+        let committed: BTreeSet<ChunkId> =
+            self.meta.objects.values().flatten().map(|c| c.id).collect();
+        for (id, d) in self.disks.iter().filter(|(_, d)| !d.dead) {
+            strays += d
+                .shards
+                .keys()
+                .filter(|(c, p)| committed.contains(c) && !wanted.contains(&(*id, *c, *p)))
+                .count();
+        }
+        if short > 0 {
+            problems.push(format!(
+                "repair did not converge: {short} shard positions missing after the heal"
+            ));
+        }
+        if strays > 0 {
+            problems.push(format!("{strays} stray shards left after the heal"));
+        }
+        let mut unread = 0usize;
+        for (obj, hash) in &self.acked {
+            let mut joined = Vec::new();
+            for c in self.meta.objects.get(obj).into_iter().flatten() {
+                match self.read_chunk(c) {
+                    Some(b) => joined.extend(b),
+                    None => break,
+                }
+            }
+            if blake3::hash(&joined).as_bytes() != hash {
+                unread += 1;
+            }
+        }
+        if unread > 0 {
+            problems.push(format!("{unread} acknowledged objects do not read back"));
+        }
+        self.stale_read();
+        self.report.problems.extend(problems);
+    }
+}
+
+/// The BLAKE3 of shard `pos` of a committed chunk, from its receipts; none for a position no
+/// receipt names (the sixth shard of a chunk acked at 5).
+fn shard_hash(c: &CommittedChunk, pos: u8) -> Option<[u8; 32]> {
+    c.receipts.iter().find(|r| r.pos == pos).map(|r| r.blake3)
+}
+
+/// Whether shard bytes may feed a decode: they match their receipt's BLAKE3, or no receipt names
+/// the position (the sixth shard of a chunk acked at 5). The chunk's BLAKE3 after the decode
+/// catches a wrong one either way.
+fn shard_ok(c: &CommittedChunk, pos: u8, bytes: &[u8]) -> bool {
+    match shard_hash(c, pos) {
+        Some(h) => &h == blake3::hash(bytes).as_bytes(),
+        None => true,
+    }
+}
+
+/// Runs one seed to the end and checks the invariants.
+pub fn run_seed(seed: u64, o: &StoreSimOpts) -> StoreSeedReport {
+    let mut sim = Sim::new(seed, o);
+    let mut healed = false;
+    while let Some(((t, _), ev)) = sim.queue.pop_first() {
+        if t > sim.end {
+            break;
+        }
+        sim.now = t;
+        if !healed && t >= sim.faults_end {
+            sim.heal_all();
+            healed = true;
+        }
+        sim.step(ev);
+        sim.check_bounded();
+    }
+    sim.final_checks();
+    let mut r = std::mem::take(&mut sim.report);
+    r.trace = sim.trace.finalize().to_hex().to_string();
+    r.ok = r.problems.is_empty();
+    r
+}
+
+/// `azctl test sim --store`: one check per seed, and one that the first seed replays to the
+/// same trace.
+pub fn run(o: &StoreSimOpts) -> Suite {
+    let mut suite = Suite::new(&format!("sim-store/stage-{}", o.stage));
+    let mut first_trace = None;
+    for seed in o.start_seed..o.start_seed.saturating_add(o.seeds) {
+        let started = std::time::Instant::now();
+        let r = run_seed(seed, o);
+        if first_trace.is_none() {
+            first_trace = Some((seed, r.trace.clone()));
+        }
+        let detail = format!(
+            "{} writes, {} acked, {} failed, {} faults, {} repaired, {} maps refused, {} commits refused, {} alerts, {} events at most{}",
+            r.writes,
+            r.acked,
+            r.failed,
+            r.faults,
+            r.repaired,
+            r.refused_maps,
+            r.refused_commits,
+            r.alerts,
+            r.max_events,
+            if r.problems.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", r.problems.join("; "))
+            }
+        );
+        if o.verbose {
+            say!("seed {seed}: {detail}");
+        }
+        suite.add(
+            &format!("seed {seed}"),
+            started,
+            if r.ok { Ok(detail) } else { Err(detail) },
+        );
+    }
+    if let Some((seed, trace)) = first_trace {
+        let started = std::time::Instant::now();
+        let again = run_seed(seed, o).trace;
+        suite.add(
+            &format!("seed {seed} replays exactly"),
+            started,
+            if again == trace {
+                Ok(format!("trace {}", trace.get(..16).unwrap_or("")))
+            } else {
+                Err(format!(
+                    "trace {} then {}",
+                    trace.get(..16).unwrap_or(""),
+                    again.get(..16).unwrap_or("")
+                ))
+            },
+        );
+    }
+    suite
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quick(stage: u8) -> StoreSimOpts {
+        StoreSimOpts {
+            seeds: 1,
+            start_seed: 1,
+            hours: 2,
+            writes: 60,
+            stage,
+            faults_per_hour: 6,
+            verbose: false,
+        }
+    }
+
+    #[test]
+    fn a_seed_replays_to_the_same_trace() {
+        let o = quick(0);
+        let a = run_seed(3, &o);
+        let b = run_seed(3, &o);
+        assert_eq!(a.trace, b.trace);
+        assert_eq!(a.acked, b.acked);
+        let c = run_seed(4, &o);
+        assert_ne!(a.trace, c.trace, "another seed, another run");
+    }
+
+    #[test]
+    fn stage_0_keeps_every_acknowledged_object_through_its_faults() {
+        let o = quick(0);
+        for seed in 1..=3 {
+            let r = run_seed(seed, &o);
+            assert!(r.acked > 0, "seed {seed}: nothing was acknowledged: {r:?}");
+            assert!(r.ok, "seed {seed}: {:?}", r.problems);
+        }
+    }
+
+    #[test]
+    fn three_datacenters_keep_every_acknowledged_object_through_their_faults() {
+        let o = quick(1);
+        let r = run_seed(1, &o);
+        assert!(r.acked > 0, "{r:?}");
+        assert!(r.ok, "{:?}", r.problems);
+    }
+
+    #[test]
+    fn the_commit_check_refuses_four_receipts_a_forged_one_and_a_disk_that_is_no_candidate() {
+        let mut keys = BTreeMap::new();
+        keys.insert(1, SigningKey::from_bytes(&[3; 32]));
+        let map = stage_map(0, &keys);
+        let mut chain = BTreeMap::new();
+        chain.insert(1u64, (String::new(), map.clone()));
+        let id = [5u8; 16];
+        let pg = pg_of(&id);
+        let pl = Placer::new(&map).place(pg).unwrap();
+        let key = keys.get(&1).unwrap().clone();
+        let receipt = |pos: u8, disk: DiskId, key: &SigningKey| {
+            Receipt {
+                epoch: 1,
+                bucket: 1,
+                chunk: id,
+                pos,
+                disk,
+                len: 4,
+                blake3: [pos; 32],
+                sig: [0; 64],
+            }
+            .signed(key)
+        };
+        let good: Vec<Receipt> = (0..5u8)
+            .map(|p| receipt(p, pl.disks[usize::from(p)], &key))
+            .collect();
+        let chunk = |receipts: Vec<Receipt>| CommittedChunk {
+            id,
+            len: 16,
+            blake3: [0; 32],
+            receipts,
+        };
+        let none = OutSet::default();
+        assert!(ack_check(&chain, &map, &none, &chunk(good.clone())).is_ok());
+        assert!(
+            ack_check(&chain, &map, &none, &chunk(good[..4].to_vec())).is_err(),
+            "4 of 6"
+        );
+        let mut forged = good.clone();
+        forged[0] = receipt(0, pl.disks[0], &SigningKey::from_bytes(&[4; 32]));
+        assert!(
+            ack_check(&chain, &map, &none, &chunk(forged)).is_err(),
+            "another key"
+        );
+        let mut twice = good.clone();
+        twice[1] = receipt(1, pl.disks[0], &key);
+        assert!(
+            ack_check(&chain, &map, &none, &chunk(twice)).is_err(),
+            "two shards on one disk"
+        );
+        let mut old = good;
+        old[2] = Receipt { epoch: 7, ..old[2] }.signed(&key);
+        assert!(
+            ack_check(&chain, &map, &none, &chunk(old)).is_err(),
+            "an epoch off the chain"
+        );
+    }
+}
