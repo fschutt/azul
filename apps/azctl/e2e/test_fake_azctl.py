@@ -144,6 +144,32 @@ class FakeAzctl(unittest.TestCase):
         self.assertEqual(asked["error"]["kind"], "needs_confirmation")
         self.assertEqual(self.run_fake("firewall", "status")["command"], "firewall status")
 
+    def test_a_new_server_waits_for_its_report_and_the_map_changes_plan_before_they_run(self):
+        shown = self.run_fake("map", "show")
+        self.assertEqual(shown["draft"]["map"]["epoch"], 4)
+        plan = self.run_fake("map", "plan")
+        self.assertFalse(plan["ok"], "disk 23 has no burn-in record")
+        self.assertEqual(plan["gate"][0]["disk"], 23)
+        self.assertEqual(self.run_fake("server", "add", "--name", "ams1-s2", "--dc", "ams1")
+                         ["error"]["kind"], "needs_confirmation")
+        self.assertTrue(self.run_fake("server", "add", "--name", "ams1-s2", "--dc", "ams1",
+                                      "--dry-run")["dry_run"])
+        added = self.run_fake("server", "add", "--name", "ams1-s2", "--dc", "ams1", "--yes")
+        self.assertEqual(added["result"]["server"], 4)
+        self.assertIn("AZLINESP", added["result"]["boot"])
+        self.assertTrue(self.run_fake("server", "status", "4")["waiting"], "not booted yet")
+        reported = self.run_fake("server", "status", "4")
+        self.assertFalse(reported["waiting"])
+        self.assertEqual({r["level"] for r in reported["check"]}, {"green", "amber", "red"})
+        confirmed = self.run_fake("server", "confirm", "4")
+        self.assertEqual(len(confirmed["confirmed"]["added"]), 11)
+        for words in (["map", "apply"], ["server", "drain", "4"], ["server", "remove", "4"],
+                      ["disk", "replace", "ZL2ABC05"]):
+            self.assertEqual(self.run_fake(*words)["error"]["kind"], "needs_confirmation", words)
+            self.assertTrue(self.run_fake(*words, "--dry-run")["dry_run"], words)
+        self.assertEqual(self.run_fake("map", "apply", "--yes")["result"]["epoch"], 4)
+        self.assertEqual(self.run_fake("map", "progress")["current"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -105,6 +105,54 @@ pub enum Field {
     VswitchMtu,
     /// `vswitch set --block` (empty: every block).
     VswitchBlock,
+    /// The Add-server wizard: `server add --name`.
+    SrvName,
+    /// `--dc`: a datacenter of the map, or a new one.
+    SrvDc,
+    /// `--metro`.
+    SrvMetro,
+    /// `--provider`.
+    SrvProvider,
+    /// `--provider-ref`: the order or contract number.
+    SrvProviderRef,
+    /// `--public-ip` (commas or spaces between several).
+    SrvPublicIp,
+    /// `--private-ip`.
+    SrvPrivateIp,
+    /// `--ipmi-addr`.
+    SrvIpmiAddr,
+    /// `--ipmi-user` (the password goes to the secrets repo in a terminal).
+    SrvIpmiUser,
+    /// `--link-gbit`.
+    SrvLinkGbit,
+    /// `--notes`.
+    SrvNotes,
+    /// `--boot`: virtual-media or rescue.
+    SrvBoot,
+    /// The server id whose report the wizard's last step looks for.
+    SrvWatchId,
+    /// `disk replace <serial>` (" dead" at the end: `--dead`).
+    DiskSerial,
+    /// The wizard's costs: `--price`.
+    CostPrice,
+    /// `--currency`.
+    CostCurrency,
+    /// `--purchase-date` (YYYY-MM-DD).
+    CostDate,
+    /// `--invoice`.
+    CostInvoice,
+    /// `--supplier`.
+    CostSupplier,
+    /// `--rent` (monthly).
+    CostRent,
+    /// `--contract-terms`.
+    CostTerms,
+    /// `--depreciation`: straight-line, immediate or none.
+    CostDepreciation,
+    /// `--life-months`.
+    CostLife,
+    /// `--vat`: reverse-charge, domestic-19, domestic-7 or none.
+    CostVat,
 }
 
 /// Every on / off choice of the pages.
@@ -198,6 +246,12 @@ impl Default for Forms {
             (Field::ProjYearly, "40"),
             (Field::ProjFill, "30"),
             (Field::BanGrace, "48"),
+            (Field::SrvProvider, "rackrental"),
+            (Field::SrvLinkGbit, "10"),
+            (Field::SrvBoot, "virtual-media"),
+            (Field::CostCurrency, "EUR"),
+            (Field::CostDepreciation, "none"),
+            (Field::CostVat, "reverse-charge"),
         ] {
             f.set(field, value);
         }
