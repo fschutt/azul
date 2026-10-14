@@ -64,6 +64,8 @@ fn healthy(k: u32, m: u32) -> Facts {
             token_server_tick_at: Some(NOW - 600),
             token_server_token_until: Some(NOW + 60 * DAY),
             watcher_token_until: Some(NOW + 60 * DAY),
+            canary_at: Some(NOW - 600),
+            canary_failed_at: None,
         },
     }
 }
@@ -245,6 +247,8 @@ fn everything_wrong() -> Facts {
         token_server_tick_at: Some(NOW - 5 * HOUR),
         token_server_token_until: Some(NOW + 3 * DAY),
         watcher_token_until: Some(NOW + 3 * DAY),
+        canary_at: Some(NOW - 5 * HOUR),
+        canary_failed_at: Some(NOW - 5 * HOUR),
     };
     f
 }
@@ -273,6 +277,8 @@ fn every_rule_fires_on_its_fixture_and_covered_alerts_stay_quiet() {
             "cert-expired:b2",
             "dc-loss:b2",
             "secrets-ending:b2",
+            "canary-failed",
+            "canary-stalled",
             "token-server-errors",
             "token-server-stalled",
             "token-server-token-ending",
@@ -1005,4 +1011,30 @@ fn the_bodies_carry_the_text_and_the_ids_and_mention_nobody() {
     let (subject, body) = mail(&n);
     assert_eq!(subject, n.text);
     assert!(body.contains("azctl firewall status"), "{body}");
+}
+
+/// The storage canary (`azctl canary`) writes and reads back a bucket around the clock: a round
+/// that found lost or wrong bytes pages at once and stays visible for a day, a canary that stopped
+/// running warns after three hours, and one that never ran says nothing.
+#[test]
+fn the_canary_pages_when_a_round_found_damage_and_warns_when_it_stopped() {
+    let mut f = healthy(2, 1);
+    assert!(keys(&f).is_empty(), "{:?}", keys(&f));
+    f.service.canary_at = None;
+    assert!(
+        keys(&f).is_empty(),
+        "a canary that never ran makes no claim"
+    );
+    f.service.canary_at = Some(NOW - 600);
+    f.service.canary_failed_at = Some(NOW - 600);
+    assert_eq!(keys(&f), strings(&["canary-failed"]));
+    assert_eq!(Class::CanaryFailed.rule().severity, Severity::Critical);
+    f.service.canary_failed_at = Some(NOW - 2 * DAY);
+    assert!(
+        keys(&f).is_empty(),
+        "a failed round older than a day is history"
+    );
+    f.service.canary_at = Some(NOW - 4 * HOUR);
+    assert_eq!(keys(&f), strings(&["canary-stalled"]));
+    assert_eq!(Class::CanaryStalled.rule().severity, Severity::Warning);
 }

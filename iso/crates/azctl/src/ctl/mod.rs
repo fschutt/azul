@@ -18,6 +18,7 @@ pub mod alerts;
 pub mod audit;
 pub mod authority;
 pub mod build;
+pub mod canary;
 pub mod cash;
 pub mod cert;
 pub mod config;
