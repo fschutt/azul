@@ -1,5 +1,13 @@
 //! openraft's log storage (`raft.db` next to `meta.db`): vote, committed, purged, and the entries.
 //! Kept in its own file so a state-machine snapshot can replace `meta.db` without touching the log.
+//!
+//! The log may live on two devices: the SSD and a mirror on one HDD. Every write goes to each copy
+//! in its own synchronous transaction before openraft hears that it is saved, and every row
+//! carries the BLAKE3 of its bytes. A read checks the sums; a bad row is taken from the other copy
+//! and written back. Each copy counts its writes (`gen`): when the log opens, the copy with the
+//! higher count holds the truth and the other one is rebuilt from it, so a lost SSD, or a mirror
+//! that was left out for a while, loses nothing. A copy whose write fails is left out until the
+//! next start, with an event, and the log goes on with the other one.
 #![cfg_attr(
     not(test),
     deny(
@@ -13,8 +21,9 @@
     )
 )]
 
+use std::io;
 use std::ops::RangeBounds;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use openraft::storage::{LogFlushed, LogState, RaftLogReader, RaftLogStorage};
@@ -29,74 +38,652 @@ type Entry = openraft::Entry<TypeConfig>;
 const SCHEMA: &str = r#"
 pragma journal_mode = wal;
 pragma synchronous = full;
-create table if not exists kv(key text primary key, value blob not null);
-create table if not exists log(idx integer primary key, data blob not null);
+create table if not exists kv(key text primary key, value blob not null, sum blob);
+create table if not exists log(idx integer primary key, data blob not null, sum blob);
 "#;
 
-/// openraft's log store in `raft.db`.
+/// The write count's key in `kv`.
+const GEN: &str = "gen";
+
+/// One copy of the log.
+struct LogCopy {
+    /// `ssd` or `mirror`, for events and the status.
+    name: &'static str,
+    /// The file, for events and the status.
+    path: PathBuf,
+    /// The open database.
+    conn: Connection,
+    /// A write failed: the copy is left out until the next start.
+    failed: bool,
+}
+
+/// The copies, the first one read first.
+struct Copies {
+    list: Vec<LogCopy>,
+}
+
+/// openraft's log store in `raft.db`, on one or two devices.
 #[derive(Clone)]
 pub struct LogStore {
-    /// The SQLite connection. Calls run on tokio's blocking pool ([`LogStore::blocking`]), one at a
-    /// time.
-    conn: Arc<Mutex<Connection>>,
+    /// The copies. Calls run on tokio's blocking pool ([`LogStore::blocking`]), one at a time.
+    copies: Arc<Mutex<Copies>>,
 }
 
-fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
-    std::io::Error::other(e.to_string())
+fn io_err<E: std::fmt::Display>(e: E) -> io::Error {
+    io::Error::other(e.to_string())
 }
 
-fn enc<T: serde::Serialize>(v: &T) -> std::io::Result<Vec<u8>> {
+fn bad_data(what: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+fn enc<T: serde::Serialize>(v: &T) -> io::Result<Vec<u8>> {
     postcard::to_allocvec(v).map_err(io_err)
 }
 
-fn dec<T: for<'a> serde::Deserialize<'a>>(b: &[u8]) -> std::io::Result<T> {
+fn dec<T: for<'a> serde::Deserialize<'a>>(b: &[u8]) -> io::Result<T> {
     postcard::from_bytes(b).map_err(io_err)
 }
 
-impl LogStore {
-    pub fn open(path: &Path) -> std::io::Result<LogStore> {
-        if let Some(p) = path.parent() {
-            std::fs::create_dir_all(p)?;
+fn sum(data: &[u8]) -> Vec<u8> {
+    blake3::hash(data).as_bytes().to_vec()
+}
+
+fn sql_idx(idx: u64) -> io::Result<i64> {
+    i64::try_from(idx).map_err(io_err)
+}
+
+/// A row whose sum is missing (written before sums) or matches its bytes.
+fn row_ok(data: &[u8], stored: Option<&[u8]>) -> bool {
+    stored.is_none_or(|s| s == sum(data).as_slice())
+}
+
+fn open_copy(name: &'static str, path: &Path) -> io::Result<LogCopy> {
+    if let Some(p) = path.parent() {
+        std::fs::create_dir_all(p)?;
+    }
+    let conn = Connection::open(path).map_err(io_err)?;
+    conn.busy_timeout(std::time::Duration::from_secs(30))
+        .map_err(io_err)?;
+    conn.execute_batch(SCHEMA).map_err(io_err)?;
+    for table in ["kv", "log"] {
+        let cols: Vec<String> = {
+            let mut st = conn
+                .prepare(&format!("pragma table_info({table})"))
+                .map_err(io_err)?;
+            let rows = st
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(io_err)?;
+            rows.collect::<Result<_, _>>().map_err(io_err)?
+        };
+        if !cols.iter().any(|c| c == "sum") {
+            conn.execute_batch(&format!("alter table {table} add column sum blob"))
+                .map_err(io_err)?;
         }
-        let conn = Connection::open(path).map_err(io_err)?;
-        conn.busy_timeout(std::time::Duration::from_secs(30))
+    }
+    Ok(LogCopy {
+        name,
+        path: path.to_path_buf(),
+        conn,
+        failed: false,
+    })
+}
+
+/// What a copy holds when the log opens.
+struct Survey {
+    /// Its write count, or None when the count's own sum is bad.
+    gen: Option<u64>,
+    /// Entries whose bytes fail their sum.
+    bad_rows: Vec<i64>,
+    /// kv keys whose values fail their sum.
+    bad_keys: Vec<String>,
+}
+
+impl LogCopy {
+    /// Gives rows written before sums their sum, then looks at every row.
+    fn survey(&self) -> io::Result<Survey> {
+        self.conn.execute_batch("begin immediate").map_err(io_err)?;
+        let res = (|| -> io::Result<Survey> {
+            let mut bad_rows = Vec::new();
+            let mut fill: Vec<(i64, Vec<u8>)> = Vec::new();
+            {
+                let mut st = self
+                    .conn
+                    .prepare("select idx, data, sum from log order by idx")
+                    .map_err(io_err)?;
+                let mut rows = st.query([]).map_err(io_err)?;
+                while let Some(r) = rows.next().map_err(io_err)? {
+                    let idx: i64 = r.get(0).map_err(io_err)?;
+                    let data: Vec<u8> = r.get(1).map_err(io_err)?;
+                    let s: Option<Vec<u8>> = r.get(2).map_err(io_err)?;
+                    match s {
+                        None => fill.push((idx, sum(&data))),
+                        Some(s) if s != sum(&data) => bad_rows.push(idx),
+                        Some(_) => {}
+                    }
+                }
+            }
+            for (idx, s) in fill {
+                self.conn
+                    .execute("update log set sum=?1 where idx=?2", params![s, idx])
+                    .map_err(io_err)?;
+            }
+            let mut bad_keys = Vec::new();
+            let kv: Vec<(String, Vec<u8>, Option<Vec<u8>>)> = {
+                let mut st = self
+                    .conn
+                    .prepare("select key, value, sum from kv")
+                    .map_err(io_err)?;
+                let rows = st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(io_err)?;
+                rows.collect::<Result<_, _>>().map_err(io_err)?
+            };
+            let mut gen = Some(0);
+            for (key, value, s) in kv {
+                match s {
+                    None => {
+                        self.conn
+                            .execute(
+                                "update kv set sum=?1 where key=?2",
+                                params![sum(&value), key],
+                            )
+                            .map_err(io_err)?;
+                    }
+                    Some(s) if s != sum(&value) => {
+                        if key == GEN {
+                            gen = None;
+                        }
+                        bad_keys.push(key);
+                        continue;
+                    }
+                    Some(_) => {}
+                }
+                if key == GEN {
+                    gen = dec::<u64>(&value).ok();
+                }
+            }
+            Ok(Survey {
+                gen,
+                bad_rows,
+                bad_keys,
+            })
+        })();
+        let end = if res.is_ok() { "commit" } else { "rollback" };
+        self.conn.execute_batch(end).map_err(io_err)?;
+        res
+    }
+
+    /// One write, with the write count raised in the same transaction.
+    fn write(&self, op: &dyn Fn(&Connection) -> io::Result<()>) -> io::Result<()> {
+        let tx = self.conn.unchecked_transaction().map_err(io_err)?;
+        op(&*tx)?;
+        let gen: u64 = tx
+            .query_row("select value from kv where key=?1", params![GEN], |r| {
+                r.get::<_, Vec<u8>>(0)
+            })
+            .optional()
+            .map_err(io_err)?
+            .and_then(|b| dec::<u64>(&b).ok())
+            .unwrap_or(0);
+        put_kv(&tx, GEN, &enc(&gen.saturating_add(1))?)?;
+        tx.commit().map_err(io_err)
+    }
+
+    fn rows(&self, start: i64, end: i64) -> io::Result<Vec<(i64, Vec<u8>, Option<Vec<u8>>)>> {
+        let mut st = self
+            .conn
+            .prepare("select idx, data, sum from log where idx >= ?1 and idx < ?2 order by idx")
             .map_err(io_err)?;
-        conn.execute_batch(SCHEMA).map_err(io_err)?;
+        let rows = st
+            .query_map(params![start, end], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(io_err)?;
+        rows.collect::<Result<_, _>>().map_err(io_err)
+    }
+
+    fn kv(&self, key: &str) -> io::Result<Option<(Vec<u8>, Option<Vec<u8>>)>> {
+        self.conn
+            .query_row(
+                "select value, sum from kv where key=?1",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(io_err)
+    }
+
+    /// Writes rows back as they are (a repair: no new write count).
+    fn put_rows(&self, rows: &[(i64, Vec<u8>)]) -> io::Result<()> {
+        let tx = self.conn.unchecked_transaction().map_err(io_err)?;
+        for (idx, data) in rows {
+            tx.execute(
+                "insert or replace into log(idx, data, sum) values(?1, ?2, ?3)",
+                params![idx, data, sum(data)],
+            )
+            .map_err(io_err)?;
+        }
+        tx.commit().map_err(io_err)
+    }
+
+    /// Replaces everything in this copy with `from`'s good rows, its kv and its write count.
+    fn rebuild_from(&self, from: &LogCopy, skip: &[i64]) -> io::Result<()> {
+        let tx = self.conn.unchecked_transaction().map_err(io_err)?;
+        tx.execute_batch("delete from log; delete from kv;")
+            .map_err(io_err)?;
+        {
+            let mut st = from
+                .conn
+                .prepare("select idx, data from log order by idx")
+                .map_err(io_err)?;
+            let mut rows = st.query([]).map_err(io_err)?;
+            while let Some(r) = rows.next().map_err(io_err)? {
+                let idx: i64 = r.get(0).map_err(io_err)?;
+                if skip.contains(&idx) {
+                    continue;
+                }
+                let data: Vec<u8> = r.get(1).map_err(io_err)?;
+                tx.execute(
+                    "insert into log(idx, data, sum) values(?1, ?2, ?3)",
+                    params![idx, data, sum(&data)],
+                )
+                .map_err(io_err)?;
+            }
+        }
+        {
+            let mut st = from
+                .conn
+                .prepare("select key, value, sum from kv")
+                .map_err(io_err)?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Vec<u8>>(1)?,
+                        r.get::<_, Option<Vec<u8>>>(2)?,
+                    ))
+                })
+                .map_err(io_err)?;
+            for row in rows {
+                let (key, value, s) = row.map_err(io_err)?;
+                if row_ok(&value, s.as_deref()) {
+                    put_kv(&tx, &key, &value)?;
+                }
+            }
+        }
+        tx.commit().map_err(io_err)
+    }
+}
+
+fn put_kv(c: &Connection, key: &str, value: &[u8]) -> io::Result<()> {
+    c.execute(
+        "insert or replace into kv(key, value, sum) values(?1, ?2, ?3)",
+        params![key, value, sum(value)],
+    )
+    .map_err(io_err)?;
+    Ok(())
+}
+
+impl Copies {
+    /// Opens the copies and makes them agree: the copy with the most writes is the truth.
+    fn open(paths: Vec<(&'static str, &Path)>) -> io::Result<Copies> {
+        let mut list = Vec::new();
+        let mut errors = Vec::new();
+        for (name, path) in paths {
+            match open_copy(name, path) {
+                Ok(c) => list.push(c),
+                Err(e) => {
+                    crate::event!(
+                        log::Level::Error,
+                        "meta_corrupt",
+                        "the Raft log copy {name} at {} does not open: {e}; the log goes on without it",
+                        path.display()
+                    );
+                    errors.push(format!("{name}: {e}"));
+                }
+            }
+        }
+        if list.is_empty() {
+            return Err(io_err(format!(
+                "no Raft log copy opens: {}",
+                errors.join("; ")
+            )));
+        }
+        let mut surveys = Vec::with_capacity(list.len());
+        for c in &list {
+            surveys.push(c.survey()?);
+        }
+        // the truth: the highest write count with a sound count, the first copy on a tie
+        let mut best: Option<(usize, u64)> = None;
+        for (i, s) in surveys.iter().enumerate() {
+            if let Some(g) = s.gen {
+                if best.is_none_or(|(_, b)| g > b) {
+                    best = Some((i, g));
+                }
+            }
+        }
+        let Some((truth, truth_gen)) = best else {
+            return Err(bad_data(
+                "no Raft log copy has a sound write count: restore meta from a snapshot".into(),
+            ));
+        };
+        for (i, s) in surveys.iter().enumerate() {
+            if i == truth {
+                continue;
+            }
+            let (Some(c), Some(t), Some(ts)) = (list.get(i), list.get(truth), surveys.get(truth))
+            else {
+                continue;
+            };
+            if s.gen == Some(truth_gen) {
+                // the same history: each side's bad rows come from the other
+                repair_pair(t, &ts.bad_rows, c)?;
+                repair_pair(c, &s.bad_rows, t)?;
+                repair_keys(t, &ts.bad_keys, c)?;
+                repair_keys(c, &s.bad_keys, t)?;
+            } else {
+                crate::event!(
+                    log::Level::Warn,
+                    "meta_restored",
+                    "the Raft log copy {} at {} missed writes ({:?} of {truth_gen}); rebuilt from {}",
+                    c.name,
+                    c.path.display(),
+                    s.gen,
+                    t.name
+                );
+                c.rebuild_from(t, &ts.bad_rows)?;
+            }
+        }
+        if let Some(ts) = surveys.get(truth) {
+            if !ts.bad_rows.is_empty() || !ts.bad_keys.is_empty() {
+                // rows the other copies could not mend stay bad: reads of them fail rather than
+                // return wrong bytes
+                let still = Copies::still_bad(&list, truth, ts)?;
+                if !still.is_empty() {
+                    crate::event!(
+                        log::Level::Error,
+                        "meta_corrupt",
+                        "the Raft log has {} entries no copy holds intact (first {:?}): restore meta from the newest verified snapshot",
+                        still.len(),
+                        still.first()
+                    );
+                }
+            }
+        }
+        Ok(Copies { list })
+    }
+
+    /// The truth copy's rows that are still bad after the repairs.
+    fn still_bad(list: &[LogCopy], truth: usize, s: &Survey) -> io::Result<Vec<i64>> {
+        let Some(t) = list.get(truth) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for idx in &s.bad_rows {
+            let rows = t.rows(*idx, idx.saturating_add(1))?;
+            if rows.iter().any(|(_, data, s)| !row_ok(data, s.as_deref())) {
+                out.push(*idx);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The healthy copies, in read order.
+    fn healthy(&self) -> impl Iterator<Item = &LogCopy> {
+        self.list.iter().filter(|c| !c.failed)
+    }
+
+    /// One write to every healthy copy. A copy that fails is left out with an event; the write
+    /// fails only when no copy took it.
+    fn write(&mut self, op: &dyn Fn(&Connection) -> io::Result<()>) -> io::Result<()> {
+        let mut took = 0usize;
+        let mut last = None;
+        for c in self.list.iter_mut().filter(|c| !c.failed) {
+            match c.write(op) {
+                Ok(()) => took += 1,
+                Err(e) => {
+                    c.failed = true;
+                    crate::event!(
+                        log::Level::Error,
+                        "meta_corrupt",
+                        "the Raft log copy {} at {} failed a write: {e}; it is left out until the next start",
+                        c.name,
+                        c.path.display()
+                    );
+                    last = Some(e);
+                }
+            }
+        }
+        if took == 0 {
+            return Err(last.unwrap_or_else(|| io_err("no Raft log copy is left")));
+        }
+        Ok(())
+    }
+
+    /// Entries `start..end`: from the first copy whose rows all check out. Rows that failed on an
+    /// earlier copy are written back there from the good one.
+    fn read(&self, start: i64, end: i64) -> io::Result<Vec<(i64, Vec<u8>)>> {
+        let mut broken: Vec<&LogCopy> = Vec::new();
+        let mut last = None;
+        for c in self.healthy() {
+            let rows = c.rows(start, end)?;
+            if rows.iter().all(|(_, d, s)| row_ok(d, s.as_deref())) {
+                let good: Vec<(i64, Vec<u8>)> = rows.into_iter().map(|(i, d, _)| (i, d)).collect();
+                for b in broken {
+                    match b.put_rows(&good) {
+                        Ok(()) => crate::event!(
+                            log::Level::Warn,
+                            "meta_restored",
+                            "Raft log entries {start}..{end} on {} failed their sums; written back from {}",
+                            b.name,
+                            c.name
+                        ),
+                        Err(e) => crate::event!(
+                            log::Level::Error,
+                            "meta_corrupt",
+                            "Raft log entries {start}..{end} on {} failed their sums and could not be written back: {e}",
+                            b.name
+                        ),
+                    }
+                }
+                return Ok(good);
+            }
+            let bad = rows
+                .iter()
+                .find(|(_, d, s)| !row_ok(d, s.as_deref()))
+                .map(|(i, _, _)| *i);
+            crate::event!(
+                log::Level::Error,
+                "meta_corrupt",
+                "Raft log entry {bad:?} on {} at {} fails its sum",
+                c.name,
+                c.path.display()
+            );
+            last = Some(bad_data(format!(
+                "Raft log entry {bad:?} fails its sum on every copy"
+            )));
+            broken.push(c);
+        }
+        Err(last.unwrap_or_else(|| io_err("no Raft log copy is left")))
+    }
+
+    /// A kv value from the first copy where it checks out (written back where it did not).
+    fn kv(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
+        let mut broken: Vec<&LogCopy> = Vec::new();
+        let mut last = None;
+        for c in self.healthy() {
+            match c.kv(key)? {
+                None => return Ok(None),
+                Some((value, s)) if row_ok(&value, s.as_deref()) => {
+                    for b in broken {
+                        if let Err(e) = put_kv(&b.conn, key, &value) {
+                            crate::event!(
+                                log::Level::Error,
+                                "meta_corrupt",
+                                "Raft {key} on {} could not be written back: {e}",
+                                b.name
+                            );
+                        }
+                    }
+                    return Ok(Some(value));
+                }
+                Some(_) => {
+                    crate::event!(
+                        log::Level::Error,
+                        "meta_corrupt",
+                        "Raft {key} on {} fails its sum",
+                        c.name
+                    );
+                    last = Some(bad_data(format!("Raft {key} fails its sum on every copy")));
+                    broken.push(c);
+                }
+            }
+        }
+        match last {
+            Some(e) => Err(e),
+            None => Ok(None),
+        }
+    }
+
+    fn status(&self) -> serde_json::Value {
+        let copies: Vec<serde_json::Value> = self
+            .list
+            .iter()
+            .map(|c| {
+                let gen = c
+                    .kv(GEN)
+                    .ok()
+                    .flatten()
+                    .and_then(|(v, _)| dec::<u64>(&v).ok());
+                let entries: Option<i64> = c
+                    .conn
+                    .query_row("select count(*) from log", [], |r| r.get(0))
+                    .ok();
+                serde_json::json!({
+                    "name": c.name,
+                    "path": c.path,
+                    "failed": c.failed,
+                    "writes": gen,
+                    "entries": entries,
+                })
+            })
+            .collect();
+        serde_json::json!({ "copies": copies })
+    }
+}
+
+/// Writes `bad` rows of `to` from `from` where `from` holds them intact.
+fn repair_pair(to: &LogCopy, bad: &[i64], from: &LogCopy) -> io::Result<()> {
+    let mut fixed = Vec::new();
+    for idx in bad {
+        for (i, data, s) in from.rows(*idx, idx.saturating_add(1))? {
+            if row_ok(&data, s.as_deref()) {
+                fixed.push((i, data));
+            }
+        }
+    }
+    if !fixed.is_empty() {
+        to.put_rows(&fixed)?;
+        crate::event!(
+            log::Level::Warn,
+            "meta_restored",
+            "{} Raft log entries on {} failed their sums; written back from {}",
+            fixed.len(),
+            to.name,
+            from.name
+        );
+    }
+    Ok(())
+}
+
+/// Writes `bad` kv keys of `to` from `from` where `from` holds them intact.
+fn repair_keys(to: &LogCopy, bad: &[String], from: &LogCopy) -> io::Result<()> {
+    for key in bad {
+        if let Some((value, s)) = from.kv(key)? {
+            if row_ok(&value, s.as_deref()) {
+                put_kv(&to.conn, key, &value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+impl LogStore {
+    /// The log in one file (tests, and nodes without a second device).
+    pub fn open(path: &Path) -> io::Result<LogStore> {
+        LogStore::open_mirrored(path, None)
+    }
+
+    /// The log on the SSD (`primary`) and, when given, a mirror on another device.
+    pub fn open_mirrored(primary: &Path, mirror: Option<&Path>) -> io::Result<LogStore> {
+        let mut paths = vec![("ssd", primary)];
+        if let Some(m) = mirror {
+            paths.push(("mirror", m));
+        }
         Ok(LogStore {
-            conn: Arc::new(Mutex::new(conn)),
+            copies: Arc::new(Mutex::new(Copies::open(paths)?)),
         })
     }
 
-    fn kv_get<T: for<'a> serde::Deserialize<'a>>(
-        conn: &Connection,
-        key: &str,
-    ) -> std::io::Result<Option<T>> {
-        let v: Option<Vec<u8>> = conn
-            .query_row("select value from kv where key=?1", params![key], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(io_err)?;
-        v.map(|b| dec(&b)).transpose()
+    fn lock(&self) -> std::sync::MutexGuard<'_, Copies> {
+        self.copies.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn kv_set<T: serde::Serialize>(conn: &Connection, key: &str, v: &T) -> std::io::Result<()> {
-        conn.execute(
-            "insert or replace into kv(key, value) values(?1, ?2)",
-            params![key, enc(v)?],
-        )
-        .map_err(io_err)?;
-        Ok(())
+    /// Stores entries `(index, encoded entry)` on every copy.
+    pub fn append_rows(&self, rows: Vec<(u64, Vec<u8>)>) -> io::Result<()> {
+        let rows: Vec<(i64, Vec<u8>)> = rows
+            .into_iter()
+            .map(|(i, d)| Ok((sql_idx(i)?, d)))
+            .collect::<io::Result<_>>()?;
+        self.lock().write(&|c| {
+            for (idx, data) in &rows {
+                c.execute(
+                    "insert or replace into log(idx, data, sum) values(?1, ?2, ?3)",
+                    params![idx, data, sum(data)],
+                )
+                .map_err(io_err)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Entries `start..end` as stored, checked against their sums.
+    pub fn read_rows(&self, start: u64, end: u64) -> io::Result<Vec<(u64, Vec<u8>)>> {
+        let start = i64::try_from(start).unwrap_or(i64::MAX);
+        let end = i64::try_from(end).unwrap_or(i64::MAX);
+        let rows = self.lock().read(start, end)?;
+        Ok(rows
+            .into_iter()
+            .map(|(i, d)| (i.max(0) as u64, d))
+            .collect())
+    }
+
+    pub fn set_kv(&self, key: &str, value: &[u8]) -> io::Result<()> {
+        self.lock().write(&|c| put_kv(c, key, value))
+    }
+
+    pub fn get_kv(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
+        self.lock().kv(key)
+    }
+
+    /// The copies for `/admin/status`: where each is, whether it was left out, its write count.
+    pub fn status(&self) -> serde_json::Value {
+        self.lock().status()
+    }
+
+    fn kv_get<T: for<'a> serde::Deserialize<'a>>(c: &Copies, key: &str) -> io::Result<Option<T>> {
+        c.kv(key)?.map(|b| dec(&b)).transpose()
     }
 
     async fn blocking<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&Connection) -> std::io::Result<T> + Send + 'static,
-    ) -> std::io::Result<T> {
-        let conn = self.conn.clone();
+        f: impl FnOnce(&mut Copies) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let copies = self.copies.clone();
         tokio::task::spawn_blocking(move || {
-            let c = conn.lock().unwrap_or_else(|p| p.into_inner());
-            f(&c)
+            let mut c = copies.lock().unwrap_or_else(|p| p.into_inner());
+            f(&mut c)
         })
         .await
         .map_err(io_err)?
@@ -120,18 +707,11 @@ pub fn index_range<RB: RangeBounds<u64>>(range: &RB) -> (i64, i64) {
     (start, end)
 }
 
-fn read_range(c: &Connection, start: i64, end: i64) -> std::io::Result<Vec<Entry>> {
-    let mut st = c
-        .prepare("select data from log where idx >= ?1 and idx < ?2 order by idx")
-        .map_err(io_err)?;
-    let rows = st
-        .query_map(params![start, end], |r| r.get::<_, Vec<u8>>(0))
-        .map_err(io_err)?;
-    let mut out = Vec::new();
-    for r in rows {
-        out.push(dec(&r.map_err(io_err)?)?);
-    }
-    Ok(out)
+fn read_entries(c: &Copies, start: i64, end: i64) -> io::Result<Vec<Entry>> {
+    c.read(start, end)?
+        .into_iter()
+        .map(|(_, d)| dec(&d))
+        .collect()
 }
 
 impl RaftLogReader<TypeConfig> for LogStore {
@@ -140,7 +720,7 @@ impl RaftLogReader<TypeConfig> for LogStore {
         range: RB,
     ) -> Result<Vec<Entry>, StorageError<u64>> {
         let (start, end) = index_range(&range);
-        self.blocking(move |c| read_range(c, start, end))
+        self.blocking(move |c| read_entries(c, start, end))
             .await
             .map_err(|e| StorageIOError::read_logs(&e).into())
     }
@@ -152,14 +732,19 @@ impl RaftLogStorage<TypeConfig> for LogStore {
     async fn get_log_state(&mut self) -> Result<LogState<TypeConfig>, StorageError<u64>> {
         self.blocking(|c| {
             let last_purged: Option<LogId<u64>> = LogStore::kv_get(c, "purged")?;
-            let last: Option<Vec<u8>> = c
-                .query_row("select data from log order by idx desc limit 1", [], |r| {
-                    r.get(0)
-                })
-                .optional()
+            let last_idx: Option<i64> = c
+                .healthy()
+                .next()
+                .ok_or_else(|| io_err("no Raft log copy is left"))?
+                .conn
+                .query_row("select max(idx) from log", [], |r| r.get(0))
                 .map_err(io_err)?;
-            let last_log_id = match last {
-                Some(b) => Some(dec::<Entry>(&b)?.log_id),
+            let last_log_id = match last_idx {
+                Some(i) => read_entries(c, i, i.saturating_add(1))?
+                    .into_iter()
+                    .next()
+                    .map(|e| e.log_id)
+                    .or(last_purged),
                 None => last_purged,
             };
             Ok(LogState {
@@ -177,9 +762,12 @@ impl RaftLogStorage<TypeConfig> for LogStore {
 
     async fn save_vote(&mut self, vote: &Vote<u64>) -> Result<(), StorageError<u64>> {
         let v = *vote;
-        self.blocking(move |c| LogStore::kv_set(c, "vote", &v))
-            .await
-            .map_err(|e| StorageIOError::write_vote(&e).into())
+        self.blocking(move |c| {
+            let b = enc(&v)?;
+            c.write(&|conn| put_kv(conn, "vote", &b))
+        })
+        .await
+        .map_err(|e| StorageIOError::write_vote(&e).into())
     }
 
     async fn read_vote(&mut self) -> Result<Option<Vote<u64>>, StorageError<u64>> {
@@ -192,9 +780,12 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         &mut self,
         committed: Option<LogId<u64>>,
     ) -> Result<(), StorageError<u64>> {
-        self.blocking(move |c| LogStore::kv_set(c, "committed", &committed))
-            .await
-            .map_err(|e| StorageIOError::write(&e).into())
+        self.blocking(move |c| {
+            let b = enc(&committed)?;
+            c.write(&|conn| put_kv(conn, "committed", &b))
+        })
+        .await
+        .map_err(|e| StorageIOError::write(&e).into())
     }
 
     async fn read_committed(&mut self) -> Result<Option<LogId<u64>>, StorageError<u64>> {
@@ -212,22 +803,23 @@ impl RaftLogStorage<TypeConfig> for LogStore {
         I: IntoIterator<Item = Entry> + Send,
         I::IntoIter: Send,
     {
-        let rows: std::io::Result<Vec<(i64, Vec<u8>)>> = entries
+        let rows: io::Result<Vec<(i64, Vec<u8>)>> = entries
             .into_iter()
-            .map(|e| Ok((i64::try_from(e.log_id.index).map_err(io_err)?, enc(&e)?)))
+            .map(|e| Ok((sql_idx(e.log_id.index)?, enc(&e)?)))
             .collect();
         let res = self
             .blocking(move |c| {
                 let rows = rows?;
-                let tx = c.unchecked_transaction().map_err(io_err)?;
-                for (idx, data) in rows {
-                    tx.execute(
-                        "insert or replace into log(idx, data) values(?1, ?2)",
-                        params![idx, data],
-                    )
-                    .map_err(io_err)?;
-                }
-                tx.commit().map_err(io_err)
+                c.write(&|conn| {
+                    for (idx, data) in &rows {
+                        conn.execute(
+                            "insert or replace into log(idx, data, sum) values(?1, ?2, ?3)",
+                            params![idx, data, sum(data)],
+                        )
+                        .map_err(io_err)?;
+                    }
+                    Ok(())
+                })
             })
             .await;
         match res {
@@ -236,33 +828,37 @@ impl RaftLogStorage<TypeConfig> for LogStore {
                 Ok(())
             }
             Err(e) => {
-                callback.log_io_completed(Err(std::io::Error::other(e.to_string())));
+                callback.log_io_completed(Err(io::Error::other(e.to_string())));
                 Err(StorageIOError::write_logs(&e).into())
             }
         }
     }
 
     async fn truncate(&mut self, log_id: LogId<u64>) -> Result<(), StorageError<u64>> {
-        let idx = log_id.index as i64;
+        let idx = i64::try_from(log_id.index).unwrap_or(i64::MAX);
         self.blocking(move |c| {
-            c.execute("delete from log where idx >= ?1", params![idx])
-                .map_err(io_err)?;
-            Ok(())
+            c.write(&|conn| {
+                conn.execute("delete from log where idx >= ?1", params![idx])
+                    .map_err(io_err)?;
+                Ok(())
+            })
         })
         .await
         .map_err(|e| StorageIOError::write_logs(&e).into())
     }
 
     async fn purge(&mut self, log_id: LogId<u64>) -> Result<(), StorageError<u64>> {
-        let idx = log_id.index as i64;
+        let idx = i64::try_from(log_id.index).unwrap_or(i64::MAX);
         self.blocking(move |c| {
-            // The purged marker and the deletion in one transaction, so a crash cannot leave one
-            // without the other.
-            let tx = c.unchecked_transaction().map_err(io_err)?;
-            LogStore::kv_set(&tx, "purged", &log_id)?;
-            tx.execute("delete from log where idx <= ?1", params![idx])
-                .map_err(io_err)?;
-            tx.commit().map_err(io_err)
+            // the purged marker and the deletion in one transaction per copy, so a crash cannot
+            // leave one without the other
+            let b = enc(&log_id)?;
+            c.write(&|conn| {
+                put_kv(conn, "purged", &b)?;
+                conn.execute("delete from log where idx <= ?1", params![idx])
+                    .map_err(io_err)?;
+                Ok(())
+            })
         })
         .await
         .map_err(|e| StorageIOError::write_logs(&e).into())
@@ -368,7 +964,7 @@ mod tests {
         {
             let c = raw(&m);
             c.execute("delete from log where idx > 4", []).unwrap();
-            c.execute("update kv set value = x'01' where key = 'gen'", [])
+            c.execute("update kv set value = x'00' where key = 'gen'", [])
                 .unwrap();
             c.execute("update kv set sum = null where key = 'gen'", [])
                 .unwrap();
