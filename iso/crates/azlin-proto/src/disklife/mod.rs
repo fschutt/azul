@@ -13,6 +13,7 @@
 //!   which `azctl disk status` and the AzCtl "Servers & disks" page show.
 
 pub mod burnin;
+pub mod cdb;
 pub mod health;
 pub mod monitor;
 pub mod parse;
@@ -223,6 +224,9 @@ impl SignedRow {
 #[cfg(test)]
 #[path = "tests/burnin_tests.rs"]
 mod burnin_tests;
+#[cfg(test)]
+#[path = "tests/cdb_tests.rs"]
+mod cdb_tests;
 #[cfg(test)]
 #[path = "tests/life_tests.rs"]
 mod life_tests;
