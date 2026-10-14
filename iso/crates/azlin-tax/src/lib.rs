@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod assets;
 pub mod booking;
 pub mod country;
 pub mod datev;
@@ -23,6 +24,7 @@ pub mod money;
 pub mod project;
 pub mod rates;
 pub mod returns;
+pub mod skr04;
 pub mod tedb;
 pub mod threshold;
 
