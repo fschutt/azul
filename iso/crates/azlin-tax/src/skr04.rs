@@ -5,6 +5,8 @@
 //! carries its VAT in the account itself, so a DATEV booking on it takes no tax key. Only the
 //! accounts the books use are listed; the rest of the chart stays DATEV's.
 
+use serde::Serialize;
+
 // ---- fixed assets ----
 
 /// EDV-Software.
@@ -176,6 +178,262 @@ pub const TRADE_TAX: &str = "7610";
 
 /// Saldenvorträge, Sachkonten: the other side of the opening balance.
 pub const OPENING: &str = "9000";
+
+/// How an account carries VAT by itself (DATEV's automatic accounts): a booking on it is gross
+/// (or net for the reverse charge) and takes no tax key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Auto {
+    /// An ordinary account: the booking says its VAT.
+    No,
+    /// AM: revenue with 19 % VAT in it.
+    Revenue19,
+    /// AM: revenue without German VAT (taxable abroad, or reverse-charged by the buyer).
+    RevenueNoVat,
+    /// AV: a purchase with 19 % input VAT in it.
+    Purchase19,
+    /// AV: a § 13b or intra-EU purchase: 19 % owed and deducted.
+    ReverseCharge19,
+}
+
+/// One account of the chart: its number, DATEV's name, and whether it is automatic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Account {
+    pub number: &'static str,
+    pub name: &'static str,
+    pub auto: Auto,
+}
+
+const fn acct(number: &'static str, name: &'static str, auto: Auto) -> Account {
+    Account { number, name, auto }
+}
+
+/// The accounts the books use, with DATEV's names (SKR 04, 2026).
+pub const CHART: &[Account] = &[
+    acct(SOFTWARE, "EDV-Software", Auto::No),
+    acct(GWG, "Geringwertige Wirtschaftsgüter", Auto::No),
+    acct(POOL, "Wirtschaftsgüter (Sammelposten)", Auto::No),
+    acct(EQUIPMENT, "Sonstige Betriebs- und Geschäftsausstattung", Auto::No),
+    acct(RECEIVABLES, "Forderungen aus Lieferungen und Leistungen", Auto::No),
+    acct(INPUT_VAT_7, "Abziehbare Vorsteuer 7 %", Auto::No),
+    acct(INPUT_VAT_EU_GOODS, "Abziehbare Vorsteuer aus innergemeinschaftlichem Erwerb 19 %", Auto::No),
+    acct(INPUT_VAT_19, "Abziehbare Vorsteuer 19 %", Auto::No),
+    acct(INPUT_VAT_13B, "Abziehbare Vorsteuer nach § 13b UStG 19 %", Auto::No),
+    acct(CLEARING, "Geldtransit", Auto::No),
+    acct(CASH, "Kasse", Auto::No),
+    acct(BANK, "Bank", Auto::No),
+    acct(SUBSCRIBED_CAPITAL, "Gezeichnetes Kapital", Auto::No),
+    acct(CAPITAL_RESERVE, "Kapitalrücklage", Auto::No),
+    acct(LEGAL_RESERVE, "Gesetzliche Rücklage", Auto::No),
+    acct(PROFIT_CARRIED, "Gewinnvortrag vor Verwendung", Auto::No),
+    acct(LOSS_CARRIED, "Verlustvortrag vor Verwendung", Auto::No),
+    acct(TAX_PROVISIONS, "Steuerrückstellungen", Auto::No),
+    acct(TRADE_TAX_PROVISION, "Gewerbesteuerrückstellung nach § 4 Abs. 5b EStG", Auto::No),
+    acct(CORP_TAX_PROVISION, "Körperschaftsteuerrückstellung", Auto::No),
+    acct(OTHER_PROVISIONS, "Sonstige Rückstellungen", Auto::No),
+    acct(CLOSING_COST_PROVISION, "Rückstellungen für Abschluss- und Prüfungskosten", Auto::No),
+    acct(PAYABLES, "Verbindlichkeiten aus Lieferungen und Leistungen", Auto::No),
+    acct(OTHER_LIABILITIES, "Sonstige Verbindlichkeiten", Auto::No),
+    acct(SHAREHOLDER_LIABILITIES, "Verbindlichkeiten gegenüber Gesellschaftern", Auto::No),
+    acct(OUTPUT_VAT_7, "Umsatzsteuer 7 %", Auto::No),
+    acct(OUTPUT_VAT_EU_GOODS, "Umsatzsteuer aus innergemeinschaftlichem Erwerb 19 %", Auto::No),
+    acct(OUTPUT_VAT_19, "Umsatzsteuer 19 %", Auto::No),
+    acct(
+        OUTPUT_VAT_OSS,
+        "Umsatzsteuer aus im anderen EU-Land steuerpflichtigen sonstigen Leistungen/Werklieferungen",
+        Auto::No,
+    ),
+    acct(VAT_PREPAYMENTS, "Umsatzsteuer-Vorauszahlungen", Auto::No),
+    acct(OUTPUT_VAT_13B, "Umsatzsteuer nach § 13b UStG 19 %", Auto::No),
+    acct(
+        REVENUE_OSS,
+        "Erlöse aus im anderen EU-Land steuerpflichtigen elektronischen Dienstleistungen",
+        Auto::No,
+    ),
+    acct(
+        REVENUE_REVERSE_CHARGE,
+        "Erlöse aus im anderen EU-Land steuerpflichtigen sonstigen Leistungen, für die der Leistungsempfänger die Umsatzsteuer schuldet",
+        Auto::RevenueNoVat,
+    ),
+    acct(
+        REVENUE_NON_EU,
+        "Erlöse aus im Drittland steuerbaren Leistungen, im Inland nicht steuerbare Umsätze",
+        Auto::RevenueNoVat,
+    ),
+    acct(REVENUE_19, "Erlöse 19 % USt", Auto::Revenue19),
+    acct(OTHER_INCOME, "Sonstige betriebliche Erträge", Auto::No),
+    acct(
+        ASSET_SALE_GAIN,
+        "Erlöse aus Verkäufen Sachanlagevermögen 19 % USt (bei Buchgewinn)",
+        Auto::Revenue19,
+    ),
+    acct(ASSET_OUT_GAIN, "Anlagenabgänge Sachanlagen (Restbuchwert bei Buchgewinn)", Auto::No),
+    acct(EU_GOODS_19, "Innergemeinschaftlicher Erwerb 19 % Vorsteuer und 19 % Umsatzsteuer", Auto::ReverseCharge19),
+    acct(SERVICES, "Fremdleistungen", Auto::No),
+    acct(SERVICES_19, "Fremdleistungen 19 % Vorsteuer", Auto::Purchase19),
+    acct(
+        SERVICES_EU_13B,
+        "Sonstige Leistungen eines im anderen EU-Land ansässigen Unternehmers 19 % Vorsteuer und 19 % Umsatzsteuer",
+        Auto::ReverseCharge19,
+    ),
+    acct(
+        SERVICES_FOREIGN_13B,
+        "Leistungen eines im Ausland ansässigen Unternehmers 19 % Vorsteuer und 19 % Umsatzsteuer",
+        Auto::ReverseCharge19,
+    ),
+    acct(DEPRECIATION, "Abschreibungen auf Sachanlagen", Auto::No),
+    acct(DEPRECIATION_GWG, "Sofortabschreibungen geringwertiger Wirtschaftsgüter", Auto::No),
+    acct(DEPRECIATION_POOL, "Abschreibungen auf den Sammelposten Wirtschaftsgüter", Auto::No),
+    acct(OTHER_EXPENSES, "Sonstige betriebliche Aufwendungen", Auto::No),
+    acct(INSURANCE, "Versicherungen", Auto::No),
+    acct(DUES, "Beiträge", Auto::No),
+    acct(LEVIES, "Sonstige Abgaben", Auto::No),
+    acct(
+        REPAIRS,
+        "Reparaturen und Instandhaltung von anderen Anlagen und Betriebs- und Geschäftsausstattung",
+        Auto::No,
+    ),
+    acct(MAINTENANCE, "Wartungskosten für Hard- und Software", Auto::No),
+    acct(ADVERTISING, "Werbekosten", Auto::No),
+    acct(INTERNET, "Internetkosten", Auto::No),
+    acct(OFFICE, "Bürobedarf", Auto::No),
+    acct(LEGAL, "Rechts- und Beratungskosten", Auto::No),
+    acct(CLOSING_COSTS, "Abschluss- und Prüfungskosten", Auto::No),
+    acct(BOOKKEEPING, "Buchführungskosten", Auto::No),
+    acct(RENT_EQUIPMENT, "Mieten für Einrichtungen (bewegliche Wirtschaftsgüter)", Auto::No),
+    acct(
+        LICENCES,
+        "Aufwendungen für die zeitlich befristete Überlassung von Rechten (Lizenzen, Konzessionen)",
+        Auto::No,
+    ),
+    acct(BANK_FEES, "Nebenkosten des Geldverkehrs", Auto::No),
+    acct(NON_DEDUCTIBLE_VAT, "Nicht abziehbare Vorsteuer", Auto::No),
+    acct(
+        ASSET_SALE_LOSS,
+        "Erlöse aus Verkäufen Sachanlagevermögen 19 % USt (bei Buchverlust)",
+        Auto::Revenue19,
+    ),
+    acct(ASSET_OUT_LOSS, "Anlagenabgänge Sachanlagen (Restbuchwert bei Buchverlust)", Auto::No),
+    acct(INTEREST_INCOME, "Sonstige Zinsen und ähnliche Erträge", Auto::No),
+    acct(INTEREST_EXPENSE, "Zinsen und ähnliche Aufwendungen", Auto::No),
+    acct(CORP_TAX, "Körperschaftsteuer", Auto::No),
+    acct(SOLIDARITY, "Solidaritätszuschlag", Auto::No),
+    acct(TRADE_TAX, "Gewerbesteuer", Auto::No),
+    acct(OPENING, "Saldenvorträge, Sachkonten", Auto::No),
+];
+
+/// The chart's entry for `number`.
+#[must_use]
+pub fn account(number: &str) -> Option<&'static Account> {
+    CHART.iter().find(|a| a.number == number)
+}
+
+/// DATEV's name of `number`, or "Konto <number>" for one the chart does not list.
+#[must_use]
+pub fn name(number: &str) -> String {
+    account(number).map_or_else(|| format!("Konto {number}"), |a| a.name.to_string())
+}
+
+/// Whether a booking on `number` takes no tax key (DATEV's AM / AV accounts).
+#[must_use]
+pub fn automatic(number: &str) -> bool {
+    account(number).is_some_and(|a| a.auto != Auto::No)
+}
+
+/// Where an account's balance goes in the annual statements. SKR 04 is ordered like the balance
+/// sheet and the income statement (Abschlussgliederungsprinzip), so the number's range decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Section {
+    // balance sheet, assets
+    IntangibleAssets,
+    TangibleAssets,
+    FinancialAssets,
+    Inventory,
+    TradeReceivables,
+    OtherAssets,
+    Securities,
+    Cash,
+    PrepaidExpenses,
+    // balance sheet, equity and liabilities
+    Equity,
+    Provisions,
+    Liabilities,
+    DeferredIncome,
+    // income statement
+    Revenue,
+    OtherIncome,
+    Material,
+    Personnel,
+    Depreciation,
+    OtherExpenses,
+    FinancialIncome,
+    FinancialExpenses,
+    IncomeTaxes,
+    OtherTaxes,
+    // neither: opening balances and statistics
+    Statistical,
+}
+
+impl Section {
+    /// Whether the section belongs to the balance sheet (else the income statement or neither).
+    #[must_use]
+    pub fn balance_sheet(self) -> bool {
+        self <= Section::DeferredIncome
+    }
+
+    /// Whether the section belongs to the income statement.
+    #[must_use]
+    pub fn income_statement(self) -> bool {
+        self >= Section::Revenue && self <= Section::OtherTaxes
+    }
+}
+
+/// The section of `number` (four digits), by SKR 04's ranges; `None` for anything else.
+#[must_use]
+pub fn section(number: &str) -> Option<Section> {
+    if number.len() != 4 {
+        return None;
+    }
+    let n: u32 = number.parse().ok()?;
+    Some(match n {
+        0..=99 => Section::OtherAssets,
+        100..=199 => Section::IntangibleAssets,
+        200..=899 => Section::TangibleAssets,
+        900..=999 => Section::FinancialAssets,
+        1000..=1199 => Section::Inventory,
+        1200..=1299 => Section::TradeReceivables,
+        1300..=1499 => Section::OtherAssets,
+        1500..=1599 => Section::Securities,
+        1600..=1899 => Section::Cash,
+        1900..=1999 => Section::PrepaidExpenses,
+        2000..=2999 => Section::Equity,
+        3000..=3099 => Section::Provisions,
+        3100..=3899 => Section::Liabilities,
+        3900..=3999 => Section::DeferredIncome,
+        4000..=4799 => Section::Revenue,
+        4800..=4999 => Section::OtherIncome,
+        5000..=5999 => Section::Material,
+        6000..=6199 => Section::Personnel,
+        6200..=6299 => Section::Depreciation,
+        6300..=6999 => Section::OtherExpenses,
+        7000..=7299 => Section::FinancialIncome,
+        7300..=7599 => Section::FinancialExpenses,
+        7600..=7649 => Section::IncomeTaxes,
+        7650..=7699 => Section::OtherTaxes,
+        _ => Section::Statistical,
+    })
+}
+
+/// Whether `number` is a VAT account (input VAT, VAT owed, the prepayments): the balance sheet
+/// nets them into one receivable or one liability.
+#[must_use]
+pub fn vat_account(number: &str) -> bool {
+    let Ok(n) = number.parse::<u32>() else {
+        return false;
+    };
+    (1400..=1439).contains(&n) || (3800..=3869).contains(&n)
+}
 
 #[cfg(test)]
 #[path = "tests/skr04_tests.rs"]
