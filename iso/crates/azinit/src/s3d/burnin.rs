@@ -1116,6 +1116,22 @@ pub fn read_marker(dir: &Path) -> Result<Option<Marker>, String> {
     }
 }
 
+/// Why the disk mounted at `dir` may take no shards on this node (`node_id`, its key
+/// `sign_pubkey`): no marker, an unreadable one, or one that is not this node's passed run for
+/// the disk's `tag`. None when the marker counts.
+pub fn marker_refusal(dir: &Path, node_id: u64, tag: &str, sign_pubkey: &str) -> Option<String> {
+    match read_marker(dir) {
+        Ok(Some(m)) => m
+            .check(node_id, tag, sign_pubkey)
+            .err()
+            .map(|e| format!("its burn-in marker does not count: {e}")),
+        Ok(None) => Some(
+            "this node has not burned it in (no burn-in marker): run `azctl disk burnin`".into(),
+        ),
+        Err(e) => Some(format!("its burn-in marker cannot be read: {e}")),
+    }
+}
+
 /// The records on the disk at `dir` that wait for Turso, with their files.
 pub fn pending_records(dir: &Path) -> Vec<(PathBuf, RunRecord)> {
     let Ok(rd) = std::fs::read_dir(dir.join(BURNIN_DIR)) else {

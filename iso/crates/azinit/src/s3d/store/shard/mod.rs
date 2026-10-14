@@ -228,6 +228,13 @@ pub struct ShardDisk {
     opened: Opened,
     /// Where the index file is (on the SSD when the server has one).
     index_path: PathBuf,
+    /// The disk's mount point, where its burn-in marker lies.
+    dir: PathBuf,
+    /// The disk's tag in the map, which its marker must name.
+    tag: String,
+    /// Why the disk takes no shards (see [`BurnInGate`]); None when it may. Set when the store
+    /// opens the disk and on [`ShardStore::recheck_burnin`].
+    burnin: RwLock<Option<String>>,
 }
 
 impl ShardDisk {
@@ -317,7 +324,32 @@ impl ShardDisk {
             index_on_hdd,
             opened,
             index_path,
+            dir: spec.dir.clone(),
+            tag: spec.tag.clone(),
+            burnin: RwLock::new(Some("the burn-in marker was not checked yet".into())),
         })
+    }
+
+    fn burnin_refusal(&self) -> Option<String> {
+        self.burnin
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Checks the disk's marker against `gate` and keeps the answer.
+    fn check_burnin(&self, gate: BurnInGate, sign_pubkey: &str) -> Option<String> {
+        let refusal = match gate {
+            BurnInGate::Off => None,
+            BurnInGate::Closed => {
+                Some("the shard store does not know this node's id, so no disk takes shards".into())
+            }
+            BurnInGate::Node(node) => {
+                crate::s3d::burnin::marker_refusal(&self.dir, node, &self.tag, sign_pubkey)
+            }
+        };
+        *self.burnin.write().unwrap_or_else(|p| p.into_inner()) = refusal.clone();
+        refusal
     }
 
     /// Hands a job to the writer thread.
@@ -382,7 +414,7 @@ impl ShardDisk {
             index_on_hdd: self.index_on_hdd,
             opened: self.opened,
             read: self.reader.stats(),
-            burnin: None,
+            burnin: self.burnin_refusal(),
         }
     }
 }
@@ -507,9 +539,13 @@ impl ShardStore {
     ) -> io::Result<ShardStore> {
         let mut disks = BTreeMap::new();
         let mut errors = Vec::new();
+        let sign_pubkey = azlin_proto::b64(key.verifying_key().as_bytes());
         for spec in &specs {
             match ShardDisk::open(spec, &cfg, faults.clone()) {
                 Ok(d) => {
+                    if let Some(why) = d.check_burnin(cfg.burnin, &sign_pubkey) {
+                        log::warn!(target: "azlin::shard_disk", "map disk {} ({}) takes no shards: {why}", spec.id, d.label);
+                    }
                     disks.insert(spec.id, Arc::new(d));
                 }
                 Err(e) => {
@@ -581,6 +617,9 @@ impl ShardStore {
     /// shard is synced. A repeat of a stored shard with the same bytes gets the receipt again.
     pub async fn put(&self, req: &PutShard, payload: Bytes) -> Result<Receipt, PutError> {
         let disk = self.disk(req.disk).ok_or(PutError::UnknownDisk)?;
+        if let Some(why) = disk.burnin_refusal() {
+            return Err(PutError::NotBurnedIn(why));
+        }
         if let Some(e) = self.faults.refused_write() {
             return Err(PutError::Busy(e.to_string()));
         }
@@ -834,29 +873,45 @@ impl ShardStore {
 
     /// Why disk `id` takes no shards (no valid burn-in marker of this node); None when it may.
     pub fn burnin_refusal(&self, id: u32) -> Option<String> {
-        let _ = id;
-        None
+        match self.disk(id) {
+            Some(d) => d.burnin_refusal(),
+            None => Some("no such disk on this server".into()),
+        }
     }
 
     /// Reads disk `id`'s burn-in marker again (a burn-in passed, or a new one removed it) and
     /// returns the refusal that holds now.
     pub fn recheck_burnin(&self, id: u32) -> Option<String> {
-        let _ = id;
-        None
+        let Some(d) = self.disk(id) else {
+            return Some("no such disk on this server".into());
+        };
+        let sign_pubkey = azlin_proto::b64(self.key.verifying_key().as_bytes());
+        d.check_burnin(self.cfg.burnin, &sign_pubkey)
     }
 
     /// Bytes of live shards on disk `id`: what a drain must still move before the disk is empty.
     pub async fn live_bytes(&self, id: u32) -> io::Result<u64> {
-        let _ = id;
-        Ok(0)
+        let d = self
+            .disk(id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        d.on_index(|ix| {
+            Ok(ix
+                .volumes()?
+                .iter()
+                .fold(0u64, |sum, v| sum.saturating_add(v.live)))
+        })
+        .await
     }
 
     /// Stops serving disk `id` (its writer and readers end once the last request on it is
     /// answered); false when it was not open. A drained disk that goes out, or one a burn-in
     /// wipes, is closed first.
     pub fn close(&self, id: u32) -> bool {
-        let _ = id;
-        false
+        self.disks
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&id)
+            .is_some()
     }
 
     pub fn stats(&self) -> Vec<DiskStats> {

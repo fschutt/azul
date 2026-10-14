@@ -180,6 +180,11 @@ async fn place(
     Ok(match svc.store.put(req, payload).await {
         Ok(receipt) => PutReply::Stored(receipt),
         Err(PutError::UnknownDisk) => PutReply::NotCandidate,
+        // a disk this node never burned in is no candidate, whatever the caller's map says
+        Err(PutError::NotBurnedIn(why)) => {
+            log::debug!(target: "azlin::shards", "a shard for map disk {} refused: {why}", req.disk);
+            PutReply::NotCandidate
+        }
         Err(PutError::Full) => PutReply::Full,
         Err(PutError::Busy(why)) => PutReply::Busy(why),
         Err(PutError::Conflict(blake3)) => PutReply::Conflict { blake3 },
