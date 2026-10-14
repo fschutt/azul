@@ -204,3 +204,28 @@ async fn admin_server(state: Arc<State>, addr: SocketAddr) {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pool_replaced_at_runtime_is_the_one_traffic_goes_to() {
+        // a node replaced in its slot: the balancer sends to the newcomer, never to the old
+        // address, and the test switches of the old list (by position) are gone with it
+        let state = State::new(vec!["127.0.0.1:9001".into(), "127.0.0.1:9003".into()]);
+        state.forced_down.write().unwrap().insert(0);
+        state.healthy.write().unwrap().extend([0, 1]);
+        assert_eq!(state.pick().as_deref(), Some("127.0.0.1:9003"));
+        state
+            .set_backends(vec!["127.0.0.1:9001".into(), "127.0.0.1:9004".into()])
+            .unwrap();
+        assert_eq!(state.status()["backends"][1], "127.0.0.1:9004");
+        assert!(state.forced_down.read().unwrap().is_empty());
+        assert_eq!(state.pick(), None, "nothing is healthy before the next health pass");
+        state.healthy.write().unwrap().extend([0, 1]);
+        let picked: HashSet<String> = (0..4).filter_map(|_| state.pick()).collect();
+        assert!(picked.contains("127.0.0.1:9004") && !picked.contains("127.0.0.1:9003"));
+        assert!(state.set_backends(vec![]).is_err(), "a pool keeps a backend");
+    }
+}
