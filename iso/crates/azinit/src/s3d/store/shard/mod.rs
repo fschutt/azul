@@ -778,8 +778,24 @@ impl ShardStore {
         key: &ShardKey,
         blake3: Option<[u8; 32]>,
     ) -> io::Result<bool> {
-        let _ = (disk, key, blake3);
-        Ok(false)
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        let permit = d
+            .take_budget(1, self.cfg.queue_wait)
+            .await
+            .map_err(io::Error::other)?;
+        let (reply, answer) = oneshot::channel();
+        d.send(Job::Forget {
+            key: *key,
+            blake3,
+            permit,
+            reply,
+        })
+        .map_err(io::Error::other)?;
+        answer
+            .await
+            .map_err(|_| io::Error::other("the disk's writer stopped"))?
     }
 
     /// Asks the kernel to read the shard under `key` into the page cache now: an object read

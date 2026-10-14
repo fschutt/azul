@@ -290,9 +290,111 @@ pub async fn step(
     disk: DiskId,
     now: i64,
 ) -> io::Result<Step> {
-        let _ = (store, state, budgets, disk, now);
-    Ok(Step::default())
+    let (shard_dir, index_path) = store
+        .paths(disk)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+    let mut s = state.get(disk, &shard_dir);
+    match state.take_request(disk) {
+        Some(true) => {
+            s.deep_started_at = None;
+            s.deep_done_at = None;
+        }
+        Some(false) => {
+            s.light_volume = 0;
+            s.light_started_at = None;
+        }
+        None => {}
     }
+    let sealed: Vec<(u32, u64)> = store
+        .volumes(disk)
+        .await?
+        .into_iter()
+        .filter(|v| v.sealed)
+        .map(|v| (v.id, v.bytes))
+        .collect();
+    let deep = s.deep_due(now);
+    if deep && s.deep_started_at.is_none() {
+        s.deep_started_at = Some(now);
+        s.deep_volume = 0;
+        s.deep_bytes_done = 0;
+        s.deep_bytes_total = sealed.iter().map(|(_, b)| *b).sum();
+    }
+    if !deep && s.light_started_at.is_none() {
+        s.light_started_at = Some(now);
+    }
+    let after = if deep { s.deep_volume } else { s.light_volume };
+    let next = sealed.iter().find(|(v, _)| *v > after).copied();
+    let mut out = Step {
+        deep,
+        ..Step::default()
+    };
+    let Some((volume, bytes)) = next else {
+        // the round is over: none of the sealed volumes is after the last one checked
+        if deep {
+            s.deep_started_at = None;
+            s.deep_done_at = Some(now);
+            log::info!(target: "azlin::scrub", "disk {disk}: the deep scrub ended");
+        } else {
+            s.light_volume = 0;
+            s.light_started_at = None;
+            s.light_done_at = Some(now);
+        }
+        state.put(disk, &shard_dir, s);
+        return Ok(out);
+    };
+    out.volume = Some(volume);
+    let icfg = IndexConfig {
+        ram_cached: false,
+        ..store.config().index
+    };
+    let (dir, ix, b) = (shard_dir.clone(), index_path.clone(), budgets.clone());
+    let (needles, findings) = tokio::task::spawn_blocking(move || {
+        if deep {
+            deep_volume(&dir, &ix, icfg, disk, volume, &b)
+        } else {
+            light_volume(&dir, &ix, icfg, disk, volume, &b)
+        }
+    })
+    .await
+    .map_err(io::Error::other)??;
+    out.needles = needles;
+    for f in &findings {
+        match store.forget(disk, &f.key, Some(f.blake3)).await {
+            Ok(true) => out.forgotten = out.forgotten.saturating_add(1),
+            Ok(false) => {}
+            Err(e) => crate::event!(
+                log::Level::Error,
+                "scrub",
+                "disk {disk}: a bad shard of group {} could not be taken out: {e}",
+                f.key.pg
+            ),
+        }
+    }
+    if let Some(f) = findings.first() {
+        crate::event!(
+            log::Level::Warn,
+            "scrub_finding",
+            "disk {disk} v{volume:08x}: the {} scrub found {} bad shards ({} taken out to be \
+             rebuilt), the first in group {} at {}: {}",
+            if deep { "deep" } else { "light" },
+            findings.len(),
+            out.forgotten,
+            f.key.pg,
+            f.offset,
+            f.what
+        );
+    }
+    out.findings = findings;
+    s.findings = s.findings.saturating_add(out.findings.len() as u64);
+    if deep {
+        s.deep_volume = volume;
+        s.deep_bytes_done = s.deep_bytes_done.saturating_add(bytes);
+    } else {
+        s.light_volume = volume;
+    }
+    state.put(disk, &shard_dir, s);
+    Ok(out)
+}
 
 #[cfg(test)]
 #[path = "scrub_tests.rs"]
