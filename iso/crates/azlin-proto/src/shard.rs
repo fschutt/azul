@@ -95,7 +95,14 @@ impl PutReply {
     /// for a disk that is no candidate, 507 for a full disk, 503 for busy, 412 for other bytes
     /// under the same chunk and position.
     pub fn status(&self) -> u16 {
-        0
+        match self {
+            PutReply::Stored(_) => 200,
+            PutReply::StaleMap { .. } => 409,
+            PutReply::NotCandidate => 421,
+            PutReply::Full => 507,
+            PutReply::Busy(_) => 503,
+            PutReply::Conflict { .. } => 412,
+        }
     }
 }
 
@@ -226,26 +233,59 @@ pub struct PgDigest {
 impl PgDigest {
     /// Counts one more live shard of `chunk`.
     pub fn add(&mut self, chunk: &[u8; 16]) {
-        let _ = chunk;
+        let h = blake3::hash(chunk);
+        let mut carry = 0u16;
+        for (d, b) in self.digest.iter_mut().zip(h.as_bytes()) {
+            let sum = u16::from(*d) + u16::from(*b) + carry;
+            *d = (sum & 0xff) as u8;
+            carry = sum >> 8;
+        }
+        // the carry out of the top byte is dropped: the sum is mod 2^256
+        self.shards = self.shards.saturating_add(1);
     }
 
     /// Takes one live shard of `chunk` away again (it was deleted or moved).
     pub fn remove(&mut self, chunk: &[u8; 16]) {
-        let _ = chunk;
+        let h = blake3::hash(chunk);
+        let mut borrow = 0i16;
+        for (d, b) in self.digest.iter_mut().zip(h.as_bytes()) {
+            let diff = i16::from(*d) - i16::from(*b) - borrow;
+            borrow = i16::from(diff < 0);
+            *d = (diff + 256 * borrow) as u8;
+        }
+        // a borrow out of the top byte wraps, as the sum does
+        self.shards = self.shards.saturating_sub(1);
     }
 }
 
 /// A body of a 4-byte big-endian head length, the postcard head, then the payload.
 pub fn frame<T: Serialize>(head: &T, payload: &[u8]) -> Vec<u8> {
-    let _ = (head, payload);
-    Vec::new()
+    let head = crate::rpc::encode(head);
+    let mut out = Vec::with_capacity(4 + head.len() + payload.len());
+    // heads are a few hundred bytes, far below u32::MAX
+    out.extend_from_slice(&(head.len() as u32).to_be_bytes());
+    out.extend_from_slice(&head);
+    out.extend_from_slice(payload);
+    out
 }
 
 /// Splits a framed body: its head bytes and where its payload starts. A body too short for its
 /// head, or a head longer than [`MAX_HEAD`], is refused.
 pub fn unframe(body: &[u8]) -> Result<(&[u8], usize), String> {
-    let _ = body;
-    Err("not framed".into())
+    let len = body
+        .get(..4)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .map(u32::from_be_bytes)
+        .ok_or("the body is shorter than its head's length")?;
+    let len = usize::try_from(len).map_err(|_| "the head is too long")?;
+    if len > MAX_HEAD {
+        return Err(format!("a head of {len} bytes, more than {MAX_HEAD}"));
+    }
+    let end = 4 + len;
+    let head = body
+        .get(4..end)
+        .ok_or_else(|| format!("a head of {len} bytes in a body of {}", body.len()))?;
+    Ok((head, end))
 }
 
 #[cfg(test)]
