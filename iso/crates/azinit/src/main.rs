@@ -1,5 +1,5 @@
 //! `azinit`: the image binary.
-//! 
+//!
 //! - PID 1 runs `init`
 //! - `azinit s3d ...` is the S3 server it supervises
 //! - azinit logship` its log shipper

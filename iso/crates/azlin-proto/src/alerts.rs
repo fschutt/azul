@@ -687,7 +687,8 @@ pub fn todo(class: Class, node: Option<i64>, block: Option<i64>) -> String {
 
 fn fill(text: &str, node: Option<i64>, block: Option<i64>) -> String {
     let id = |v: Option<i64>| v.map(|i| i.to_string()).unwrap_or_else(|| "unknown".into());
-    text.replace("{node}", &id(node)).replace("{block}", &id(block))
+    text.replace("{node}", &id(node))
+        .replace("{block}", &id(block))
 }
 
 /// What a node reports about itself besides the heartbeat (`node_status.conditions`, JSON): when
@@ -1019,8 +1020,7 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     // a node that serves an expired certificate pages its block whatever tls_certs says
     let served_expired = f.nodes.iter().any(|n| {
         n.block_id == b.id
-            && n
-                .tls_expired_at
+            && n.tls_expired_at
                 .is_some_and(|t| now.saturating_sub(t) < TLS_EXPIRED_WINDOW_SECS)
     });
     let left = b.cert_not_after.map(|t| t.saturating_sub(now));
@@ -1134,8 +1134,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     if within(n.piece_lost_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::ChunksLost));
     }
-    if n
-        .token_until
+    if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)
     {
         out.push(alert(Class::NodeTokenEnding));
@@ -1152,13 +1151,13 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
 fn service_alerts(f: &Facts) -> Vec<Alert> {
     let now = f.now;
     let s = &f.service;
-    let ending = |t: Option<i64>| t.is_some_and(|t| t.saturating_sub(now) < SERVICE_TOKEN_WARN_SECS);
+    let ending =
+        |t: Option<i64>| t.is_some_and(|t| t.saturating_sub(now) < SERVICE_TOKEN_WARN_SECS);
     let mut out = Vec::new();
     if s.server_errors > 0 {
         out.push(Alert::plain(Class::TokenServerErrors));
     }
-    if s
-        .token_server_tick_at
+    if s.token_server_tick_at
         .is_some_and(|t| now.saturating_sub(t) >= TOKEN_SERVER_STALLED_SECS)
     {
         out.push(Alert::plain(Class::TokenServerStalled));
@@ -1204,8 +1203,13 @@ pub enum Step {
     /// A new page for an alert without an open one.
     Open(Alert),
     /// The condition of page `id` went away (`Some`: since when) or came back (`None`).
-    Clearing { id: i64, since: Option<i64> },
-    Resolve { id: i64 },
+    Clearing {
+        id: i64,
+        since: Option<i64>,
+    },
+    Resolve {
+        id: i64,
+    },
 }
 
 /// The changes that bring the open pages in line with `wanted` at `now`. `rows` holds the open
@@ -1364,7 +1368,10 @@ pub fn due_notices(rows: &[PageRow], mutes: &[Mute], now: i64, last_more_at: Opt
                 if last.is_some_and(|t| now.saturating_sub(t) < rule.dedup_secs) {
                     continue;
                 }
-                due.push(((rule.severity, false, r.opened_at, r.id), notice(r, class, false)));
+                due.push((
+                    (rule.severity, false, r.opened_at, r.id),
+                    notice(r, class, false),
+                ));
             }
             // an all-clear only for a page whose opening went out, and not days late; a mute
             // does not hold it back (it says a known problem ended)
@@ -1374,7 +1381,10 @@ pub fn due_notices(rows: &[PageRow], mutes: &[Mute], now: i64, last_more_at: Opt
                     && !rule.cleared.is_empty()
                     && now.saturating_sub(resolved) < RESOLVED_NOTICE_SECS =>
             {
-                due.push(((rule.severity, true, resolved, r.id), notice(r, class, true)));
+                due.push((
+                    (rule.severity, true, resolved, r.id),
+                    notice(r, class, true),
+                ));
             }
             _ => {}
         }
@@ -1392,7 +1402,8 @@ pub fn due_notices(rows: &[PageRow], mutes: &[Mute], now: i64, last_more_at: Opt
     let room = MAX_NOTICES_PER_RUN.min(MAX_NOTICES_PER_HOUR.saturating_sub(sent_last_hour));
     let held = due.len().saturating_sub(room);
     let mut notices: Vec<Notice> = due.into_iter().take(room).map(|(_, n)| n).collect();
-    let more_due = last_more_at.is_none_or(|t| now.saturating_sub(t) >= Class::More.rule().dedup_secs);
+    let more_due =
+        last_more_at.is_none_or(|t| now.saturating_sub(t) >= Class::More.rule().dedup_secs);
     if held > 0 && more_due {
         notices.push(Notice::opening(None, &Alert::plain(Class::More)));
     }

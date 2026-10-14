@@ -100,8 +100,12 @@ pub async fn forget(
         anyhow::bail!("not forgotten");
     }
     ctl.node_config_set(&f.key(), &f.value()).await?;
-    ctl.rollout_log("ctl", "dns-forget", Some(&format!("{} {}", f.key(), f.value())))
-        .await?;
+    ctl.rollout_log(
+        "ctl",
+        "dns-forget",
+        Some(&format!("{} {}", f.key(), f.value())),
+    )
+    .await?;
     a.finish(json!({ "name": f.name, "nodes": f.nodes, "at": f.at }));
     Ok(a)
 }
@@ -184,9 +188,8 @@ pub fn stale_rows(status: &Value) -> Vec<StaleRow> {
 pub async fn stale(ops: &Ops, only: Option<&str>) -> anyhow::Result<StaleDoc> {
     let all = ops.ctl.nodes(None).await?;
     let nodes: Vec<&Node> = match only {
-        Some(which) => vec![find_node(&all, which).ok_or_else(|| {
-            out::err(out::NOT_FOUND, format!("no node {which} in Turso"))
-        })?],
+        Some(which) => vec![find_node(&all, which)
+            .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {which} in Turso")))?],
         None => all.iter().collect(),
     };
     let mut out_nodes = Vec::new();
@@ -266,8 +269,7 @@ pub fn stale_text(d: &StaleDoc) -> String {
 pub fn find_node<'a>(nodes: &'a [Node], which: &str) -> Option<&'a Node> {
     let which = which.trim();
     nodes.iter().find(|n| {
-        n.name.eq_ignore_ascii_case(which)
-            || which.parse::<i64>().is_ok_and(|id| id == n.id)
+        n.name.eq_ignore_ascii_case(which) || which.parse::<i64>().is_ok_and(|id| id == n.id)
     })
 }
 
@@ -298,7 +300,10 @@ pub fn vswitch_address(subnet: &str, id: i64) -> Result<String, String> {
         .ok()
         .filter(|h| *h >= 1 && *h < hosts)
         .ok_or_else(|| format!("node id {id} is no host of {subnet}: give its --address"))?;
-    Ok(format!("{}/{prefix}", std::net::Ipv4Addr::from(base | host)))
+    Ok(format!(
+        "{}/{prefix}",
+        std::net::Ipv4Addr::from(base | host)
+    ))
 }
 
 /// One step of `vswitch set`, in order.
@@ -313,7 +318,11 @@ pub enum VswitchStep {
     /// Wait until the node reports its VLAN up.
     WaitUp { node: String },
     /// The signed row `vswitch_addr:<id>` (empty: off).
-    Row { node: String, key: String, value: String },
+    Row {
+        node: String,
+        key: String,
+        value: String,
+    },
 }
 
 /// The steps for `nodes`: on (`vlan` Some) every node's section first, then the waits, then the
@@ -325,7 +334,12 @@ pub fn vswitch_steps(
     vlan: Option<(u16, u16)>,
     addresses: &[(i64, String)],
 ) -> Vec<VswitchStep> {
-    let addr_of = |id: i64| addresses.iter().find(|(i, _)| *i == id).map(|(_, a)| a.clone());
+    let addr_of = |id: i64| {
+        addresses
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, a)| a.clone())
+    };
     let mut out = Vec::new();
     match vlan {
         Some((vlan_id, mtu)) => {
@@ -470,9 +484,7 @@ pub async fn vswitch_status(ops: &Ops, block: Option<&str>) -> anyhow::Result<Vs
             .and_then(|t| serde_json::from_str::<Value>(&t).ok());
         out.push(vswitch_row(n, rows.get(&n.id).cloned(), status.as_ref()));
     }
-    let ok = out
-        .iter()
-        .all(|r| r.row.is_none() || r.in_use);
+    let ok = out.iter().all(|r| r.row.is_none() || r.in_use);
     Ok(VswitchDoc { nodes: out, ok })
 }
 
@@ -507,7 +519,10 @@ pub fn vswitch_text(d: &VswitchDoc) -> String {
             } else {
                 "the peers dial its public address"
             },
-            r.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+            r.error
+                .as_deref()
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default()
         ));
     }
     out
@@ -556,9 +571,12 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
     let (vlan, addresses) = if o.off {
         (None, Vec::new())
     } else {
-        let vlan_id = o
-            .vlan
-            .ok_or_else(|| out::err(out::USAGE, "--vlan <id> (Robot shows it for the vSwitch), or --off"))?;
+        let vlan_id = o.vlan.ok_or_else(|| {
+            out::err(
+                out::USAGE,
+                "--vlan <id> (Robot shows it for the vSwitch), or --off",
+            )
+        })?;
         let mut addresses = Vec::new();
         for n in &nodes {
             let a = match (&o.address, &o.subnet) {
@@ -580,7 +598,10 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
     };
     let steps = vswitch_steps(&nodes, vlan, &addresses);
     let summary = match vlan {
-        Some((id, mtu)) => format!("{} node(s) onto the vSwitch VLAN {id} (MTU {mtu})", nodes.len()),
+        Some((id, mtu)) => format!(
+            "{} node(s) onto the vSwitch VLAN {id} (MTU {mtu})",
+            nodes.len()
+        ),
         None => format!("{} node(s) off the vSwitch", nodes.len()),
     };
     let mut a = Action::new("vswitch set", o.dry_run, summary);
@@ -612,7 +633,10 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
             }
         }
         if o.mtu != azlin_proto::node_toml::DEFAULT_VSWITCH_MTU {
-            a.warnings.push(format!("MTU {} instead of the vSwitch's 1400: larger frames are dropped there", o.mtu));
+            a.warnings.push(format!(
+                "MTU {} instead of the vSwitch's 1400: larger frames are dropped there",
+                o.mtu
+            ));
         }
     }
     a.details = json!({ "steps": steps });
@@ -627,9 +651,9 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
         match st {
             VswitchStep::Section { node, vswitch } => {
                 let n = find_node(&nodes, node).ok_or_else(|| anyhow::anyhow!("{node}: gone"))?;
-                post_vswitch(ops, n, vswitch.as_ref()).await.map_err(|e| {
-                    anyhow::anyhow!("{node}: {e} (done so far: {done:?})")
-                })?;
+                post_vswitch(ops, n, vswitch.as_ref())
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{node}: {e} (done so far: {done:?})"))?;
                 done.push(format!("{node}: node.toml"));
             }
             VswitchStep::WaitUp { node } => {
@@ -787,7 +811,8 @@ mod tests {
     #[test]
     fn a_forget_names_one_node_by_name_or_id_or_every_node() {
         let nodes = vec![node(1), node(2), node(3)];
-        let f = forget_request("N3.S3.azlin.io.", Some("n2"), false, &nodes, 1_760_000_000).unwrap();
+        let f =
+            forget_request("N3.S3.azlin.io.", Some("n2"), false, &nodes, 1_760_000_000).unwrap();
         assert_eq!(f.name, "n3.s3.azlin.io");
         assert_eq!(f.nodes, Some(vec![2]));
         assert_eq!(f.at, 1_760_000_000);
@@ -817,12 +842,22 @@ mod tests {
             {"name": "broken"}
         ], "own_zones": ["s3.azlin.io"]}});
         let rows = stale_rows(&status);
-        assert_eq!(rows.len(), 1, "a row without its fields is skipped: {rows:?}");
+        assert_eq!(
+            rows.len(),
+            1,
+            "a row without its fields is skipped: {rows:?}"
+        );
         let r = &rows[0];
         assert_eq!(r.name, "n3.s3.azlin.io");
         assert_eq!(r.addrs, vec!["203.0.113.12".to_string()]);
-        assert_eq!((r.answered_at, r.stale_since, r.nxdomain, r.own), (1000, 4600, true, true));
-        assert!(stale_rows(&json!({})).is_empty(), "a release from before lists nothing");
+        assert_eq!(
+            (r.answered_at, r.stale_since, r.nxdomain, r.own),
+            (1000, 4600, true, true)
+        );
+        assert!(
+            stale_rows(&json!({})).is_empty(),
+            "a release from before lists nothing"
+        );
         let doc = StaleDoc {
             nodes: vec![NodeStale {
                 node: "n1".into(),
@@ -835,25 +870,53 @@ mod tests {
             total: 1,
         };
         let text = stale_text(&doc);
-        assert!(text.contains("n3.s3.azlin.io") && text.contains("NXDOMAIN"), "{text}");
-        assert!(text.contains("azctl dns forget n3.s3.azlin.io --node n1"), "{text}");
+        assert!(
+            text.contains("n3.s3.azlin.io") && text.contains("NXDOMAIN"),
+            "{text}"
+        );
+        assert!(
+            text.contains("azctl dns forget n3.s3.azlin.io --node n1"),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_node_s_vswitch_address_is_the_subnet_plus_its_id() {
-        assert_eq!(vswitch_address("10.42.0.0/24", 3).as_deref(), Ok("10.42.0.3/24"));
-        assert_eq!(vswitch_address("10.42.0.0/24", 254).as_deref(), Ok("10.42.0.254/24"));
-        assert!(vswitch_address("10.42.0.0/24", 255).is_err(), "the broadcast address");
-        assert!(vswitch_address("10.42.0.0/24", 0).is_err(), "the network itself");
-        assert_eq!(vswitch_address("10.42.0.7/16", 300).as_deref(), Ok("10.42.1.44/16"), "the host bits are cleared first");
-        assert!(vswitch_address("203.0.113.0/24", 3).is_err(), "a public subnet");
+        assert_eq!(
+            vswitch_address("10.42.0.0/24", 3).as_deref(),
+            Ok("10.42.0.3/24")
+        );
+        assert_eq!(
+            vswitch_address("10.42.0.0/24", 254).as_deref(),
+            Ok("10.42.0.254/24")
+        );
+        assert!(
+            vswitch_address("10.42.0.0/24", 255).is_err(),
+            "the broadcast address"
+        );
+        assert!(
+            vswitch_address("10.42.0.0/24", 0).is_err(),
+            "the network itself"
+        );
+        assert_eq!(
+            vswitch_address("10.42.0.7/16", 300).as_deref(),
+            Ok("10.42.1.44/16"),
+            "the host bits are cleared first"
+        );
+        assert!(
+            vswitch_address("203.0.113.0/24", 3).is_err(),
+            "a public subnet"
+        );
         assert!(vswitch_address("10.42.0.0", 3).is_err(), "no prefix");
     }
 
     #[test]
     fn vswitch_on_brings_every_vlan_up_before_any_row_and_off_empties_the_rows_first() {
         let nodes = vec![node(1), node(2)];
-        let addrs = vec![(1, "10.42.0.1/24".to_string()), (2, "10.42.0.2/24".to_string())];
+        let addrs = vec![
+            (1, "10.42.0.1/24".to_string()),
+            (2, "10.42.0.2/24".to_string()),
+        ];
         let on = vswitch_steps(&nodes, Some((4000, 1400)), &addrs);
         let kinds: Vec<&str> = on
             .iter()
@@ -863,23 +926,39 @@ mod tests {
                 VswitchStep::Row { .. } => "row",
             })
             .collect();
-        assert_eq!(kinds, vec!["section", "section", "wait", "wait", "row", "row"]);
+        assert_eq!(
+            kinds,
+            vec!["section", "section", "wait", "wait", "row", "row"]
+        );
         match &on[0] {
-            VswitchStep::Section { node, vswitch: Some(v) } => {
+            VswitchStep::Section {
+                node,
+                vswitch: Some(v),
+            } => {
                 assert_eq!(node, "n1");
-                assert_eq!((v.vlan_id, v.address.as_str(), v.mtu), (4000, "10.42.0.1/24", 1400));
+                assert_eq!(
+                    (v.vlan_id, v.address.as_str(), v.mtu),
+                    (4000, "10.42.0.1/24", 1400)
+                );
             }
             other => panic!("{other:?}"),
         }
         assert_eq!(
             on[5],
-            VswitchStep::Row { node: "n2".into(), key: "vswitch_addr:2".into(), value: "10.42.0.2".into() },
+            VswitchStep::Row {
+                node: "n2".into(),
+                key: "vswitch_addr:2".into(),
+                value: "10.42.0.2".into()
+            },
             "the row holds the address without its prefix"
         );
         let off = vswitch_steps(&nodes, None, &[]);
         assert!(matches!(&off[0], VswitchStep::Row { value, .. } if value.is_empty()));
         assert!(matches!(&off[1], VswitchStep::Row { .. }));
-        assert!(matches!(&off[2], VswitchStep::Section { vswitch: None, .. }));
+        assert!(matches!(
+            &off[2],
+            VswitchStep::Section { vswitch: None, .. }
+        ));
         assert_eq!(off.len(), 4);
     }
 
@@ -888,11 +967,18 @@ mod tests {
         let n = node(3);
         let up = json!({"net": {"vswitch": {"state": "up", "iface": "vlan4000", "address": "10.42.0.3/24", "vlan_id": 4000, "mtu": 1400}}});
         let r = vswitch_row(&n, Some("10.42.0.3".into()), Some(&up));
-        assert_eq!((r.state.as_deref(), r.iface.as_deref(), r.vlan_id, r.mtu), (Some("up"), Some("vlan4000"), Some(4000), Some(1400)));
+        assert_eq!(
+            (r.state.as_deref(), r.iface.as_deref(), r.vlan_id, r.mtu),
+            (Some("up"), Some("vlan4000"), Some(4000), Some(1400))
+        );
         assert!(r.in_use);
         let other = vswitch_row(&n, Some("10.42.0.9".into()), Some(&up));
-        assert!(!other.in_use, "the row names another address than the VLAN has");
-        let failed = json!({"net": {"vswitch": {"state": "failed", "error": "rtnetlink refused the link"}}});
+        assert!(
+            !other.in_use,
+            "the row names another address than the VLAN has"
+        );
+        let failed =
+            json!({"net": {"vswitch": {"state": "failed", "error": "rtnetlink refused the link"}}});
         let r = vswitch_row(&n, Some("10.42.0.3".into()), Some(&failed));
         assert!(!r.in_use && r.error.as_deref() == Some("rtnetlink refused the link"));
         let r = vswitch_row(&n, None, None);

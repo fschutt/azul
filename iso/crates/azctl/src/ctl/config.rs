@@ -327,7 +327,9 @@ impl CtlConfig {
                         e.node_firewall = match value.trim() {
                             "true" | "on" | "yes" | "1" => true,
                             "false" | "off" | "no" | "0" | "" => false,
-                            other => anyhow::bail!("envs.{env}.node_firewall is true or false, not {other:?}"),
+                            other => anyhow::bail!(
+                                "envs.{env}.node_firewall is true or false, not {other:?}"
+                            ),
                         }
                     }
                     other => anyhow::bail!("unknown field envs.{env}.{other}"),
@@ -500,12 +502,18 @@ pub async fn init_interactive(
         )?);
         // URLs that are capabilities: into the keychain, never the config file
         for (question, name) in [
-            ("Discord webhook URL for alerts (empty to skip)", "discord-webhook"),
+            (
+                "Discord webhook URL for alerts (empty to skip)",
+                "discord-webhook",
+            ),
             (
                 "Second alert channel, a plain JSON webhook URL (empty to skip)",
                 "alert-webhook",
             ),
-            ("healthchecks.io ping URL (empty to skip)", "healthchecks-ping"),
+            (
+                "healthchecks.io ping URL (empty to skip)",
+                "healthchecks-ping",
+            ),
         ] {
             let value = prompt_secret(question)?;
             if !value.is_empty() {

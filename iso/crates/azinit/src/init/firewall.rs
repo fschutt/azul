@@ -63,7 +63,11 @@ pub struct Plan {
 pub fn plan(node: &NodeToml) -> Plan {
     let mut warnings = Vec::new();
     let mut tcp_any = vec![node.ports.s3];
-    if let Some(p) = node.tls.plain_port.filter(|p| *p != 0 && !tcp_any.contains(p)) {
+    if let Some(p) = node
+        .tls
+        .plain_port
+        .filter(|p| *p != 0 && !tcp_any.contains(p))
+    {
         tcp_any.push(p);
     }
     let mut udp_any = Vec::new();
@@ -276,7 +280,10 @@ fn dport(port: u16) -> [Expr; 2] {
 }
 
 fn ipv4() -> [Expr; 2] {
-    [Expr::Meta(META_NFPROTO), Expr::Cmp(CMP_EQ, vec![NFPROTO_IPV4])]
+    [
+        Expr::Meta(META_NFPROTO),
+        Expr::Cmp(CMP_EQ, vec![NFPROTO_IPV4]),
+    ]
 }
 
 fn saddr4() -> Expr {
@@ -339,10 +346,24 @@ fn rules(p: &Plan) -> Vec<Vec<Expr>> {
         .concat(),
     );
     for port in &p.tcp_any {
-        out.push([l4(IPPROTO_TCP).to_vec(), dport(*port).to_vec(), vec![accept()]].concat());
+        out.push(
+            [
+                l4(IPPROTO_TCP).to_vec(),
+                dport(*port).to_vec(),
+                vec![accept()],
+            ]
+            .concat(),
+        );
     }
     for port in &p.udp_any {
-        out.push([l4(IPPROTO_UDP).to_vec(), dport(*port).to_vec(), vec![accept()]].concat());
+        out.push(
+            [
+                l4(IPPROTO_UDP).to_vec(),
+                dport(*port).to_vec(),
+                vec![accept()],
+            ]
+            .concat(),
+        );
     }
     // the cluster port: ip saddr @peers4
     out.push(
@@ -434,9 +455,17 @@ fn elements(m: super::nl::Msg, peers: &[Ipv4Addr]) -> super::nl::Msg {
 pub fn ruleset_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
     use super::nl::{F_APPEND, F_CREATE};
     batch(seq, |msgs, s| {
-        msgs.push(nft(MSG_NEWTABLE, F_CREATE, s).str(TABLE_NAME, TABLE).finish());
+        msgs.push(
+            nft(MSG_NEWTABLE, F_CREATE, s)
+                .str(TABLE_NAME, TABLE)
+                .finish(),
+        );
         msgs.push(nft(MSG_DELTABLE, 0, s).str(TABLE_NAME, TABLE).finish());
-        msgs.push(nft(MSG_NEWTABLE, F_CREATE, s).str(TABLE_NAME, TABLE).finish());
+        msgs.push(
+            nft(MSG_NEWTABLE, F_CREATE, s)
+                .str(TABLE_NAME, TABLE)
+                .finish(),
+        );
         msgs.push(
             nft(MSG_NEWSET, F_CREATE, s)
                 .str(SET_TABLE, TABLE)
@@ -484,7 +513,11 @@ pub fn ruleset_batch(plan: &Plan, seq: u32) -> (Vec<u8>, Vec<u32>) {
 pub fn remove_batch(seq: u32) -> (Vec<u8>, Vec<u32>) {
     use super::nl::F_CREATE;
     batch(seq, |msgs, s| {
-        msgs.push(nft(MSG_NEWTABLE, F_CREATE, s).str(TABLE_NAME, TABLE).finish());
+        msgs.push(
+            nft(MSG_NEWTABLE, F_CREATE, s)
+                .str(TABLE_NAME, TABLE)
+                .finish(),
+        );
         msgs.push(nft(MSG_DELTABLE, 0, s).str(TABLE_NAME, TABLE).finish());
     })
 }
@@ -698,7 +731,10 @@ impl Firewall {
         let (b, acks) = peers_batch(&new, self.next_seq());
         match nf.send(&b, &acks) {
             Ok(()) => {
-                crate::initlog!("firewall: the cluster port is open to {} peer(s)", new.len());
+                crate::initlog!(
+                    "firewall: the cluster port is open to {} peer(s)",
+                    new.len()
+                );
                 self.peers = new;
                 self.error = None;
             }
@@ -782,7 +818,11 @@ mod tests {
         FwCfg {
             enabled: true,
             admin_from: vec!["198.51.100.0/24".into(), "192.0.2.7".into(), "bogus".into()],
-            peers: vec!["203.0.113.11".into(), "203.0.113.12".into(), "2001:db8::1".into()],
+            peers: vec![
+                "203.0.113.11".into(),
+                "203.0.113.12".into(),
+                "2001:db8::1".into(),
+            ],
         }
     }
 
@@ -793,15 +833,30 @@ mod tests {
     #[test]
     fn the_plan_opens_s3_and_iroh_to_anyone_the_cluster_port_to_peers_and_admin_to_admin_from() {
         let p = plan(&node(on()));
-        assert_eq!(p.tcp_any, vec![443, 9000], "S3 and the first-boot plain port");
+        assert_eq!(
+            p.tcp_any,
+            vec![443, 9000],
+            "S3 and the first-boot plain port"
+        );
         assert_eq!(p.udp_any, vec![7001], "S3 over iroh");
         assert_eq!((p.cluster_port, p.admin_port), (7000, 9100));
-        assert_eq!(p.admin_from, vec![(ip("198.51.100.0"), 24), (ip("192.0.2.7"), 32)]);
+        assert_eq!(
+            p.admin_from,
+            vec![(ip("198.51.100.0"), 24), (ip("192.0.2.7"), 32)]
+        );
         assert_eq!(p.peers, vec![ip("203.0.113.11"), ip("203.0.113.12")]);
-        assert_eq!(p.warnings.len(), 2, "the bad CIDR and the IPv6 peer: {:?}", p.warnings);
+        assert_eq!(
+            p.warnings.len(),
+            2,
+            "the bad CIDR and the IPv6 peer: {:?}",
+            p.warnings
+        );
         let mut random = node(on());
         random.iroh.port = Some(0);
-        assert!(plan(&random).udp_any.is_empty(), "a random iroh port cannot be opened");
+        assert!(
+            plan(&random).udp_any.is_empty(),
+            "a random iroh port cannot be opened"
+        );
         assert!(plan(&random).warnings.iter().any(|w| w.contains("iroh")));
     }
 
@@ -815,7 +870,10 @@ mod tests {
 
     fn names_of_rule(body: &[u8]) -> Vec<String> {
         let a = attrs(body);
-        let exprs = a.iter().find(|x| x.typ == 4).expect("NFTA_RULE_EXPRESSIONS");
+        let exprs = a
+            .iter()
+            .find(|x| x.typ == 4)
+            .expect("NFTA_RULE_EXPRESSIONS");
         attrs(exprs.payload)
             .iter()
             .map(|el| {
@@ -843,15 +901,26 @@ mod tests {
         );
         let rules: Vec<&(u16, Vec<u8>)> = msgs.iter().filter(|(t, _)| *t == nft(6)).collect();
         assert!(rules.len() >= 9, "{} rules", rules.len());
-        assert_eq!(acks.len(), msgs.len() - 2, "every message but the batch markers");
+        assert_eq!(
+            acks.len(),
+            msgs.len() - 2,
+            "every message but the batch markers"
+        );
         // the chain: hook input, priority 0, policy drop, type filter
         let chain = attrs(&msgs[6].1);
         let hook = chain.iter().find(|a| a.typ == 4).unwrap();
         let h = attrs(hook.payload);
         assert_eq!(h[0].payload, &1u32.to_be_bytes(), "NF_INET_LOCAL_IN");
         assert_eq!(h[1].payload, &0u32.to_be_bytes(), "priority 0");
-        assert_eq!(chain.iter().find(|a| a.typ == 5).unwrap().payload, &0u32.to_be_bytes(), "policy drop");
-        assert_eq!(chain.iter().find(|a| a.typ == 7).unwrap().payload, b"filter\0");
+        assert_eq!(
+            chain.iter().find(|a| a.typ == 5).unwrap().payload,
+            &0u32.to_be_bytes(),
+            "policy drop"
+        );
+        assert_eq!(
+            chain.iter().find(|a| a.typ == 7).unwrap().payload,
+            b"filter\0"
+        );
         // the cluster port: ipv4, tcp, dport 7000, saddr in @peers4
         let cluster = rules
             .iter()
@@ -861,7 +930,10 @@ mod tests {
         assert!(cluster.1.windows(7).any(|w| w == b"peers4\0"));
         // every rule ends in a verdict
         for (_, body) in &rules {
-            assert_eq!(names_of_rule(body).last().map(String::as_str), Some("immediate"));
+            assert_eq!(
+                names_of_rule(body).last().map(String::as_str),
+                Some("immediate")
+            );
         }
         // the peers are in the set from the start
         let elems = &msgs[5].1;
@@ -881,12 +953,19 @@ mod tests {
         let nft = |m: u16| (10u16 << 8) | m;
         let types: Vec<u16> = msgs.iter().map(|(t, _)| *t).collect();
         assert_eq!(types, vec![0x10, nft(14), nft(12), 0x11]);
-        assert!(!attrs(&msgs[1].1).iter().any(|a| a.typ == 3), "a DELSETELEM without elements flushes");
+        assert!(
+            !attrs(&msgs[1].1).iter().any(|a| a.typ == 3),
+            "a DELSETELEM without elements flushes"
+        );
         assert!(msgs[2].1.windows(4).any(|w| w == [10, 42, 0, 12]));
         assert_eq!(acks.len(), 2);
         let (b, _) = remove_batch(9);
         let types: Vec<u16> = decode(&b).iter().map(|(t, _)| *t).collect();
-        assert_eq!(types, vec![0x10, nft(0), nft(2), 0x11], "made (if missing), then deleted");
+        assert_eq!(
+            types,
+            vec![0x10, nft(0), nft(2), 0x11],
+            "made (if missing), then deleted"
+        );
     }
 
     #[test]
@@ -897,12 +976,20 @@ mod tests {
         );
         assert_eq!(parse_peers(br#"{"peers": []}"#), Ok(vec![]));
         assert!(parse_peers(br#"{"peers": ["203.0.113.12", "2001:db8::1"]}"#).is_err());
-        assert!(parse_peers(br#"{"peers": ["0.0.0.0"]}"#).is_err(), "no wildcard");
+        assert!(
+            parse_peers(br#"{"peers": ["0.0.0.0"]}"#).is_err(),
+            "no wildcard"
+        );
         assert!(parse_peers(br#"{"peers": "203.0.113.12"}"#).is_err());
         assert!(parse_peers(b"not json").is_err());
-        let many: Vec<String> = (0..300).map(|i| format!("\"10.0.{}.{}\"", i / 250, i % 250 + 1)).collect();
+        let many: Vec<String> = (0..300)
+            .map(|i| format!("\"10.0.{}.{}\"", i / 250, i % 250 + 1))
+            .collect();
         let big = format!("{{\"peers\": [{}]}}", many.join(","));
-        assert!(parse_peers(big.as_bytes()).is_err(), "more than {MAX_PEERS}");
+        assert!(
+            parse_peers(big.as_bytes()).is_err(),
+            "more than {MAX_PEERS}"
+        );
     }
 
     /// A kernel stand-in: refuses while `fail` is set, records what it was sent.
@@ -933,9 +1020,16 @@ mod tests {
         let n = node(on());
         let mut fw = Firewall::boot(Some(&n), &mut nf, 10);
         assert!(fw.enabled && !fw.applied);
-        assert!(fw.error.as_deref().unwrap_or("").contains("Protocol not supported"));
+        assert!(fw
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("Protocol not supported"));
         assert_eq!(fw.status_json()["state"], "failed");
-        assert!(fw.status_json()["error"].as_str().unwrap().contains("not supported"));
+        assert!(fw.status_json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("not supported"));
         fw.tick(None, &mut nf, 10 + RETRY_SECS - 1);
         assert_eq!(nf.sent.len(), 1, "not again before the retry interval");
         nf.fail = None;
@@ -943,27 +1037,45 @@ mod tests {
         assert!(fw.applied && fw.error.is_none(), "{:?}", fw.error);
         assert_eq!(fw.status_json()["state"], "on");
         // s3d names the peers: only the set changes
-        fw.tick(Some(vec![ip("203.0.113.11"), ip("203.0.113.14")]), &mut nf, 200);
+        fw.tick(
+            Some(vec![ip("203.0.113.11"), ip("203.0.113.14")]),
+            &mut nf,
+            200,
+        );
         let last = decode(nf.sent.last().unwrap());
         assert_eq!(last.len(), 4, "a peers batch, not the whole ruleset");
         assert_eq!(fw.peers, vec![ip("203.0.113.11"), ip("203.0.113.14")]);
         let sent = nf.sent.len();
-        fw.tick(Some(vec![ip("203.0.113.11"), ip("203.0.113.14")]), &mut nf, 201);
+        fw.tick(
+            Some(vec![ip("203.0.113.11"), ip("203.0.113.14")]),
+            &mut nf,
+            201,
+        );
         assert_eq!(nf.sent.len(), sent, "the same peers: nothing sent");
         assert_eq!(fw.status_json()["peers"], 2);
     }
 
     #[test]
     fn with_the_firewall_off_nothing_filters_and_a_left_over_table_is_removed() {
-        let mut nf = Fake { fail: None, sent: vec![] };
+        let mut nf = Fake {
+            fail: None,
+            sent: vec![],
+        };
         let fw = Firewall::boot(Some(&node(FwCfg::default())), &mut nf, 1);
         assert!(!fw.enabled && !fw.applied && fw.error.is_none());
         assert_eq!(fw.status_json()["state"], "off");
-        assert_eq!(nf.sent.len(), 1, "the removal of a table a previous boot left (kexec keeps none, a test kernel might)");
+        assert_eq!(
+            nf.sent.len(),
+            1,
+            "the removal of a table a previous boot left (kexec keeps none, a test kernel might)"
+        );
         let nft = |m: u16| (10u16 << 8) | m;
         assert!(decode(&nf.sent[0]).iter().any(|(t, _)| *t == nft(2)));
         // a kernel without nf_tables and the firewall off: nothing to say
-        let mut none = Fake { fail: Some("Protocol not supported".into()), sent: vec![] };
+        let mut none = Fake {
+            fail: Some("Protocol not supported".into()),
+            sent: vec![],
+        };
         let fw = Firewall::boot(Some(&node(FwCfg::default())), &mut none, 1);
         assert!(fw.error.is_none(), "off is off, whatever the kernel has");
         let fw = Firewall::boot(None, &mut none, 1);

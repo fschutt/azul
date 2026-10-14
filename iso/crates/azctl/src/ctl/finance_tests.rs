@@ -105,7 +105,11 @@ fn the_summary_sums_the_year_and_shows_the_thresholds_and_the_next_deadlines() {
     assert_eq!(doc.thresholds[0].name, "eu_10000");
     // FR 41.58 net + FR 4.16 net (the declared fallback) count, the Swiss sale doesn't
     assert_eq!(doc.thresholds[0].current_cents, 4158 + 416);
-    let ch: Vec<&ForeignStatus> = doc.foreign.iter().filter(|f| f.country == c("CH")).collect();
+    let ch: Vec<&ForeignStatus> = doc
+        .foreign
+        .iter()
+        .filter(|f| f.country == c("CH"))
+        .collect();
     assert_eq!(ch.len(), 1, "Switzerland is listed with its threshold");
     assert!(!doc.deadlines.is_empty());
     assert!(doc.deadlines.len() <= 6);
@@ -298,7 +302,9 @@ fn the_deadlines_carry_the_amount_to_pay_and_whether_they_were_filed() {
         ..FiledRow::default()
     };
     let rows = deadline_rows(d("2026-10-10"), &cfg, &s, &october(), &[filed]);
-    let ustva_sep = rows.iter().find(|r| r.filing == "ustva" && r.period == "2026-09");
+    let ustva_sep = rows
+        .iter()
+        .find(|r| r.filing == "ustva" && r.period == "2026-09");
     let ustva_sep = ustva_sep.expect("September's UStVA is due on 12 October");
     assert_eq!(
         (ustva_sep.due.as_str(), ustva_sep.moved),
@@ -306,11 +312,15 @@ fn the_deadlines_carry_the_amount_to_pay_and_whether_they_were_filed() {
     );
     assert_eq!(ustva_sep.days_left, 2);
     assert!(ustva_sep.filed);
-    let ustva_oct = rows.iter().find(|r| r.filing == "ustva" && r.period == "2026-10");
+    let ustva_oct = rows
+        .iter()
+        .find(|r| r.filing == "ustva" && r.period == "2026-10");
     let ustva_oct = ustva_oct.expect("October's UStVA");
     assert_eq!(ustva_oct.amount_cents, Some(76));
     assert!(!ustva_oct.filed);
-    let oss_q4 = rows.iter().find(|r| r.filing == "oss" && r.period == "2026-Q4");
+    let oss_q4 = rows
+        .iter()
+        .find(|r| r.filing == "oss" && r.period == "2026-Q4");
     let oss_q4 = oss_q4.expect("the OSS return of Q4");
     assert_eq!(
         oss_q4.amount_cents,

@@ -3336,7 +3336,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 SecretsCmd::Push { what, dry_run } => {
                     let Some(target) = secrets::push_target(&what) else {
-                        let why = format!("`secrets push` knows token-server and watcher, not {what}");
+                        let why =
+                            format!("`secrets push` knows token-server and watcher, not {what}");
                         return Err(out::err(out::USAGE, why));
                     };
                     live_guard_unless(dry_run, &e, yes)?;
@@ -3589,7 +3590,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     };
                     let a = netops::vswitch_set(&ops, &o).await?;
                     out::emit(&a, |a| {
-                        action_text(a, |_| "the vSwitch is set; `azctl vswitch status` shows it\n".to_string())
+                        action_text(a, |_| {
+                            "the vSwitch is set; `azctl vswitch status` shows it\n".to_string()
+                        })
                     })?;
                 }
             }

@@ -118,7 +118,15 @@ pub fn dhcp_request(
     requested: Option<Ipv4Addr>,
     server: Option<Ipv4Addr>,
 ) -> Vec<u8> {
-    dhcp_packet(xid, mac, kind, Ipv4Addr::UNSPECIFIED, true, requested, server)
+    dhcp_packet(
+        xid,
+        mac,
+        kind,
+        Ipv4Addr::UNSPECIFIED,
+        true,
+        requested,
+        server,
+    )
 }
 
 /// A DHCPREQUEST that renews or rebinds a lease (RFC 2131 §4.3.2, §4.4.5): `ciaddr` is the

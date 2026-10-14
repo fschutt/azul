@@ -246,10 +246,7 @@ mod tests {
         let keys: Vec<String> = pages(&[b]).into_iter().map(|p| p.key).collect();
         assert_eq!(
             keys,
-            vec![
-                "block-down:b1".to_string(),
-                "cert-expired:b1".to_string()
-            ]
+            vec!["block-down:b1".to_string(), "cert-expired:b1".to_string()]
         );
     }
 

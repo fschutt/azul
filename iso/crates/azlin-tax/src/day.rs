@@ -394,7 +394,9 @@ pub fn is_public_holiday(day: Day) -> bool {
     }
     // Good Friday, Easter Monday, Ascension, Whit Monday
     let easter = easter_sunday(year).0;
-    [-2, 1, 39, 50].iter().any(|offset| day.0 == easter + offset)
+    [-2, 1, 39, 50]
+        .iter()
+        .any(|offset| day.0 == easter + offset)
 }
 
 /// Monday to Friday and no national public holiday.

@@ -85,7 +85,11 @@ pub fn checkout_evidence(req: &Request, body: &Json) -> Evidence {
 /// The fake provider's instrument country: the test IBAN's two letters (dev only).
 pub fn mock_instrument(body: &Json) -> Option<Country> {
     let iban = body.get("iban").and_then(Json::as_str)?;
-    let code: String = iban.chars().filter(|c| !c.is_whitespace()).take(2).collect();
+    let code: String = iban
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .take(2)
+        .collect();
     Country::parse(&code)
 }
 
@@ -153,7 +157,9 @@ pub fn entry_of(r: Row<'_>) -> Option<Entry> {
         vat: r.i64("vat_cents"),
         month: Month::parse(&r.str("month"))?,
         quarter: Quarter::parse(&r.str("quarter"))?,
-        corrects_period: r.opt_str("corrects_period").and_then(|q| Quarter::parse(&q)),
+        corrects_period: r
+            .opt_str("corrects_period")
+            .and_then(|q| Quarter::parse(&q)),
         evidence: Evidence::decode(&r.str("evidence"))?,
         rule: Rule::parse(&r.str("rule"))?,
         conflict: r.bool("conflict"),
@@ -444,7 +450,9 @@ async fn sale_input<H: HttpPost>(
         event_id: Some(ev.i64("id")),
         provider: None,
         method: ev.opt_str("method"),
-        provider_ref: ev.opt_str("provider_ref").or_else(|| ev.opt_str("checkout_ref")),
+        provider_ref: ev
+            .opt_str("provider_ref")
+            .or_else(|| ev.opt_str("checkout_ref")),
         gross: ev.i64("amount_cents"),
         tier: ev.opt_str("tier").unwrap_or_default(),
         months: ev.i64("months"),

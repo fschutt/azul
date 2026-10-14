@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use azlin_proto::alerts::{Alert, Class, Notice};
 use azlin_proto::args;
 use azlin_proto::control::{
     rows, Block, Node, NodeStatus, CAPACITY_ORDER, CAPACITY_STOP_PLACING, CAPACITY_WARN,
@@ -15,7 +16,6 @@ use azlin_proto::control::{
 use azlin_proto::paging::{self, BlockVerdict, HEARTBEAT_DOWN_SECS};
 use azlin_proto::rowsig;
 use azlin_proto::time::{parse_duration_secs, rfc3339, ymd};
-use azlin_proto::alerts::{Alert, Class, Notice};
 use azlin_proto::watcher;
 use serde::Serialize;
 use serde_json::{json, Value};

@@ -186,10 +186,7 @@ fn a_notice_is_the_table_text_with_only_the_ids_put_in() {
         render(Class::NodeDown, Some(7), Some(2), false),
         "Azlin warning: node 7 (block 2) stopped reporting. Open AzCtl."
     );
-    assert_eq!(
-        Alert::of_node(Class::NodeDown, 7, 2).key(),
-        "node-down:n7"
-    );
+    assert_eq!(Alert::of_node(Class::NodeDown, 7, 2).key(), "node-down:n7");
     assert_eq!(Alert::of_block(Class::BlockDown, 2).key(), "block-down:b2");
     assert_eq!(
         Alert::plain(Class::TokenServerErrors).key(),
@@ -660,10 +657,7 @@ fn repair_progress_is_when_the_missing_pieces_last_went_down() {
     let mut done = h.clone();
     done.nodes[1].missing_pieces = 0;
     let m3 = advance_marks(&mut done, &m2);
-    assert!(
-        m3.iter().all(|m| !m.key.starts_with(REPAIR_MARK)),
-        "{m3:?}"
-    );
+    assert!(m3.iter().all(|m| !m.key.starts_with(REPAIR_MARK)), "{m3:?}");
     let more = Mark {
         key: MORE_MARK.into(),
         tag: String::new(),
@@ -802,7 +796,9 @@ fn an_open_page_is_noticed_on_every_run_until_a_channel_took_it() {
     assert_eq!(due.notices, vec![Notice::opening(Some(1), &a)]);
     assert_eq!(due.held, 0);
     assert_eq!(
-        due_notices(&[open.clone()], &[], NOW + 300, None).notices.len(),
+        due_notices(&[open.clone()], &[], NOW + 300, None)
+            .notices
+            .len(),
         1,
         "the next run tries again"
     );
@@ -810,7 +806,9 @@ fn an_open_page_is_noticed_on_every_run_until_a_channel_took_it() {
         delivered_at: Some(NOW),
         ..open
     };
-    assert!(due_notices(&[sent], &[], NOW + 300, None).notices.is_empty());
+    assert!(due_notices(&[sent], &[], NOW + 300, None)
+        .notices
+        .is_empty());
 }
 
 #[test]
@@ -916,7 +914,9 @@ fn a_muted_page_opens_but_sends_nothing_until_the_mute_ends() {
         until: NOW + HOUR,
     };
     assert_eq!(
-        due_notices(&[open], &[other_class], NOW, None).notices.len(),
+        due_notices(&[open], &[other_class], NOW, None)
+            .notices
+            .len(),
         1
     );
 }
@@ -927,7 +927,11 @@ fn ten_notices_go_out_per_run_and_thirty_per_hour_and_one_summary_says_more_wait
         .map(|n| row(n, &Alert::of_node(Class::DiskFailed, n, 1), NOW))
         .collect();
     let due = due_notices(&rows, &[], NOW, None);
-    let sent = due.notices.iter().filter(|n| n.class != Class::More).count();
+    let sent = due
+        .notices
+        .iter()
+        .filter(|n| n.class != Class::More)
+        .count();
     assert_eq!(sent, MAX_NOTICES_PER_RUN);
     assert_eq!(due.held, 5);
     let more: Vec<&Notice> = due

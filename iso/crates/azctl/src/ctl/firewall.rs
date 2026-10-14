@@ -634,7 +634,9 @@ pub async fn status_doc(
                 .and_then(|s| s["id"].as_i64());
             let (kind, state, active) = match (number, cloud_id) {
                 (Some(number), _) => {
-                    let p = api.probe(Provider::Robot, &format!("/firewall/{number}")).await;
+                    let p = api
+                        .probe(Provider::Robot, &format!("/firewall/{number}"))
+                        .await;
                     let (state, on) = robot_state(p.status, &p.body);
                     ("robot", state, on)
                 }
@@ -643,7 +645,11 @@ pub async fn status_doc(
                         let p = api
                             .probe(Provider::Cloud, &format!("/firewalls?name={fw_name}"))
                             .await;
-                        cloud_fw = Some(if p.status == Some(200) { p.body } else { Value::Null });
+                        cloud_fw = Some(if p.status == Some(200) {
+                            p.body
+                        } else {
+                            Value::Null
+                        });
                     }
                     let applied = cloud_fw.as_ref().map(|v| {
                         v["firewalls"]
@@ -903,7 +909,11 @@ pub async fn set(ops: &super::ops::Ops, o: &SetOpts) -> anyhow::Result<Action> {
     }
     // the nodes changed already: a log row that fails is a warning, not the command's error
     let summary = a.summary.clone();
-    if let Some(w) = ops.ctl.log_done("ctl", "firewall-set", Some(&summary)).await {
+    if let Some(w) = ops
+        .ctl
+        .log_done("ctl", "firewall-set", Some(&summary))
+        .await
+    {
         a.warnings.push(w);
     }
     a.finish(json!({ "done": done, "nodes": states }));
@@ -1326,7 +1336,10 @@ mod tests {
             ("n3".to_string(), Protection::Unknown),
         ];
         let w = block_warning("b1", &rows).expect("a node with neither");
-        assert!(w.contains("b1") && w.contains("n2") && w.contains("1 of 3"), "{w}");
+        assert!(
+            w.contains("b1") && w.contains("n2") && w.contains("1 of 3"),
+            "{w}"
+        );
         assert!(w.contains("mutual TLS"), "{w}");
         assert_eq!(block_warning("b1", &rows[..1]), None);
     }
@@ -1334,16 +1347,36 @@ mod tests {
     #[test]
     fn robot_says_whether_a_server_s_firewall_is_active_and_a_10g_server_has_none() {
         let active = json!({"firewall": {"server_number": 2345001, "status": "active", "rules": {"input": []}}});
-        assert_eq!(robot_state(Some(200), &active), ("active".to_string(), Some(true)));
+        assert_eq!(
+            robot_state(Some(200), &active),
+            ("active".to_string(), Some(true))
+        );
         let off = json!({"firewall": {"status": "disabled"}});
-        assert_eq!(robot_state(Some(200), &off), ("disabled".to_string(), Some(false)));
+        assert_eq!(
+            robot_state(Some(200), &off),
+            ("disabled".to_string(), Some(false))
+        );
         let busy = json!({"firewall": {"status": "in process"}});
-        assert_eq!(robot_state(Some(200), &busy).1, Some(true), "being applied counts as there");
+        assert_eq!(
+            robot_state(Some(200), &busy).1,
+            Some(true),
+            "being applied counts as there"
+        );
         let none = json!({"error": {"status": 404, "code": "FIREWALL_NOT_AVAILABLE", "message": "firewall not available"}});
         let (state, on) = robot_state(Some(404), &none);
         assert_eq!(on, Some(false), "no Robot firewall for this server");
-        assert!(state.contains("unavailable") && state.contains("FIREWALL_NOT_AVAILABLE"), "{state}");
-        assert_eq!(robot_state(None, &Value::Null), ("unknown".to_string(), None));
-        assert_eq!(robot_state(Some(401), &Value::Null).1, None, "no credentials: not known");
+        assert!(
+            state.contains("unavailable") && state.contains("FIREWALL_NOT_AVAILABLE"),
+            "{state}"
+        );
+        assert_eq!(
+            robot_state(None, &Value::Null),
+            ("unknown".to_string(), None)
+        );
+        assert_eq!(
+            robot_state(Some(401), &Value::Null).1,
+            None,
+            "no credentials: not known"
+        );
     }
 }

@@ -116,7 +116,8 @@ impl Msg {
     pub fn begin(mut self, typ: u16) -> Msg {
         self.open.push(self.buf.len());
         self.buf.extend_from_slice(&0u16.to_ne_bytes());
-        self.buf.extend_from_slice(&(typ | NLA_F_NESTED).to_ne_bytes());
+        self.buf
+            .extend_from_slice(&(typ | NLA_F_NESTED).to_ne_bytes());
         self
     }
 
@@ -335,7 +336,10 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         let (typ, flags, seq, body) = msgs[0];
         assert_eq!((typ, flags, seq), (0x0a06, F_REQUEST | F_ACK, 7));
-        assert_eq!(u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) as usize, b.len());
+        assert_eq!(
+            u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) as usize,
+            b.len()
+        );
         assert_eq!(&body[..4], &[1, 0, 0, 0], "the family header");
         let a = attrs(&body[4..]);
         assert_eq!(a.len(), 2);
@@ -363,7 +367,13 @@ mod tests {
             read_acks(&ack(3, -95), &mut pending),
             Some(Reply::Refused { seq: 3, errno: 95 })
         );
-        assert!(messages(&[1, 2, 3]).is_empty(), "a short buffer is no message");
-        assert!(attrs(&[0, 0, 1, 0]).is_empty(), "a zero length stops the walk");
+        assert!(
+            messages(&[1, 2, 3]).is_empty(),
+            "a short buffer is no message"
+        );
+        assert!(
+            attrs(&[0, 0, 1, 0]).is_empty(),
+            "a zero length stops the walk"
+        );
     }
 }

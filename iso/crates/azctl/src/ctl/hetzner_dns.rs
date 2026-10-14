@@ -178,7 +178,8 @@ impl Zone for Legacy<'_> {
         ttl: u32,
         existing: Option<&RecordSet>,
     ) -> anyhow::Result<()> {
-        let body = json!({"zone_id": self.zone_id, "type": typ, "name": name, "value": value, "ttl": ttl});
+        let body =
+            json!({"zone_id": self.zone_id, "type": typ, "name": name, "value": value, "ttl": ttl});
         let ids: &[String] = existing.map(|e| e.ids.as_slice()).unwrap_or(&[]);
         match ids.split_first() {
             Some((first, rest)) if !first.is_empty() => {
@@ -617,10 +618,20 @@ mod tests {
         let parsed: CtlConfig = toml::from_str("[hetzner]\ndns_api = \"cloud\"\n").unwrap();
         assert_eq!(parsed.hetzner.dns_api, HetznerDnsApi::Cloud);
         let old: CtlConfig = toml::from_str("env = \"trial\"\n").unwrap();
-        assert_eq!(old.hetzner.dns_api, HetznerDnsApi::Legacy, "a ctl.toml from before");
+        assert_eq!(
+            old.hetzner.dns_api,
+            HetznerDnsApi::Legacy,
+            "a ctl.toml from before"
+        );
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(zone(&api(dir.path(), HetznerDnsApi::Cloud), "fz1").api(), HetznerDnsApi::Cloud);
-        assert_eq!(zone(&api(dir.path(), HetznerDnsApi::Legacy), "fz1").api(), HetznerDnsApi::Legacy);
+        assert_eq!(
+            zone(&api(dir.path(), HetznerDnsApi::Cloud), "fz1").api(),
+            HetznerDnsApi::Cloud
+        );
+        assert_eq!(
+            zone(&api(dir.path(), HetznerDnsApi::Legacy), "fz1").api(),
+            HetznerDnsApi::Legacy
+        );
     }
 
     #[tokio::test]
@@ -638,8 +649,20 @@ mod tests {
                 {"id": "r4", "name": "_acme-challenge", "type": "TXT", "value": "\"abc\"", "zone_id": "fz1", "ttl": 60}
             ]}),
         );
-        fixture(dir.path(), "hetzner-dns", "PUT", "/records/r1", json!({"record": {"id": "r1"}}));
-        fixture(dir.path(), "hetzner-dns", "DELETE", "/records/r2", json!({}));
+        fixture(
+            dir.path(),
+            "hetzner-dns",
+            "PUT",
+            "/records/r1",
+            json!({"record": {"id": "r1"}}),
+        );
+        fixture(
+            dir.path(),
+            "hetzner-dns",
+            "DELETE",
+            "/records/r2",
+            json!({}),
+        );
         let api = api(dir.path(), HetznerDnsApi::Legacy);
         let z = zone(&api, "fz1");
         let sets = z.record_sets().await.unwrap();
@@ -653,18 +676,29 @@ mod tests {
             "one set per name and type, TXT values without their quotes"
         );
         let n1 = sets.iter().find(|s| s.name == "n1").unwrap();
-        z.set_one("n1", "A", "203.0.113.12", 86400, Some(n1)).await.unwrap();
+        z.set_one("n1", "A", "203.0.113.12", 86400, Some(n1))
+            .await
+            .unwrap();
         let calls = api.calls();
-        let put = calls.iter().find(|c| c.method == "PUT").expect("the first record is replaced");
+        let put = calls
+            .iter()
+            .find(|c| c.method == "PUT")
+            .expect("the first record is replaced");
         assert_eq!(put.path, "/records/r1");
         assert_eq!(put.provider, Provider::HetznerDns);
         let body = put.body.clone().unwrap();
         assert_eq!(
-            (body["name"].as_str(), body["value"].as_str(), body["ttl"].as_u64()),
+            (
+                body["name"].as_str(),
+                body["value"].as_str(),
+                body["ttl"].as_u64()
+            ),
             (Some("n1"), Some("203.0.113.12"), Some(86400))
         );
         assert!(
-            calls.iter().any(|c| c.method == "DELETE" && c.path == "/records/r2"),
+            calls
+                .iter()
+                .any(|c| c.method == "DELETE" && c.path == "/records/r2"),
             "the second value goes: the name holds one address afterwards"
         );
     }
@@ -695,8 +729,20 @@ mod tests {
             ], "meta": {"pagination": {"page": 2, "per_page": 50, "previous_page": 1,
                 "next_page": null, "last_page": 2, "total_entries": 2}}}),
         );
-        fixture(dir.path(), "hetzner-cloud-dns", "POST", "/zones/fz1/rrsets", json!({"rrset": {"id": "n2/A"}, "action": {"id": 1, "status": "running"}}));
-        fixture(dir.path(), "hetzner-cloud-dns", "POST", "/zones/fz1/rrsets/n1/A/actions/set_records", json!({"action": {"id": 2, "status": "running"}}));
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "POST",
+            "/zones/fz1/rrsets",
+            json!({"rrset": {"id": "n2/A"}, "action": {"id": 1, "status": "running"}}),
+        );
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "POST",
+            "/zones/fz1/rrsets/n1/A/actions/set_records",
+            json!({"action": {"id": 2, "status": "running"}}),
+        );
         let api = api(dir.path(), HetznerDnsApi::Cloud);
         let z = zone(&api, "fz1");
         let sets = z.record_sets().await.unwrap();
@@ -708,24 +754,35 @@ mod tests {
             ],
             "both pages, TXT values without their quotes"
         );
-        z.set_one("n2", "A", "203.0.113.11", 86400, None).await.unwrap();
+        z.set_one("n2", "A", "203.0.113.11", 86400, None)
+            .await
+            .unwrap();
         let n1 = sets.first().unwrap();
-        z.set_one("n1", "A", "203.0.113.12", 86400, Some(n1)).await.unwrap();
+        z.set_one("n1", "A", "203.0.113.12", 86400, Some(n1))
+            .await
+            .unwrap();
         let calls = api.calls();
-        assert!(calls.iter().all(|c| c.provider == Provider::HetznerCloudDns));
+        assert!(calls
+            .iter()
+            .all(|c| c.provider == Provider::HetznerCloudDns));
         let create = calls
             .iter()
             .find(|c| c.method == "POST" && c.path == "/zones/fz1/rrsets")
             .expect("a new name is a new RRSet");
         assert_eq!(
             create.body,
-            Some(json!({"name": "n2", "type": "A", "ttl": 86400, "records": [{"value": "203.0.113.11"}]}))
+            Some(
+                json!({"name": "n2", "type": "A", "ttl": 86400, "records": [{"value": "203.0.113.11"}]})
+            )
         );
         let replace = calls
             .iter()
             .find(|c| c.path == "/zones/fz1/rrsets/n1/A/actions/set_records")
             .expect("a changed address replaces the RRSet's records");
-        assert_eq!(replace.body, Some(json!({"records": [{"value": "203.0.113.12"}]})));
+        assert_eq!(
+            replace.body,
+            Some(json!({"records": [{"value": "203.0.113.12"}]}))
+        );
     }
 
     #[tokio::test]
@@ -733,16 +790,37 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let add = "/zones/fz1/rrsets/_acme-challenge/TXT/actions/add_records";
         let remove = "/zones/fz1/rrsets/_acme-challenge/TXT/actions/remove_records";
-        fixture(dir.path(), "hetzner-cloud-dns", "POST", add, json!({"action": {"id": 3}}));
-        fixture(dir.path(), "hetzner-cloud-dns", "POST", remove, json!({"action": {"id": 4}}));
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "POST",
+            add,
+            json!({"action": {"id": 3}}),
+        );
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "POST",
+            remove,
+            json!({"action": {"id": 4}}),
+        );
         let api = api(dir.path(), HetznerDnsApi::Cloud);
         let z = zone(&api, "fz1");
         let handle = z.add_txt("_acme-challenge", "abc", 60).await.unwrap();
         z.remove_txt(&handle).await.unwrap();
         let calls = api.calls();
-        let a = calls.iter().find(|c| c.path == add).expect("added to the RRSet");
-        assert_eq!(a.body, Some(json!({"ttl": 60, "records": [{"value": "\"abc\""}]})));
-        let r = calls.iter().find(|c| c.path == remove).expect("removed from it");
+        let a = calls
+            .iter()
+            .find(|c| c.path == add)
+            .expect("added to the RRSet");
+        assert_eq!(
+            a.body,
+            Some(json!({"ttl": 60, "records": [{"value": "\"abc\""}]}))
+        );
+        let r = calls
+            .iter()
+            .find(|c| c.path == remove)
+            .expect("removed from it");
         assert_eq!(
             r.body,
             Some(json!({"records": [{"value": "\"abc\""}]})),
@@ -756,8 +834,20 @@ mod tests {
     #[tokio::test]
     async fn a_dns_01_value_at_the_legacy_api_is_its_own_record_removed_by_id() {
         let dir = tempfile::tempdir().unwrap();
-        fixture(dir.path(), "hetzner-dns", "POST", "/records", json!({"record": {"id": "hdns-7"}}));
-        fixture(dir.path(), "hetzner-dns", "DELETE", "/records/hdns-7", json!({}));
+        fixture(
+            dir.path(),
+            "hetzner-dns",
+            "POST",
+            "/records",
+            json!({"record": {"id": "hdns-7"}}),
+        );
+        fixture(
+            dir.path(),
+            "hetzner-dns",
+            "DELETE",
+            "/records/hdns-7",
+            json!({}),
+        );
         let api = api(dir.path(), HetznerDnsApi::Legacy);
         let z = zone(&api, "fz1");
         let handle = z.add_txt("_acme-challenge", "abc", 60).await.unwrap();
@@ -767,9 +857,13 @@ mod tests {
         let post = calls.iter().find(|c| c.method == "POST").unwrap();
         assert_eq!(
             post.body,
-            Some(json!({"zone_id": "fz1", "type": "TXT", "name": "_acme-challenge", "value": "abc", "ttl": 60}))
+            Some(
+                json!({"zone_id": "fz1", "type": "TXT", "name": "_acme-challenge", "value": "abc", "ttl": 60})
+            )
         );
-        assert!(calls.iter().any(|c| c.method == "DELETE" && c.path == "/records/hdns-7"));
+        assert!(calls
+            .iter()
+            .any(|c| c.method == "DELETE" && c.path == "/records/hdns-7"));
     }
 
     #[tokio::test]
@@ -784,11 +878,23 @@ mod tests {
                 {"name": "n1", "type": "A", "ttl": 86400, "records": [{"value": "203.0.113.10"}]}
             ], "meta": {"pagination": {"page": 1, "next_page": null, "last_page": 1}}}),
         );
-        fixture(dir.path(), "hetzner-cloud-dns", "POST", "/zones/fz1/rrsets", json!({"rrset": {}}));
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "POST",
+            "/zones/fz1/rrsets",
+            json!({"rrset": {}}),
+        );
         let api = api(dir.path(), HetznerDnsApi::Cloud);
         let mut wanted = BTreeMap::new();
-        wanted.insert(("n1.s3-trial.azlin.io".to_string(), "A".to_string()), "203.0.113.10".to_string());
-        wanted.insert(("n2.s3-trial.azlin.io".to_string(), "A".to_string()), "203.0.113.11".to_string());
+        wanted.insert(
+            ("n1.s3-trial.azlin.io".to_string(), "A".to_string()),
+            "203.0.113.10".to_string(),
+        );
+        wanted.insert(
+            ("n2.s3-trial.azlin.io".to_string(), "A".to_string()),
+            "203.0.113.11".to_string(),
+        );
         let mut plan = super::super::providers::LbPlan {
             creates: vec![],
             updates: vec![],
@@ -804,20 +910,33 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(plan.creates, vec!["failover A n2.azlin-dns-failover.com".to_string()]);
+        assert_eq!(
+            plan.creates,
+            vec!["failover A n2.azlin-dns-failover.com".to_string()]
+        );
         assert!(plan.updates.is_empty(), "n1 holds its address already");
-        let present = super::super::providers::failover_records_present(&api, "fz1", "s3-trial.azlin.io", &wanted)
-            .await
-            .unwrap();
+        let present = super::super::providers::failover_records_present(
+            &api,
+            "fz1",
+            "s3-trial.azlin.io",
+            &wanted,
+        )
+        .await
+        .unwrap();
         assert_eq!(present, 1);
-        assert!(api.calls().iter().all(|c| c.provider == Provider::HetznerCloudDns));
+        assert!(api
+            .calls()
+            .iter()
+            .all(|c| c.provider == Provider::HetznerCloudDns));
     }
 
     fn probe(status: Option<u16>, body: Value) -> Probe {
         Probe {
             status,
             body,
-            error: status.is_none().then(|| "dns error: no such host".to_string()),
+            error: status
+                .is_none()
+                .then(|| "dns error: no such host".to_string()),
         }
     }
 
@@ -826,29 +945,65 @@ mod tests {
         let legacy = json!({"zones": [{"id": "fz1", "name": "azlin-dns-failover.com"}, {"id": "z2", "name": "other.com"}],
             "meta": {"pagination": {"total_entries": 2}}});
         assert_eq!(
-            classify(&probe(Some(200), legacy), Some("fz1"), "azlin-dns-failover.com"),
-            Answer::Answered { zones: 2, zone_found: Some(true) }
+            classify(
+                &probe(Some(200), legacy),
+                Some("fz1"),
+                "azlin-dns-failover.com"
+            ),
+            Answer::Answered {
+                zones: 2,
+                zone_found: Some(true)
+            }
         );
         let cloud = json!({"zones": [{"id": 4711, "name": "azlin-dns-failover.com"}],
             "meta": {"pagination": {"total_entries": 1}}});
         assert_eq!(
-            classify(&probe(Some(200), cloud.clone()), Some("4711"), "azlin-dns-failover.com"),
-            Answer::Answered { zones: 1, zone_found: Some(true) },
+            classify(
+                &probe(Some(200), cloud.clone()),
+                Some("4711"),
+                "azlin-dns-failover.com"
+            ),
+            Answer::Answered {
+                zones: 1,
+                zone_found: Some(true)
+            },
             "a numeric id"
         );
         assert_eq!(
-            classify(&probe(Some(200), cloud.clone()), Some("fz1"), "azlin-dns-failover.com"),
-            Answer::Answered { zones: 1, zone_found: Some(true) },
+            classify(
+                &probe(Some(200), cloud.clone()),
+                Some("fz1"),
+                "azlin-dns-failover.com"
+            ),
+            Answer::Answered {
+                zones: 1,
+                zone_found: Some(true)
+            },
             "the zone by its name: the Cloud API's ids are numbers"
         );
         assert_eq!(
             classify(&probe(Some(200), cloud), None, "elsewhere.com"),
-            Answer::Answered { zones: 1, zone_found: None }
+            Answer::Answered {
+                zones: 1,
+                zone_found: None
+            }
         );
-        assert_eq!(classify(&probe(Some(401), json!({})), None, "x"), Answer::Denied);
-        assert_eq!(classify(&probe(Some(410), json!({})), None, "x"), Answer::Gone { status: 410 });
-        assert_eq!(classify(&probe(Some(404), json!({})), None, "x"), Answer::Gone { status: 404 });
-        assert_eq!(classify(&probe(Some(500), json!({})), None, "x"), Answer::Error { status: 500 });
+        assert_eq!(
+            classify(&probe(Some(401), json!({})), None, "x"),
+            Answer::Denied
+        );
+        assert_eq!(
+            classify(&probe(Some(410), json!({})), None, "x"),
+            Answer::Gone { status: 410 }
+        );
+        assert_eq!(
+            classify(&probe(Some(404), json!({})), None, "x"),
+            Answer::Gone { status: 404 }
+        );
+        assert_eq!(
+            classify(&probe(Some(500), json!({})), None, "x"),
+            Answer::Error { status: 500 }
+        );
         assert!(matches!(
             classify(&probe(None, Value::Null), None, "x"),
             Answer::Unreachable { error } if error.contains("no such host")
@@ -866,29 +1021,69 @@ mod tests {
     #[test]
     fn dns_check_recommends_the_api_that_sees_the_zone_and_says_how_to_switch() {
         use HetznerDnsApi::{Cloud, Legacy};
-        let sees = Answer::Answered { zones: 1, zone_found: Some(true) };
-        let blind = Answer::Answered { zones: 3, zone_found: Some(false) };
+        let sees = Answer::Answered {
+            zones: 1,
+            zone_found: Some(true),
+        };
+        let blind = Answer::Answered {
+            zones: 3,
+            zone_found: Some(false),
+        };
         // the old API still serves the zone: keep it
-        let (rec, ok, advice) = verdict(Legacy, Some("fz1"), &[line(Legacy, sees.clone()), line(Cloud, Answer::Denied)]);
+        let (rec, ok, advice) = verdict(
+            Legacy,
+            Some("fz1"),
+            &[line(Legacy, sees.clone()), line(Cloud, Answer::Denied)],
+        );
         assert_eq!((rec, ok), (Some(Legacy), true), "{advice}");
         // the old API is gone, the zone lives in the Cloud API now
-        let (rec, ok, advice) =
-            verdict(Legacy, Some("fz1"), &[line(Legacy, Answer::Gone { status: 410 }), line(Cloud, sees.clone())]);
+        let (rec, ok, advice) = verdict(
+            Legacy,
+            Some("fz1"),
+            &[
+                line(Legacy, Answer::Gone { status: 410 }),
+                line(Cloud, sees.clone()),
+            ],
+        );
         assert_eq!((rec, ok), (Some(Cloud), false));
-        assert!(advice.contains("azctl config set hetzner.dns_api cloud"), "{advice}");
+        assert!(
+            advice.contains("azctl config set hetzner.dns_api cloud"),
+            "{advice}"
+        );
         // both answer, only the Cloud API holds the zone (migrated)
-        let (rec, ok, _) = verdict(Legacy, Some("fz1"), &[line(Legacy, blind), line(Cloud, sees.clone())]);
+        let (rec, ok, _) = verdict(
+            Legacy,
+            Some("fz1"),
+            &[line(Legacy, blind), line(Cloud, sees.clone())],
+        );
         assert_eq!((rec, ok), (Some(Cloud), false));
         // configured cloud and it answers: ok
-        let (rec, ok, _) = verdict(Cloud, Some("fz1"), &[line(Legacy, Answer::Denied), line(Cloud, sees)]);
+        let (rec, ok, _) = verdict(
+            Cloud,
+            Some("fz1"),
+            &[line(Legacy, Answer::Denied), line(Cloud, sees)],
+        );
         assert_eq!((rec, ok), (Some(Cloud), true));
         // no zone configured: whichever answers the token
-        let any = Answer::Answered { zones: 0, zone_found: None };
-        let (rec, _, _) = verdict(Legacy, None, &[line(Legacy, Answer::Denied), line(Cloud, any)]);
+        let any = Answer::Answered {
+            zones: 0,
+            zone_found: None,
+        };
+        let (rec, _, _) = verdict(
+            Legacy,
+            None,
+            &[line(Legacy, Answer::Denied), line(Cloud, any)],
+        );
         assert_eq!(rec, Some(Cloud));
         // neither: the token
-        let none = Answer::Unreachable { error: "no token".into() };
-        let (rec, ok, advice) = verdict(Legacy, Some("fz1"), &[line(Legacy, Answer::Denied), line(Cloud, none)]);
+        let none = Answer::Unreachable {
+            error: "no token".into(),
+        };
+        let (rec, ok, advice) = verdict(
+            Legacy,
+            Some("fz1"),
+            &[line(Legacy, Answer::Denied), line(Cloud, none)],
+        );
         assert_eq!((rec, ok), (None, false));
         assert!(advice.contains("hetzner.dns_token"), "{advice}");
     }
@@ -896,8 +1091,20 @@ mod tests {
     #[tokio::test]
     async fn dns_check_asks_both_apis_and_writes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        fixture(dir.path(), "hetzner-dns", "GET", "/zones", json!({"zones": [{"id": "fz1", "name": "azlin-dns-failover.com"}]}));
-        fixture(dir.path(), "hetzner-cloud-dns", "GET", "/zones?per_page=50", json!({"zones": [], "meta": {"pagination": {"total_entries": 0}}}));
+        fixture(
+            dir.path(),
+            "hetzner-dns",
+            "GET",
+            "/zones",
+            json!({"zones": [{"id": "fz1", "name": "azlin-dns-failover.com"}]}),
+        );
+        fixture(
+            dir.path(),
+            "hetzner-cloud-dns",
+            "GET",
+            "/zones?per_page=50",
+            json!({"zones": [], "meta": {"pagination": {"total_entries": 0}}}),
+        );
         let api = api(dir.path(), HetznerDnsApi::Legacy);
         let doc = check(&api, Some("fz1".into()), "azlin-dns-failover.com".into()).await;
         assert_eq!(doc.configured, HetznerDnsApi::Legacy);
@@ -905,9 +1112,16 @@ mod tests {
         assert_eq!(doc.recommended, Some(HetznerDnsApi::Legacy));
         assert!(doc.ok);
         let calls = api.calls();
-        assert!(calls.iter().all(|c| c.method == "GET"), "read-only: {calls:?}");
-        assert!(calls.iter().any(|c| c.provider == Provider::HetznerDns && c.path == "/zones"));
-        assert!(calls.iter().any(|c| c.provider == Provider::HetznerCloudDns && c.path == "/zones?per_page=50"));
+        assert!(
+            calls.iter().all(|c| c.method == "GET"),
+            "read-only: {calls:?}"
+        );
+        assert!(calls
+            .iter()
+            .any(|c| c.provider == Provider::HetznerDns && c.path == "/zones"));
+        assert!(calls
+            .iter()
+            .any(|c| c.provider == Provider::HetznerCloudDns && c.path == "/zones?per_page=50"));
         let text = check_text(&doc);
         assert!(text.contains("legacy") && text.contains("cloud"), "{text}");
     }

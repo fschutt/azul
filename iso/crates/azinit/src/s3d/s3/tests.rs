@@ -62,7 +62,10 @@ fn a_presigned_link_is_told_by_the_query_s3s_decodes_however_its_names_are_encod
     let q = "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-%53ignature=ab12";
     assert!(auth::is_presigned(Some(q)), "s3s decodes the name");
     assert!(auth::is_presigned(Some("X%2DAmz%2DSignature=ab")));
-    assert!(auth::is_presigned(Some("Signature=ab&AWSAccessKeyId=x")), "SigV2 query auth");
+    assert!(
+        auth::is_presigned(Some("Signature=ab&AWSAccessKeyId=x")),
+        "SigV2 query auth"
+    );
     assert!(
         !auth::is_presigned(Some("list-type=2&prefix=X-Amz-Signature")),
         "a value is not a name"
@@ -75,10 +78,21 @@ fn a_range_of_an_empty_object_is_not_satisfiable_and_no_range_arithmetic_wraps()
     let suffix = |length| Range::Suffix { length };
     let from = |first, last| Range::Int { first, last };
     assert_eq!(read_range(Some(&suffix(5)), 0), None, "bytes=-5 of 0 bytes");
-    assert_eq!(read_range(Some(&from(0, None)), 0), None, "bytes=0- of 0 bytes");
-    assert_eq!(read_range(None, 0), Some((0, 0, false)), "no range: the empty body");
+    assert_eq!(
+        read_range(Some(&from(0, None)), 0),
+        None,
+        "bytes=0- of 0 bytes"
+    );
+    assert_eq!(
+        read_range(None, 0),
+        Some((0, 0, false)),
+        "no range: the empty body"
+    );
     assert_eq!(read_range(Some(&suffix(5)), 3), Some((0, 3, true)));
-    assert_eq!(read_range(Some(&from(2, Some(99))), 10), Some((2, 10, true)));
+    assert_eq!(
+        read_range(Some(&from(2, Some(99))), 10),
+        Some((2, 10, true))
+    );
     assert_eq!(read_range(Some(&from(10, None)), 10), None);
     assert_eq!(content_range(2, 10, 10), "bytes 2-9/10");
     // never called for an empty range, and still no `0 - 1`
@@ -94,11 +108,18 @@ fn the_front_holds_request_bodies_to_what_one_node_can_afford() {
         "a signed aws-chunked chunk is buffered whole: {}",
         c.aws_chunked_stream_max_chunk_size
     );
-    assert_eq!(c.put_object_max_size, Some(5 << 30), "a PUT or a part: 5 GiB");
+    assert_eq!(
+        c.put_object_max_size,
+        Some(5 << 30),
+        "a PUT or a part: 5 GiB"
+    );
     assert!(!c.enable_sig_v2);
     assert_eq!(c.presigned_url_max_skew_time_secs, 900);
     assert_eq!(c.presigned_url_max_expires_secs, 7 * 86_400);
-    assert!(c.unsigned_amz_header_allowlist.is_empty(), "every x-amz-* header is signed");
+    assert!(
+        c.unsigned_amz_header_allowlist.is_empty(),
+        "every x-amz-* header is signed"
+    );
 }
 
 #[test]
@@ -175,7 +196,10 @@ fn an_unverified_key_of_an_unknown_generation_forces_at_most_one_control_poll_pe
     assert!(!auth::take_poll_turn(&last, t, 10), "the same second");
     assert!(!auth::take_poll_turn(&last, t + 9, 10));
     assert!(auth::take_poll_turn(&last, t + 10, 10), "the next window");
-    assert!(!auth::take_poll_turn(&last, t + 3, 10), "a clock step back polls nothing");
+    assert!(
+        !auth::take_poll_turn(&last, t + 3, 10),
+        "a clock step back polls nothing"
+    );
 }
 
 #[test]
@@ -189,7 +213,11 @@ fn a_body_s_digests_are_checked_the_same_for_a_put_and_a_part() {
     };
     assert_eq!(code(None, None), None);
     assert_eq!(code(Some(sha), Some(md5_b64)), None);
-    assert_eq!(code(Some(&sha.to_uppercase()), None), None, "hex in any case");
+    assert_eq!(
+        code(Some(&sha.to_uppercase()), None),
+        None,
+        "hex in any case"
+    );
     assert_eq!(code(Some("UNSIGNED-PAYLOAD"), None), None, "not a hash");
     assert_eq!(
         code(Some(&"0".repeat(64)), None).as_deref(),
@@ -230,7 +258,10 @@ fn a_multipart_object_is_held_to_5_tb_like_any_other() {
         parts: (1..=MAX_PARTS).map(|n| part(n, five_gib)).collect(),
     };
     let named = |n: u32| -> Vec<(u32, String)> { (1..=n).map(|i| (i, format!("e{i}"))).collect() };
-    assert!(!complete_too_large(&up, &named(1000)), "1,000 x 5 GiB = 5,000 GiB");
+    assert!(
+        !complete_too_large(&up, &named(1000)),
+        "1,000 x 5 GiB = 5,000 GiB"
+    );
     assert!(complete_too_large(&up, &named(1025)), "past 5 TiB");
     assert!(complete_too_large(&up, &named(MAX_PARTS)), "50 TB");
     // a part that was never uploaded adds nothing
@@ -240,7 +271,9 @@ fn a_multipart_object_is_held_to_5_tb_like_any_other() {
 
 #[test]
 fn user_metadata_over_2_kib_is_refused_as_aws_does() {
-    let m = |k: &str, v: String| -> Option<Metadata> { Some([(k.to_string(), v)].into_iter().collect()) };
+    let m = |k: &str, v: String| -> Option<Metadata> {
+        Some([(k.to_string(), v)].into_iter().collect())
+    };
     assert!(!meta_too_large(&None));
     assert!(!meta_too_large(&m("note", "x".repeat(2000))));
     assert!(

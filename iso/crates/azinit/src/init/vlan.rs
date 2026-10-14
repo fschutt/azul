@@ -131,7 +131,8 @@ impl Links for Kernel {
     }
     fn up(&mut self, name: &str, addr: Ipv4Addr, prefix: u8) -> Result<(), String> {
         super::net::link_up(name).map_err(|e| format!("{name}: up: {e}"))?;
-        super::net::set_addr4(name, addr, prefix).map_err(|e| format!("{name}: {addr}/{prefix}: {e}"))
+        super::net::set_addr4(name, addr, prefix)
+            .map_err(|e| format!("{name}: {addr}/{prefix}: {e}"))
     }
 }
 
@@ -157,7 +158,13 @@ pub struct Vlan {
 impl Vlan {
     /// Brings up the VLAN of `vswitch` (None: nothing to do).
     pub fn boot(vswitch: Option<&Vswitch>, node: Option<&NodeToml>) -> Vlan {
-        Vlan::boot_with(vswitch, node, &super::net::interfaces(), &mut Kernel, super::liveness::mono())
+        Vlan::boot_with(
+            vswitch,
+            node,
+            &super::net::interfaces(),
+            &mut Kernel,
+            super::liveness::mono(),
+        )
     }
 
     /// [`Vlan::boot`] over `links`.
@@ -355,13 +362,27 @@ mod tests {
     fn the_vlan_rides_on_the_named_interface_else_the_first_net_one_else_the_first_there_is() {
         let p = plan(&vs(Some("enp1s0")), Some(&node(&["eth0"])), &ifaces()).unwrap();
         assert_eq!((p.name.as_str(), p.uplink.as_str()), ("vlan4000", "enp1s0"));
-        assert_eq!((p.addr, p.prefix, p.mtu), ("10.42.0.13".parse().unwrap(), 24, 1400));
-        assert_eq!(plan(&vs(None), Some(&node(&["eth0"])), &ifaces()).unwrap().uplink, "eth0");
-        assert_eq!(plan(&vs(None), Some(&node(&[])), &ifaces()).unwrap().uplink, "eth1");
+        assert_eq!(
+            (p.addr, p.prefix, p.mtu),
+            ("10.42.0.13".parse().unwrap(), 24, 1400)
+        );
+        assert_eq!(
+            plan(&vs(None), Some(&node(&["eth0"])), &ifaces())
+                .unwrap()
+                .uplink,
+            "eth0"
+        );
+        assert_eq!(
+            plan(&vs(None), Some(&node(&[])), &ifaces()).unwrap().uplink,
+            "eth1"
+        );
         assert!(plan(&vs(None), None, &[]).is_err(), "no interface at all");
         let mut bad = vs(None);
         bad.address = "203.0.113.5/24".into();
-        assert!(plan(&bad, None, &ifaces()).is_err(), "not a private address");
+        assert!(
+            plan(&bad, None, &ifaces()).is_err(),
+            "not a private address"
+        );
     }
 
     #[test]
@@ -376,7 +397,11 @@ mod tests {
         let a = attrs(&body[16..]);
         let find = |t: u16| a.iter().find(|x| x.typ == t).unwrap().payload;
         assert_eq!(find(3), b"vlan4000\0", "IFLA_IFNAME");
-        assert_eq!(find(5), &2u32.to_ne_bytes(), "IFLA_LINK: the uplink's index");
+        assert_eq!(
+            find(5),
+            &2u32.to_ne_bytes(),
+            "IFLA_LINK: the uplink's index"
+        );
         assert_eq!(find(4), &1400u32.to_ne_bytes(), "IFLA_MTU");
         let info = attrs(find(18));
         assert_eq!(info[0].payload, b"vlan\0", "IFLA_INFO_KIND");
@@ -423,7 +448,8 @@ mod tests {
                 let body = messages(msg)[0].3;
                 let a = attrs(&body[16..]);
                 let name = a.iter().find(|x| x.typ == 3).unwrap().payload;
-                self.links.push(String::from_utf8_lossy(&name[..name.len() - 1]).to_string());
+                self.links
+                    .push(String::from_utf8_lossy(&name[..name.len() - 1]).to_string());
             }
             Ok(())
         }
@@ -443,17 +469,33 @@ mod tests {
         let mut v = Vlan::boot_with(n.vswitch.as_ref(), Some(&n), &ifaces(), &mut k, 10);
         assert!(!v.up);
         assert_eq!(v.status_json()["state"], "failed");
-        assert!(v.status_json()["error"].as_str().unwrap().contains("not supported"));
+        assert!(v.status_json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("not supported"));
         v.tick_with(&ifaces(), &mut k, 10 + RETRY_SECS - 1);
         assert_eq!(k.sent.len(), 1, "not before the retry interval");
         k.fail = None;
         v.tick_with(&ifaces(), &mut k, 10 + RETRY_SECS);
         assert!(v.up, "{:?}", v.error);
-        assert_eq!(k.up, vec![("vlan4000".to_string(), "10.42.0.13".parse().unwrap(), 24)]);
+        assert_eq!(
+            k.up,
+            vec![("vlan4000".to_string(), "10.42.0.13".parse().unwrap(), 24)]
+        );
         let st = v.status_json();
-        assert_eq!((st["state"].as_str(), st["iface"].as_str(), st["address"].as_str()), (Some("up"), Some("vlan4000"), Some("10.42.0.13/24")));
+        assert_eq!(
+            (
+                st["state"].as_str(),
+                st["iface"].as_str(),
+                st["address"].as_str()
+            ),
+            (Some("up"), Some("vlan4000"), Some("10.42.0.13/24"))
+        );
         // a link left from before (a re-executed init) is taken as it is
-        let mut again = Fake { links: vec!["vlan4000".into()], ..Fake::default() };
+        let mut again = Fake {
+            links: vec!["vlan4000".into()],
+            ..Fake::default()
+        };
         let v2 = Vlan::boot_with(n.vswitch.as_ref(), Some(&n), &ifaces(), &mut again, 1);
         assert!(v2.up && again.sent.is_empty());
         // no [vswitch]: nothing at all
@@ -473,7 +515,11 @@ mod tests {
         other.vlan_id = 4001;
         other.address = "10.42.1.13/24".into();
         v.reconfigure(Some(&other), Some(&n), &ifaces(), &mut k, 2);
-        assert_eq!(k.sent, vec![16, 17, 16], "made, the old one deleted, the new one made");
+        assert_eq!(
+            k.sent,
+            vec![16, 17, 16],
+            "made, the old one deleted, the new one made"
+        );
         assert_eq!(v.status_json()["vlan_id"], 4001);
         v.reconfigure(None, Some(&n), &ifaces(), &mut k, 3);
         assert_eq!(k.sent.last(), Some(&17), "removed");

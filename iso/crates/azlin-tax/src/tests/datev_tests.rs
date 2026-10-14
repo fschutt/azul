@@ -146,8 +146,7 @@ fn skr04_and_per_provider_clearing_accounts_are_settings() {
         ..DatevSettings::skr04()
     };
     s.clearing_by_provider = vec![("stripe".into(), "1461".into())];
-    let text = batch(&journal(), &s, d("2026-10-01"), d("2026-10-31"), CREATED)
-        .expect("a batch");
+    let text = batch(&journal(), &s, d("2026-10-01"), d("2026-10-31"), CREATED).expect("a batch");
     let first = text.split("\r\n").nth(2).expect("a booking");
     assert_eq!(&fields(first)[6..8], ["1461", "4331"]);
     assert!(text.lines().next().is_some_and(|h| h.contains(";\"04\";")));

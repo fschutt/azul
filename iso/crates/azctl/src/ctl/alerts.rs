@@ -66,10 +66,15 @@ pub const PING_SOURCES: [Source<'static>; 4] = [
 ];
 
 /// The first non-empty value of `sources`, asked through `get`.
-pub fn first_of(sources: &[Source<'_>], get: impl Fn(Source<'_>) -> Option<String>) -> Option<String> {
-    sources
-        .iter()
-        .find_map(|s| get(*s).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+pub fn first_of(
+    sources: &[Source<'_>],
+    get: impl Fn(Source<'_>) -> Option<String>,
+) -> Option<String> {
+    sources.iter().find_map(|s| {
+        get(*s)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
 }
 
 impl Channels {
@@ -107,11 +112,17 @@ async fn post(http: &reqwest::Client, what: &str, url: &str, body: &serde_json::
     match http.post(url).json(body).send().await {
         Ok(r) if r.status().is_success() => true,
         Ok(r) => {
-            say!("({what}: HTTP {}; the notice is tried again next run)", r.status().as_u16());
+            say!(
+                "({what}: HTTP {}; the notice is tried again next run)",
+                r.status().as_u16()
+            );
             false
         }
         Err(e) => {
-            say!("({what}: {}; the notice is tried again next run)", e.without_url());
+            say!(
+                "({what}: {}; the notice is tried again next run)",
+                e.without_url()
+            );
             false
         }
     }

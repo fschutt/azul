@@ -1679,7 +1679,10 @@ mod tests {
         }
         // the Workers runtime hands vars and secrets over alike: a secret in [vars] would be
         // plain text in wrangler.toml and the dashboard
-        for (worker, secrets) in [("watcher", WATCHER_SECRETS), ("token", TOKEN_SERVER_SECRETS)] {
+        for (worker, secrets) in [
+            ("watcher", WATCHER_SECRETS),
+            ("token", TOKEN_SERVER_SECRETS),
+        ] {
             let (top, envs) = worker_vars(worker);
             for set in std::iter::once(&top).chain(envs.iter().map(|(_, v)| v)) {
                 for (_, var) in secrets {
@@ -1692,13 +1695,19 @@ mod tests {
     #[test]
     fn secrets_push_knows_both_workers_and_pushes_from_their_folders() {
         let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        for (name, worker, file) in [("token-server", "token", "token-server"), ("watcher", "watcher", "watcher")] {
+        for (name, worker, file) in [
+            ("token-server", "token", "token-server"),
+            ("watcher", "watcher", "watcher"),
+        ] {
             let t = push_target(name).expect(name);
             assert_eq!((t.worker, t.file), (worker, file));
             let dir = iso.join("azworker").join(t.worker);
             assert!(dir.join("wrangler.toml").is_file(), "{}", dir.display());
         }
-        assert_eq!(push_target("token-server").map(|t| t.secrets), Some(TOKEN_SERVER_SECRETS));
+        assert_eq!(
+            push_target("token-server").map(|t| t.secrets),
+            Some(TOKEN_SERVER_SECRETS)
+        );
         assert!(push_target("meet").is_none());
     }
 

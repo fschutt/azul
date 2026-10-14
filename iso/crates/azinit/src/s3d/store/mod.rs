@@ -447,7 +447,13 @@ impl Store {
     pub fn garbage_bytes(&self) -> u64 {
         self.disks()
             .iter()
-            .map(|d| d.garbage.lock().unwrap_or_else(|p| p.into_inner()).values().sum::<u64>())
+            .map(|d| {
+                d.garbage
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .values()
+                    .sum::<u64>()
+            })
             .sum()
     }
 

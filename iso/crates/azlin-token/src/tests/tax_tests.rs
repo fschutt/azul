@@ -130,7 +130,10 @@ fn the_tax_schema_splits_into_whole_statements_with_its_triggers_intact() {
         assert!(s.ends_with("end"), "{s}");
         assert!(s.contains("raise(abort"), "{s}");
     }
-    let journal = stmts.iter().find(|s| s.contains("tax_journal (")).expect("the journal");
+    let journal = stmts
+        .iter()
+        .find(|s| s.contains("tax_journal ("))
+        .expect("the journal");
     for column in JOURNAL_COLUMNS {
         assert!(journal.contains(&format!("{column} ")), "{column}");
     }

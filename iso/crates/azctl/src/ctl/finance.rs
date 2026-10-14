@@ -289,10 +289,7 @@ pub struct DeadlineRow {
 }
 
 /// The filing settings of `cfg` and the OSS registration.
-pub fn filing_settings(
-    cfg: &FinanceConfig,
-    settings: &BTreeMap<String, String>,
-) -> FilingSettings {
+pub fn filing_settings(cfg: &FinanceConfig, settings: &BTreeMap<String, String>) -> FilingSettings {
     FilingSettings {
         ustva_monthly: cfg.filing.ustva_monthly,
         extension: cfg.filing.extension,
@@ -797,7 +794,9 @@ fn straddles(e: &Entry) -> Vec<StraddleRow> {
     if e.kind == Kind::Reversal || !own_rate || months < 1 {
         return Vec::new();
     }
-    let ends = e.day.plus(money::div_round(i128::from(months) * 365, 12) as i64);
+    let ends = e
+        .day
+        .plus(money::div_round(i128::from(months) * 365, 12) as i64);
     let total = i128::from((ends.0 - e.day.0).max(1));
     rates::changes_within(e.country, e.day, ends)
         .into_iter()
@@ -1072,7 +1071,11 @@ pub fn project_doc(
         })
         .collect();
     let route = |name: &str, fallback: Route| Route::parse(name).unwrap_or(fallback);
-    let vat_permille = o.vat_permille.or(p.vat_permille).or(journal_vat).unwrap_or(200);
+    let vat_permille = o
+        .vat_permille
+        .or(p.vat_permille)
+        .or(journal_vat)
+        .unwrap_or(200);
     let assumptions = Assumptions {
         months: o.months.unwrap_or(p.months),
         start_subscribers: o.start_subscribers.unwrap_or(p.start_subscribers),
@@ -1190,10 +1193,7 @@ pub async fn load_journal(
         Err(e) if missing_table(&e) => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    let entries: Vec<Entry> = rows
-        .iter()
-        .filter_map(azlin_token::tax::entry_of)
-        .collect();
+    let entries: Vec<Entry> = rows.iter().filter_map(azlin_token::tax::entry_of).collect();
     if entries.len() != rows.len() {
         let bad = rows.len() - entries.len();
         let why = format!("{bad} tax_journal row(s) do not parse");
@@ -1515,7 +1515,12 @@ fn figures_of(b: &Books, a: &FiledArgs, period: Period) -> anyhow::Result<Value>
     let wrong = || out::err(out::USAGE, format!("{kind} takes no period {given}"));
     Ok(match (a.kind.as_str(), period) {
         ("ustva", Period::Month(_) | Period::Quarter(_)) => {
-            let input = a.input_vat.as_deref().map(euros_arg).transpose()?.unwrap_or(0);
+            let input = a
+                .input_vat
+                .as_deref()
+                .map(euros_arg)
+                .transpose()?
+                .unwrap_or(0);
             let special = a.special_prepayment.as_deref().map(euros_arg).transpose()?;
             let u = returns::ustva(&b.entries, period, input, special.unwrap_or(0));
             serde_json::to_value(u)?
@@ -1709,10 +1714,7 @@ fn deadline_lines(rows: &[DeadlineRow]) -> String {
         let filed = if d.filed { "filed" } else { "" };
         out.push_str(&format!(
             "  {} {:<9} {:<10} ({} days) {amount} {filed}\n",
-            d.due,
-            d.filing,
-            d.period,
-            d.days_left
+            d.due, d.filing, d.period, d.days_left
         ));
     }
     out
@@ -1822,11 +1824,7 @@ pub fn oss_text(d: &OssDoc) -> String {
 pub fn datev_text(d: &DatevDoc) -> String {
     let mut out = format!(
         "DATEV batch {} - {}: {} booking(s), {} bytes in {}\n",
-        d.from,
-        d.to,
-        d.entries,
-        d.bytes,
-        d.file
+        d.from, d.to, d.entries, d.bytes, d.file
     );
     for w in &d.warnings {
         out.push_str(&format!("warning: {w}\n"));
@@ -1908,9 +1906,7 @@ pub fn rates_text(d: &RatesDoc) -> String {
                 for x in &c.differences {
                     out.push_str(&format!(
                         "TEDB DIFFERS: {} ours {:?} TEDB {:?}\n",
-                        x.country,
-                        x.ours,
-                        x.tedb
+                        x.country, x.ours, x.tedb
                     ));
                 }
             }

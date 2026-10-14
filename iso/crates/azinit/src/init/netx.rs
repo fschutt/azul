@@ -36,7 +36,10 @@ pub struct NetExtras {
     /// at runtime (`POST /admin/vswitch`) is applied without a reboot.
     node_seen: Option<(u64, i64)>,
     /// node.toml's sections as last applied.
-    applied: (Option<azlin_proto::node_toml::Vswitch>, azlin_proto::node_toml::Firewall),
+    applied: (
+        Option<azlin_proto::node_toml::Vswitch>,
+        azlin_proto::node_toml::Firewall,
+    ),
 }
 
 /// The largest node.toml init reads back.
@@ -102,7 +105,10 @@ impl NetExtras {
         {
             Ok(n) => n,
             Err(e) => {
-                crate::initwarn!("{}: {e}; the VLAN and the firewall stay as they are", super::NODE_TOML);
+                crate::initwarn!(
+                    "{}: {e}; the VLAN and the firewall stay as they are",
+                    super::NODE_TOML
+                );
                 return;
             }
         };
@@ -170,8 +176,11 @@ impl NetExtras {
             o.insert("at".to_string(), json!(crate::util::now()));
         }
         let body = doc.to_string();
-        match crate::util::safe_fs::write_atomic_mode(Path::new(STATUS_FILE), body.as_bytes(), 0o644)
-        {
+        match crate::util::safe_fs::write_atomic_mode(
+            Path::new(STATUS_FILE),
+            body.as_bytes(),
+            0o644,
+        ) {
             Ok(()) => {
                 self.written = Some(now);
                 self.status_error = None;

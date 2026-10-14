@@ -250,7 +250,11 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(read_needle(&link, o1, 5, blake3::hash(b"hello").as_bytes()).is_err());
         assert!(Volume::open_or_create(dir.path(), false, 1).is_err());
-        assert_eq!(std::fs::read(&target).unwrap(), before, "the target is untouched");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            before,
+            "the target is untouched"
+        );
     }
 
     #[test]

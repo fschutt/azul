@@ -15,9 +15,9 @@
 
 pub mod auth;
 pub mod errors;
-pub mod limits;
 #[cfg(test)]
 mod front_tests;
+pub mod limits;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod stub;
 #[cfg(test)]
@@ -483,10 +483,16 @@ pub fn digest_mismatch(
     }
     if let Some(expected) = content_md5 {
         let Some(want) = azlin_proto::b64_decode(expected.trim()).filter(|v| v.len() == 16) else {
-            return Some((S3ErrorCode::InvalidDigest, "Content-MD5 is not a base64 MD5"));
+            return Some((
+                S3ErrorCode::InvalidDigest,
+                "Content-MD5 is not a base64 MD5",
+            ));
         };
         if !azlin_proto::hex(&want).eq_ignore_ascii_case(md5_hex) {
-            return Some((S3ErrorCode::BadDigest, "Content-MD5 does not match the body"));
+            return Some((
+                S3ErrorCode::BadDigest,
+                "Content-MD5 does not match the body",
+            ));
         }
     }
     None
@@ -514,9 +520,9 @@ pub fn meta_too_large(m: &Option<Metadata>) -> bool {
     let Some(m) = m else {
         return false;
     };
-    let bytes = m
-        .iter()
-        .fold(0usize, |sum, (k, v)| sum.saturating_add(k.len()).saturating_add(v.len()));
+    let bytes = m.iter().fold(0usize, |sum, (k, v)| {
+        sum.saturating_add(k.len()).saturating_add(v.len())
+    });
     bytes > MAX_USER_META_BYTES
 }
 

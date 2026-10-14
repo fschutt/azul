@@ -18,7 +18,15 @@ fn rows(cols: &[&str], data: Vec<Vec<Value>>) -> Rows {
 }
 
 fn block_row(id: i64, name: &str) -> Vec<Value> {
-    args![id, name, format!("https://{name}.example"), "pk", 2i64, 1i64, NOW - 90 * DAY]
+    args![
+        id,
+        name,
+        format!("https://{name}.example"),
+        "pk",
+        2i64,
+        1i64,
+        NOW - 90 * DAY
+    ]
 }
 
 fn node_row(id: i64, block: i64, slot: i64, dc: Option<&str>) -> Vec<Value> {
@@ -35,7 +43,15 @@ fn node_row(id: i64, block: i64, slot: i64, dc: Option<&str>) -> Vec<Value> {
 
 /// The status row of a node that reports: `failed` disks, `missing` pieces, its `conditions`.
 fn status_row(id: i64, failed: &str, missing: i64, conditions: Option<&str>) -> Vec<Value> {
-    args![id, NOW - 10, true, missing, failed, NOW + 20 * DAY, conditions]
+    args![
+        id,
+        NOW - 10,
+        true,
+        missing,
+        failed,
+        NOW + 20 * DAY,
+        conditions
+    ]
 }
 
 /// The newest boot of a node: `phase`, `upgrade`, `release`.
@@ -60,8 +76,19 @@ fn fixture() -> Tables {
     let cur = epoch_of(NOW) as i64;
     Tables {
         blocks: rows(
-            &["id", "name", "endpoint", "box_pubkey", "k", "m", "created_at"],
-            vec![block_row(1, "bucket-canary-1"), block_row(2, "bucket-canary-2")],
+            &[
+                "id",
+                "name",
+                "endpoint",
+                "box_pubkey",
+                "k",
+                "m",
+                "created_at",
+            ],
+            vec![
+                block_row(1, "bucket-canary-1"),
+                block_row(2, "bucket-canary-2"),
+            ],
         ),
         nodes: rows(
             &[
@@ -125,8 +152,18 @@ fn fixture() -> Tables {
             ],
             vec![
                 boot_row(1, "serving", None, "v1.0.0-canary"),
-                boot_row(4, "s3d-started", Some("pending:v2.0.0-canary"), "v2.0.0-canary"),
-                boot_row(5, "serving", Some("rollback:v2.0.0-canary"), "v1.0.0-canary"),
+                boot_row(
+                    4,
+                    "s3d-started",
+                    Some("pending:v2.0.0-canary"),
+                    "v2.0.0-canary",
+                ),
+                boot_row(
+                    5,
+                    "serving",
+                    Some("rollback:v2.0.0-canary"),
+                    "v1.0.0-canary",
+                ),
             ],
         ),
         crashes: rows(&["node_id", "at"], vec![args![5i64, NOW - 2 * HOUR]]),
@@ -166,7 +203,13 @@ fn fixture_turso_rows_become_the_facts_the_rules_read() {
     assert_eq!(f.blocks[1].survives_dc_loss, Some(false));
     assert_eq!(f.blocks[0].cert_not_after, Some(NOW + 60 * DAY));
     assert_eq!(f.blocks[0].sealed_epochs.len(), 2);
-    let n = |id: i64| f.nodes.iter().find(|n| n.id == id).cloned().unwrap_or_default();
+    let n = |id: i64| {
+        f.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .cloned()
+            .unwrap_or_default()
+    };
     assert_eq!(n(2).failed_disks, 2);
     assert_eq!(n(3).conditions.dns_stale_since, Some(NOW - HOUR));
     assert_eq!(n(2).conditions, NodeConditions::default());
@@ -177,7 +220,10 @@ fn fixture_turso_rows_become_the_facts_the_rules_read() {
         n(4).boot.as_ref().and_then(|b| b.upgrade.clone()),
         Some("pending:v2.0.0-canary".to_string())
     );
-    assert_eq!(n(4).boot.as_ref().map(|b| b.phase.as_str()), Some("s3d-started"));
+    assert_eq!(
+        n(4).boot.as_ref().map(|b| b.phase.as_str()),
+        Some("s3d-started")
+    );
     assert_eq!(n(2).boot, None, "no boot row");
     assert_eq!(n(5).crash_rollback_at, Some(NOW - 2 * HOUR));
     assert_eq!(n(6).tls_expired_at, Some(NOW - 600));
@@ -230,7 +276,11 @@ fn the_newest_boot_of_a_node_is_the_one_that_started_last_when_two_share_their_u
     }
     t.boots.rows = vec![newer, older];
     let f = facts_from(&t, NOW, 120, None);
-    let b = f.nodes.iter().find(|n| n.id == 1).and_then(|n| n.boot.clone());
+    let b = f
+        .nodes
+        .iter()
+        .find(|n| n.id == 1)
+        .and_then(|n| n.boot.clone());
     assert_eq!(b.map(|b| b.phase), Some("serving".to_string()));
 }
 
@@ -296,8 +346,24 @@ fn a_page_row_reads_its_alert_columns_and_an_old_row_reads_without_them() {
     assert_eq!(pages[1].key, "block:b1:down");
     // a database before the alert columns
     let old = rows(
-        &["id", "block_id", "kind", "message", "sent_at", "resolved_at", "delivered"],
-        vec![args![3i64, 1i64, "token:n1:ending", "x", NOW - DAY, None::<i64>, 0i64]],
+        &[
+            "id",
+            "block_id",
+            "kind",
+            "message",
+            "sent_at",
+            "resolved_at",
+            "delivered",
+        ],
+        vec![args![
+            3i64,
+            1i64,
+            "token:n1:ending",
+            "x",
+            NOW - DAY,
+            None::<i64>,
+            0i64
+        ]],
     );
     let pages = page_rows(&old);
     assert_eq!(pages.len(), 1);
@@ -312,7 +378,12 @@ fn mutes_and_marks_read_back_and_an_unknown_class_is_skipped() {
         vec![
             args!["node-down", 7i64, None::<i64>, NOW + HOUR],
             args!["dc-loss", None::<i64>, 2i64, NOW + DAY],
-            args!["a-class-of-a-newer-watcher", None::<i64>, None::<i64>, NOW + DAY],
+            args![
+                "a-class-of-a-newer-watcher",
+                None::<i64>,
+                None::<i64>,
+                NOW + DAY
+            ],
         ],
     );
     let mutes = mutes_from(&m);
@@ -381,11 +452,14 @@ impl HttpPost for Lacking {
 #[test]
 fn a_table_the_database_lacks_is_a_problem_of_the_run_and_the_dead_man_switch_hears_failed() {
     let db = Client::new(
-        Lacking { missing: vec!["node_boot", "alert_marks", "service_status"] },
+        Lacking {
+            missing: vec!["node_boot", "alert_marks", "service_status"],
+        },
         "http://turso.invalid",
         None,
     );
-    let out = crate::hrana::ready(run_once(&db, NOW, None)).expect("a missing table does not stop the run");
+    let out = crate::hrana::ready(run_once(&db, NOW, None))
+        .expect("a missing table does not stop the run");
     for t in ["node_boot", "alert_marks", "service_status"] {
         assert!(
             out.problems.iter().any(|p| p.contains(t)),
@@ -394,7 +468,10 @@ fn a_table_the_database_lacks_is_a_problem_of_the_run_and_the_dead_man_switch_he
         );
     }
     assert!(out.notices.is_empty());
-    assert!(!out.healthy(0), "every notice went out, but a rule could not look");
+    assert!(
+        !out.healthy(0),
+        "every notice went out, but a rule could not look"
+    );
 }
 
 #[cfg(not(target_family = "wasm"))]

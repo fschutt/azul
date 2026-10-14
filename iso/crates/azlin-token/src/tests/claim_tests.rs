@@ -114,7 +114,10 @@ fn each_pick_up_of_a_paid_drive_is_its_own_device() {
         );
         assert!(has("claims = claims + 1"), "{written:#?}");
         let actions = logged_actions(&sent);
-        assert!(actions.iter().any(|a| a == "claim"), "the drive's log: {actions:?}");
+        assert!(
+            actions.iter().any(|a| a == "claim"),
+            "the drive's log: {actions:?}"
+        );
     }
     tokens.dedup();
     assert_eq!(tokens.len() as i64, CLAIMS_MAX, "each its own family");

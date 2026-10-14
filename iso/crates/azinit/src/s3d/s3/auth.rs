@@ -259,7 +259,9 @@ fn session_token(cx: &S3AccessContext<'_>) -> Option<String> {
     // Presigned URLs carry it in the query, decoded as s3s decoded (and verified) it.
     // A name given twice has no single signed value, as for s3s's own lookup.
     let pairs = query_pairs(cx.uri().query()?)?;
-    let mut tokens = pairs.into_iter().filter(|(k, _)| k == "X-Amz-Security-Token");
+    let mut tokens = pairs
+        .into_iter()
+        .filter(|(k, _)| k == "X-Amz-Security-Token");
     let (_, token) = tokens.next()?;
     tokens.next().is_none().then_some(token)
 }

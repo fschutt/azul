@@ -1452,8 +1452,7 @@ pub async fn restore<H: HttpPost>(
         .execute(&insert.sql, insert.args)
         .await
         .map_err(db_err)?;
-    let log =
-        azlin_proto::stmts::lockdown_log(id, now, "restore_requested", "device", Some(&*rid));
+    let log = azlin_proto::stmts::lockdown_log(id, now, "restore_requested", "device", Some(&*rid));
     svc.db.execute_many(&[log]).await.map_err(db_err)?;
     Ok(Response::json(
         202,

@@ -108,9 +108,17 @@ async fn the_front_refuses_bad_encodings_long_keys_tampering_skew_and_unsigned_h
     let (svc, seen) = front(super::s3_config());
     let put = |path: &str| signed("PUT", path, &[], &[], b"hello", &date);
     let a = send(&svc, put("/drive-a/%C0%AE%C0%AE/x")).await;
-    assert_eq!((a.status, a.code.as_str()), (400, "InvalidURI"), "overlong UTF-8: {a:?}");
+    assert_eq!(
+        (a.status, a.code.as_str()),
+        (400, "InvalidURI"),
+        "overlong UTF-8: {a:?}"
+    );
     let a = send(&svc, put(&format!("/drive-a/{}", "k".repeat(1025)))).await;
-    assert_eq!((a.status, a.code.as_str()), (400, "KeyTooLongError"), "{a:?}");
+    assert_eq!(
+        (a.status, a.code.as_str()),
+        (400, "KeyTooLongError"),
+        "{a:?}"
+    );
     // a signed request with one query value changed
     let list = [("list-type", "2"), ("prefix", "a")];
     let mut r = signed("GET", "/drive-a", &list, &[], b"", &date);
@@ -148,7 +156,11 @@ async fn the_front_refuses_bad_encodings_long_keys_tampering_skew_and_unsigned_h
         http::HeaderValue::from_str(&auth).expect("header"),
     );
     let a = send(&svc, r).await;
-    assert_eq!((a.status, a.code.as_str()), (403, "InvalidAccessKeyId"), "{a:?}");
+    assert_eq!(
+        (a.status, a.code.as_str()),
+        (403, "InvalidAccessKeyId"),
+        "{a:?}"
+    );
     assert!(!seen.stored(), "{:?}", seen.all());
 }
 

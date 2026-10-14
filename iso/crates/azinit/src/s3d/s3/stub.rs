@@ -343,4 +343,3 @@ pub fn post_form(amz_date: &str, key: &str) -> http::Request<s3s::Body> {
         .body(s3s::Body::from(body))
         .expect("a test request")
 }
-

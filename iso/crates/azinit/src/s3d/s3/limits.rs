@@ -70,7 +70,11 @@ impl ConnLimits {
 
 impl Drop for ConnSlot<'_> {
     fn drop(&mut self) {
-        let mut by = self.limits.by_addr.lock().unwrap_or_else(|p| p.into_inner());
+        let mut by = self
+            .limits
+            .by_addr
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         self.limits.open.fetch_sub(1, Ordering::Relaxed);
         if let Some(n) = by.get_mut(&self.addr) {
             *n = n.saturating_sub(1);
@@ -231,7 +235,10 @@ mod tests {
         assert!(b.is_some());
         assert!(limits.try_open(ip("10.0.0.3")).is_none(), "per node");
         drop(a1);
-        assert!(limits.try_open(ip("10.0.0.1")).is_some(), "a closed one frees its slot");
+        assert!(
+            limits.try_open(ip("10.0.0.1")).is_some(),
+            "a closed one frees its slot"
+        );
         assert_eq!(limits.open(), 2, "the probe above was dropped at once");
     }
 
@@ -240,11 +247,20 @@ mod tests {
         let limits = ConnLimits::new(100, 1);
         let x = limits.try_open(ip("2001:db8:1:2::1"));
         assert!(x.is_some());
-        assert!(limits.try_open(ip("2001:db8:1:2:ffff::9")).is_none(), "same /64");
-        assert!(limits.try_open(ip("2001:db8:1:3::1")).is_some(), "another /64");
+        assert!(
+            limits.try_open(ip("2001:db8:1:2:ffff::9")).is_none(),
+            "same /64"
+        );
+        assert!(
+            limits.try_open(ip("2001:db8:1:3::1")).is_some(),
+            "another /64"
+        );
         let y = limits.try_open(ip("192.0.2.7"));
         assert!(y.is_some());
-        assert!(limits.try_open(ip("::ffff:192.0.2.7")).is_none(), "the same IPv4 client");
+        assert!(
+            limits.try_open(ip("::ffff:192.0.2.7")).is_none(),
+            "the same IPv4 client"
+        );
     }
 
     #[test]
@@ -257,7 +273,11 @@ mod tests {
         assert!(LIMITS.try_enter("AZTkey2").is_some(), "another key");
         let shared = a.clone();
         drop(a);
-        assert_eq!(LIMITS.in_flight("AZTkey1"), 2, "a clone still holds the slot");
+        assert_eq!(
+            LIMITS.in_flight("AZTkey1"),
+            2,
+            "a clone still holds the slot"
+        );
         drop(shared);
         assert_eq!(LIMITS.in_flight("AZTkey1"), 1);
         assert!(LIMITS.try_enter("AZTkey1").is_some());

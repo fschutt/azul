@@ -119,14 +119,28 @@ pub async fn run(ctl: &Ctl) -> Suite {
         Ok(format!("{} creates", plan.creates.len()))
     })
     .await;
-    s.run("dns check: both Hetzner DNS APIs asked, read-only", || async {
-        let api = api();
-        let doc = super::super::hetzner_dns::check(&api, Some("fz1".into()), "azlin-dns-failover.com".into()).await;
-        let calls = api.calls();
-        expect(calls.iter().all(|c| c.method == "GET"), format!("read-only: {calls:?}"))?;
-        expect(doc.apis.len() == 2, format!("{} APIs asked", doc.apis.len()))?;
-        Ok(doc.advice)
-    })
+    s.run(
+        "dns check: both Hetzner DNS APIs asked, read-only",
+        || async {
+            let api = api();
+            let doc = super::super::hetzner_dns::check(
+                &api,
+                Some("fz1".into()),
+                "azlin-dns-failover.com".into(),
+            )
+            .await;
+            let calls = api.calls();
+            expect(
+                calls.iter().all(|c| c.method == "GET"),
+                format!("read-only: {calls:?}"),
+            )?;
+            expect(
+                doc.apis.len() == 2,
+                format!("{} APIs asked", doc.apis.len()),
+            )?;
+            Ok(doc.advice)
+        },
+    )
     .await;
     s.run("dns rdns: a PTR per node IP", || async {
         let api = api();

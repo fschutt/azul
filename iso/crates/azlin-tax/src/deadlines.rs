@@ -82,17 +82,18 @@ pub fn annual_vat_due(year: i64) -> (Day, bool) {
 pub fn upcoming(today: Day, s: &FilingSettings) -> Vec<Deadline> {
     let horizon = today.plus(400);
     let mut out = Vec::new();
-    let mut add = |filing: Filing, period: Period, (due, moved): (Day, bool), note: &'static str| {
-        if today <= due && due <= horizon {
-            out.push(Deadline {
-                filing,
-                period,
-                due,
-                moved,
-                note,
-            });
-        }
-    };
+    let mut add =
+        |filing: Filing, period: Period, (due, moved): (Day, bool), note: &'static str| {
+            if today <= due && due <= horizon {
+                out.push(Deadline {
+                    filing,
+                    period,
+                    due,
+                    moved,
+                    note,
+                });
+            }
+        };
     let mut quarters = Vec::new();
     let mut q = Quarter::new(today.year() - 1, today.quarter().q);
     for _ in 0..9 {
@@ -131,7 +132,8 @@ pub fn upcoming(today: Day, s: &FilingSettings) -> Vec<Deadline> {
 
 const NOTE_USTVA: &str =
     "Mein ELSTER, Umsatzsteuer-Voranmeldung: type the Kennzahlen azctl shows, then pay Kz 83";
-const NOTE_OSS: &str = "BZSt online portal: upload the OSS CSV and submit; transfer the total with \
+const NOTE_OSS: &str =
+    "BZSt online portal: upload the OSS CSV and submit; transfer the total with \
                         the return's reference number so that it arrives by this day";
 const NOTE_ZM: &str = "BZSt online portal: the Zusammenfassende Meldung with the ZM lines";
 const NOTE_ANNUAL: &str = "the annual VAT return: the tax advisor, or Mein ELSTER";

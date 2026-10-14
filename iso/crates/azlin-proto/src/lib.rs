@@ -51,6 +51,9 @@ pub mod watcher;
 pub use errors::AzlinError;
 
 #[cfg(test)]
+#[path = "tests/md5_tests.rs"]
+mod md5_tests;
+#[cfg(test)]
 #[path = "tests/retry_tests.rs"]
 mod retry_tests;
 #[cfg(test)]
@@ -59,9 +62,6 @@ mod stmts_tests;
 #[cfg(test)]
 #[path = "tests/time_twins_tests.rs"]
 mod time_twins_tests;
-#[cfg(test)]
-#[path = "tests/md5_tests.rs"]
-mod md5_tests;
 
 /// The crate version, which is also the node release version in phase 0.
 pub fn version() -> &'static str {

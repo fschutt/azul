@@ -46,7 +46,10 @@ impl Faults {
     }
 
     pub fn clear(&self) {
-        self.disks.write().unwrap_or_else(|p| p.into_inner()).clear();
+        self.disks
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.refuse_writes.store(false, Ordering::Relaxed);
     }
 
@@ -55,7 +58,11 @@ impl Faults {
     }
 
     fn get(&self, disk: &str) -> Option<DiskFault> {
-        self.disks.read().unwrap_or_else(|p| p.into_inner()).get(disk).cloned()
+        self.disks
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(disk)
+            .cloned()
     }
 
     pub fn slow_io_ms(&self, disk: &str) -> Option<u64> {

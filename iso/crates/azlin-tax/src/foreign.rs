@@ -67,7 +67,9 @@ const RULES: &[Row] = &[
     ("GB", "GBP", 0, 0, W12, SALES, 200, "uk-digital uk-700-1"),
     ("IN", "INR", 0, 0, W12, SALES, 180, "search"),
     ("IS", "ISK", 2_000_000, 1_400_000, W12, SALES, 240, "search"),
-    ("JP", "JPY", 10_000_000, 5_800_000, PREV, SALES, 100, "search"),
+    (
+        "JP", "JPY", 10_000_000, 5_800_000, PREV, SALES, 100, "search",
+    ),
     ("KR", "KRW", 0, 0, W12, SALES, 100, "search"),
     ("LI", "CHF", 100_000, 10_700_000, W12, WORLD, 81, "estv"),
     ("NO", "NOK", 50_000, 430_000, W12, SALES, 250, "voec"),
@@ -78,7 +80,16 @@ const RULES: &[Row] = &[
     ("UA", "UAH", 1_000_000, 2_050_000, PREV, SALES, 200, "ua"),
 ];
 
-type Row = (&'static str, &'static str, i64, Cents, Window, Scope, u32, &'static str);
+type Row = (
+    &'static str,
+    &'static str,
+    i64,
+    Cents,
+    Window,
+    Scope,
+    u32,
+    &'static str,
+);
 
 const W12: Window = Window::Rolling12Months;
 const YEAR: Window = Window::CalendarYear;

@@ -75,7 +75,11 @@ fn the_list_shows_open_alerts_most_severe_first_with_what_to_do_and_which_are_mu
         azlin_proto::alerts::todo(Class::NodeDown, Some(7), Some(2))
     );
     let history: Vec<&str> = d.history.iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(history, vec!["disk-failed:n2"], "a page from before is left out");
+    assert_eq!(
+        history,
+        vec!["disk-failed:n2"],
+        "a page from before is left out"
+    );
     assert_eq!(d.mutes.len(), 1);
     assert_eq!(d.mutes[0].class, "node-down");
     assert_eq!(d.watcher_ran_at, Some(NOW - 120));
@@ -110,7 +114,10 @@ fn a_mute_lasts_its_duration_and_at_most_thirty_days() {
     assert_eq!(mute_until("30m", NOW), Ok(NOW + 1800));
     assert_eq!(mute_until("30d", NOW), Ok(NOW + MAX_MUTE_SECS));
     assert!(mute_until("31d", NOW).is_err());
-    assert!(mute_until("0", NOW).is_err(), "`alerts unmute` lifts a mute");
+    assert!(
+        mute_until("0", NOW).is_err(),
+        "`alerts unmute` lifts a mute"
+    );
     assert!(mute_until("soon", NOW).is_err());
 }
 
@@ -119,7 +126,10 @@ fn an_unknown_class_is_refused_with_the_classes_there_are() {
     assert_eq!(parse_class("node-down"), Ok(Class::NodeDown));
     assert_eq!(parse_class(" time-sync "), Ok(Class::TimeSync));
     let err = parse_class("nope").unwrap_err();
-    assert!(err.contains("node-down") && err.contains("time-sync"), "{err}");
+    assert!(
+        err.contains("node-down") && err.contains("time-sync"),
+        "{err}"
+    );
     assert!(
         parse_class("more").is_err() && parse_class("daily-report").is_err(),
         "no page has these classes"
@@ -130,13 +140,19 @@ fn an_unknown_class_is_refused_with_the_classes_there_are() {
 fn the_rule_table_lists_every_class_with_its_words() {
     let rows = rules();
     assert_eq!(rows.len(), Class::ALL.len());
-    let down = rows.iter().find(|r| r.class == "node-down").expect("node-down");
+    let down = rows
+        .iter()
+        .find(|r| r.class == "node-down")
+        .expect("node-down");
     assert_eq!(down.severity, "warning");
     assert_eq!(down.subject, "node");
     assert_eq!(down.notice, "node {node} (block {block}) stopped reporting");
     assert_eq!(down.clear_secs, 300);
     let text = rules_text(&rows);
-    assert!(text.contains("time-sync") && text.contains("critical"), "{text}");
+    assert!(
+        text.contains("time-sync") && text.contains("critical"),
+        "{text}"
+    );
 }
 
 #[test]

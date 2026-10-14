@@ -1149,9 +1149,8 @@ mod tests {
             args![r#"{"dns_stale_since":5}"#, 7i64],
             "the JSON, then the node"
         );
-        let cols = azlin_proto::hrana::schema_columns(include_str!(
-            "../../../../schema/control.sql"
-        ));
+        let cols =
+            azlin_proto::hrana::schema_columns(include_str!("../../../../schema/control.sql"));
         assert!(cols
             .iter()
             .any(|(t, c, _)| t == "node_status" && c == "conditions"));

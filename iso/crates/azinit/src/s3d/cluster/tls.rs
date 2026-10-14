@@ -444,7 +444,8 @@ mod tests {
     /// of a node of the block, proven in the handshake; a stranger's key or no certificate at all
     /// ends the handshake.
     #[test]
-    fn an_inbound_peer_needs_the_key_of_a_node_of_the_block_and_a_stranger_or_no_certificate_is_refused() {
+    fn an_inbound_peer_needs_the_key_of_a_node_of_the_block_and_a_stranger_or_no_certificate_is_refused(
+    ) {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (server_id, member, stranger) = (
             Seed::generate().identity(),
@@ -482,7 +483,10 @@ mod tests {
         let to = ServerName::from(std::net::IpAddr::from([10, 0, 0, 1]));
         let mut client = rustls::ClientConnection::new(Arc::new(bare), to).unwrap();
         let mut server = rustls::ServerConnection::new(server_cfg.clone()).unwrap();
-        assert!(handshake(&mut client, &mut server).is_err(), "no certificate, no connection");
+        assert!(
+            handshake(&mut client, &mut server).is_err(),
+            "no certificate, no connection"
+        );
         // the node's own key from another address is still a node of the block inbound (the
         // server learns the key, not the address): what dials it is a block member either way
         assert!(PinnedVerifier::new(block).client_auth_mandatory());

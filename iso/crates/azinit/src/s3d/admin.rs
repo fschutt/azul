@@ -416,7 +416,11 @@ mod tests {
         let text = set.apply(&std::fs::read_to_string(&p).unwrap()).unwrap();
         let after = NodeToml::parse(&text).unwrap();
         assert_eq!(after.vswitch, Some(v));
-        assert_eq!(after.admin_token_sha256, read(&p).admin_token_sha256, "the rest stays");
+        assert_eq!(
+            after.admin_token_sha256,
+            read(&p).admin_token_sha256,
+            "the rest stays"
+        );
         let off = ConfigRequest {
             id: "r3".into(),
             vswitch: Some(VswitchChange::Remove),

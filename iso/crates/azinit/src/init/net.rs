@@ -559,15 +559,40 @@ mod dhcp_tests {
         let mut link = fake(false);
         let deadline = Instant::now() + Duration::from_secs(10);
         let lease = held();
-        let r = renew_exchange(&mut link, [2, 0, 0, 0, 0, 1], &lease, lease.server, 9, deadline);
-        assert!(matches!(r, Ok(Renewed::Ack(l)) if l.addr == lease.addr), "{:?}", link.sent.len());
-        assert_eq!(link.unicast, vec![Ipv4Addr::new(10, 0, 2, 2)], "unicast to the lease's server");
+        let r = renew_exchange(
+            &mut link,
+            [2, 0, 0, 0, 0, 1],
+            &lease,
+            lease.server,
+            9,
+            deadline,
+        );
+        assert!(
+            matches!(r, Ok(Renewed::Ack(l)) if l.addr == lease.addr),
+            "{:?}",
+            link.sent.len()
+        );
+        assert_eq!(
+            link.unicast,
+            vec![Ipv4Addr::new(10, 0, 2, 2)],
+            "unicast to the lease's server"
+        );
         let req = &link.sent[0];
         assert_eq!(&req[12..16], &[10, 0, 2, 15], "ciaddr: the address held");
-        assert_eq!(req[10] & 0x80, 0, "no broadcast flag: the answer comes to ciaddr");
+        assert_eq!(
+            req[10] & 0x80,
+            0,
+            "no broadcast flag: the answer comes to ciaddr"
+        );
         let opts = &req[240..];
-        assert!(!opts.windows(2).any(|w| w == [50, 4]), "no requested address while renewing");
-        assert!(!opts.windows(2).any(|w| w == [54, 4]), "no server identifier while renewing");
+        assert!(
+            !opts.windows(2).any(|w| w == [50, 4]),
+            "no requested address while renewing"
+        );
+        assert!(
+            !opts.windows(2).any(|w| w == [54, 4]),
+            "no server identifier while renewing"
+        );
         assert_eq!(&opts[..3], &[53, 1, 3], "a DHCPREQUEST");
         // rebinding: the same request, broadcast
         let mut link = fake(false);
@@ -581,7 +606,14 @@ mod dhcp_tests {
         let mut link = fake(true);
         let lease = held();
         let deadline = Instant::now() + Duration::from_secs(10);
-        let r = renew_exchange(&mut link, [2, 0, 0, 0, 0, 1], &lease, lease.server, 9, deadline);
+        let r = renew_exchange(
+            &mut link,
+            [2, 0, 0, 0, 0, 1],
+            &lease,
+            lease.server,
+            9,
+            deadline,
+        );
         assert!(matches!(r, Ok(Renewed::Nak)), "{r:?}");
         let r = renew_exchange(
             &mut fake(false),

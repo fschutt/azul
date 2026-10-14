@@ -77,7 +77,9 @@ async fn rows_or_none<H: HttpPost>(
     match db.query(sql, args).await {
         Ok(r) => Ok(r),
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {
-            missing.push(format!("{msg}: the rules that read it see nothing (`azctl schema apply`)"));
+            missing.push(format!(
+                "{msg}: the rules that read it see nothing (`azctl schema apply`)"
+            ));
             Ok(Default::default())
         }
         Err(e) => Err(e),
@@ -383,7 +385,12 @@ fn mark_stmts(before: &[Mark], after: &[Mark]) -> Vec<Stmt> {
         before
             .iter()
             .filter(|m| !after.iter().any(|a| a.key == m.key))
-            .map(|m| Stmt::new("delete from alert_marks where key = ?", args![m.key.clone()])),
+            .map(|m| {
+                Stmt::new(
+                    "delete from alert_marks where key = ?",
+                    args![m.key.clone()],
+                )
+            }),
     );
     stmts
 }
@@ -394,9 +401,7 @@ pub fn page_rows(rows: &Rows) -> Vec<PageRow> {
         .map(|r| PageRow {
             id: r.i64("id"),
             key: r.str("kind"),
-            class: r
-                .opt_str("class")
-                .and_then(|c| alerts::Class::from_id(&c)),
+            class: r.opt_str("class").and_then(|c| alerts::Class::from_id(&c)),
             node: r.opt_i64("node_id"),
             // block 0 is the control plane's
             block: r.opt_i64("block_id").filter(|b| *b != 0),
@@ -524,7 +529,10 @@ pub async fn run_once<H: HttpPost>(
     let marks = marks_from(&rows_or_none(db, sql, vec![], &mut out.problems).await?);
     let new_marks = alerts::advance_marks(&mut facts, &marks);
     let wanted = alerts::evaluate(&facts);
-    let mut rows = page_rows(&db.query(PAGES_SQL, args![now - PAGES_LOOKBACK_SECS]).await?);
+    let mut rows = page_rows(
+        &db.query(PAGES_SQL, args![now - PAGES_LOOKBACK_SECS])
+            .await?,
+    );
     let was_open: Vec<i64> = rows
         .iter()
         .filter(|r| r.resolved_at.is_none())

@@ -449,10 +449,16 @@ mod tests {
             vswitch: None,
         };
         let text = n.to_toml();
-        assert!(!text.contains("[vswitch]"), "no vSwitch, no section: {text}");
+        assert!(
+            !text.contains("[vswitch]"),
+            "no vSwitch, no section: {text}"
+        );
         let old = text.split("[firewall]").next().unwrap();
         let back = NodeToml::parse(old).unwrap();
-        assert!(!back.firewall.enabled, "a node.toml from before: the firewall is off");
+        assert!(
+            !back.firewall.enabled,
+            "a node.toml from before: the firewall is off"
+        );
         assert_eq!(back.vswitch, None, "and no vSwitch");
         n.firewall = Firewall {
             enabled: true,
@@ -476,10 +482,16 @@ mod tests {
     fn remove_key_drops_one_section_and_keeps_every_other_key() {
         let text = "future_knob = 3\nnode_id = 3\nseed = \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ncontrol_token = \"eyJ\"\n\n[vswitch]\nvlan_id = 4000\naddress = \"10.42.0.13/24\"\n";
         let out = remove_key(text, "vswitch").unwrap();
-        assert!(!out.contains("vswitch") && !out.contains("vlan_id"), "{out}");
+        assert!(
+            !out.contains("vswitch") && !out.contains("vlan_id"),
+            "{out}"
+        );
         assert!(out.contains("future_knob"), "unknown keys stay: {out}");
         assert!(remove_key("not = [toml", "x").is_err());
-        assert!(remove_key(text, "node_id").is_err(), "the result must still be a node.toml");
+        assert!(
+            remove_key(text, "node_id").is_err(),
+            "the result must still be a node.toml"
+        );
     }
 
     #[test]

@@ -60,7 +60,10 @@ static FIREWALL_FAILED_SINCE: AtomicI64 = AtomicI64::new(0);
 /// SNTP sync fails (the heartbeat writes both into `node_status.conditions`).
 pub fn init_conditions() -> (Option<i64>, Option<i64>) {
     let fw = FIREWALL_FAILED_SINCE.load(Ordering::Relaxed);
-    ((fw > 0).then_some(fw), time_sync_failed_since(&status_json()))
+    (
+        (fw > 0).then_some(fw),
+        time_sync_failed_since(&status_json()),
+    )
 }
 
 /// An event from a change of init's network extras (it reaches Turso as a `node_events` row).
@@ -198,7 +201,10 @@ pub async fn set_vswitch(node: &Node, body: &[u8]) -> Result<serde_json::Value, 
     admin::persist(&node.admin.persist, &req).await?;
     let (what, section) = match change {
         VswitchChange::Set(vs) => (
-            format!("set: VLAN {} with {}, MTU {}", vs.vlan_id, vs.address, vs.mtu),
+            format!(
+                "set: VLAN {} with {}, MTU {}",
+                vs.vlan_id, vs.address, vs.mtu
+            ),
             serde_json::to_value(&vs).unwrap_or(serde_json::Value::Null),
         ),
         VswitchChange::Remove => ("removed".to_string(), serde_json::Value::Null),
@@ -359,15 +365,26 @@ mod tests {
         assert_eq!(firewall_failed_since(None, &failed, 100), Some(100));
         assert_eq!(firewall_failed_since(Some(100), &failed, 400), Some(100));
         assert_eq!(firewall_failed_since(Some(100), &on, 500), None);
-        assert_eq!(firewall_failed_since(None, &json!(null), 500), None, "no status: no claim");
+        assert_eq!(
+            firewall_failed_since(None, &json!(null), 500),
+            None,
+            "no status: no claim"
+        );
     }
 
     #[test]
     fn inits_time_sync_failure_reads_from_its_status_file() {
         let failing = json!({TIME_KEY: {SYNC_FAILED_SINCE: 1_000}});
         assert_eq!(time_sync_failed_since(&failing), Some(1_000));
-        assert_eq!(time_sync_failed_since(&json!({TIME_KEY: {SYNC_FAILED_SINCE: null}})), None);
-        assert_eq!(time_sync_failed_since(&json!({"firewall": {}})), None, "an older init");
+        assert_eq!(
+            time_sync_failed_since(&json!({TIME_KEY: {SYNC_FAILED_SINCE: null}})),
+            None
+        );
+        assert_eq!(
+            time_sync_failed_since(&json!({"firewall": {}})),
+            None,
+            "an older init"
+        );
     }
 
     #[test]
@@ -402,19 +419,46 @@ mod tests {
         let ev = status_events(&json!(null), &failed);
         assert_eq!(ev.len(), 1, "{ev:?}");
         assert_eq!((ev[0].level, ev[0].kind), (log::Level::Error, "firewall"));
-        assert!(ev[0].message.contains("Protocol not supported"), "{}", ev[0].message);
-        assert!(ev[0].message.contains("mutual TLS"), "says what still protects the node: {}", ev[0].message);
-        assert!(status_events(&failed, &failed).is_empty(), "the same state: no new event");
+        assert!(
+            ev[0].message.contains("Protocol not supported"),
+            "{}",
+            ev[0].message
+        );
+        assert!(
+            ev[0].message.contains("mutual TLS"),
+            "says what still protects the node: {}",
+            ev[0].message
+        );
+        assert!(
+            status_events(&failed, &failed).is_empty(),
+            "the same state: no new event"
+        );
         let back = status_events(&failed, &on);
         assert_eq!((back.len(), back[0].level), (1, log::Level::Warn));
         assert!(status_events(&off, &off).is_empty());
-        assert!(status_events(&json!(null), &off).is_empty(), "off at boot is no news");
-        assert!(status_events(&json!(null), &on).is_empty(), "on at boot is no news");
+        assert!(
+            status_events(&json!(null), &off).is_empty(),
+            "off at boot is no news"
+        );
+        assert!(
+            status_events(&json!(null), &on).is_empty(),
+            "on at boot is no news"
+        );
         let gone = status_events(&on, &off);
-        assert_eq!((gone.len(), gone[0].level), (1, log::Level::Warn), "turned off");
+        assert_eq!(
+            (gone.len(), gone[0].level),
+            (1, log::Level::Warn),
+            "turned off"
+        );
         let vlan = json!({"firewall": {"state": "off"}, "vswitch": {"state": "failed", "error": "RTNETLINK: Operation not supported"}});
         let ev = status_events(&off, &vlan);
-        assert_eq!((ev.len(), ev[0].kind, ev[0].level), (1, "vswitch", log::Level::Error));
-        assert_eq!(peers_body(&["203.0.113.2".to_string()]), r#"{"peers":["203.0.113.2"]}"#);
+        assert_eq!(
+            (ev.len(), ev[0].kind, ev[0].level),
+            (1, "vswitch", log::Level::Error)
+        );
+        assert_eq!(
+            peers_body(&["203.0.113.2".to_string()]),
+            r#"{"peers":["203.0.113.2"]}"#
+        );
     }
 }

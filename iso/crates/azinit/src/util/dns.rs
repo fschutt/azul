@@ -1170,9 +1170,7 @@ mod tests {
                     Mode::Answer(a) => Ok(a),
                     Mode::Fail => Err(TierError::Failed("SERVFAIL".to_string())),
                     Mode::NxDomain => Err(TierError::NxDomain),
-                    Mode::Hang => {
-                        std::future::pending::<Result<Vec<IpAddr>, TierError>>().await
-                    }
+                    Mode::Hang => std::future::pending::<Result<Vec<IpAddr>, TierError>>().await,
                 }
             })
         }
@@ -1420,7 +1418,10 @@ mod tests {
 
     fn cached_names(path: &Path) -> Vec<String> {
         let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        v["names"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default()
+        v["names"]
+            .as_object()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     #[tokio::test]
@@ -1438,7 +1439,11 @@ mod tests {
             r.lookup("db-org.turso.io").await.is_err(),
             "RFC 8767: an NXDOMAIN is an answer, the stale one is not served over it"
         );
-        assert_eq!(r.status()["names"], 0, "the stale answer is gone from the cache");
+        assert_eq!(
+            r.status()["names"],
+            0,
+            "the stale answer is gone from the cache"
+        );
         assert!(
             !cached_names(&path).contains(&"db-org.turso.io".to_string()),
             "and from dns-cache.json"
@@ -1466,7 +1471,10 @@ mod tests {
         assert_eq!(stale.len(), 1);
         let s = &stale[0];
         assert_eq!(s.name, "n3.s3.azlin.io");
-        assert_eq!((s.nxdomain, s.own, s.answered_at, s.stale_since), (true, true, 1_000, 4_600));
+        assert_eq!(
+            (s.nxdomain, s.own, s.answered_at, s.stale_since),
+            (true, true, 1_000, 4_600)
+        );
         assert_eq!(r.status()["stale_names"][0]["name"], "n3.s3.azlin.io");
     }
 
@@ -1535,9 +1543,16 @@ mod tests {
         assert!(r.forget("N3.S3.azlin.io."), "the name was cached");
         assert!(!r.forget("n3.s3.azlin.io"), "a second time: nothing left");
         assert!(r.stale_names().is_empty());
-        assert_eq!(cached_names(&path), vec!["n4.s3.azlin.io".to_string()], "the file at once");
+        assert_eq!(
+            cached_names(&path),
+            vec!["n4.s3.azlin.io".to_string()],
+            "the file at once"
+        );
         clock.at(1_000 + 3_600 + STALE_RETRY_SECS);
-        assert!(r.lookup("n3.s3.azlin.io").await.is_err(), "the tiers decide again");
+        assert!(
+            r.lookup("n3.s3.azlin.io").await.is_err(),
+            "the tiers decide again"
+        );
     }
 
     #[tokio::test]
@@ -1547,22 +1562,38 @@ mod tests {
         let (p, _) = tier("primary", Mode::Answer(vec![ip("203.0.113.12")]));
         let (r, clock) = resolver(vec![p], Some(path.clone()), 1_000);
         r.lookup("n3.s3.azlin.io").await.unwrap();
-        assert_eq!(r.forget_request("n3.s3.azlin.io", 900), Some(true), "applied, it was cached");
-        assert_eq!(r.forget_request("n3.s3.azlin.io", 900), None, "the next poll sees it again");
+        assert_eq!(
+            r.forget_request("n3.s3.azlin.io", 900),
+            Some(true),
+            "applied, it was cached"
+        );
+        assert_eq!(
+            r.forget_request("n3.s3.azlin.io", 900),
+            None,
+            "the next poll sees it again"
+        );
         clock.at(1_000 + MIN_TTL_SECS);
         r.lookup("n3.s3.azlin.io").await.unwrap();
         drop(r);
         // the node restarts: the request is still in node_config, the answer is cached again
         let (p, primary) = tier("primary", Mode::Fail);
         let (r, _) = resolver(vec![p], Some(path.clone()), 2_000);
-        assert_eq!(r.forget_request("n3.s3.azlin.io", 900), None, "applied before the restart");
+        assert_eq!(
+            r.forget_request("n3.s3.azlin.io", 900),
+            None,
+            "applied before the restart"
+        );
         assert_eq!(
             r.lookup("n3.s3.azlin.io").await,
             Ok(vec![ip("203.0.113.12")]),
             "the answer cached after the request stays"
         );
         assert_eq!(primary.calls(), 1);
-        assert_eq!(r.forget_request("n3.s3.azlin.io", 1_900), Some(true), "a newer request applies");
+        assert_eq!(
+            r.forget_request("n3.s3.azlin.io", 1_900),
+            Some(true),
+            "a newer request applies"
+        );
     }
 
     #[test]
@@ -1572,7 +1603,10 @@ mod tests {
         let none6 = || Ok::<Vec<std::net::Ipv6Addr>, TierError>(Vec::new());
         let nx6 = || Err::<Vec<std::net::Ipv6Addr>, TierError>(TierError::NxDomain);
         assert_eq!(combine_families(v4(), nx6()), Ok(vec![ip("10.0.0.7")]));
-        assert_eq!(combine_families(Err(TierError::NxDomain), nx6()), Err(TierError::NxDomain));
+        assert_eq!(
+            combine_families(Err(TierError::NxDomain), nx6()),
+            Err(TierError::NxDomain)
+        );
         assert_eq!(combine_families(none4(), nx6()), Err(TierError::NxDomain));
         assert_eq!(
             combine_families(Err(TierError::Failed("timeout".into())), nx6()),
@@ -1583,7 +1617,10 @@ mod tests {
             combine_families(Err(TierError::Failed("timeout".into())), none6()),
             Err(TierError::Failed("timeout".into()))
         );
-        assert!(matches!(combine_families(none4(), none6()), Err(TierError::Failed(_))));
+        assert!(matches!(
+            combine_families(none4(), none6()),
+            Err(TierError::Failed(_))
+        ));
     }
 
     #[test]
