@@ -460,6 +460,132 @@ mod tests {
         );
     }
 
+    fn open(dir: &std::path::Path) -> StateMachine {
+        StateMachine::open(&dir.join("meta/meta.db"), &dir.join("meta/snapshots")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_built_snapshot_records_its_blake3_and_checks_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sm = open(dir.path());
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        sm.build_snapshot().await.unwrap();
+        let v = sm.verified_snapshot().expect("a verified snapshot");
+        assert_eq!(v.index, Some(2));
+        let bytes = std::fs::read(&v.path).unwrap();
+        assert_eq!(v.blake3, azlin_proto::hex(blake3::hash(&bytes).as_bytes()));
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_whose_bytes_changed_is_not_verified_and_the_previous_one_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sm = open(dir.path());
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        sm.build_snapshot().await.unwrap();
+        sm.apply(vec![entry(3, "k3")]).await.unwrap();
+        sm.build_snapshot().await.unwrap();
+        let newest = sm.verified_snapshot().unwrap();
+        assert_eq!(newest.index, Some(3));
+        let mut bytes = std::fs::read(&newest.path).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xff;
+        std::fs::write(&newest.path, &bytes).unwrap();
+        let v = sm.verified_snapshot().expect("the previous snapshot");
+        assert_eq!(v.index, Some(2), "the second copy is kept for this");
+    }
+
+    fn corrupt(db: &std::path::Path) {
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+        }
+        let mut bytes = std::fs::read(db).unwrap();
+        for b in bytes.iter_mut().take(100) {
+            *b = 0;
+        }
+        std::fs::write(db, &bytes).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_meta_db_is_restored_from_the_newest_verified_snapshot_when_it_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        {
+            let mut sm = open(dir.path());
+            sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+                .await
+                .unwrap();
+            sm.build_snapshot().await.unwrap();
+            sm.apply(vec![entry(3, "k3")]).await.unwrap();
+        }
+        corrupt(&db);
+        let (mut sm, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        assert!(
+            matches!(opened, MetaOpened::Restored { index: Some(2), .. }),
+            "{opened:?}"
+        );
+        let (applied, _) = sm.applied_state().await.unwrap();
+        assert_eq!(
+            applied.map(|l| l.index),
+            Some(2),
+            "Raft replays entry 3 from the log"
+        );
+        let d = sm.lock();
+        assert!(d.object("b", "k2", false).unwrap().is_some());
+        assert!(d.object("b", "k3", false).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_meta_db_marked_for_recovery_is_restored_even_when_it_reads_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        {
+            let mut sm = open(dir.path());
+            sm.apply(vec![entry(1, "k1")]).await.unwrap();
+            sm.build_snapshot().await.unwrap();
+        }
+        std::fs::write(dir.path().join("meta").join(RECOVER_FILE), b"").unwrap();
+        let (_, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        assert!(matches!(opened, MetaOpened::Restored { .. }), "{opened:?}");
+        assert!(
+            !dir.path().join("meta").join(RECOVER_FILE).exists(),
+            "the mark is used once"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_verified_snapshot_a_corrupt_meta_db_starts_empty_and_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        {
+            let mut sm = open(dir.path());
+            sm.apply(vec![entry(1, "k1")]).await.unwrap();
+        }
+        corrupt(&db);
+        let (sm, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        match opened {
+            MetaOpened::Fresh {
+                kept_aside: Some(p),
+            } => assert!(p.exists()),
+            other => panic!("{other:?}"),
+        }
+        assert!(sm.lock().object("b", "k1", false).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_quick_check_of_a_sound_meta_db_finds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sm = open(dir.path());
+        sm.apply(vec![entry(1, "k1")]).await.unwrap();
+        assert_eq!(sm.quick_check().unwrap(), Vec::<String>::new());
+    }
+
     #[test]
     fn a_snapshot_id_from_the_leader_never_names_a_path() {
         // the ids this code makes (openraft's leader id, then the index) and the empty one
