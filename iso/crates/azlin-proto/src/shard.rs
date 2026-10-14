@@ -135,8 +135,8 @@ pub struct ShardRange {
 /// Bytes per shard of a chunk of `chunk_len` bytes coded with `k` data shards: the chunk split
 /// evenly, rounded up to 64 bytes for the Reed-Solomon coder. A k of 0 counts as 1.
 pub fn shard_len(chunk_len: usize, k: usize) -> usize {
-    let _ = (chunk_len, k);
-    0
+    let per = chunk_len.div_ceil(k.max(1)).max(1);
+    per.div_ceil(64).saturating_mul(64)
 }
 
 /// The data shards, and the ranges in them, that hold bytes `offset .. offset + len` of a chunk
@@ -144,8 +144,25 @@ pub fn shard_len(chunk_len: usize, k: usize) -> usize {
 /// i x [`shard_len`] on, so while the data shards are healthy a range is read from them alone,
 /// with no decoding; a small range lies in one shard. A range past the chunk's end is cut there.
 pub fn data_ranges(chunk_len: u32, k: u8, offset: u32, len: u32) -> Vec<ShardRange> {
-    let _ = (chunk_len, k, offset, len);
-    Vec::new()
+    // at least 64, so the divisions below are safe
+    let shard = shard_len(chunk_len as usize, usize::from(k)) as u64;
+    let end = (u64::from(offset) + u64::from(len)).min(u64::from(chunk_len));
+    let mut at = u64::from(offset);
+    let mut out = Vec::new();
+    // every step takes at least one byte and ends a shard or the range, so there are at most k
+    while at < end {
+        let in_shard = at % shard;
+        let take = (shard - in_shard).min(end - at);
+        // `at` is below the chunk's length, which is at most k shards, so the position is below k
+        // and the offset and length fit a shard's u32
+        out.push(ShardRange {
+            pos: (at / shard) as u8,
+            offset: in_shard as u32,
+            len: take as u32,
+        });
+        at += take;
+    }
+    out
 }
 
 /// What a shard's header says, as a get returns it.

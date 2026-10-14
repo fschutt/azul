@@ -260,35 +260,36 @@ pub const BLOCK_HASH_LEN: usize = 4;
 
 /// Blocks of a payload of `len` bytes; the last one may be shorter.
 pub fn shard_blocks(len: u32) -> u32 {
-    let _ = len;
-    0
+    len.div_ceil(BLOCK)
 }
 
 /// Bytes of the block table of a payload of `len` bytes.
 pub fn shard_table_len(len: u32) -> u64 {
-    let _ = len;
-    0
+    u64::from(shard_blocks(len)) * BLOCK_HASH_LEN as u64
 }
 
 /// Where the payload starts inside a shard needle of `len` payload bytes: after the header and
 /// the block table.
 pub fn shard_payload_at(len: u32) -> u64 {
-    let _ = len;
-    SHARD_HEADER_LEN as u64
+    SHARD_HEADER_LEN as u64 + shard_table_len(len)
 }
 
 /// Bytes a shard needle with `len` payload bytes occupies on disk: header, block table, payload,
 /// padded to 4 KiB.
 pub fn shard_needle_size(len: u32) -> u64 {
-    let raw = SHARD_HEADER_LEN as u64 + len as u64;
+    let raw = shard_payload_at(len) + u64::from(len);
     raw.div_ceil(ALIGN) * ALIGN
 }
 
 /// The block table of `payload`: for each [`BLOCK`] of it, the first [`BLOCK_HASH_LEN`] bytes of
 /// its BLAKE3, one after the other.
 pub fn block_hashes(payload: &[u8]) -> Vec<u8> {
-    let _ = payload;
-    Vec::new()
+    let mut table = Vec::with_capacity(payload.len().div_ceil(BLOCK as usize) * BLOCK_HASH_LEN);
+    for block in payload.chunks(BLOCK as usize) {
+        let h = blake3::hash(block);
+        table.extend_from_slice(h.as_bytes().get(..BLOCK_HASH_LEN).unwrap_or_default());
+    }
+    table
 }
 
 /// CRC-32C (Castagnoli), table-driven; small and dependency-free.

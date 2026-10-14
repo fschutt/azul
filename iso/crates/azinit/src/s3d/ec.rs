@@ -43,9 +43,9 @@ impl Layout {
     pub fn required(&self) -> usize {
         (self.k + self.m).saturating_sub(1).max(self.k)
     }
+    /// Bytes per piece of a chunk of `len` bytes, as the shard store's range reads expect it.
     pub fn shard_size(&self, len: usize) -> usize {
-        let per = len.div_ceil(self.k).max(1);
-        per.div_ceil(64) * 64
+        azlin_proto::shard::shard_len(len, self.k)
     }
     /// Which piece index the node in `slot` holds for chunk number `chunk` (`ChunkRef` carries the
     /// rotation in production; these spell out the rule the tests check).
