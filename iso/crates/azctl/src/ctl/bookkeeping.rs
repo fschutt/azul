@@ -110,14 +110,115 @@ pub struct AssetRecord {
 /// One `assets` row (`id`, the unsealed `inventory::Asset`) as the register's asset. An owned
 /// asset needs its price in EUR, its day of purchase and a method the register knows.
 pub fn asset_of(id: &str, raw: &inventory::Asset) -> Result<AssetRecord, String> {
-    todo!("RED")
+    let method = Method::parse(&raw.depreciation_method).ok_or_else(|| {
+        format!(
+            "{id}: the write-off method {:?} is unknown (one-year, straight-line, immediate, pool, \
+             expense or none)",
+            raw.depreciation_method
+        )
+    })?;
+    let rented = method == Method::Rented;
+    let currency_ok = raw.currency.is_empty() || raw.currency.eq_ignore_ascii_case("EUR");
+    if !rented && !currency_ok {
+        return Err(format!(
+            "{id}: bought in {}: enter the EUR amount at the invoice day's rate",
+            raw.currency
+        ));
+    }
+    let cost = raw.purchase_price_cents.unwrap_or(0);
+    let acquired = raw.purchase_date.as_deref().and_then(Day::parse);
+    let acquired = match (acquired, rented) {
+        (Some(d), _) => d,
+        (None, true) => Day(0),
+        (None, false) => return Err(format!("{id}: no purchase date (YYYY-MM-DD)")),
+    };
+    if !rented && cost <= 0 {
+        return Err(format!("{id}: no purchase price"));
+    }
+    let disposal = match raw.disposed_on.as_deref() {
+        Some(s) => Some(Disposal {
+            day: Day::parse(s).ok_or_else(|| format!("{id}: {s:?} is no day (YYYY-MM-DD)"))?,
+            proceeds: raw.disposal_proceeds_cents.unwrap_or(0),
+            reason: raw.disposal_reason.clone(),
+        }),
+        None => None,
+    };
+    let installed_in = (raw.kind == "disk")
+        .then(|| raw.server_id.map(|s| format!("server:{s}")))
+        .flatten();
+    let label = match (&raw.kind[..], raw.server_id) {
+        ("server", Some(s)) => format!("server {s}"),
+        ("disk", Some(s)) => format!("disk {} in server {s}", id.trim_start_matches("disk:")),
+        (k, _) => format!("{k} {id}"),
+    };
+    // hardware from a business in another EU country is a purchase of goods, not a service
+    let vat = match Treatment::parse(&raw.vat_treatment) {
+        Some(Treatment::ReverseChargeEu) => Treatment::EuGoods,
+        Some(t) => t,
+        None => Treatment::NoVat,
+    };
+    Ok(AssetRecord {
+        asset: Asset {
+            id: id.to_string(),
+            kind: raw.kind.clone(),
+            label,
+            supplier: raw.supplier.clone(),
+            invoice_ref: raw.invoice_ref.clone(),
+            acquired,
+            cost,
+            method,
+            life_months: raw.useful_life_months.unwrap_or(0),
+            installed_in,
+            disposal,
+        },
+        vat,
+        monthly_rent_cents: raw.monthly_rent_cents,
+    })
 }
 
 /// The purchase of every owned asset that no invoice record names, as an invoice from the asset's
 /// own record (its price, day, supplier and invoice number), paid on the day.
 #[must_use]
 pub fn asset_invoices(assets: &[AssetRecord], invoices: &[Invoice]) -> Vec<Invoice> {
-    todo!("RED")
+    assets
+        .iter()
+        .filter(|a| a.asset.method != Method::Rented)
+        .filter(|a| {
+            !invoices
+                .iter()
+                .any(|i| i.asset_id.as_deref() == Some(a.asset.id.as_str()))
+        })
+        .map(|a| {
+            let vat = match a.vat {
+                Treatment::Domestic19 => {
+                    money::div_round(i128::from(a.asset.cost) * 190, 1000) as Cents
+                }
+                Treatment::Domestic7 => {
+                    money::div_round(i128::from(a.asset.cost) * 70, 1000) as Cents
+                }
+                _ => 0,
+            };
+            Invoice {
+                id: format!("asset:{}", a.asset.id),
+                supplier: a.asset.supplier.clone(),
+                number: a.asset.invoice_ref.clone(),
+                day: a.asset.acquired,
+                service_from: None,
+                service_to: None,
+                net: a.asset.cost,
+                vat,
+                treatment: a.vat,
+                category: if a.asset.method == Method::Expense {
+                    Category::Repair
+                } else {
+                    Category::Asset
+                },
+                asset_id: Some(a.asset.id.clone()),
+                paid: Some(a.asset.acquired),
+                note: a.asset.label.clone(),
+            }
+        })
+        .collect()
 }
 
 // ---- the books journal ---------------------------------------------------------------------------
@@ -139,13 +240,69 @@ pub struct Parsed {
 /// The records' bodies as the books' payloads.
 #[must_use]
 pub fn parse_records(records: &[Record]) -> Parsed {
-    todo!("RED")
+    let mut p = Parsed::default();
+    for r in records {
+        let bad = |what: &str, e: serde_json::Error| {
+            format!("record #{} ({what}) does not parse: {e}", r.seq)
+        };
+        match r.kind.as_str() {
+            books::kind::INVOICE => match serde_json::from_str::<Invoice>(&r.body) {
+                Ok(mut inv) => {
+                    inv.id = r.seq.to_string();
+                    p.invoices.push((r.seq, inv));
+                }
+                Err(e) => p.findings.push(bad("an invoice", e)),
+            },
+            books::kind::STORNO => match serde_json::from_str::<Storno>(&r.body) {
+                Ok(s) => p.stornos.push((r.day, s)),
+                Err(e) => p.findings.push(bad("a storno", e)),
+            },
+            books::kind::PAYMENT => match serde_json::from_str::<Payment>(&r.body) {
+                Ok(pay) => p.payments.push(pay),
+                Err(e) => p.findings.push(bad("a payment", e)),
+            },
+            books::kind::MANUAL => match serde_json::from_str::<Booking>(&r.body) {
+                Ok(mut b) => {
+                    if !b.source.starts_with("close:") {
+                        b.source = format!("manual:{}", r.seq);
+                    }
+                    p.manual.push(b);
+                }
+                Err(e) => p.findings.push(bad("a booking", e)),
+            },
+            books::kind::CLOSING => match serde_json::from_str::<Closing>(&r.body) {
+                Ok(c) => p.closings.push(c),
+                Err(e) => p.findings.push(bad("a closing", e)),
+            },
+            other => p
+                .findings
+                .push(format!("record #{} has the unknown kind {other:?}", r.seq)),
+        }
+    }
+    p
 }
 
 /// The tax payments of the returns recorded as paid: a UStVA's Kz 83, an OSS return's total.
 #[must_use]
 pub fn tax_payments_of(filings: &[FiledRow]) -> Vec<TaxPayment> {
-    todo!("RED")
+    filings
+        .iter()
+        .filter_map(|f| {
+            let day = f.paid_day.as_deref().and_then(Day::parse)?;
+            let (what, key) = match f.return_kind.as_str() {
+                "ustva" => (TaxPaid::Ustva, "kz83_cents"),
+                "oss" => (TaxPaid::Oss, "total_vat_cents"),
+                _ => return None,
+            };
+            let amount = f.figures[key].as_i64()?;
+            Some(TaxPayment {
+                day,
+                what,
+                amount,
+                reference: format!("{} {}", f.return_kind, f.period),
+            })
+        })
+        .collect()
 }
 
 /// Everything the books read.
@@ -408,7 +565,56 @@ pub struct RentRow {
 /// The register of `year` over `assets`.
 #[must_use]
 pub fn assets_doc(assets: &[AssetRecord], year: i64) -> AssetsDoc {
-    todo!("RED")
+    let all: Vec<Asset> = assets.iter().map(|a| a.asset.clone()).collect();
+    let r = assets::register(&all, year);
+    let t = &r.totals;
+    AssetsDoc {
+        year,
+        lines: r.lines.iter().map(asset_row).collect(),
+        expensed: r.expensed.iter().map(asset_row).collect(),
+        totals: AssetTotals {
+            opening_cents: t.opening,
+            additions_cents: t.additions,
+            depreciation_cents: t.depreciation,
+            disposals_cents: t.disposals,
+            proceeds_cents: t.proceeds,
+            closing_cents: t.closing,
+            gains_cents: t.gains,
+            losses_cents: t.losses,
+            by_account: t.depreciation_by_account.clone(),
+        },
+        findings: r
+            .findings
+            .iter()
+            .map(|f| FindingRow {
+                id: f.id.clone(),
+                level: match f.severity {
+                    assets::Severity::Error => "error",
+                    assets::Severity::Warn => "warn",
+                }
+                .into(),
+                text: f.text.clone(),
+            })
+            .collect(),
+        closable: r.closable(),
+        rented: assets
+            .iter()
+            .filter(|a| a.asset.method == Method::Rented)
+            .map(|a| RentRow {
+                id: a.asset.id.clone(),
+                supplier: a.asset.supplier.clone(),
+                monthly_cents: a.monthly_rent_cents.unwrap_or(0),
+            })
+            .collect(),
+        notes: vec![
+            "One-year life: computer hardware per the BMF letter of 2022-02-22 (IV C 3 - S \
+             2190/21/10002 :025), in full in the year of purchase; rack servers are most likely \
+             not covered (Small-Scale-Server only). Low-value assets up to EUR 800 net (§ 6 (2) \
+             EStG), the pool over EUR 250 up to EUR 1,000 (§ 6 (2a) EStG)."
+                .into(),
+            "Amounts are net: the input VAT is not part of an asset's cost (§ 9b EStG).".into(),
+        ],
+    }
 }
 
 /// One purchase invoice as the documents show it.
@@ -477,7 +683,31 @@ pub fn month_costs(
     stored_tb: f64,
     customers: u64,
 ) -> MonthCosts {
-    todo!("RED")
+    let covers = |i: &Invoice| i.service_from.unwrap_or(i.day).month() == month;
+    let mine: Vec<&Invoice> = invoices.iter().filter(|i| covers(i)).collect();
+    let cost = |i: &Invoice| match i.treatment {
+        Treatment::ForeignVat | Treatment::NoVat | Treatment::Exempt => i.net + i.vat,
+        _ => i.net,
+    };
+    let invoice_cents: Cents = mine
+        .iter()
+        .filter(|i| i.category != Category::Asset)
+        .map(|i| cost(i))
+        .sum();
+    let depreciation_cents = assets::register(all_assets, month.year).totals.depreciation / 12;
+    let actual = invoice_cents + depreciation_cents;
+    let per = |n: f64| (n > 0.0).then(|| (actual as f64 / n).round() as Cents);
+    MonthCosts {
+        month: month.to_string(),
+        invoices: mine.iter().map(|i| invoice_row(i)).collect(),
+        invoice_cents,
+        depreciation_cents,
+        actual_cents: actual,
+        stored_tb,
+        customers,
+        per_tb_cents: per(stored_tb),
+        per_customer_cents: per(customers as f64),
+    }
 }
 
 /// The cost model with its report (`finance costs --model`).
