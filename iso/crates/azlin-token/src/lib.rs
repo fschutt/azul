@@ -999,6 +999,10 @@ mod control_tests;
 mod schema_tests;
 
 #[cfg(test)]
+#[path = "tests/price_tests.rs"]
+pub(crate) mod price_tests;
+
+#[cfg(test)]
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
