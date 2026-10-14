@@ -8,9 +8,9 @@
 //! placement, candidates, substitutes), the liveness overlay's rules, the signed map chain and
 //! what a node accepts ([`sign::accept`]), the receipts ([`Receipt`]) and the 4+2 code
 //! ([`ec`]). Around it the simulation models the servers, the disks, the network, the ingest
-//! path (mode b), the metadata group's commit check, repair and the watcher. The model of the
-//! commit's receipt check ([`ack_check`]) and of repair stand in until the metadata group and
-//! the PG engine exist; then the simulation calls theirs.
+//! path (mode b), the metadata group, repair and the watcher. The commit's receipt check is the
+//! metadata group's own (STOREP3's `AckCheck`); repair is a model until the PG engine exists, then
+//! the simulation calls it.
 //!
 //! The invariants are checked after every event: no acknowledged object loses its data, every
 //! "saved" rests on 5 receipts that satisfy the rule and name shards that are on disk, no server
@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azinit::s3d::ec::{self, Layout};
+use azlin_proto::ingest::AckCheck;
 use azlin_proto::master::Trust;
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{
@@ -30,6 +31,7 @@ use azlin_proto::placement::map::{
 };
 use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow};
 use azlin_proto::placement::{pg_of, Placer, DATA_SHARDS, SHARDS};
+use azlin_proto::raft::ChunkRef;
 use azlin_proto::receipt::Receipt;
 use ed25519_dalek::SigningKey;
 use serde::Serialize;
@@ -446,79 +448,6 @@ fn stage_servers(stage: u8) -> u32 {
         2 => 6,
         _ => 9,
     }
-}
-
-/// The receipt check of a commit, as the metadata group must make it (a model until the metadata
-/// group's own check exists): at least 5 receipts for distinct positions of this chunk, each
-/// signed by the key the map of its epoch lists for its disk's server, each disk a candidate for
-/// its position at that epoch, no disk twice, and no server or datacenter above the rule's
-/// limits after the loosening the current out set needs.
-fn ack_check(
-    maps: &BTreeMap<u64, (String, ClusterMap)>,
-    current: &ClusterMap,
-    skip: &OutSet,
-    chunk: &CommittedChunk,
-) -> Result<(), String> {
-    let pg = pg_of(&chunk.id);
-    let mut positions = BTreeSet::new();
-    let mut disks = BTreeSet::new();
-    let mut per_server: BTreeMap<ServerId, u8> = BTreeMap::new();
-    let mut per_dc: BTreeMap<DcId, u8> = BTreeMap::new();
-    for r in &chunk.receipts {
-        if r.chunk != chunk.id {
-            return Err(format!(
-                "a receipt for another chunk {}",
-                azlin_proto::hex(&r.chunk)
-            ));
-        }
-        let Some((_, map)) = maps.get(&r.epoch) else {
-            return Err(format!(
-                "a receipt under epoch {}, which is not on the chain",
-                r.epoch
-            ));
-        };
-        let disk = map
-            .disk(r.disk)
-            .ok_or_else(|| format!("disk {} is not in epoch {}", r.disk, r.epoch))?;
-        let server = map
-            .server(disk.server)
-            .ok_or("the disk's server is not in the map")?;
-        let vk = azlin_proto::keys::ed::verifying_key_from_b64(&server.sign_pubkey)
-            .map_err(|e| format!("server {} key: {e:?}", server.id))?;
-        r.verify(&vk).map_err(|e| format!("disk {}: {e}", r.disk))?;
-        let placer = Placer::new(map);
-        let placement = placer.place(pg).map_err(|e| e.to_string())?;
-        if !placer
-            .candidates(pg, &placement, r.pos, CANDIDATE_DEPTH)
-            .contains(&r.disk)
-        {
-            return Err(format!(
-                "disk {} is not a candidate for position {} of PG {pg}",
-                r.disk, r.pos
-            ));
-        }
-        if !positions.insert(r.pos) {
-            continue;
-        }
-        if !disks.insert(r.disk) {
-            return Err(format!("disk {} holds two shards of one chunk", r.disk));
-        }
-        *per_server.entry(server.id).or_default() += 1;
-        *per_dc.entry(server.dc).or_default() += 1;
-    }
-    if positions.len() < SHARDS - 1 {
-        return Err(format!("{} receipts, the rule wants 5", positions.len()));
-    }
-    let relax = Placer::with_out(current, skip)
-        .relax()
-        .map_err(|e| e.to_string())?;
-    let (dl, sl) = current.rule.limits(relax);
-    if per_server.values().any(|n| *n > sl) || per_dc.values().any(|n| *n > dl) {
-        return Err(format!(
-            "the receipts' spread {per_server:?} / {per_dc:?} passes the limits {sl} / {dl}"
-        ));
-    }
-    Ok(())
 }
 
 /// The fault schedule of a seed. Disks die at least two hours apart and at most two within six
@@ -1411,15 +1340,19 @@ impl Sim {
         }
         let (_, skip) = self.overlay_sets();
         let current = self.current().clone();
+        // the metadata group's own check (STOREP3), judged with the writers' skip set, so a
+        // datacenter that has been down long enough loosens the limit as it does for the writers
+        let check = AckCheck::new(&current, &skip);
         for c in &chunks {
-            if let Err(why) = ack_check(&self.chain, &current, &skip, c) {
+            let placed = ChunkRef::placed(c.id, c.len as u32, c.blake3, current.epoch);
+            if let Err(why) = check.chunk(1, &placed, &c.receipts) {
                 self.send(
                     Node::Server(leader),
                     Node::Server(from),
                     Msg::Committed {
                         write,
                         ok: false,
-                        why,
+                        why: why.to_string(),
                     },
                 );
                 return;
@@ -2351,64 +2284,5 @@ mod tests {
         let r = run_seed(1, &o);
         assert!(r.acked > 0, "{r:?}");
         assert!(r.ok, "{:?}", r.problems);
-    }
-
-    #[test]
-    fn the_commit_check_refuses_four_receipts_a_forged_one_and_a_disk_that_is_no_candidate() {
-        let mut keys = BTreeMap::new();
-        keys.insert(1, SigningKey::from_bytes(&[3; 32]));
-        let map = stage_map(0, &keys);
-        let mut chain = BTreeMap::new();
-        chain.insert(1u64, (String::new(), map.clone()));
-        let id = [5u8; 16];
-        let pg = pg_of(&id);
-        let pl = Placer::new(&map).place(pg).unwrap();
-        let key = keys.get(&1).unwrap().clone();
-        let receipt = |pos: u8, disk: DiskId, key: &SigningKey| {
-            Receipt {
-                epoch: 1,
-                bucket: 1,
-                chunk: id,
-                pos,
-                disk,
-                len: 4,
-                blake3: [pos; 32],
-                sig: [0; 64],
-            }
-            .signed(key)
-        };
-        let good: Vec<Receipt> = (0..5u8)
-            .map(|p| receipt(p, pl.disks[usize::from(p)], &key))
-            .collect();
-        let chunk = |receipts: Vec<Receipt>| CommittedChunk {
-            id,
-            len: 16,
-            blake3: [0; 32],
-            receipts,
-        };
-        let none = OutSet::default();
-        assert!(ack_check(&chain, &map, &none, &chunk(good.clone())).is_ok());
-        assert!(
-            ack_check(&chain, &map, &none, &chunk(good[..4].to_vec())).is_err(),
-            "4 of 6"
-        );
-        let mut forged = good.clone();
-        forged[0] = receipt(0, pl.disks[0], &SigningKey::from_bytes(&[4; 32]));
-        assert!(
-            ack_check(&chain, &map, &none, &chunk(forged)).is_err(),
-            "another key"
-        );
-        let mut twice = good.clone();
-        twice[1] = receipt(1, pl.disks[0], &key);
-        assert!(
-            ack_check(&chain, &map, &none, &chunk(twice)).is_err(),
-            "two shards on one disk"
-        );
-        let mut old = good;
-        old[2] = Receipt { epoch: 7, ..old[2] }.signed(&key);
-        assert!(
-            ack_check(&chain, &map, &none, &chunk(old)).is_err(),
-            "an epoch off the chain"
-        );
     }
 }
