@@ -27,6 +27,7 @@ pub mod control;
 pub mod dev;
 pub mod devenv;
 pub mod drives;
+pub mod eric;
 pub mod failover;
 pub mod finance;
 pub mod firewall;
@@ -1073,6 +1074,35 @@ pub enum CashCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum SubmitCmd {
+    /// The UStVA of a month or quarter (YYYY-MM, YYYY-Qn).
+    Ustva {
+        period: String,
+        /// A corrected return (Kz 10).
+        #[arg(long)]
+        corrected: bool,
+        /// The ELSTER certificate (.pfx); its PIN is asked at the send.
+        #[arg(long)]
+        certificate: Option<String>,
+        /// A test transfer: accepted by ELSTER, never processed.
+        #[arg(long)]
+        test: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The E-Bilanz of a year.
+    Ebilanz {
+        year: i64,
+        #[arg(long)]
+        certificate: Option<String>,
+        #[arg(long)]
+        test: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum InvoiceCmd {
     /// Record a purchase invoice; a known supplier fills the VAT treatment and category.
     Add {
@@ -1298,6 +1328,12 @@ pub enum FinanceCmd {
         quarter: String,
         #[arg(long)]
         csv: Option<String>,
+    },
+    /// Send a filing to ELSTER through ERiC (a build with the `eric` feature); --dry-run lets
+    /// ERiC check it only.
+    Submit {
+        #[command(subcommand)]
+        cmd: SubmitCmd,
     },
     /// The revenue-vs-cost projection, and the same months through a merchant of record.
     Project {
@@ -5601,6 +5637,37 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let d = bookkeeping::export_cmd(&ctl, &e, year, &dir).await?;
                     out::emit(&d, bookkeeping::files_text)?;
                     return Ok(finding(d.checks.is_empty()));
+                }
+                FinanceCmd::Submit { cmd } => {
+                    let (what, certificate, test, dry_run) = match cmd {
+                        SubmitCmd::Ustva {
+                            period,
+                            corrected,
+                            certificate,
+                            test,
+                            dry_run,
+                        } => (
+                            bookkeeping::SubmitWhat::Ustva { period, corrected },
+                            certificate,
+                            test,
+                            dry_run,
+                        ),
+                        SubmitCmd::Ebilanz {
+                            year,
+                            certificate,
+                            test,
+                            dry_run,
+                        } => (
+                            bookkeeping::SubmitWhat::Ebilanz { year },
+                            certificate,
+                            test,
+                            dry_run,
+                        ),
+                    };
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let cert = certificate.as_deref();
+                    let a = bookkeeping::submit(&ctl, &e, &what, cert, test, yes, dry_run).await?;
+                    out::emit(&a, done)?;
                 }
                 FinanceCmd::Zm { quarter, csv } => {
                     let d = bookkeeping::zm_cmd(&ctl, &quarter, csv.as_deref()).await?;

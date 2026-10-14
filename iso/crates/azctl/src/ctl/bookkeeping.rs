@@ -1719,6 +1719,148 @@ pub fn checks_json(checks: &[Check]) -> Vec<Value> {
     checks.iter().map(|c| json!(c)).collect()
 }
 
+// ---- the submission ------------------------------------------------------------------------------
+
+/// What `finance submit` sends.
+#[derive(Debug, Clone)]
+pub enum SubmitWhat {
+    /// The UStVA of a month or quarter.
+    Ustva { period: String, corrected: bool },
+    /// The E-Bilanz of a year.
+    Ebilanz { year: i64 },
+}
+
+/// `finance submit ustva <period> | ebilanz <year> --certificate FILE [--test]`: ERiC checks
+/// the filing (the dry run) and, unless `dry_run`, sends it signed with the certificate. A test
+/// submission carries ELSTER's test mark and is never processed.
+pub async fn submit(
+    ctl: &Ctl,
+    env: &str,
+    what: &SubmitWhat,
+    certificate: Option<&str>,
+    test: bool,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let b = load(ctl, env).await?;
+    let c = b.cfg.company.details.clone();
+    let manufacturer = b.cfg.company.manufacturer_id.clone();
+    if !test && manufacturer == elster::TEST_MANUFACTURER_ID {
+        return Err(out::err(
+            out::REFUSED,
+            "the shared test manufacturer id sends tests only: put the company's own Hersteller-ID \
+             into finance.toml [company] manufacturer_id",
+        ));
+    }
+    let (kind, payload, label, checks) = match what {
+        SubmitWhat::Ustva { period, corrected } => {
+            let doc = finance::ustva(ctl, env, period, None, None, None, *corrected).await?;
+            let xml = elster::ustva_xml(&doc.figures, &c, &manufacturer, b.today, *corrected)
+                .map_err(|e| out::err(out::REFUSED, e))?;
+            (
+                super::eric::Kind::Ustva,
+                xml,
+                format!("the UStVA {period}"),
+                doc.checks,
+            )
+        }
+        SubmitWhat::Ebilanz { year } => {
+            let (ye, all) = b.yearend(*year);
+            let register = assets::register(&b.asset_list(), *year);
+            let inst =
+                ebilanz::instance(&all, &ye, 0, Some(&register), &c, &ebilanz_info(&b, *year));
+            let checks = inst
+                .findings
+                .iter()
+                .map(|f| Check {
+                    level: Level::Error,
+                    text: f.clone(),
+                })
+                .collect();
+            let xml = ebilanz::wrap_for_elster(&inst.xml, Day::from_ymd(*year, 12, 31));
+            (
+                super::eric::Kind::Bilanz,
+                xml,
+                format!("the E-Bilanz {year}"),
+                checks,
+            )
+        }
+    };
+    let data_kind = match kind {
+        super::eric::Kind::Ustva => elster::DataKind::Ustva,
+        super::eric::Kind::Bilanz => elster::DataKind::Bilanz,
+    };
+    let envelope = elster::envelope(
+        &payload,
+        data_kind,
+        &c,
+        &manufacturer,
+        env!("CARGO_PKG_VERSION"),
+        test,
+    )
+    .map_err(|e| out::err(out::REFUSED, e))?;
+    let blocked: Vec<&Check> = checks.iter().filter(|x| x.level == Level::Error).collect();
+    let summary = format!(
+        "Send {label} to ELSTER{}",
+        if test { " as a test" } else { "" }
+    );
+    let mut act = Action::new("finance submit", dry_run, summary);
+    act.steps
+        .push("ERiC checks it (nothing is sent by the check)".into());
+    act.steps.push(
+        "send it signed with the ELSTER certificate; its PIN is asked now and never stored".into(),
+    );
+    act.steps
+        .push("record the filing with the transfer's answer".into());
+    act.warnings
+        .extend(checks.iter().map(|x| format!("{:?}: {}", x.level, x.text)));
+    let submitter = super::eric::submitter()?;
+    let check = submitter.validate(kind, &envelope)?;
+    act.details = json!({ "checks": checks, "eric": check, "bytes": envelope.len() });
+    if dry_run {
+        return Ok(act);
+    }
+    if !blocked.is_empty() {
+        return Err(out::err(
+            out::REFUSED,
+            "the dry run has errors: fix them first",
+        ));
+    }
+    let Some(cert) = certificate else {
+        return Err(out::err(
+            out::USAGE,
+            "--certificate: the ELSTER certificate (.pfx)",
+        ));
+    };
+    anyhow::ensure!(
+        config::confirm(&format!("send {label} to ELSTER?"), yes)?,
+        "cancelled"
+    );
+    let pin = super::eric::pin()?;
+    let answer = submitter.send(kind, &envelope, Path::new(cert), &pin)?;
+    ctl.log_done("ctl", "finance-submit", Some(&label)).await;
+    // a test is never processed: only a real transfer is recorded as filed
+    if !test {
+        let (filing, period) = match what {
+            SubmitWhat::Ustva { period, .. } => ("ustva", period.clone()),
+            SubmitWhat::Ebilanz { year } => ("ebilanz", year.to_string()),
+        };
+        let note: String = answer.server.chars().take(500).collect();
+        let args = finance::FiledArgs {
+            kind: filing.to_string(),
+            period,
+            reference: Some(format!("ERiC {}", b.today)),
+            paid: None,
+            note: Some(note),
+            input_vat: None,
+            special_prepayment: None,
+        };
+        finance::filed(ctl, env, &args, true, false).await?;
+    }
+    act.finish(json!({ "answer": answer }));
+    Ok(act)
+}
+
 // ---- text for the terminal ------------------------------------------------------------------------
 
 fn eur(c: Cents) -> String {
