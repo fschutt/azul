@@ -482,7 +482,9 @@ impl Control {
     pub async fn refresh_now(&self) {
         let spacing = Duration::from_secs(2);
         // One forced poll at a time. A caller that finds one running waits (3 s at most) for its
-        // result; within 2 s of the last one nobody polls again. Callers never queue up polls.
+        // result. A caller within 2 s of the last one waits out the rest of the 2 s and then
+        // polls: what it looks for (a bucket made a moment ago) may be newer than that poll, and
+        // Turso still sees at most one forced poll per 2 s. Callers never queue up polls.
         let mut last = match self.last_forced.try_lock() {
             Ok(g) => g,
             Err(_) => {
@@ -490,8 +492,11 @@ impl Control {
                 return;
             }
         };
-        if (*last).is_some_and(|t| t.elapsed() < spacing) {
-            return;
+        if let Some(t) = *last {
+            let rest = spacing.saturating_sub(t.elapsed());
+            if !rest.is_zero() {
+                tokio::time::sleep(rest).await;
+            }
         }
         *last = Some(std::time::Instant::now());
         if let Err(e) = self.poll_once().await {
