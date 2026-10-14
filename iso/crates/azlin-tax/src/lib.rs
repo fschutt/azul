@@ -12,6 +12,7 @@
 
 pub mod assets;
 pub mod booking;
+pub mod costmodel;
 pub mod country;
 pub mod datev;
 pub mod day;
