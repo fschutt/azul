@@ -9,6 +9,7 @@ pub mod control;
 pub mod datapath;
 pub mod disks;
 pub mod ec;
+pub mod inventory;
 pub mod meta;
 pub mod netops;
 pub mod node_token;
@@ -1234,6 +1235,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(repair::run(node.clone()));
     tokio::spawn(repair::audit_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
+    tokio::spawn(inventory::report_loop(node.clone()));
     tokio::spawn(repair::retention_loop(node.clone()));
     tokio::spawn(compaction::compaction_loop(node.clone()));
     tokio::spawn(coldexport::export_loop(node.clone()));
