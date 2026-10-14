@@ -28,6 +28,9 @@ pub struct LoadOpts {
     pub write_budget_bytes: u64,
     /// The whole generator writes at most this many bytes per second.
     pub write_rate_bytes: u64,
+    /// Seeds the workers' choices: the soak harness runs each window with its own seed, so a run
+    /// repeats; 0 is the generator the chaos scenarios always ran.
+    pub seed: u64,
 }
 
 impl Default for LoadOpts {
@@ -42,6 +45,7 @@ impl Default for LoadOpts {
             op_timeout: Duration::from_secs(20),
             write_budget_bytes: 256 * 1024 * 1024,
             write_rate_bytes: 12 * 1024 * 1024,
+            seed: 0,
         }
     }
 }
@@ -245,7 +249,8 @@ async fn worker(
     prefix: String,
     t0: Instant,
 ) {
-    let mut rng = Rng(0x1234_5678 + w as u64 * 7919);
+    let mut rng =
+        Rng((0x1234_5678 + w as u64 * 7919) ^ opts.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
     let mut mine: Vec<String> = Vec::new();
     let mut n = 0u64;
     while !stop.load(Ordering::Relaxed) {

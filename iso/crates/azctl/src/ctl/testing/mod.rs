@@ -21,6 +21,7 @@ pub mod s3tests;
 pub mod sim;
 #[cfg(feature = "dev")]
 pub mod sim_store;
+pub mod soak;
 pub mod store_view;
 pub mod warp;
 

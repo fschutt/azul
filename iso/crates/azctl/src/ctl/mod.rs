@@ -2053,6 +2053,36 @@ pub enum TestCmd {
         #[arg(long)]
         keep: bool,
     },
+    /// Hours of random faults while a checker writes, reads back and verifies every acknowledged
+    /// object; a JSON report with the verdict (`local/drills/` reads it).
+    Soak {
+        #[arg(long, default_value_t = 60)]
+        minutes: u64,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Minutes per checker window (each with its own keys and CAS history).
+        #[arg(long, default_value_t = 10)]
+        window_minutes: u64,
+        #[arg(long, default_value_t = 20)]
+        faults_per_hour: u64,
+        /// No chaos monkey: the load alone.
+        #[arg(long)]
+        no_faults: bool,
+        /// More workers and small objects (the OOM drill).
+        #[arg(long)]
+        heavy: bool,
+        /// Bytes the checker may write over the run.
+        #[arg(long, default_value = "2GB")]
+        budget: String,
+        /// Where the JSON report goes.
+        #[arg(long)]
+        report: Option<std::path::PathBuf>,
+        /// Run against the running environment; else a stage-0 one is started in process mode.
+        #[arg(long)]
+        no_up: bool,
+        #[arg(long)]
+        keep: bool,
+    },
     /// The azul apps' own end-to-end suites (token, azcloud, azmail) against the running cluster.
     Gui {
         /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
@@ -3269,6 +3299,31 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 })
                 .await?;
                 record_suite("test-chaos", &what, code).await;
+                return Ok(code);
+            }
+            TestCmd::Soak {
+                minutes,
+                seed,
+                window_minutes,
+                faults_per_hour,
+                no_faults,
+                heavy,
+                budget,
+                report,
+                no_up,
+                keep,
+            } => {
+                let o = testing::soak::SoakOpts {
+                    minutes,
+                    seed,
+                    window_minutes,
+                    faults: !no_faults,
+                    faults_per_hour,
+                    heavy,
+                    budget_bytes: control::parse_size(&budget)? as u64,
+                };
+                let code = test_soak(o, report, no_up, keep).await?;
+                record_suite("test-soak", &format!("{minutes} min seed {seed}"), code).await;
                 return Ok(code);
             }
             TestCmd::Gui { azul, only } => {
@@ -5648,6 +5703,56 @@ fn dev_target(d: &dev::DevJson, drive: &str) -> anyhow::Result<testing::Target> 
         now: azinit::util::now,
         token_url: Some(d.token_url.clone()),
     })
+}
+
+/// `azctl test soak`: the environment (started here as stage 0 unless --no-up), the soak, its
+/// report.
+async fn test_soak(
+    o: testing::soak::SoakOpts,
+    report: Option<std::path::PathBuf>,
+    no_up: bool,
+    keep: bool,
+) -> anyhow::Result<i32> {
+    let started_here = !no_up && !dev::dev_json_path().exists();
+    if started_here {
+        dev::up(dev::UpOpts {
+            processes: true,
+            nodes: 1,
+            layout: "4+2".into(),
+            no_token: false,
+            fast_raft: true,
+            disks_per_node: 12,
+            extra_node_args: vec![],
+            fault_proxy: false,
+            canary_release: None,
+            target: None,
+        })
+        .await?;
+    }
+    let d = dev::load_dev()?;
+    let target = dev_target(&d, "d_soak")?;
+    let view = testing::dev_helpers::DevView::load()?;
+    let proxy = testing::dev_helpers::Proxy::from_dev(&view);
+    let res = std::sync::Arc::new(testing::invariants::Resources::default());
+    say!(
+        "== soak against {} ({} nodes): {} min, seed {}, {} faults per hour{}",
+        target.endpoint,
+        view.nodes.len(),
+        o.minutes,
+        o.seed,
+        if o.faults { o.faults_per_hour } else { 0 },
+        if o.heavy { ", heavy load" } else { "" }
+    );
+    let (suite, rep) = testing::soak::run(&view, &target, proxy, res, &o).await;
+    say!("{}", testing::soak::text(&rep));
+    if let Some(path) = report {
+        std::fs::write(&path, serde_json::to_vec_pretty(&rep)?)?;
+    }
+    let code = testing::summary(&[suite]);
+    if started_here && !keep {
+        dev::down(true).await?;
+    }
+    Ok(code)
 }
 
 struct ChaosOpts {
