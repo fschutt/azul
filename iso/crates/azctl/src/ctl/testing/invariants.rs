@@ -53,8 +53,11 @@ impl Resources {
     pub fn spawn_sampler(self: &Arc<Self>, dev: DevView) -> tokio::task::JoinHandle<()> {
         let me = self.clone();
         tokio::spawn(async move {
+            let dev = Arc::new(dev);
             loop {
-                me.sample(&dev);
+                // the sample runs ps / lsof on macOS: off the runtime's threads
+                let (m, d) = (me.clone(), dev.clone());
+                let _ = tokio::task::spawn_blocking(move || m.sample(&d)).await;
                 tokio::time::sleep(Duration::from_secs(10)).await;
             }
         })
@@ -76,7 +79,32 @@ fn proc_stats(pid: u32) -> (u64, u64) {
     (rss_kb * 1024, fds)
 }
 
-#[cfg(not(target_os = "linux"))]
+/// macOS has no /proc: `ps` gives the RSS (KiB) and `lsof` the open descriptors (one `f` line
+/// each), so I9 measures the nodes here too instead of passing on zeros.
+#[cfg(target_os = "macos")]
+fn proc_stats(pid: u32) -> (u64, u64) {
+    let run = |cmd: &str, args: &[&str]| {
+        std::process::Command::new(cmd)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default()
+    };
+    let pid = pid.to_string();
+    let rss_kb: u64 = run("ps", &["-o", "rss=", "-p", &pid])
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    let fds = run("lsof", &["-n", "-P", "-p", &pid, "-Ff"])
+        .lines()
+        .filter(|l| l.starts_with('f'))
+        .count() as u64;
+    (rss_kb * 1024, fds)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn proc_stats(_pid: u32) -> (u64, u64) {
     (0, 0)
 }
