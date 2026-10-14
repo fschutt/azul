@@ -297,6 +297,8 @@ mod tests {
             piece_len: 1,
             rot: 0,
             pieces: vec![],
+            blake3: [0; 32],
+            epoch: 0,
         };
         let put = |n: usize| RaftRequest::Put {
             bucket: "b".into(),

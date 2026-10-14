@@ -452,6 +452,8 @@ async fn leader_put(
             piece_len,
             rot,
             pieces: locs,
+            blake3: [0; 32],
+            epoch: 0,
         }],
         ..Default::default()
     };

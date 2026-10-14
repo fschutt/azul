@@ -30,6 +30,7 @@ pub mod creds;
 pub mod errors;
 pub mod hrana;
 pub mod hwcheck;
+pub mod ingest;
 pub mod inventory;
 pub mod keys;
 pub mod master;
