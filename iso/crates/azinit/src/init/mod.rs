@@ -41,6 +41,7 @@ pub mod parse;
 pub mod power;
 pub mod ring;
 pub mod scrub;
+pub mod smartd;
 pub mod sntp;
 pub mod status;
 pub mod supervisor;
