@@ -692,6 +692,37 @@ pub async fn edit(
     Ok(a)
 }
 
+/// `server adopt`: a node that is registered already (a running fleet, the dev stack) joins the
+/// map draft as waiting, with its dialing details from its `nodes` row.
+pub async fn adopt(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    server: ServerId,
+    dc: &str,
+    metro: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let node = ctl
+        .nodes(None)
+        .await?
+        .into_iter()
+        .find(|n| n.id == i64::from(server))
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {server}")))?;
+    let (mut d, _) = map::draft(ctl, env, cluster).await?;
+    let dc_id = map::ensure_dc(&mut d.map, dc, metro);
+    map::put_server(&mut d.map, map::server_from_node(&node, dc_id))?;
+    if !d.pending.iter().any(|p| p.id == server) && d.map.disks_of(server).next().is_none() {
+        d.pending.push(PendingServer {
+            id: server,
+            name: node.name.clone(),
+            dc: dc_id,
+            added_at: now(),
+        });
+    }
+    map::save_draft(env, &d)?;
+    Ok(json!({ "server": server, "name": node.name, "dc": dc_id, "draft_epoch": d.map.epoch }))
+}
+
 /// `server list`: every server of the draft with its disk counts and whether it reported.
 pub async fn list(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<serde_json::Value> {
     let (d, published) = map::draft(ctl, env, cluster).await?;

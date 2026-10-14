@@ -929,7 +929,19 @@ pub async fn apply(
         ));
     }
     let ev = evidence(ctl, env, &d).await?;
-    let promoted = promote_burned_in(&mut d, &ev);
+    let mut promoted = promote_burned_in(&mut d, &ev);
+    if dev_skip_burnin && env == "dev" {
+        // the dev stack's process-mode "disks" are directories: nothing to burn in
+        for k in d
+            .map
+            .disks
+            .iter_mut()
+            .filter(|k| k.state == DiskState::BurnIn)
+        {
+            k.state = DiskState::In;
+            promoted.push(k.id);
+        }
+    }
     let mut plan = plan_doc(published.as_ref(), &d, &ev, stored_bytes(ctl).await, link);
     if dev_skip_burnin {
         if env != "dev" {

@@ -1572,6 +1572,17 @@ pub enum ServerCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// A node that is registered already (a running fleet, the dev stack) joins the map draft;
+    /// `server confirm` then takes its disks.
+    Adopt {
+        server: u32,
+        #[arg(long)]
+        dc: String,
+        #[arg(long, default_value = "")]
+        metro: String,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4936,6 +4947,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )
                     .await?;
                     out::emit(&a, |a| a.text())?;
+                }
+                ServerCmd::Adopt {
+                    server,
+                    dc,
+                    metro,
+                    cluster,
+                } => {
+                    let v = servers::adopt(&ctl, &e, &cluster, server, &dc, &metro).await?;
+                    out::emit(&v, |v| {
+                        format!(
+                            "{} joins the map draft in {dc}; `azctl server confirm {server}` once it reported\n",
+                            v["name"].as_str().unwrap_or("?")
+                        )
+                    })?;
                 }
                 ServerCmd::List { cluster } => {
                     let v = servers::list(&ctl, &e, &cluster).await?;
