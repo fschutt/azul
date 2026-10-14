@@ -123,6 +123,47 @@ pub struct VmSpec {
     pub memory_mb: u32,
     pub cpus: u32,
     pub monitor: PathBuf,
+    /// The data disks hang off a virtio-scsi controller with fixed ids (`d<i>` drive, `sd<i>`
+    /// device), so the drills in `local/drills/` can throttle (`block_set_io_throttle d3 ...`),
+    /// pull (`device_del sd3`) and put back a disk through the monitor, and a disk with a
+    /// `drill-disk<i>.blkdebug` file in the VM's directory gets QEMU's blkdebug error rules.
+    /// Off: plain virtio-blk disks, as the stack always ran.
+    pub drill_disks: bool,
+}
+
+/// The `-drive` / `-device` arguments of a VM's data disks.
+pub fn disk_args(dir: &Path, disks: &[PathBuf], drill: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if !drill {
+        for d in disks {
+            out.push("-drive".into());
+            out.push(format!(
+                "file={},if=virtio,format=raw,cache=unsafe,discard=unmap",
+                d.display()
+            ));
+        }
+        return out;
+    }
+    out.push("-device".into());
+    out.push("virtio-scsi-pci,id=scsi0".into());
+    for (i, d) in disks.iter().enumerate() {
+        // blkdebug wraps the image when the drill left rules for this disk
+        let rules = dir.join(format!("drill-disk{i}.blkdebug"));
+        let file = if rules.exists() {
+            format!("blkdebug:{}:{}", rules.display(), d.display())
+        } else {
+            d.display().to_string()
+        };
+        out.push("-drive".into());
+        out.push(format!(
+            "if=none,id=d{i},file={file},format=raw,cache=unsafe,discard=unmap"
+        ));
+        out.push("-device".into());
+        out.push(format!(
+            "scsi-hd,drive=d{i},id=sd{i},bus=scsi0.0,scsi-id={i},lun=0"
+        ));
+    }
+    out
 }
 
 /// The QEMU command for a node VM. Serial output goes to `<dir>/console.log`.
@@ -170,12 +211,7 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
         "name=opt/azlin/node.toml,file={}",
         spec.node_toml.display()
     ));
-    for d in &spec.disks {
-        c.arg("-drive").arg(format!(
-            "file={},if=virtio,format=raw,cache=unsafe,discard=unmap",
-            d.display()
-        ));
-    }
+    c.args(disk_args(&spec.dir, &spec.disks, spec.drill_disks));
     let mut net = String::from("user,id=n0");
     for (h, g) in &spec.forwards {
         net.push_str(&format!(",hostfwd=tcp:127.0.0.1:{h}-:{g}"));
@@ -235,4 +271,53 @@ pub fn qemu_available(t: &Target) -> bool {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_vms_keep_their_virtio_disks() {
+        let a = disk_args(
+            Path::new("/nowhere"),
+            &[PathBuf::from("/x/disk0.img")],
+            false,
+        );
+        assert_eq!(
+            a,
+            [
+                "-drive",
+                "file=/x/disk0.img,if=virtio,format=raw,cache=unsafe,discard=unmap"
+            ]
+        );
+    }
+
+    /// The drills name a disk by its index: `d3` for its drive, `sd3` for its device, and its
+    /// blkdebug rules file turns on QEMU's error injection for it alone.
+    #[test]
+    fn drill_disks_hang_off_virtio_scsi_with_the_ids_the_drills_use() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("drill-disk1.blkdebug"), "[inject-error]\n").unwrap();
+        let disks = [PathBuf::from("/x/disk0.img"), PathBuf::from("/x/disk1.img")];
+        let a = disk_args(dir.path(), &disks, true);
+        assert_eq!(&a[..2], ["-device", "virtio-scsi-pci,id=scsi0"]);
+        assert!(
+            a.contains(
+                &"if=none,id=d0,file=/x/disk0.img,format=raw,cache=unsafe,discard=unmap"
+                    .to_string()
+            ),
+            "{a:?}"
+        );
+        assert!(
+            a.contains(&"scsi-hd,drive=d0,id=sd0,bus=scsi0.0,scsi-id=0,lun=0".to_string()),
+            "{a:?}"
+        );
+        let rules = dir.path().join("drill-disk1.blkdebug");
+        let want = format!(
+            "if=none,id=d1,file=blkdebug:{}:/x/disk1.img,format=raw,cache=unsafe,discard=unmap",
+            rules.display()
+        );
+        assert!(a.contains(&want), "{a:?}");
+    }
 }

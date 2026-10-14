@@ -1046,6 +1046,8 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
         memory_mb: dev.vm_memory_mb.unwrap_or(1024),
         cpus: dev.vm_cpus.unwrap_or(2),
         monitor: ndir.join("monitor.sock"),
+        // `local/drills/` starts the stack with AZLIN_VM_DRILLS=1 to reach the disks
+        drill_disks: std::env::var_os("AZLIN_VM_DRILLS").is_some_and(|v| v == "1"),
     };
     let cmd = super::vm::command(&spec)?;
     spawn(&ndir, "s3d", cmd).map(|_| ())

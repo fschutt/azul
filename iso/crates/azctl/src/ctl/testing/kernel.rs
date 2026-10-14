@@ -177,6 +177,7 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         memory_mb: 1024,
         cpus: 2,
         monitor: dir.join("monitor.sock"),
+        drill_disks: false,
     };
     let mut cmd = match vm::command(&spec) {
         Ok(c) => c,
