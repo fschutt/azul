@@ -206,10 +206,14 @@ fn refresh_after_rotation(ago: i64) -> crate::Response {
             ("created_at", json!(g.activated_at)),
         ]
     };
-    let mut answers = vec![(
-        "from master_generations",
-        gens_rows.iter().map(generation).collect(),
-    )];
+    // with generations the drive's block counts only signed (the first matching answer wins)
+    let mut answers = vec![
+        (
+            "from master_generations",
+            gens_rows.iter().map(generation).collect(),
+        ),
+        ("from blocks where id", vec![block_row(1, "", Some(&g0))]),
+    ];
     answers.extend(rows("owner", false));
     let (svc, _, _) = scripted_sent(answers);
     svc.cfg.lock().unwrap().token_masters = vec![g1.entry(), g0.entry()];
@@ -297,11 +301,12 @@ fn server_events(sent: &std::sync::Mutex<Vec<J>>) -> Vec<(String, String)> {
     sent.iter()
         .filter(|s| {
             let sql = s["sql"].as_str().unwrap_or("");
-            sql.starts_with("insert into node_events") && sql.contains("'error'")
+            // stmts::node_event's arguments: node, at, level, kind, message, count
+            sql.starts_with("insert into node_events") && s["args"][2]["value"] == "error"
         })
         .map(|s| {
             let arg = |i: usize| s["args"][i]["value"].as_str().unwrap_or("").to_string();
-            (arg(1), arg(2))
+            (arg(3), arg(4))
         })
         .collect()
 }

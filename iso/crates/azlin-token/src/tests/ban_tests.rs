@@ -7,7 +7,7 @@ use azlin_proto::creds::{self, Perms, Principal};
 use azlin_proto::rowsig;
 use serde_json::{json, Value as J};
 
-use crate::drives::pending_tests::{body_of, call, rows, writes, T};
+use crate::drives::pending_tests::{body_of, call, logged_actions, rows, writes, T};
 use crate::tests::{post, ready, scripted, scripted_sent, Row};
 
 const REASON: &str = "repeated uploads of films reported as infringing";
@@ -159,6 +159,7 @@ fn the_end_of_the_grace_marks_the_bucket_deleted_for_the_cancelled_drives_rule()
     let (svc, seen, sent) = scripted_sent(a);
     let done = ready(lock_bans(&svc, T));
     assert!(done.is_ok(), "{:?}", done.err().map(|e| e.status));
+    let actions = logged_actions(&sent);
     let sent = sent.lock().unwrap().clone();
     let update = sent
         .iter()
@@ -177,8 +178,8 @@ fn the_end_of_the_grace_marks_the_bucket_deleted_for_the_cancelled_drives_rule()
     let seen = seen.lock().unwrap().clone();
     let cut = seen.iter().any(|s| s.contains("insert into revocations"));
     assert!(cut, "every credential cut: {seen:#?}");
-    let logged = seen.iter().any(|s| s.contains("ban_locked"));
-    assert!(logged, "the drive's log says so: {seen:#?}");
+    let logged = actions.iter().any(|a| a == "ban_locked");
+    assert!(logged, "the drive's log says so: {actions:?}");
     // a ban a writer planted marks nothing
     let mut a = rows("owner", false);
     a.insert(0, ("from drives d join buckets", vec![due(until, false)]));

@@ -96,6 +96,20 @@ pub(crate) fn body_of(r: &Response) -> J {
     serde_json::from_slice(&r.body).unwrap_or_default()
 }
 
+/// The `action` of every `lockdown_log` row in `sent` (the statements with their arguments): the
+/// action is an argument of the one statement builder, not part of its SQL.
+pub(crate) fn logged_actions(sent: &std::sync::Mutex<Vec<serde_json::Value>>) -> Vec<String> {
+    let sent = sent.lock().unwrap();
+    sent.iter()
+        .filter(|s| {
+            s["sql"]
+                .as_str()
+                .is_some_and(|q| q.starts_with("insert into lockdown_log"))
+        })
+        .filter_map(|s| s["args"][2]["value"].as_str().map(String::from))
+        .collect()
+}
+
 /// The statements that changed something.
 pub(crate) fn writes(seen: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
     let seen = seen.lock().unwrap();

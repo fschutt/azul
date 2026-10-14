@@ -6,7 +6,7 @@ use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig;
 use serde_json::{json, Value as J};
 
-use crate::drives::pending_tests::{body_of, call, rows, writes, T};
+use crate::drives::pending_tests::{body_of, call, logged_actions, rows, writes, T};
 use crate::pool::{self, CLAIMS_MAX, CLAIM_WINDOW_SECS};
 use crate::tests::{post, ready, scripted, scripted_sent, Row};
 use crate::token_hash;
@@ -97,7 +97,7 @@ fn each_pick_up_of_a_paid_drive_is_its_own_device() {
     let ticket = pool::claim_ticket(FIRST);
     let mut tokens = Vec::new();
     for taken in 0..CLAIMS_MAX {
-        let (svc, seen) = scripted(answers(taken, Some(T + 86_400), true));
+        let (svc, seen, sent) = scripted_sent(answers(taken, Some(T + 86_400), true));
         let r = ready(svc.handle(post("/v1/drives/d_x/claim", &claim(&ticket)), T));
         let body = body_of(&r);
         assert_eq!(r.status, 201, "pick-up {taken}: {body}");
@@ -113,7 +113,8 @@ fn each_pick_up_of_a_paid_drive_is_its_own_device() {
             "a family of its own: {written:#?}"
         );
         assert!(has("claims = claims + 1"), "{written:#?}");
-        assert!(has("'claim'"), "the drive's log: {written:#?}");
+        let actions = logged_actions(&sent);
+        assert!(actions.iter().any(|a| a == "claim"), "the drive's log: {actions:?}");
     }
     tokens.dedup();
     assert_eq!(tokens.len() as i64, CLAIMS_MAX, "each its own family");
