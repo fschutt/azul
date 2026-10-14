@@ -142,17 +142,110 @@ impl ShardHeader {
     /// 1..=15 data and 0..=15 parity shards, a position outside the code, a payload or chunk that
     /// is too long, or a tombstone with a payload.
     pub fn problem(&self) -> Option<&'static str> {
+        if self.flags & !FLAG_TOMBSTONE != 0 {
+            return Some("unknown flags");
+        }
+        if self.k == 0 || self.k > MAX_CODE_PART || self.m > MAX_CODE_PART {
+            return Some("the code needs 1 to 15 data shards and at most 15 parity shards");
+        }
+        // k and m are at most 15 each here, so the sum fits a u8
+        if self.pos >= self.k + self.m {
+            return Some("the position is outside the code");
+        }
+        if self.len > MAX_SHARD_LEN {
+            return Some("the payload is longer than a chunk");
+        }
+        if self.chunk_len as usize > crate::raft::CHUNK_SIZE {
+            return Some("the chunk is longer than the chunk size");
+        }
+        if self.is_tombstone() && self.len != 0 {
+            return Some("a tombstone has no payload");
+        }
         None
     }
 
     pub fn encode(&self) -> [u8; SHARD_HEADER_LEN] {
-        [0u8; SHARD_HEADER_LEN]
+        let mut h = [0u8; SHARD_HEADER_LEN];
+        let mut w = Cursor { at: 0 };
+        w.put(&mut h, MAGIC);
+        let code = (self.k << 4) | (self.m & 0x0f);
+        w.put(&mut h, &[VERSION_SHARD, self.flags, self.pos, code]);
+        w.put(&mut h, &self.len.to_le_bytes());
+        w.put(&mut h, &self.bucket.to_le_bytes());
+        w.put(&mut h, &self.chunk);
+        w.put(&mut h, &self.chunk_len.to_le_bytes());
+        w.put(&mut h, &self.epoch.to_le_bytes());
+        w.put(&mut h, &self.pg.to_le_bytes());
+        w.put(&mut h, &self.written_at.to_le_bytes());
+        w.put(&mut h, &self.blake3);
+        w.put(&mut h, &self.chunk_blake3);
+        let crc = crc32c(h.get(..CRC_AT).unwrap_or_default());
+        w.put(&mut h, &crc.to_le_bytes());
+        h
     }
 
     /// The header at the start of `h`, if it is an intact shard header that follows the rules of
     /// [`ShardHeader::problem`]. Never panics, whatever `h` holds.
-    pub fn decode(_h: &[u8]) -> Option<ShardHeader> {
-        None
+    pub fn decode(h: &[u8]) -> Option<ShardHeader> {
+        let body = h.get(..CRC_AT)?;
+        let crc = h.get(CRC_AT..SHARD_HEADER_LEN)?;
+        if crc32c(body).to_le_bytes().as_slice() != crc {
+            return None;
+        }
+        let mut r = Cursor { at: 0 };
+        if &r.take::<4>(body)? != MAGIC {
+            return None;
+        }
+        let [version, flags, pos, code] = r.take::<4>(body)?;
+        if version != VERSION_SHARD {
+            return None;
+        }
+        // the fields are read in the order they are written in, which is their order on disk
+        let header = ShardHeader {
+            flags,
+            pos,
+            k: code >> 4,
+            m: code & 0x0f,
+            len: u32::from_le_bytes(r.take(body)?),
+            bucket: u64::from_le_bytes(r.take(body)?),
+            chunk: r.take(body)?,
+            chunk_len: u32::from_le_bytes(r.take(body)?),
+            epoch: u64::from_le_bytes(r.take(body)?),
+            pg: u32::from_le_bytes(r.take(body)?),
+            written_at: i64::from_le_bytes(r.take(body)?),
+            blake3: r.take(body)?,
+            chunk_blake3: r.take(body)?,
+        };
+        header.problem().is_none().then_some(header)
+    }
+}
+
+/// Where the CRC of a shard header starts: everything before it is covered.
+const CRC_AT: usize = SHARD_HEADER_LEN - 4;
+// the fields of the layout above fill the header exactly
+const _: () = assert!(4 + 4 + 4 + 8 + 16 + 4 + 8 + 4 + 8 + 32 + 32 + 4 == SHARD_HEADER_LEN);
+
+/// A position in a fixed-size header, for writing and reading its fields one after the other
+/// without indexing that could panic.
+struct Cursor {
+    /// The next byte to write or read.
+    at: usize,
+}
+
+impl Cursor {
+    fn put(&mut self, buf: &mut [u8], bytes: &[u8]) {
+        let end = self.at.saturating_add(bytes.len());
+        if let Some(dst) = buf.get_mut(self.at..end) {
+            dst.copy_from_slice(bytes);
+        }
+        self.at = end;
+    }
+
+    fn take<const N: usize>(&mut self, buf: &[u8]) -> Option<[u8; N]> {
+        let end = self.at.checked_add(N)?;
+        let bytes = buf.get(self.at..end)?;
+        self.at = end;
+        bytes.try_into().ok()
     }
 }
 
