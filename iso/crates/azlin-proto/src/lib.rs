@@ -60,6 +60,9 @@ mod inventory_tests;
 #[path = "tests/md5_tests.rs"]
 mod md5_tests;
 #[cfg(test)]
+#[path = "tests/prices_tests.rs"]
+mod prices_tests;
+#[cfg(test)]
 #[path = "tests/retry_tests.rs"]
 mod retry_tests;
 #[cfg(test)]
