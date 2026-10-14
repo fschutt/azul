@@ -169,6 +169,9 @@ pub struct RepairStatus {
     pub running: bool,
     /// Background bytes per second over the last minute (the budget check).
     pub bytes_per_sec: u64,
+    /// Bytes backfill and recovery wrote since the node started (the growth drill compares them
+    /// with `map plan`).
+    pub bytes_moved: u64,
     /// PGs below 5 of 6 for longer than the page threshold.
     pub pgs_at_4_over_1h: u64,
 }

@@ -1,0 +1,362 @@
+# Storage tests: the v1 store
+
+How the v1 store (monetization5.md: stage 0 is one server with 4+2 over its 12 disks, then the
+growth stages) is tested, layer by layer: what each test injects, what must hold afterwards, how
+to run it, and what is not covered yet. Every scenario also checks that its fault did not fail
+silently: the event it causes must reach Turso (`node_events`), and where the fault needs a
+person, an alert must open.
+
+| Layer | What | Command | Runs on |
+|---|---|---|---|
+| unit | the fault layer, the shard store under faults, the canary, the alert rules, the VM drill disks | `cargo test` | any machine |
+| sim | placement, receipts, repair and map changes under seeded faults, invariants after every event | `azctl test sim --store` | any machine, seconds per seed |
+| chaos | 83 scenarios against a process-mode stack, each with its expected outcome | `azctl test chaos --store` | the Mac (process mode) |
+| VM | real kernels, real block devices: sector errors, slow and pulled disks, links between datacenters, growth, a datacenter lost | `local/drills/*.sh` | the 8 GB Mac (stage 0, 1'), the 16 GB Linux PC (to 3 x 3), 18 cloud servers |
+| soak | hours of random faults under a checker that verifies every acknowledged object | `azctl test soak` | any stack, for hours |
+| canary | production: a bucket written and read back around the clock | `azctl canary --loop` | an always-on host with the operator's credentials |
+
+A scenario names the features it needs (`store_v1.features` in the node's `/admin/status`). Until
+the phase that builds a feature lands, the scenario is pending: `azctl test chaos --store` lists it
+with what it waits for and does not run it; `--scenario <name>` runs it and fails with the same
+words. Every v1 scenario is a test written before its code: red until its phase lands.
+
+## 1. Unit tests
+
+| File | What it shows |
+|---|---|
+| `crates/azinit/src/s3d/store/faults_tests.rs` | every fault of the fault layer on its own: EIO by range and by seeded rate, latency with jitter and spikes under a 120 s cap, slow-then-dead, a lying fsync and the power cut that keeps only what a real sync covered (with a torn, sector-aligned tail), torn writes with and without a crash, misdirected writes, bits flipped on the way to disk, ENOSPC after a byte budget, ENODEV in the middle of a write, SMART attributes climbing one by one, a fake identity for admission, crash points; on the old volume store: a torn needle is cut on reopen, a failed partial write is overwritten by the next needle, a bad sector is an error and never other bytes, a slowly dying disk is marked failed and writes move on. Ignored on purpose: a misdirected write in the middle of a volume must cost only the needles it hit (the old store's recovery truncates everything after a bad header) |
+| `crates/azinit/src/s3d/store/shard/tests.rs` (the last four) | the shard store under the fault layer: a lying fsync loses receipted shards at a power cut and the disk reopens without them (an index entry past the volume's end reads as missing), a torn shard write fails the put and is never served, a crash after the sync and before the answer costs a retry and never the shard, a bad sector is an error |
+| `crates/azctl/src/ctl/canary_tests.rs` | canary keys, bytes that follow from the key, a round's plan (the new, the previous, a seeded sample, the expired), the verdict |
+| `crates/azlin-proto/src/tests/alerts_tests.rs` | `canary-failed` pages on a damaged round for a day, `canary-stalled` warns after 3 h without a round, a canary that never ran is quiet |
+| `crates/azctl/src/ctl/vm.rs` | drill disks hang off virtio-scsi as `d<i>` / `sd<i>`, with blkdebug when the drill leaves rules |
+| `crates/azctl/src/ctl/testing/sim_store.rs` | a seed replays to the same trace; stage 0 and three datacenters keep every acknowledged object through their faults |
+| `crates/azctl/src/ctl/testing/soak.rs` | the monkey's menu names the events each fault must leave; the report's text |
+| `local/test_mockdav.py` | the WebDAV stand-in of the off-site target: collections, ranges, auth, the root, faults (`python3 local/test_mockdav.py`) |
+
+## 2. The simulation: `azctl test sim --store`
+
+A deterministic, single-threaded discrete-event simulation. One seed is one schedule of faults over
+simulated hours; everything draws from one seeded generator and iterates in a fixed order, so a
+failing seed replays exactly (`seed N replays exactly` compares the trace hashes).
+
+What runs for real: the placement (`Placer`: effective placement with the overlay's outs,
+candidates, substitutes), the liveness rules (`out_set`, `skip_set`), the map chain (`MapKey::sign`,
+`sign::accept` over the newest rows of each poll), the receipts (`Receipt::signed`, `verify`), the
+metadata group's commit check (`AckCheck` from `azlin-proto::ingest`) and the 4+2 code (`ec.rs`).
+What is modelled: servers, disks, the network, the ingest path (mode b), the metadata service on the
+first live voter, repair (until the PG engine exists) and the watcher.
+
+The fault menu: disks dying (at most two within six hours and two hours apart, which 4+2 survives:
+a loss is a bug), disks that die after a snapshot and come back with the stale copy, disks away and
+full for a while, servers down (their open writes lost), one-way cuts between any two nodes
+including the client, duplicated and reordered messages, server clocks jumping by up to two hours
+either way, new epochs racing the writes (a weight, a new disk, a drain), two maps signed for one
+epoch, an old signed map put back into Turso, a map signed by an unvouched key, a reader with the
+first epoch's map.
+
+Invariants after every event that can lose data and every 30 simulated seconds: no acknowledged
+chunk below 4 shards on disks that exist; every "saved" is a commit of the object's own chunks with
+5 receipts that passed the check; no server takes a map off the operator's chain or goes back an
+epoch; queues, open writes, map rows and overlay entries stay bounded; more shards in one
+datacenter than the rule allows only once a datacenter has been down for 5 minutes (at stage 1' a
+datacenter is one server). At the end, after six hours of healing: every chunk at 6 of 6 on its
+placement, no strays, every acknowledged object reads back, a stale reader finds everything, and
+every placement group that sat at 4 of 6 for over an hour had an alert (or the watcher was blind and
+said so).
+
+```sh
+azctl test sim --store --stage 0 --seeds 50                 # one server, 12 disks
+azctl test sim --store --stage 1 --seeds 50                 # three datacenters of one server
+azctl test sim --store --stage 3 --seeds 20 --hours 24      # three of three, a day of faults
+azctl test sim --store --start-seed 1234 --seeds 1 --verbose   # replay one seed
+```
+
+Expected: every seed ok, the replay check ok. A failing seed prints its problems (the first lost
+chunk, the refused commit, the stale map); it replays exactly with `--start-seed`.
+
+## 3. Chaos: `azctl test chaos --store`
+
+Process mode, against a running stack or one it starts (stage 0: one node, 12 disks, 4+2). Every
+scenario runs under the load generator and ends with the invariants: no acknowledged write lost
+(I1), never wrong bytes (I2), linearizable CAS keys (I3), the nodes agree (I4), every placement
+group healed (I5 on a v1 node), availability as designed (I6), only expected error codes (I7),
+paging as designed (I8 through the watcher on a v1 node), bounded resources (I9); then "no silent
+failure": every event kind in the table below has a `node_events` row since the scenario began.
+Faults are set through `POST /admin/fault` (test hooks only); scenarios that edit files run in
+process mode only.
+
+```sh
+azctl test chaos --list                              # both catalogues, with what each needs
+azctl test chaos --store --processes                 # every runnable v1 scenario; the rest listed pending
+azctl test chaos --store --quick                     # the quick subset
+azctl test chaos --scenario power-cut-torn-tails     # one, pending or not
+azctl test chaos --store --fault-proxy               # with the proxy, for the link scenarios
+```
+
+
+83 scenarios.
+
+| scenario | injects | must hold | events in Turso | alert | needs (phase) | stage | quick |
+|---|---|---|---|---|---|---|---|
+| `one-disk-dies` | one of the 12 disks is pulled under load and stays out | writes go on (5 receipts from other disks, the next candidate for the dead one); reads go on (any 4 shards); the dead disk's PGs fall to 5 of 6 and heal into the other 11 disks' free space; no page | disk_failed, pg_degraded, repair_started, repair_finished | disk-failed | ingest, repair (P3, P4) | 0 | yes |
+| `two-disks-die` | two disks are pulled 5 s apart under load, before the first has healed | nothing acknowledged is lost; the PGs on both disks fall to 4 of 6 and are repaired before the PGs at 5 of 6; never wrong bytes | disk_failed, pg_degraded, repair_finished | disk-failed | ingest, repair (P3, P4) | 0 | yes |
+| `three-disks-die` | three disks are pulled within seconds, before any has healed | the PGs holding all three (about 9 % of PGs, C(9,3)/C(12,6)) fall to 3 of 6: their chunks read as errors, never wrong bytes, until the off-site copy restores them; afterwards every acknowledged object reads back and every PG is at 6 of 6 on the 9 disks left | disk_failed, chunk_lost, offsite_repair | chunks-lost | ingest, repair, offsite (P3, P4) | 0 |  |
+| `disk-bad-sectors` | one disk answers 2 % of reads and writes with EIO (seeded), like a disk with growing bad areas | a read that hits a bad sector is rebuilt from other shards; a failed write goes to the next candidate; no acknowledged shard sits on a write that failed | disk_failed | - | ingest (P3) | 0 | yes |
+| `disk-latency-tail` | one disk at 5-25 ms per I/O with 2 % spikes of 2 s | no acknowledgement waits on the slow disk: the writer acks at 5 receipts and sends the sixth shard later; reads use the first 4 of 5 shards; p99 stays far below the spike | - | - | ingest (P3) | 0 | yes |
+| `disk-slow-then-dead` | one disk gets 50 ms slower every 20 I/Os and dies after 200 | acknowledgements never wait for the dying disk; when it stops answering it is marked failed and its PGs heal | disk_failed, pg_degraded | disk-failed | ingest, repair (P3, P4) | 0 |  |
+| `disk-vanishes-mid-write` | one disk disappears (ENODEV) in the middle of its 20th write | the write in flight fails on that disk only and its shard goes to the next candidate; the half-written needle is never served; the disk's PGs heal | disk_failed | disk-failed | ingest, repair (P3, P4) | 0 | yes |
+| `disk-flips-bits-on-write` | one disk flips a bit in 5 shards on their way to the platter (a bad cable or controller) | each flipped shard fails its BLAKE3 at its first read or scrub, counts as missing and is rebuilt; no read returns it | shard_corrupt | - | ingest, repair, scrub (P3, P4) | 0 | yes |
+| `disk-misdirected-writes` | every 7th write of one disk lands 1 MiB before its place and the disk says it worked | every shard a misdirected write overwrote and every shard that never reached its place is found (a hash mismatch, a hole) and rebuilt; a restart keeps every intact needle after the damage | shard_corrupt | - | ingest, repair, scrub (P3, P4) | 0 |  |
+| `bit-rot-data-shard` | a byte of a data shard (position 0-3) rots on disk; a deep scrub runs | reads before the scrub decode around the bad shard and never return its bytes; the deep scrub finds it and repair rewrites it | shard_corrupt | - | ingest, repair, scrub (P3, P4) | 0 | yes |
+| `bit-rot-parity-shard` | a byte of a parity shard (position 4-5) rots on disk; a deep scrub runs | reads never touch a parity shard while the data shards are fine, so only the scrub (or the codeword audit) can find it; it does, and repair rewrites it | shard_corrupt | - | ingest, repair, scrub (P3, P4) | 0 | yes |
+| `wrong-parity-writer` | the ingest path writes 3 chunks with a wrong but self-consistent parity shard (its own hash matches), as a buggy encoder would | `azctl check` and the codeword audit find each one by the chunk BLAKE3 after a decode that uses the parity; repair rewrites them; a degraded read that would need one fails closed instead of returning wrong bytes | chunk_mismatch | - | ingest, repair, check (P3, P4) | 0 | yes |
+| `check-finds-every-fault` | on a stopped node: a wrong parity shard (written live before), a shard with a bad hash, a shard whose header names an older epoch, a missing shard | `azctl check` reports each fault in its own class and nothing on the clean store before; repair fixes all four and a second check is clean | chunk_mismatch, shard_corrupt | - | ingest, receipts, repair, check (P2, P3, P4) | 0 | yes |
+| `crash-before-append` | the node dies just before a shard's bytes are appended | every object acknowledged before the crash reads back; the object in flight is whole or absent, never partial; the client's retry succeeds; shards without a commit become garbage, never data | - | - | ingest, receipts (P2, P3) | 0 | yes |
+| `crash-after-append` | the node dies after a shard is appended and before its batch is synced | every object acknowledged before the crash reads back; the object in flight is whole or absent, never partial; the client's retry succeeds; shards without a commit become garbage, never data | store_recovered | - | ingest, receipts (P2, P3) | 0 | yes |
+| `crash-after-fsync` | the node dies after a batch's fdatasync and before any receipt is signed | every object acknowledged before the crash reads back; the object in flight is whole or absent, never partial; the client's retry succeeds; shards without a commit become garbage, never data | - | - | ingest, receipts (P2, P3) | 0 | yes |
+| `crash-after-receipt` | the node dies after signing a shard's receipt and before the object's commit | every object acknowledged before the crash reads back; the object in flight is whole or absent, never partial; the client's retry succeeds; shards without a commit become garbage, never data | - | - | ingest, receipts, sessions (P2, P3) | 0 | yes |
+| `crash-before-commit` | the node dies with 5 receipts in hand, before the commit reaches the metadata group | every object acknowledged before the crash reads back; the object in flight is whole or absent, never partial; the client's retry succeeds; shards without a commit become garbage, never data | - | - | ingest, sessions (P3) | 0 | yes |
+| `crash-after-commit` | the node dies after the commit and before the client hears 200 | the object is committed exactly once: the client's retry of the same PUT or commit finds it (a new version for a plain PUT, the first result for a session commit); every acknowledged object reads back | - | - | ingest, sessions (P3) | 0 | yes |
+| `power-cut` | the power is cut under load: every write since its file's last real sync is lost | no receipted shard is lost (a receipt is signed only after the fdatasync); every acknowledged object reads back; the node recovers its volumes and index on start | store_recovered | - | ingest, receipts (P2, P3) | 0 | yes |
+| `power-cut-torn-tails` | the power is cut and every unsynced tail survives in part, sector-aligned, with its last sector scrambled | the torn needles are cut off or cleared on start, never served and never appended after; no receipted shard is lost | store_recovered | - | ingest, receipts (P2, P3) | 0 | yes |
+| `lying-fsync-power-cut` | one disk's fdatasync lies; then the power is cut, so that disk loses shards it had receipted | the lost shards are found (the light scrub's digests differ, reads miss them) and rebuilt from the other members; no acknowledged object is lost, because 5 receipts never all sit on one disk | shard_missing, store_recovered | - | ingest, repair, scrub (P3, P4) | 0 |  |
+| `ssd-lost` | the metadata SSD dies: the node stops, the Raft log and state on the SSD are deleted, the node starts | the Raft log comes back from its second, synchronous copy on an HDD; every object committed before the loss reads back, none is missing | meta_restored | - | ingest, meta_ssd, meta_protect (P3) | 0 | yes |
+| `raft-log-entry-corrupt` | on a stopped node, bytes of committed entries in the Raft log on the SSD are flipped | the entry checksums catch it at start; the node takes the entries from the second copy (never applies a damaged one); every committed object reads back | meta_corrupt, meta_restored | - | ingest, meta_ssd, meta_protect (P3) | 0 | yes |
+| `snapshot-corrupt-or-missing` | on a stopped node, the newest metadata snapshot is corrupted (then, in a second round, deleted) | the node verifies the snapshot, refuses it, falls back to an older verified one and replays the log from there; every committed object reads back | meta_corrupt, meta_restored | - | ingest, meta_protect (P3) | 0 |  |
+| `sqlite-integrity-fail` | on a stopped node, pages of the metadata state database (meta.db) are overwritten | SQLite's integrity check fails at start; the node rebuilds the state from a verified snapshot and the log instead of serving from a damaged file; every committed object reads back | meta_corrupt, meta_restored | - | ingest, meta_protect (P3) | 0 | yes |
+| `disk-index-corrupt` | on a stopped node, one disk's shard index is overwritten (and on a second disk, deleted) | the index is rebuilt from the needles and matches a dump of the old one exactly; every shard is found; reads are right | store_recovered | - | ingest, receipts (P2, P3) | 0 | yes |
+| `turso-restore-drill` | the control plane is lost: a fresh sqld is filled from our own daily encrypted export | the export decrypts and verifies; accounts, drives, keys, the signed maps and the disk ledger come back; the nodes keep working against the restored database | - | - | turso_export (P3) | 0 |  |
+| `abandoned-upload` | an upload stops after its shards were receipted and before the commit (the node dies there); the session's expiry passes | the receipted shards no commit names are queued for deletion when the session expires and are gone after GC; the quota they reserved is free again; nothing committed is touched | - | - | ingest, sessions, gc (P3, P6) | 0 |  |
+| `leader-loss-mid-commit` | the metadata group's leader is killed while commits are in flight (three voters) | a new leader takes over; each commit in flight is applied once or not at all, and its retry is answered with the first result | - | - | ingest, sessions, multi_server (P3, P8) | 1' |  |
+| `turso-down-writes` | sqld (Turso) is stopped under load | writes and reads go on: Turso is not in the data path; the events of the outage reach Turso once it is back | - | - | ingest (P3) | 0 | yes |
+| `turso-stale-writes` | the node's control cache is older than 24 h | writes are refused with a clear error, reads go on | - | - | ingest (P3) | 0 | yes |
+| `ingest-crash-mid-upload` | the ingest node is killed during a multipart upload, after some parts were acknowledged | after the restart the upload goes on from the acknowledged parts and completes; the object reads back whole | - | - | ingest (P3) | 0 | yes |
+| `client-crash-mid-chunk` | a mode (a) client sends 3 of a chunk's 6 shards and dies; it resumes from its journal | the resumed client sends only the positions without a receipt and commits; the shards of the dead attempt that no commit names become garbage after the session expires | - | - | ingest, sessions, mode_a (P3, P7) | 0 |  |
+| `disk-full-next-candidate` | one disk is full (ENOSPC) | the full disk answers 507 and its shards go to the next candidate, where reads find them; no write fails | disk_full | - | ingest (P3) | 0 | yes |
+| `all-candidates-full` | every disk is full | PUTs fail cleanly (507 or 503, never a 200 for an object that is not stored); reads and listings go on; once space is back, writes work again | disk_full | - | ingest (P3) | 0 | yes |
+| `fill-then-add-bays` | the 12 disks are filled to 75 %; 5 disks join in one signed epoch while the load runs | backfill moves about 5/17 of the shards onto the new disks (within 1.2x of `azctl map plan`), one read per shard; the fill drops; nothing is lost and reads go on | repair_finished | - | ingest, placement, repair (P1, P3, P4) | 0 |  |
+| `weight-change-storm` | six epochs that move disk weights back and forth are signed and published quickly | `azctl map sign` refuses a third unsettled epoch; the nodes settle on the newest epoch; nothing is lost and no PG drops below 5 of 6 because of a move | - | - | ingest, placement, repair (P1, P3, P4) | 0 |  |
+| `smr-disk-refused` | a new disk reports itself rotational with TRIM and an SMR model name | admission refuses it with the reason; it never becomes In and receives no shard | disk_refused | - | lifecycle (P5) | 0 | yes |
+| `burn-in-fails-on-smart-growth` | a new disk passes admission, but its reallocated sectors (SMART 5) climb during burn-in | burn-in fails on the SMART comparison and the disk is refused; it never becomes In | disk_refused | - | lifecycle (P5) | 0 | yes |
+| `no-burn-in-record-never-in` | a disk without our signed burn-in record is set In (`azctl disk state <d> in`, a hand-made map) | `azctl` refuses to sign the map; a map that says In anyway is not honoured by the node for that disk; the disk gets no shard | disk_refused | - | placement, lifecycle (P1, P5) | 0 | yes |
+| `no-passed-marker-no-writes` | a disk is In in the map, but its local burn-in passed marker is missing | the node refuses every shard write to that disk (the writer takes the next candidate) and reports it; reads of shards already there go on | disk_refused | - | ingest, lifecycle (P3, P5) | 0 | yes |
+| `burn-in-refuses-live-disk` | burn-in is started on a disk that still holds live needles | burn-in refuses to start (it would write over data); the needles are untouched and read back | disk_refused | - | ingest, lifecycle (P3, P5) | 0 | yes |
+| `drain-on-smart-5` | one disk's reallocated sectors (SMART 5) climb from report to report | the disk is drained automatically: its shards are copied away (one read each) while it keeps serving, so no PG drops below 6 of 6 because of the drain | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 | yes |
+| `drain-on-smart-197` | one disk's pending sectors (SMART 197) climb | drained automatically, as for SMART 5 | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
+| `drain-on-smart-198` | one disk's offline uncorrectable sectors (SMART 198) climb | drained automatically, as for SMART 5 | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
+| `drain-on-read-errors` | one disk answers 1 % of reads with EIO, past the weekly read-error threshold | drained automatically; the failed reads were rebuilt from other shards | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
+| `drain-on-scrub-errors` | bytes rot in many needles of one disk; a deep scrub runs | the scrub's bad needles pass the threshold and the disk is drained; the bad shards are rebuilt | shard_corrupt, disk_draining | - | ingest, repair, scrub, lifecycle (P3, P4, P5) | 0 |  |
+| `drain-on-latency` | one disk's reads take 300-800 ms for long enough to count as persistent outliers | drained automatically; user reads stopped waiting on it (first 4 of 5) | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
+| `stale-disk-returns` | a disk is pulled, its PGs heal elsewhere, objects are deleted; then the disk returns with its old contents | nothing deleted comes back; the returning disk's shards that were rebuilt elsewhere are strays and are deleted once the new holders report them settled; every read is right | disk_failed | - | ingest, repair, gc (P3, P4, P6) | 0 |  |
+| `offsite-lag` | the WebDAV target answers every request 3 s late | writes are not slowed (the copy is not in the ack rule); the lag grows past the test threshold and the offsite-lag alert opens; when the target is fast again the lag returns to near 0 | offsite_lag | offsite-lag | ingest, offsite (P3) | 0 |  |
+| `offsite-target-down` | the WebDAV target answers 503 to everything | writes go on; the copier logs and retries with backoff; it catches up after the target returns, with nothing skipped | offsite_error | - | ingest, offsite (P3) | 0 | yes |
+| `offsite-target-full` | the WebDAV target answers 507 Insufficient Storage | writes go on; the copier reports the full target as an error event and an alert; nothing counts as copied that was not | offsite_error | offsite-lag | ingest, offsite (P3) | 0 |  |
+| `offsite-restore-drill` | the server is lost: its disks and metadata are wiped; `azctl offsite restore` rebuilds it from the copy | every object committed before the copy's lag reads back with its bytes; objects committed within the lag are the only ones that may be missing, and the drill names them | offsite_repair | - | ingest, offsite (P3) | 0 |  |
+| `offsite-single-chunk-repair` | one chunk loses 3 of its 6 shards (beyond parity) while the node serves | reads of that chunk fail closed until the copier fetches its 4 MiB range from the copy and writes 6 new shards; then it reads back; other objects are served throughout | chunk_lost, offsite_repair | chunks-lost | ingest, offsite, repair (P3, P4) | 0 |  |
+| `quota-exact-boundary` | a bucket with a quota of stored bytes is filled to exactly the quota, then one byte more is written | the write that reaches the quota exactly succeeds; the next byte is refused with quota_exceeded; the open sessions' reserved bytes count; reads and deletes go on | - | - | ingest, sessions (P3) | 0 | yes |
+| `expired-sessions` | upload sessions are opened and never committed; the clock passes their expiry | their reserved bytes return to the quota and their chunk ids are queued for deletion; the space comes back after GC | - | - | ingest, sessions, gc (P3, P6) | 0 |  |
+| `gc-grace` | an object is deleted and, within the retention, copied from its old version; another is deleted for good | the re-referenced chunks are never purged; the other object's bytes come back after retention plus GC; no live shard is ever deleted | - | - | ingest, gc (P3, P6) | 0 |  |
+| `multipart-abort` | multipart uploads are aborted after some parts | the parts' reserved bytes return at once; their shards become garbage; the key stays absent | - | - | ingest (P3) | 0 | yes |
+| `edge-sizes` | objects of 0 B, 1 B, 4 MiB - 1, 4 MiB, 4 MiB + 1, 3 chunks + 1 B and a large one; ranges across chunk borders | every object and every range reads back exactly, with the right size and ETag | - | - | ingest (P3) | 0 | yes |
+| `small-file-storm` | 100,000 objects under 16 KiB (5,000 in the quick run) | every one reads back; a full listing has each exactly once; the node's memory stays bounded | - | - | ingest (P3) | 0 | yes |
+| `store-list-under-churn` | keys are added and deleted while listings page through them | listing pages stay sorted and free of duplicates | - | - | ingest (P3) | 0 |  |
+| `conflicting-if-match` | 16 clients compare-and-swap one key with If-Match in rounds | exactly one swap per round wins, the others get 412; the history is linearizable | - | - | ingest (P3) | 0 | yes |
+| `duplicate-commits` | the same commit (one session) is sent five times at once, as after lost answers | one object version exists; every answer carries the same ETag | - | - | ingest, sessions, mode_a (P3, P7) | 0 | yes |
+| `bad-receipts` | commits carrying a forged receipt, a receipt replayed from another chunk, one from an older epoch and one for a disk that is not a candidate | each commit is refused and nothing is committed; each refusal is an event | receipt_refused | - | ingest, sessions, receipts, mode_a (P2, P3, P7) | 0 | yes |
+| `expired-and-banned-tokens` | an expired session token on a shard PUT; replayed, tampered and expired credentials; a banned drive | each is refused (401 or 403) and nothing is stored | - | - | ingest (P3) | 0 | yes |
+| `slowloris` | 200 connections that send their headers one byte a second | the load is served throughout; the slow connections are dropped at the header timeout; the open connections stay under the cap | - | - | nothing new (now) | 0 | yes |
+| `conn-reset-mid-upload` | client connections are reset in the middle of request bodies (a proxy in front of the S3 port drops 5 % of transfers) | a reset PUT is never stored in part; its retry stores it whole; nothing acknowledged is lost | - | - | ingest (P3) | 0 | yes |
+| `store-dns-outage` | the node's resolvers fail | Turso through the fallback, then the last good answer, then the cache file after a restart; the data path never needs DNS | - | - | ingest (P3) | 0 |  |
+| `clock-jump` | the node's clock jumps 10 minutes ahead under load, then back | uploads, sessions and receipts are unaffected (timeouts use the monotonic clock); requests within SigV4's window keep working | - | - | ingest (P3) | 0 | yes |
+| `fd-cap` | the node runs with 256 file descriptors while many clients connect (Linux: prlimit) | connections past the cap are refused or answered 503, never a crash; the node serves again when the clients go | - | - | nothing new (now) | 0 |  |
+| `upgrade-during-backfill` | a disk joins (backfill runs); then the node is upgraded to a new release | the upgrade costs about a minute of downtime at stage 0 and nothing else; the backfill resumes where it was and finishes; nothing is lost | - | - | ingest, placement, repair (P1, P3, P4) | 0 |  |
+| `stale-client-map` | a client sends a request with an older map epoch | the node answers 409 with the newer epoch and its hash; the client's retry with the new map succeeds | - | - | ingest, placement (P1, P3) | 0 | yes |
+| `two-maps-one-epoch` | two operators publish different maps for the same next epoch at the same moment | exactly one lands (the epoch is the primary key of cluster_maps), the other is refused with a hint to look at `azctl map show`; every node takes the one that landed and none ever holds the other | - | - | placement (P1) | 0 | yes |
+| `replayed-old-map` | the newest epoch's row vanishes from Turso, so an older signed map is the newest a poll sees (lost rows, or a rollback attempt) | every node keeps the epoch it holds and refuses the older map as older; placement does not change | map_refused | map-refused | placement (P1) | 0 | yes |
+| `forged-map` | a map signed by a key nobody vouched for is inserted into Turso as the next epoch | every node refuses it (the signature does not verify) and keeps its epoch; placement does not change | map_refused | map-refused | placement (P1) | 0 | yes |
+| `repair-priority` | two disks die under load | the PGs at 4 of 6 are all back at 5 of 6 before the repair of PGs at 5 of 6 finishes (redundancy left decides the order) | pg_degraded | - | ingest, repair (P3, P4) | 0 |  |
+| `repair-budget` | one disk dies while readers keep the disks busy | repair stays within its background budget (bytes per second per disk); user GETs stay within 3x their latency before the failure | repair_finished | - | ingest, repair (P3, P4) | 0 |  |
+| `pg-at-4-pages` | two disks die and repair is paused; the node's clock is moved past one hour | exactly one page for PGs at 4 of 6 for more than an hour; it resolves once repair runs | pg_degraded | pg-degraded | ingest, repair (P3, P4) | 0 |  |
+| `dc-down-substitutes` | one datacenter of three (one server) is unreachable for longer than 5 minutes | before 5 minutes writes wait and retry; after it, new chunks go 3 + 3 into the other two datacenters and are acked at 5; existing data reads at 4 of 6; when the datacenter returns, the substitutes move home | pg_degraded | dc-loss | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
+| `server-drain` | `azctl server drain` on one of three servers under load | its shards are copied away by backfill while it serves; no PG drops below 6 of 6 because of the drain; then it is removed and nothing is lost | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
+| `conn-reset-mid-shard` | 5 % of the shard RPC transfers between servers are reset | the ingest retries the same (chunk, position), then the next candidate; every acknowledged object reads back | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
+| `store-mixed-versions` | one server on the new release, two on the old, under load; then the rest follow | shards, receipts and maps written by either release are read by both; nothing is lost | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
+
+The disk faults the scenarios set, as `/admin/fault` takes them (`{"disk": "azlin-data3", "fault":
+{...}}`, or `{"disks": {"azlin-data3": {...}, ...}}`):
+
+| Field | What the disk does |
+|---|---|
+| `removed` | pulled: every I/O fails with NotFound |
+| `fail_reads`, `fail_writes` | every read / write fails |
+| `enospc`, `enospc_after_bytes` | full, at once or after a byte budget |
+| `read_eio`, `write_eio` | EIO on byte ranges of a volume (`ranges`, `volume`) and at a seeded rate (`per_million`) |
+| `slow_io_ms`, `latency` | a fixed wait; base + jitter + spikes (`spike_per_million`, `spike_ms`), capped at 120 s |
+| `slow_then_dead` | slower every `every` I/Os by `step_ms`, dead after `dead_after` |
+| `lying_fsync` | fdatasync answers yes and does nothing; a power cut takes what it lied about |
+| `torn_write` | the write after `after_writes` lands in part (`keep_bytes`), then EIO, or the node crashes (`crash`) |
+| `misdirected` | every `every`-th write lands `shift_bytes` away and the disk says it worked |
+| `bitflip_reads`, `bitflip_writes` | a bit flipped in the next N reads / writes |
+| `vanish_after_writes` | ENODEV in the middle of a write, then gone |
+| `smart` | fake SMART readings: `start` and `step` per attribute id (5, 187, 188, 197, 198, 199), `healthy`, `temp_c`, `power_on_hours`; they reach `disk_health` and the hardware report |
+| `identify` | what admission reads: `model`, `serial`, `zoned`, `rotational`, `trim` |
+| `seed` | the generator of the rate-based faults |
+
+And for the node: `crash_at` (`{"point": "after_fsync", "after": 2}`; points `before_append`,
+`after_append`, `after_fsync`, `after_receipt`, `before_commit`, `after_commit`), `track_unsynced`,
+`power_cut` (`{"torn_tail": true, "seed": 7}`: the unsynced tails are cut and the process ends),
+`smart_report_now`, `corrupt_parity` (the next N chunks the ingest codes get a wrong parity shard),
+`refuse_writes`, `mark_disk_failed`, `clock_offset`, `control_age_secs`, `blackhole_peers`, `clear`.
+`/admin/status` shows them with their counters under `fault_state`.
+
+## 4. VM drills: `local/drills/`
+
+The local stack in VM mode with drill disks: `eval "$(local/drills/profile.sh auto)"` (sets
+`AZLIN_VM_DRILLS=1`, the VM size and how many fit), then `local/up.sh --vms`. Each drill prints PASS
+or FAIL per check and exits non-zero on a failure; those that run under load start the soak checker
+(`azctl test soak`) and read its verdict.
+
+| Drill | Injects | Must hold |
+|---|---|---|
+| `disk.sh errors <node> azlin-dataN <sector> [read\|write\|both]` | QEMU blkdebug: EIO on the requests that touch the sector (the VM restarts to open the disk under it) | reads that hit it are rebuilt from parity; the disk is marked failed or drained; `disk_failed` / `disk_draining` in Turso |
+| `disk.sh throttle <node> azlin-dataN <B/s> [iops]` | a slow disk through `block_set_io_throttle` | no write waits for it past the ack at 5; reads use the first 4 of 5 |
+| `disk.sh dying <node> azlin-dataN` | slower every step, then pulled | acknowledgements never wait for it; it is marked failed when it goes; its PGs heal |
+| `disk.sh pull` / `plug` | hot-unplug (`device_del sd<i>`: the guest sees a SCSI disk vanish) and the same disk back | `disk_failed` at once, the PGs heal into the other disks; the returning disk's strays are cleaned, nothing deleted comes back |
+| `net.sh dc` / `setup` / `link` / `cut` / `heal` | datacenters as sets of nodes; delay, jitter, loss, 1 or 10 Gbit between them; partitions both ways or one way. Linux: per direction (a cgroup per datacenter, nftables marks by the sending cgroup and the target port, tc on `lo`); macOS: by target port (pf and dummynet) | what the growth and DC drills check, under the link's latency |
+| `growth.sh [--to 1\|2\|3]` | stage 0 bootstrapped (map key, map, adopt, confirm, apply), then 1 -> 3 servers in 3 datacenters -> 3 x 2 -> 3 x 3 under load | every node on the new epoch; every PG at 6 of 6; bytes moved within 10 % of `map plan`; the layout survives a disk (and a server from stage 2); the soak checker clean |
+| `dc-loss.sh [dc3]` | a datacenter dark for over 5 minutes, then back | `dc-loss` opens; nothing below 4 of 6 elsewhere; after the return the substitutes move home and every PG is at 6 of 6; the soak checker clean |
+| `drain.sh <node>` | `server drain`, then `server remove` | the server empties while it serves; no PG below 6 of 6 meanwhile; nothing lost |
+| `oom.sh <node> [MB]` | the node VM with 384 MB under a heavy load | s3d keeps running, or the kernel log names the OOM killer and PID 1 restarted it; the soak checker clean |
+| `cloud.sh up` / `deploy` / `drill` / `down` | 18 Hetzner Cloud servers in fsn1, nbg1 and hel1 (the three datacenters, real WAN between them) plus a control server; process-mode nodes | the growth to 3 x 3, a lost datacenter and a drain over real links. Written, never run: needs `HCLOUD_TOKEN`, `HCLOUD_SSH_KEY` and release binaries built on Linux |
+
+Machines: the 8 GB Mac runs 3-4 VMs of 768 MB (stage 0 and stage 1'); the 16 GB Linux PC runs
+9-10 VMs of 1 GB with KVM (to stage 3); the cloud drill runs everything at once on throwaway
+servers for a few hours.
+
+## 5. Soak: `azctl test soak`
+
+A seeded chaos monkey injects one fault at a time and heals it after its time: disk latency, 1 %
+EIO, a pulled disk, a full disk, bit flips on read, a killed node, a frozen node, a power cut (torn
+tails half of the time), a clock jump, the control plane stopped, lossy links (with the fault
+proxy). The checker is the load generator in ten-minute windows with keys of their own; each
+window's compare-and-swap history is checked for linearizability on its own, a sample of every
+object acknowledged so far is re-read after each window, and all of them at the end once the
+monkey stopped and the nodes healed. Every fault that should leave an event is checked for it.
+
+```sh
+azctl test soak --minutes 240 --seed 7 --report /tmp/soak.json     # 4 h on the running stack
+azctl test soak --minutes 30 --no-faults                            # the load alone
+azctl test soak --minutes 20 --heavy                                # more workers, small objects
+```
+
+The report (JSON) has the faults injected, what was lost, wrong, not linearizable or silent, the
+peak RSS and the file descriptors, and the verdict (`ok` / `failed`); the exit code follows it.
+
+## 6. The production canary: `azctl canary`
+
+Each round writes five objects into the canary bucket (empty, one byte, a page, past one shard,
+across the 4 MiB chunk border) whose bytes follow from their keys, reads back what it and the round
+before wrote plus a sample of 16 older objects, checks that the listing has every object it
+expects, and deletes objects past the retention (48 h). Reads and writes retry for half a minute,
+so a restarting node does not page. Every round goes into `canary_runs` (kept 30 days).
+
+```sh
+azctl --env live bucket ...                # once: the canary's bucket, `azlin-canary`
+azctl --env live canary                    # one round, its verdict as the exit code
+azctl --env live canary --loop             # round after round, every 10 minutes (run it under a service manager)
+azctl --env live canary --report           # the newest rounds
+```
+
+The watcher reads `canary_runs`: `canary-failed` (critical; it stays a day) when a round found an
+object lost, unreadable or with other bytes; `canary-stalled` (warning) when no round finished for
+three hours, once the canary had run.
+
+## 7. No silent failure: the events and alerts the tests expect
+
+| `node_events` kind | Written by | Checked by |
+|---|---|---|
+| `disk_failed` | the store, when a write or sync fails or a disk vanishes | one/two/three disks die, bad sectors, slow-then-dead, vanishing disk, stale disk, soak (pulled disk) |
+| `disk_full` | the store, on ENOSPC | disk full, all candidates full, soak |
+| `shard_corrupt` | the shard reader, scrub and check, on a hash mismatch | bit flips, misdirected writes, bit rot, check, drain on scrub errors |
+| `shard_missing` | scrub, on a member without its shard | lying fsync + power cut |
+| `chunk_mismatch` | a decode, scrub's codeword audit and check, on a wrong chunk BLAKE3 | wrong parity, check |
+| `chunk_lost` | repair, on a chunk below 4 shards | three disks die, single-chunk repair |
+| `pg_degraded` | the PG engine, on a PG below 6 of 6 | disks dying, repair priority, the 4-of-6 page, DC down |
+| `repair_started`, `repair_finished` | repair (exist today) | one disk dies, fill and add bays, repair budget |
+| `store_recovered` | the store at start, after cutting a torn tail or rebuilding an index | crashes after append, power cuts, index corrupt |
+| `receipt_refused` | the commit check | bad receipts |
+| `map_refused` | the node's map poll, on a forged, older, forked or chain-breaking map | replayed and forged maps |
+| `offsite_error`, `offsite_lag`, `offsite_repair` | the off-site copier | the off-site scenarios, three disks die |
+| `disk_refused`, `disk_draining` | admission, burn-in, the monitoring rules | SMR, burn-in, the gate, no marker, every drain trigger |
+| `meta_corrupt`, `meta_restored` | the metadata group at start | SSD lost, log entries, snapshots, SQLite integrity |
+| `quota_refused` | the S3 front | quota at the boundary (where it writes one) |
+
+Alerts the scenarios expect: `disk-failed`, `chunks-lost`, `dc-loss`, `map-refused` (exist);
+`pg-degraded` (a PG at 4 of 6 for over an hour, critical) and `offsite-lag` (to add with the PG
+engine and the copier); `canary-failed`, `canary-stalled` (added with the canary).
+
+## 8. What the tests expect from the store's phases
+
+- `/admin/status` -> `store_v1`: `features` (`placement`, `receipts`, `ingest`, `sessions`, `offsite`,
+  `meta_ssd`, `meta_protect`, `turso_export`, `repair`, `scrub`, `check`, `lifecycle`, `gc`, `mode_a`,
+  `multi_server`), `map_epoch`, `pgs` (`"6"`, `"5"`, `"4"`, `"lost"`), `disks` (`label`, `id`,
+  `state`, `used`, `total`, `failed`, `index_digest`, `shards`), `repair` (`queued`, `bytes_left`,
+  `running`, `bytes_per_sec`, `bytes_moved`, `pgs_at_4_over_1h`), `offsite` (`lag_secs`,
+  `last_error`, `copied_objects`, `target`), `meta` (`primary`, `copies`, `snapshots`). A node with a
+  usable signed map (`cluster_map.usable`) counts as having placement before it reports `store_v1`.
+- Admin endpoints: `/admin/scrub-now {"deep": bool}`, `/admin/repair-pause {"on": bool}`,
+  `/admin/gc-now`; `mark_disk_failed` keeps a disk out of placement across fault clears.
+- `azctl check --all` -> `findings: [{class: wrong_parity | bad_hash | stale_epoch | missing_shard,
+  chunk}]`; `azctl offsite repair | restore --node <n>`; `azctl disk burn-in <disk id> --quick` ->
+  `passed`; `azctl turso export --out <f>` / `restore --from <f>`; `azctl test client --mode-a
+  <scenario>`; `azctl dev add-server --dc <name>`; `map apply` refuses a third unsettled epoch with
+  an error naming "unsettled".
+- The ingest path calls `Faults::take_corrupt_parity` after coding a chunk and the crash points
+  `after_receipt`, `before_commit`, `after_commit`; the commit check judges the datacenter limit
+  with the writers' skip set (a datacenter down 5 minutes).
+- In dev, the off-site target is `local/mockdav.py` (admin `127.0.0.1:8798`, `AZLIN_DEV_DAV_ADMIN`).
+
+## 9. Proof: the commands and what they must show
+
+```sh
+cd iso
+cargo test -p azinit -- s3d::store                        # the fault layer and the shard store under faults: all pass
+cargo test -p azinit -- s3d::store --ignored              # one red on purpose: a misdirected write in an old volume
+cargo test -p azlin-proto -- alerts                       # the canary rules among the others
+cargo test -p azctl --features dev -- canary sim_store soak vm::tests
+python3 ../local/test_mockdav.py                          # 5 tests OK
+target/debug/azctl test sim --store --stage 0 --seeds 50  # every seed ok, the replay ok
+target/debug/azctl test sim --store --stage 1 --seeds 50  # ok, or the datacenter-rule finding below
+target/debug/azctl dev up --processes --nodes 1 --disks 12 --layout 4+2   # stage 0 (P3)
+target/debug/azctl test chaos --store --quick             # the runnable quick scenarios pass, the rest listed pending
+target/debug/azctl test chaos --scenario forged-map       # placement's map trust: passes once STOREP1 is in
+target/debug/azctl test soak --minutes 30 --report /tmp/soak.json   # verdict ok
+target/debug/azctl canary --bucket <a test bucket>        # one round, ok
+```
+
+The simulation at stage 1' checks the design's rule that a lone server's outage is its datacenter's
+(5 minutes before writes go 3 + 3): `liveness::writes_skip` skips a down server at once, so until
+that is settled the stage-1 seeds that take a server down report a commit with 3 shards in one
+datacenter.
+
+## 10. Gaps
+
+- Mode (a): the client's chaos (a client crash mid-chunk, duplicate commits, bad receipts from a
+  client) waits for the mode (a) client; the scenarios call `azctl test client --mode-a`.
+- The client side (AzDrive sync under network flaps, sleep, two devices, renames, quota mid-sync,
+  the iroh lane down and HTTPS by IP, DNS outages seen from the client) belongs to the client chaos
+  wave, not here.
+- Repair, scrub, `azctl check`, the disk lifecycle, garbage collection and the growth stages are
+  written against the phases' expected interfaces (section 8); each scenario is pending until its
+  phase lands and may need its calls adjusted then.
+- The old block store's recovery truncates a volume at the first bad header (the ignored unit
+  test); the shard store probes past the end instead.
+- The simulation models repair, the watcher and the metadata service; the placement, the map trust,
+  the receipts, the commit check and the code are the real ones.
+- Power cuts are simulated for the volume files (what a sync covered survives); SQLite files (the
+  disk index, the metadata state) are damaged by the scenarios that corrupt them on purpose, not by
+  the power-cut model.
+- The VM drills' datacenter links shape by destination port on macOS (not by sender); per-direction
+  links need the Linux PC or the cloud.
+- The cloud drill has never run.
+- `fd-cap` needs Linux (`prlimit`); on macOS it reports itself skipped.

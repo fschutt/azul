@@ -791,7 +791,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         body: Body::Own,
     },
     StoreScenario {
-        name: "list-under-churn",
+        name: "store-list-under-churn",
         injects: "keys are added and deleted while listings page through them",
         expect: "listing pages stay sorted and free of duplicates",
         events: &[],
@@ -868,7 +868,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         body: Body::Own,
     },
     StoreScenario {
-        name: "dns-outage",
+        name: "store-dns-outage",
         injects: "the node's resolvers fail",
         expect: "Turso through the fallback, then the last good answer, then the cache file after a restart; the data path never needs DNS",
         events: &[],
@@ -1025,7 +1025,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         body: Body::Own,
     },
     StoreScenario {
-        name: "mixed-versions",
+        name: "store-mixed-versions",
         injects: "one server on the new release, two on the old, under load; then the rest follow",
         expect: "shards, receipts and maps written by either release are read by both; nothing is lost",
         events: &[],
@@ -4793,4 +4793,47 @@ async fn conn_reset_shards(r: &Run<'_>, suite: &mut Suite) {
     }
     tokio::time::sleep(r.cx.hold(30)).await;
     finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The catalogue doc lists every scenario, so a new one cannot be added without saying what
+    /// it injects, what must hold and how to run it.
+    #[test]
+    fn every_scenario_of_the_catalogue_is_in_the_storage_tests_doc() {
+        let doc = include_str!("../../../../../docs/STORAGE-TESTS.md");
+        let missing: Vec<&str> = CATALOGUE
+            .iter()
+            .map(|s| s.name)
+            .filter(|n| !doc.contains(&format!("`{n}`")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "not in docs/STORAGE-TESTS.md: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn scenario_names_are_unique_and_none_clashes_with_the_block_catalogue() {
+        let mut names: Vec<&str> = CATALOGUE.iter().map(|s| s.name).collect();
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(names.len(), before, "a scenario name twice");
+        for s in chaos::CATALOGUE {
+            assert!(find(s.name).is_none(), "{} is in both catalogues", s.name);
+        }
+    }
+
+    #[test]
+    fn every_disk_fault_of_the_catalogue_parses_as_a_disk_fault() {
+        for s in CATALOGUE {
+            if let Body::Disks { fault, .. } = s.body {
+                let parsed: Result<azinit::s3d::store::DiskFault, _> = serde_json::from_str(fault);
+                assert!(parsed.is_ok(), "{}: {fault}: {parsed:?}", s.name);
+            }
+        }
+    }
 }
