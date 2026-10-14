@@ -126,7 +126,59 @@ impl Booking {
     /// The booking's debit and credit lines; they always balance.
     #[must_use]
     pub fn lines(&self) -> Vec<Line> {
-        todo!("RED")
+        let a = self.amount.abs();
+        let (debit, credit) = (self.debit.as_str(), self.credit.as_str());
+        let mut lines = match &self.tax {
+            Tax::None | Tax::EuBusiness { .. } => vec![dr(debit, a), cr(credit, a)],
+            Tax::InputVat { rate_permille, vat } => {
+                let v = vat.abs();
+                vec![
+                    dr(debit, a - v),
+                    dr(input_vat_account(*rate_permille), v),
+                    cr(credit, a),
+                ]
+            }
+            Tax::OutputVat { rate_permille, vat } => {
+                let v = vat.abs();
+                vec![
+                    dr(debit, a),
+                    cr(credit, a - v),
+                    cr(output_vat_account(*rate_permille), v),
+                ]
+            }
+            Tax::Oss { vat, .. } => {
+                let v = vat.abs();
+                vec![
+                    dr(debit, a),
+                    cr(credit, a - v),
+                    cr(skr04::OUTPUT_VAT_OSS, v),
+                ]
+            }
+            Tax::ReverseCharge { .. } => {
+                let t = tax_19(a);
+                vec![
+                    dr(debit, a),
+                    cr(credit, a),
+                    dr(skr04::INPUT_VAT_13B, t),
+                    cr(skr04::OUTPUT_VAT_13B, t),
+                ]
+            }
+            Tax::EuAcquisition => {
+                let t = tax_19(a);
+                vec![
+                    dr(debit, a),
+                    cr(credit, a),
+                    dr(skr04::INPUT_VAT_EU_GOODS, t),
+                    cr(skr04::OUTPUT_VAT_EU_GOODS, t),
+                ]
+            }
+        };
+        if self.amount < 0 {
+            for l in &mut lines {
+                std::mem::swap(&mut l.debit, &mut l.credit);
+            }
+        }
+        lines
     }
 }
 
@@ -136,13 +188,46 @@ impl Booking {
 /// against the revenue account of the entry's scheme (the accounts of `s`, SKR 04 by default).
 #[must_use]
 pub fn sales(entries: &[Entry], s: &DatevSettings) -> Vec<Booking> {
-    todo!("RED")
+    entries.iter().map(|e| sale(e, s)).collect()
 }
 
 /// One sale (or reversal) as a booking.
 #[must_use]
 pub fn sale(e: &Entry, s: &DatevSettings) -> Booking {
-    todo!("RED")
+    let (credit, tax) = match e.scheme {
+        Scheme::Domestic => (
+            s.revenue_domestic.clone(),
+            Tax::OutputVat {
+                rate_permille: e.rate_permille,
+                vat: e.vat,
+            },
+        ),
+        Scheme::Oss => (
+            s.revenue_oss.clone(),
+            Tax::Oss {
+                country: e.country,
+                rate_permille: e.rate_permille,
+                vat: e.vat,
+            },
+        ),
+        Scheme::NonEu => (s.revenue_non_eu.clone(), Tax::None),
+        Scheme::ReverseCharge => (
+            s.revenue_reverse_charge.clone(),
+            Tax::EuBusiness {
+                vat_id: e.vat_id.clone().unwrap_or_default(),
+            },
+        ),
+    };
+    Booking {
+        day: e.day,
+        doc: datev::beleg1(&e.checkout_id),
+        text: datev::booking_text(e),
+        debit: datev::clearing_account(e, s),
+        credit,
+        amount: e.gross,
+        tax,
+        source: format!("sale:{}", e.seq),
+    }
 }
 
 /// The account an invoice's cost goes on: its asset's for a purchase of the register, else its
@@ -182,7 +267,73 @@ fn payable(inv: &Invoice) -> Cents {
 /// VAT charged by mistake is a cost of its own (nicht abziehbare Vorsteuer).
 #[must_use]
 pub fn purchases(invoices: &[Invoice], all: &[Asset]) -> Vec<Booking> {
-    todo!("RED")
+    let mut out = Vec::new();
+    for inv in invoices {
+        let paid_now = inv.paid.is_some_and(|p| p <= inv.day);
+        let credit = if paid_now {
+            skr04::BANK
+        } else {
+            skr04::PAYABLES
+        };
+        let (amount, tax) = match inv.treatment {
+            Treatment::Domestic19 => (
+                inv.net + inv.vat,
+                Tax::InputVat {
+                    rate_permille: 190,
+                    vat: inv.vat,
+                },
+            ),
+            Treatment::Domestic7 => (
+                inv.net + inv.vat,
+                Tax::InputVat {
+                    rate_permille: 70,
+                    vat: inv.vat,
+                },
+            ),
+            Treatment::ReverseChargeEu => (inv.net, Tax::ReverseCharge { foreign: false }),
+            Treatment::ReverseChargeForeign => (inv.net, Tax::ReverseCharge { foreign: true }),
+            Treatment::EuGoods => (inv.net, Tax::EuAcquisition),
+            Treatment::Exempt | Treatment::NoVat => (inv.net + inv.vat, Tax::None),
+            Treatment::ForeignVat => (inv.net, Tax::None),
+        };
+        let text = format!("{} {}", inv.supplier, inv.note).trim().to_string();
+        let source = format!("invoice:{}", inv.id);
+        out.push(Booking {
+            day: inv.day,
+            doc: inv.number.clone(),
+            text: text.clone(),
+            debit: debit_account(inv, all).to_string(),
+            credit: credit.to_string(),
+            amount,
+            tax,
+            source: source.clone(),
+        });
+        if inv.treatment == Treatment::ForeignVat && inv.vat != 0 {
+            out.push(Booking {
+                day: inv.day,
+                doc: inv.number.clone(),
+                text: format!("{text}, foreign VAT not deductible"),
+                debit: skr04::NON_DEDUCTIBLE_VAT.to_string(),
+                credit: credit.to_string(),
+                amount: inv.vat,
+                tax: Tax::None,
+                source,
+            });
+        }
+        if let Some(p) = inv.paid.filter(|p| *p > inv.day) {
+            out.push(Booking {
+                day: p,
+                doc: inv.number.clone(),
+                text: format!("Zahlung {}", inv.supplier),
+                debit: skr04::PAYABLES.to_string(),
+                credit: skr04::BANK.to_string(),
+                amount: payable(inv),
+                tax: Tax::None,
+                source: format!("payment:{}", inv.id),
+            });
+        }
+    }
+    out
 }
 
 /// The year's write-offs and disposals from the register: each write-off on the year's last day
@@ -190,7 +341,67 @@ pub fn purchases(invoices: &[Invoice], all: &[Asset]) -> Vec<Booking> {
 /// proceeds with 19 % VAT (the sale of a used server is a taxable supply) to the bank.
 #[must_use]
 pub fn depreciation(r: &Register) -> Vec<Booking> {
-    todo!("RED")
+    let year_end = Day::from_ymd(r.year, 12, 31);
+    let mut out = Vec::new();
+    for l in &r.lines {
+        let left = l.disposed.filter(|d| d.year() == r.year);
+        let day = left.unwrap_or(year_end);
+        if l.depreciation != 0 {
+            out.push(Booking {
+                day,
+                doc: format!("AfA-{}-{}", r.year, l.id),
+                text: format!("AfA {} {}", r.year, l.label),
+                debit: l.depreciation_account.to_string(),
+                credit: l.asset_account.to_string(),
+                amount: l.depreciation,
+                tax: Tax::None,
+                source: format!("afa:{}:{}", r.year, l.id),
+            });
+        }
+        let Some(left) = left else {
+            continue;
+        };
+        let gain = l.proceeds >= l.disposal;
+        if l.disposal != 0 {
+            out.push(Booking {
+                day: left,
+                doc: format!("Abgang-{}", l.id),
+                text: format!("Anlagenabgang {} (Restbuchwert)", l.label),
+                debit: if gain {
+                    skr04::ASSET_OUT_GAIN
+                } else {
+                    skr04::ASSET_OUT_LOSS
+                }
+                .to_string(),
+                credit: l.asset_account.to_string(),
+                amount: l.disposal,
+                tax: Tax::None,
+                source: format!("disposal:{}", l.id),
+            });
+        }
+        if l.proceeds != 0 {
+            let vat = tax_19(l.proceeds);
+            out.push(Booking {
+                day: left,
+                doc: format!("Abgang-{}", l.id),
+                text: format!("Verkauf {}", l.label),
+                debit: skr04::BANK.to_string(),
+                credit: if gain {
+                    skr04::ASSET_SALE_GAIN
+                } else {
+                    skr04::ASSET_SALE_LOSS
+                }
+                .to_string(),
+                amount: l.proceeds + vat,
+                tax: Tax::OutputVat {
+                    rate_permille: RATE_19,
+                    vat,
+                },
+                source: format!("disposal:{}", l.id),
+            });
+        }
+    }
+    out
 }
 
 /// A tax paid to (or refunded by) the tax office or the BZSt.
@@ -221,7 +432,27 @@ pub enum TaxPaid {
 /// The tax payments as bookings against the bank.
 #[must_use]
 pub fn tax_payments(payments: &[TaxPayment]) -> Vec<Booking> {
-    todo!("RED")
+    payments
+        .iter()
+        .map(|p| {
+            let debit = match p.what {
+                TaxPaid::Ustva => skr04::VAT_PREPAYMENTS,
+                TaxPaid::Oss => skr04::OUTPUT_VAT_OSS,
+                TaxPaid::CorporateTax => skr04::CORP_TAX_PROVISION,
+                TaxPaid::TradeTax => skr04::TRADE_TAX_PROVISION,
+            };
+            Booking {
+                day: p.day,
+                doc: p.reference.clone(),
+                text: format!("Zahlung {}", p.reference),
+                debit: debit.to_string(),
+                credit: skr04::BANK.to_string(),
+                amount: p.amount,
+                tax: Tax::None,
+                source: format!("tax:{}", p.reference),
+            }
+        })
+        .collect()
 }
 
 // ---- what the bookings add up to ----
@@ -229,7 +460,13 @@ pub fn tax_payments(payments: &[TaxPayment]) -> Vec<Booking> {
 /// Each account's balance (debits minus credits) over the bookings dated `from` to `to`.
 #[must_use]
 pub fn balances(bookings: &[Booking], from: Day, to: Day) -> BTreeMap<String, Cents> {
-    todo!("RED")
+    let mut out: BTreeMap<String, Cents> = BTreeMap::new();
+    for b in bookings.iter().filter(|b| from <= b.day && b.day <= to) {
+        for l in b.lines() {
+            *out.entry(l.account).or_default() += l.debit - l.credit;
+        }
+    }
+    out
 }
 
 /// One account of the trial balance (Summen- und Saldenliste).
@@ -246,14 +483,54 @@ pub struct TrialLine {
 /// The trial balance of the bookings dated `from` to `to`, by account number.
 #[must_use]
 pub fn trial_balance(bookings: &[Booking], from: Day, to: Day) -> Vec<TrialLine> {
-    todo!("RED")
+    let mut sums: BTreeMap<String, (Cents, Cents)> = BTreeMap::new();
+    for b in bookings.iter().filter(|b| from <= b.day && b.day <= to) {
+        for l in b.lines() {
+            let s = sums.entry(l.account).or_default();
+            s.0 += l.debit;
+            s.1 += l.credit;
+        }
+    }
+    sums.into_iter()
+        .map(|(account, (debit, credit))| TrialLine {
+            name: skr04::name(&account),
+            account,
+            debit,
+            credit,
+            balance: debit - credit,
+        })
+        .collect()
 }
 
 /// What is wrong with bookings, in words: an account outside SKR 04's ranges, a booking of
 /// nothing or without its voucher, VAT larger than the amount it is in.
 #[must_use]
 pub fn check(bookings: &[Booking]) -> Vec<String> {
-    todo!("RED")
+    let mut out = Vec::new();
+    for b in bookings {
+        let who = format!("{} {} ({})", b.day, b.doc, b.source);
+        for account in [&b.debit, &b.credit] {
+            if skr04::section(account).is_none() {
+                out.push(format!("{who}: {account:?} is no SKR 04 account"));
+            }
+        }
+        if b.amount == 0 {
+            out.push(format!("{who}: a booking of nothing"));
+        }
+        if b.doc.trim().is_empty() {
+            out.push(format!("{who}: no voucher (Belegfeld)"));
+        }
+        let vat = match &b.tax {
+            Tax::InputVat { vat, .. } | Tax::OutputVat { vat, .. } | Tax::Oss { vat, .. } => {
+                vat.abs()
+            }
+            _ => 0,
+        };
+        if vat > b.amount.abs() {
+            out.push(format!("{who}: its VAT is larger than its amount"));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

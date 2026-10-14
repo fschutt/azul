@@ -80,12 +80,15 @@ impl Chained for Record {
 /// `record` as number `seq` after the record whose hash is `prev_hash`.
 #[must_use]
 pub fn seal(mut record: Record, seq: i64, prev_hash: &str) -> Record {
-    todo!("RED")
+    record.seq = seq;
+    record.prev_hash = prev_hash.to_string();
+    record.hash = record.compute_hash();
+    record
 }
 
 /// Verifies the whole books journal from record 1; the number of records checked.
 pub fn verify(records: &[Record]) -> Result<usize, ChainError> {
-    todo!("RED")
+    journal::verify_chain(records, 1, GENESIS)
 }
 
 /// The cancellation of an invoice record.
@@ -128,7 +131,38 @@ pub fn invoices(
     stornos: &[(Day, Storno)],
     payments: &[Payment],
 ) -> Vec<Invoice> {
-    todo!("RED")
+    let mut out: Vec<Invoice> = recorded
+        .iter()
+        .map(|(seq, inv)| {
+            let mut inv = inv.clone();
+            if let Some(p) = payments.iter().find(|p| p.invoice == *seq) {
+                inv.paid = Some(p.day);
+            }
+            inv
+        })
+        .collect();
+    for (day, s) in stornos {
+        let Some(original) = out
+            .iter()
+            .zip(recorded)
+            .find(|(_, (seq, _))| *seq == s.cancels)
+            .map(|(inv, _)| inv.clone())
+        else {
+            continue;
+        };
+        let mut mirror = original;
+        mirror.id = format!("storno-{}", s.cancels);
+        mirror.number = format!("STORNO {}", mirror.number);
+        mirror.day = *day;
+        mirror.service_from = None;
+        mirror.service_to = None;
+        mirror.net = -mirror.net;
+        mirror.vat = -mirror.vat;
+        mirror.paid = mirror.paid.map(|_| *day);
+        mirror.note = s.reason.clone();
+        out.push(mirror);
+    }
+    out
 }
 
 #[cfg(test)]
