@@ -81,7 +81,14 @@ pub const SOON_DAYS: i64 = 14;
 /// How urgent a deadline on `due` is on `today`.
 #[must_use]
 pub fn urgency(today: Day, due: Day) -> Urgency {
-    todo!("RED")
+    let left = due.0 - today.0;
+    if left < 0 {
+        Urgency::Overdue
+    } else if left <= SOON_DAYS {
+        Urgency::Soon
+    } else {
+        Urgency::Upcoming
+    }
 }
 
 /// The UStVA of `period` (a month or a quarter): `(due, moved)`.
