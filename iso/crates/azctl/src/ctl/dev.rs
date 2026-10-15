@@ -350,6 +350,14 @@ pub const CASH_KEY_FILE: &str = "token-cash-key";
 /// `CASH_MAIL_TO`): a placeholder, never anybody's real address.
 pub const CASH_MAIL_TO_FILE: &str = "cash-mail-to.json";
 
+/// The dev ACME account key in the state dir (base64 PKCS#8): the keychain's `dev/acme-account`,
+/// the token server's `--acme-account-key`, the local Worker's `ACME_ACCOUNT_KEY`.
+pub const ACME_ACCOUNT_FILE: &str = "acme-account";
+
+/// The token of the mock CA's DNS API in the state dir: the token server's `--challenge-token`,
+/// the local Worker's `CHALLENGE_ZONE_TOKEN`.
+pub const ACME_ZONE_TOKEN_FILE: &str = "acme-zone-token";
+
 /// The dev cash key ([`CASH_KEY_FILE`]); `None` before the dev state exists.
 pub fn cash_key() -> Option<String> {
     let s = std::fs::read_to_string(state_dir().join(CASH_KEY_FILE)).ok()?;
@@ -416,11 +424,23 @@ fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
         })
         .to_string()
     })?;
+    // the nodes' certificates against the mock CA: the ACME account key (the keychain's
+    // dev/acme-account, the token server's --acme-account-key) and the challenge zone's token
+    let acme_path = dir.join(ACME_ACCOUNT_FILE);
+    if !acme_path.exists() {
+        let key = super::acme::AccountKey::generate()?;
+        super::config::write_private(&acme_path, azlin_proto::b64(key.pkcs8()).as_bytes())?;
+    }
+    let zone_token_path = dir.join(ACME_ZONE_TOKEN_FILE);
+    made_once(&zone_token_path, &|| {
+        format!("zone_{}", azlin_proto::b64url(&azlin_proto::random_vec(24)))
+    })?;
     let secrets = [
         ("jwt-seed", seed_path),
         ("token-master", master_path),
         (WEBHOOK_SECRET_FILE, hook_path),
         (CASH_KEY_FILE, cash_path),
+        (ACME_ACCOUNT_FILE, acme_path),
     ];
     for (name, path) in secrets {
         let v = std::fs::read_to_string(&path)
@@ -548,6 +568,15 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         m,
         epochs
     );
+    // the nodes' own certificates: the mock CA's root for their [tls] extra_roots (register_node
+    // reads it), and their names under a test domain (signed tls_domains), ordered by the token
+    // server from the mock
+    super::testing::acme_mock::TestCa::load_or_make(Some(dir.as_path()))?;
+    ctl.node_config_set(
+        azlin_proto::acme::node::TLS_DOMAINS_KEY,
+        super::testing::acme_mock::LOCAL_DOMAIN,
+    )
+    .await?;
     let mut nodes = Vec::new();
     for slot in 0..n {
         // Peers reach a node through the proxy listener; the node itself binds the real port.
@@ -641,7 +670,17 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     spawn(&dir, "lb", cmd)?;
     say!("load balancer: starting on 127.0.0.1:{LB_PORT}");
 
-    // 5. the token server
+    // 5. the mock ACME CA, then the token server that renews against it
+    spawn_acme(&dir)?;
+    let directory = acme_directory();
+    if wait_http(&directory, Duration::from_secs(15)).await {
+        say!("mock ACME CA: {directory}");
+    } else {
+        say!(
+            "mock ACME CA did not come up (the nodes keep plain HTTP); see {}",
+            dir.join("acme.log").display()
+        );
+    }
     if !opts.no_token {
         spawn_token(&dir, &dev)?;
         say!("token server: starting on {token_url}");
@@ -972,6 +1011,12 @@ pub async fn register_node(
         std::fs::create_dir_all(&ssd)?;
         toml.meta.dir = Some(ssd.display().to_string());
     }
+    // the mock ACME CA's root: the node checks its own certificate against it (TLS stays off in
+    // the local stack; /admin/status shows the certificate)
+    let root = state_dir().join(super::testing::acme_mock::ROOT_FILE);
+    if let Ok(pem) = std::fs::read_to_string(&root) {
+        toml.tls.extra_roots = vec![pem];
+    }
     std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
     Ok(DevNode {
         id: node.id,
@@ -1249,7 +1294,40 @@ fn env_u32(name: &str) -> Option<u32> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
 
+/// The mock ACME CA's directory (`azctl acme-mock` on [`super::testing::acme_mock::ACME_PORT`]).
+pub fn acme_directory() -> String {
+    format!(
+        "http://127.0.0.1:{}/acme/directory",
+        super::testing::acme_mock::ACME_PORT
+    )
+}
+
+/// Starts the mock ACME CA: its key and root in the state dir, the local challenge zone and its
+/// token.
+pub fn spawn_acme(dir: &Path) -> anyhow::Result<()> {
+    use super::testing::acme_mock::{ACME_PORT, ZONE};
+    stop(dir, "acme");
+    let mut cmd = Command::new(self_exe());
+    cmd.arg("acme-mock")
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{ACME_PORT}"))
+        .arg("--state")
+        .arg(dir)
+        .arg("--zone")
+        .arg(ZONE)
+        .arg("--zone-token")
+        .arg(dir.join(ACME_ZONE_TOKEN_FILE));
+    spawn(dir, "acme", cmd).map(|_| ())
+}
+
 pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
+    spawn(dir, "token", token_command(dir, dev)).map(|_| ())
+}
+
+/// The dev token server's command line: the dev state's secrets, and the renewal of the nodes'
+/// certificates against the mock CA with short waits (it answers at once).
+pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
+    use super::testing::acme_mock::{ACME_PORT, ZONE, ZONE_ID};
     let listen = dev.token_url.trim_start_matches("http://").to_string();
     let mut cmd = Command::new(self_exe());
     cmd.arg("token")
@@ -1271,8 +1349,22 @@ pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
         .arg(dir.join(CASH_MAIL_TO_FILE))
         .arg("--base-url")
         .arg(&dev.token_url)
+        .arg("--acme-account-key")
+        .arg(dir.join(ACME_ACCOUNT_FILE))
+        .arg("--acme-directory")
+        .arg(acme_directory())
+        .arg("--challenge-api")
+        .arg(format!("http://127.0.0.1:{ACME_PORT}/client/v4"))
+        .arg("--challenge-zone")
+        .arg(ZONE)
+        .arg("--challenge-zone-id")
+        .arg(ZONE_ID)
+        .arg("--challenge-token")
+        .arg(dir.join(ACME_ZONE_TOKEN_FILE))
+        .arg("--acme-wait-secs")
+        .arg("2")
         .arg("--dev");
-    spawn(dir, "token", cmd).map(|_| ())
+    cmd
 }
 
 /// Restarts the dev token server (it reads the token master and its issuer keys at start); `false`
@@ -1320,7 +1412,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
             stop(&e.path(), "s3d");
         }
     }
-    for what in ["lb", "token", "proxy", "sqld", "dav"] {
+    for what in ["lb", "token", "acme", "proxy", "sqld", "dav"] {
         if read_pid(&dir, what).is_some() {
             say!("{what}: stopping");
         }
@@ -1341,7 +1433,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
 }
 
 /// The services of an environment besides its nodes, in the order the documents list them.
-pub const SERVICES: [&str; 4] = ["sqld", "lb", "token", "proxy"];
+pub const SERVICES: [&str; 5] = ["sqld", "lb", "token", "acme", "proxy"];
 
 /// Where a service of `dev` answers (`proxy`: its admin address).
 fn service_url(dev: &DevJson, what: &str) -> Option<String> {
@@ -1349,6 +1441,7 @@ fn service_url(dev: &DevJson, what: &str) -> Option<String> {
         "sqld" => Some(dev.control_url.clone()),
         "lb" => Some(dev.endpoint.clone()),
         "token" => Some(dev.token_url.clone()),
+        "acme" => Some(acme_directory()),
         "proxy" => dev.proxy_admin.as_ref().map(|a| format!("http://{a}")),
         _ => None,
     }

@@ -24,6 +24,9 @@ pub const ACME_PORT: u16 = 8785;
 pub const ZONE: &str = "acme.azlin.test";
 /// Its zone id, as the token server names it to the DNS API.
 pub const ZONE_ID: &str = "local";
+/// The domain the local nodes' names sit under (`n1.nodes.azlin.test`): a test name, so no
+/// production name reaches a local log.
+pub const LOCAL_DOMAIN: &str = "nodes.azlin.test";
 /// The test CA's root certificate in the state directory: the nodes' `[tls] extra_roots`.
 pub const ROOT_FILE: &str = "acme-root.pem";
 /// The test CA's key in the state directory (0600).
