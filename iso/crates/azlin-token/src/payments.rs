@@ -1230,19 +1230,23 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             let (_, member) = drives::authenticate_read(svc, &id, req, now).await?;
             let d = drives::load_drive(svc, &id).await?;
             drives::not_pending(&d, &member)?;
-            // the drive's tier as the signed ladders price it (a tier no longer sold included)
-            let view = tiers::view(svc, now).await;
-            let currency = view
-                .active(now)
-                .map_or_else(|| cash::CURRENCY.to_string(), |l| l.currency);
-            let cents = view
-                .tier_anywhere(&d.tier)
-                .and_then(|t| tiers::cents_per_month(&t, &currency))
-                .ok_or_else(|| {
-                    Response::error(503, "no_price_ladder", "no price for this drive's tier")
-                })?;
             let found = find_code(svc, code).await?;
             let (hash, _, months, value_cents) = found.ok_or_else(voucher_invalid)?;
+            // whole months are 30 days each on any tier; only an amount is worth what the
+            // drive's tier costs, as the signed ladders price it (a tier no longer sold included)
+            let cents = if value_cents > 0 {
+                let view = tiers::view(svc, now).await;
+                let currency = view
+                    .active(now)
+                    .map_or_else(|| cash::CURRENCY.to_string(), |l| l.currency);
+                view.tier_anywhere(&d.tier)
+                    .and_then(|t| tiers::cents_per_month(&t, &currency))
+                    .ok_or_else(|| {
+                        Response::error(503, "no_price_ladder", "no price for this drive's tier")
+                    })?
+            } else {
+                0
+            };
             let days = voucher_days(months, value_cents, cents);
             if days == 0 {
                 return Err(voucher_too_small());
