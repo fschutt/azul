@@ -650,7 +650,13 @@ pub async fn run(node: Arc<Node>) {
             look(&node, &disks).await;
             upload_records(&node, &disks).await;
         }
-        tokio::time::sleep(Duration::from_secs(every)).await;
+        // a test that changed a disk's readings asks for the next look now (`/admin/fault`
+        // smart_report_now); otherwise the beat holds
+        let mut waited = 0;
+        while waited < every && !node.store.faults.take_disk_sample() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            waited += 1;
+        }
     }
 }
 
