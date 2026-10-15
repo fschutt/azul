@@ -19,7 +19,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use azlin_proto::placement::{DiskId, DATA_SHARDS, SHARDS};
+use azlin_proto::placement::{DiskId, Placer, DATA_SHARDS, SHARDS};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardInfo, ShardKey, MAX_LIST, MAX_PEEK};
 use bytes::Bytes;
 
@@ -128,6 +128,12 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
     let mut stopped = false;
     let holders = cx.view.holders(pg);
     let homes: Vec<Option<DiskId>> = (0..SHARDS).map(|p| cx.view.home(pg, p)).collect();
+    // where the map puts each position before the overlay moves the positions of disks that are
+    // out: a writer sent its shards there, so a shard whose seat is away will not arrive
+    let seats: Vec<Option<DiskId>> = match Placer::new(&cx.view.map).place(pg) {
+        Ok(p) => p.disks.iter().map(|d| Some(*d)).collect(),
+        Err(_) => Vec::new(),
+    };
     let mut cursors: Vec<Cursor> = holders
         .iter()
         .map(|d| Cursor {
@@ -221,11 +227,11 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
             have,
         });
         if batch.len() >= BATCH {
-            run_batch(cx, pg, &homes, std::mem::take(&mut batch), &mut out).await;
+            run_batch(cx, pg, &homes, &seats, std::mem::take(&mut batch), &mut out).await;
         }
     }
     if !batch.is_empty() {
-        run_batch(cx, pg, &homes, batch, &mut out).await;
+        run_batch(cx, pg, &homes, &seats, batch, &mut out).await;
     }
     out.listed = !stopped && !cx.stop.load(Ordering::Relaxed);
     out
@@ -268,11 +274,13 @@ async fn peek_all(
     out
 }
 
-/// The homes' answers first, then the rebuilds of what is still missing.
+/// The homes' answers first, then the rebuilds of what is still missing. `seats` are the
+/// positions' disks in the map before the overlay moved the ones that are out.
 async fn run_batch(
     cx: &Ctx<'_>,
     pg: u32,
     homes: &[Option<DiskId>],
+    seats: &[Option<DiskId>],
     batch: Vec<Need>,
     out: &mut Healed,
 ) {
@@ -303,12 +311,21 @@ async fn run_batch(
             out.deleted = out.deleted.saturating_add(1);
             continue;
         }
-        let young = n.present.first().is_some_and(|(d, p)| {
-            matches!(
-                held.get(&(*d, key(pg, n.chunk, *p))),
-                Some(Held::Live { written_at, .. }) if *written_at > cx.now.saturating_sub(YOUNG_SECS)
-            )
+        // a shard whose seat is a disk that is out cannot come from the writer any more
+        let seat_lost = n.missing.iter().any(|p| {
+            seats
+                .get(usize::from(*p))
+                .copied()
+                .flatten()
+                .is_some_and(|d| cx.view.away.contains(&d))
         });
+        let young = !seat_lost
+            && n.present.first().is_some_and(|(d, p)| {
+                matches!(
+                    held.get(&(*d, key(pg, n.chunk, *p))),
+                    Some(Held::Live { written_at, .. }) if *written_at > cx.now.saturating_sub(YOUNG_SECS)
+                )
+            });
         if young {
             out.waiting = out.waiting.saturating_add(n.missing.len() as u64);
             out.in_flight = out.in_flight.saturating_add(1);
