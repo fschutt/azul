@@ -220,3 +220,15 @@ fn the_receipt_line_names_the_tier_and_the_months() {
     assert_eq!(vat_id_country("CHE123"), None);
     assert_eq!(vat_id_country("X"), None);
 }
+
+#[test]
+fn a_buyer_in_a_registered_jurisdiction_pays_its_vat_inside_the_price() {
+    // registered in the UK (20 %): the uniform gross price holds the UK VAT
+    let s = sale("GB,GB,GB", 1_200, "2026-10-05");
+    let e = book_sale_with(&s, &oss(), &[(c("GB"), 200)]);
+    assert_eq!(e.scheme, Scheme::Registered);
+    assert_eq!((e.rate_permille, e.net, e.vat), (200, 1_000, 200));
+    // not registered there: outside German VAT, nothing charged
+    let plain = book_sale(&s, &oss());
+    assert_eq!((plain.scheme, plain.vat), (Scheme::NonEu, 0));
+}

@@ -602,7 +602,9 @@ pub struct Asset {
     pub monthly_rent_cents: Option<i64>,
     #[serde(default)]
     pub contract_terms: String,
-    /// `straight-line`, `immediate` (a low-value asset) or `none` (rented).
+    /// `straight-line`, `one-year` (computer hardware, BMF 2022), `immediate` (a low-value
+    /// asset), `pool` (the Sammelposten), `expense` (a replacement part) or `none` (rented); the
+    /// books read it through `azlin_tax::assets::Method::parse`.
     #[serde(default)]
     pub depreciation_method: String,
     /// Months over which a straight-line write-off spreads the price.
@@ -614,4 +616,14 @@ pub struct Asset {
     /// The operator's notes.
     #[serde(default)]
     pub notes: String,
+    /// `YYYY-MM-DD` it left the company (sold, scrapped); the books write it off through that
+    /// month and take its remaining book value out.
+    #[serde(default)]
+    pub disposed_on: Option<String>,
+    /// What a buyer paid for it, net, in cents (0 when scrapped).
+    #[serde(default)]
+    pub disposal_proceeds_cents: Option<i64>,
+    /// Why it left, for the books (never a buyer's name).
+    #[serde(default)]
+    pub disposal_reason: String,
 }

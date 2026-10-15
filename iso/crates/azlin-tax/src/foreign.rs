@@ -1,14 +1,15 @@
-//! Buyers outside the EU (TAX-PLAN.md §8): which countries we sell to at launch, and how close each
-//! one's own registration threshold is.
+//! Buyers outside the EU (TAX-PLAN.md §8): how close each country is to its own registration
+//! threshold, for the countries this early table knows.
 //!
 //! The thresholds are in the country's currency; `approx_eur_cents` is a rough euro equivalent
 //! (October 2026) for warnings only, which start at half the threshold so that exchange-rate moves
-//! don't matter. Countries without a threshold (registration from the first sale) and every country
-//! not listed are blocked by default; the operator decides per country (`finance settings`).
+//! don't matter. Checkout sells everywhere (`default_policy`); the full, sourced picture of every
+//! country and US state is the jurisdictions table (`crate::jurisdictions`), which supersedes this
+//! one as it fills.
 
 use serde::Serialize;
 
-use crate::country::{self, Country, VatArea};
+use crate::country::Country;
 use crate::day::Day;
 use crate::money::Cents;
 
@@ -123,18 +124,15 @@ pub fn rule(country: Country) -> Option<ForeignRule> {
     rules().into_iter().find(|r| r.country == country.as_str())
 }
 
-/// The launch default (TAX-PLAN.md §8): sell where a threshold protects us, block where
-/// registration starts with the first sale, block the US (per-state nexus we can't see) and every
-/// country not in the table. EU member states are always sold (the OSS; blocking them is not
-/// allowed, Regulation 2018/302).
+/// The checkout's default: sell everywhere (the user's ruling of 2026-10-15) except to the
+/// destinations under sanctions (`crate::jurisdictions::sanctioned`); single countries more by the
+/// operator's setting (`finance settings --block`).
 #[must_use]
 pub fn default_policy(country: Country) -> Policy {
-    if let VatArea::Eu(_) = country::vat_area(country) {
-        return Policy::Sell;
-    }
-    match rule(country) {
-        Some(r) if r.amount > 0 => Policy::Sell,
-        _ => Policy::Block,
+    if crate::jurisdictions::sanctioned(country.as_str()) {
+        Policy::Block
+    } else {
+        Policy::Sell
     }
 }
 

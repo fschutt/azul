@@ -5,13 +5,11 @@ fn c(s: &str) -> Country {
 }
 
 #[test]
-fn the_launch_sells_below_the_thresholds_and_blocks_the_rest() {
-    // TAX-PLAN §8's proposal
-    for code in ["NO", "IS", "AU", "NZ", "CA", "SG", "JP", "UA", "CH", "LI"] {
+fn checkout_sells_everywhere_and_leaves_blocking_to_sanctions_and_the_operator() {
+    // the user's ruling of 2026-10-15: no country is blocked by default; sanctioned destinations
+    // come from the jurisdictions table, single countries from `finance settings --block`
+    for code in ["NO", "CH", "GB", "US", "KR", "TR", "IN", "BR", "CN", "JP"] {
         assert_eq!(default_policy(c(code)), Policy::Sell, "{code}");
-    }
-    for code in ["GB", "US", "KR", "TR", "RS", "IN", "BR", "CN"] {
-        assert_eq!(default_policy(c(code)), Policy::Block, "{code}");
     }
     assert_eq!(default_policy(c("FR")), Policy::Sell, "the OSS");
     assert_eq!(default_policy(c("DE")), Policy::Sell);
@@ -72,4 +70,15 @@ fn every_rule_names_its_country_once_and_its_source() {
         assert_eq!(rule(c(r.country)).map(|x| x.country), Some(r.country));
     }
     assert_eq!(rule(c("US")), None, "per state, not one rule");
+}
+
+#[test]
+fn sanctioned_destinations_are_blocked_by_default_and_embargoes_of_other_countries_are_not() {
+    for code in ["RU", "BY", "KP"] {
+        assert_eq!(default_policy(c(code)), Policy::Block, "{code}");
+    }
+    // the EU Blocking Statute: Iran, Syria and Cuba are sold to
+    for code in ["IR", "SY", "CU"] {
+        assert_eq!(default_policy(c(code)), Policy::Sell, "{code}");
+    }
 }

@@ -1,0 +1,238 @@
+//! The books' documents, built in memory (no Turso, no keychain, no network).
+
+use super::*;
+use azlin_tax::books::seal;
+
+fn d(s: &str) -> Day {
+    Day::parse(s).expect("a day")
+}
+
+fn raw_asset(kind: &str, price: Option<i64>, day: Option<&str>, method: &str) -> inventory::Asset {
+    inventory::Asset {
+        kind: kind.into(),
+        server_id: Some(12),
+        purchase_price_cents: price,
+        currency: "EUR".into(),
+        purchase_date: day.map(String::from),
+        invoice_ref: "INV-77".into(),
+        supplier: "Example Hardware B.V.".into(),
+        depreciation_method: method.into(),
+        useful_life_months: Some(36),
+        vat_treatment: "reverse-charge".into(),
+        ..Default::default()
+    }
+}
+
+fn invoice(net: Cents, treatment: Treatment, day: &str) -> Invoice {
+    Invoice {
+        id: String::new(),
+        supplier: "Rack Rental B.V.".into(),
+        number: format!("WS-{day}"),
+        day: d(day),
+        service_from: None,
+        service_to: None,
+        net,
+        vat: 0,
+        treatment,
+        category: Category::Hosting,
+        asset_id: None,
+        paid: Some(d(day)),
+        note: String::new(),
+    }
+}
+
+fn record(seq: i64, kind: &str, body: String, prev: &str) -> Record {
+    seal(
+        Record {
+            seq: 0,
+            day: d("2026-10-01"),
+            kind: kind.into(),
+            body,
+            prev_hash: String::new(),
+            hash: String::new(),
+        },
+        seq,
+        prev,
+    )
+}
+
+#[test]
+fn an_owned_server_from_the_inventory_becomes_an_asset_of_the_register() {
+    let a = asset_of(
+        "server:12",
+        &raw_asset("server", Some(360_000), Some("2026-10-15"), "straight-line"),
+    )
+    .expect("an asset");
+    assert_eq!(a.asset.id, "server:12");
+    assert_eq!(a.asset.method, Method::StraightLine);
+    assert_eq!((a.asset.cost, a.asset.life_months), (360_000, 36));
+    assert_eq!(a.asset.acquired, d("2026-10-15"));
+    // hardware from an EU supplier is an intra-EU acquisition, whatever the inventory calls it
+    assert_eq!(a.vat, Treatment::EuGoods);
+}
+
+#[test]
+fn a_rented_server_is_no_asset_but_keeps_its_rent_for_the_cost_model() {
+    let mut raw = raw_asset("server", None, None, "none");
+    raw.monthly_rent_cents = Some(51_400);
+    let a = asset_of("server:12", &raw).expect("a rented server");
+    assert_eq!(a.asset.method, Method::Rented);
+    assert_eq!(a.monthly_rent_cents, Some(51_400));
+}
+
+#[test]
+fn an_owned_asset_without_a_price_or_a_day_or_in_another_currency_is_refused() {
+    assert!(asset_of(
+        "server:1",
+        &raw_asset("server", None, Some("2026-01-01"), "one-year")
+    )
+    .is_err());
+    assert!(asset_of("server:1", &raw_asset("server", Some(1), None, "one-year")).is_err());
+    let mut usd = raw_asset("server", Some(1), Some("2026-01-01"), "one-year");
+    usd.currency = "USD".into();
+    assert!(asset_of("server:1", &usd).is_err());
+    assert!(asset_of(
+        "server:1",
+        &raw_asset("server", Some(1), Some("2026-01-01"), "declining")
+    )
+    .is_err());
+}
+
+#[test]
+fn a_disk_in_an_owned_server_names_it_and_a_sold_disk_carries_its_disposal() {
+    let mut raw = raw_asset("disk", Some(25_000), Some("2026-11-01"), "straight-line");
+    raw.disposed_on = Some("2027-03-01".into());
+    raw.disposal_proceeds_cents = Some(3_000);
+    raw.disposal_reason = "sold for parts".into();
+    let a = asset_of("disk:ab12", &raw).expect("a disk");
+    assert_eq!(a.asset.installed_in.as_deref(), Some("server:12"));
+    let disposal = a.asset.disposal.expect("its disposal");
+    assert_eq!((disposal.day, disposal.proceeds), (d("2027-03-01"), 3_000));
+}
+
+#[test]
+fn an_asset_without_an_invoice_record_is_booked_from_its_own_record() {
+    let server = asset_of(
+        "server:12",
+        &raw_asset("server", Some(360_000), Some("2026-10-15"), "straight-line"),
+    )
+    .expect("an asset");
+    let mut bought = invoice(100_000, Treatment::EuGoods, "2026-11-01");
+    bought.category = Category::Asset;
+    bought.asset_id = Some("disk:x".into());
+    let synthetic = asset_invoices(&[server], &[bought]);
+    assert_eq!(synthetic.len(), 1);
+    let s = &synthetic[0];
+    assert_eq!(
+        (s.net, s.day, s.treatment),
+        (360_000, d("2026-10-15"), Treatment::EuGoods)
+    );
+    assert_eq!(s.asset_id.as_deref(), Some("server:12"));
+    assert_eq!(s.number, "INV-77");
+}
+
+#[test]
+fn the_books_journal_records_parse_into_invoices_stornos_payments_and_manual_bookings() {
+    let inv = serde_json::to_string(&invoice(51_400, Treatment::ReverseChargeEu, "2026-10-01"))
+        .expect("json");
+    let r1 = record(1, books::kind::INVOICE, inv, GENESIS);
+    let manual = Booking {
+        day: d("2026-10-02"),
+        doc: "KA-1".into(),
+        text: "Stammkapital".into(),
+        debit: skr04::BANK.into(),
+        credit: skr04::SUBSCRIBED_CAPITAL.into(),
+        amount: 100_000,
+        tax: Tax::None,
+        source: String::new(),
+    };
+    let r2 = record(
+        2,
+        books::kind::MANUAL,
+        serde_json::to_string(&manual).expect("json"),
+        &r1.hash,
+    );
+    let storno = r#"{"cancels":1,"reason":"twice"}"#.to_string();
+    let r3 = record(3, books::kind::STORNO, storno, &r2.hash);
+    let r4 = record(4, books::kind::MANUAL, "{not json".into(), &r3.hash);
+    let p = parse_records(&[r1, r2, r3, r4]);
+    assert_eq!(p.invoices.len(), 1);
+    assert_eq!(p.invoices[0].1.id, "1", "an invoice is known by its record");
+    assert_eq!(p.manual.len(), 1);
+    assert_eq!(p.manual[0].source, "manual:2");
+    assert_eq!(p.stornos.len(), 1);
+    assert_eq!(p.findings.len(), 1, "{:?}", p.findings);
+    assert!(p.findings[0].contains("#4"));
+}
+
+#[test]
+fn the_tax_payments_come_from_the_returns_recorded_as_paid() {
+    let filed = |kind: &str, period: &str, figures: Value, paid: Option<&str>| FiledRow {
+        id: 1,
+        return_kind: kind.into(),
+        period: period.into(),
+        figures,
+        journal_seq_to: 0,
+        filed_day: "2026-11-09".into(),
+        reference: Some("ticket".into()),
+        paid_day: paid.map(String::from),
+        note: None,
+    };
+    let rows = vec![
+        filed(
+            "ustva",
+            "2026-10",
+            json!({"kz83_cents": 1_129}),
+            Some("2026-11-10"),
+        ),
+        filed(
+            "oss",
+            "2026-Q3",
+            json!({"total_vat_cents": 1_494}),
+            Some("2026-10-30"),
+        ),
+        filed("ustva", "2026-11", json!({"kz83_cents": 500}), None),
+    ];
+    let p = tax_payments_of(&rows);
+    assert_eq!(p.len(), 2, "an unpaid return books nothing");
+    assert_eq!((p[0].what, p[0].amount), (TaxPaid::Ustva, 1_129));
+    assert_eq!((p[1].what, p[1].amount), (TaxPaid::Oss, 1_494));
+}
+
+#[test]
+fn the_assets_document_shows_the_years_register_with_days_as_text() {
+    let server = asset_of(
+        "server:12",
+        &raw_asset("server", Some(360_000), Some("2026-10-15"), "straight-line"),
+    )
+    .expect("an asset");
+    let doc = assets_doc(&[server], 2026);
+    assert_eq!(doc.year, 2026);
+    assert_eq!(doc.lines.len(), 1);
+    let l = &doc.lines[0];
+    assert_eq!(
+        (l.acquired.as_str(), l.method.as_str()),
+        ("2026-10-15", "straight-line")
+    );
+    assert_eq!((l.depreciation_cents, l.closing_cents), (30_000, 330_000));
+    assert_eq!(doc.totals.depreciation_cents, 30_000);
+    assert!(doc.closable);
+    assert!(doc.notes.iter().any(|n| n.contains("BMF")));
+}
+
+#[test]
+fn the_month_costs_per_stored_tb_and_per_customer_from_the_invoices_and_the_write_offs() {
+    let invoices = vec![
+        invoice(51_400, Treatment::ReverseChargeEu, "2026-10-01"),
+        invoice(4_060, Treatment::Domestic19, "2026-10-02"),
+        invoice(51_400, Treatment::ReverseChargeEu, "2026-11-01"),
+    ];
+    let m = month_costs(&invoices, &[], Month::new(2026, 10), 30.0, 100);
+    assert_eq!(m.invoices.len(), 2);
+    assert_eq!(m.invoice_cents, 55_460);
+    assert_eq!(m.actual_cents, 55_460);
+    assert_eq!(m.per_tb_cents, Some(1_849));
+    assert_eq!(m.per_customer_cents, Some(555));
+    let none = month_costs(&invoices, &[], Month::new(2026, 10), 0.0, 0);
+    assert_eq!((none.per_tb_cents, none.per_customer_cents), (None, None));
+}

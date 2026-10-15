@@ -15,6 +15,10 @@ path = "src/main.rs"
 default = ["host"]
 host = ["dep:clap", "azlin-token", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age"]
 dev = ["host", "azinit/dev", "dep:turmoil"]
+# The direct ELSTER submission (ctl/eric.rs). It needs the crate eric-sdk 0.7.2 (Apache-2.0, the
+# eric-rs repository), not in the lockfile yet: after its review add
+# `eric-sdk = { version = "0.7.2", optional = true }` and make this `["host", "dep:eric-sdk"]`.
+eric = ["host"]
 
 [dependencies]
 azlin-proto = { workspace = true }

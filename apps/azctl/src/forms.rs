@@ -69,6 +69,16 @@ pub enum Field {
     FinanceQuarter,
     /// `finance filed --reference`.
     FinanceReference,
+    /// Finance, Books: the year the statements, the ledger and the filings are of.
+    FinanceYear,
+    /// Finance, Abroad: a jurisdiction's code (`GB`, `US-TX`) for its checklist.
+    FinanceCode,
+    /// The calculator: paying customers (`finance costs --model --customers`).
+    CalcCustomers,
+    /// The calculator: cash in the bank, in euros (`--cash`).
+    CalcCash,
+    /// The calculator: one-time costs already paid, in euros (`--one-time-paid`).
+    CalcPaid,
     /// `finance project --months`.
     ProjMonths,
     /// `finance project --new`.
@@ -257,9 +267,11 @@ impl Default for Forms {
         ] {
             f.set(field, value);
         }
-        let (month, quarter) = crate::finance::default_periods(crate::format::now());
+        let now = crate::format::now();
+        let (month, quarter) = crate::finance::default_periods(now);
         f.set(Field::FinanceMonth, &month);
         f.set(Field::FinanceQuarter, &quarter);
+        f.set(Field::FinanceYear, &crate::finance::default_year(now));
         f
     }
 }

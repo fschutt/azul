@@ -162,6 +162,33 @@ class FakeAzctl(unittest.TestCase):
         started = self.run_fake("disk", "compact", "5", "--yes")
         self.assertTrue(started["result"]["started"])
 
+    def test_the_books_reads_follow_their_flags_and_the_close_plans_before_it_runs(self):
+        model = self.run_fake("finance", "costs", "--month", "2026-09", "--model",
+                              "--customers", "120")
+        self.assertEqual(model["model"]["report"]["break_even"]["customers"], 73)
+        self.assertIsNone(self.run_fake("finance", "costs").get("model"))
+        read = self.run_fake("finance", "yearend", "--year", "2025")
+        self.assertEqual((read["command"], read["year"]), ("finance yearend", 2025))
+        self.assertNotIn("action", read, "without --post a read")
+        plan = self.run_fake("finance", "yearend", "--post", "--year", "2026", "--dry-run")
+        self.assertEqual((plan["action"], plan["dry_run"]), ("finance yearend", True))
+        refused = self.run_fake("finance", "yearend", "--post", "--year", "2026")
+        self.assertEqual(refused["error"]["kind"], "needs_confirmation")
+        out = os.path.join(self.dir, "ebilanz-2026.xml")
+        ebilanz = self.run_fake("finance", "ebilanz", "--year", "2026", "--out", out)
+        self.assertEqual(ebilanz["files"][0]["path"], out)
+        folder = os.path.join(self.dir, "books-2026")
+        books = self.run_fake("finance", "export", "--year", "2026", "--out", folder)
+        self.assertTrue(all(f["path"].startswith(folder) for f in books["files"]))
+        gb = self.run_fake("finance", "jurisdictions", "--code", "gb")
+        self.assertEqual((gb["code"], gb["checkout_rate_permille"]), ("GB", 200))
+        self.assertIsNone(self.run_fake("finance", "jurisdictions")["code"])
+        xml = self.run_fake("finance", "ustva", "2026-09", "--xml", out)
+        self.assertEqual(xml["xml_path"], out)
+        for words in (["finance", "assets"], ["finance", "ledger"], ["finance", "annual"],
+                      ["finance", "zm", "2026-Q3"], ["finance", "deposit", "--out", out]):
+            self.assertEqual(self.run_fake(*words)["command"], " ".join(words[:2]))
+
     def test_a_new_server_waits_for_its_report_and_the_map_changes_plan_before_they_run(self):
         shown = self.run_fake("map", "show")
         self.assertEqual(shown["draft"]["map"]["epoch"], 4)

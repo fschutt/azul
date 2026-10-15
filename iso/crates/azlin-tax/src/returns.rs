@@ -14,6 +14,7 @@ use crate::country::{self, Country};
 use crate::day::{Day, Month, Period, Quarter};
 use crate::journal::{Entry, Kind, Scheme};
 use crate::money::{self, Cents};
+use crate::purchases::PurchaseVat;
 use crate::threshold::YearTotals;
 
 /// The UStVA of a period (the 2026 form, BMF letter of 2025-12-29).
@@ -30,8 +31,24 @@ pub struct Ustva {
     pub kz45_euros: i64,
     /// Kz 21: services to EU businesses by reverse charge.
     pub kz21_euros: i64,
-    /// Kz 66: input VAT (given; from the cost invoices).
+    /// Kz 46: services of EU businesses where we owe the VAT (§ 13b (1) UStG), net, whole euros.
+    pub kz46_euros: i64,
+    /// Kz 47: the VAT on Kz 46.
+    pub kz47_cents: Cents,
+    /// Kz 84: the other § 13b cases (services of businesses outside the EU), net, whole euros.
+    pub kz84_euros: i64,
+    /// Kz 85: the VAT on Kz 84.
+    pub kz85_cents: Cents,
+    /// Kz 89: goods bought from EU businesses at 19 % (§ 1a UStG), net, whole euros.
+    pub kz89_euros: i64,
+    /// The VAT the form computes on Kz 89.
+    pub kz89_tax_cents: Cents,
+    /// Kz 61: the input VAT on the goods of Kz 89.
+    pub kz61_cents: Cents,
+    /// Kz 66: input VAT from German invoices (from the purchase invoices, or given).
     pub kz66_cents: Cents,
+    /// Kz 67: the input VAT on the § 13b services (Kz 47 and Kz 85).
+    pub kz67_cents: Cents,
     /// Kz 39: the special prepayment credited (given; in the year's last return).
     pub kz39_cents: Cents,
     /// Kz 83: what remains to pay (negative: a refund).
@@ -41,8 +58,8 @@ pub struct Ustva {
     pub entries: usize,
 }
 
-/// The UStVA of `period` from `entries`; `input_vat` (Kz 66) and `special_prepayment` (Kz 39) come
-/// from the bookkeeping.
+/// The UStVA of `period` from `entries` with only Kz 66 for the purchase side: `input_vat` and
+/// `special_prepayment` (Kz 39) are given.
 #[must_use]
 pub fn ustva(
     entries: &[Entry],
@@ -50,6 +67,26 @@ pub fn ustva(
     input_vat: Cents,
     special_prepayment: Cents,
 ) -> Ustva {
+    let purchases = PurchaseVat {
+        kz66_cents: input_vat,
+        ..PurchaseVat::default()
+    };
+    ustva_with(entries, period, &purchases, special_prepayment)
+}
+
+/// The UStVA of `period`: the sales from `entries`, the purchase side from the purchase invoices
+/// (`purchases`, [`crate::purchases::purchase_vat`]), `special_prepayment` (Kz 39) given. A
+/// § 13b service is owed (Kz 47, 85) and deducted (Kz 67) in the same return, and so is an
+/// intra-EU acquisition (the form's tax on Kz 89, Kz 61), so only the German input VAT (Kz 66)
+/// lowers what is paid.
+#[must_use]
+pub fn ustva_with(
+    entries: &[Entry],
+    period: Period,
+    purchases: &PurchaseVat,
+    special_prepayment: Cents,
+) -> Ustva {
+    let p = purchases;
     let (from, to) = (period.first_day(), period.last_day());
     let mine: Vec<&Entry> = entries.iter().filter(|e| within(e, from, to)).collect();
     // gross per German rate, and per member state / country and rate for Kz 45 (gross method)
@@ -62,7 +99,7 @@ pub fn ustva(
                 *domestic.entry(e.rate_permille).or_default() += e.gross;
                 booked += e.vat;
             }
-            Scheme::Oss | Scheme::NonEu => {
+            Scheme::Oss | Scheme::NonEu | Scheme::Registered => {
                 let key = (e.country, e.rate_permille);
                 *not_taxable.entry(key).or_default() += e.gross;
             }
@@ -94,9 +131,21 @@ pub fn ustva(
         other_rates,
         kz45_euros: money::whole_euros(kz45_net),
         kz21_euros: money::whole_euros(kz21_net),
-        kz66_cents: input_vat,
+        kz46_euros: p.kz46_euros,
+        kz47_cents: p.kz47_cents,
+        kz84_euros: p.kz84_euros,
+        kz85_cents: p.kz85_cents,
+        kz89_euros: p.kz89_euros,
+        kz89_tax_cents: p.kz89_tax_cents,
+        kz61_cents: p.kz61_cents,
+        kz66_cents: p.kz66_cents,
+        kz67_cents: p.kz67_cents,
         kz39_cents: special_prepayment,
-        kz83_cents: kz81_tax + other_tax - input_vat - special_prepayment,
+        kz83_cents: kz81_tax + other_tax + p.kz47_cents + p.kz85_cents + p.kz89_tax_cents
+            - p.kz66_cents
+            - p.kz61_cents
+            - p.kz67_cents
+            - special_prepayment,
         booked_vat_cents: booked,
         entries: mine.len(),
     }
@@ -344,7 +393,7 @@ pub fn non_eu_sales(entries: &[Entry], from: Day, to: Day) -> Vec<(Country, Cent
     let mut by: BTreeMap<Country, Cents> = BTreeMap::new();
     let ours = entries
         .iter()
-        .filter(|e| e.scheme == Scheme::NonEu && within(e, from, to));
+        .filter(|e| matches!(e.scheme, Scheme::NonEu | Scheme::Registered) && within(e, from, to));
     for e in ours {
         *by.entry(e.country).or_default() += e.net;
     }

@@ -310,6 +310,12 @@ pub struct Filters {
     pub finance_quarter: String,
     /// `finance project`'s flags (the Projection tab's Apply).
     pub finance_project: Vec<String>,
+    /// The calculator's flags after `finance costs --model` (its Calculate).
+    pub finance_model: Vec<String>,
+    /// The year the Books tab shows (four digits).
+    pub finance_year: String,
+    /// The jurisdiction whose checklist the Abroad tab shows; "" for none.
+    pub finance_code: String,
     /// An index into [`crate::servers::STEPS`]: the Add-server wizard's step.
     pub servers_step: usize,
     /// The server whose report and check the wizard shows (`server status <id>`); "" for none.
@@ -323,7 +329,8 @@ pub struct Filters {
 
 impl Default for Filters {
     fn default() -> Self {
-        let (month, quarter) = crate::finance::default_periods(crate::format::now());
+        let now = crate::format::now();
+        let (month, quarter) = crate::finance::default_periods(now);
         Self {
             logs_since: 1,
             logs_level: 0,
@@ -338,6 +345,9 @@ impl Default for Filters {
             finance_month: month,
             finance_quarter: quarter,
             finance_project: Vec::new(),
+            finance_model: Vec::new(),
+            finance_year: crate::finance::default_year(now),
+            finance_code: String::new(),
             servers_step: 0,
             servers_server: String::new(),
             health_check: false,

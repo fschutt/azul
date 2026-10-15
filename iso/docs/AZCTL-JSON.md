@@ -1017,9 +1017,11 @@ UTC days, TAX-PLAN.md §6). The settings file is `~/.config/azlin/finance.toml` 
 ```
 
 - `scheme`: `domestic` (German VAT: German consumers, EU consumers under the threshold) | `oss` |
-  `non_eu` | `reverse_charge`.
+  `non_eu` | `reverse_charge` | `registered` (a jurisdiction outside the EU we are registered in:
+  its VAT is in the price and owed there).
 - `foreign[].level`: `ok` | `watch` (half of the threshold) | `act` (80 %) | `over`.
-- `<deadline>`: `{"filing":"ustva"|"oss"|"zm"|"annual_vat","period":"2026-10","due":"2026-11-10",
+- `<deadline>`: `{"filing":"ustva"|"oss"|"zm"|"annual_vat"|"corporate_tax"|"trade_tax"|
+  "annual_statements"|"adoption"|"deposit"|"transparency","period":"2026-10","due":"2026-11-10",
   "due_at":1794268800,"days_left":31,"moved":false,"note":"...","amount_cents":76|null,"filed":false}`;
   `moved`: the legal day fell on a weekend or holiday (never for the OSS); `amount_cents`: the
   UStVA's Kz 83 without input VAT, the OSS return's total, null for the ZM and the year.
@@ -1034,9 +1036,15 @@ UTC days, TAX-PLAN.md §6). The settings file is `~/.config/azlin/finance.toml` 
  "due":"2026-11-10","moved":false,"filed":<filing>|null,"notes":["Mein ELSTER ..."]}
 ```
 
-`lines[].kz`: `81`, `81 tax`, `45`, `21`, `66`, `39`, `83`; `value` as the form takes it (whole
-euros for the taxable amounts). `<filing>`: `{"id","return_kind","period","figures","journal_seq_to",
-"filed_day","reference","paid_day","note"}`.
+`lines[].kz`: `81`, `81 tax`, `45`, `21`, then the purchase side when the period has any (`46`,
+`47`, `84`, `85`, `89`, `89 tax`, `61`, `67`), `66`, `39`, `83`; `value` as the form takes it (whole
+euros for the taxable amounts). `figures` also carries `kz46_euros`, `kz47_cents`, `kz84_euros`,
+`kz85_cents`, `kz89_euros`, `kz89_tax_cents`, `kz61_cents`, `kz67_cents` (from the purchase invoices
+of the books; `--input-vat` overrides Kz 66). `checks`: the dry run, `[{"level":"error"|"warn"|
+"info","text"}]` (against the last period too; an `error` exits 1); `xml_path`: where `--xml FILE`
+wrote ELSTER's XML (`Anmeldungssteuern` 2026); `--corrected` marks a corrected return (Kz 10);
+`purchase_findings`: invoices of the period whose record looks wrong. `<filing>`: `{"id",
+"return_kind","period","figures","journal_seq_to","filed_day","reference","paid_day","note"}`.
 
 `finance oss <YYYY-Qn> [--csv FILE]`:
 
@@ -1072,9 +1080,29 @@ exits 1. `<entry>`: `{"seq","day","kind","checkout_id","country","scheme","rate_
 
 `finance deadlines`: `{"today","deadlines":[<deadline>],"notes":[..]}`.
 
-`finance costs`: `{"items":[{"name","source":"hetzner-robot"|"hetzner-cloud"|"finance.toml",
-"monthly_cents","note"}],"monthly_cents","per_tb_month_cents","compliance_yearly_cents",
-"hetzner_error":null|"...","config_path"}`.
+`finance costs [--month YYYY-MM] [--model [--customers N] [--cash EUR] [--one-time-paid EUR]]`:
+`{"items":[{"name","source":"hetzner-robot"|"hetzner-cloud"|"finance.toml","monthly_cents","note"}],
+"monthly_cents","per_tb_month_cents","compliance_yearly_cents","hetzner_error":null|"...",
+"config_path","month":<month costs>,"purchase_vat":{"kz46_euros","kz47_cents","kz84_euros",
+"kz85_cents","kz89_euros","kz89_tax_cents","kz61_cents","kz66_cents","kz67_cents",
+"not_deductible_cents","invoices"},"model":null|<model>,"findings":[..]}`.
+`<month costs>`: `{"month":"2026-10","invoices":[<invoice>],"invoice_cents","depreciation_cents",
+"actual_cents","stored_tb","customers","per_tb_cents":null|n,"per_customer_cents":null|n}` (the
+invoices covering the month, net plus VAT that cannot be deducted, assets bought not counted; a
+twelfth of the year's write-offs; `stored_tb` the customers' share of the disks' bytes (raw / 1.5);
+`customers` the paying drives now). `<invoice>`: `{"id","supplier","number","day","net_cents",
+"vat_cents","treatment","category","vat_month","paid","asset","note","findings":[..]}`; `treatment`:
+`domestic-19` | `domestic-7` | `reverse-charge-eu` | `reverse-charge-foreign` | `eu-goods` |
+`exempt` | `none` | `foreign-vat`. `<model>`: `{"model":{"one_time","yearly","monthly_fixed",
+"per_server","per_tb","per_customer":[{"name","cents","note"}],"revenue_per_customer_cents",
+"stored_tb_per_customer","tb_per_server","min_servers"},"inputs":{"customers","cash_cents",
+"one_time_paid_cents"},"report":{"one_time_cents","yearly_cents","monthly_fixed_cents",
+"per_server_cents","per_tb_cents","per_customer_cents","contribution_cents","break_even":null|
+<point>,"break_even_with_yearly":null|<point>,"now":<point>,"points":[<point>],"burn_cents",
+"runway_months":null|n,"upfront_cents","notes":[..]}}`; `<point>`: `{"customers","servers",
+"stored_tb","revenue_cents","fixed_cents","servers_cents","variable_cents","margin_cents"}`. Break-even
+counts the monthly fixed, server and per-customer / per-TB costs; one-time and yearly costs are
+apart, the runway spreads the yearly ones over their months.
 
 `finance project [--months N] [--start N] [--new N] [--growth %] [--churn %] [--yearly %] [--fill %]
 [--vat %]`: `{"assumptions":{"months","start_subscribers","new_per_month","growth","churn",
@@ -1086,6 +1114,67 @@ exits 1. `<entry>`: `{"seq","day","kind","checkout_id","country","scheme","rate_
 "mor":[{"route":"paddle","fees_cents","margin_cents","ours_minus_mor_cents"}]},
 "break_even":[{"tier","period":"month"|"year","price_cents","mor","monthly_cents"}],"notes":[..]}`.
 `growth`, `churn`, `yearly_share`, `fill` are shares (0.05); the flags take per cent.
+
+#### The books of the UG (FIN23): assets, ledger, year-end, filings
+
+The books beside the sales come from the sealed `assets` table (unsealed with the inventory key)
+and the hash-chained `books_journal` (purchase invoices, stornos, payments, manual bookings,
+closed years). Accounts are SKR 04. `finance.toml` adds `[company]` (name, street, zip, city,
+tax_number in ELSTER's 13 digits, vat_id, register_court, register_number, founded, business,
+hebesatz_percent, manufacturer_id, closing_costs_cents), `[model]` and `[jurisdictions]` (path,
+`fx`).
+
+`finance assets [--year Y]`: `{"year","lines":[<asset>],"expensed":[<asset>],"totals":{
+"opening_cents","additions_cents","depreciation_cents","disposals_cents","proceeds_cents",
+"closing_cents","gains_cents","losses_cents","by_account":{"6220":n}},"findings":[{"id","level":
+"error"|"warn","text"}],"closable","rented":[{"id","supplier","monthly_cents"}],"notes":[..]}`;
+`<asset>`: `{"id":"server:12","kind","label","supplier","invoice","acquired","method":"one-year"|
+"straight-line"|"immediate"|"pool"|"expense","life_months","installed_in","cost_cents",
+"opening_cents","addition_cents","depreciation_cents","disposal_cents","proceeds_cents",
+"closing_cents","disposed","asset_account","depreciation_account"}`; a record in error exits 1.
+
+`finance ledger [--year Y]`: `{"year","records","verified","chain_error","trial_balance":[{"account",
+"name","debit","credit","balance"}],"findings":[..]}` (the balance sheet's accounts from the start,
+the rest for the year); a broken chain or a finding exits 1.
+
+`finance yearend [--year Y]` (default: last year): `{"year","balance_sheet":{"assets":[<position>],
+"equity_liabilities":[<position>],"total_assets_cents","total_equity_liabilities_cents"},
+"income_statement":{"lines":[<position>]},"taxes":{"profit_before_tax_cents","loss_used_cents",
+"loss_carried_cents","taxable_income_euros","corporate_tax_cents","solidarity_cents",
+"trade_add_backs_cents","trade_income_euros","trade_loss_carried_cents","trade_tax_base_cents",
+"trade_tax_cents","corporate_prepaid_cents","trade_prepaid_cents","corporate_provision_cents",
+"trade_provision_cents"},"reserve":{"loss_carried_before_cents","allocation_cents","total_cents"},
+"net_income_cents","posted","closing":[<booking>],"micro":{"total_assets_cents","revenue_cents",
+"micro"},"findings":[..],"register_closable","notes":[..]}`; `<position>`: `{"key":"A.II","label",
+"cents","accounts":[["0690",240000]]}` (balance sheet keys `A` .. `E`, income statement `1` .. `8`);
+a finding exits 1.
+
+`finance annual [--year Y]`: `{"year","vat":{"year","ustva":<figures>,"prepaid_cents",
+"remaining_cents"},"corporate":{"net_income_cents","non_deductible_taxes_cents","income_cents",
+"loss_used_cents","taxable_income_euros","corporate_tax_cents","solidarity_cents","prepaid_cents",
+"remaining_cents","loss_carried_cents","lines":[{"label","value"}]},"trade":{"profit_cents",
+"add_backs_cents","trade_income_euros","base_cents","hebesatz_percent","trade_tax_cents",
+"prepaid_cents","remaining_cents","loss_carried_cents","lines":[..]},"notes":[..]}`.
+
+`finance ebilanz [--year Y] --out FILE [--elster FILE]`, `finance deposit [--year Y] --out FILE`,
+`finance export [--year Y] --out DIR`: `{"year","files":[{"name","path","bytes","what"}],"checks":
+[{"level","text"}],"notes":[..]}`; an `error` check (E-Bilanz) or any check (deposit, export) exits
+1. The E-Bilanz is XBRL of taxonomy 6.9 (MicroBilG shell); `--elster` also writes ELSTER's transfer
+around it. The export writes `bookings-Y.csv`, `assets-Y.csv`, `invoices-Y.csv` and `datev-Y.csv`.
+
+`finance zm <YYYY-Qn> [--csv FILE]`: `{"quarter","lines":[{"vat_id","net_cents","entries"}],"csv",
+"csv_path","csv_error","notes"}` (ELSTER's ZM import 3.0); no CSV exits 1.
+
+`finance jurisdictions [--code CC] [--fx-ecb]`: `{"today","table","schema_version","fx":{"GBP":
+0.85},"fx_source":"ecb"|"finance.toml","registered":["GB"],"statuses":[{"code","name","level":
+"not_taxable"|"blocked"|"ok"|"watch"|"act"|"over"|"register"|"registered"|"unknown","share",
+"sales_cents","transactions","counted","threshold","currency","from","to","policy","note"}],
+"alerts":[{"code","text"}],"code","checklist":[..],"checkout_rate_permille","evidence_fields":[{"field":
+"region"|"postal_code","why"}],"notes":[..]}`; an alert exits 1. The table is the one built into
+azlin-tax (`data/jurisdictions.toml`) unless `[jurisdictions] path` names another. A region (US state,
+Canadian province) whose sales' regions are not recorded counts all of its country's sales as an upper
+bound: `ok` with a note "at most ..." while that stays under half, else `unknown`.
+`evidence_fields` (with `--code`): what the checkout would need beyond the country, all optional.
 
 ---
 
@@ -1113,6 +1202,13 @@ Each answers with the action document; `details` and `result` per command:
 | `secrets anchor [<node>]` / `--all` | `{"generation","key_id","nodes":[{"node","admin_url","token"}]}` | `{"nodes":[{"node","anchored":bool,"error"}],"rows_signed":n,"rows_left":n,"token_rows":{"families","recovery_keys","adopted","left"}}` (every row the nodes act on is signed by the generation first, and the token server's rows MAC'd again, AZLINSEC17; `rows_left` / `token_rows.left`: rows without a valid signature / MAC, left as they are and refused); a node not anchored is a finding (exit 1) |
 | `payments accept <id> [--note ..]` | `{"id","checkout_id","kind","amount_cents","action"}` | `{"action"}` |
 | `finance post` | `{"pending"}` | `{"posted"}` |
+| `finance invoice add --supplier S --number N --day D --net EUR [--vat EUR] [--treatment T] [--category C] [--from D --to D] [--asset ID] [--paid D] [--note ..]` | `{"invoice":<invoice>}` (a known supplier fills the treatment and category; warnings: what looks wrong, the supplier's note) | `{"seq","hash"}` |
+| `finance invoice storno <seq> --reason R` | `{"cancels","reason"}` | `{"seq"}` |
+| `finance invoice paid <seq> --day D` | `{}` | `{"seq"}` |
+| `finance book --day D --debit A --credit A --amount EUR --doc X --text T [--tax none|input-19|input-7|output-19|output-7]` | `{"booking","lines":[{"account","debit","credit"}]}` | `{"seq"}` |
+| `finance yearend --post [--year Y]` | `{"net_income_cents","closing":[<booking>]}` (refused before the year is over, when closed already, or with assets in error) | `{"seq"}` |
+| `finance submit ustva <period> [--corrected] / ebilanz <year> [--certificate FILE] [--test]` | `{"checks":[..],"eric":{"ok","validation","server"},"bytes"}` (ERiC's check; a build without the `eric` feature says what is missing) | `{"answer":{"ok","validation","server"}}`; a real transfer is recorded as filed |
+| `finance settings ... [--register CC:rate]` | `{"settings":{"registered:GB":"200"}}` | as before |
 | `finance filed <kind> <period> [--reference ..] [--paid D] [--note ..]` | `{"kind","period","reference","paid_day","journal_seq_to","figures"}` | `{"id"}` |
 | `finance settings [--oss-since D] [--taxation ist\|soll] [--sell CC] [--block CC]` | `{"settings":{"oss_since":"2026-11-01","policy:GB":"block"}}` | `{"set"}` |
 | `payments stop-mandate <id>` | `{"id","checkout_id","mandate_ref","checkouts":n,"tokens_issued":n}` | `{"action","mandate_ref"}` |

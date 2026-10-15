@@ -1,7 +1,12 @@
 //! The filing calendar (TAX-PLAN.md §9): the UStVA on the 10th after its period (a month later
 //! with the Dauerfristverlängerung), moved to the next working day (§ 108 (3) AO); the OSS return
 //! and its payment at the end of the month after the quarter, never moved; the ZM on the 25th day
-//! after the quarter; the annual VAT return on 31 July of the following year.
+//! after the quarter; the annual VAT return on 31 July of the following year. For a company also
+//! the year's statements: drawn up within six months (§ 264 (1) Satz 4 HGB, a small company),
+//! adopted by the shareholders within eleven (§ 42a (2) GmbHG), deposited within twelve (§ 325
+//! (1a) HGB), the corporate and trade tax returns with the E-Bilanz by 31 July (§ 149 (2) AO, when
+//! filed without an advisor), and once, right after founding, the Transparenzregister entry (§ 20
+//! GwG).
 
 use serde::Serialize;
 
@@ -15,6 +20,18 @@ pub enum Filing {
     Oss,
     Zm,
     AnnualVat,
+    /// The corporate tax return (KSt 1) with the E-Bilanz.
+    CorporateTax,
+    /// The trade tax return (GewSt 1 A).
+    TradeTax,
+    /// Drawing up the annual statements.
+    AnnualStatements,
+    /// The shareholders adopt them (Feststellung).
+    Adoption,
+    /// Depositing them with the Unternehmensregister (Hinterlegung).
+    Deposit,
+    /// The one-time entry of the beneficial owners in the Transparenzregister.
+    Transparency,
 }
 
 /// One deadline.
@@ -40,6 +57,38 @@ pub struct FilingSettings {
     pub oss: bool,
     /// Reverse-charge sales to EU businesses happen (the ZM).
     pub zm: bool,
+    /// A company (UG, GmbH): the annual statements, their deposit, the corporate and trade tax.
+    pub company: bool,
+    /// The day the company was registered: the Transparenzregister entry follows at once.
+    pub founded: Option<Day>,
+}
+
+/// How soon a deadline is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Urgency {
+    /// More than two weeks away.
+    Upcoming,
+    /// Within two weeks, or today.
+    Soon,
+    /// Past.
+    Overdue,
+}
+
+/// The days before a deadline its reminder turns urgent.
+pub const SOON_DAYS: i64 = 14;
+
+/// How urgent a deadline on `due` is on `today`.
+#[must_use]
+pub fn urgency(today: Day, due: Day) -> Urgency {
+    let left = due.0 - today.0;
+    if left < 0 {
+        Urgency::Overdue
+    } else if left <= SOON_DAYS {
+        Urgency::Soon
+    } else {
+        Urgency::Upcoming
+    }
 }
 
 /// The UStVA of `period` (a month or a quarter): `(due, moved)`.
@@ -125,6 +174,27 @@ pub fn upcoming(today: Day, s: &FilingSettings) -> Vec<Deadline> {
     for year in today.year() - 1..=today.year() + 1 {
         let p = Period::Year(year);
         add(Filing::AnnualVat, p, annual_vat_due(year), NOTE_ANNUAL);
+        // a company's years start with its founding
+        let existed = s.founded.is_none_or(|f| year >= f.year());
+        if s.company && existed {
+            let returns = annual_vat_due(year);
+            add(Filing::CorporateTax, p, returns, NOTE_CORPORATE);
+            add(Filing::TradeTax, p, returns, NOTE_TRADE);
+            let fixed = |m: u32, d: u32| (Day::from_ymd(year + 1, m, d), false);
+            add(Filing::AnnualStatements, p, fixed(6, 30), NOTE_STATEMENTS);
+            add(Filing::Adoption, p, fixed(11, 30), NOTE_ADOPTION);
+            add(Filing::Deposit, p, fixed(12, 31), NOTE_DEPOSIT);
+        }
+    }
+    // the entry stays on the list, overdue or not, until it is recorded as done
+    if let Some(founded) = s.founded.filter(|_| s.company) {
+        out.push(Deadline {
+            filing: Filing::Transparency,
+            period: Period::Year(founded.year()),
+            due: founded.plus(14),
+            moved: false,
+            note: NOTE_TRANSPARENCY,
+        });
     }
     out.sort_by_key(|d| (d.due, d.filing));
     out
@@ -136,7 +206,20 @@ const NOTE_OSS: &str =
     "BZSt online portal: upload the OSS CSV and submit; transfer the total with \
                         the return's reference number so that it arrives by this day";
 const NOTE_ZM: &str = "BZSt online portal: the Zusammenfassende Meldung with the ZM lines";
-const NOTE_ANNUAL: &str = "the annual VAT return: the tax advisor, or Mein ELSTER";
+const NOTE_ANNUAL: &str =
+    "the annual VAT return: azctl prepares the figures, Mein ELSTER or ERiC sends them";
+const NOTE_CORPORATE: &str =
+    "the corporate tax return (KSt 1) and the E-Bilanz: azctl prepares both; ERiC or Mein ELSTER";
+const NOTE_TRADE: &str = "the trade tax return (GewSt 1 A): azctl prepares the figures";
+const NOTE_STATEMENTS: &str =
+    "draw up the annual statements: `azctl finance yearend --post` closes the books";
+const NOTE_ADOPTION: &str =
+    "the shareholders adopt the statements (a dated resolution) and decide the use of the result";
+const NOTE_DEPOSIT: &str =
+    "deposit the balance sheet with the Unternehmensregister (`azctl finance deposit`)";
+const NOTE_TRANSPARENCY: &str =
+    "enter the beneficial owners in the Transparenzregister (transparenzregister.de), then \
+     record it as done";
 
 #[cfg(test)]
 #[path = "tests/deadlines_tests.rs"]

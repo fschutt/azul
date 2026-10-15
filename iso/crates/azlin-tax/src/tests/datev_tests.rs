@@ -161,3 +161,134 @@ fn text_goes_out_in_windows_1252() {
     assert_eq!(beleg1("a;b\"c/d"), "abc/d");
     assert_eq!(beleg1(&"x".repeat(40)).len(), 36);
 }
+
+fn booking(debit: &str, credit: &str, amount: Cents, tax: Tax) -> Booking {
+    Booking {
+        day: d("2026-10-01"),
+        doc: "WS-2026/1001".into(),
+        text: "Rack Rental B.V. rent October".into(),
+        debit: debit.into(),
+        credit: credit.into(),
+        amount,
+        tax,
+        source: "invoice:7".into(),
+    }
+}
+
+#[test]
+fn a_reverse_charged_rent_on_the_automatic_account_takes_no_key() {
+    let s = DatevSettings::skr04();
+    let row = booking_row(
+        &booking(
+            "5923",
+            "1800",
+            51_400,
+            Tax::ReverseCharge { foreign: false },
+        ),
+        &s,
+    );
+    let f = fields(&row);
+    assert_eq!(f.len(), 125);
+    assert_eq!(&f[0..3], ["514,00", "\"S\"", "\"EUR\""]);
+    assert_eq!(f[6..11].join(";"), "5923;1800;\"\";0110;\"WS-2026/1001\"");
+    assert_eq!(f[13], "\"Rack Rental B.V. rent October\"");
+}
+
+#[test]
+fn bookings_on_ordinary_accounts_carry_datevs_tax_keys() {
+    let s = DatevSettings::skr04();
+    let key = |debit: &str, credit: &str, tax: Tax| {
+        let row = booking_row(&booking(debit, credit, 1_190, tax), &s);
+        fields(&row)[8].to_string()
+    };
+    // a domain with German VAT: 9 (19 % input VAT)
+    let input = Tax::InputVat {
+        rate_permille: 190,
+        vat: 190,
+    };
+    assert_eq!(key("6810", "1800", input.clone()), "\"9\"");
+    // the same on the automatic purchased-services account: none
+    assert_eq!(key("5906", "1800", input), "\"\"");
+    // a licence from an EU business on an ordinary account: 94 (§ 13b)
+    assert_eq!(
+        key("6837", "1800", Tax::ReverseCharge { foreign: false }),
+        "\"94\""
+    );
+    // disks from an EU shop onto the asset account: 19 (intra-EU acquisition)
+    assert_eq!(key("0690", "1800", Tax::EuAcquisition), "\"19\"");
+    // the sale of a used server on the automatic revenue account: none
+    let out = Tax::OutputVat {
+        rate_permille: 190,
+        vat: 190,
+    };
+    assert_eq!(key("1800", "6885", out), "\"\"");
+    assert_eq!(key("6220", "0690", Tax::None), "\"\"");
+}
+
+#[test]
+fn a_negative_booking_goes_out_on_the_credit_side() {
+    let s = DatevSettings::skr04();
+    let row = booking_row(
+        &booking(
+            "5923",
+            "1800",
+            -51_400,
+            Tax::ReverseCharge { foreign: false },
+        ),
+        &s,
+    );
+    assert_eq!(&fields(&row)[0..2], ["514,00", "\"H\""]);
+}
+
+#[test]
+fn the_whole_books_go_out_in_one_batch_of_their_fiscal_year() {
+    let s = DatevSettings::skr04();
+    let all = vec![
+        booking(
+            "5923",
+            "1800",
+            51_400,
+            Tax::ReverseCharge { foreign: false },
+        ),
+        booking("6220", "0690", 120_000, Tax::None),
+    ];
+    let text =
+        bookings_batch(&all, &s, d("2026-01-01"), d("2026-12-31"), CREATED).expect("a batch");
+    assert_eq!(text.split("\r\n").filter(|l| !l.is_empty()).count(), 2 + 2);
+    assert!(bookings_batch(&all, &s, d("2026-12-01"), d("2027-01-31"), CREATED).is_err());
+}
+
+#[test]
+fn a_sale_with_foreign_vat_goes_out_as_its_net_and_its_vat() {
+    let s = DatevSettings::skr04();
+    let b = Booking {
+        day: d("2026-10-05"),
+        doc: "ckGB".into(),
+        text: "Azlin Storage 1TB GB".into(),
+        debit: "1460".into(),
+        credit: "4338".into(),
+        amount: 1_200,
+        tax: Tax::Foreign {
+            country: crate::country::Country::parse("GB").expect("GB"),
+            rate_permille: 200,
+            vat: 200,
+        },
+        source: "sale:9".into(),
+    };
+    let text =
+        bookings_batch(&[b], &s, d("2026-01-01"), d("2026-12-31"), CREATED).expect("a batch");
+    let rows: Vec<&str> = text
+        .split("\r\n")
+        .filter(|l| !l.is_empty())
+        .skip(2)
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        &fields(rows[0])[0..8],
+        ["10,00", "\"S\"", "\"EUR\"", "", "", "", "1460", "4338"]
+    );
+    assert_eq!(
+        &fields(rows[1])[0..8],
+        ["2,00", "\"S\"", "\"EUR\"", "", "", "", "1460", "3500"]
+    );
+}

@@ -9,7 +9,9 @@ in a log), and the script checks that
     2. every page renders its documents (Overview with a block's live figures, Connections,
        Capacity & orders with Hetzner's servers, Logs, Disks, Network, Self-test, Keys & secrets,
        Customers - a report read -, Releases, Finance - the returns, `finance filed oss` after
-       Confirm, the projection -, Settings), and Refresh fetches again; the Logs
+       Confirm, the projection, the cost calculator's flags, the year-end of the year typed, the
+       E-Bilanz written, "Close the year" planned and declined, the jurisdictions abroad and one
+       code's checklist -, Settings), and Refresh fetches again; the Logs
        table sorts by a header click (Kind, Z to A), and a refresh that brings a new event shows
        it in its place in that order;
     3. an error document renders with its hint (`secrets list`: not_configured);
@@ -917,6 +919,52 @@ def fake_body(args, logs, out):
         must_show(app, "paddle", "Revenue against costs")
         app.screenshot(os.path.join(out, "14d-finance-projection.png"))
         app.log("finance: figures, returns, a filing after Confirm, the projection")
+        # the costs and assets: the calculator's fields become `finance costs --model` flags
+        app.click_within(P + "finance-tab", "Costs & assets")
+        app.until("the cost model", lambda: count(app, "LOADED finance-model", "finance") > 0)
+        app.frame(2)
+        must_show(app, "Break-even", "73 paying users", "Asset register 2026")
+        replace_text(app, "calc-customers", "120")
+        app.click(selector=P + "fin-calc")
+        app.until("the calculator's flags",
+                  lambda: called(fake_log, "finance", "costs", "--model", "--customers", "120"))
+        app.frame(2)
+        app.screenshot(os.path.join(out, "14e-finance-costs.png"))
+        # the books: the year typed, the E-Bilanz written, the close planned and declined
+        app.click_within(P + "finance-tab", "Books")
+        app.until("the year-end", lambda: count(app, "LOADED finance-yearend", "finance") > 0)
+        replace_text(app, "fin-books-year", "2026")
+        app.click(selector=P + "fin-books-show")
+        app.until("the year 2026", lambda: called(fake_log, "finance", "yearend", "--year", "2026"))
+        app.frame(2)
+        must_show(app, "Year-end 2026", "Nicht durch Eigenkapital gedeckter Fehlbetrag",
+                  "49 (3) GmbHG", "all 14 records verify")
+        app.click(selector=P + "fin-ebilanz")
+        app.until("the E-Bilanz", lambda: called(fake_log, "finance", "ebilanz", "--year", "2026"))
+        app.frame(2)
+        must_show(app, "ebilanz-2026.xml")
+        app.screenshot(os.path.join(out, "14f-finance-books.png"))
+        window = next_plan_window(app, "finance yearend",
+                                  lambda: app.click(selector=P + "fin-close"))
+        app.click_exact("Cancel", window=window)
+        app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "finance yearend")
+        closed = called(fake_log, "finance", "yearend", "--post")
+        if not closed or any("--yes" in c for c in closed):
+            raise Failure("finance yearend --post: expected only a plan, got %s" % closed)
+        # abroad: the jurisdictions that matter, then one code's checklist
+        app.click_within(P + "finance-tab", "Abroad")
+        app.until("the jurisdictions",
+                  lambda: count(app, "LOADED finance-jurisdictions", "finance") > 0)
+        app.frame(2)
+        must_show(app, "United Kingdom", "register now", "blocked (sanctions)")
+        replace_text(app, "fin-code", "gb")
+        app.click(selector=P + "fin-code-show")
+        app.until("GB's checklist",
+                  lambda: called(fake_log, "finance", "jurisdictions", "--code", "GB"))
+        app.frame(2)
+        must_show(app, "GB: registration and filing", "MTD")
+        app.screenshot(os.path.join(out, "14g-finance-abroad.png"))
+        app.log("finance: the calculator, the books of 2026, the close declined, abroad")
         page(app, "settings", "LOADED dev-status")
         must_show(app, "libsql://127.0.0.1:8080?tls=0", FAKE)
         app.screenshot(os.path.join(out, "15-settings.png"))

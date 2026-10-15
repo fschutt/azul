@@ -11,6 +11,8 @@ description = "Azlin's own VAT: evidence, rates, the journal, returns, the DATEV
 [dependencies]
 serde = { workspace = true }
 sha2 = { workspace = true }
+# the jurisdictions table (data/jurisdictions.toml) is TOML; the crate builds for wasm32 with it
+toml = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

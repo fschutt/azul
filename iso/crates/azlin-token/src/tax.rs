@@ -25,6 +25,9 @@ pub const OSS_SINCE: &str = "oss_since";
 
 /// The settings key prefix of a country's checkout policy (`policy:CH` = `sell` | `block`).
 pub const POLICY_PREFIX: &str = "policy:";
+/// `registered:<CC>` = the rate per mille: a jurisdiction outside the EU we are registered in,
+/// whose VAT the checkout charges inside the price (`azlin_tax::jurisdictions`).
+pub const REGISTERED_PREFIX: &str = "registered:";
 
 /// The journal's columns, in the order [`entry_args`] fills them.
 pub const JOURNAL_COLUMNS: [&str; 25] = [
@@ -175,9 +178,12 @@ pub fn year_bounds(year: i64) -> (i64, i64) {
     (Day::from_ymd(year, 1, 1).0, Day::from_ymd(year + 1, 1, 1).0)
 }
 
-/// A country's checkout policy: the setting's value (`sell` | `block`), else the launch default
-/// (TAX-PLAN.md §8).
+/// A country's checkout policy: blocked under sanctions whatever the setting, else the setting's
+/// value (`sell` | `block`), else selling.
 pub fn policy_from(setting: Option<&str>, country: Country) -> Policy {
+    if azlin_tax::jurisdictions::sanctioned(country.as_str()) {
+        return Policy::Block;
+    }
     match setting.map(str::trim) {
         Some("sell") => Policy::Sell,
         Some("block") => Policy::Block,
@@ -233,6 +239,22 @@ async fn year_totals<H: HttpPost>(db: &Client<H>, year: i64) -> Result<YearTotal
     })
 }
 
+/// The jurisdictions outside the EU we are registered in, with their rates (`registered:<CC>`).
+pub async fn registrations<H: HttpPost>(db: &Client<H>) -> Result<Vec<(Country, u32)>, HranaError> {
+    let sql = "select key, value from tax_settings where key like 'registered:%'";
+    let rows = query(db, sql, vec![]).await?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| {
+            let key = r.str("key");
+            let country = Country::parse(key.strip_prefix(REGISTERED_PREFIX)?)?;
+            let rate = r.str("value").trim().parse::<u32>().ok()?;
+            // a rate of 0 is how a registration ends
+            (rate > 0).then_some((country, rate))
+        })
+        .collect())
+}
+
 /// What a booking on `day` depends on: the OSS's first day and the year's totals.
 pub async fn context<H: HttpPost>(db: &Client<H>, day: Day) -> Result<Context, HranaError> {
     let oss_since = setting(db, OSS_SINCE).await?.and_then(|v| Day::parse(&v));
@@ -276,12 +298,20 @@ pub async fn provisional<H: HttpPost>(
         evidence,
         business_vat_id: business_vat_id.map(String::from),
     };
-    let entry = booking::book_sale(&input, &ctx);
-    if entry.scheme == Scheme::NonEu {
+    let registered = registrations(db).await.map_err(db_err)?;
+    let entry = booking::book_sale_with(&input, &ctx, &registered);
+    if matches!(entry.scheme, Scheme::NonEu | Scheme::Registered) {
         let key = format!("{POLICY_PREFIX}{}", entry.country);
         let set = setting(db, &key).await.map_err(db_err)?;
         if policy_from(set.as_deref(), entry.country) == Policy::Block {
-            let why = format!("Azlin Storage is not sold to {} yet", entry.country);
+            let why = if azlin_tax::jurisdictions::sanctioned(entry.country.as_str()) {
+                format!(
+                    "Azlin Storage cannot be sold to {} (EU sanctions)",
+                    entry.country
+                )
+            } else {
+                format!("Azlin Storage is not sold to {} yet", entry.country)
+            };
             return Err(Response::error(403, "blocked_country", why));
         }
     }
@@ -376,6 +406,7 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
         .first()
         .map_or((0, GENESIS.to_string()), |r| (r.i64("seq"), r.str("hash")));
     let oss_since = setting(db, OSS_SINCE).await?.and_then(|v| Day::parse(&v));
+    let registered = registrations(db).await?;
     let mut totals: BTreeMap<i64, YearTotals> = BTreeMap::new();
     let booked_day = Day::from_unix(now).0;
     let insert = insert_sql();
@@ -391,12 +422,15 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
             totals: totals[&year],
         };
         let draft = if ev.str("kind") == "paid" {
-            booking::book_sale(&sale_input(db, ev, day).await?, &ctx)
+            booking::book_sale_with(&sale_input(db, ev, day).await?, &ctx, &registered)
         } else {
             let sale = match last_sale(db, &ev.str("checkout_id")).await? {
                 Some(sale) => sale,
                 // a sale from before the journal existed: reversed as it would have been booked
-                None => booking::book_sale(&sale_input(db, ev, day).await?, &ctx),
+                None => {
+                    let input = sale_input(db, ev, day).await?;
+                    booking::book_sale_with(&input, &ctx, &registered)
+                }
             };
             let (amount, event) = (ev.i64("amount_cents"), Some(ev.i64("id")));
             booking::book_reversal(&sale, day, amount, event, ev.opt_str("provider_ref"))

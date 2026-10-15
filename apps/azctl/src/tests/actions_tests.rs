@@ -220,6 +220,7 @@ fn every_action_has_its_command_path() {
         (ActionKind::SecretsAnchor, "secrets anchor"),
         (ActionKind::FinanceFiled, "finance filed"),
         (ActionKind::FinancePost, "finance post"),
+        (ActionKind::FinanceYearend, "finance yearend"),
         (ActionKind::CashActivate, "payments cash activate"),
         (ActionKind::CashReject, "payments cash reject"),
         (ActionKind::DrivesBan, "drives ban"),
@@ -336,6 +337,22 @@ fn a_return_is_recorded_as_filed_with_its_period_and_reference() {
     assert_eq!(post.kind, ActionKind::FinancePost);
     assert_eq!(post.plan_args(), v(&["finance", "post", "--dry-run"]));
     assert!(!post.long_running());
+}
+
+#[test]
+fn closing_a_year_is_planned_with_its_year() {
+    let close = finance_yearend(" 2026 ").expect("valid");
+    assert_eq!(close.kind, ActionKind::FinanceYearend);
+    assert_eq!(
+        close.plan_args(),
+        v(&["finance", "yearend", "--post", "--year", "2026", "--dry-run"])
+    );
+    assert_eq!(
+        close.run_args(),
+        v(&["finance", "yearend", "--post", "--year", "2026", "--yes"])
+    );
+    assert!(finance_yearend("26").is_err());
+    assert!(finance_yearend("").is_err());
 }
 
 #[test]

@@ -48,6 +48,16 @@ create table if not exists tax_filings (         -- what was filed (§9), with t
   note text);
 create trigger if not exists tax_filings_no_delete before delete on tax_filings begin select raise(abort, 'tax_filings are kept for 10 years'); end;
 create table if not exists tax_settings (        -- the operator's choices the token server reads (§13)
-  key text primary key,                            -- oss_since | taxation | ustva | extension | policy:<CC>
+  key text primary key,                            -- oss_since | taxation | ustva | extension | policy:<CC> | registered:<CC>
   value text not null,
   day integer not null);                           -- when it was set
+create table if not exists books_journal (       -- the books beside the sales: purchase invoices, their stornos and payments, manual bookings, closed years
+  seq integer primary key,                         -- 1, 2, 3 ... without gaps
+  day integer not null,                            -- the voucher's day
+  kind text not null,                              -- invoice | storno | payment | manual | closing
+  body text not null,                              -- the record as JSON (azlin-tax books); hashed byte for byte
+  prev_hash text not null,
+  hash text not null unique);                      -- SHA-256 over prev_hash and the record (azlin-tax books::Record)
+create index if not exists books_journal_kind on books_journal(kind, day);
+create trigger if not exists books_journal_no_update before update on books_journal begin select raise(abort, 'books_journal is append-only (GoBD): record a storno or a correction instead'); end;
+create trigger if not exists books_journal_no_delete before delete on books_journal begin select raise(abort, 'books_journal is append-only (GoBD): record a storno or a correction instead'); end;

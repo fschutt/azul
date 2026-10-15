@@ -113,19 +113,34 @@ fn a_year_runs_from_its_first_day_to_the_next_years() {
 #[test]
 fn a_countrys_setting_overrides_the_launch_default() {
     assert_eq!(policy_from(None, c("CH")), Policy::Sell);
-    assert_eq!(policy_from(None, c("GB")), Policy::Block);
+    assert_eq!(
+        policy_from(None, c("GB")),
+        Policy::Sell,
+        "no country is blocked by default"
+    );
     assert_eq!(policy_from(Some("sell"), c("GB")), Policy::Sell);
     assert_eq!(policy_from(Some("block"), c("CH")), Policy::Block);
     assert_eq!(policy_from(Some("nonsense"), c("CH")), Policy::Sell);
 }
 
 #[test]
+fn sanctioned_destinations_stay_blocked_whatever_the_setting() {
+    assert_eq!(policy_from(None, c("RU")), Policy::Block);
+    assert_eq!(policy_from(Some("sell"), c("BY")), Policy::Block);
+    assert_eq!(policy_from(None, c("KP")), Policy::Block);
+    // the EU Blocking Statute: no embargo of Iran or Cuba here
+    assert_eq!(policy_from(None, c("IR")), Policy::Sell);
+    assert_eq!(policy_from(None, c("CU")), Policy::Sell);
+}
+
+#[test]
 fn the_tax_schema_splits_into_whole_statements_with_its_triggers_intact() {
     let stmts = azlin_proto::hrana::split_sql(TAX_SQL);
     let created = |what: &str| stmts.iter().filter(|s| s.starts_with(what)).count();
-    assert_eq!(created("create table if not exists"), 4);
-    assert_eq!(created("create trigger if not exists"), 3);
-    assert_eq!(stmts.len(), 4 + 3 + 3, "and three indexes");
+    // the sales' tables and the books' journal
+    assert_eq!(created("create table if not exists"), 5);
+    assert_eq!(created("create trigger if not exists"), 5);
+    assert_eq!(stmts.len(), 5 + 5 + 4, "and four indexes");
     for s in stmts.iter().filter(|s| s.starts_with("create trigger")) {
         assert!(s.ends_with("end"), "{s}");
         assert!(s.contains("raise(abort"), "{s}");

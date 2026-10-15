@@ -1873,8 +1873,10 @@ Options:
 
 ### `azctl finance`
 
-Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return, the DATEV export, the
-evidence, the rates, the deadlines, the costs, a projection
+The books of the UG and its taxes (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return and
+the ZM, the purchase invoices and the asset register, the SKR 04 ledger, the year-end and the
+E-Bilanz, the annual returns, the deposit, the exports, the jurisdictions outside the EU, the
+deadlines, the costs and the cost model, a projection
 
 ```
 azctl finance [OPTIONS] <COMMAND>
@@ -1888,11 +1890,23 @@ Commands:
   evidence   Sales whose country evidence needs a look, conflicts, sales in blocked countries
   rates      The rates table, the changes to come, the sales straddling one
   deadlines  The filing calendar with the amounts to pay
-  costs      The monthly costs: the Hetzner servers from Robot and Cloud, the rest from finance.toml
-  project    The revenue-vs-cost projection, and the same months through a merchant of record
-  post       Book the payment events the token server has not posted yet
-  filed      Record a return as filed, with its figures (ustva | oss | zm | ust_annual)
-  settings   The tax settings: the OSS registration's first day, Ist or Soll, countries sold or blocked
+  costs          The monthly costs: the Hetzner servers, finance.toml's items, the month's actual costs from the books per stored TB and per customer; with --model the cost model's break-even and runway
+  assets         The asset register (Anlagenverzeichnis) of a year: cost, write-off, book values, disposals
+  invoice        Purchase invoices in the books journal (append-only)
+  book           A manual booking (capital paid in, a payout reaching the bank, a tax prepayment)
+  ledger         The SKR 04 trial balance of a year and the books journal's chain check
+  yearend        The year-end: balance sheet, income statement, corporate and trade tax, the UG reserve; --post books the provisions and freezes the year
+  ebilanz        The E-Bilanz as XBRL (taxonomy 6.9), with the dry run's checks
+  annual         The annual returns' figures: VAT (USt 2 A), corporate tax (KSt 1), trade tax (GewSt 1 A)
+  deposit        The balance sheet to deposit with the Unternehmensregister (micro company)
+  export         The year's books as files: bookings, asset register, invoices (CSV) and the DATEV batch
+  zm             The ZM of a quarter (YYYY-Qn) and ELSTER's CSV import
+  jurisdictions  Where our sales outside the EU stand against each country's and US state's own tax: the counters, the alerts, a jurisdiction's registration checklist
+  submit         Send a filing to ELSTER through ERiC (a build with the `eric` feature); --dry-run lets ERiC check it only
+  project        The revenue-vs-cost projection, and the same months through a merchant of record
+  post           Book the payment events the token server has not posted yet
+  filed          Record a filing as done, with its figures (ustva | oss | zm | ust_annual | kst | gewst | ebilanz | statements | adoption | deposit | transparency)
+  settings       The tax settings: the OSS registration's first day, Ist or Soll, countries sold or blocked
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -1901,8 +1915,25 @@ Options:
   -h, --help       Print help
 ```
 
-- `finance ustva <period> [--input-vat EUR] [--special-prepayment EUR]`: Kz 81 / 45 / 21 / 66 /
-  39 / 83 to type into Mein ELSTER (azctl never submits, TAX-PLAN.md §10).
+- `finance ustva <period> [--input-vat EUR] [--special-prepayment EUR] [--xml FILE] [--corrected]`:
+  the Kennzahlen with the purchase side from the books' invoices, the dry run's checks (an error
+  exits 1), and with `--xml` ELSTER's XML for Mein ELSTER's upload or `finance submit`.
+- `finance invoice add --supplier S --number N --day D --net EUR ...`, `finance invoice storno
+  <seq> --reason R`, `finance invoice paid <seq> --day D`, `finance book ...`: records in the
+  append-only books journal; a mistake is a storno or an opposite booking, never an edit.
+- `finance assets`, `finance ledger`, `finance yearend [--post]`, `finance annual`: the register,
+  the trial balance, the statements and taxes, the annual returns' lines; `--post` closes a year.
+- `finance ebilanz --out FILE [--elster FILE]`, `finance deposit --out FILE`, `finance export --out
+  DIR`, `finance zm <quarter> [--csv FILE]`: the files to file or to hand over.
+- `finance submit ustva <period> | ebilanz <year> [--certificate FILE] [--test] [--dry-run]`:
+  ERiC's check and the signed transfer (the certificate's PIN asked at the send, never stored;
+  needs the `eric` feature, the company's Hersteller-ID and ERiC itself, notes/USER-TODO.md).
+- `finance jurisdictions [--code CC] [--fx-ecb]`: the 200 jurisdictions of the table built into
+  azlin-tax (TAX-COUNTRIES.md); an alert (register now) exits 1; `finance settings --register
+  CC:rate` then charges that tax at checkout. Checkout refuses only the sanctioned destinations
+  (Russia, Belarus, North Korea; Crimea and Sevastopol once the region is known), whatever
+  `--sell` says. `--code` lists the registration steps and the optional evidence the checkout
+  would need there (a US state, a Canadian province, a postal code for local rates).
 - `finance oss <quarter> [--csv FILE]`: the return's lines, corrections and total; `--csv` writes
   the BZSt portal's import file (exit 1 when a correction lacks the figures filed before).
 - `finance datev --from YYYY-MM-DD --to YYYY-MM-DD --out FILE`: Windows-1252, the accounts and
@@ -1912,8 +1943,8 @@ Options:
 - `finance project [--months N] [--start N] [--new N] [--growth %] [--churn %] [--yearly %]
   [--fill %] [--vat %]`: overrides `finance.toml` `[project]`.
 - `finance post`, `finance filed <kind> <period> [--reference R] [--paid D] [--note ..]`,
-  `finance settings [--oss-since D] [--taxation ist|soll] [--sell CC] [--block CC]`: actions
-  (`--dry-run` plans, `--yes` runs; a member state can never be blocked).
+  `finance settings [--oss-since D] [--taxation ist|soll] [--sell CC] [--block CC] [--register
+  CC:rate]`: actions (`--dry-run` plans, `--yes` runs; a member state can never be blocked).
 
 ### `azctl authority`
 
