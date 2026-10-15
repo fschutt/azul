@@ -388,6 +388,7 @@ mod tests {
             firewall: Default::default(),
             vswitch: None,
             map: Default::default(),
+            meta: Default::default(),
         };
         let p = dir.join("node.toml");
         std::fs::write(&p, n.to_toml()).unwrap();

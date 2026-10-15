@@ -234,6 +234,7 @@ mod tests {
             firewall: Default::default(),
             vswitch: None,
             map: Default::default(),
+            meta: Default::default(),
         };
         let req = persist_request("eyJnew");
         assert!(!req.id.is_empty());

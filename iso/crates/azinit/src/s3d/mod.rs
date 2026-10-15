@@ -104,6 +104,9 @@ pub enum NodeError {
     /// A request body sent nothing for [`s3::BODY_IDLE_SECS`].
     #[error("the request body stopped")]
     BodyTimeout,
+    /// The bucket's quota has no room for the upload (its session could not hold the bytes).
+    #[error("quota exceeded")]
+    QuotaExceeded,
 }
 
 /// Everything one s3d holds, shared by its tasks and requests.
@@ -176,6 +179,16 @@ pub struct Node {
     /// The shard disks and the map view the shard RPCs answer with. Set once the cluster map names
     /// this server's disks; until then the shard RPCs answer 503.
     pub shards: OnceLock<Arc<cluster::shards::ShardService>>,
+    /// The newest verified cluster map, prepared for placing and for checking receipts (the
+    /// leader checks placed commits with it even without disks of its own).
+    pub maps: Arc<placed::MapCache>,
+    /// Placed storage, set with `shards`: writes and reads of placed chunks go through it; until
+    /// it is set, writes take the block path.
+    pub placed: OnceLock<Arc<placed::PlacedCtx>>,
+    /// The Raft log's copies, for `/admin/status` (openraft holds the same store).
+    pub meta_log: meta::LogStore,
+    /// Where the metadata group's files are.
+    pub meta_paths: placed::MetaPaths,
 }
 
 impl Node {
@@ -340,9 +353,21 @@ impl Node {
             _ => None,
         };
         req.stamp(now());
+        // a placed commit counts only with receipts that save every chunk under the newest map
+        placed::check_proof(self, &mut req)?;
         let st = self.control.get();
         match &mut req {
             RaftRequest::Put {
+                bucket,
+                quota_bytes,
+                ..
+            }
+            | RaftRequest::Commit {
+                bucket,
+                quota_bytes,
+                ..
+            }
+            | RaftRequest::SessionOpen {
                 bucket,
                 quota_bytes,
                 ..
@@ -1159,18 +1184,27 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         _ => None,
     };
 
-    // raft; a node without a Raft log yet is a newcomer in its slot (it audits before serving)
-    let meta_dir = dirs[0].join("meta");
-    let fresh_log = !meta_dir.join("raft.db").exists();
-    let log = meta::LogStore::open(&meta_dir.join("raft.db"))?;
-    let sm = meta::StateMachine::open(&meta_dir.join("meta.db"), &meta_dir.join("snapshots"))?;
+    // raft; a node without a Raft log yet is a newcomer in its slot (it audits before serving).
+    // The log and meta.db live on the SSD when node.toml names one, the log mirrored on a data
+    // disk; a broken meta.db comes back from the newest verified snapshot.
+    let meta_paths = placed::meta_paths(&cfg.meta, &dirs[0]);
+    let meta_dir = meta_paths.dir.clone();
+    let mirror_log = meta_paths.mirror.as_ref().map(|m| m.join("raft.db"));
+    let fresh_log =
+        !meta_dir.join("raft.db").exists() && !mirror_log.as_ref().is_some_and(|m| m.exists());
+    let log = meta::LogStore::open_mirrored(&meta_dir.join("raft.db"), mirror_log.as_deref())?;
+    let (sm, opened) =
+        meta::StateMachine::open_checked(&meta_dir.join("meta.db"), &meta_dir.join("snapshots"))?;
+    if opened != meta::sm::MetaOpened::Kept {
+        log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
+    }
     let raft = RaftNode::start(
         node_id,
         RaftNode::config(a.fast_raft),
         raft::network::Factory {
             client: cluster_client.clone(),
         },
-        log,
+        log.clone(),
         sm.clone(),
     )
     .await
@@ -1215,6 +1249,20 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         floor_path,
         refusals: Default::default(),
         shards: OnceLock::new(),
+        maps: Arc::new(placed::MapCache::new(
+            control.map().cloned().unwrap_or_else(|| {
+                Arc::new(map::MapState::load(
+                    &cfg.map.cluster,
+                    Vec::new(),
+                    false,
+                    None,
+                ))
+            }),
+            Some(control.clone()),
+        )),
+        placed: OnceLock::new(),
+        meta_log: log,
+        meta_paths,
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -1258,6 +1306,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(coldexport::export_loop(node.clone()));
     tokio::spawn(remote::reconcile_loop(node.clone()));
     tokio::spawn(upgrade::run(node.clone()));
+    // placed storage: the shard store once the map names this server's disks; the metadata
+    // group's hourly snapshot and checks
+    tokio::spawn(placed::placed_loop(node.clone()));
+    tokio::spawn(placed::care_loop(node.clone()));
     if node.control.client().is_some() {
         tokio::spawn(node_token::token_loop(node.clone()));
     }
@@ -1356,8 +1408,16 @@ fn voters_of(nodes: &[azlin_proto::control::Node], n: u32) -> Option<BTreeMap<u6
     (n > 0 && slots.len() == n as usize && voters.len() == n as usize).then_some(voters)
 }
 
-/// The voters the control snapshot names (empty while the layout is not full).
+/// The metadata group's voters: the cluster map's `meta_voters` once it names them, else the
+/// block's node rows (empty while the layout is not full).
 fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
+    if let Some(v) = control
+        .map()
+        .and_then(|m| m.current())
+        .and_then(|c| placed::map_voters(&c.map))
+    {
+        return v;
+    }
     let st = control.get();
     let (k, m) = st.layout();
     voters_of(&st.snap.nodes, k.saturating_add(m)).unwrap_or_default()

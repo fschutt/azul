@@ -187,6 +187,9 @@ pub fn read_order(chunk: &ChunkRef, layout: Layout, my: usize) -> Result<Vec<usi
 /// Reads one chunk's bytes: data pieces first (local piece first), parity when one is missing.
 /// A piece that is corrupt or missing is queued for repair.
 pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeError> {
+    if chunk.is_placed() {
+        return super::placed::read_part(node, chunk, 0, chunk.len as usize).await;
+    }
     if super::remote::is_remote(chunk) {
         return super::remote::get_chunk(node, chunk).await;
     }
@@ -243,9 +246,9 @@ pub async fn read_chunk(node: &Node, chunk: &ChunkRef) -> Result<Bytes, NodeErro
 
 /// Rebuilds the piece for `slot` from the other pieces (for repair).
 pub async fn rebuild_piece(node: &Node, chunk: &ChunkRef, slot: u32) -> Result<Bytes, NodeError> {
-    if super::remote::is_remote(chunk) {
+    if super::remote::is_remote(chunk) || chunk.is_placed() {
         return Err(NodeError::Unavailable(
-            "remote chunks are not repaired locally".into(),
+            "remote and placed chunks are not rebuilt by slot".into(),
         ));
     }
     let layout = node.layout();
@@ -324,6 +327,10 @@ pub fn read_stream(
                     let Some(chunk) = chunk else {
                         return Err(NodeError::Integrity);
                     };
+                    // a placed chunk reads just the range from its data shards when it can
+                    if chunk.is_placed() {
+                        return super::placed::read_part(&node, &chunk, from, len).await;
+                    }
                     let b = read_chunk(&node, &chunk).await?;
                     match from.checked_add(len) {
                         Some(to) if to <= b.len() => Ok(b.slice(from..to)),

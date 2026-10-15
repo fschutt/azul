@@ -27,9 +27,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use azlin_proto::errors::AzlinError;
-use azlin_proto::raft::{
-    ChunkRef, ObjectMeta, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS,
-};
+use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS};
 use azlin_proto::rpc::UploadMeta;
 use bytes::Bytes;
 use futures::StreamExt;
@@ -37,7 +35,7 @@ use s3s::dto::*;
 use s3s::{s3_error, S3Error, S3ErrorCode, S3Request, S3Response, S3Result, S3};
 
 use self::auth::{Caller, RequestId};
-use crate::s3d::{datapath, Node, NodeError};
+use crate::s3d::{datapath, placed, Node, NodeError};
 use crate::util::now;
 
 /// The S3 operations, as s3s calls them.
@@ -250,21 +248,21 @@ impl AzlinS3 {
     }
 
     /// The body's digests against what the client sent ([`digest_mismatch`]); a mismatch aborts
-    /// the written chunks (they become garbage).
+    /// the written body (its chunks become garbage).
     async fn check_digests(
         &self,
         cx: &Ctx,
         headers: &http::HeaderMap,
         content_md5: Option<&str>,
-        chunks: &[ChunkRef],
-        md5: &str,
-        sha: &str,
+        written: &placed::BodyWritten,
     ) -> S3Result<()> {
         let sha_header = headers
             .get("x-amz-content-sha256")
             .and_then(|v| v.to_str().ok());
-        if let Some((code, msg)) = digest_mismatch(sha_header, content_md5, md5, sha) {
-            datapath::abort_chunks(&self.node, chunks, Default::default()).await;
+        if let Some((code, msg)) =
+            digest_mismatch(sha_header, content_md5, &written.md5, &written.sha256)
+        {
+            written.abort(&self.node).await;
             return Err(errors::plain(code, msg, &cx.rid));
         }
         Ok(())
@@ -724,53 +722,43 @@ impl S3 for AzlinS3 {
                 }
             };
             let body = Self::body_stream(input.body);
-            let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
-                .await
-                .map_err(|e| self.node_err(&cx, e))?;
-            self.check_digests(
-                &cx,
-                &req.headers,
-                input.content_md5.as_deref(),
-                &chunks,
-                &md5,
-                &sha,
-            )
-            .await?;
+            let written =
+                placed::write_body(&self.node, &input.bucket, declared, body, MAX_OBJECT_SIZE)
+                    .await
+                    .map_err(|e| self.node_err(&cx, e))?;
+            self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
+                .await?;
             let meta = ObjectMeta {
                 version: 0,
-                size,
-                etag: md5,
+                size: written.size,
+                etag: written.md5.clone(),
                 content_type: input.content_type.map(|c| c.to_string()),
                 user_meta: user_meta(&input.metadata),
                 created_at: now(),
-                chunks: chunks.clone(),
+                chunks: written.chunks.clone(),
                 cache_control: input.cache_control,
                 content_disposition: input.content_disposition,
                 content_encoding: input.content_encoding,
                 deleted_at: None,
             };
-            let r = self
-                .propose(
-                    &cx,
-                    RaftRequest::Put {
-                        bucket: input.bucket.clone(),
-                        key: input.key.clone(),
-                        meta,
-                        if_match: if_match_value(input.if_match.as_ref()),
-                        if_none_match_any: none_match_any(input.if_none_match.as_ref()),
-                        quota_bytes: 0,
-                    },
-                )
-                .await;
-            let r = match r {
+            let commit = written.put_request(
+                input.bucket.clone(),
+                input.key.clone(),
+                meta,
+                if_match_value(input.if_match.as_ref()),
+                none_match_any(input.if_none_match.as_ref()),
+            );
+            let r = match self.propose(&cx, commit).await {
                 Ok(r) => r,
                 Err(e) => {
-                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+                    written.abort(&self.node).await;
                     return Err(e);
                 }
             };
-            if !matches!(r, RaftResponse::Written { .. }) {
-                datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+            // a placed commit that was not written ended its session already; a block write's
+            // pieces become garbage here
+            if !matches!(r, RaftResponse::Written { .. }) && written.session.is_none() {
+                written.abort(&self.node).await;
             }
             let (_, etag, _, size) = self.written(&cx, r)?;
             Ok(S3Response::new(PutObjectOutput {
@@ -1348,44 +1336,29 @@ impl S3 for AzlinS3 {
                 }
             };
             let body = Self::body_stream(input.body);
-            let (chunks, md5, sha, size) = datapath::write_body(&self.node, body, MAX_OBJECT_SIZE)
-                .await
-                .map_err(|e| self.node_err(&cx, e))?;
-            self.check_digests(
-                &cx,
-                &req.headers,
-                input.content_md5.as_deref(),
-                &chunks,
-                &md5,
-                &sha,
-            )
-            .await?;
+            let written =
+                placed::write_body(&self.node, &input.bucket, declared, body, MAX_OBJECT_SIZE)
+                    .await
+                    .map_err(|e| self.node_err(&cx, e))?;
+            self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
+                .await?;
             let part = azlin_proto::raft::PartMeta {
                 number: input.part_number as u32,
-                size,
-                etag: md5.clone(),
-                chunks: chunks.clone(),
+                size: written.size,
+                etag: written.md5.clone(),
+                chunks: written.chunks.clone(),
                 at: now(),
             };
-            let r = self
-                .propose(
-                    &cx,
-                    RaftRequest::PartPut {
-                        bucket: input.bucket,
-                        upload_id: input.upload_id,
-                        part,
-                    },
-                )
-                .await;
-            let r = match r {
+            let commit = written.part_request(input.bucket, input.upload_id, part);
+            let r = match self.propose(&cx, commit).await {
                 Ok(r) => r,
                 Err(e) => {
-                    datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+                    written.abort(&self.node).await;
                     return Err(e);
                 }
             };
-            if !matches!(r, RaftResponse::Written { .. }) {
-                datapath::abort_chunks(&self.node, &chunks, Default::default()).await;
+            if !matches!(r, RaftResponse::Written { .. }) && written.session.is_none() {
+                written.abort(&self.node).await;
             }
             let (_, etag, _, _) = self.written(&cx, r)?;
             Ok(S3Response::new(UploadPartOutput {

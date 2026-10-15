@@ -62,6 +62,25 @@ pub struct NodeToml {
     /// The cluster map: which cluster's maps this node reads and the operator map keys it trusts.
     #[serde(default)]
     pub map: MapToml,
+    /// Where the metadata group keeps its files: the SSD, and the mirror of its Raft log.
+    #[serde(default)]
+    pub meta: MetaToml,
+}
+
+/// node.toml's `[meta]`: the metadata group's devices. Every commit waits for the Raft log's sync,
+/// so the log belongs on an SSD with power-loss protection, and a second copy on another device
+/// means losing the SSD loses nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct MetaToml {
+    /// The SSD's mount point (`/data/azlin-meta`): the Raft log, meta.db and its snapshots go in
+    /// `meta/` under it, the data disks' indexes in `index/`. None: everything stays on the first
+    /// data disk, without a mirror (process mode, servers without an SSD).
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// Where the Raft log's mirror goes (`meta-mirror/` under it): a data disk's mount point. None
+    /// with `dir` set: the first data disk.
+    #[serde(default)]
+    pub mirror: Option<String>,
 }
 
 /// node.toml's `[map]`: where the node's trust in the cluster map starts.
@@ -379,6 +398,7 @@ mod tests {
             firewall: Firewall::default(),
             vswitch: None,
             map: Default::default(),
+            meta: Default::default(),
         };
         let s = n.to_toml();
         let back = NodeToml::parse(&s).unwrap();
@@ -429,6 +449,7 @@ mod tests {
             firewall: Firewall::default(),
             vswitch: None,
             map: Default::default(),
+            meta: Default::default(),
         };
         // a key from a newer release this one does not know
         let text = format!("future_knob = 3\n{}", n.to_toml());
@@ -479,6 +500,7 @@ mod tests {
             firewall: Firewall::default(),
             vswitch: None,
             map: Default::default(),
+            meta: Default::default(),
         };
         let text = n.to_toml();
         assert!(
@@ -548,6 +570,7 @@ mod tests {
             firewall: Firewall::default(),
             vswitch: None,
             map: Default::default(),
+            meta: Default::default(),
         };
         let text = n.to_toml();
         let old = text.split("[tls]").next().unwrap();

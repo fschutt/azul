@@ -63,8 +63,10 @@ pub const MAX_CHUNKS_PER_ENTRY: usize = 2048;
 /// The chunk refs an entry carries.
 pub fn entry_chunks(req: &RaftRequest) -> usize {
     match req {
-        RaftRequest::Put { meta, .. } => meta.chunks.len(),
-        RaftRequest::PartPut { part, .. } => part.chunks.len(),
+        RaftRequest::Put { meta, .. } | RaftRequest::Commit { meta, .. } => meta.chunks.len(),
+        RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
+            part.chunks.len()
+        }
         _ => 0,
     }
 }

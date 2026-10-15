@@ -280,6 +280,20 @@ impl StateMachine {
             .map(|(_, v)| v)
     }
 
+    /// The snapshots as their info files record them (no hashing: `/admin/status` reads it).
+    pub fn snapshots_json(&self) -> serde_json::Value {
+        let one = |f: &str| {
+            read_info(&self.snap_dir.join(f)).map(|i| {
+                serde_json::json!({
+                    "file": i.file,
+                    "index": i.meta.last_log_id.map(|l| l.index),
+                    "blake3": i.blake3,
+                })
+            })
+        };
+        serde_json::json!({ "current": one(CURRENT), "previous": one(PREVIOUS) })
+    }
+
     /// SQLite's quick check of meta.db through a reader of its own (the state machine keeps
     /// applying meanwhile): empty when sound.
     pub fn quick_check(&self) -> std::io::Result<Vec<String>> {

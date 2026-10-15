@@ -78,6 +78,9 @@ pub fn from_node(e: NodeError, alt: &[String], request_id: &str) -> S3Error {
             "the request body sent nothing for too long",
             request_id,
         ),
+        NodeError::QuotaExceeded => {
+            azlin(AzlinError::QuotaExceeded, "drive is full", alt, request_id)
+        }
     }
 }
 

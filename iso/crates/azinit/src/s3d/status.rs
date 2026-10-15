@@ -204,6 +204,8 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         ));
     }
     extra.push(("dns", node.dns.status()));
+    // placed storage: the map epoch, the shard disks, the metadata group's copies and snapshots
+    extra.push(("store_v1", super::placed::status_json(node)));
     // the piece bytes this node's disks took and gave since s3d started
     let (written, read) = node.store.io_bytes();
     extra.push(("store_io", json!({ "written": written, "read": read })));
