@@ -1,0 +1,311 @@
+{
+ "contract": 1,
+ "command": "finance costs",
+ "env": "dev",
+ "at": 1791590400,
+ "items": [
+  {
+   "name": "n1 (SX65-2)",
+   "source": "hetzner-robot",
+   "monthly_cents": 10400,
+   "note": null
+  },
+  {
+   "name": "n2 (SX65-2)",
+   "source": "hetzner-robot",
+   "monthly_cents": 10400,
+   "note": null
+  },
+  {
+   "name": "n3 (SX65-2)",
+   "source": "hetzner-robot",
+   "monthly_cents": 10400,
+   "note": null
+  },
+  {
+   "name": "Cloudflare",
+   "source": "finance.toml",
+   "monthly_cents": 500,
+   "note": null
+  }
+ ],
+ "monthly_cents": 31700,
+ "per_tb_month_cents": 0,
+ "compliance_yearly_cents": 200000,
+ "hetzner_error": null,
+ "config_path": "/Users/me/.config/azlin/finance.toml",
+ "month": {
+  "month": "2026-09",
+  "invoices": [
+   {
+    "id": "books:3",
+    "supplier": "Rack Rental B.V.",
+    "number": "WS-2026-09-4471",
+    "day": "2026-09-01",
+    "net_cents": 49750,
+    "vat_cents": 0,
+    "treatment": "reverse-charge-eu",
+    "category": "hosting",
+    "vat_month": "2026-09",
+    "paid": "2026-09-03",
+    "asset": null,
+    "note": "§ 13b: the VAT is ours to declare and to deduct",
+    "findings": []
+   },
+   {
+    "id": "books:4",
+    "supplier": "Cloudflare, Inc.",
+    "number": "IN-41877201",
+    "day": "2026-09-02",
+    "net_cents": 500,
+    "vat_cents": 0,
+    "treatment": "reverse-charge-foreign",
+    "category": "hosting",
+    "vat_month": "2026-09",
+    "paid": "2026-09-02",
+    "asset": null,
+    "note": "",
+    "findings": []
+   },
+   {
+    "id": "books:5",
+    "supplier": "Turso Inc.",
+    "number": "TU-2026-0912",
+    "day": "2026-09-12",
+    "net_cents": 500,
+    "vat_cents": 0,
+    "treatment": "reverse-charge-foreign",
+    "category": "hosting",
+    "vat_month": "2026-09",
+    "paid": null,
+    "asset": null,
+    "note": "",
+    "findings": []
+   }
+  ],
+  "invoice_cents": 50750,
+  "depreciation_cents": 2992,
+  "actual_cents": 53742,
+  "stored_tb": 3.1,
+  "customers": 10,
+  "per_tb_cents": 17336,
+  "per_customer_cents": 5374
+ },
+ "purchase_vat": {
+  "kz46_euros": 497,
+  "kz47_cents": 9452,
+  "kz84_euros": 10,
+  "kz85_cents": 190,
+  "kz89_euros": 0,
+  "kz89_tax_cents": 0,
+  "kz61_cents": 0,
+  "kz66_cents": 0,
+  "kz67_cents": 9642,
+  "not_deductible_cents": 0,
+  "invoices": 3
+ },
+ "model": {
+  "model": {
+   "one_time": [
+    {
+     "name": "Notary (Musterprotokoll, deed and register application)",
+     "cents": 25000,
+     "note": "estimate: GNotKG fees for a UG with the sample protocol"
+    },
+    {
+     "name": "Handelsregister entry",
+     "cents": 15000,
+     "note": "estimate: the register court's fee"
+    },
+    {
+     "name": "Gewerbeanmeldung",
+     "cents": 3000,
+     "note": "estimate: the municipality's fee"
+    }
+   ],
+   "yearly": [
+    {
+     "name": "Apple Developer Program",
+     "cents": 9900,
+     "note": "Apple's price list: 99 a year"
+    },
+    {
+     "name": "Code-signing certificate",
+     "cents": 30000,
+     "note": "estimate: an OV certificate for Windows builds"
+    },
+    {
+     "name": "Domain azlin.io",
+     "cents": 5000,
+     "note": "estimate: a .io domain a year"
+    },
+    {
+     "name": "Insurance (liability, cyber)",
+     "cents": 40000,
+     "note": "estimate: ask for quotes"
+    },
+    {
+     "name": "IHK contribution",
+     "cents": 10000,
+     "note": "estimate: the chamber's base fee"
+    },
+    {
+     "name": "Publication fees (deposit of the annual statements)",
+     "cents": 5000,
+     "note": "estimate: the Unternehmensregister's deposit fee"
+    }
+   ],
+   "monthly_fixed": [
+    {
+     "name": "Turso",
+     "cents": 500,
+     "note": "estimate: the developer plan"
+    },
+    {
+     "name": "Cloudflare (Workers paid)",
+     "cents": 500,
+     "note": "Cloudflare's price list: 5 a month"
+    },
+    {
+     "name": "Business bank account",
+     "cents": 1000,
+     "note": "estimate: a business account"
+    }
+   ],
+   "per_server": [
+    {
+     "name": "Rack Rental T640 (12 x 16 TB, 10 Gbit/s)",
+     "cents": 51400,
+     "note": "an example price"
+    }
+   ],
+   "per_tb": [
+    {
+     "name": "Off-site copy",
+     "cents": 203,
+     "note": "2.03 a TB-month"
+    }
+   ],
+   "per_customer": [
+    {
+     "name": "Payment fees",
+     "cents": 29,
+     "note": "estimate: 0.29 a customer-month"
+    },
+    {
+     "name": "Support",
+     "cents": 15,
+     "note": "estimate: 0.15 a customer-month"
+    }
+   ],
+   "revenue_per_customer_cents": 846,
+   "stored_tb_per_customer": 0.312,
+   "tb_per_server": 96.0,
+   "min_servers": 1
+  },
+  "inputs": {
+   "customers": 10,
+   "cash_cents": 500000,
+   "one_time_paid_cents": 0
+  },
+  "report": {
+   "one_time_cents": 43000,
+   "yearly_cents": 99900,
+   "monthly_fixed_cents": 2000,
+   "per_server_cents": 51400,
+   "per_tb_cents": 203,
+   "per_customer_cents": 44,
+   "contribution_cents": 739,
+   "break_even": {
+    "customers": 73,
+    "servers": 1,
+    "stored_tb": 22.776,
+    "revenue_cents": 61758,
+    "fixed_cents": 2000,
+    "servers_cents": 51400,
+    "variable_cents": 7835,
+    "margin_cents": 523
+   },
+   "break_even_with_yearly": {
+    "customers": 84,
+    "servers": 1,
+    "stored_tb": 26.208,
+    "revenue_cents": 71064,
+    "fixed_cents": 2000,
+    "servers_cents": 51400,
+    "variable_cents": 9016,
+    "margin_cents": 8648
+   },
+   "now": {
+    "customers": 10,
+    "servers": 1,
+    "stored_tb": 3.12,
+    "revenue_cents": 8460,
+    "fixed_cents": 2000,
+    "servers_cents": 51400,
+    "variable_cents": 1073,
+    "margin_cents": -46013
+   },
+   "points": [
+    {
+     "customers": 10,
+     "servers": 1,
+     "stored_tb": 3.12,
+     "revenue_cents": 8460,
+     "fixed_cents": 2000,
+     "servers_cents": 51400,
+     "variable_cents": 1073,
+     "margin_cents": -46013
+    },
+    {
+     "customers": 50,
+     "servers": 1,
+     "stored_tb": 15.6,
+     "revenue_cents": 42300,
+     "fixed_cents": 2000,
+     "servers_cents": 51400,
+     "variable_cents": 5367,
+     "margin_cents": -16467
+    },
+    {
+     "customers": 100,
+     "servers": 1,
+     "stored_tb": 31.2,
+     "revenue_cents": 84600,
+     "fixed_cents": 2000,
+     "servers_cents": 51400,
+     "variable_cents": 10734,
+     "margin_cents": 20466
+    },
+    {
+     "customers": 300,
+     "servers": 1,
+     "stored_tb": 93.6,
+     "revenue_cents": 253800,
+     "fixed_cents": 2000,
+     "servers_cents": 51400,
+     "variable_cents": 32201,
+     "margin_cents": 168199
+    },
+    {
+     "customers": 1000,
+     "servers": 4,
+     "stored_tb": 312.0,
+     "revenue_cents": 846000,
+     "fixed_cents": 2000,
+     "servers_cents": 205600,
+     "variable_cents": 107336,
+     "margin_cents": 531064
+    }
+   ],
+   "burn_cents": 54338,
+   "runway_months": 8,
+   "upfront_cents": 142900,
+   "notes": [
+    "Break-even counts the monthly fixed, server and per-customer / per-TB costs; one-time and yearly costs are shown apart.",
+    "Every amount marked \"estimate\" is the operator's to confirm (finance.toml [model])."
+   ]
+  }
+ },
+ "findings": []
+}

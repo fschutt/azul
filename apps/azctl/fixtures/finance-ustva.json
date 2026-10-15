@@ -9,4 +9,5 @@
   {"kz":"39","label":"Anrechnung der Sondervorauszahlung","value":"0.00","cents":0},
   {"kz":"83","label":"Verbleibende Umsatzsteuer-Vorauszahlung (negativ: Erstattung)","value":"-49.24","cents":-4924}],
  "due":"2026-11-10","moved":false,"filed":null,
+ "checks":[{"level":"warn","text":"Kz 66 (EUR 50.00) is more than ten times the VAT of the sales: a refund the tax office may ask about"}],"xml_path":null,"purchase_findings":[],
  "notes":["Mein ELSTER, Formulare: Umsatzsteuer-Voranmeldung 2026, period 2026-10: type the values below and submit; azctl never submits (TAX-PLAN.md §10).","Pay Kz 83 to the Finanzamt by 2026-11-10."]}

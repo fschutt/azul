@@ -1,0 +1,19 @@
+{
+ "contract": 1,
+ "command": "finance deposit",
+ "env": "dev",
+ "at": 1791590400,
+ "year": 2026,
+ "files": [
+  {
+   "name": "deposit-2026.html",
+   "path": "/Users/me/Documents/Azlin/finance/deposit-2026.html",
+   "bytes": 6120,
+   "what": "the balance sheet to deposit with the Unternehmensregister (§ 326 (2) HGB)"
+  }
+ ],
+ "checks": [],
+ "notes": [
+  "Deposit it at the Unternehmensregister's portal within twelve months of the year's end."
+ ]
+}

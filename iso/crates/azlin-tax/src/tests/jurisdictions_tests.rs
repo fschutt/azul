@@ -288,3 +288,13 @@ fn the_checkout_evidence_beyond_the_country_is_optional_and_per_jurisdiction() {
     assert!(fields("US-NY").is_empty(), "not taxed: nothing to ask");
     assert!(fields("GB").is_empty());
 }
+
+#[test]
+fn a_jurisdiction_without_sales_needs_no_exchange_rate() {
+    let empty = Fx {
+        per_eur: BTreeMap::new(),
+    };
+    let s = statuses(&table(), &[], 0, &empty, d("2026-10-15"), &[]);
+    assert_eq!(status_of(&s, "NO").level, Level::Ok);
+    assert_eq!(status_of(&s, "CH").level, Level::Ok);
+}
