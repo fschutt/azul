@@ -550,6 +550,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 ),
             }
         }
+        (m, p) if p.starts_with("/admin/pg/") => {
+            let (status, body) = super::pg::admin::handle(&node, m, p, &body).await;
+            reply(status, body, "application/json")
+        }
         ("POST", "/admin/repair-now") => {
             node.repair.kick.notify_one();
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
@@ -838,6 +842,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut token_column_warned = false;
     let mut conditions_column_warned = false;
     let mut map_column_warned = false;
+    let mut pg_column_warned = false;
     let mut last_role = "";
     loop {
         tokio::time::sleep(interval).await;
@@ -859,11 +864,20 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
         let (ready, _) = node.is_ready();
         let (used, total) = node.store.usage();
         let slot = node.my_slot();
-        let missing = node.sm.lock().missing_count(Some(slot)).unwrap_or(0);
+        let mut missing = node.sm.lock().missing_count(Some(slot)).unwrap_or(0);
         // The bytes repair can still rebuild. A lost chunk is reported by its event, not as work
         // left.
-        let bytes_left = node.repair.bytes_left.load(Ordering::Relaxed) as i64;
-        let rate = node.repair.rate.load(Ordering::Relaxed) as i64;
+        let mut bytes_left = node.repair.bytes_left.load(Ordering::Relaxed) as i64;
+        let mut rate = node.repair.rate.load(Ordering::Relaxed) as i64;
+        // with shard disks, the placement-group engine's groups short of shards and its backlog
+        // count too, so the repair-stuck alert and `azctl repair` see them
+        let pg = node.shards.get().map(|_| node.pg.health());
+        if let Some(h) = &pg {
+            let short = i64::try_from(h.histogram.below(6)).unwrap_or(i64::MAX);
+            missing = missing.saturating_add(short);
+            bytes_left = bytes_left.saturating_add(i64::try_from(h.bytes_left).unwrap_or(i64::MAX));
+            rate = rate.saturating_add(i64::try_from(h.rate).unwrap_or(i64::MAX));
+        }
         let eta = if rate > 0 { bytes_left / rate } else { 0 };
         let failed = node.store.failed_disks().join(",");
         let mut stmts = vec![Stmt::new(
@@ -979,6 +993,21 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                     if !map_column_warned {
                         log::warn!(target: "azlin::heartbeat", "node_status.map_epoch not written: {e} (`azctl schema apply`)");
                         map_column_warned = true;
+                    }
+                }
+            }
+            // the placement groups' health (histogram, backlog, scrubs, compaction), for
+            // `azctl status` and the daily report while the node is out of reach
+            if let Some(h) = &pg {
+                let body = serde_json::to_string(h).unwrap_or_default();
+                let set = Stmt::new(
+                    "update node_status set pg_health = ?1 where node_id = ?2",
+                    args![body, node.node_id as i64],
+                );
+                if let Err(e) = client.execute_many(&[set]).await {
+                    if !pg_column_warned {
+                        log::warn!(target: "azlin::heartbeat", "node_status.pg_health not written: {e} (`azctl schema apply`)");
+                        pg_column_warned = true;
                     }
                 }
             }

@@ -24,7 +24,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -32,12 +32,14 @@ use azlin_proto::needle::{
     block_hashes, shard_needle_size, shard_payload_at, ShardHeader, ALIGN, MAX_SHARD_LEN,
 };
 use azlin_proto::receipt::Receipt;
-use azlin_proto::shard::{ListEntry, ListReply, PgDigest, PutShard, ShardInfo, ShardKey};
+use azlin_proto::shard::{
+    Held, ListEntry, ListReply, PgDigest, PutShard, ShardInfo, ShardKey, MAX_DIGESTS, MAX_PEEK,
+};
 use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 use tokio::sync::{oneshot, Semaphore};
 
-use self::index::{Entry, Index, IndexConfig};
+use self::index::{Entry, Index, IndexConfig, VolumeRow};
 use self::reader::{range_plan, Check, ReadConfig, ReadError, ReadStats, Reader};
 use self::writer::{DiskStatus, Job, WriterState};
 use crate::s3d::store::faults::Faults;
@@ -203,6 +205,9 @@ pub struct ShardDisk {
     opened: Opened,
     /// Where the index file is (on the SSD when the server has one).
     index_path: PathBuf,
+    /// What the disk was opened from, so a disk taken out of service (a compaction) can be
+    /// opened again the same way.
+    spec: DiskSpec,
 }
 
 impl ShardDisk {
@@ -292,6 +297,7 @@ impl ShardDisk {
             index_on_hdd,
             opened,
             index_path,
+            spec: spec.clone(),
         })
     }
 
@@ -467,6 +473,11 @@ pub struct ShardStore {
     faults: Arc<Faults>,
     /// How the disks are kept.
     cfg: ShardConfig,
+    /// Disks taken out of service, until their last holder dropped them: a disk is never opened
+    /// again while its old writer thread may still append to the same files.
+    detached: Mutex<BTreeMap<u32, Weak<ShardDisk>>>,
+    /// One [`ShardStore::attach`] at a time, so two never open the same disk at once.
+    attaching: Mutex<()>,
 }
 
 impl ShardStore {
@@ -509,6 +520,8 @@ impl ShardStore {
             key,
             faults,
             cfg,
+            detached: Mutex::new(BTreeMap::new()),
+            attaching: Mutex::new(()),
         })
     }
 
@@ -755,6 +768,36 @@ impl ShardStore {
             .map_err(|_| io::Error::other("the disk's writer stopped"))?
     }
 
+    /// The live shard under `key` on disk `disk` is bad (a scrub or a check found its bytes
+    /// wrong): its needle is marked void and its row dropped, so it reads as absent and the
+    /// repair rebuilds it. With `blake3`, only a shard with those bytes is forgotten. False when
+    /// no such shard was live.
+    pub async fn forget(
+        &self,
+        disk: u32,
+        key: &ShardKey,
+        blake3: Option<[u8; 32]>,
+    ) -> io::Result<bool> {
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        let permit = d
+            .take_budget(1, self.cfg.queue_wait)
+            .await
+            .map_err(io::Error::other)?;
+        let (reply, answer) = oneshot::channel();
+        d.send(Job::Forget {
+            key: *key,
+            blake3,
+            permit,
+            reply,
+        })
+        .map_err(io::Error::other)?;
+        answer
+            .await
+            .map_err(|_| io::Error::other("the disk's writer stopped"))?
+    }
+
     /// Asks the kernel to read the shard under `key` into the page cache now: an object read
     /// that streams calls it for the chunks after the one it reads.
     pub async fn prefetch(&self, disk: u32, key: &ShardKey) {
@@ -824,6 +867,136 @@ impl ShardStore {
         d.on_index(|ix| ix.dump()).await
     }
 
+    /// The digests of many placement groups on disk `disk`, in the order asked (at most
+    /// [`MAX_DIGESTS`]).
+    pub async fn digests(&self, disk: u32, pgs: Vec<u32>) -> io::Result<Vec<PgDigest>> {
+        if pgs.len() > MAX_DIGESTS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} placement groups, at most {MAX_DIGESTS}", pgs.len()),
+            ));
+        }
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        d.on_index(move |ix| pgs.iter().map(|pg| ix.digest(*pg)).collect())
+            .await
+    }
+
+    /// What disk `disk` holds under each key, in the order asked (at most [`MAX_PEEK`]): a live
+    /// shard, a deleted one, or nothing.
+    pub async fn peek(&self, disk: u32, keys: Vec<ShardKey>) -> io::Result<Vec<Held>> {
+        if keys.len() > MAX_PEEK {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} keys, at most {MAX_PEEK}", keys.len()),
+            ));
+        }
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        d.on_index(move |ix| {
+            keys.iter()
+                .map(|k| {
+                    Ok(match ix.get(k)? {
+                        None => Held::Absent,
+                        Some(e) if e.dead => Held::Dead { blake3: e.blake3 },
+                        Some(e) => Held::Live {
+                            len: e.len,
+                            blake3: e.blake3,
+                            epoch: e.epoch,
+                            written_at: e.written_at,
+                        },
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    /// Disk `disk`'s volumes as its index knows them.
+    pub async fn volumes(&self, disk: u32) -> io::Result<Vec<VolumeRow>> {
+        let d = self
+            .disk(disk)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        d.on_index(|ix| ix.volumes()).await
+    }
+
+    /// What disk `disk` was opened from.
+    pub fn spec(&self, disk: u32) -> Option<DiskSpec> {
+        self.disk(disk).map(|d| d.spec.clone())
+    }
+
+    /// Disk `disk`'s shard directory and index file, for the scrub's own read-only scans.
+    pub fn paths(&self, disk: u32) -> Option<(PathBuf, PathBuf)> {
+        self.disk(disk)
+            .map(|d| (d.shard_dir.clone(), d.index_path.clone()))
+    }
+
+    /// How the disks are kept.
+    pub fn config(&self) -> ShardConfig {
+        self.cfg
+    }
+
+    /// Takes disk `disk` out of service: from now on it is not found by puts, gets, lists or
+    /// digests. The caller gets the open disk back; requests still running hold it until they
+    /// end, and its writer thread stops when the last holder drops it. None when the disk is not
+    /// open.
+    pub fn detach(&self, disk: u32) -> Option<Arc<ShardDisk>> {
+        let d = self
+            .disks
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&disk)?;
+        self.detached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(disk, Arc::downgrade(&d));
+        Some(d)
+    }
+
+    /// Whether disk `disk`, taken out of service, is still held by a request or its writer.
+    pub fn closing(&self, disk: u32) -> bool {
+        self.detached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&disk)
+            .is_some_and(|w| w.strong_count() > 0)
+    }
+
+    /// Opens a disk again after [`ShardStore::detach`] (or a new one): it catches up with its
+    /// volumes as on start. A disk that is open already is refused.
+    pub fn attach(&self, spec: &DiskSpec) -> io::Result<()> {
+        let _one = self.attaching.lock().unwrap_or_else(|p| p.into_inner());
+        if self.closing(spec.id) {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                format!("map disk {} is still closing", spec.id),
+            ));
+        }
+        if self.has_disk(spec.id) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("map disk {} is open already", spec.id),
+            ));
+        }
+        let d = ShardDisk::open(spec, &self.cfg, self.faults.clone())?;
+        let mut disks = self.disks.write().unwrap_or_else(|p| p.into_inner());
+        if disks.contains_key(&spec.id) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("map disk {} was opened meanwhile", spec.id),
+            ));
+        }
+        disks.insert(spec.id, Arc::new(d));
+        drop(disks);
+        self.detached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&spec.id);
+        Ok(())
+    }
+
     /// Where the shard under `key` is on disk `disk`: its volume file, offset and length.
     #[cfg(test)]
     pub async fn locate(&self, disk: u32, key: &ShardKey) -> io::Result<(PathBuf, u64, u32)> {
@@ -855,5 +1028,8 @@ fn info(disk: u32, e: &Entry, header: Option<&ShardHeader>) -> ShardInfo {
     }
 }
 
+#[cfg(test)]
+#[path = "pg_tests.rs"]
+mod pg_tests;
 #[cfg(test)]
 mod tests;

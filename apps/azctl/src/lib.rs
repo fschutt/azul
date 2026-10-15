@@ -69,6 +69,7 @@ pub mod alerts;
 pub mod args;
 pub mod cover;
 pub mod finance;
+pub mod health;
 pub mod format;
 pub mod forms;
 pub mod ids;
@@ -615,6 +616,20 @@ pub enum Act {
     PlanDiskReplace,
     /// Pending changes' Confirm: `map apply`, planned.
     PlanMapApply,
+    /// "Is everything OK?": `check` (Health).
+    HealthCheck,
+    /// `repair now` on every server (Health).
+    RepairNow,
+    /// `repair pause --for 4h` on every server (Health).
+    RepairPause,
+    /// `repair resume` on every server (Health).
+    RepairResume,
+    /// `scrub start --disk <id> --deep` (Health).
+    ScrubDeep(u32),
+    /// `disk compact <id>`, planned (Health).
+    PlanDiskCompact(u32),
+    /// `disk compact <id> --abort`: the disk back at once (Health).
+    CompactAbort(u32),
 }
 
 /// The app and an act (a button's or a row's data).
@@ -1844,6 +1859,53 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, request);
         }
         Act::PlanMapApply => plan(app, s, info, Ok(servers::apply_request())),
+        Act::HealthCheck => {
+            // the check reads from every disk: it runs on this click only, not on refreshes
+            s.filters.health_check = true;
+            fetch_page(app, s, info, Page::Health, true);
+            s.filters.health_check = false;
+        }
+        Act::RepairNow => submit_on(
+            app,
+            s,
+            info,
+            health::repair_args("now"),
+            "repair now",
+            Page::Health,
+        ),
+        Act::RepairPause => submit_on(
+            app,
+            s,
+            info,
+            health::repair_args("pause"),
+            "repair pause",
+            Page::Health,
+        ),
+        Act::RepairResume => submit_on(
+            app,
+            s,
+            info,
+            health::repair_args("resume"),
+            "repair resume",
+            Page::Health,
+        ),
+        Act::ScrubDeep(disk) => submit_on(
+            app,
+            s,
+            info,
+            health::scrub_args(disk),
+            "scrub start",
+            Page::Health,
+        ),
+        Act::PlanDiskCompact(disk) => plan(app, s, info, Ok(health::compact_request(disk))),
+        Act::CompactAbort(disk) => submit_on(
+            app,
+            s,
+            info,
+            health::abort_args(disk),
+            "disk compact --abort",
+            Page::Health,
+        ),
         Act::AlertTest => submit_on(app, s, info, alerts::test_args(), "alerts test", Page::Alerts),
         Act::AlertMute { class, node, block } => submit_on(
             app,

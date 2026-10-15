@@ -121,6 +121,8 @@ pub enum Body {
     /// `map show`, `map plan`, `map progress`, `server status`, `server confirm`
     /// (crate::servers).
     Servers(Box<crate::servers::ServersBody>),
+    /// `check`, `repair status` (crate::health).
+    Health(Box<crate::health::HealthDoc>),
     /// A command AzCtl shows as it came (a document of a command it has no page for).
     Other(Value),
 }
@@ -1921,6 +1923,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         c if crate::servers::handles(c) => {
             Body::Servers(Box::new(crate::servers::read_body(c, v)?))
         }
+        c if crate::health::handles(c) => Body::Health(Box::new(crate::health::read_body(c, v)?)),
         _ => Body::Other(v),
     })
 }

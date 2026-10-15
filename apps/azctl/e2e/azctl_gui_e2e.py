@@ -45,6 +45,10 @@ in a log), and the script checks that
        signs nothing, a second Confirm runs it), Drain planned and declined; the Add-server
        wizard registers a server after Confirm, shows its boot instructions, waits for its
        report, shows the configuration check and confirms its disks into burn-in;
+    7e. Health: "Is everything OK?" runs `check` (only then), the verdict and its rows, the
+       placement groups, the suspect disks first (the compacting one "42 % - temporarily read
+       via parity", the one with scrub findings), Compact planned and declined, Abort and Deep
+       scrub at once, Repair now / Pause / Resume;
     8. a screenshot after each step, the dark mode at the end.
 
 --real: no fake. AzCtl drives the real azctl (--azctl, else AZCTL_BIN, else the repository's
@@ -160,6 +164,23 @@ def words_of(argv):
 def called(log_path, *needles):
     """The calls holding every needle (an argument, in order of appearance not required)."""
     return [c for c in calls(log_path) if all(n in c for n in needles)]
+
+
+def commands(log_path, *words):
+    """The calls whose command (the words without the switches and `--env`'s value) starts
+    with `words`: `check` is not `dns check`."""
+    out = []
+    for c in calls(log_path):
+        ws, i = [], 0
+        while i < len(c):
+            if c[i].startswith("--"):
+                i += 2 if c[i] == "--env" else 1
+                continue
+            ws.append(c[i])
+            i += 1
+        if ws[:len(words)] == list(words):
+            out.append(c)
+    return out
 
 
 def page(app, name, *markers):
@@ -589,6 +610,42 @@ def servers(app, fake_log, out):
             "registered, waited for, checked and its disks confirmed into burn-in")
 
 
+def health(app, fake_log, out):
+    """Step 7e, Health: the page fetches `repair status` and the SMART snapshots, never `check`
+    on its own; "Is everything OK?" runs `check` and shows the verdict with its rows. The
+    placement groups, the suspect disks first (compacting, scrub findings), Compact is planned
+    and Cancel runs nothing, Abort and Deep scrub run at once, and so do Repair now, Pause and
+    Resume."""
+    page(app, "health", "LOADED repair-status", "LOADED health-smart")
+    if commands(fake_log, "check"):
+        raise Failure("the Health page ran `check` before it was asked")
+    must_show(app, "Is everything OK?", "Placement groups", "16381 of 16384 placement groups",
+              "Compacting: 42 % - temporarily read via parity", "2 findings, 3 groups rebuilding",
+              "Repair & rebalance", "degraded")
+    app.click(selector=P + "health-run")
+    app.until("check", lambda: commands(fake_log, "check"))
+    must_show(app, "Working, with something to watch", "3 placement groups at 5 of 6",
+              "The off-site copy reports nothing", "20 chunks checked on 1 servers")
+    app.screenshot(os.path.join(out, "16k-health.png"))
+    window = next_plan_window(app, "disk compact",
+                              lambda: app.click(selector=P + "health-compact-5"))
+    app.click_exact("Cancel", window=window)
+    app.frame(3)
+    if called(fake_log, "disk", "compact", "5", "--yes"):
+        raise Failure("Cancel started a compaction")
+    app.click(selector=P + "health-abort-3")
+    app.until("abort", lambda: called(fake_log, "disk", "compact", "3", "--abort"))
+    app.click(selector=P + "health-scrub-7")
+    app.until("deep scrub", lambda: called(fake_log, "scrub", "start", "--disk", "7", "--deep"))
+    for stem, words in (("health-repair-now", ("repair", "now")),
+                        ("health-pause", ("repair", "pause", "--for", "4h")),
+                        ("health-resume", ("repair", "resume"))):
+        app.click(selector=P + stem)
+        app.until(" ".join(words), lambda w=words: called(fake_log, *w))
+    app.log("health: the check ran on the click only and showed its verdict; the suspect "
+            "disks, compaction planned and declined, abort, deep scrub and the repair triggers")
+
+
 def fake_body(args, logs, out):
     binary = find_app(args.bin)
     data_dir = os.path.join(logs, "data")
@@ -872,6 +929,7 @@ def fake_body(args, logs, out):
         coverage(app, fake_log, out)
         alerts(app, fake_log, out)
         servers(app, fake_log, out)
+        health(app, fake_log, out)
         page(app, "overview")
         app.must("set_mode", mode="dark")
         app.must("wait_settled")

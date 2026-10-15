@@ -16,6 +16,7 @@ pub mod netops;
 pub mod node_token;
 pub mod offsite;
 pub mod placed;
+pub mod pg;
 pub mod raft;
 pub mod release_floor;
 pub mod map;
@@ -192,6 +193,9 @@ pub struct Node {
     pub meta_paths: placed::MetaPaths,
     /// The off-site copier's and restore's state, for `/admin/status` and `/admin/offsite`.
     pub offsite: offsite::Offsite,
+    /// The placement-group engine: repair, backfill, scrub, the check and compaction on the
+    /// shard disks. It idles until `shards` is set.
+    pub pg: Arc<pg::PgEngine>,
 }
 
 impl Node {
@@ -1218,6 +1222,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         log::warn!("node.toml has no admin_token_sha256: the admin port refuses every request");
     }
     let admin = admin::AdminToken::new(admin_hash, persist_target(&a.node_toml));
+    let pg_engine = Arc::new(pg::PgEngine::new(floor_path.parent()));
     let node = Arc::new(Node {
         admin,
         node_id,
@@ -1267,6 +1272,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         meta_log: log,
         meta_paths,
         offsite: offsite::Offsite::default(),
+        pg: pg_engine,
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -1303,6 +1309,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(netops::netops_loop(node.clone()));
     tokio::spawn(repair::run(node.clone()));
     tokio::spawn(repair::audit_loop(node.clone()));
+    tokio::spawn(pg::run(node.clone()));
+    tokio::spawn(pg::scrub_loop(node.clone()));
+    tokio::spawn(pg::compact::schedule_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
     tokio::spawn(inventory::report_loop(node.clone()));
     tokio::spawn(repair::retention_loop(node.clone()));

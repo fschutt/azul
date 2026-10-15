@@ -125,6 +125,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Logs => logs(s, app),
         Page::Disks => disks(s, app),
         Page::Servers => crate::servers::view(s, app),
+        Page::Health => crate::health::view(s, app),
         Page::Network => network(s, app),
         Page::SelfTest => selftest(s, app),
         Page::Keys => keys(s, app),

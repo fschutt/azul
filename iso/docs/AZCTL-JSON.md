@@ -262,6 +262,78 @@ reallocated sectors (`score`).
  "nodes":[{"name":"n1","missing_pieces":0,"bytes_left":0,"rate_bytes_per_sec":0,"eta_secs":null,"last_scrub_at":null}]}
 ```
 
+### `check [--sample 20] [--pg P] [--deep] [--cluster eu1]`
+
+"Is everything OK?". Every server of the published map checks a sample of its own chunks where
+they lie (all 6 shards against their hashes, the parity recomputed, the chunk's BLAKE3) and
+reports its placement groups; azctl adds each server's configuration check, the SMART snapshots
+and the nodes that did not answer. `verdict` is the worst row; the exit code is 1 on red.
+
+```json
+{"contract":1,"command":"check","env":"dev","at":1759900000,"cluster":"eu1","epoch":4,
+ "verdict":"amber",
+ "rows":[{"id":"nodes","level":"green","title":"1 nodes answered","detail":"...","fix":""},
+   {"id":"chunks","level":"green","title":"20 sampled chunks verified: all 6 shards, parity and hashes match","detail":"...","fix":""},
+   {"id":"redundancy","level":"amber","title":"3 placement groups at 5 of 6 (6/6: 16381, 5/6: 3, 4/6: 0, below: 0)","detail":"...","fix":"..."},
+   {"id":"epochs","level":"green","title":"Every node holds map epoch 4","detail":"...","fix":""},
+   {"id":"repair","level":"amber","title":"3 MB to copy or rebuild, done in 1 min","detail":"...","fix":"..."},
+   {"id":"scrub","level":"green","title":"...","detail":"...","fix":""},
+   {"id":"maintenance","level":"amber","title":"ams1-s1/azlin-data3 compacting: 42 % - temporarily read via parity","detail":"...","fix":"..."},
+   {"id":"offsite","level":"amber","title":"The off-site copy reports nothing","detail":"...","fix":"..."},
+   {"id":"smart","level":"green","title":"No SMART warnings","detail":"...","fix":"..."},
+   {"id":"ams1-s1/link","level":"green","title":"10 Gbit/s negotiated","detail":"...","fix":""}],
+ "histogram":{"pgs":[0,0,0,0,0,3,16381]},
+ "nodes":[{"node":1,"name":"ams1-s1","epoch":4,
+   "chunks":[{"pg":7,"chunk":"<32 hex>","shards":[{"pos":0,"disk":3,"state":"ok"}],
+     "parity_ok":true,"chunk_hash_ok":true,"catalog_ok":null,"receipts_ok":null,"fixed":[]}],
+   "health":{"at":1759899990,"epoch":4,"acting_pgs":16384,"histogram":{"pgs":[0,0,0,0,0,3,16381]},
+     "at_risk_since":null,"lost_chunks":0,"backlog":{"degraded":3},"bytes_left":3145728,"rate":52428,
+     "eta_secs":60,"repaired":12,"paused":false,"survey_at":1759899990,"settled":false,
+     "disks":[{"disk":3,"label":"azlin-data3","condition":"compacting","light_scrub_at":null,
+       "deep_scrub_at":1759800000,"deep_permille":0,"findings":0,"rebuilding_pgs":0,
+       "compaction":{"permille":420,"started_at":1759896000,"status":"running"}}]},
+   "errors":[]}],
+ "unreachable":[],"sample":20,"pg":null,"deep":false}
+```
+
+Row ids: `nodes`, `chunks`, `redundancy`, `epochs`, `receipts` (only where a node compared
+them), `repair`, `scrub`, `maintenance` (only while a disk compacts), `offsite` (one server
+only), `smart`, then `<server>/<id>` for every row of each server's configuration check
+(`ssd`, `hba`, `disks`, `link`, `ram`, `clock`, `firewall`, `rule`, `headroom`, `release`).
+A shard state is `ok`, `missing`, `corrupt`, `mismatch` or `unreachable`; a disk condition `in`,
+`failed`, `missing` or `compacting`; a backlog key `lost`, `critical`, `degraded`, `home`,
+`backfill`, `balance` or `scrub`.
+
+### `repair status [--cluster eu1]` (also `repair` without a block)
+
+```json
+{"contract":1,"command":"repair status","env":"dev","at":1759900000,"cluster":"eu1","epoch":4,
+ "nodes":[{"name":"ams1-s1","health":{"...":"as in check"},"error":null}],
+ "backlog":{"critical":2,"backfill":30},"bytes_left":4000000000,"rate":100000000,"eta_secs":40,
+ "paused":[],"settled":false}
+```
+
+`home` and `backfill` are the rebalancing after a map change (substitutes going home, positions
+that moved).
+
+### `repair now [--disk D | --pg P]` / `repair pause [--for 24h]` / `repair resume` / `scrub start --disk D [--deep]` / `disk compact <disk> [--abort]`
+
+```json
+{"contract":1,"command":"disk compact","env":"dev","at":1759900000,
+ "action":"compaction start of disk 3",
+ "nodes":[{"node":"ams1-s1","answer":{"disk":3,"started":true,
+   "progress":{"permille":0,"started_at":1759900000,"status":"running"}},"error":null}]}
+```
+
+`error` holds the node's refusal or why it gave no answer. Exit code 1 when a node refused or did
+not answer.
+
+`disk compact <disk> [--dry-run]` (without `--abort`) answers with the action document: the plan
+asks the disk's node whether it may start (`details`: disk, node), the run (`--yes` outside dev)
+starts it (`result`: the node's `{"disk", "started", "progress"}`). A refusal (a group below 6 of
+6, another disk of its groups away, another compaction running) is the error kind `refused` with
+the node's reason.
+
 ### `trace <request-id>`
 
 ```json

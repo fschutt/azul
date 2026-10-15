@@ -509,6 +509,17 @@ impl SitesOverlap for Block {
 // ---- disks (§7.14): the node's runtime disk operations through its admin endpoint
 
 pub async fn admin_post(ops: &Ops, n: &Node, path: &str, body: Value) -> anyhow::Result<String> {
+    admin_post_with(ops, n, path, body, std::time::Duration::from_secs(30)).await
+}
+
+/// [`admin_post`] with its own timeout (`azctl check` waits for a node's survey and reads).
+pub async fn admin_post_with(
+    ops: &Ops,
+    n: &Node,
+    path: &str,
+    body: Value,
+    timeout: std::time::Duration,
+) -> anyhow::Result<String> {
     let base = ops
         .checked_admin_url(n)
         .await
@@ -516,7 +527,7 @@ pub async fn admin_post(ops: &Ops, n: &Node, path: &str, body: Value) -> anyhow:
     let mut r = ops
         .http
         .post(format!("{base}{path}"))
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(timeout)
         .json(&body);
     if let Some(t) = ops.admin_token(n) {
         r = r.bearer_auth(t);

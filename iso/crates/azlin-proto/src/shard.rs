@@ -13,6 +13,8 @@
 //! | [`HAS`] | [`HasShard`] | `Option<Receipt>`: a fresh receipt when a disk holds it |
 //! | [`LIST`] | [`ListPg`] | [`ListReply`] |
 //! | [`DIGEST`] | [`DigestPg`] | [`PgDigest`] |
+//! | [`DIGESTS`] | [`DigestMany`] | [`DigestsReply`] |
+//! | [`PEEK`] | [`Peek`] | [`PeekReply`] |
 
 use serde::{Deserialize, Serialize};
 
@@ -25,9 +27,15 @@ pub const GET: &str = "/rpc/shard/get";
 pub const HAS: &str = "/rpc/shard/has";
 pub const LIST: &str = "/rpc/shard/list";
 pub const DIGEST: &str = "/rpc/shard/digest";
+pub const DIGESTS: &str = "/rpc/shard/digests";
+pub const PEEK: &str = "/rpc/shard/peek";
 
 /// The most entries one page of a PG listing holds; a caller asking for more gets this many.
 pub const MAX_LIST: u32 = 1000;
+/// The most placement groups one [`DigestMany`] names.
+pub const MAX_DIGESTS: usize = 1024;
+/// The most keys one [`Peek`] names.
+pub const MAX_PEEK: usize = 1024;
 /// The largest head of a framed body. Heads are a few hundred bytes; a longer one is refused
 /// before it is decoded.
 pub const MAX_HEAD: usize = 16 * 1024;
@@ -305,6 +313,61 @@ impl PgDigest {
     }
 }
 
+/// Asks for the digests of many placement groups on one disk at once: the repair's survey
+/// compares the members of every group it acts for, and one request per group would be 16,384.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigestMany {
+    /// The calling server's node id.
+    pub from: u64,
+    /// The map's id of the disk.
+    pub disk: u32,
+    /// The placement groups, at most [`MAX_DIGESTS`].
+    pub pgs: Vec<u32>,
+}
+
+/// One digest per placement group asked, in the order asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigestsReply {
+    pub digests: Vec<PgDigest>,
+}
+
+/// Asks what one disk holds under some keys. The repair asks before it rebuilds (a deleted shard
+/// must not come back, a shard written a moment ago is still on its way), and a substitute asks
+/// the home before it deletes its own copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Peek {
+    /// The calling server's node id.
+    pub from: u64,
+    /// The map's id of the disk.
+    pub disk: u32,
+    /// The shards, at most [`MAX_PEEK`].
+    pub keys: Vec<ShardKey>,
+}
+
+/// What a disk holds under one key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Held {
+    /// Nothing, live or deleted.
+    Absent,
+    /// A live shard.
+    Live {
+        len: u32,
+        blake3: [u8; 32],
+        /// The epoch it was placed under.
+        epoch: u64,
+        /// When it was written, unix seconds.
+        written_at: i64,
+    },
+    /// A shard with this hash was deleted (its tombstone is on the disk).
+    Dead { blake3: [u8; 32] },
+}
+
+/// One answer per key asked, in the order asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeekReply {
+    pub held: Vec<Held>,
+}
+
 /// A body of a 4-byte big-endian head length, the postcard head, then the payload.
 pub fn frame<T: Serialize>(head: &T, payload: &[u8]) -> Vec<u8> {
     let head = crate::rpc::encode(head);
@@ -499,6 +562,50 @@ mod tests {
         assert!(data_ranges(1000, 4, 10, 0).is_empty());
         let near_max = data_ranges(1000, 4, u32::MAX - 1, u32::MAX);
         assert!(near_max.is_empty(), "no overflow");
+    }
+
+    #[test]
+    fn the_survey_requests_and_answers_round_trip_through_postcard() {
+        let many = DigestMany {
+            from: 1,
+            disk: 2,
+            pgs: vec![3, 4, 16_383],
+        };
+        let back: DigestMany = crate::rpc::decode(&crate::rpc::encode(&many)).unwrap();
+        assert_eq!(back, many);
+        let mut d = PgDigest::default();
+        d.add(&[1; 16]);
+        let reply = DigestsReply {
+            digests: vec![d, PgDigest::default()],
+        };
+        let back: DigestsReply = crate::rpc::decode(&crate::rpc::encode(&reply)).unwrap();
+        assert_eq!(back, reply);
+        let key = ShardKey {
+            pg: 5,
+            chunk: [6; 16],
+            pos: 4,
+        };
+        let peek = Peek {
+            from: 1,
+            disk: 2,
+            keys: vec![key],
+        };
+        let back: Peek = crate::rpc::decode(&crate::rpc::encode(&peek)).unwrap();
+        assert_eq!(back, peek);
+        let held = PeekReply {
+            held: vec![
+                Held::Absent,
+                Held::Live {
+                    len: 7,
+                    blake3: [8; 32],
+                    epoch: 9,
+                    written_at: 10,
+                },
+                Held::Dead { blake3: [11; 32] },
+            ],
+        };
+        let back: PeekReply = crate::rpc::decode(&crate::rpc::encode(&held)).unwrap();
+        assert_eq!(back, held);
     }
 
     #[test]

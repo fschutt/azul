@@ -38,6 +38,7 @@ pub mod needle;
 pub mod netops;
 pub mod node_toml;
 pub mod paging;
+pub mod pghealth;
 pub mod placement;
 pub mod raft;
 pub mod receipt;

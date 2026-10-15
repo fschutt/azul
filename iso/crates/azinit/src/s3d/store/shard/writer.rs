@@ -26,7 +26,7 @@ use tokio::sync::{oneshot, OwnedSemaphorePermit};
 
 use super::index::{Applied, Change, Entry, Index};
 use super::recover::recover;
-use super::volume::{Found, Volume};
+use super::volume::{header_at, void_needle, volume_path, Found, Volume};
 use super::PutError;
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::writer::{COMMIT_BYTES, COMMIT_WINDOW};
@@ -47,13 +47,21 @@ pub(super) enum Job {
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<io::Result<bool>>,
     },
+    /// The live shard under `key` (with this hash, or any) is bad: mark its needle void and drop
+    /// its row, so it reads as absent and gets rebuilt. Nothing is appended.
+    Forget {
+        key: ShardKey,
+        blake3: Option<[u8; 32]>,
+        permit: OwnedSemaphorePermit,
+        reply: oneshot::Sender<io::Result<bool>>,
+    },
 }
 
 impl Job {
     fn bytes(&self) -> usize {
         match self {
             Job::Put { payload, .. } => payload.len(),
-            Job::Delete { .. } => 0,
+            Job::Delete { .. } | Job::Forget { .. } => 0,
         }
     }
 }
@@ -275,6 +283,15 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                         failure = Some(why);
                     }
                 }
+            }
+            Job::Forget {
+                key,
+                blake3,
+                permit,
+                reply,
+            } => {
+                let r = forget(st, &live, &killed, &key, blake3);
+                answers.push(Answer::Delete(reply, r, permit));
             }
             Job::Delete { key, permit, reply } => {
                 let target = match held(st, &live, &killed, &key) {
@@ -498,8 +515,53 @@ fn refuse(job: Job, why: &str) {
         Job::Put { reply, permit, .. } => {
             Answer::Put(reply, Err(PutError::Busy(why.into())), permit).send()
         }
-        Job::Delete { reply, permit, .. } => {
+        Job::Delete { reply, permit, .. } | Job::Forget { reply, permit, .. } => {
             Answer::Delete(reply, Err(io::Error::other(why.to_string())), permit).send()
         }
     }
+}
+
+/// Voids the needle of the live shard under `key` and drops its row ([`Change::Forget`]). A
+/// shard this batch put or deleted is left alone (the caller saw an older state).
+fn forget(
+    st: &mut WriterState,
+    live: &HashMap<ShardKey, Entry>,
+    killed: &HashSet<ShardKey>,
+    key: &ShardKey,
+    blake3: Option<[u8; 32]>,
+) -> io::Result<bool> {
+    if live.contains_key(key) || killed.contains(key) {
+        return Ok(false);
+    }
+    let Some(e) = st.index.live(key)? else {
+        return Ok(false);
+    };
+    if blake3.is_some_and(|b| b != e.blake3) {
+        return Ok(false);
+    }
+    let path = volume_path(&st.dir, e.volume);
+    if let Some(h) = header_at(&path, e.offset)? {
+        if h.pg == key.pg && h.chunk == key.chunk && h.pos == key.pos && !h.is_void() {
+            void_needle(&path, e.offset, &h)?;
+        }
+    }
+    st.index.apply(&[Change::Forget {
+        key: *key,
+        blake3: e.blake3,
+        volume: e.volume,
+        offset: e.offset,
+        len: e.len,
+    }])?;
+    crate::event!(
+        log::Level::Warn,
+        "shard_forgotten",
+        "{}: shard {} of chunk {} in group {} (v{:08x}@{}) is bad: marked void, to be rebuilt",
+        st.label,
+        key.pos,
+        azlin_proto::hex(&key.chunk),
+        key.pg,
+        e.volume,
+        e.offset
+    );
+    Ok(true)
 }

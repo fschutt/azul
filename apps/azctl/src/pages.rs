@@ -20,6 +20,9 @@ pub enum Page {
     /// The cluster map: datacenter > server > disk, the pending changes and their plan, the
     /// spread of a new epoch, the Add-server wizard.
     Servers,
+    /// "Is everything OK?": the check's verdict, the placement groups, the suspect disks, repair
+    /// and rebalance with their triggers.
+    Health,
     Network,
     SelfTest,
     Keys,
@@ -38,13 +41,14 @@ pub enum Page {
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 15] = [
+    pub const ALL: [Page; 16] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
         Page::Logs,
         Page::Disks,
         Page::Servers,
+        Page::Health,
         Page::Network,
         Page::SelfTest,
         Page::Keys,
@@ -66,6 +70,7 @@ impl Page {
             Page::Logs => "logs",
             Page::Disks => "disks",
             Page::Servers => "servers",
+            Page::Health => "health",
             Page::Network => "network",
             Page::SelfTest => "selftest",
             Page::Keys => "keys",
@@ -88,6 +93,7 @@ impl Page {
             Page::Logs => "Logs",
             Page::Disks => "Disks",
             Page::Servers => "Servers & disks",
+            Page::Health => "Health",
             Page::Network => "Network",
             Page::SelfTest => "Self-test",
             Page::Keys => "Keys & secrets",
@@ -110,6 +116,7 @@ impl Page {
             Page::Logs => "receipt_long",
             Page::Disks => "sd_storage",
             Page::Servers => "dns",
+            Page::Health => "health_and_safety",
             Page::Network => "network_check",
             Page::SelfTest => "fact_check",
             Page::Keys => "vpn_key",
@@ -168,6 +175,7 @@ impl Page {
             }
             Page::Disks => vec![Fetch::new("disks", &["disks"])],
             Page::Servers => crate::servers::fetches(f),
+            Page::Health => crate::health::fetches(f),
             Page::Network => vec![
                 Fetch::new("failover", &["dns", "failover", "status"]),
                 Fetch::new("vswitch", &["vswitch", "status"]),
@@ -306,6 +314,11 @@ pub struct Filters {
     pub servers_step: usize,
     /// The server whose report and check the wizard shows (`server status <id>`); "" for none.
     pub servers_server: String,
+    /// The next fetch of the Health page runs `check` (set by "Is everything OK?" for that one
+    /// fetch: the check reads from every disk, so refreshes do not repeat it).
+    pub health_check: bool,
+    /// The check reads every chunk of its sampled groups (`check --deep`).
+    pub health_deep: bool,
 }
 
 impl Default for Filters {
@@ -327,6 +340,8 @@ impl Default for Filters {
             finance_project: Vec::new(),
             servers_step: 0,
             servers_server: String::new(),
+            health_check: false,
+            health_deep: false,
         }
     }
 }

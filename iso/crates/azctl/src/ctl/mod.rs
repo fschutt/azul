@@ -31,6 +31,7 @@ pub mod failover;
 pub mod finance;
 pub mod firewall;
 pub mod fleet;
+pub mod health;
 pub mod hetzner_dns;
 pub mod http;
 pub mod incident;
@@ -239,8 +240,38 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: ServerCmd,
     },
-    /// Repair progress and ETA per node of a block.
-    Repair { block: String },
+    /// Repair: `repair <block>` shows a block's progress; `repair now [--disk D|--pg P]`,
+    /// `pause [--for 4h]`, `resume` and `status` drive the placement-group engine of every
+    /// server of the map (status: backlog by priority, bytes left, ETA; backfill and home are the
+    /// rebalancing after a map change).
+    #[command(args_conflicts_with_subcommands = true)]
+    Repair {
+        block: Option<String>,
+        #[command(subcommand)]
+        cmd: Option<RepairCmd>,
+    },
+    /// "Is everything OK?": every server checks a sample of its chunks where they lie (all 6
+    /// shards against their hashes, parity recomputed, the chunk's hash) and reports its
+    /// placement groups; with each server's configuration check, SMART, the map epochs and the
+    /// off-site copy, one green, amber or red verdict with its reasons. No data leaves the servers.
+    Check {
+        /// Placement groups each server samples (one chunk each).
+        #[arg(long, default_value_t = 20)]
+        sample: u32,
+        /// Only this placement group.
+        #[arg(long)]
+        pg: Option<u32>,
+        /// Every chunk of the sampled groups.
+        #[arg(long)]
+        deep: bool,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// Scrub a disk now: the light round again, or a deep run (every byte against its hashes).
+    Scrub {
+        #[command(subcommand)]
+        cmd: ScrubCmd,
+    },
     /// Fill per block vs the 40 / 50 / 85 % thresholds and the date to order the next block.
     Capacity,
     /// Who is connected: drives, members and devices in Turso, each node's open S3 connections, the
@@ -1448,6 +1479,61 @@ pub enum DiskCmd {
         cluster: String,
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Take a map disk out of service and rewrite its volumes (fragmentation cleanup): its groups
+    /// are read via parity and written to substitutes meanwhile; refused unless every group is
+    /// whole. `--abort` brings it back at once.
+    Compact {
+        disk: u32,
+        #[arg(long)]
+        abort: bool,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RepairCmd {
+    /// Run a repair pass now; the disk's or the group's work first.
+    Now {
+        #[arg(long)]
+        disk: Option<u32>,
+        #[arg(long)]
+        pg: Option<u32>,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// Pause repair on every server (survey, scrub and health go on); it ends by itself.
+    Pause {
+        /// How long, e.g. 30m, 4h (at most 7 days).
+        #[arg(long = "for", default_value = "24h")]
+        for_: String,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    Resume {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// The backlog by priority, bytes left, rate and ETA, per server and together.
+    Status {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ScrubCmd {
+    /// Start the disk's light round again, or (`--deep`) a deep run.
+    Start {
+        #[arg(long)]
+        disk: u32,
+        #[arg(long)]
+        deep: bool,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
     },
 }
 
@@ -4823,6 +4909,21 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     .await?;
                     out::emit(&a, |a| a.text())?;
                 }
+                DiskCmd::Compact {
+                    disk,
+                    abort,
+                    cluster,
+                    dry_run,
+                } => {
+                    if abort {
+                        let d = health::compact_abort(&ops, &cluster, disk).await?;
+                        out::emit(&d, |d| d.text())?;
+                        return Ok(finding(d.ok()));
+                    }
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = health::compact(&ops, &cluster, disk, dry_run).await?;
+                    out::emit(&a, |a| a.text())?;
+                }
             }
         }
         Cmd::Map { cmd } => {
@@ -5180,10 +5281,67 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
             }
         }
-        Cmd::Repair { block } => {
+        Cmd::Repair { block, cmd } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
-            let d = ops.repair_doc(&block).await?;
-            out::emit(&d, ops::repair_text)?;
+            match (block, cmd) {
+                (Some(block), _) => {
+                    let d = ops.repair_doc(&block).await?;
+                    out::emit(&d, ops::repair_text)?;
+                }
+                (None, None) => {
+                    let d = health::repair_status(&ops, map::DEFAULT_CLUSTER).await?;
+                    out::emit(&d, health::repair_status_text)?;
+                }
+                (None, Some(RepairCmd::Status { cluster })) => {
+                    let d = health::repair_status(&ops, &cluster).await?;
+                    out::emit(&d, health::repair_status_text)?;
+                }
+                (None, Some(RepairCmd::Now { disk, pg, cluster })) => {
+                    let d = health::repair_trigger(&ops, &cluster, "now", disk, pg, None).await?;
+                    out::emit(&d, |d| d.text())?;
+                    return Ok(finding(d.ok()));
+                }
+                (None, Some(RepairCmd::Pause { for_, cluster })) => {
+                    let secs = azlin_proto::time::parse_duration_secs(&for_).ok_or_else(|| {
+                        out::err(out::USAGE, format!("{for_:?} is no duration (30m, 4h, 2d)"))
+                    })?;
+                    let d = health::repair_trigger(&ops, &cluster, "pause", None, None, Some(secs))
+                        .await?;
+                    out::emit(&d, |d| d.text())?;
+                    return Ok(finding(d.ok()));
+                }
+                (None, Some(RepairCmd::Resume { cluster })) => {
+                    let d =
+                        health::repair_trigger(&ops, &cluster, "resume", None, None, None).await?;
+                    out::emit(&d, |d| d.text())?;
+                    return Ok(finding(d.ok()));
+                }
+            }
+        }
+        Cmd::Check {
+            sample,
+            pg,
+            deep,
+            cluster,
+        } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let d = health::check(&ops, &cluster, sample, pg, deep).await?;
+            let ok = d.verdict != azlin_proto::hwcheck::Level::Red;
+            out::emit(&d, health::check_text)?;
+            return Ok(finding(ok));
+        }
+        Cmd::Scrub {
+            cmd:
+                ScrubCmd::Start {
+                    disk,
+                    deep,
+                    cluster,
+                },
+        } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            let d = health::scrub_start(&ops, &cluster, disk, deep).await?;
+            out::emit(&d, |d| d.text())?;
+            return Ok(finding(d.ok()));
         }
         Cmd::Capacity => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;

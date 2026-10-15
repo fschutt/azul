@@ -1,0 +1,257 @@
+//! Maintenance compaction on one server: the disk leaves, its live shards are rewritten in group
+//! order and checked, the dead space goes, and it comes back; refused while a group is short;
+//! an abort or a restart leaves nothing behind.
+
+use std::time::Duration;
+
+use super::*;
+use crate::s3d::pg::tests::{chunk, chunks, read, skey, write, Chunk, Stage0};
+
+const NOW: i64 = 4_000_000_000;
+
+async fn wait_end(s: &Stage0, disk: DiskId) -> CompactProgress {
+    for _ in 0..1200 {
+        if let Some(p) = s.engine.compaction(disk) {
+            if !p.status.starts_with("running") && !p.status.starts_with("aborting") {
+                return p;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the compaction did not end");
+}
+
+/// 60 chunks written, every other one deleted on all its homes: dead bytes on every disk.
+async fn half_deleted(s: &Stage0) -> Vec<Chunk> {
+    let cs = chunks(60);
+    for c in &cs {
+        write(s, c, &[]).await;
+    }
+    for c in cs.iter().step_by(2) {
+        let p = s.placement(c.pg);
+        for pos in 0..6u8 {
+            s.store
+                .delete(p.disks[pos as usize], &skey(c, pos))
+                .await
+                .unwrap();
+        }
+    }
+    cs.into_iter().skip(1).step_by(2).collect()
+}
+
+/// The disk with the most sealed volumes.
+async fn busiest(s: &Stage0) -> DiskId {
+    let mut best = (0usize, 1u32);
+    for d in 1..=12u32 {
+        let n = s
+            .store
+            .volumes(d)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|v| v.sealed)
+            .count();
+        if n > best.0 {
+            best = (n, d);
+        }
+    }
+    best.1
+}
+
+fn volume_of(path: &Path) -> u32 {
+    let name = path.file_name().unwrap().to_string_lossy().to_string();
+    u32::from_str_radix(&name[1..9], 16).unwrap()
+}
+
+#[tokio::test]
+async fn a_compaction_rewrites_the_live_shards_in_group_order_and_brings_the_disk_back() {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let before = s.store.volumes(disk).await.unwrap();
+    let old: BTreeSet<u32> = before.iter().filter(|v| v.sealed).map(|v| v.id).collect();
+    let newest = before.iter().map(|v| v.id).max().unwrap();
+    assert!(
+        before.iter().any(|v| v.sealed && v.dead > 0),
+        "dead bytes to free"
+    );
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(end.status, "done");
+    assert_eq!(end.permille, 1000);
+    assert!(s.store.has_disk(disk), "back in service");
+    let after = s.store.volumes(disk).await.unwrap();
+    assert!(
+        after.iter().all(|v| !old.contains(&v.id)),
+        "the old volumes are gone"
+    );
+    assert!(after.iter().filter(|v| v.sealed).all(|v| v.dead == 0));
+    let mut moved: Vec<(u32, u32, u64)> = Vec::new();
+    for c in &live {
+        let p = s.placement(c.pg);
+        for pos in 0..6u8 {
+            if p.disks[pos as usize] != disk {
+                continue;
+            }
+            let got = read(&s, disk, c, pos).await;
+            assert_eq!(got.as_deref(), Some(&c.shards[pos as usize][..]));
+            let (path, offset, _) = s.store.locate(disk, &skey(c, pos)).await.unwrap();
+            let v = volume_of(&path);
+            if v > newest {
+                moved.push((c.pg, v, offset));
+            }
+        }
+    }
+    assert!(!moved.is_empty());
+    moved.sort();
+    let places: Vec<(u32, u64)> = moved.iter().map(|(_, v, o)| (*v, *o)).collect();
+    let mut sorted = places.clone();
+    sorted.sort();
+    assert_eq!(places, sorted, "group order on the disk");
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert!(
+        s.engine.scrub.get(disk, &dir).deep_done_at.is_some(),
+        "every shard was checked: it counts as a deep scrub"
+    );
+    s.pass(NOW).await;
+    let line = s
+        .engine
+        .health()
+        .disks
+        .into_iter()
+        .find(|d| d.disk == disk)
+        .unwrap();
+    assert_eq!(line.condition, azlin_proto::pghealth::DiskCondition::In);
+    assert_eq!(line.compaction.map(|c| c.status), Some("done".to_string()));
+}
+
+#[tokio::test]
+async fn a_compaction_is_refused_while_a_group_is_short_of_a_shard_or_unsurveyed() {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(1);
+    write(&s, &c, &[2]).await;
+    let disk = s.placement(c.pg).disks[0];
+    let unsurveyed = s
+        .engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap_err();
+    assert!(unsurveyed.contains("no survey"), "{unsurveyed}");
+    // paused, the pass surveys and repairs nothing: the group stays at 5 of 6
+    s.engine.pause(NOW + 3600);
+    s.pass(NOW).await;
+    let short = s
+        .engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap_err();
+    assert!(short.contains("below 6 of 6"), "{short}");
+    assert!(s.store.has_disk(disk), "nothing was taken out");
+}
+
+fn job(abort: bool) -> Arc<Job> {
+    Arc::new(Job {
+        started_at: NOW,
+        bytes_total: AtomicU64::new(0),
+        bytes_done: AtomicU64::new(0),
+        abort: AtomicBool::new(abort),
+        status: Mutex::new((Status::Running, None)),
+    })
+}
+
+fn file(stop_at: u32, window: Option<Window>) -> JobFile {
+    JobFile {
+        v: 1,
+        started_at: NOW,
+        status: Status::Running,
+        stop_at,
+        bytes_total: 0,
+        bytes_done: 0,
+        verified: 0,
+        bad: 0,
+        window,
+        ended_at: None,
+        why: None,
+    }
+}
+
+#[tokio::test]
+async fn an_aborted_compaction_leaves_the_disk_as_it_was() {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let before = s.store.volumes(disk).await.unwrap();
+    let spec = s.store.spec(disk).unwrap();
+    let (dir, ix) = s.store.paths(disk).unwrap();
+    let cfg = s.store.config();
+    drop(s.store.detach(disk));
+    let w = Work {
+        disk,
+        shard_dir: dir,
+        index_path: ix,
+        cfg,
+        job: job(true),
+    };
+    let stop = before.iter().map(|v| v.id).max().unwrap();
+    let mut f = file(stop, None);
+    assert_eq!(compact(&w, &mut f), Ok(Status::Aborted));
+    s.store.attach(&spec).unwrap();
+    assert_eq!(s.store.volumes(disk).await.unwrap(), before);
+    for c in &live {
+        let p = s.placement(c.pg);
+        for pos in 0..6u8 {
+            if p.disks[pos as usize] == disk {
+                let got = read(&s, disk, c, pos).await;
+                assert_eq!(got.as_deref(), Some(&c.shards[pos as usize][..]));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_restart_in_the_middle_of_a_window_removes_its_half_written_volume_and_goes_on() {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let before = s.store.volumes(disk).await.unwrap();
+    let spec = s.store.spec(disk).unwrap();
+    let (dir, ix) = s.store.paths(disk).unwrap();
+    let cfg = s.store.config();
+    drop(s.store.detach(disk));
+    let first = before.iter().find(|v| v.sealed).unwrap().id;
+    let stop = before.iter().map(|v| v.id).max().unwrap();
+    // what a crash during the first window leaves: a new volume the index knows nothing of
+    let left = Volume::create(&dir, 999, cfg.volume_bytes, false).unwrap();
+    drop(left);
+    let w = Work {
+        disk,
+        shard_dir: dir.clone(),
+        index_path: ix,
+        cfg,
+        job: job(false),
+    };
+    let window = Window {
+        lo: first,
+        hi: first,
+        fresh: vec![999],
+        relocated: false,
+    };
+    let mut f = file(stop, Some(window));
+    assert_eq!(compact(&w, &mut f), Ok(Status::Done));
+    assert!(
+        !volume_path(&dir, 999).exists(),
+        "the half-written volume is gone"
+    );
+    s.store.attach(&spec).unwrap();
+    for c in &live {
+        let p = s.placement(c.pg);
+        for pos in 0..6u8 {
+            if p.disks[pos as usize] == disk {
+                let got = read(&s, disk, c, pos).await;
+                assert_eq!(got.as_deref(), Some(&c.shards[pos as usize][..]));
+            }
+        }
+    }
+}

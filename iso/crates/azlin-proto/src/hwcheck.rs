@@ -40,7 +40,8 @@ pub struct Row {
     pub fix: String,
 }
 
-fn row(id: &str, level: Level, title: String, detail: &str, fix: &str) -> Row {
+/// One row; the fix is dropped when the row is green. `pghealth::assess` builds its rows with it too.
+pub(crate) fn row(id: &str, level: Level, title: String, detail: &str, fix: &str) -> Row {
     Row {
         id: id.to_string(),
         level,

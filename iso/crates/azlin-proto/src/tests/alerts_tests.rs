@@ -1019,3 +1019,17 @@ fn a_node_that_refused_a_forged_older_or_forked_map_pages_the_operator() {
     );
     assert_eq!(Class::MapRefused.rule().severity, Severity::Critical);
 }
+
+#[test]
+fn a_placement_group_at_four_of_six_for_over_an_hour_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].pg_at_risk_at = Some(NOW - 2 * HOUR);
+    assert_eq!(keys(&f), strings(&["pg-at-risk:n1"]));
+    f.nodes[0].pg_at_risk_at = Some(NOW - 25 * HOUR);
+    assert!(
+        keys(&f).is_empty(),
+        "an event: the node repeats it daily while the group stays at risk"
+    );
+    assert_eq!(Class::PgAtRisk.rule().severity, Severity::Critical);
+    assert_eq!(Class::ALL.len(), RULES.len(), "one rule per class");
+}
