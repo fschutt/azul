@@ -368,6 +368,50 @@ async fn a_chunk_written_a_moment_ago_is_left_to_its_writer() {
     assert_eq!(healed(&later, c.pg).rebuilt, 1);
 }
 
+/// The disk monitor's drain advice drains the disk without the operator: the engine acts on an
+/// advised disk as on one the map says is draining. Its shards are copied to their new homes
+/// while it still serves reads, and the disk holds none of them once the groups are whole.
+#[tokio::test]
+async fn a_disk_the_monitor_advises_draining_is_emptied_by_the_engine() {
+    let s = Stage0::new();
+    let cs = chunks(40);
+    for c in &cs {
+        write(&s, c, &[]).await;
+    }
+    let disk = 3u32;
+    let held: usize = cs
+        .iter()
+        .map(|c| s.placement(c.pg).disks.iter().filter(|d| **d == disk).count())
+        .sum();
+    assert!(held > 0, "the disk holds shards to drain");
+    s.engine.set_drain_advised([disk].into_iter().collect());
+    let mut drained = map12();
+    if let Some(d) = drained.disk_mut(disk) {
+        d.state = DiskState::Draining;
+    }
+    for i in 0..4 {
+        s.pass(NOW + i * 60).await;
+    }
+    for c in &cs {
+        let p = Placer::new(&drained).place(c.pg).unwrap();
+        for pos in 0..6u8 {
+            let home = p.disks[pos as usize];
+            assert_ne!(home, disk, "group {}: the advised disk is no home", c.pg);
+            assert_eq!(
+                read(&s, home, c, pos).await.as_deref(),
+                Some(&c.shards[pos as usize][..]),
+                "group {} position {pos} on its new home",
+                c.pg
+            );
+            assert!(
+                read(&s, disk, c, pos).await.is_none(),
+                "group {} position {pos} is gone from the drained disk",
+                c.pg
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_substitute_s_shard_goes_home_and_its_copy_is_deleted_after() {
     let s = Stage0::new();
