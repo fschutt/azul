@@ -462,6 +462,33 @@ async fn a_disk_whose_writes_fail_takes_no_more_shards_but_still_serves_reads() 
     assert_eq!(got.len(), 1000, "what it holds is still read");
 }
 
+/// A chaos test's `mark_disk_failed` marks the shard disk failed the way a failed write does,
+/// so the PG engine takes it out at once instead of after the next write to it.
+#[tokio::test]
+async fn a_disk_a_test_marks_failed_takes_no_more_shards_and_still_serves_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    let c = chunk(20);
+    put(&store, 1, c, 0, 1000).await;
+    assert!(store.mark_failed("azlin-data1"));
+    assert!(!store.mark_failed("azlin-data9"), "no such disk");
+    let failed: Vec<u32> = store
+        .stats()
+        .iter()
+        .filter(|s| s.failed)
+        .map(|s| s.disk)
+        .collect();
+    assert_eq!(failed, vec![1]);
+    let id = chunk(21);
+    let bytes = payload(&id, 0, 1000);
+    let r = store
+        .put(&put_req(1, id, 0, &bytes), Bytes::from(bytes))
+        .await;
+    assert!(r.is_err(), "{r:?}");
+    let (_, got) = store.get(Some(1), &skey(c, 0), None).await.unwrap();
+    assert_eq!(got.len(), 1000);
+}
+
 #[tokio::test]
 async fn a_disk_opened_under_another_map_id_is_refused() {
     let dir = tempfile::tempdir().unwrap();
