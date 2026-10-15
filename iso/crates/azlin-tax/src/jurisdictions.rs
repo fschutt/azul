@@ -251,7 +251,12 @@ pub fn statuses(
     today: Day,
     registered: &[String],
 ) -> Vec<Status> {
-    todo!("RED")
+    table
+        .jurisdictions
+        .iter()
+        .filter(|j| j.regime != "eu_oss" && j.code != "DE")
+        .map(|j| status(j, entries, worldwide, fx, today, registered))
+        .collect()
 }
 
 fn status(
@@ -391,7 +396,25 @@ fn status(
 /// What the operator must do now: register where the first sale or 80 % of a threshold says so.
 #[must_use]
 pub fn alerts(statuses: &[Status]) -> Vec<Alert> {
-    todo!("RED")
+    statuses
+        .iter()
+        .filter_map(|s| {
+            let text = match s.level {
+                Level::Register => format!("{}: register now ({})", s.name, s.note),
+                Level::Over => format!("{}: over the threshold - register now", s.name),
+                Level::Act => format!(
+                    "{}: {:.0} % of the threshold - register before it is crossed",
+                    s.name,
+                    s.share * 100.0
+                ),
+                _ => return None,
+            };
+            Some(Alert {
+                code: s.code.clone(),
+                text,
+            })
+        })
+        .collect()
 }
 
 fn rate_text(j: &Jurisdiction) -> String {
@@ -411,14 +434,56 @@ fn rate_text(j: &Jurisdiction) -> String {
 /// The steps to register and file in `j`, from its row.
 #[must_use]
 pub fn checklist(j: &Jurisdiction) -> Vec<String> {
-    todo!("RED")
+    let mut out = Vec::new();
+    if !j.registration.is_empty() {
+        out.push(format!("register: {}", j.registration));
+    }
+    if j.representative_required {
+        out.push("a local tax representative is required".into());
+    }
+    out.push(format!(
+        "charge {} {} at checkout once registered",
+        j.tax_type,
+        rate_text(j)
+    ));
+    if j.filing_channel == "api" {
+        out.push(format!(
+            "file {} in {} through the API: {}",
+            j.filing_frequency, j.filing_currency, j.api_name
+        ));
+    } else {
+        out.push(format!(
+            "file {} in {} ({})",
+            j.filing_frequency, j.filing_currency, j.filing_channel
+        ));
+    }
+    if !j.payment.is_empty() {
+        out.push(format!("pay: {}", j.payment));
+    }
+    if !j.evidence.is_empty() {
+        out.push(
+            format!(
+                "evidence: {} {}",
+                j.evidence.replace('_', " "),
+                j.evidence_note
+            )
+            .trim()
+            .to_string(),
+        );
+    }
+    if !j.invoice_rule.is_empty() {
+        out.push(format!("receipts: {}", j.invoice_rule));
+    }
+    out.extend(j.verify.iter().map(|v| format!("verify: {v}")));
+    out
 }
 
 /// The rate to charge at checkout once registered, per mille of the price: the rate on the
 /// taxable share of it (local rates come on top where the row says so).
 #[must_use]
 pub fn checkout_rate_permille(j: &Jurisdiction) -> u32 {
-    todo!("RED")
+    let r = j.rate_percent * f64::from(j.taxable_base_percent) / 100.0 * 10.0;
+    r.round().max(0.0) as u32
 }
 
 /// Whether `country` is outside the EU VAT area (the jurisdictions this module counts).
@@ -449,7 +514,21 @@ pub fn uk_mtd_return(
     purchases_net_pence: Cents,
     reclaimed_pence: Cents,
 ) -> String {
-    todo!("RED")
+    let total = vat_due_pence;
+    let net = (total - reclaimed_pence).abs();
+    format!(
+        "{{\"periodKey\":\"{}\",\"vatDueSales\":{},\"vatDueAcquisitions\":0.00,\"totalVatDue\":{},\
+         \"vatReclaimedCurrPeriod\":{},\"netVatDue\":{},\"totalValueSalesExVAT\":{},\
+         \"totalValuePurchasesExVAT\":{},\"totalValueGoodsSuppliedExVAT\":0,\
+         \"totalAcquisitionsExVAT\":0,\"finalised\":true}}",
+        period_key.replace(['"', '\\'], ""),
+        pounds(vat_due_pence),
+        pounds(total),
+        pounds(reclaimed_pence),
+        pounds(net),
+        sales_net_pence / 100,
+        purchases_net_pence / 100,
+    )
 }
 
 #[cfg(test)]

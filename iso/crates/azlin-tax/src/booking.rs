@@ -100,10 +100,10 @@ fn consumer(
                 unsealed(s, ms, Scheme::Oss, rate)
             }
         }
-        VatArea::Outside => {
-            let _ = registered;
-            unsealed(s, country, Scheme::NonEu, 0)
-        }
+        VatArea::Outside => match registered.iter().find(|(c, _)| *c == country) {
+            Some((_, rate)) => unsealed(s, country, Scheme::Registered, *rate),
+            None => unsealed(s, country, Scheme::NonEu, 0),
+        },
     }
 }
 
