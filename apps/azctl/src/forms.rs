@@ -105,6 +105,34 @@ pub enum Field {
     VswitchMtu,
     /// `vswitch set --block` (empty: every block).
     VswitchBlock,
+    /// Prices, Compute: the fill (per cent) at which the floor price makes no loss.
+    PriceFloorFill,
+    /// Prices, Compute: the margin (per cent) the floor keeps at that fill.
+    PriceFloorMargin,
+    /// Prices, Compute: what a stored TB costs a month, EUR.
+    PriceCostPerTb,
+    /// Prices, Compute: the undercut by size, `200GB:25,2TB:10`.
+    PriceUndercut,
+    /// Prices, Compute: the cents prices end in, `49,99`.
+    PriceEndings,
+    /// Prices, Compute: the what-if's customers.
+    PriceCustomers,
+    /// Prices, Compute: the what-if's yearly share (per cent).
+    PriceYearly,
+    /// Prices, Compute: the what-if's average fill (per cent).
+    PriceFill,
+    /// Prices, Compute: the what-if's mix, `100GB:30,1TB:20`.
+    PriceMix,
+    /// Prices, Compute: the name the computed ladder is saved under.
+    PriceDraftName,
+    /// Prices, Ladder: when the applied draft starts selling (empty: now).
+    PriceFrom,
+    /// Prices, Changes: the version whose customers move.
+    PriceChangeFrom,
+    /// Prices, Changes: the version whose prices they pay then.
+    PriceChangeTo,
+    /// Prices, Changes: when they pay them.
+    PriceChangeEffective,
 }
 
 /// Every on / off choice of the pages.
@@ -198,6 +226,19 @@ impl Default for Forms {
             (Field::ProjYearly, "40"),
             (Field::ProjFill, "30"),
             (Field::BanGrace, "48"),
+            (Field::PriceFloorFill, "30"),
+            (Field::PriceFloorMargin, "0"),
+            (Field::PriceCostPerTb, "6.75"),
+            (Field::PriceUndercut, "200GB:25,2TB:10"),
+            (Field::PriceEndings, "49,99"),
+            (Field::PriceCustomers, "100"),
+            (Field::PriceYearly, "40"),
+            (Field::PriceFill, "30"),
+            (
+                Field::PriceMix,
+                "100GB:30,200GB:15,500GB:20,1TB:18,2TB:10,5TB:5,10TB:1.5,20TB:0.5",
+            ),
+            (Field::PriceDraftName, "computed"),
         ] {
             f.set(field, value);
         }

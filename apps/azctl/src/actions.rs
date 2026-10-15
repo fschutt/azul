@@ -62,6 +62,14 @@ pub enum ActionKind {
     DnsForget,
     /// `firewall set --node <n> --enabled true|false`: the node firewall on or off.
     FirewallSet,
+    /// `prices apply <draft> [--from ..]`: the draft signed as the next price ladder version.
+    PricesApply,
+    /// `prices schedule ...`: a version's customers moved to another version's prices.
+    PricesSchedule,
+    /// `prices draft seed`: the seed drafts.
+    PricesDraftSeed,
+    /// `prices draft compute <name> ...`: the ladder function's tiers as a draft.
+    PricesDraftCompute,
 }
 
 impl ActionKind {
@@ -105,6 +113,10 @@ impl ActionKind {
             ActionKind::VswitchSet => "vswitch set",
             ActionKind::DnsForget => "dns forget",
             ActionKind::FirewallSet => "firewall set",
+            ActionKind::PricesApply => "prices apply",
+            ActionKind::PricesSchedule => "prices schedule",
+            ActionKind::PricesDraftSeed => "prices draft seed",
+            ActionKind::PricesDraftCompute => "prices draft compute",
         }
     }
 
@@ -661,6 +673,68 @@ pub fn drives_delete_objects(
 #[must_use]
 pub fn finance_post() -> ActionRequest {
     ActionRequest::new(ActionKind::FinancePost, words(&["finance", "post"]))
+}
+
+/// `prices apply <draft> [--from <day>]`: the draft signed as the next version for new
+/// customers (signed with the operator's key on this computer after the confirm).
+///
+/// # Errors
+/// No draft named.
+pub fn prices_apply(draft: &str, from: &str) -> Result<ActionRequest, String> {
+    let draft = required(draft, "the draft")?;
+    let mut args = words(&["prices", "apply", draft]);
+    optional(&mut args, "--from", from);
+    Ok(ActionRequest::new(ActionKind::PricesApply, args))
+}
+
+/// `prices schedule --from-version F --to-version T --effective <day>`: the customers of
+/// version F pay version T's prices from the day (azctl refuses less notice than the law needs).
+///
+/// # Errors
+/// A version that is not a whole number above zero, or no day.
+pub fn prices_schedule(
+    from: &str,
+    to: &str,
+    effective: &str,
+    announce: &str,
+) -> Result<ActionRequest, String> {
+    let from = record_id(from, "version")?;
+    let to = record_id(to, "version")?;
+    let effective = required(effective, "the day it takes effect")?;
+    let mut args = words(&["prices", "schedule", "--from-version"]);
+    args.push(from.to_string());
+    args.push("--to-version".to_string());
+    args.push(to.to_string());
+    args.push("--effective".to_string());
+    args.push(effective.to_string());
+    optional(&mut args, "--announce", announce);
+    Ok(ActionRequest::new(ActionKind::PricesSchedule, args))
+}
+
+/// `prices draft seed`.
+#[must_use]
+pub fn prices_draft_seed() -> ActionRequest {
+    ActionRequest::new(ActionKind::PricesDraftSeed, words(&["prices", "draft", "seed"]))
+}
+
+/// `prices draft compute <name> <the Compute tab's ladder flags>`.
+///
+/// # Errors
+/// No name.
+pub fn prices_draft_compute(name: &str, flags: &[String]) -> Result<ActionRequest, String> {
+    let name = required(name, "the draft's name")?;
+    let mut args = words(&["prices", "draft", "compute", name]);
+    // the ladder's parameters only: the what-if flags are no draft's
+    let mut it = flags.iter();
+    while let (Some(flag), Some(value)) = (it.next(), it.next()) {
+        if ["--floor-fill", "--floor-margin", "--cost-per-tb", "--undercut", "--endings"]
+            .contains(&flag.as_str())
+        {
+            args.push(flag.clone());
+            args.push(value.clone());
+        }
+    }
+    Ok(ActionRequest::new(ActionKind::PricesDraftCompute, args))
 }
 
 /// `payments stop-mandate <id>`: no more period tokens for the event's mandate.

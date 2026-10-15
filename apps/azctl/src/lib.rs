@@ -21,7 +21,10 @@
 //! own VAT, iso/docs/TAX-PLAN.md: revenue and VAT by period and country, the thresholds, the
 //! deadlines with their amounts, the UStVA's Kennzahlen, the OSS return and its BZSt CSV, the
 //! DATEV export, recording a filing, the evidence check, a revenue-vs-cost projection against
-//! merchants of record; [`finance`]), Settings (the azctl binary and a path for it, the
+//! merchants of record; [`finance`]), Prices (the ladder new customers buy from and each
+//! tier's capacity state, the drafts with their plan and a signed Apply, the ladder function with
+//! its charts against the competitors, the changes for existing customers; [`prices`]), Settings
+//! (the azctl binary and a path for it, the
 //! environment, the Turso URL azctl uses, the dev environment, appearance). A status light for
 //! the local environment stays in the sidebar on every page, with Start / Stop beside it
 //! (polled with `dev status --quick`).
@@ -69,6 +72,7 @@ pub mod alerts;
 pub mod args;
 pub mod cover;
 pub mod finance;
+pub mod prices;
 pub mod format;
 pub mod forms;
 pub mod ids;
@@ -118,7 +122,7 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 14] = [
+pub const SCREENS: [&str; 15] = [
     "overview",
     "connections",
     "capacity",
@@ -132,6 +136,7 @@ pub const SCREENS: [&str; 14] = [
     "alerts",
     "local",
     "finance",
+    "prices",
     "settings",
 ];
 
@@ -393,6 +398,10 @@ pub struct AzCtl {
     pub local_seen: String,
     /// The environment before "Use local everywhere".
     pub env_before_local: Option<String>,
+    /// The draft picked on the Prices page (its plan shows, Apply signs it).
+    pub prices_pick: Option<String>,
+    /// The Prices page's charts, drawn when `prices compute` answers.
+    pub price_charts: prices::ChartImages,
 }
 
 impl AzCtl {
@@ -599,6 +608,18 @@ pub enum Act {
         node: Option<i64>,
         block: Option<i64>,
     },
+    /// Prices: a draft picked, its plan fetched.
+    PricesPick(String),
+    /// Prices: the Compute tab's fields taken, `prices compute` fetched.
+    PricesCompute,
+    /// `prices draft seed`, planned.
+    PlanPricesSeed,
+    /// `prices apply <draft> [--from ..]`, planned.
+    PlanPricesApply(String),
+    /// `prices draft compute <name> ...` with the Compute tab's fields, planned.
+    PlanPricesDraftCompute,
+    /// `prices schedule ...` with the Changes tab's fields, planned.
+    PlanPricesSchedule,
 }
 
 /// The app and an act (a button's or a row's data).
@@ -627,6 +648,8 @@ pub enum Seg {
     LocalMode,
     /// The Finance page's tabs.
     FinanceTab,
+    /// The Prices page's tabs.
+    PricesTab,
 }
 
 /// The app and a segmented control.
@@ -1006,6 +1029,10 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 .or_default()
                 .finish(id, parsed, format::now());
             rows_changed(&mut s.tables, tables_of(&key));
+            // the Prices page's charts are drawn once per answer, not on every layout
+            if key == prices::COMPUTE_KEY {
+                prices::render_charts(s);
+            }
             // the environment came up or went down: the Local page's keys and logs again
             // (on any page: a keys slot holding only an error would not be fetched again)
             if key == QUICK_KEY && s.light().state.runs() != ran {
@@ -1625,6 +1652,40 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, request);
         }
         Act::PlanFinancePost => plan(app, s, info, Ok(actions::finance_post())),
+        Act::PricesPick(name) => {
+            s.prices_pick = Some(name.clone());
+            fetch(app, s, info, prices::plan_fetch(&name), Page::Prices, false);
+        }
+        Act::PricesCompute => match prices::compute_args(&s.forms) {
+            Ok(args) => {
+                s.filters.prices_compute = args;
+                fetch_page(app, s, info, Page::Prices, true);
+            }
+            Err(why) => {
+                s.say(format!("Check the form: {why}"));
+                s.outcome = Some(Outcome::form(Page::Prices, &why));
+            }
+        },
+        Act::PlanPricesSeed => plan(app, s, info, Ok(actions::prices_draft_seed())),
+        Act::PlanPricesApply(name) => {
+            let request = actions::prices_apply(&name, s.forms.get(Field::PriceFrom));
+            plan(app, s, info, request);
+        }
+        Act::PlanPricesDraftCompute => {
+            let request = prices::compute_args(&s.forms).and_then(|flags| {
+                actions::prices_draft_compute(s.forms.get(Field::PriceDraftName), &flags)
+            });
+            plan(app, s, info, request);
+        }
+        Act::PlanPricesSchedule => {
+            let request = actions::prices_schedule(
+                s.forms.get(Field::PriceChangeFrom),
+                s.forms.get(Field::PriceChangeTo),
+                s.forms.get(Field::PriceChangeEffective),
+                "",
+            );
+            plan(app, s, info, request);
+        }
         Act::PlanStopMandate => {
             let request = match s.payment_pick {
                 Some(id) => actions::payments_stop_mandate(&id.to_string()),
@@ -1957,6 +2018,15 @@ pub extern "C" fn on_seg(mut data: RefAny, mut info: CallbackInfo, state: Segmen
             s.filters.finance_tab = index.min(finance::TABS.len() - 1);
             fetch_page(&handle, s, &mut info, Page::Finance, false);
         }
+        Seg::PricesTab => {
+            s.filters.prices_tab = index.min(prices::TABS.len() - 1);
+            if s.filters.prices_tab == 1 && s.filters.prices_compute.is_empty() {
+                if let Ok(args) = prices::compute_args(&s.forms) {
+                    s.filters.prices_compute = args;
+                }
+            }
+            fetch_page(&handle, s, &mut info, Page::Prices, false);
+        }
     }
     Update::RefreshDom
 }
@@ -2277,6 +2347,8 @@ pub fn start() {
         window: parsed.kit.size.unwrap_or((1240.0, 820.0)),
         local_seen: String::new(),
         env_before_local,
+        prices_pick: None,
+        price_charts: prices::ChartImages::default(),
     };
     let config = kit::app_config(&kit_ref);
     let window = kit::window_options(

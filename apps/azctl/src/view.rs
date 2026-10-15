@@ -132,6 +132,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Alerts => crate::alerts::view(s, app),
         Page::Local => local_page(s, app),
         Page::Finance => crate::finance::view(s, app),
+        Page::Prices => crate::prices::view(s, app),
         Page::Settings => settings(s, app),
     };
     pane.add_child(body);

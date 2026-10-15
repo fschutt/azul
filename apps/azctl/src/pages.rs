@@ -30,12 +30,15 @@ pub enum Page {
     /// Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue and VAT, the returns, the DATEV export,
     /// the projection against merchants of record.
     Finance,
+    /// The price ladders: the active one and the capacity it sells against, drafts, the ladder
+    /// function with its charts, apply (signed), changes for existing customers.
+    Prices,
     Settings,
 }
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 14] = [
+    pub const ALL: [Page; 15] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
@@ -49,6 +52,7 @@ impl Page {
         Page::Alerts,
         Page::Local,
         Page::Finance,
+        Page::Prices,
         Page::Settings,
     ];
 
@@ -69,6 +73,7 @@ impl Page {
             Page::Alerts => "alerts",
             Page::Local => "local",
             Page::Finance => "finance",
+            Page::Prices => "prices",
             Page::Settings => "settings",
         }
     }
@@ -90,6 +95,7 @@ impl Page {
             Page::Alerts => "Alerts",
             Page::Local => "Local environment",
             Page::Finance => "Finance",
+            Page::Prices => "Prices",
             Page::Settings => "Settings",
         }
     }
@@ -111,6 +117,7 @@ impl Page {
             Page::Alerts => "notifications_active",
             Page::Local => "computer",
             Page::Finance => "account_balance",
+            Page::Prices => "sell",
             Page::Settings => "settings",
         }
     }
@@ -203,6 +210,7 @@ impl Page {
                 Fetch::new("dev-logs", &["dev", "logs", "--lines", LOG_TAIL]),
             ],
             Page::Finance => crate::finance::fetches(f),
+            Page::Prices => crate::prices::fetches(f),
             Page::Settings => vec![
                 Fetch::new("config", &["config", "show"]),
                 Fetch::new("dev-status", &["dev", "status"]),
@@ -294,6 +302,10 @@ pub struct Filters {
     pub finance_quarter: String,
     /// `finance project`'s flags (the Projection tab's Apply).
     pub finance_project: Vec<String>,
+    /// An index into [`crate::prices::TABS`].
+    pub prices_tab: usize,
+    /// `prices compute`'s flags (the Compute tab's Compute).
+    pub prices_compute: Vec<String>,
 }
 
 impl Default for Filters {
@@ -313,6 +325,8 @@ impl Default for Filters {
             finance_month: month,
             finance_quarter: quarter,
             finance_project: Vec::new(),
+            prices_tab: 0,
+            prices_compute: Vec::new(),
         }
     }
 }
