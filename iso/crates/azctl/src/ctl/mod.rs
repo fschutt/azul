@@ -66,6 +66,8 @@ mod keyrot_tests;
 #[cfg(test)]
 mod map_tests;
 #[cfg(test)]
+mod prices_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod trial_tests;
