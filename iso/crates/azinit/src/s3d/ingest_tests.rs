@@ -282,3 +282,28 @@ fn a_session_allows_the_chunks_its_declared_size_needs() {
     assert_eq!(chunk_limit(4 << 20), 1);
     assert_eq!(chunk_limit((4 << 20) + 1), 2);
 }
+
+/// The fault layer's buggy writer: one parity shard of the chunk is wrong but its own hash fits
+/// it. The chunk is saved and its data shards read back right; a decode that has to use the bad
+/// parity shard fails the chunk's hash rather than returning other bytes, which is how the
+/// check and the scrub find such a chunk.
+#[tokio::test]
+async fn a_chunk_coded_with_a_wrong_parity_shard_is_caught_by_its_hash_and_never_served() {
+    use std::sync::atomic::Ordering;
+    let s = stage0();
+    s.faults.corrupt_parity.store(1, Ordering::Relaxed);
+    let b = body(4 << 20);
+    let w = write(&s, &b, 1).await.unwrap();
+    assert_eq!(
+        s.faults.corrupt_parity.load(Ordering::Relaxed),
+        0,
+        "the writer took the fault"
+    );
+    let c = &w.chunks[0];
+    assert_eq!(read_chunk(&s.shards, &s.view, c).await.unwrap(), b);
+    // with data shard 0 and the good parity shard gone, only the bad parity shard can stand in
+    let p = s.view.check.placer().place(pg_of(&c.id)).unwrap();
+    fail(&s, p.disks[0], false, true);
+    fail(&s, p.disks[5], false, true);
+    assert!(read_chunk(&s.shards, &s.view, c).await.is_err());
+}
