@@ -362,15 +362,48 @@ fn the_hetzner_servers_cost_their_products_price() {
     );
 }
 
+/// The fixed ladder sold before the signed ones: the numbers below were worked out on it.
+fn legacy_ladder() -> azlin_proto::prices::Ladder {
+    let mut l = azlin_proto::prices::seed("decided").expect("a seed");
+    l.tiers.clear();
+    for (gb, month, year) in [
+        (100u32, 99i64, 990i64),
+        (500, 299, 2990),
+        (1000, 499, 4990),
+        (2000, 899, 8990),
+        (6000, 1999, 19_990),
+        (12_000, 3499, 34_990),
+    ] {
+        let mut prices = std::collections::BTreeMap::new();
+        prices.insert(
+            "EUR".to_string(),
+            azlin_proto::prices::TierPrice {
+                month_cents: month,
+                year_cents: year,
+            },
+        );
+        l.tiers.push(azlin_proto::prices::LadderTier {
+            id: azlin_proto::ladder::size_id(gb),
+            quota_bytes: i64::from(gb) * 1_000_000_000,
+            prices,
+            methods: Vec::new(),
+            yearly_only: false,
+            watch_fill: gb >= 1000,
+        });
+    }
+    l
+}
+
 #[test]
 fn the_projection_takes_the_tier_mix_the_overrides_and_the_costs() {
     let cfg = FinanceConfig::default();
+    let ladder = legacy_ladder();
     let o = ProjectOverrides {
         months: Some(12),
         new_per_month: Some(100.0),
         ..ProjectOverrides::default()
     };
-    let doc = project_doc(&cfg, &o, 60_000, Some(195));
+    let doc = project_doc(&cfg, &o, &ladder, 60_000, Some(195));
     assert_eq!(doc.assumptions.months, 12);
     assert!((doc.assumptions.new_per_month - 100.0).abs() < 1e-9);
     assert_eq!(doc.assumptions.vat_permille, 195, "the journal's mix");
@@ -395,7 +428,7 @@ fn the_projection_takes_the_tier_mix_the_overrides_and_the_costs() {
     // SEPA at GoCardless: 0.25 against Paddle's 0.75 on 4.99, EUR 2,000 a year
     let want = money::div_round(200_000 * 499, 12 * 50) as Cents;
     assert_eq!(paddle_1tb.monthly_cents, Some(want));
-    let vat_default = project_doc(&cfg, &ProjectOverrides::default(), 0, None);
+    let vat_default = project_doc(&cfg, &ProjectOverrides::default(), &ladder, 0, None);
     assert_eq!(vat_default.assumptions.vat_permille, 200);
 }
 
@@ -418,7 +451,7 @@ fn the_settings_file_has_defaults_for_everything_and_reads_back() {
     let cfg = FinanceConfig::default();
     assert!(cfg.filing.ustva_monthly);
     assert_eq!(cfg.datev.skr, "03");
-    assert_eq!(cfg.project.mix.len(), 6);
+    assert_eq!(cfg.project.mix.len(), 8, "the storage design's user mix");
     let text = toml::to_string_pretty(&cfg).expect("toml");
     let back: FinanceConfig = toml::from_str(&text).expect("reads back");
     assert_eq!(back, cfg);

@@ -163,6 +163,13 @@ pub fn known_tier_ids() -> Vec<String> {
     ids.into_iter().map(|(_, id)| id).collect()
 }
 
+/// A tier's id as stored (`1TB`) and its quota: a tier id is its size, whichever ladder sold it.
+pub fn quota_of(tier_id: &str) -> Option<(String, i64)> {
+    let gb = ladder::parse_size(tier_id)?;
+    let bytes = i64::try_from(u64::from(gb).checked_mul(GB)?).ok()?;
+    Some((ladder::size_id(gb), bytes))
+}
+
 /// A tier's price of a month in `currency`: the monthly price, or a twelfth of the year for a
 /// tier sold only yearly (what a voucher's value buys).
 pub fn cents_per_month(t: &LadderTier, currency: &str) -> Option<i64> {

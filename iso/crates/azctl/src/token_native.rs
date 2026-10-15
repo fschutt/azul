@@ -34,6 +34,12 @@ pub struct Opts {
     /// `--cash-mail-to`: a file or the JSON itself, `{"name", "lines": [..]}`, the operator's postal
     /// address for cash by post (the Worker's `CASH_MAIL_TO`). Without both, no cash payments.
     pub cash_mail_to: Option<String>,
+    /// `--map-key` (repeatable, or comma-separated): the operator's map key anchors, as node.toml's
+    /// `[map] keys` (the Worker's `MAP_KEYS`). Only price ladders and maps that key signed count;
+    /// a dev server trusts the first key `map_keys` lists.
+    pub map_keys: Vec<String>,
+    /// `--cluster`: the cluster whose signed map sizes the capacity gate (the Worker's `CLUSTER`).
+    pub cluster: String,
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Opts> {
@@ -50,6 +56,8 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         webhook_secret: None,
         cash_key: None,
         cash_mail_to: None,
+        map_keys: Vec::new(),
+        cluster: String::new(),
     };
     let mut i = 0;
     let mut master_set = false;
@@ -119,6 +127,19 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 );
                 i += 1;
             }
+            "--map-key" => {
+                let v = file_or_value(&next()?);
+                o.map_keys.extend(
+                    v.split(',')
+                        .map(|k| k.trim().to_string())
+                        .filter(|k| !k.is_empty()),
+                );
+                i += 1;
+            }
+            "--cluster" => {
+                o.cluster = next()?;
+                i += 1;
+            }
             "--dev" => o.dev = true,
             "--long-lived" => o.long_lived = true,
             other => anyhow::bail!("unknown argument {other}"),
@@ -174,7 +195,14 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     config
         .save()
         .map_err(|e| anyhow::anyhow!("token config: {e}"))?;
-    let service = Arc::new(Service::new(db, config));
+    let prices = azlin_token::PriceConfig {
+        map_keys: o.map_keys.clone(),
+        cluster: o.cluster.clone(),
+    };
+    if prices.map_keys.is_empty() && !o.dev {
+        log::warn!("no --map-key: no price ladder counts, nothing is sold");
+    }
+    let service = Arc::new(Service::new(db, config).with_prices(prices));
     service
         .ensure_schema()
         .await
@@ -270,6 +298,8 @@ fn keys(args: &[String]) -> anyhow::Result<i32> {
     let mut file = None;
     let mut year = azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0;
     let mut json = false;
+    // every tier a ladder may name: this command reads no database
+    let mut tiers = azlin_token::tiers::known_tier_ids();
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--json" {
@@ -283,6 +313,12 @@ fn keys(args: &[String]) -> anyhow::Result<i32> {
         match args[i].as_str() {
             "--file" => file = Some(std::path::PathBuf::from(value?)),
             "--year" => year = value?.parse()?,
+            "--tiers" => {
+                tiers = value?
+                    .split(',')
+                    .filter_map(|t| azlin_token::tiers::quota_of(t).map(|(id, _)| id))
+                    .collect()
+            }
             other => anyhow::bail!("unknown argument {other}"),
         }
         i += 2;
@@ -292,8 +328,8 @@ fn keys(args: &[String]) -> anyhow::Result<i32> {
         _ => Default::default(),
     };
     let mut new = Vec::new();
-    for tier in azlin_token::tiers::TIERS.iter() {
-        let id = format!("{}/{year}", tier.id);
+    for tier in &tiers {
+        let id = format!("{tier}/{year}");
         if keys.contains_key(&id) {
             continue;
         }

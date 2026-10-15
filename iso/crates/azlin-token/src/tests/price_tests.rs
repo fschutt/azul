@@ -145,6 +145,15 @@ pub(crate) fn priced(
     std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
 ) {
     let (svc, _, sent) = scripted_sent(answers);
+    // as a Worker given its ISSUER_KEYS: a tier without a key for the year is not sold
+    {
+        let mut cfg = svc.cfg.lock().unwrap();
+        let year = cfg.year;
+        for id in tiers::known_tier_ids() {
+            cfg.issuer_keys
+                .insert(format!("{id}/{year}"), "a key".into());
+        }
+    }
     (svc.with_prices(prices_cfg()), sent)
 }
 
