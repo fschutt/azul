@@ -80,6 +80,7 @@ fn later(f: &Facts, secs: i64) -> Facts {
     for n in g.nodes.iter_mut() {
         n.reported_at = shift(n.reported_at);
         n.token_until = shift(n.token_until);
+        n.own_cert_until = shift(n.own_cert_until);
         if let Some(b) = n.boot.as_mut() {
             b.updated_at += secs;
         }
@@ -220,6 +221,8 @@ fn everything_wrong() -> Facts {
     n3.token_until = Some(NOW + DAY);
     n3.piece_lost_at = Some(NOW - HOUR);
     n3.events_dropped_at = Some(NOW - 60);
+    n3.own_cert_until = Some(NOW + 5 * DAY);
+    n3.cert_renewal_failing = true;
     if let Some(b) = n3.boot.as_mut() {
         b.upgrade = Some("rollback:v2.0.0-canary".into());
     }
@@ -264,6 +267,8 @@ fn every_rule_fires_on_its_fixture_and_covered_alerts_stay_quiet() {
         strings(&[
             "block-down:b1",
             "cert-expiring:b1",
+            "cert-renewal-failing:n3",
+            "node-cert-expiring:n3",
             "chunks-lost:n3",
             "control-stale:n3",
             "disk-failed:n3",
@@ -532,6 +537,29 @@ fn a_certificate_warns_two_weeks_ahead_and_pages_once_it_ended() {
     let mut h = healthy(2, 1);
     h.blocks[0].cert_not_after = None;
     assert!(keys(&h).is_empty());
+}
+
+#[test]
+fn a_nodes_own_certificate_warns_two_weeks_ahead_and_a_failing_renewal_pages() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].own_cert_until = Some(NOW + 30 * DAY);
+    assert!(keys(&f).is_empty());
+    f.nodes[1].own_cert_until = Some(NOW + 10 * DAY);
+    assert_eq!(keys(&f), strings(&["node-cert-expiring:n2"]));
+    // whoever was meant to renew it: the page is the same while the node is silent too
+    f.nodes[1].reported_at = Some(NOW - HOUR);
+    assert!(keys(&f).contains(&"node-cert-expiring:n2".to_string()));
+    let mut g = healthy(2, 1);
+    g.nodes[2].cert_renewal_failing = true;
+    assert_eq!(keys(&g), strings(&["cert-renewal-failing:n3"]));
+    // a node without its own certificate yet (the shared one serves) has nothing to warn of
+    let h = healthy(2, 1);
+    assert!(h.nodes.iter().all(|n| n.own_cert_until.is_none()));
+    assert!(keys(&h).is_empty());
+    assert_eq!(
+        RENEWAL_FAILING_ATTEMPTS, 6,
+        "half an hour of 5-minute ticks"
+    );
 }
 
 #[test]
