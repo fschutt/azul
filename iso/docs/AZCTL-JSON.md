@@ -922,7 +922,7 @@ restore's totals (a `failed` entry is a finding, exit 1).
 ### `backup drill --from <file>`
 
 ```json
-{"contract":1,"command":"backup drill","env":"dev","at":1759900000,"env":"live","made_at":1759800000,
+{"contract":1,"command":"backup drill","env":"dev","at":1759900000,"export_env":"live","made_at":1759800000,
  "tables":[{"name":"drives","rows":104,"matches":true}],"ok":true}
 ```
 

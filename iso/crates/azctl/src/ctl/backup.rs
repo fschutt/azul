@@ -270,7 +270,8 @@ pub struct DrillTable {
 /// What a drill found.
 #[derive(Debug, Clone, Serialize)]
 pub struct DrillReport {
-    pub env: String,
+    /// The environment the export was made from (not the one the drill runs in).
+    pub export_env: String,
     pub made_at: i64,
     pub tables: Vec<DrillTable>,
     /// Every table loaded and matched.
@@ -309,7 +310,7 @@ pub fn drill(e: &Export) -> anyhow::Result<DrillReport> {
     }
     let ok = tables.iter().all(|t| t.matches);
     Ok(DrillReport {
-        env: e.env.clone(),
+        export_env: e.env.clone(),
         made_at: e.made_at,
         tables,
         ok,

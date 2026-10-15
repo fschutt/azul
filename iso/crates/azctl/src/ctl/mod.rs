@@ -4455,7 +4455,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&rep, |r| {
                         let mut s = format!(
                             "export of {} made {}: {}\n",
-                            r.env,
+                            r.export_env,
                             azlin_proto::time::ymd(r.made_at),
                             if r.ok { "restores" } else { "DOES NOT RESTORE" }
                         );
