@@ -17,6 +17,7 @@ pub mod acme;
 pub mod alerts;
 pub mod audit;
 pub mod authority;
+pub mod backup;
 pub mod build;
 pub mod cash;
 pub mod cert;
