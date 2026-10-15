@@ -667,6 +667,12 @@ impl LogStore {
         self.lock().kv(key)
     }
 
+    /// The last log index the log was purged up to (entries up to it are only in snapshots).
+    pub fn purged_index(&self) -> Option<u64> {
+        let b = self.get_kv("purged").ok().flatten()?;
+        dec::<LogId<u64>>(&b).ok().map(|l| l.index)
+    }
+
     /// The copies for `/admin/status`: where each is, whether it was left out, its write count.
     pub fn status(&self) -> serde_json::Value {
         self.lock().status()
@@ -1006,6 +1012,16 @@ mod tests {
         let st = log.status();
         assert_eq!(st["copies"][1]["failed"], true, "{st}");
         assert_eq!(st["copies"][0]["failed"], false, "{st}");
+    }
+
+    #[test]
+    fn the_log_tells_how_far_it_was_purged() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
+        assert_eq!(log.purged_index(), None);
+        let id = LogId::new(openraft::CommittedLeaderId::new(1, 1), 40);
+        log.set_kv("purged", &enc(&id).unwrap()).unwrap();
+        assert_eq!(log.purged_index(), Some(40));
     }
 
     #[test]

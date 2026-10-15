@@ -395,3 +395,21 @@ fn a_disk_may_hold_a_position_as_its_home_or_a_candidate_never_as_another_positi
     assert!(!ack.may_hold(pg, 6, p.disks[0]), "there is no position 6");
     assert!(!ack.may_hold(pg, 0, 99), "not a disk of the map");
 }
+
+#[test]
+fn a_commit_names_the_shards_each_saved_chunk_has() {
+    let map = cluster(1, 1, 12, Rule::ONE_SERVER);
+    let c = chunk(17, map.epoch);
+    let rs = receipts_on_placement(&map, &c, &[0, 1, 2, 3, 5]);
+    let (missing, shards) = check(&map)
+        .commit_shards(ingest::bucket_id(BUCKET), std::slice::from_ref(&c), &rs)
+        .expect("saved");
+    assert_eq!(missing, vec![(c.id, 0b01_0000)]);
+    assert_eq!(shards.len(), 1);
+    let (id, list) = &shards[0];
+    assert_eq!(*id, c.id);
+    let got: Vec<(u8, u32)> = list.iter().map(|(p, d, _)| (*p, *d)).collect();
+    let want: Vec<(u8, u32)> = rs.iter().map(|r| (r.pos, r.disk)).collect();
+    assert_eq!(got, want);
+    assert!(list.iter().all(|(p, _, h)| *h == [*p; 32]));
+}

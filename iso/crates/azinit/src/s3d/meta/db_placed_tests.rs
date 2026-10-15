@@ -45,6 +45,7 @@ fn proof(sid: u8) -> Proof {
         session: [sid; 16],
         receipts: Vec::new(),
         missing: Vec::new(),
+        shards: Vec::new(),
         checked: true,
         object: 0,
     }
@@ -438,4 +439,87 @@ fn a_meta_db_from_before_placed_chunks_gains_their_columns_when_it_opens() {
     ));
     let m = db.object(B, "k", false).unwrap().unwrap();
     assert_eq!(m.chunks[0].epoch, 7);
+}
+
+#[test]
+fn a_liveness_report_replaces_what_its_reporter_said_before() {
+    use azlin_proto::placement::liveness::{Liveness, Subject};
+    let mut db = MetaDb::open_memory().unwrap();
+    let down = Liveness::Down {
+        since: 50,
+        io_errors: true,
+    };
+    let report =
+        |reporter: u32, entries: Vec<(Subject, Liveness)>, at: i64| RaftRequest::Liveness {
+            reporter,
+            at,
+            entries: entries.into_iter().map(LiveFact::from).collect(),
+        };
+    apply(
+        &mut db,
+        1,
+        report(
+            2,
+            vec![(Subject::Disk(3), down), (Subject::Disk(4), Liveness::Up)],
+            60,
+        ),
+    );
+    apply(
+        &mut db,
+        2,
+        report(
+            1,
+            vec![(
+                Subject::Server(2),
+                Liveness::Down {
+                    since: 55,
+                    io_errors: false,
+                },
+            )],
+            61,
+        ),
+    );
+    let all = db.liveness().unwrap();
+    assert!(all.contains(&(Subject::Disk(3), down)));
+    assert!(all.contains(&(Subject::Disk(4), Liveness::Up)));
+    // server 2 reports again: it is alive, and disk 4 is no longer in its report
+    apply(
+        &mut db,
+        3,
+        report(2, vec![(Subject::Disk(3), Liveness::Up)], 70),
+    );
+    let all = db.liveness().unwrap();
+    assert!(all.contains(&(Subject::Disk(3), Liveness::Up)));
+    assert!(!all.iter().any(|(s, _)| *s == Subject::Disk(4)));
+    assert!(
+        !all.iter().any(|(s, _)| *s == Subject::Server(2)),
+        "a server that reports is not down"
+    );
+}
+
+#[test]
+fn the_catalog_keeps_each_saved_chunks_shard_hashes_until_the_chunk_goes() {
+    let mut db = MetaDb::open_memory().unwrap();
+    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    let id = chunks(1, 1, 100)[0].id;
+    let shards = vec![
+        (0u8, 7u32, [0xa0; 32]),
+        (1, 8, [0xa1; 32]),
+        (2, 9, [0xa2; 32]),
+    ];
+    let mut req = commit(1, "k", 100, 11);
+    if let RaftRequest::Commit { proof, .. } = &mut req {
+        proof.shards = vec![(id, shards.clone())];
+    }
+    apply(&mut db, 2, req);
+    assert_eq!(db.chunk_shards(&id).unwrap(), Some(shards));
+    apply(
+        &mut db,
+        3,
+        RaftRequest::BucketPurge {
+            bucket: B.into(),
+            at: 20,
+        },
+    );
+    assert_eq!(db.chunk_shards(&id).unwrap(), None);
 }

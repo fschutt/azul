@@ -27,7 +27,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use super::control;
 use super::dev::{self, DevJson, DevStatusDoc};
 use super::out::{self, Action};
 
@@ -207,13 +206,7 @@ pub fn up_plan(
     already_up: bool,
     leftovers: Option<&Path>,
 ) -> anyhow::Result<Action> {
-    let (k, m) = control::parse_layout(&opts.layout)?;
-    let n = if opts.nodes == 0 { k + m } else { opts.nodes };
-    anyhow::ensure!(
-        n == k + m,
-        "a {n}-node block needs layout k+m = {n}, not {}",
-        opts.layout
-    );
+    let (k, m, n, stage0) = dev::block_layout(opts)?;
     let mode = if opts.processes { "processes" } else { "vms" };
     let mut a = Action::new(
         "dev up",
@@ -229,6 +222,12 @@ pub fn up_plan(
         9000 + n,
         9100 + n
     ));
+    if stage0 {
+        a.steps.push(format!(
+            "stage 0: burn in the {} directory disks of n1, then publish a one-server cluster map that places 4+2 over them",
+            opts.disks_per_node
+        ));
+    }
     a.steps
         .push("the test buckets d-devtest and d-devcanary, the ops and release buckets".into());
     a.steps.push(format!(

@@ -78,6 +78,14 @@ pub async fn restore(ops: &Ops, node: &str, wait: bool) -> anyhow::Result<Value>
     }
 }
 
+/// The copier's lag from the servers' `/admin/offsite` documents: the worst one a server reports
+/// (only the leader copies; the others report none). None when no server copies.
+pub fn lag_of(docs: &[Value]) -> Option<i64> {
+    docs.iter()
+        .filter_map(|d| d.get("lag_secs").and_then(|l| l.as_i64()))
+        .max()
+}
+
 /// `offsite status`'s text.
 pub fn status_text(v: &Value) -> String {
     let get = |k: &str| {
@@ -95,4 +103,26 @@ pub fn status_text(v: &Value) -> String {
         get("last_error"),
         get("restore")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_check_takes_the_copiers_lag_from_the_server_that_copies() {
+        let docs = vec![
+            json!({ "lag_secs": null }),
+            json!({ "lag_secs": 120, "updated_at": 1000 }),
+            json!({ "error": "unreachable" }),
+        ];
+        assert_eq!(lag_of(&docs), Some(120));
+        assert_eq!(
+            lag_of(&[json!({ "lag_secs": null })]),
+            None,
+            "nobody copies"
+        );
+        let two = vec![json!({ "lag_secs": 30 }), json!({ "lag_secs": 7200 })];
+        assert_eq!(lag_of(&two), Some(7200), "the worst lag counts");
+    }
 }

@@ -1080,3 +1080,18 @@ fn a_node_with_a_disk_that_needs_the_operator_raises_disk_attention() {
         "an event: it closes quietly after its window"
     );
 }
+
+#[test]
+fn a_damaged_metadata_copy_and_a_late_off_site_copy_reach_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].meta_corrupt_at = Some(NOW - HOUR);
+    f.nodes[1].offsite_lag_at = Some(NOW - HOUR);
+    assert_eq!(keys(&f), strings(&["meta-corrupt:n1", "offsite-lag:n2"]));
+    assert_eq!(Class::MetaCorrupt.rule().severity, Severity::Critical);
+    assert_eq!(Class::OffsiteLag.rule().severity, Severity::Warning);
+    assert!(Class::MetaCorrupt.rule().todo.contains("8.7"));
+    f.nodes[0].meta_corrupt_at = Some(NOW - 25 * HOUR);
+    f.nodes[1].offsite_lag_at = Some(NOW - 25 * HOUR);
+    assert!(keys(&f).is_empty(), "events: they close after their window");
+    assert_eq!(Class::ALL.len(), RULES.len(), "one rule per class");
+}

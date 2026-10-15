@@ -42,6 +42,9 @@ pub struct StateMachine {
     pub db_path: PathBuf,
     /// Where the current snapshot file and its `current.json` live.
     pub snap_dir: PathBuf,
+    /// A second copy of the snapshots on another device (the Raft log's mirror): with the SSD
+    /// lost, meta.db comes back from here and the mirrored log replays after it.
+    pub snap_mirror: Option<PathBuf>,
 }
 
 fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
@@ -191,6 +194,45 @@ fn rotate_snapshots(snap_dir: &Path, info: &SnapInfo) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Copies a new snapshot to the mirror device and records it there as current. A failure is an
+/// event, not an error: the snapshot on the SSD stands, the mirror catches up with the next one.
+fn mirror_snapshot(mirror: Option<&Path>, file: &Path, info: &SnapInfo) {
+    let Some(m) = mirror else {
+        return;
+    };
+    let res = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(m)?;
+        let tmp = m.join("incoming-copy.db");
+        std::fs::copy(file, &tmp)?;
+        std::fs::File::open(&tmp)?.sync_all()?;
+        std::fs::rename(&tmp, m.join(&info.file))?;
+        rotate_snapshots(m, info)
+    })();
+    if let Err(e) = res {
+        crate::event!(
+            log::Level::Error,
+            "meta_corrupt",
+            "the snapshot {} was not copied to the mirror {}: {e}",
+            info.file,
+            m.display()
+        );
+    }
+}
+
+/// The last log index a meta.db file applied, read without opening it for the state machine.
+fn applied_index(db_path: &Path) -> Option<u64> {
+    let c = rusqlite::Connection::open(db_path).ok()?;
+    let b: Vec<u8> = c
+        .query_row(
+            "select value from sm_meta where key = 'last_applied'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let id: Option<LogId<u64>> = postcard::from_bytes(&b).ok()?;
+    id.map(|l| l.index)
+}
+
 /// The snapshot `info_file` names, if its file is there and matches its hash.
 fn verify_info(snap_dir: &Path, info_file: &str) -> Option<(SnapInfo, VerifiedSnapshot)> {
     let info = read_info(&snap_dir.join(info_file))?;
@@ -226,7 +268,14 @@ impl StateMachine {
             db: Arc::new(Mutex::new(db)),
             db_path: db_path.to_path_buf(),
             snap_dir: snap_dir.to_path_buf(),
+            snap_mirror: None,
         })
+    }
+
+    /// Keeps every new snapshot also in `dir` (another device).
+    pub fn with_snapshot_mirror(mut self, dir: &Path) -> StateMachine {
+        self.snap_mirror = Some(dir.to_path_buf());
+        self
     }
 
     pub fn lock(&self) -> std::sync::MutexGuard<'_, MetaDb> {
@@ -313,9 +362,12 @@ impl StateMachine {
     pub fn open_checked(
         db_path: &Path,
         snap_dir: &Path,
+        snap_mirror: Option<&Path>,
+        log_purged: Option<u64>,
     ) -> std::io::Result<(StateMachine, MetaOpened)> {
         std::fs::create_dir_all(snap_dir)?;
         let dir = db_path.parent().map(Path::to_path_buf).unwrap_or_default();
+        std::fs::create_dir_all(&dir)?;
         let marker = dir.join(RECOVER_FILE);
         let marked = marker.exists();
         let problems = if db_path.exists() {
@@ -323,14 +375,55 @@ impl StateMachine {
         } else {
             Vec::new()
         };
-        if !marked && problems.is_empty() {
-            return Ok((StateMachine::open(db_path, snap_dir)?, MetaOpened::Kept));
+        // the log no longer holds the entries up to its purge point: a meta.db that has not
+        // applied them (missing, new, or older) can only come back from a snapshot
+        let applied = if db_path.exists() && problems.is_empty() {
+            applied_index(db_path)
+        } else {
+            None
+        };
+        let behind = log_purged.is_some_and(|p| applied.is_none_or(|a| a < p));
+        let finish = |sm: StateMachine| match snap_mirror {
+            Some(m) => sm.with_snapshot_mirror(m),
+            None => sm,
+        };
+        if !marked && problems.is_empty() && !behind {
+            return Ok((
+                finish(StateMachine::open(db_path, snap_dir)?),
+                MetaOpened::Kept,
+            ));
         }
         let why = if marked {
             "marked for recovery".to_string()
-        } else {
+        } else if !problems.is_empty() {
             format!("it fails its check: {}", problems.join("; "))
+        } else {
+            format!(
+                "behind the Raft log's purge point (applied {applied:?}, purged to {log_purged:?})"
+            )
         };
+        // the newest verified snapshot of either device
+        let mut dirs = vec![snap_dir.to_path_buf()];
+        dirs.extend(snap_mirror.map(Path::to_path_buf));
+        let found = dirs
+            .iter()
+            .flat_map(|d| [verify_info(d, CURRENT), verify_info(d, PREVIOUS)])
+            .flatten()
+            .filter(|(_, v)| quick_check_file(&v.path).is_empty())
+            .max_by_key(|(_, v)| v.index);
+        if found.is_none() && !marked && problems.is_empty() {
+            // a sound meta.db behind the log, and no snapshot: keep it; only the off-site copy's
+            // snapshot can bring the entries back
+            crate::event!(
+                log::Level::Error,
+                "meta_corrupt",
+                "meta.db is {why} and no verified snapshot is here: restore meta from the off-site copy"
+            );
+            return Ok((
+                finish(StateMachine::open(db_path, snap_dir)?),
+                MetaOpened::Kept,
+            ));
+        }
         // put the broken file and its WAL aside: never replayed onto the restored file
         let kept_aside = if db_path.exists() {
             let aside = dir.join(format!("meta.db.broken-{}", crate::util::now()));
@@ -346,12 +439,7 @@ impl StateMachine {
         } else {
             None
         };
-        let found = verify_info(snap_dir, CURRENT)
-            .filter(|(_, v)| quick_check_file(&v.path).is_empty())
-            .or_else(|| {
-                verify_info(snap_dir, PREVIOUS)
-                    .filter(|(_, v)| quick_check_file(&v.path).is_empty())
-            });
+
         let opened = match found {
             Some((info, v)) => {
                 let tmp = dir.join("meta.db.restoring");
@@ -385,7 +473,7 @@ impl StateMachine {
         if marked {
             std::fs::remove_file(&marker)?;
         }
-        Ok((StateMachine::open(db_path, snap_dir)?, opened))
+        Ok((finish(StateMachine::open(db_path, snap_dir)?), opened))
     }
 }
 
@@ -433,6 +521,7 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
                 blake3: Some(file_blake3(&target)?),
             };
             rotate_snapshots(&me.snap_dir, &info)?;
+            mirror_snapshot(me.snap_mirror.as_deref(), &target, &info);
             Ok(info)
         })
         .await
@@ -587,6 +676,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                 blake3: Some(kept_hash),
             };
             rotate_snapshots(&me.snap_dir, &info)?;
+            mirror_snapshot(me.snap_mirror.as_deref(), &kept, &info);
             log::info!(
                 "installed snapshot {} ({})",
                 meta.snapshot_id,
@@ -785,7 +875,7 @@ mod tests {
             sm.apply(vec![entry(3, "k3")]).await.unwrap();
         }
         corrupt(&db);
-        let (mut sm, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        let (mut sm, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
         assert!(
             matches!(opened, MetaOpened::Restored { index: Some(2), .. }),
             "{opened:?}"
@@ -812,7 +902,7 @@ mod tests {
             sm.build_snapshot().await.unwrap();
         }
         std::fs::write(dir.path().join("meta").join(RECOVER_FILE), b"").unwrap();
-        let (_, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        let (_, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
         assert!(matches!(opened, MetaOpened::Restored { .. }), "{opened:?}");
         assert!(
             !dir.path().join("meta").join(RECOVER_FILE).exists(),
@@ -830,7 +920,7 @@ mod tests {
             sm.apply(vec![entry(1, "k1")]).await.unwrap();
         }
         corrupt(&db);
-        let (sm, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        let (sm, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
         match opened {
             MetaOpened::Fresh {
                 kept_aside: Some(p),
@@ -838,6 +928,72 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(sm.lock().object("b", "k1", false).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_new_snapshot_is_kept_on_the_mirror_device_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let mirror = dir.path().join("hdd/snapshots");
+        let mut sm = open(dir.path()).with_snapshot_mirror(&mirror);
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        sm.build_snapshot().await.unwrap();
+        let primary = sm.verified_snapshot().unwrap();
+        let copy = std::fs::read(mirror.join("snap-2.db")).unwrap();
+        assert_eq!(
+            azlin_proto::hex(blake3::hash(&copy).as_bytes()),
+            primary.blake3
+        );
+        assert!(mirror.join("current.json").exists());
+    }
+
+    #[tokio::test]
+    async fn with_the_ssd_lost_meta_db_comes_back_from_the_snapshot_on_the_mirror() {
+        let dir = tempfile::tempdir().unwrap();
+        let mirror = dir.path().join("hdd/snapshots");
+        {
+            let mut sm = open(dir.path()).with_snapshot_mirror(&mirror);
+            sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+                .await
+                .unwrap();
+            sm.build_snapshot().await.unwrap();
+        }
+        // the SSD is gone: meta.db and its snapshots with it; the log (mirrored) was purged to 1
+        std::fs::remove_dir_all(dir.path().join("meta")).unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        let (sm, opened) = StateMachine::open_checked(&db, &snaps, Some(&mirror), Some(1)).unwrap();
+        assert!(
+            matches!(opened, MetaOpened::Restored { index: Some(2), .. }),
+            "{opened:?}"
+        );
+        assert!(sm.lock().object("b", "k2", false).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_meta_db_behind_the_logs_purge_point_is_restored_though_it_reads_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        {
+            let mut sm = open(dir.path());
+            sm.apply(vec![entry(1, "k1"), entry(2, "k2"), entry(3, "k3")])
+                .await
+                .unwrap();
+            sm.build_snapshot().await.unwrap();
+        }
+        // a fresh, empty meta.db: Raft could not replay entries the log no longer holds
+        std::fs::remove_file(&db).unwrap();
+        drop(StateMachine::open(&db, &snaps).unwrap());
+        let (_, opened) = StateMachine::open_checked(&db, &snaps, None, Some(2)).unwrap();
+        assert!(
+            matches!(opened, MetaOpened::Restored { index: Some(3), .. }),
+            "{opened:?}"
+        );
+        // and one at or past the purge point stays
+        let (_, again) = StateMachine::open_checked(&db, &snaps, None, Some(2)).unwrap();
+        assert_eq!(again, MetaOpened::Kept);
     }
 
     #[tokio::test]

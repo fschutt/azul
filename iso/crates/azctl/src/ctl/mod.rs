@@ -6286,7 +6286,7 @@ struct ChaosOpts {
 fn stage0_env() {
     std::env::set_var(dev::DEV_META_SSD_ENV, "1");
     match dev::start_dav(8797, 8798) {
-        Ok(url) => std::env::set_var(dev::DEV_OFFSITE_ENV, url),
+        Ok(url) => std::env::set_var(dev::DEV_DAV_ENV, url),
         Err(e) => say!("no off-site target ({e}): the off-site scenarios stay pending"),
     }
 }

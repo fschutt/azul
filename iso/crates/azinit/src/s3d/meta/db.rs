@@ -9,12 +9,15 @@
 //! committed one keeps its answer until it expires, so a repeated commit gets the same answer),
 //! `orphans` (sessions that ended without a commit: the garbage collection derives their possible
 //! chunk ids from the nonce), `deletes` (placed chunks nobody references, per placement group, for
-//! the group's disks to drop), `degraded` (chunks saved with a position missing, for the repair)
-//! and `purges` (purged versions in order, for the off-site copy).
+//! the group's disks to drop), `degraded` (chunks saved with a position missing, for the repair),
+//! `purges` (purged versions in order, for the off-site copy), `chunk_shards` (each placed chunk's
+//! acknowledged shards, for the check) and `liveness` (the overlay the servers and the leader
+//! report: what is up, down or in maintenance).
 
 use std::path::Path;
 
 use azlin_proto::ingest::chunk_id;
+use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::pg_of;
 use azlin_proto::raft::*;
 use azlin_proto::rpc::UploadMeta;
@@ -85,6 +88,9 @@ create table if not exists degraded(pg integer not null, chunk blob not null, mi
 create table if not exists purges(bucket text not null, key text not null, version integer not null,
   at integer not null);
 create index if not exists purges_at on purges(at);
+create table if not exists liveness(kind integer not null, id integer not null, state blob not null,
+  reporter integer not null, at integer not null, primary key(kind, id));
+create table if not exists chunk_shards(chunk blob primary key, shards blob not null);
 "#;
 
 /// The columns placed chunks added to `chunks`, for a meta.db made before them.
@@ -95,6 +101,29 @@ const CHUNK_COLUMNS: [(&str, &str); 2] = [
         "alter table chunks add column epoch integer not null default 0",
     ),
 ];
+
+/// The `liveness` table's subject kinds.
+const LIVE_DISK: i64 = 0;
+const LIVE_SERVER: i64 = 1;
+const LIVE_DC: i64 = 2;
+
+fn live_key(s: &LiveSubject) -> (i64, i64) {
+    match s {
+        LiveSubject::Disk(d) => (LIVE_DISK, i64::from(*d)),
+        LiveSubject::Server(v) => (LIVE_SERVER, i64::from(*v)),
+        LiveSubject::Dc(d) => (LIVE_DC, i64::from(*d)),
+    }
+}
+
+fn live_subject(kind: i64, id: i64) -> Option<LiveSubject> {
+    let id = u32::try_from(id).ok()?;
+    match kind {
+        LIVE_DISK => Some(LiveSubject::Disk(id)),
+        LIVE_SERVER => Some(LiveSubject::Server(id)),
+        LIVE_DC => Some(LiveSubject::Dc(id)),
+        _ => None,
+    }
+}
 
 /// A session's state: open (holds quota), committed (keeps its answer until it expires).
 const SESSION_OPEN: i64 = 0;
@@ -686,6 +715,26 @@ impl MetaDb {
                     RaftResponse::Ok
                 }
             },
+            RaftRequest::Liveness {
+                reporter,
+                at,
+                entries,
+            } => {
+                // a report replaces what its reporter said before, and its reporter is up
+                tx.execute("delete from liveness where reporter=?1", params![reporter])?;
+                tx.execute(
+                    "delete from liveness where kind=?1 and id=?2",
+                    params![LIVE_SERVER, reporter],
+                )?;
+                for f in entries {
+                    let (kind, id) = live_key(&f.subject);
+                    tx.execute(
+                        "insert or replace into liveness(kind, id, state, reporter, at) values(?1,?2,?3,?4,?5)",
+                        params![kind, id, enc(&f.state), reporter, at],
+                    )?;
+                }
+                RaftResponse::Ok
+            }
             RaftRequest::Commit {
                 bucket,
                 key,
@@ -711,7 +760,7 @@ impl MetaDb {
                     *quota_bytes,
                     at,
                 )?;
-                close_session(tx, &s, &resp, &proof.missing, at)?;
+                close_session(tx, &s, &resp, &proof.missing, &proof.shards, at)?;
                 resp
             }
             RaftRequest::PartCommit {
@@ -725,7 +774,7 @@ impl MetaDb {
                     Err(answer) => return Ok(answer),
                 };
                 let resp = part_put(tx, index, bucket, upload_id, part)?;
-                close_session(tx, &s, &resp, &proof.missing, part.at)?;
+                close_session(tx, &s, &resp, &proof.missing, &proof.shards, part.at)?;
                 resp
             }
             RaftRequest::ColdMoved { slot, moves } => {
@@ -1046,6 +1095,41 @@ impl MetaDb {
                 |r| r.get::<_, Option<i64>>(0),
             )
             .optional()?)
+    }
+
+    /// The liveness overlay as the servers and the leader reported it.
+    pub fn liveness(&self) -> Result<Vec<(Subject, Liveness)>> {
+        let mut st = self
+            .conn
+            .prepare("select state, kind, id from liveness order by kind, id")?;
+        let rows: Vec<(Vec<u8>, i64, i64)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (state, kind, id) in rows {
+            let Some(subject) = live_subject(kind, id) else {
+                continue;
+            };
+            let state: LiveState = dec(&state)?;
+            out.push(LiveFact { subject, state }.pair());
+        }
+        Ok(out)
+    }
+
+    /// A placed chunk's acknowledged shards (position, disk, BLAKE3), as its commit recorded them.
+    pub fn chunk_shards(
+        &self,
+        id: &[u8; 16],
+    ) -> Result<Option<Vec<azlin_proto::ingest::ShardRecord>>> {
+        let b: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "select shards from chunk_shards where chunk=?1",
+                params![&id[..]],
+                |r| r.get(0),
+            )
+            .optional()?;
+        b.map(|b| dec(&b)).transpose()
     }
 
     /// Purged versions after the purge log position `after`, oldest first.
@@ -1564,6 +1648,7 @@ fn close_session(
     s: &SessionRow,
     resp: &RaftResponse,
     missing: &[([u8; 16], u8)],
+    shards: &[([u8; 16], Vec<azlin_proto::ingest::ShardRecord>)],
     at: i64,
 ) -> Result<()> {
     if !matches!(resp, RaftResponse::Written { .. }) {
@@ -1573,6 +1658,12 @@ fn close_session(
         "update sessions set state=?1, result=?2 where id=?3",
         params![SESSION_COMMITTED, enc(resp), &s.id[..]],
     )?;
+    for (chunk, list) in shards {
+        tx.execute(
+            "insert or replace into chunk_shards(chunk, shards) values(?1, ?2)",
+            params![&chunk[..], enc(list)],
+        )?;
+    }
     for (chunk, bits) in missing {
         let bits = i64::from(*bits & 0x3f);
         if bits == 0 {
@@ -1759,6 +1850,7 @@ fn release_chunks(tx: &Transaction<'_>, ids: &[[u8; 16]], bucket: &str, at: i64)
                     "delete from degraded where pg=?1 and chunk=?2",
                     params![pg, &id[..]],
                 )?;
+                tx.execute("delete from chunk_shards where chunk=?1", params![&id[..]])?;
                 bytes = bytes.saturating_add(len.max(0) as u64);
             } else {
                 let pieces: Vec<Option<Locator>> = dec(&pieces)?;

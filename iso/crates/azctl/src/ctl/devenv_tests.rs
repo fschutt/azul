@@ -569,3 +569,32 @@ fn a_second_use_local_keeps_the_copy_from_before_the_first() {
     );
     assert!(!a.steps[0].contains("keep a copy of"), "{:?}", a.steps);
 }
+
+#[test]
+fn one_node_with_a_larger_layout_is_stage_0_of_the_storage_design() {
+    let mut o = opts(1, "4+2");
+    o.disks_per_node = 12;
+    // one slot in the block; the cluster map places 4+2 over the node's 12 directories
+    assert_eq!(crate::ctl::dev::block_layout(&o).unwrap(), (1, 0, 1, true));
+    assert_eq!(
+        crate::ctl::dev::block_layout(&opts(3, "2+1")).unwrap(),
+        (2, 1, 3, false)
+    );
+    assert_eq!(
+        crate::ctl::dev::block_layout(&opts(0, "2+1")).unwrap(),
+        (2, 1, 3, false)
+    );
+    o.disks_per_node = 4;
+    assert!(
+        crate::ctl::dev::block_layout(&o).is_err(),
+        "a placement needs six disks at least"
+    );
+    let mut o = opts(1, "4+2");
+    o.disks_per_node = 12;
+    let plan = up_plan(&o, false, None).unwrap();
+    assert!(
+        plan.steps.iter().any(|s| s.contains("cluster map")),
+        "{:?}",
+        plan.steps
+    );
+}

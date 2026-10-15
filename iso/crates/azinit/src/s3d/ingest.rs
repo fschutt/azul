@@ -138,18 +138,33 @@ pub struct Placed {
     epoch: u64,
     /// The receipt check, holding the placer writers and readers use.
     pub check: AckCheck,
+    /// Disks, servers and datacenters writers go around from the start (down, or in maintenance
+    /// for a compaction): their positions take substitutes. The placement itself is unchanged by
+    /// them; only what is counted out (`out`) moves positions.
+    skip: OutSet,
 }
 
 impl Placed {
     pub fn new(map: ClusterMap, out: &OutSet) -> Placed {
+        Placed::with_skip(map, out, OutSet::default())
+    }
+
+    /// The map with `out` counted out of the placement and `skip` gone around by writers.
+    pub fn with_skip(map: ClusterMap, out: &OutSet, skip: OutSet) -> Placed {
         Placed {
             epoch: map.epoch,
             check: AckCheck::new(&map, out),
+            skip,
         }
     }
 
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// What writers go around.
+    pub fn skip(&self) -> &OutSet {
+        &self.skip
     }
 
     fn server_of(&self, disk: u32) -> Option<ServerId> {
@@ -270,7 +285,7 @@ pub async fn write_chunk<T: Shards>(
     .map_err(|e| NodeError::Internal(e.to_string()))??;
     let chunk = ChunkRef::placed(id, len, chunk_hash, view.epoch());
     let (pg, placement) = view.placement(&id)?;
-    let dead = Arc::new(Mutex::new(OutSet::default()));
+    let dead = Arc::new(Mutex::new(view.skip.clone()));
     let mut tasks = FuturesUnordered::new();
     for (pos, (shard, hash)) in shards.into_iter().zip(hashes).enumerate() {
         let pos = u8::try_from(pos).unwrap_or(u8::MAX);
@@ -360,8 +375,10 @@ async fn put_position<T: Shards>(
     let pos = req.key.pos;
     let mut why = Vec::new();
     for round in 0..TARGETS_PER_POSITION {
-        let target = if round == 0 {
-            placement.disks.get(usize::from(pos)).copied()
+        let home = placement.disks.get(usize::from(pos)).copied();
+        let skipped = home.is_some_and(|d| is_dead(&dead, &view, d));
+        let target = if round == 0 && !skipped {
+            home
         } else {
             let out = dead.lock().unwrap_or_else(|p| p.into_inner()).clone();
             view.check
@@ -408,6 +425,19 @@ async fn put_position<T: Shards>(
         mark_dead(&dead, disk);
     }
     (pos, Err(why.join("; ")))
+}
+
+/// Whether writers go around `disk` for this chunk: it failed here, or the overlay skips it, its
+/// server or its datacenter.
+fn is_dead(dead: &Mutex<OutSet>, view: &Placed, disk: u32) -> bool {
+    let d = dead.lock().unwrap_or_else(|p| p.into_inner());
+    if d.disks.contains(&disk) {
+        return true;
+    }
+    match view.check.placer().location(disk) {
+        Some((server, dc)) => d.servers.contains(&server) || d.dcs.contains(&dc),
+        None => true,
+    }
 }
 
 fn mark_dead(dead: &Mutex<OutSet>, disk: u32) {

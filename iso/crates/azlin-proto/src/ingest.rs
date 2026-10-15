@@ -37,6 +37,9 @@ pub const NONCE_LEN: usize = 32;
 /// How many disks of a position's candidate order a receipt may come from: every live disk.
 const ALL_CANDIDATES: usize = crate::placement::map::MAX_DISKS;
 
+/// One saved shard as the metadata group keeps it: (position, disk, BLAKE3 of its bytes).
+pub type ShardRecord = (u8, u32, [u8; 32]);
+
 /// The 64-bit id of a bucket as shard headers and receipts carry it: the first eight bytes of
 /// BLAKE3 over a fixed prefix and the name, little endian. Ids may collide in theory; nothing
 /// relies on them being unique, the metadata group keeps the names.
@@ -188,6 +191,19 @@ impl AckCheck {
         chunk: &ChunkRef,
         receipts: &[Receipt],
     ) -> Result<u8, AckRefusal> {
+        self.chunk_shards(bucket, chunk, receipts)
+            .map(|(have, _)| have)
+    }
+
+    /// [`AckCheck::chunk`], with the shards the valid receipts name: (position, disk, BLAKE3),
+    /// in the receipts' order. The metadata group keeps them for the check that later compares
+    /// what the disks hold with what was acknowledged.
+    pub fn chunk_shards(
+        &self,
+        bucket: u64,
+        chunk: &ChunkRef,
+        receipts: &[Receipt],
+    ) -> Result<(u8, Vec<ShardRecord>), AckRefusal> {
         let name = crate::hex(&chunk.id);
         if !chunk.is_placed() {
             return Err(AckRefusal::NotPlaced { chunk: name });
@@ -199,6 +215,7 @@ impl AckCheck {
         })?;
         let shard_len = crate::shard::shard_len(chunk.len as usize, DATA_SHARDS);
         let mut have = 0u8;
+        let mut accepted: Vec<ShardRecord> = Vec::with_capacity(SHARDS);
         let mut disks: Vec<u32> = Vec::with_capacity(SHARDS);
         let mut per_dc: BTreeMap<u32, u8> = BTreeMap::new();
         let mut dropped = Vec::new();
@@ -254,6 +271,7 @@ impl AckCheck {
             }
             have |= bit;
             disks.push(r.disk);
+            accepted.push((r.pos, r.disk, r.blake3));
             let n = per_dc.entry(dc).or_insert(0);
             *n = n.saturating_add(1);
         }
@@ -274,7 +292,7 @@ impl AckCheck {
                 limit: dc_limit,
             });
         }
-        Ok(have)
+        Ok((have, accepted))
     }
 
     /// Checks every chunk of a commit; all must be saved. Returns the chunks saved with a position
@@ -285,6 +303,18 @@ impl AckCheck {
         chunks: &[ChunkRef],
         receipts: &[Receipt],
     ) -> Result<Vec<([u8; 16], u8)>, AckRefusal> {
+        self.commit_shards(bucket, chunks, receipts)
+            .map(|(missing, _)| missing)
+    }
+
+    /// [`AckCheck::commit`], with each chunk's saved shards ([`AckCheck::chunk_shards`]).
+    #[allow(clippy::type_complexity)]
+    pub fn commit_shards(
+        &self,
+        bucket: u64,
+        chunks: &[ChunkRef],
+        receipts: &[Receipt],
+    ) -> Result<(Vec<([u8; 16], u8)>, Vec<([u8; 16], Vec<ShardRecord>)>), AckRefusal> {
         let max = chunks.len().saturating_mul(MAX_RECEIPTS_PER_CHUNK);
         if receipts.len() > max {
             return Err(AckRefusal::TooMany {
@@ -304,13 +334,15 @@ impl AckCheck {
         }
         let all = (1u8 << SHARDS) - 1;
         let mut missing = Vec::new();
+        let mut shards = Vec::with_capacity(chunks.len());
         for c in chunks {
             let rs = by_chunk.get(&c.id).map(|v| v.as_slice()).unwrap_or(&[]);
-            let have = self.chunk(bucket, c, rs)?;
+            let (have, saved) = self.chunk_shards(bucket, c, rs)?;
             if have != all {
                 missing.push((c.id, all & !have));
             }
+            shards.push((c.id, saved));
         }
-        Ok(missing)
+        Ok((missing, shards))
     }
 }

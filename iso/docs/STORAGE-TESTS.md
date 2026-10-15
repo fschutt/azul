@@ -350,7 +350,8 @@ or is let in by the map without this node's burn-in), `canary-failed`, `canary-s
 - `azctl test chaos --store`, when it starts the stack itself, gives each node a directory as its
   SSD (`AZLIN_DEV_META_SSD=1`: node.toml `[meta] dir`, the log mirrored onto the first data disk)
   and starts `local/mockdav.py` as the dev stack's `dav` process (WebDAV on 127.0.0.1:8797, faults
-  on 127.0.0.1:8798, `AZLIN_DEV_OFFSITE` = node.toml `[offsite] url`); `azctl dev down` stops it.
+  on 127.0.0.1:8798, its URL in `AZLIN_DEV_DAV`, which `dev up` writes into the stage-0 node's
+  `[offsite] url`); `azctl dev down` stops it.
 
 ## 9. Proof: the commands and what they must show
 
@@ -365,7 +366,7 @@ cargo test -p azctl --features dev -- chaos_v1 --ignored  # two red on purpose: 
 python3 ../local/test_mockdav.py                          # 5 tests OK
 target/debug/azctl test sim --store --stage 0 --seeds 50  # every seed ok, the replay ok
 target/debug/azctl test sim --store --stage 1 --seeds 50  # ok, or the datacenter-rule finding below
-target/debug/azctl dev down --wipe                        # so the next command starts stage 0 itself
+target/debug/azctl dev down --wipe                        # so the next command starts stage 0 itself (dev up stage 0)
 target/debug/azctl test chaos --store --quick             # "== stage 0: n1: 12 disks burned in"; the runnable quick scenarios pass, the rest listed pending
 target/debug/azctl test chaos --scenario forged-map       # placement's map trust: passes once STOREP1 is in
 target/debug/azctl test soak --minutes 30 --report /tmp/soak.json   # verdict ok
@@ -387,9 +388,10 @@ datacenter.
 - Repair, scrub, the check, the disk lifecycle, the ingest and the off-site copy are called through
   their phases' real endpoints (section 8); garbage collection, mode (a), the Turso export and the
   growth stages are still written against expected interfaces and stay pending until they land.
-- `azctl test chaos --store` brings a stack it starts to stage 0 itself (every directory disk
-  burned in, the server confirmed, the map applied with `--dev-skip-burnin`, placed storage on);
-  `azctl dev up` alone does not.
+- `azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12` runs stage 0 (every
+  directory disk burned in, a one-server map published); `azctl test chaos --store` and `azctl test
+  soak` start it that way and, on a stack that has no placed storage yet, bring it there the
+  operator's way (burn-in, `server confirm`, `map apply --dev-skip-burnin`).
 - The old block store's recovery truncates a volume at the first bad header (the ignored unit
   test); the shard store probes past the end instead.
 - The simulation models repair, the watcher and the metadata service; the placement, the map trust,

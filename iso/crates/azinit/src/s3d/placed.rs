@@ -31,10 +31,10 @@ use std::time::Duration;
 
 use azlin_proto::ingest::{bucket_id, AckRefusal};
 use azlin_proto::node_toml::MetaToml;
-use azlin_proto::placement::liveness::OutSet;
+use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{ClusterMap, DiskState};
 use azlin_proto::raft::{
-    ChunkRef, ObjectMeta, PartMeta, Proof, RaftRequest, RaftResponse, SESSION_SECS,
+    ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, RaftRequest, RaftResponse, SESSION_SECS,
 };
 use azlin_proto::receipt::Receipt;
 use bytes::Bytes;
@@ -118,38 +118,155 @@ pub fn map_voters(map: &ClusterMap) -> Option<BTreeMap<u64, BasicNode>> {
     Some(out)
 }
 
-/// The newest verified map, prepared once per epoch for placing shards and checking receipts.
+/// Where to dial a server the block's node rows do not know (another block's, or one the map
+/// alone names): its cluster address in the map.
+pub fn map_dial(map: &ClusterMap, node: u64) -> Option<String> {
+    let id = u32::try_from(node).ok()?;
+    map.server(id)
+        .map(|s| s.cluster_addr.clone())
+        .filter(|a| !a.is_empty())
+}
+
+/// The cluster TLS's trust in the map's servers: each at its address with its own key. The map is
+/// signed with the operator's map key, so it vouches for a server's key as the node rows do. A
+/// server whose key does not parse is left out.
+pub fn map_pins(map: &ClusterMap) -> Vec<(u64, String, [u8; 32])> {
+    map.servers
+        .iter()
+        .filter_map(|s| {
+            let k = azlin_proto::keys::ed::verifying_key_from_b64(&s.sign_pubkey).ok()?;
+            Some((u64::from(s.id), s.cluster_addr.clone(), k.to_bytes()))
+        })
+        .collect()
+}
+
+/// Whether a liveness report speaks only of the reporter's own disks: what a server that does not
+/// lead may report. Other servers and the datacenters are the leader's judgement alone, so a
+/// server cut off from the others cannot declare them down.
+pub fn own_report_ok(map: &ClusterMap, server: u32, entries: &[(Subject, Liveness)]) -> bool {
+    entries.iter().all(|(s, _)| match s {
+        Subject::Disk(d) => map.disk(*d).is_some_and(|k| k.server == server),
+        Subject::Server(_) | Subject::Dc(_) => false,
+    })
+}
+
+/// The leader's judgement of the other servers from whether they answered its pings: up, or down
+/// since they first did not answer (`down_since`); a datacenter whose servers are all down is
+/// down since the last of them went. The leader never judges itself or its own datacenter: it
+/// answers, and Raft keeps a leader only with a majority behind it.
+pub fn judge_servers(
+    map: &ClusterMap,
+    leader: u32,
+    reach: &[(u32, bool)],
+    down_since: &BTreeMap<u32, i64>,
+    now: i64,
+) -> Vec<(Subject, Liveness)> {
+    let mut out = Vec::new();
+    let mut dc_down: BTreeMap<u32, (usize, usize, i64)> = BTreeMap::new();
+    let leader_dc = map.server(leader).map(|s| s.dc);
+    for s in map.servers.iter().filter(|s| s.id != leader) {
+        let answered = reach
+            .iter()
+            .find(|(id, _)| *id == s.id)
+            .is_none_or(|(_, ok)| *ok);
+        let e = dc_down.entry(s.dc).or_insert((0, 0, 0));
+        e.0 += 1;
+        if answered {
+            out.push((Subject::Server(s.id), Liveness::Up));
+        } else {
+            let since = down_since.get(&s.id).copied().unwrap_or(now);
+            e.1 += 1;
+            e.2 = e.2.max(since);
+            out.push((
+                Subject::Server(s.id),
+                Liveness::Down {
+                    since,
+                    io_errors: false,
+                },
+            ));
+        }
+    }
+    for (dc, (servers, down, since)) in dc_down {
+        if Some(dc) == leader_dc || servers == 0 {
+            continue;
+        }
+        let state = if down == servers {
+            Liveness::Down {
+                since,
+                io_errors: false,
+            }
+        } else {
+            Liveness::Up
+        };
+        out.push((Subject::Dc(dc), state));
+    }
+    out
+}
+
+/// The newest verified map with the liveness overlay applied, prepared for placing shards and
+/// checking receipts; rebuilt when the epoch or what is out or skipped changes.
 pub struct MapCache {
     /// The node's map state (the poll installs new epochs there).
     state: Arc<MapState>,
     /// The control plane, for an out-of-cycle poll when a peer names a newer epoch; none in tests.
     control: Option<Arc<Control>>,
-    /// The prepared map of the newest epoch seen.
-    view: Mutex<Option<Arc<Placed>>>,
+    /// The overlay: this server's own disks as its engine sees them, and what the metadata
+    /// group's liveness table says about the rest ([`liveness_loop`] keeps it current).
+    overlay: Mutex<Vec<(Subject, Liveness)>>,
+    /// The prepared map, with the epoch and the out and skip sets it was built for.
+    view: Mutex<Option<PreparedView>>,
     /// When the last out-of-cycle poll was asked for (unix seconds).
     asked: AtomicI64,
 }
+
+/// A prepared map and what it was built for: the epoch, the out set, the skip set.
+type PreparedView = (u64, OutSet, OutSet, Arc<Placed>);
 
 impl MapCache {
     pub fn new(state: Arc<MapState>, control: Option<Arc<Control>>) -> MapCache {
         MapCache {
             state,
             control,
+            overlay: Mutex::new(Vec::new()),
             view: Mutex::new(None),
             asked: AtomicI64::new(0),
         }
     }
 
-    /// The current map, prepared; rebuilt when the epoch moved. The liveness overlay's out set
-    /// joins here once it exists.
+    /// Replaces the liveness overlay.
+    pub fn set_overlay(&self, entries: Vec<(Subject, Liveness)>) {
+        *self.overlay.lock().unwrap_or_else(|p| p.into_inner()) = entries;
+    }
+
+    /// The overlay as last set.
+    pub fn overlay(&self) -> Vec<(Subject, Liveness)> {
+        self.overlay
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// The current map with the overlay at this moment: what is counted out leaves the placement
+    /// (a disk with I/O errors at once, a missing one after 10 minutes, a server after an hour),
+    /// what writers skip (anything down, or in maintenance) goes to substitutes.
     pub fn view(&self) -> Option<Arc<Placed>> {
         let cur = self.state.current()?;
+        let t = now();
+        let (out, skip) = {
+            let o = self.overlay.lock().unwrap_or_else(|p| p.into_inner());
+            (
+                liveness::out_set(o.iter(), t),
+                liveness::skip_set(o.iter(), t),
+            )
+        };
         let mut v = self.view.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(p) = v.as_ref().filter(|p| p.epoch() == cur.map.epoch) {
-            return Some(p.clone());
+        if let Some((epoch, o, s, p)) = v.as_ref() {
+            if *epoch == cur.map.epoch && *o == out && *s == skip {
+                return Some(p.clone());
+            }
         }
-        let p = Arc::new(Placed::new(cur.map.clone(), &OutSet::default()));
-        *v = Some(p.clone());
+        let p = Arc::new(Placed::with_skip(cur.map.clone(), &out, skip.clone()));
+        *v = Some((cur.map.epoch, out, skip, p.clone()));
         Some(p)
     }
 }
@@ -167,7 +284,9 @@ impl MapView for MapCache {
     }
 
     fn may_hold(&self, disk: u32, pg: u32, pos: u8) -> bool {
-        self.view().is_some_and(|v| v.check.may_hold(pg, pos, disk))
+        // a disk down or in maintenance takes no new shard, even as a position's home
+        self.view()
+            .is_some_and(|v| !v.skip().disks.contains(&disk) && v.check.may_hold(pg, pos, disk))
     }
 
     fn saw_newer(&self, epoch: u64) {
@@ -215,6 +334,7 @@ impl BodyWritten {
             object: 0,
             receipts: self.receipts.clone(),
             missing: Vec::new(),
+            shards: Vec::new(),
             checked: false,
         })
     }
@@ -400,6 +520,7 @@ pub fn check_proof(node: &Node, req: &mut RaftRequest) -> Result<(), ProposeErro
     };
     proof.checked = false;
     proof.missing.clear();
+    proof.shards.clear();
     let Some(view) = node.maps.view() else {
         return Err(ProposeError::Throttled(
             "the leader has no cluster map yet".into(),
@@ -407,10 +528,11 @@ pub fn check_proof(node: &Node, req: &mut RaftRequest) -> Result<(), ProposeErro
     };
     match view
         .check
-        .commit(bucket_id(bucket), chunks, &proof.receipts)
+        .commit_shards(bucket_id(bucket), chunks, &proof.receipts)
     {
-        Ok(missing) => {
+        Ok((missing, shards)) => {
             proof.missing = missing;
+            proof.shards = shards;
             proof.receipts = Vec::new();
             proof.checked = true;
             Ok(())
@@ -588,6 +710,135 @@ pub async fn placed_loop(node: Arc<Node>) {
             }
         }
         tokio::time::sleep(OPEN_EVERY).await;
+    }
+}
+
+/// The metadata group's side of the check (`/admin/pg/check`, the hourly codeword audit): a
+/// placed chunk's length and BLAKE3 from its chunk list, and the shards its commit acknowledged.
+/// The receipts themselves are not kept (their signatures were checked at the commit); the
+/// acknowledged position, disk and hash are what the check compares the disks with.
+pub struct MetaCatalog {
+    /// The node's state machine (a clone: it shares meta.db).
+    sm: super::meta::StateMachine,
+}
+
+impl MetaCatalog {
+    pub fn new(node: &Node) -> MetaCatalog {
+        MetaCatalog {
+            sm: node.sm.clone(),
+        }
+    }
+}
+
+impl super::pg::check::Catalog for MetaCatalog {
+    fn chunk(&self, chunk: &[u8; 16]) -> Option<(u32, [u8; 32])> {
+        let c = self.sm.lock().chunk(chunk).ok().flatten()?;
+        c.is_placed().then_some((c.len, c.blake3))
+    }
+
+    fn receipts(&self, chunk: &[u8; 16]) -> Option<Vec<Receipt>> {
+        let db = self.sm.lock();
+        let c = db.chunk(chunk).ok().flatten()?;
+        let shards = db.chunk_shards(chunk).ok().flatten()?;
+        Some(
+            shards
+                .into_iter()
+                .map(|(pos, disk, blake3)| Receipt {
+                    epoch: c.epoch,
+                    bucket: 0,
+                    chunk: *chunk,
+                    pos,
+                    disk,
+                    len: c.piece_len,
+                    blake3,
+                    sig: [0; 64],
+                })
+                .collect(),
+        )
+    }
+}
+
+/// How often a server looks at liveness: its own disks, and as the leader the other servers.
+const LIVENESS_EVERY: Duration = Duration::from_secs(10);
+/// A server reports again at least this often, so its report also says that it lives.
+const LIVENESS_AGAIN_SECS: i64 = 300;
+
+/// Keeps the metadata group's liveness table and this node's overlay current. Every server
+/// reports its own disks as its engine sees them (failed, missing, in maintenance) when that
+/// changes, and every few minutes anyway; the leader adds its judgement of the other servers and
+/// the datacenters from its pings. The overlay the placement uses is the group's table with this
+/// server's own disks as it sees them this moment.
+pub async fn liveness_loop(node: Arc<Node>) {
+    let mut sent: Option<(Vec<LiveFact>, i64)> = None;
+    let mut down_since: BTreeMap<u32, i64> = BTreeMap::new();
+    loop {
+        tokio::time::sleep(LIVENESS_EVERY).await;
+        if node.draining.load(Ordering::Relaxed) {
+            continue;
+        }
+        let Some(cur) = node.control.map().and_then(|m| m.current()) else {
+            continue;
+        };
+        let Ok(me) = u32::try_from(node.node_id) else {
+            continue;
+        };
+        let t = now();
+        let own: Vec<(Subject, Liveness)> = match node.shards.get() {
+            Some(svc) => node.pg.overlay.entries(&cur.map, me, &svc.store, t),
+            None => Vec::new(),
+        };
+        let mut report = own.clone();
+        if node.raft.is_leader().await {
+            let others: Vec<u32> = cur
+                .map
+                .servers
+                .iter()
+                .map(|s| s.id)
+                .filter(|id| *id != me)
+                .collect();
+            let pings = futures::future::join_all(
+                others.iter().map(|id| node.cluster.ping(u64::from(*id))),
+            )
+            .await;
+            let reach: Vec<(u32, bool)> = others
+                .iter()
+                .zip(pings)
+                .map(|(id, r)| (*id, r.is_ok()))
+                .collect();
+            for (id, ok) in &reach {
+                if *ok {
+                    down_since.remove(id);
+                } else {
+                    down_since.entry(*id).or_insert(t);
+                }
+            }
+            report.extend(judge_servers(&cur.map, me, &reach, &down_since, t));
+        } else {
+            down_since.clear();
+        }
+        let facts: Vec<LiveFact> = report.iter().copied().map(LiveFact::from).collect();
+        let due = match &sent {
+            Some((f, at)) => *f != facts || t.saturating_sub(*at) >= LIVENESS_AGAIN_SECS,
+            None => true,
+        };
+        if due {
+            let req = RaftRequest::Liveness {
+                reporter: me,
+                at: 0,
+                entries: facts.clone(),
+            };
+            match node.propose(req).await {
+                Ok(_) => sent = Some((facts, t)),
+                Err(e) => log::debug!(target: "azlin::liveness", "liveness report: {e}"),
+            }
+        }
+        let committed = node.sm.lock().liveness().unwrap_or_default();
+        let mut overlay: Vec<(Subject, Liveness)> = committed
+            .into_iter()
+            .filter(|(s, _)| !own.iter().any(|(o, _)| o == s))
+            .collect();
+        overlay.extend(own);
+        node.maps.set_overlay(overlay);
     }
 }
 
