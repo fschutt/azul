@@ -254,6 +254,24 @@ async fn a_missing_shard_is_rebuilt_on_its_home_with_the_bytes_it_had() {
     assert!(again.tasks.is_empty(), "whole again: {:?}", again.tasks);
 }
 
+/// Every repair is visible in Turso: a pass that rebuilt or moved shards queues a `pg_repair`
+/// status event (`node_events`, level info), not only a log line.
+#[tokio::test]
+async fn a_pass_that_rebuilt_shards_leaves_a_repair_event() {
+    let s = Stage0::new();
+    let c = chunk(7);
+    write(&s, &c, &[3]).await;
+    let r = s.pass(NOW).await;
+    assert_eq!(healed(&r, c.pg).rebuilt, 1);
+    let events = crate::s3d::status::take_status_events();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == "pg_repair" && e.message.contains("rebuilt")),
+        "{events:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_group_at_four_of_six_goes_before_the_one_at_five_and_any_four_rebuild_it() {
     let s = Stage0::new();
