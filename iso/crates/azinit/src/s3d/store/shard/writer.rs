@@ -81,6 +81,23 @@ pub struct DiskStatus {
     pub batches: AtomicU64,
 }
 
+impl DiskStatus {
+    /// Marks the disk failed and reports it, once: true when this call failed it. A failed write,
+    /// the liveness probe and the chaos tests' hook all come here, so `disk_failed` reaches
+    /// node_events whichever of them noticed first, and never twice for one disk.
+    pub fn fail(&self, label: &str, why: &str) -> bool {
+        if self.failed.swap(true, Ordering::Relaxed) {
+            return false;
+        }
+        crate::event!(
+            log::Level::Error,
+            "disk_failed",
+            "{label}: {why}; the disk takes no more shards"
+        );
+        true
+    }
+}
+
 /// What the writer thread owns.
 pub(super) struct WriterState {
     /// The disk's label, for its faults and its log lines.
@@ -364,13 +381,7 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
         }
     }
     if let Some(why) = &failure {
-        st.status.failed.store(true, Ordering::Relaxed);
-        crate::event!(
-            log::Level::Error,
-            "disk_failed",
-            "{}: {why}; the disk takes no more shards",
-            st.label
-        );
+        st.status.fail(&st.label, why);
         let why = format!("the disk failed: {why}");
         for a in answers {
             a.fail(&why).send();

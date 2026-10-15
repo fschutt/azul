@@ -1208,7 +1208,7 @@ async fn a_disk_that_hangs_past_the_probe_time_is_failed() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path(), &[1, 2], cfg());
     let hung = DiskFault {
-        slow_io_ms: Some(5_000),
+        slow_io_ms: Some(2_000),
         ..Default::default()
     };
     store.faults().set("azlin-data1", hung);

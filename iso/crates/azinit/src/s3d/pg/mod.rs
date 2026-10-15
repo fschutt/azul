@@ -692,6 +692,43 @@ pub async fn run(node: Arc<Node>) {
     }
 }
 
+/// How often every shard disk is probed.
+const PROBE_EVERY: Duration = Duration::from_secs(15);
+/// How long one probe of a disk may take before the disk counts as not answering. Far above any
+/// read a working disk makes under load, far below what a user waits for.
+const PROBE_WAIT: Duration = Duration::from_secs(20);
+
+/// The disks' liveness probe: every 15 seconds each shard disk reads one page from the device
+/// ([`ShardStore::probe`](crate::s3d::store::shard::ShardStore::probe)). A disk that fails it is
+/// failed like one whose write failed, so a disk that dies while idle is out within seconds
+/// instead of at its next write: the overlay takes it out at once and its groups heal elsewhere.
+/// Whenever the set of failed disks grows (by a probe or a write), the running pass stops, so the
+/// groups the new failure leaves at 4 of 6 come first.
+pub async fn probe_loop(node: Arc<Node>) {
+    let mut failed_before: BTreeSet<DiskId> = BTreeSet::new();
+    loop {
+        tokio::time::sleep(PROBE_EVERY).await;
+        if node.draining.load(Ordering::Relaxed) {
+            continue;
+        }
+        let Some(svc) = node.shards.get() else {
+            continue;
+        };
+        svc.store.probe(PROBE_WAIT).await;
+        let failed: BTreeSet<DiskId> = svc
+            .store
+            .stats()
+            .into_iter()
+            .filter(|s| s.failed)
+            .map(|s| s.disk)
+            .collect();
+        if !failed.is_subset(&failed_before) {
+            node.pg.interrupt();
+        }
+        failed_before = failed;
+    }
+}
+
 /// How often the scrub takes its next step on each disk.
 const SCRUB_PACE: Duration = Duration::from_secs(10);
 /// The codeword audit checks this many sampled chunks an hour (node_config `pg_audit_per_hour`).
