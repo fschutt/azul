@@ -406,6 +406,9 @@ pub async fn rescan(node: &Node) -> Vec<String> {
     for l in &added {
         log::warn!(target: "azlin::disk_added", "disk {l} added");
     }
+    if !added.is_empty() {
+        node.inventory_due.notify_one();
+    }
     added
 }
 

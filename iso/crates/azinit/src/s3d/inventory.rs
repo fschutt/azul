@@ -396,7 +396,10 @@ pub async fn report_loop(node: Arc<Node>) {
             Ok(Err(e)) => log::warn!(target: "azlin::inventory", "the hardware report: {e}"),
             Err(e) => log::error!(target: "azlin::inventory", "the hardware report panicked: {e}"),
         }
-        tokio::time::sleep(Duration::from_secs(LOOK_SECS)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(LOOK_SECS)) => {}
+            _ = node.inventory_due.notified() => {}
+        }
     }
 }
 
