@@ -1136,3 +1136,30 @@ fn an_open_that_recovered_after_a_crash_says_so_and_a_clean_one_does_not() {
     assert!(recovery_note(false, &dirty).is_some());
     assert_eq!(recovery_note(true, &clean), None, "an empty new disk");
 }
+
+/// A disk that fills up takes no more shards, and says so once in node_events (`disk_full`), so
+/// the operator sees why new shards go elsewhere.
+#[tokio::test]
+async fn a_disk_that_fills_up_leaves_one_disk_full_event() {
+    crate::util::logging::init("", log::LevelFilter::Info, false);
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    put(&store, 1, chunk(60), 0, 4_000).await;
+    store.faults().set(
+        "azlin-data1",
+        DiskFault {
+            enospc: true,
+            ..Default::default()
+        },
+    );
+    for n in 61..64 {
+        let bytes = payload(&chunk(n), 0, 4_000);
+        let req = put_req(1, chunk(n), 0, &bytes);
+        assert!(store.put(&req, Bytes::from(bytes)).await.is_err(), "full");
+    }
+    let full: Vec<_> = crate::util::logging::take_events()
+        .into_iter()
+        .filter(|e| e.kind == "disk_full" && e.message.contains("azlin-data1"))
+        .collect();
+    assert_eq!(full.len(), 1, "{full:?}");
+}
