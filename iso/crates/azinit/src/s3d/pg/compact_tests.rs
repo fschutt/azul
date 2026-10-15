@@ -89,7 +89,12 @@ async fn a_compaction_rewrites_the_live_shards_in_group_order_and_brings_the_dis
         after.iter().all(|v| !old.contains(&v.id)),
         "the old volumes are gone"
     );
-    assert!(after.iter().filter(|v| v.sealed).all(|v| v.dead == 0));
+    // the volumes the compaction wrote hold live shards only; the volume that was being
+    // written before it keeps its tombstones (dead from the start) until a later compaction
+    assert!(after
+        .iter()
+        .filter(|v| v.sealed && v.id > newest)
+        .all(|v| v.dead == 0));
     let mut moved: Vec<(u32, u32, u64)> = Vec::new();
     for c in &live {
         let p = s.placement(c.pg);
