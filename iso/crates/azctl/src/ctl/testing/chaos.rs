@@ -26,11 +26,16 @@ impl Ctx {
         Duration::from_secs(if self.quick { secs.clamp(3, 8) } else { secs })
     }
     pub(super) fn load(&self, name: &str) -> LoadGen {
-        LoadGen::start(
-            self.target.clone(),
-            LoadOpts::default(),
-            &format!("chaos/{name}/"),
-        )
+        let mut opts = LoadOpts::default();
+        // a small host disk: every write stays on it (nothing collects garbage yet), so
+        // AZLIN_CHAOS_WRITE_MBPS can lower the rate (12 MB/s by default)
+        if let Some(mbps) = std::env::var("AZLIN_CHAOS_WRITE_MBPS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            opts.write_rate_bytes = mbps.max(1) * 1024 * 1024;
+        }
+        LoadGen::start(self.target.clone(), opts, &format!("chaos/{name}/"))
     }
 }
 
