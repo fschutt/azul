@@ -86,6 +86,31 @@ create table if not exists tls_domain_certs (  -- D36: a block's certificate per
   version integer not null default 0,   -- RC25: signed; a node refuses an older one (a replay)
   sig text,                             -- a token-master generation's signature (rowsig::tls_domain_cert_msg)
   primary key (block_id, domain));
+-- Per-node certificates (acme::node): each node's key stays on its data disk, only its CSR and the
+-- public chain pass through here. The token server's cron orders one step per tick (acme_orders).
+create table if not exists tls_requests (     -- a node's CSR for its own certificate; the node writes its own row
+  node_id integer primary key,
+  csr_pem text not null,                -- PKCS#10 for the node's P-256 key
+  key_sha256 text not null,             -- hex SHA-256 of the CSR's public key
+  names text not null,                  -- comma separated: <node>.<d>, <block>.<d> for each signed tls_domains entry
+  created_at integer not null,
+  sig text not null);                   -- the node key's signature (acme::node::request_msg)
+create table if not exists tls_node_certs (   -- the chain the CA issued for a node's request; public, the node serves it only with its own key
+  node_id integer primary key,
+  cert_pem text not null,               -- end entity first
+  key_sha256 text not null,             -- the request's key the chain is for
+  not_before integer not null, not_after integer not null,
+  updated_at integer not null);
+create table if not exists acme_orders (      -- the token server's renewals: one order per node, one step per cron tick
+  node_id integer primary key,
+  key_sha256 text not null,             -- the request the order is for: a new key or new names start a new order
+  names text not null,
+  phase text not null,                  -- new | authorize | answer | validate | finalize | issue | done | failed
+  state text not null,                  -- JSON (acme::order::OrderState): URLs, TXT record ids, polls
+  attempts integer not null default 0,  -- transient failures in a row; the order fails past the limit
+  next_at integer not null,             -- the next step is due then
+  error text,                           -- why it failed (the CA's words), for the page and `azctl cert status`
+  created_at integer not null, updated_at integer not null);
 create table if not exists node_tokens (       -- §4.9: a node's next Turso token, sealed to its box key
   node_id integer not null, not_after integer not null,   -- written by the token server's upkeep and
   sealed text not null, created_at integer not null,      -- `azctl node token renew`; the node takes the

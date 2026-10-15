@@ -12,6 +12,7 @@
 //! touch the main zone. Let's Encrypt follows the CNAME.
 
 pub mod csr;
+pub mod node;
 pub mod order;
 pub mod x509;
 
