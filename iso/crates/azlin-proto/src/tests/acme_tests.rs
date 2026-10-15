@@ -249,6 +249,27 @@ fn pem_blocks_come_back_from_their_der() {
     );
 }
 
+/// The fixtures' key as PKCS#8 (`openssl pkcs8 -topk8 -nocrypt -outform DER | base64`): a
+/// throwaway test key, with its public key and without.
+const PKCS8: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgUGzn3XiZ++nRBajzBJr+PFAuPnWpCQX7jFwoI1Am++2hRANCAATA4dKqeeTUgc4MjJWkoxfpoJ6jC/oh2L6BbVBtf1AY+eb1tNupAxuhyDIQijsXwWbzuEdM8PWPlynBb939J4dz";
+const PKCS8_NO_PUBLIC: &str =
+    "MEECAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJzAlAgEBBCBQbOfdeJn76dEFqPMEmv48UC4+dakJBfuMXCgjUCb77Q==";
+
+#[test]
+fn an_account_keys_public_point_is_read_from_its_pkcs8_without_any_crypto() {
+    let pk = crate::b64_decode(PKCS8).unwrap();
+    let point = crate::acme::pkcs8_p256_point(&pk).unwrap();
+    assert_eq!(Some(point), Csr::from_pem(CSR_P256).unwrap().p256);
+    let bare = crate::b64_decode(PKCS8_NO_PUBLIC).unwrap();
+    assert!(
+        crate::acme::pkcs8_p256_point(&bare).is_none(),
+        "a key without its public half: the Worker says so instead of guessing"
+    );
+    for n in 0..pk.len() {
+        let _ = crate::acme::pkcs8_p256_point(&pk[..n]);
+    }
+}
+
 /// An account key whose "signature" is SHA-256 of the input twice: the mock CA recomputes it, so
 /// a JWS over the wrong bytes is caught without a real ECDSA implementation here.
 struct FakeKey;
