@@ -588,6 +588,110 @@ mod tests {
         assert_eq!(certs.status(now())["loaded"], true);
     }
 
+    #[tokio::test]
+    async fn a_node_serves_its_own_certificate_for_its_names_and_the_shared_one_for_others() {
+        let ca = ca("azlin test CA");
+        let roots = roots_of(&ca);
+        let block_key = BoxKey::generate();
+        let shared = leaf(&ca, &["*.s3.test", "s3.test"], later());
+        let own = leaf(&ca, &["n1.s3.test", "b1.s3.test"], later());
+        let certs = BlockCert::new();
+        let cfg = server_config(certs.clone());
+        let row = row(&block_key, &shared);
+        assert_eq!(
+            certs.install(&row, &block_key, &names(), &roots, now()),
+            Ok(true)
+        );
+        let installed = certs.install_own(
+            &own.cert_pem,
+            own.key_pem.as_bytes(),
+            &names(),
+            &roots,
+            now(),
+        );
+        assert_eq!(installed, Ok(true));
+        assert_eq!(handshake(cfg.clone(), &ca, "n1.s3.test").await, own.der);
+        assert_eq!(handshake(cfg.clone(), &ca, "b1.s3.test").await, own.der);
+        assert_eq!(
+            handshake(cfg.clone(), &ca, "n2.s3.test").await,
+            shared.der,
+            "a name its own does not cover: the shared one"
+        );
+        assert_eq!(certs.status(now())["own"]["loaded"], true);
+    }
+
+    #[tokio::test]
+    async fn without_the_shared_certificate_the_nodes_own_serves_every_handshake() {
+        let ca = ca("azlin test CA");
+        let roots = roots_of(&ca);
+        let own = leaf(&ca, &["n1.s3.test", "b1.s3.test"], later());
+        let certs = BlockCert::new();
+        let cfg = server_config(certs.clone());
+        let installed = certs.install_own(
+            &own.cert_pem,
+            own.key_pem.as_bytes(),
+            &names(),
+            &roots,
+            now(),
+        );
+        assert_eq!(installed, Ok(true));
+        assert!(certs.loaded().is_none(), "no shared certificate");
+        assert_eq!(handshake(cfg.clone(), &ca, "n1.s3.test").await, own.der);
+    }
+
+    #[test]
+    fn an_own_certificate_for_another_key_other_names_or_older_than_the_served_one_is_not_taken() {
+        let ca = ca("azlin test CA");
+        let roots = roots_of(&ca);
+        let certs = BlockCert::new();
+        let own = leaf(&ca, &["n1.s3.test", "b1.s3.test"], later());
+        let other = leaf(&ca, &["n1.s3.test", "b1.s3.test"], later());
+        // the chain of one key with the key of another: a writer cannot make the node serve it
+        let err = certs
+            .install_own(
+                &own.cert_pem,
+                other.key_pem.as_bytes(),
+                &names(),
+                &roots,
+                now(),
+            )
+            .unwrap_err();
+        assert!(err.contains("key"), "{err}");
+        let elsewhere = leaf(&ca, &["n2.s3.test"], later());
+        assert!(certs
+            .install_own(
+                &elsewhere.cert_pem,
+                elsewhere.key_pem.as_bytes(),
+                &names(),
+                &roots,
+                now()
+            )
+            .is_err());
+        assert_eq!(
+            certs.install_own(
+                &own.cert_pem,
+                own.key_pem.as_bytes(),
+                &names(),
+                &roots,
+                now()
+            ),
+            Ok(true)
+        );
+        // an older certificate of the same key put back: the newer one stays
+        let older = {
+            let key = rcgen::KeyPair::from_pem(&own.key_pem).unwrap();
+            let sans = names();
+            let mut p = rcgen::CertificateParams::new(sans).unwrap();
+            p.not_after = rcgen::date_time_ymd(2040, 1, 1);
+            p.signed_by(&key, &ca.issuer).unwrap().pem()
+        };
+        let served = certs.own().unwrap().not_after;
+        let put_back = certs.install_own(&older, own.key_pem.as_bytes(), &names(), &roots, now());
+        assert!(put_back.is_err(), "{put_back:?}");
+        assert_eq!(certs.own().unwrap().not_after, served);
+        assert!(certs.status(now())["own"]["refused"].is_string());
+    }
+
     #[test]
     fn a_node_warns_a_month_before_the_end_and_alerts_while_it_serves_an_expired_certificate() {
         let day = 86_400;
