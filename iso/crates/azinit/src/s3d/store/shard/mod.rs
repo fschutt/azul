@@ -293,6 +293,9 @@ impl ShardDisk {
         if rebuild {
             log::info!(target: "azlin::shard_index", "{label}: index rebuilt from {} needles ({} marked void)", found.needles, found.voided);
         }
+        if let Some(note) = recovery_note(rebuild, &found) {
+            crate::event!(log::Level::Warn, "store_recovered", "{label}: {note}");
+        }
         let current = match found.append {
             Some((n, end)) => Some(volume::Volume::open(&shard_dir, n, end, cfg.volume_bytes)?),
             None => None,
@@ -1162,5 +1165,25 @@ fn info(disk: u32, e: &Entry, header: Option<&ShardHeader>) -> ShardInfo {
 #[cfg(test)]
 #[path = "pg_tests.rs"]
 mod pg_tests;
+/// What opening a disk recovered, for the `store_recovered` event: needles a crash left past the
+/// index's end, torn ones marked void, volumes closed at a break; none after a clean stop or for
+/// a new, empty disk.
+fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
+    if found.needles == 0 && found.voided == 0 && found.dirty.is_empty() {
+        return None;
+    }
+    let what = if rebuild {
+        "the index was rebuilt from the volumes"
+    } else {
+        "the index caught up with the volumes after an unclean stop"
+    };
+    Some(format!(
+        "{what}: {} needles indexed, {} torn ones marked void, {} volumes closed at a break",
+        found.needles,
+        found.voided,
+        found.dirty.len()
+    ))
+}
+
 #[cfg(test)]
 mod tests;
