@@ -25,6 +25,7 @@ pub mod connections;
 pub mod control;
 pub mod dev;
 pub mod devenv;
+pub mod disklife;
 pub mod drives;
 pub mod failover;
 pub mod finance;
@@ -58,6 +59,8 @@ pub mod verify;
 pub mod vm;
 pub mod voucher;
 
+#[cfg(test)]
+mod disklife_tests;
 #[cfg(test)]
 mod json_tests;
 #[cfg(test)]
