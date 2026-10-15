@@ -340,6 +340,21 @@ fn no_name_address_release_or_boot_id_of_the_fixture_reaches_a_notice() {
 
 // ---- the rules -----------------------------------------------------------------------------------
 
+/// A server with placed storage spreads every chunk's 6 shards over its disks: two dead disks
+/// leave 4 of 6, which the placement-group rules judge (a page only after an hour at 4 of 6).
+/// The block's stripe rules, which count a failed disk as a failed piece of the block, must not
+/// page for it. Each dead disk still opens its own disk-failed alert.
+#[test]
+fn two_dead_disks_of_a_server_with_placed_storage_do_not_page_as_a_block() {
+    let mut f = healthy(1, 0);
+    f.nodes.truncate(1);
+    f.nodes[0].failed_disks = 2;
+    f.nodes[0].placed_storage = true;
+    assert_eq!(keys(&f), strings(&["disk-failed:n1"]));
+    f.nodes[0].placed_storage = false;
+    assert!(keys(&f).contains(&"block-second-fault:b1".to_string()));
+}
+
 #[test]
 fn a_healthy_fleet_has_no_alert() {
     assert!(keys(&healthy(2, 1)).is_empty());
