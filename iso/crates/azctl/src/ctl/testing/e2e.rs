@@ -1024,9 +1024,16 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
             .await?;
             expect(st == 201 && !ck["pay_url"].is_null(), format!("{st} {ck}"))?;
             let id = ck["checkout_id"].as_str().unwrap_or("").to_string();
+            // three months at the active ladder's price of the tier
+            let (_, tiers) = getj("/v1/tiers".into(), None).await?;
+            let month = tiers["tiers"]
+                .as_array()
+                .and_then(|a| a.iter().find(|t| t["id"] == "1TB"))
+                .and_then(|t| t["price_cents_month"].as_i64())
+                .ok_or_else(|| format!("no 1TB tier in {tiers}"))?;
             expect(
-                ck["amount_cents"] == 3 * 499,
-                format!("amount {}", ck["amount_cents"]),
+                ck["amount_cents"] == 3 * month,
+                format!("amount {} for 3 x {month}", ck["amount_cents"]),
             )?;
             let (st, p) = post(
                 format!("/v1/checkout/{id}/pay"),
