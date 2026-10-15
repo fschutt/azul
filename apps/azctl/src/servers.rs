@@ -509,7 +509,8 @@ pub fn added(result: &Value) -> Option<(String, String)> {
     Some((id, boot))
 }
 
-fn level_tone(level: &str) -> Tone {
+/// A check row's tone by its level (`green`, `amber`, `red`).
+pub(crate) fn level_tone(level: &str) -> Tone {
     match level {
         "green" => Tone::Ok,
         "amber" => Tone::Warn,
@@ -822,7 +823,9 @@ fn progress_card(col: &mut Dom, p: &ProgressDoc, app: &RefAny) {
     col.add_child(card_with("Rebalance", Vec::new(), body).with_id(ids::id(id::PROGRESS)));
 }
 
-fn check_rows(body: &mut Dom, rows: &[CheckRow], app: &RefAny) {
+/// Check rows as a table: the level, what was found and what it means, the fix. The Health page
+/// shows `azctl check`'s rows the same way.
+pub(crate) fn check_rows(body: &mut Dom, rows: &[CheckRow], table_id: &str, app: &RefAny) {
     let table_rows = rows
         .iter()
         .map(|r| Row {
@@ -840,7 +843,7 @@ fn check_rows(body: &mut Dom, rows: &[CheckRow], app: &RefAny) {
         })
         .collect();
     body.add_child(table(
-        id::CHECK,
+        table_id,
         &[("", 10.0), ("Found", 55.0), ("Fix", 35.0)],
         table_rows,
         app,
@@ -1013,7 +1016,7 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                                 format!("{} reported: {n} disks found", d.name),
                                 Tone::Ok,
                             ));
-                            check_rows(&mut body, &d.check, app);
+                            check_rows(&mut body, &d.check, id::CHECK, app);
                             body.add_child(primary(
                                 "Confirm: put the admitted disks into burn-in",
                                 id::CONFIRM,

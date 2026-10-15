@@ -72,6 +72,8 @@ pub enum ActionKind {
     DiskReplace,
     /// `map apply`: the draft signed with the map key and published.
     MapApply,
+    /// `disk compact <id>`: the disk out of service while its volumes are rewritten, then back.
+    DiskCompact,
 }
 
 impl ActionKind {
@@ -120,6 +122,7 @@ impl ActionKind {
             ActionKind::ServerRemove => "server remove",
             ActionKind::DiskReplace => "disk replace",
             ActionKind::MapApply => "map apply",
+            ActionKind::DiskCompact => "disk compact",
         }
     }
 
