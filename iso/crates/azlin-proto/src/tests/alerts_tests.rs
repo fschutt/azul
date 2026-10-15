@@ -1006,3 +1006,36 @@ fn the_bodies_carry_the_text_and_the_ids_and_mention_nobody() {
     assert_eq!(subject, n.text);
     assert!(body.contains("azctl firewall status"), "{body}");
 }
+
+#[test]
+fn the_capacity_status_opens_the_growth_fill_and_closed_tier_alerts_while_it_is_fresh() {
+    let mut f = healthy(4, 2);
+    f.service.capacity = Some(CapacityFacts {
+        at: NOW - 600,
+        growth: true,
+        fill: true,
+        closed: 2,
+    });
+    let k = keys(&f);
+    for want in ["capacity-growth", "tier-fill", "tier-closed"] {
+        assert!(k.contains(&want.to_string()), "{want}: {k:?}");
+    }
+    assert_eq!(Class::CapacityGrowth.rule().severity, Severity::Warning);
+    assert_eq!(Class::TierClosed.rule().severity, Severity::Notice);
+    // a status a day old says nothing any more (the stalled tick alerts on its own)
+    f.service.capacity = Some(CapacityFacts {
+        at: NOW - 2 * DAY,
+        growth: true,
+        fill: true,
+        closed: 2,
+    });
+    assert!(
+        !keys(&f)
+            .iter()
+            .any(|k| k.starts_with("capacity") || k.starts_with("tier-")),
+        "{:?}",
+        keys(&f)
+    );
+    f.service.capacity = None;
+    assert!(keys(&f).is_empty(), "{:?}", keys(&f));
+}
