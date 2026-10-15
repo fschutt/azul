@@ -55,7 +55,7 @@ routes = [{ pattern = "token.azlin.io", custom_domain = true }]
 # TOKEN_MASTER=<iso/dev/state/token-master>, ISSUER_KEYS=<the JSON of `azctl token keys --file
 # <state>/issuer-keys.json --year <this year>`, one "<tier>/<year>" key per tier>,
 # WEBHOOK_SECRET=<iso/dev/state/token-webhook-secret>, and for the nodes' certificates against the
-# mock CA (`azctl dev acme`): ACME_ACCOUNT_KEY=<iso/dev/state/acme-account>,
+# mock CA (`azctl acme-mock`, which `azctl dev up` starts): ACME_ACCOUNT_KEY=<iso/dev/state/acme-account>,
 # CHALLENGE_ZONE_TOKEN=<iso/dev/state/acme-zone-token>.
 [env.local]
 name = "azlin-token-local"

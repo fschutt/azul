@@ -11,7 +11,7 @@
 //! A challenge passes when the TXT value is at `_acme-challenge.<name>`, or at the delegated name
 //! in the challenge zone when one is set (the mock plays the CNAME). Cryptography stays outside:
 //! the host passes how a signature is checked and how a certificate is made, so the same mock
-//! runs in the proto tests (no ECDSA there) and in `azctl dev acme` (aws-lc-rs and rcgen).
+//! runs in the proto tests (no ECDSA there) and in `azctl acme-mock` (aws-lc-rs and rcgen).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
