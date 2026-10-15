@@ -280,6 +280,13 @@ impl StateMachine {
             .map(|(_, v)| v)
     }
 
+    /// The current snapshot's last log index as its info file records it (no hashing).
+    pub fn snapshot_index(&self) -> Option<u64> {
+        read_info(&self.snap_dir.join(CURRENT))
+            .and_then(|i| i.meta.last_log_id)
+            .map(|l| l.index)
+    }
+
     /// The snapshots as their info files record them (no hashing: `/admin/status` reads it).
     pub fn snapshots_json(&self) -> serde_json::Value {
         let one = |f: &str| {

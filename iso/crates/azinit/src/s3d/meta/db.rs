@@ -1034,6 +1034,20 @@ impl MetaDb {
         load_version(&tx, bucket, key, version)
     }
 
+    /// When a version was deleted: `Some(None)` while it is current, `Some(Some(t))` for a
+    /// tombstone, None when the version is not there (purged). Reads only the objects table, so
+    /// it works on any snapshot.
+    pub fn deleted_at(&self, bucket: &str, key: &str, version: u64) -> Result<Option<Option<i64>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "select deleted_at from objects where bucket=?1 and key=?2 and version=?3",
+                params![bucket, key, sql_u64(version)],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?)
+    }
+
     /// Purged versions after the purge log position `after`, oldest first.
     pub fn purges_after(&self, after: i64, limit: usize) -> Result<Vec<PurgeRow>> {
         let mut st = self.conn.prepare(

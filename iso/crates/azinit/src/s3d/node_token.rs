@@ -235,6 +235,7 @@ mod tests {
             vswitch: None,
             map: Default::default(),
             meta: Default::default(),
+            offsite: Default::default(),
         };
         let req = persist_request("eyJnew");
         assert!(!req.id.is_empty());

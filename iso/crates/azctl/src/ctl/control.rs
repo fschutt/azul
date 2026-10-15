@@ -646,6 +646,7 @@ impl Ctl {
             vswitch: None,
             map: Default::default(),
             meta: Default::default(),
+            offsite: Default::default(),
         };
         Ok((node, toml))
     }

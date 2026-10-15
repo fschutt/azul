@@ -662,6 +662,60 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 ),
             }
         }
+        ("GET", "/admin/offsite") => reply(
+            StatusCode::OK,
+            super::offsite::status_json(&node).to_string(),
+            "application/json",
+        ),
+        ("POST", "/admin/offsite/repair") => {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let bucket = v.get("bucket").and_then(|b| b.as_str()).unwrap_or_default();
+            let key = v.get("key").and_then(|k| k.as_str()).unwrap_or_default();
+            if bucket.is_empty() || key.is_empty() {
+                return reply(
+                    StatusCode::BAD_REQUEST,
+                    "{\"error\":\"bucket and key\"}".into(),
+                    "application/json",
+                );
+            }
+            match super::offsite::repair_object(&node, bucket, key).await {
+                Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
+                Err(e) => reply(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "error": e }).to_string(),
+                    "application/json",
+                ),
+            }
+        }
+        ("POST", "/admin/offsite/restore") => {
+            let running = node
+                .offsite
+                .restore
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .is_some_and(|r| r.get("state").and_then(|s| s.as_str()) != Some("done"));
+            if running {
+                return reply(
+                    StatusCode::CONFLICT,
+                    json!({ "error": "a restore is running" }).to_string(),
+                    "application/json",
+                );
+            }
+            let n = node.clone();
+            tokio::spawn(async move {
+                if let Err(e) = super::offsite::restore(n.clone()).await {
+                    crate::event!(log::Level::Error, "offsite_error", "restore: {e}");
+                    *n.offsite.restore.lock().unwrap_or_else(|p| p.into_inner()) =
+                        Some(json!({ "state": "done", "error": e }));
+                }
+            });
+            reply(
+                StatusCode::ACCEPTED,
+                json!({ "started": true }).to_string(),
+                "application/json",
+            )
+        }
         ("POST", "/admin/snapshot") => match node.raft.trigger_snapshot().await {
             Ok(()) => reply(StatusCode::OK, "ok\n".into(), "text/plain"),
             Err(e) => reply(

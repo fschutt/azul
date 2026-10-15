@@ -18,6 +18,7 @@ pub mod map;
 pub mod meta;
 pub mod netops;
 pub mod node_token;
+pub mod offsite;
 pub mod pg;
 pub mod placed;
 pub mod raft;
@@ -200,6 +201,8 @@ pub struct Node {
     pub meta_log: meta::LogStore,
     /// Where the metadata group's files are.
     pub meta_paths: placed::MetaPaths,
+    /// The off-site copier's and restore's state, for `/admin/status` and `/admin/offsite`.
+    pub offsite: offsite::Offsite,
 }
 
 impl Node {
@@ -1291,6 +1294,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         placed: OnceLock::new(),
         meta_log: log,
         meta_paths,
+        offsite: offsite::Offsite::default(),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -1343,6 +1347,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // group's hourly snapshot and checks
     tokio::spawn(placed::placed_loop(node.clone()));
     tokio::spawn(placed::care_loop(node.clone()));
+    // the off-site copy of the one-server stage, when node.toml names a target
+    tokio::spawn(offsite::copier_loop(node.clone()));
     if node.control.client().is_some() {
         tokio::spawn(node_token::token_loop(node.clone()));
     }
