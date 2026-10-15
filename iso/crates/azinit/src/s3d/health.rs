@@ -201,26 +201,15 @@ pub fn to_smart(h: Option<&DiskHealth>) -> Smart {
     }
 }
 
-/// A file's bytes, at most [`HEALTH_MAX_BYTES`] of them; None when there is no file.
+/// A file's bytes, at most [`HEALTH_MAX_BYTES`] of them; None when there is no file. A link or
+/// anything but a regular file is refused (`safe_fs::read_regular`).
 fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, String> {
-    use std::io::Read;
-    let f = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    let mut bytes = Vec::new();
     let cap = u64::try_from(HEALTH_MAX_BYTES).unwrap_or(u64::MAX);
-    f.take(cap.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    if bytes.len() > HEALTH_MAX_BYTES {
-        return Err(format!(
-            "{}: longer than {HEALTH_MAX_BYTES} bytes, not read",
-            path.display()
-        ));
+    match crate::util::safe_fs::read_regular(path, cap) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
-    Ok(Some(bytes))
 }
 
 #[cfg(test)]

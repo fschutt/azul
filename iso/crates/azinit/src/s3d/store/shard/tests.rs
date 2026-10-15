@@ -22,6 +22,8 @@ fn cfg() -> ShardConfig {
             cache_kib: 1024,
             ram_cached: false,
         },
+        // these tests are about the store; the gate has its own below
+        burnin: BurnInGate::Off,
     }
 }
 
@@ -31,6 +33,7 @@ fn specs(root: &Path, ids: &[u32]) -> Vec<DiskSpec> {
             id,
             dir: root.join(format!("azlin-data{id}")),
             index: None,
+            tag: String::new(),
         })
         .collect()
 }
@@ -464,6 +467,7 @@ async fn a_disk_opened_under_another_map_id_is_refused() {
         id: 2,
         dir: dir.path().join("azlin-data1"),
         index: None,
+        tag: String::new(),
     }];
     let r = ShardStore::open(moved, key(), Arc::new(Faults::default()), cfg());
     assert!(
@@ -485,6 +489,7 @@ async fn the_index_may_live_on_another_device_than_its_disk() {
         id: 1,
         dir: dir.path().join("azlin-data1"),
         index: Some(ssd.path().join("disk1.db")),
+        tag: String::new(),
     }];
     let store = ShardStore::open(spec, key(), Arc::new(Faults::default()), cfg()).unwrap();
     put(&store, 1, chunk(13), 0, 1000).await;
@@ -502,6 +507,7 @@ fn on_ssd(root: &Path, ssd: &Path) -> Vec<DiskSpec> {
         id: 1,
         dir: root.join("azlin-data1"),
         index: Some(ssd.join("disk1.db")),
+        tag: String::new(),
     }]
 }
 
@@ -864,4 +870,185 @@ async fn a_bad_sector_under_a_shard_is_an_error_never_other_bytes() {
     store.faults().clear();
     let (_, got) = store.get(Some(1), &skey(id, 0), None).await.unwrap();
     assert_eq!(&got[..], &payload(&id, 0, 12_000)[..]);
+}
+
+// ---- the burn-in gate ------------------------------------------------------------------------
+
+const NODE: u64 = 7;
+
+/// A disk spec named by `tag`, on a store that checks this node's burn-in markers.
+fn gated(root: &Path, id: u32, tag: &str) -> ShardStore {
+    let spec = vec![DiskSpec {
+        id,
+        dir: root.join(format!("azlin-data{id}")),
+        index: None,
+        tag: tag.into(),
+    }];
+    let cfg = ShardConfig {
+        burnin: BurnInGate::Node(NODE),
+        ..cfg()
+    };
+    ShardStore::open(spec, key(), Arc::new(Faults::default()), cfg).unwrap()
+}
+
+/// Writes the marker of a burn-in of `node` for `tag` with `result`, signed with `signer`.
+fn mark(
+    root: &Path,
+    id: u32,
+    node: u64,
+    tag: &str,
+    result: azlin_proto::inventory::BurnInResult,
+    signer: &SigningKey,
+) {
+    use azlin_proto::disklife::burnin::{Marker, MARKER_FILE};
+    let record = azlin_proto::inventory::BurnInRecord {
+        serial: "ZL2ABC12".into(),
+        tag: tag.into(),
+        model: "WDC WUH721816ALE6L4".into(),
+        capacity_bytes: 16_000_000_000_000,
+        node_id: node,
+        run_id: "br_test".into(),
+        started_at: 1000,
+        finished_at: 300_000,
+        result,
+        smart_before: Default::default(),
+        smart_after: Default::default(),
+        reason: String::new(),
+    };
+    let sig = azlin_proto::keys::ed::sign_b64(signer, &record.msg());
+    let m = Marker { v: 1, record, sig };
+    let dir = root.join(format!("azlin-data{id}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(MARKER_FILE), serde_json::to_vec(&m).unwrap()).unwrap();
+}
+
+async fn try_put(store: &ShardStore, disk: u32, n: u32) -> Result<Receipt, PutError> {
+    let c = chunk(n);
+    let bytes = payload(&c, 0, 4096);
+    store
+        .put(&put_req(disk, c, 0, &bytes), Bytes::from(bytes))
+        .await
+}
+
+#[tokio::test]
+async fn a_disk_this_node_never_burned_in_takes_no_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = gated(dir.path(), 1, "aaaabbbbccccdddd");
+    let r = try_put(&store, 1, 1).await;
+    assert!(matches!(r, Err(PutError::NotBurnedIn(_))), "{r:?}");
+    let why = store.burnin_refusal(1).unwrap();
+    assert!(why.contains("burn-in"), "{why}");
+    let stats = store.stats();
+    assert_eq!(stats[0].burnin.as_deref(), Some(why.as_str()));
+    // the burn-in passes and leaves its marker: the disk takes shards without a restart
+    mark(
+        dir.path(),
+        1,
+        NODE,
+        "aaaabbbbccccdddd",
+        azlin_proto::inventory::BurnInResult::Passed,
+        &key(),
+    );
+    assert_eq!(store.recheck_burnin(1), None);
+    try_put(&store, 1, 1).await.unwrap();
+    assert_eq!(store.stats()[0].burnin, None);
+}
+
+#[tokio::test]
+async fn a_marker_of_another_node_disk_key_or_a_failed_run_does_not_count() {
+    use azlin_proto::inventory::BurnInResult::{Failed, Passed};
+    let other = SigningKey::from_bytes(&[8; 32]);
+    let cases: [(u64, &str, azlin_proto::inventory::BurnInResult, &SigningKey); 4] = [
+        (8, "aaaabbbbccccdddd", Passed, &key()),
+        (NODE, "ffffffffffffffff", Passed, &key()),
+        (NODE, "aaaabbbbccccdddd", Passed, &other),
+        (NODE, "aaaabbbbccccdddd", Failed, &key()),
+    ];
+    for (node, tag, result, signer) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        mark(dir.path(), 1, node, tag, result, signer);
+        let store = gated(dir.path(), 1, "aaaabbbbccccdddd");
+        assert!(
+            store.burnin_refusal(1).is_some(),
+            "node {node}, tag {tag}, {result:?}"
+        );
+        assert!(matches!(
+            try_put(&store, 1, 2).await,
+            Err(PutError::NotBurnedIn(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_marker_removed_by_a_new_burn_in_closes_the_disk_again() {
+    let dir = tempfile::tempdir().unwrap();
+    mark(
+        dir.path(),
+        1,
+        NODE,
+        "aaaabbbbccccdddd",
+        azlin_proto::inventory::BurnInResult::Passed,
+        &key(),
+    );
+    let store = gated(dir.path(), 1, "aaaabbbbccccdddd");
+    try_put(&store, 1, 3).await.unwrap();
+    std::fs::remove_file(
+        dir.path()
+            .join("azlin-data1")
+            .join(azlin_proto::disklife::burnin::MARKER_FILE),
+    )
+    .unwrap();
+    assert!(store.recheck_burnin(1).is_some());
+    assert!(matches!(
+        try_put(&store, 1, 4).await,
+        Err(PutError::NotBurnedIn(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_store_that_does_not_know_its_nodes_id_takes_no_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = ShardConfig {
+        burnin: BurnInGate::default(),
+        ..cfg()
+    };
+    let store = open(dir.path(), &[1], cfg);
+    assert!(matches!(
+        try_put(&store, 1, 5).await,
+        Err(PutError::NotBurnedIn(_))
+    ));
+}
+
+#[tokio::test]
+async fn the_live_bytes_count_what_a_drain_must_still_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    assert_eq!(store.live_bytes(1).await.unwrap(), 0);
+    let a = put(&store, 1, chunk(6), 0, 8192).await;
+    put(&store, 1, chunk(7), 0, 8192).await;
+    let live = store.live_bytes(1).await.unwrap();
+    assert!(live >= 2 * 8192, "{live}");
+    let key = ShardKey {
+        pg: pg_of(&a.chunk),
+        chunk: a.chunk,
+        pos: 0,
+    };
+    assert!(store.delete(1, &key).await.unwrap());
+    assert!(store.live_bytes(1).await.unwrap() < live);
+    assert!(store.live_bytes(9).await.is_err(), "no such disk");
+}
+
+#[tokio::test]
+async fn a_closed_disk_is_no_longer_served() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    put(&store, 1, chunk(8), 0, 4096).await;
+    assert!(store.close(1));
+    assert!(!store.close(1), "closed already");
+    assert!(!store.has_disk(1));
+    assert!(matches!(
+        try_put(&store, 1, 9).await,
+        Err(PutError::UnknownDisk)
+    ));
+    try_put(&store, 2, 9).await.unwrap();
 }

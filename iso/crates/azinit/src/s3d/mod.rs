@@ -2,6 +2,7 @@
 //! volume store, Raft, the cluster RPC, the S3 server and the admin server.
 
 pub mod admin;
+pub mod burnin;
 pub mod cluster;
 pub mod coldexport;
 pub mod compaction;
