@@ -194,22 +194,15 @@ async fn rows_or_empty<H: HttpPost>(
     }
 }
 
-/// The quota sold now: the live drives per tier minus the pool's ready slots, and the slots.
-pub async fn sold_now<H: HttpPost>(
-    svc: &Service<H>,
-) -> Result<(Sold, BTreeMap<String, u64>), HranaError> {
-    let drives = rows_or_empty(
-        svc,
-        "select tier, count(*) as n, sum(quota_bytes) as q from drives where status in ('pool', 'active', 'read_only') and deleted_at is null group by tier",
-        vec![],
-    )
-    .await?;
-    let pool = rows_or_empty(
-        svc,
-        "select tier, count(*) as n from drive_pool group by tier",
-        vec![],
-    )
-    .await?;
+/// The live drives per tier and their quota (pool drives included: they are counted out by
+/// their slots).
+pub const SOLD_SQL: &str = "select tier, count(*) as n, sum(quota_bytes) as q from drives where status in ('pool', 'active', 'read_only') and deleted_at is null group by tier";
+/// The pool's ready slots per tier: drives made ahead and sold to nobody yet.
+pub const SLOTS_SQL: &str = "select tier, count(*) as n from drive_pool group by tier";
+
+/// The quota sold from the rows of [`SOLD_SQL`] and [`SLOTS_SQL`]: each tier's live drives minus
+/// its ready slots (whose quota is the tier's size), and the slots per tier.
+pub fn sold_from(drives: &Rows, pool: &Rows) -> (Sold, BTreeMap<String, u64>) {
     let count = |v: i64| u64::try_from(v).unwrap_or(0);
     let slots: BTreeMap<String, u64> = pool
         .iter()
@@ -226,7 +219,16 @@ pub async fn sold_now<H: HttpPost>(
         };
         sold.tiers.insert(tier, t);
     }
-    Ok((sold, slots))
+    (sold, slots)
+}
+
+/// The quota sold now ([`sold_from`]).
+pub async fn sold_now<H: HttpPost>(
+    svc: &Service<H>,
+) -> Result<(Sold, BTreeMap<String, u64>), HranaError> {
+    let drives = rows_or_empty(svc, SOLD_SQL, vec![]).await?;
+    let pool = rows_or_empty(svc, SLOTS_SQL, vec![]).await?;
+    Ok(sold_from(&drives, &pool))
 }
 
 /// A signed row as Turso lists it; `id` names its key column (`version` or `id`).

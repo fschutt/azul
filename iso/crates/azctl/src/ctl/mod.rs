@@ -45,6 +45,7 @@ pub mod out;
 pub mod overflow;
 pub mod payments;
 pub mod prices;
+pub mod prices_charts;
 pub mod providers;
 pub mod release;
 pub mod secrets;
