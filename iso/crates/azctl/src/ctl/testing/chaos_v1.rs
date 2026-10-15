@@ -1098,7 +1098,19 @@ pub fn list() {
 
 /// What features a scenario misses on this environment, in words; empty when it can run.
 pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
-    let missing = sv::missing_features(dev, sc.needs).await;
+    // a feature shows in the node's reports once its loop has run: the disk monitor's rows, the
+    // PG engine's report; give a fresh stack a minute before calling one missing
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut missing = sv::missing_features(dev, sc.needs).await;
+    while !missing.is_empty()
+        && Instant::now() < deadline
+        && missing
+            .iter()
+            .all(|m| !matches!(m.as_str(), f::GC | f::MODE_A | f::MULTI_SERVER))
+    {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        missing = sv::missing_features(dev, sc.needs).await;
+    }
     let mut why: Vec<String> = missing
         .iter()
         .map(|m| format!("{m} ({})", f::phase(m)))
