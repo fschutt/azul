@@ -441,12 +441,10 @@ fn groups_card(col: &mut Dom, d: &RepairDoc, now: i64) {
     } else {
         Tone::Ok
     };
-    body.add_child(meter(
-        whole,
-        &[],
-        tone,
-        &format!("{} of {} placement groups at 6 of 6", h.at(6), h.total()),
-    ));
+    // the meter's label is only its accessible name: the words are shown above it
+    let label = format!("{} of {} placement groups at 6 of 6", h.at(6), h.total());
+    body.add_child(text(label.clone()));
+    body.add_child(meter(whole, &[], tone, &label));
     body.add_child(facts(vec![
         ("6 of 6", h.at(6).to_string()),
         ("5 of 6", h.at(5).to_string()),
