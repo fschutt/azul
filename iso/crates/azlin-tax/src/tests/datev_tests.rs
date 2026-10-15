@@ -257,3 +257,38 @@ fn the_whole_books_go_out_in_one_batch_of_their_fiscal_year() {
     assert_eq!(text.split("\r\n").filter(|l| !l.is_empty()).count(), 2 + 2);
     assert!(bookings_batch(&all, &s, d("2026-12-01"), d("2027-01-31"), CREATED).is_err());
 }
+
+#[test]
+fn a_sale_with_foreign_vat_goes_out_as_its_net_and_its_vat() {
+    let s = DatevSettings::skr04();
+    let b = Booking {
+        day: d("2026-10-05"),
+        doc: "ckGB".into(),
+        text: "Azlin Storage 1TB GB".into(),
+        debit: "1460".into(),
+        credit: "4338".into(),
+        amount: 1_200,
+        tax: Tax::Foreign {
+            country: crate::country::Country::parse("GB").expect("GB"),
+            rate_permille: 200,
+            vat: 200,
+        },
+        source: "sale:9".into(),
+    };
+    let text =
+        bookings_batch(&[b], &s, d("2026-01-01"), d("2026-12-31"), CREATED).expect("a batch");
+    let rows: Vec<&str> = text
+        .split("\r\n")
+        .filter(|l| !l.is_empty())
+        .skip(2)
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        &fields(rows[0])[0..8],
+        ["10,00", "\"S\"", "\"EUR\"", "", "", "", "1460", "4338"]
+    );
+    assert_eq!(
+        &fields(rows[1])[0..8],
+        ["2,00", "\"S\"", "\"EUR\"", "", "", "", "1460", "3500"]
+    );
+}

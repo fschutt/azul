@@ -40,6 +40,7 @@ fn tax_word(t: &Tax) -> &'static str {
         Tax::EuBusiness { .. } => "eu_business",
         Tax::ReverseCharge { .. } => "reverse_charge",
         Tax::EuAcquisition => "eu_acquisition",
+        Tax::Foreign { .. } => "foreign_vat",
     }
 }
 

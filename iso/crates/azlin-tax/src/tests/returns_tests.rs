@@ -299,3 +299,13 @@ fn the_summary_sums_by_month_and_country_and_counts_what_needs_review() {
     assert_eq!(s.vat_cents, 80 + 832 + 80 - 80 + 80);
     assert_eq!((s.review, s.conflicts), (1, 1));
 }
+
+#[test]
+fn a_sale_taxed_where_we_are_registered_outside_the_eu_is_not_taxable_here() {
+    let mut s = input("GB,GB,GB", 1_200, "2026-10-05");
+    s.checkout_id = "ck_gb".into();
+    let e = crate::booking::book_sale_with(&s, &registered(), &[(c("GB"), 200)]);
+    let u = ustva(&[e], Period::Month(Month::new(2026, 10)), 0, 0);
+    // its net, without the UK VAT, in Kz 45; nothing owed in Germany
+    assert_eq!((u.kz45_euros, u.kz81_euros, u.kz83_cents), (10, 0, 0));
+}

@@ -81,6 +81,9 @@ pub const OUTPUT_VAT_OSS: &str = "3818";
 pub const VAT_PREPAYMENTS: &str = "3820";
 /// Umsatzsteuer nach § 13b UStG 19 %.
 pub const OUTPUT_VAT_13B: &str = "3837";
+/// Sonstige Verbindlichkeiten, used for the VAT owed to a tax authority outside the EU where we
+/// are registered (the UK's VAT): SKR 04 has no account of its own for it.
+pub const FOREIGN_VAT: &str = "3500";
 
 // ---- revenue ----
 

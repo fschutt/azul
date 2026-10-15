@@ -52,6 +52,13 @@ pub enum Tax {
     ReverseCharge { foreign: bool },
     /// Goods from a business in another member state: net; 19 % owed and deducted (§ 1a UStG).
     EuAcquisition,
+    /// A sale in a jurisdiction outside the EU where we are registered: gross, `vat` of it owed
+    /// there.
+    Foreign {
+        country: Country,
+        rate_permille: u32,
+        vat: Cents,
+    },
 }
 
 /// One booking.
@@ -154,6 +161,10 @@ impl Booking {
                     cr(skr04::OUTPUT_VAT_OSS, v),
                 ]
             }
+            Tax::Foreign { vat, .. } => {
+                let v = vat.abs();
+                vec![dr(debit, a), cr(credit, a - v), cr(skr04::FOREIGN_VAT, v)]
+            }
             Tax::ReverseCharge { .. } => {
                 let t = tax_19(a);
                 vec![
@@ -211,6 +222,14 @@ pub fn sale(e: &Entry, s: &DatevSettings) -> Booking {
             },
         ),
         Scheme::NonEu => (s.revenue_non_eu.clone(), Tax::None),
+        Scheme::Registered => (
+            s.revenue_non_eu.clone(),
+            Tax::Foreign {
+                country: e.country,
+                rate_permille: e.rate_permille,
+                vat: e.vat,
+            },
+        ),
         Scheme::ReverseCharge => (
             s.revenue_reverse_charge.clone(),
             Tax::EuBusiness {
@@ -521,9 +540,10 @@ pub fn check(bookings: &[Booking]) -> Vec<String> {
             out.push(format!("{who}: no voucher (Belegfeld)"));
         }
         let vat = match &b.tax {
-            Tax::InputVat { vat, .. } | Tax::OutputVat { vat, .. } | Tax::Oss { vat, .. } => {
-                vat.abs()
-            }
+            Tax::InputVat { vat, .. }
+            | Tax::OutputVat { vat, .. }
+            | Tax::Oss { vat, .. }
+            | Tax::Foreign { vat, .. } => vat.abs(),
             _ => 0,
         };
         if vat > b.amount.abs() {

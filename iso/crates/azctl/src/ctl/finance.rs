@@ -49,6 +49,8 @@ pub struct FinanceConfig {
     /// The cost model (`[model]`): one-time, yearly, monthly fixed, per server, per TB and per
     /// customer costs, for break-even and runway.
     pub model: azlin_tax::costmodel::Model,
+    /// The jurisdictions table's file and the exchange rates (`[jurisdictions]`).
+    pub jurisdictions: super::abroad::JurisdictionsConfig,
 }
 
 /// How the returns are filed (TAX-PLAN.md §9).
@@ -1793,6 +1795,9 @@ pub struct SettingsArgs {
     pub taxation: Option<String>,
     pub sell: Vec<String>,
     pub block: Vec<String>,
+    /// `CC:rate` (per mille): registered in a jurisdiction outside the EU, its VAT charged at
+    /// checkout from now on; `CC:0` ends it.
+    pub register: Vec<String>,
 }
 
 /// The `(key, value)` pairs of `a`, checked: a day, `ist` / `soll`, countries outside the EU
@@ -1821,6 +1826,21 @@ pub fn settings_changes(a: &SettingsArgs) -> anyhow::Result<Vec<(String, String)
             let key = format!("{}{c}", azlin_token::tax::POLICY_PREFIX);
             out.push((key, policy.to_string()));
         }
+    }
+    for r in &a.register {
+        let bad = || out::err(out::USAGE, format!("{r:?}: CC:rate in per mille (GB:200)"));
+        let (code, rate) = r.split_once(':').ok_or_else(bad)?;
+        let c = Country::parse(code).ok_or_else(bad)?;
+        let rate: u32 = rate.trim().parse().map_err(|_| bad())?;
+        if rate > 1000 {
+            return Err(bad());
+        }
+        if let country::VatArea::Eu(_) = country::vat_area(c) {
+            let why = format!("{c} is in the EU VAT area: its VAT goes through the OSS");
+            return Err(out::err(out::REFUSED, why));
+        }
+        let key = format!("{}{c}", azlin_token::tax::REGISTERED_PREFIX);
+        out.push((key, rate.to_string()));
     }
     Ok(out)
 }

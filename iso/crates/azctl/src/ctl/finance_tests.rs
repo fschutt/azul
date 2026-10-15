@@ -440,11 +440,21 @@ fn the_settings_take_a_day_ist_or_soll_and_countries_outside_the_eu_only() {
         taxation: Some("IST".into()),
         sell: vec!["ch".into()],
         block: vec!["GB".into(), "US".into()],
+        register: vec!["GB:200".into()],
     };
     let changes = settings_changes(&a).expect("valid");
     let keys: Vec<String> = changes.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    let want = "oss_since=2026-11-01 taxation=ist policy:CH=sell policy:GB=block policy:US=block";
+    let want = "oss_since=2026-11-01 taxation=ist policy:CH=sell policy:GB=block policy:US=block \
+                registered:GB=200";
     assert_eq!(keys.join(" "), want);
+    // a registration names its rate, and lies outside the EU
+    for bad in ["GB", "GB:abc", "GB:1200", "FR:200"] {
+        let r = SettingsArgs {
+            register: vec![bad.into()],
+            ..SettingsArgs::default()
+        };
+        assert!(settings_changes(&r).is_err(), "{bad}");
+    }
     let eu = SettingsArgs {
         block: vec!["FR".into()],
         ..SettingsArgs::default()

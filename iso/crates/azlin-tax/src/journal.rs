@@ -59,14 +59,18 @@ pub enum Scheme {
     NonEu,
     /// An EU business with a VAT ID: reverse charge (Kz 21, the ZM).
     ReverseCharge,
+    /// A consumer in a jurisdiction outside the EU where we are registered: its VAT is in the
+    /// price and owed there (Kz 45 here, like any sale outside the EU).
+    Registered,
 }
 
 impl Scheme {
-    pub const ALL: [Scheme; 4] = [
+    pub const ALL: [Scheme; 5] = [
         Scheme::Domestic,
         Scheme::Oss,
         Scheme::NonEu,
         Scheme::ReverseCharge,
+        Scheme::Registered,
     ];
 
     #[must_use]
@@ -76,6 +80,7 @@ impl Scheme {
             Scheme::Oss => "oss",
             Scheme::NonEu => "non_eu",
             Scheme::ReverseCharge => "reverse_charge",
+            Scheme::Registered => "registered",
         }
     }
 

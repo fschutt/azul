@@ -1,0 +1,86 @@
+//! `finance jurisdictions`' document, from the azlin-tax stub table (no Turso, no network).
+
+use super::*;
+use azlin_tax::booking::{book_sale, Context, SaleInput};
+use azlin_tax::evidence::Evidence;
+use azlin_tax::journal::Kind;
+use azlin_tax::threshold::YearTotals;
+
+const STUB: &str = include_str!("../../../azlin-tax/src/tests/data/jurisdictions_stub.toml");
+
+fn d(s: &str) -> Day {
+    Day::parse(s).expect("a day")
+}
+
+fn uk_sale(day: &str) -> Entry {
+    let input = SaleInput {
+        day: d(day),
+        kind: Kind::Sale,
+        checkout_id: "ck_gb".into(),
+        event_id: None,
+        provider: None,
+        method: Some("card".into()),
+        provider_ref: None,
+        gross: 1_199,
+        tier: "1TB".into(),
+        months: 1,
+        evidence: Evidence::decode("GB,GB,GB").expect("evidence"),
+        business_vat_id: None,
+    };
+    let ctx = Context {
+        oss_since: Some(d("2026-01-01")),
+        totals: YearTotals::default(),
+    };
+    book_sale(&input, &ctx)
+}
+
+#[test]
+fn the_ecbs_daily_xml_gives_the_rates_per_euro() {
+    let xml = "<gesmes:Envelope><Cube><Cube time='2026-10-14'>\
+               <Cube currency='USD' rate='1.0812'/><Cube currency='GBP' rate='0.8490'/>\
+               <Cube currency=\"NOK\" rate=\"11.52\"/><Cube currency='XX' rate='abc'/>\
+               </Cube></Cube></gesmes:Envelope>";
+    let r = ecb_rates(xml);
+    assert_eq!(r.len(), 3);
+    assert!((r["USD"] - 1.0812).abs() < 1e-9);
+    assert!((r["NOK"] - 11.52).abs() < 1e-9);
+}
+
+#[test]
+fn a_uk_sale_raises_the_registration_alert_until_the_registration_is_set() {
+    let table = jurisdictions::parse(STUB).expect("the stub");
+    let entries = vec![uk_sale("2026-10-02")];
+    let fx = Fx::default();
+    let doc = jurisdictions_doc(
+        &table,
+        "stub",
+        &entries,
+        &BTreeMap::new(),
+        (&fx, "finance.toml"),
+        d("2026-10-15"),
+        Some("gb"),
+    );
+    assert!(doc.alerts.iter().any(|a| a.code == "GB"));
+    assert_eq!(doc.code.as_deref(), Some("GB"));
+    assert_eq!(doc.checkout_rate_permille, Some(200));
+    assert!(doc.checklist.iter().any(|s| s.contains("NETP")));
+    let mut settings = BTreeMap::new();
+    settings.insert("registered:GB".to_string(), "200".to_string());
+    let after = jurisdictions_doc(
+        &table,
+        "stub",
+        &entries,
+        &settings,
+        (&fx, "finance.toml"),
+        d("2026-10-15"),
+        None,
+    );
+    assert_eq!(after.registered, vec!["GB".to_string()]);
+    assert!(!after.alerts.iter().any(|a| a.code == "GB"));
+}
+
+#[test]
+fn the_worldwide_turnover_counts_the_last_twelve_months() {
+    let entries = vec![uk_sale("2025-10-01"), uk_sale("2026-10-02")];
+    assert_eq!(worldwide(&entries, d("2026-10-15")), 1_199);
+}

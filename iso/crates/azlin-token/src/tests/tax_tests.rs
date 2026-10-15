@@ -113,7 +113,11 @@ fn a_year_runs_from_its_first_day_to_the_next_years() {
 #[test]
 fn a_countrys_setting_overrides_the_launch_default() {
     assert_eq!(policy_from(None, c("CH")), Policy::Sell);
-    assert_eq!(policy_from(None, c("GB")), Policy::Block);
+    assert_eq!(
+        policy_from(None, c("GB")),
+        Policy::Sell,
+        "no country is blocked by default"
+    );
     assert_eq!(policy_from(Some("sell"), c("GB")), Policy::Sell);
     assert_eq!(policy_from(Some("block"), c("CH")), Policy::Block);
     assert_eq!(policy_from(Some("nonsense"), c("CH")), Policy::Sell);

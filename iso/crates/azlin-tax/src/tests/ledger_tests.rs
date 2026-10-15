@@ -426,3 +426,36 @@ fn a_manual_booking_reads_back_from_its_stored_json() {
     .expect("tax and source default");
     assert_eq!(plain.tax, Tax::None);
 }
+
+#[test]
+fn a_sale_where_we_are_registered_owes_the_foreign_vat_on_its_own_account() {
+    let input = SaleInput {
+        day: d("2026-10-05"),
+        kind: Kind::Sale,
+        checkout_id: "ck_gb".into(),
+        event_id: None,
+        provider: None,
+        method: Some("card".into()),
+        provider_ref: None,
+        gross: 1_200,
+        tier: "1TB".into(),
+        months: 12,
+        evidence: Evidence::decode("GB,GB,GB").expect("evidence"),
+        business_vat_id: None,
+    };
+    let ctx = Context {
+        oss_since: Some(d("2025-01-01")),
+        totals: YearTotals::default(),
+    };
+    let gb = Country::parse("GB").expect("GB");
+    let e = crate::booking::book_sale_with(&input, &ctx, &[(gb, 200)]);
+    let b = sale(&e, &DatevSettings::skr04());
+    assert_eq!(
+        sums(&b.lines()),
+        vec![
+            l(skr04::CLEARING, 1_200, 0),
+            l(skr04::REVENUE_NON_EU, 0, 1_000),
+            l(skr04::FOREIGN_VAT, 0, 200)
+        ]
+    );
+}

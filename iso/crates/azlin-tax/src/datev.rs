@@ -124,7 +124,7 @@ pub fn bookings_batch(
     let mut lines = vec![header(s, fiscal_start, from, to, created_unix)];
     lines.push(COLUMNS.join(";"));
     for b in bookings.iter().filter(|b| from <= b.day && b.day <= to) {
-        lines.push(booking_row(b, s));
+        lines.extend(rows(b, s));
     }
     let mut text = lines.join("\r\n");
     text.push_str("\r\n");
@@ -212,7 +212,7 @@ fn tax_key(b: &Booking, s: &DatevSettings) -> String {
     };
     let key = match &b.tax {
         Tax::Oss { .. } => return s.bu_oss.clone(),
-        Tax::None | Tax::EuBusiness { .. } => "",
+        Tax::None | Tax::EuBusiness { .. } | Tax::Foreign { .. } => "",
         Tax::OutputVat { .. } if automatic(&b.credit) => "",
         Tax::OutputVat { rate_permille, .. } => {
             if *rate_permille == 70 {
@@ -235,6 +235,29 @@ fn tax_key(b: &Booking, s: &DatevSettings) -> String {
         Tax::EuAcquisition => "19",
     };
     key.to_string()
+}
+
+/// The DATEV lines of a booking: one, or for a sale with foreign VAT two - its net to the revenue
+/// and its VAT to the account it is owed on, since no DATEV key carries a VAT outside the EU.
+#[must_use]
+pub fn rows(b: &Booking, s: &DatevSettings) -> Vec<String> {
+    let Tax::Foreign { vat, .. } = &b.tax else {
+        return vec![booking_row(b, s)];
+    };
+    let sign = if b.amount < 0 { -1 } else { 1 };
+    let v = vat.abs() * sign;
+    let net = Booking {
+        amount: b.amount - v,
+        tax: Tax::None,
+        ..b.clone()
+    };
+    let owed = Booking {
+        credit: skr04::FOREIGN_VAT.to_string(),
+        amount: v,
+        tax: Tax::None,
+        ..b.clone()
+    };
+    vec![booking_row(&net, s), booking_row(&owed, s)]
 }
 
 /// One booking line (125 fields): the amount unsigned with S / H for the debit account (Konto),

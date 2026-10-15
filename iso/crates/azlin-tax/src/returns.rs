@@ -99,7 +99,7 @@ pub fn ustva_with(
                 *domestic.entry(e.rate_permille).or_default() += e.gross;
                 booked += e.vat;
             }
-            Scheme::Oss | Scheme::NonEu => {
+            Scheme::Oss | Scheme::NonEu | Scheme::Registered => {
                 let key = (e.country, e.rate_permille);
                 *not_taxable.entry(key).or_default() += e.gross;
             }
@@ -393,7 +393,7 @@ pub fn non_eu_sales(entries: &[Entry], from: Day, to: Day) -> Vec<(Country, Cent
     let mut by: BTreeMap<Country, Cents> = BTreeMap::new();
     let ours = entries
         .iter()
-        .filter(|e| e.scheme == Scheme::NonEu && within(e, from, to));
+        .filter(|e| matches!(e.scheme, Scheme::NonEu | Scheme::Registered) && within(e, from, to));
     for e in ours {
         *by.entry(e.country).or_default() += e.net;
     }

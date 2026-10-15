@@ -13,6 +13,7 @@ macro_rules! say {
     };
 }
 
+pub mod abroad;
 pub mod acme;
 pub mod alerts;
 pub mod audit;
@@ -1329,6 +1330,16 @@ pub enum FinanceCmd {
         #[arg(long)]
         csv: Option<String>,
     },
+    /// Where our sales outside the EU stand against each country's and US state's own tax: the
+    /// counters, the alerts, a jurisdiction's registration checklist.
+    Jurisdictions {
+        /// A jurisdiction's checklist and checkout rate (`GB`, `US-TX`).
+        #[arg(long)]
+        code: Option<String>,
+        /// Fetch today's ECB reference rates (else finance.toml's).
+        #[arg(long)]
+        fx_ecb: bool,
+    },
     /// Send a filing to ELSTER through ERiC (a build with the `eric` feature); --dry-run lets
     /// ERiC check it only.
     Submit {
@@ -1399,6 +1410,10 @@ pub enum FinanceCmd {
         /// A country outside the EU to block at checkout (repeatable).
         #[arg(long)]
         block: Vec<String>,
+        /// Registered in a jurisdiction outside the EU: `CC:rate` per mille (GB:200), its VAT
+        /// charged at checkout from now on; `CC:0` ends it (repeatable).
+        #[arg(long)]
+        register: Vec<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -5638,6 +5653,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&d, bookkeeping::files_text)?;
                     return Ok(finding(d.checks.is_empty()));
                 }
+                FinanceCmd::Jurisdictions { code, fx_ecb } => {
+                    let d = abroad::jurisdictions_cmd(&ctl, code.as_deref(), fx_ecb).await?;
+                    out::emit(&d, abroad::jurisdictions_text)?;
+                    return Ok(finding(d.alerts.is_empty()));
+                }
                 FinanceCmd::Submit { cmd } => {
                     let (what, certificate, test, dry_run) = match cmd {
                         SubmitCmd::Ustva {
@@ -5732,6 +5752,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     taxation,
                     sell,
                     block,
+                    register,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -5740,6 +5761,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         taxation,
                         sell,
                         block,
+                        register,
                     };
                     let a = finance::set_settings(&ctl, &args, yes, dry_run).await?;
                     out::emit(&a, done)?;

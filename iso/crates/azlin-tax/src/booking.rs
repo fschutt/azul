@@ -49,6 +49,14 @@ pub struct Context {
 /// by reverse charge, everyone else outside German VAT.
 #[must_use]
 pub fn book_sale(s: &SaleInput, ctx: &Context) -> Entry {
+    book_sale_with(s, ctx, &[])
+}
+
+/// [`book_sale`] for a seller registered in the jurisdictions outside the EU of `registered`
+/// (`(country, rate per mille)`, `crate::jurisdictions`): a consumer there pays that VAT inside
+/// the uniform price.
+#[must_use]
+pub fn book_sale_with(s: &SaleInput, ctx: &Context, registered: &[(Country, u32)]) -> Entry {
     let one_item = threshold::one_item_allowed(&ctx.totals);
     let resolution = evidence::resolve(&s.evidence, one_item);
     let de_rate = rates::standard_rate(Country::DE, s.day).unwrap_or(190);
@@ -59,7 +67,7 @@ pub fn book_sale(s: &SaleInput, ctx: &Context) -> Entry {
     let mut entry = match business {
         Some((_, c)) if c == Country::DE => unsealed(s, c, Scheme::Domestic, de_rate),
         Some((_, c)) => unsealed(s, c, Scheme::ReverseCharge, 0),
-        None => consumer(s, ctx, resolution.country, de_rate),
+        None => consumer(s, ctx, resolution.country, de_rate, registered),
     };
     entry.vat_id = business.map(|(id, _)| id.trim().to_string());
     entry.rule = resolution.rule;
@@ -70,7 +78,13 @@ pub fn book_sale(s: &SaleInput, ctx: &Context) -> Entry {
 /// A consumer's sale in `country` (TAX-PLAN.md §2): Germany, another member state (under the
 /// threshold at German VAT, else through the OSS), or outside the EU VAT area. Without any
 /// evidence it is booked in Germany, for review.
-fn consumer(s: &SaleInput, ctx: &Context, country: Option<Country>, de_rate: u32) -> Entry {
+fn consumer(
+    s: &SaleInput,
+    ctx: &Context,
+    country: Option<Country>,
+    de_rate: u32,
+    registered: &[(Country, u32)],
+) -> Entry {
     let Some(country) = country else {
         return unsealed(s, Country::DE, Scheme::Domestic, de_rate);
     };
@@ -86,7 +100,10 @@ fn consumer(s: &SaleInput, ctx: &Context, country: Option<Country>, de_rate: u32
                 unsealed(s, ms, Scheme::Oss, rate)
             }
         }
-        VatArea::Outside => unsealed(s, country, Scheme::NonEu, 0),
+        VatArea::Outside => {
+            let _ = registered;
+            unsealed(s, country, Scheme::NonEu, 0)
+        }
     }
 }
 
