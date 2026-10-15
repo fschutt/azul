@@ -1348,6 +1348,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     #[cfg(feature = "iroh")]
     tokio::spawn(s3_serve_iroh(node.clone()));
     tokio::spawn(status::serve(node.clone(), admin_listener));
+    // the node's own certificate: its key, its request, the chain the token server orders
+    tokio::spawn(tls_node::run(node.clone()));
 
     // membership: every node of the block is a voter; a node with an empty log forms a new
     // block only with a pristine majority, else the running block's leader adds it
@@ -1948,7 +1950,9 @@ async fn tls_loop(node: Arc<Node>) {
                     }
                 }
             }
-            (None, _) if !said_missing && node.tls.loaded().is_none() => {
+            (None, _)
+                if !said_missing && node.tls.loaded().is_none() && node.tls.own().is_none() =>
+            {
                 said_missing = true;
                 log::warn!(target: "azlin::tls", "no certificate for this block in tls_certs: `azctl cert issue`; TLS handshakes fail until then");
             }
@@ -1987,6 +1991,9 @@ async fn tls_loop(node: Arc<Node>) {
         // a month ahead a warning a day; expired and still served an error an hour, the
         // `tls_expired` event the watcher pages on
         let mut served: Vec<(String, i64)> = Vec::new();
+        if let Some(l) = node.tls.own() {
+            served.push(("this node's own certificate".into(), l.not_after));
+        }
         if let Some(l) = node.tls.loaded() {
             served.push(("the block certificate".into(), l.not_after));
         }

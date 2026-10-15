@@ -1,6 +1,8 @@
-//! S3 over TLS. Each block has one certificate, issued centrally (`azctl cert issue`, ACME DNS-01)
-//! and stored in `tls_certs` with its key sealed to the block key. Each extra domain (the failover
-//! domain, `tls_domain_certs`) has one more, served by SNI. The node unseals and checks them on
+//! S3 over TLS. Each node has its own certificate for its own key, ordered by the token server's
+//! cron (`tls_node_certs`, [`super::tls_node`]): it serves the names that certificate covers. The
+//! shared certificate of before stays for the move: one per block, issued centrally (`azctl cert
+//! issue`, ACME DNS-01) and stored in `tls_certs` with its key sealed to the block key, and one per
+//! extra domain (the failover domain, `tls_domain_certs`), served by SNI. The node checks them on
 //! every control poll and swaps them into the TLS listener's resolver, so the next handshake serves
 //! the new certificate without a restart.
 //!
@@ -208,6 +210,13 @@ pub struct BlockCert {
     domains_seen: Mutex<BTreeMap<String, String>>,
     /// Per domain, why its last row was refused (for `/admin/status`).
     domains_refused: Mutex<BTreeMap<String, String>>,
+    /// The node's own certificate (`tls_node_certs`), for the key on its data disk. None until one
+    /// passed [`check`]; it serves the names it covers before any shared certificate.
+    own: RwLock<Option<Loaded>>,
+    /// The own chain, key and names judged last, so an unchanged row is not checked again.
+    own_seen: Mutex<Option<String>>,
+    /// Why the last own row was refused (for `/admin/status`).
+    own_refused: Mutex<Option<String>>,
 }
 
 impl BlockCert {
@@ -335,6 +344,61 @@ impl BlockCert {
             .retain(|d, _| !gone(d));
     }
 
+    /// The node's own certificate from `tls_node_certs` with the key from its data disk:
+    /// [`check`]ed and served from the next handshake on for the names it covers. A chain older
+    /// than the one served (a writer putting back an earlier certificate of the same key) is not
+    /// taken. `Ok(false)`: judged before.
+    pub fn install_own(
+        &self,
+        chain_pem: &str,
+        key_pem: &[u8],
+        names: &[String],
+        roots: &RootCertStore,
+        now: i64,
+    ) -> Result<bool, String> {
+        let judged = format!(
+            "{}:{}:{}",
+            fingerprint(chain_pem.as_bytes()),
+            fingerprint(key_pem),
+            names.join(",")
+        );
+        {
+            let mut seen = self.own_seen.lock().unwrap_or_else(|p| p.into_inner());
+            if seen.as_deref() == Some(judged.as_str()) {
+                return Ok(false);
+            }
+            *seen = Some(judged);
+        }
+        let checked = check(chain_pem, key_pem, names, roots, now).and_then(|loaded| {
+            let own = self.own.read().unwrap_or_else(|p| p.into_inner());
+            match own.as_ref() {
+                Some(o) if o.not_after > loaded.not_after && o.not_after > now => Err(format!(
+                    "the certificate ends before the one served ({} < {})",
+                    azlin_proto::time::rfc3339(loaded.not_after),
+                    azlin_proto::time::rfc3339(o.not_after)
+                )),
+                _ => Ok(loaded),
+            }
+        });
+        let mut refused = self.own_refused.lock().unwrap_or_else(|p| p.into_inner());
+        match checked {
+            Ok(loaded) => {
+                *self.own.write().unwrap_or_else(|p| p.into_inner()) = Some(loaded);
+                *refused = None;
+                Ok(true)
+            }
+            Err(e) => {
+                *refused = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// The node's own certificate served now.
+    pub fn own(&self) -> Option<Loaded> {
+        self.own.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     /// The extra domains' certificates served now.
     pub fn loaded_domains(&self) -> Vec<(String, Loaded)> {
         self.domains
@@ -345,11 +409,16 @@ impl BlockCert {
             .collect()
     }
 
-    /// The certificate for a handshake's SNI: the extra domain's (the longest that holds the name),
-    /// else the block's - also without SNI (a client dialling an address).
+    /// The certificate for a handshake's SNI: the node's own when it covers the name, else the
+    /// extra domain's (the longest that holds the name), else the block's - also without SNI (a
+    /// client dialling an address) - and the node's own when there is no shared one.
     pub fn pick(&self, sni: Option<&str>) -> Option<Arc<CertifiedKey>> {
+        let own = self.own();
         if let Some(name) = sni {
             let name = name.trim_end_matches('.').to_ascii_lowercase();
+            if let Some(o) = own.as_ref().filter(|o| o.names.contains(&name)) {
+                return Some(o.key.clone());
+            }
             let domains = self.domains.read().unwrap_or_else(|p| p.into_inner());
             let found = domains
                 .iter()
@@ -364,6 +433,7 @@ impl BlockCert {
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(|l| l.key.clone())
+            .or_else(|| own.map(|o| o.key))
     }
 
     /// The certificate served now.
@@ -407,6 +477,12 @@ impl BlockCert {
             domains.insert(d.clone(), one(l, refused.get(d).cloned()));
         }
         v["domains"] = serde_json::Value::Object(domains);
+        let own_refused = self
+            .own_refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        v["own"] = one(self.own().as_ref(), own_refused);
         v
     }
 }
