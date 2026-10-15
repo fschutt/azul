@@ -112,10 +112,14 @@ pub mod kind {
     /// Chunks were restored from the off-site copy.
     pub const OFFSITE_REPAIR: &str = "offsite_repair";
     /// Admission refused a disk (SMR, SMART, not on the allow list); the node's disk monitor
-    /// reports every change of a disk's level or life under `disk`.
-    pub const DISK_REFUSED: &str = "disk_refused|disk";
+    /// reports a change of a disk's level or life under `disk`, and one that needs the operator
+    /// under `disk_attention`.
+    pub const DISK_REFUSED: &str = "disk_refused|disk_attention|disk";
     /// A disk was drained automatically (SMART growth, read errors, scrub, latency).
-    pub const DISK_DRAINING: &str = "disk_draining|disk";
+    pub const DISK_DRAINING: &str = "disk_draining|disk_attention|disk";
+    /// A data disk needs the operator: it should drain, failed its burn-in, runs hot, or the map
+    /// lets it in without this node's burn-in (the watcher's `disk-attention`).
+    pub const DISK_ATTENTION: &str = "disk_attention";
     /// A maintenance compaction finished, stopped or could not bring its disk back.
     pub const COMPACTION: &str = "compaction";
     /// A burn-in started, passed, failed (an error, with the reasons) or was refused.
