@@ -72,6 +72,11 @@ pub enum ActionKind {
     DiskReplace,
     /// `map apply`: the draft signed with the map key and published.
     MapApply,
+    /// `disk burnin <node> <disk> --confirm <serial>`: 3 to 4 days of writes, reads and
+    /// self-tests; the disk's free space is overwritten.
+    DiskBurnin,
+    /// `disk burnin-abort <node> <disk>`: the run stops, the disk stays untested.
+    DiskBurninAbort,
 }
 
 impl ActionKind {
@@ -120,6 +125,8 @@ impl ActionKind {
             ActionKind::ServerRemove => "server remove",
             ActionKind::DiskReplace => "disk replace",
             ActionKind::MapApply => "map apply",
+            ActionKind::DiskBurnin => "disk burnin",
+            ActionKind::DiskBurninAbort => "disk burnin-abort",
         }
     }
 

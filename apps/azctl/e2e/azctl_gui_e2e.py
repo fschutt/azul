@@ -44,7 +44,9 @@ in a log), and the script checks that
     7d. Servers & disks: the map's tree, the pending changes (Confirm plans `map apply`, Cancel
        signs nothing, a second Confirm runs it), Drain planned and declined; the Add-server
        wizard registers a server after Confirm, shows its boot instructions, waits for its
-       report, shows the configuration check and confirms its disks into burn-in;
+       report, shows the configuration check and confirms its disks into burn-in; the disks'
+       life (a burn-in's progress, SMART, "safe to remove: Slot 07, serial ZL2ABC07"), a Burn in
+       refused without the typed serial, then planned, declined, and run after Confirm;
     8. a screenshot after each step, the dark mode at the end.
 
 --real: no fake. AzCtl drives the real azctl (--azctl, else AZCTL_BIN, else the repository's
@@ -536,10 +538,34 @@ def servers(app, fake_log, out):
     the costs, Register (`server add`, planned, then run after Confirm) shows the boot
     instructions; Check & confirm waits for the node's report, then shows the configuration
     check (green, amber and red rows with their fixes), and Confirm puts the disks into burn-in."""
-    page(app, "servers", "LOADED map-show", "FINDINGS map-plan", "LOADED map-progress")
+    page(app, "servers", "LOADED map-show", "FINDINGS map-plan", "LOADED map-progress",
+         "LOADED disk-life")
     must_show(app, "Servers & disks", "Datacenter ams1", "ams1-s2 (4)", "Pending changes",
-              "may not come in", "Rebalance", "2 of 3 nodes hold epoch 3", "Add a server")
+              "may not come in", "Rebalance", "2 of 3 nodes hold epoch 3", "Add a server",
+              "burn-in 17.5 %", "Disks: burn-in, health, drains",
+              "ams1-s1: safe to remove: Slot 07, serial ZL2ABC07", "17.5 % (write)",
+              "SMART 197 (pending sectors) grew by 2 within a week", "not trusted")
     app.screenshot(os.path.join(out, "16g-servers.png"))
+    # a burn-in overwrites a disk: without its serial typed it is not even planned
+    burn = P + "disk-ams1-s2-azlin-data2-burnin"
+    app.click(selector=burn)
+    must_show(app, "type the serial of azlin-data2 on ams1-s2")
+    if called(fake_log, "disk", "burnin"):
+        raise Failure("Burn in ran without the serial typed")
+    replace_text(app, "servers-burnin-confirm", "ZL2ABC14")
+    window = next_plan_window(app, "disk burnin", lambda: app.click(selector=burn))
+    app.click_exact("Cancel", window=window)
+    app.frame(3)
+    if called(fake_log, "disk", "burnin", "ams1-s2", "azlin-data2", "--confirm", "ZL2ABC14",
+              "--yes"):
+        raise Failure("Cancel started a burn-in")
+    window = next_plan_window(app, "disk burnin", lambda: app.click(selector=burn))
+    done_after(app, "disk burnin", lambda: app.click_exact("Confirm", window=window))
+    if not called(fake_log, "disk", "burnin", "ams1-s2", "azlin-data2", "--confirm", "ZL2ABC14",
+                  "--yes"):
+        raise Failure("Confirm did not run `disk burnin ... --confirm ZL2ABC14 --yes`: %s"
+                      % calls(fake_log)[-2:])
+    app.screenshot(os.path.join(out, "16g2-servers-burnin.png"))
     window = next_plan_window(app, "map apply", lambda: app.click(selector=P + "servers-apply"))
     app.click_exact("Cancel", window=window)
     app.frame(3)
@@ -585,8 +611,10 @@ def servers(app, fake_log, out):
     app.click(selector=P + "servers-confirm")
     app.until("server confirm", lambda: called(fake_log, "server", "confirm", "4"))
     must_show(app, "11 disks into burn-in, 1 refused")
-    app.log("servers: tree, pending changes applied after Confirm, drain declined; a server "
-            "registered, waited for, checked and its disks confirmed into burn-in")
+    app.log("servers: tree, pending changes applied after Confirm, drain declined; the disks' "
+            "life with what to pull; a burn-in refused untyped, declined, then run with the "
+            "serial; a server registered, waited for, checked and its disks confirmed into "
+            "burn-in")
 
 
 def fake_body(args, logs, out):

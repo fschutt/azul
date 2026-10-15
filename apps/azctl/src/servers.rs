@@ -299,6 +299,81 @@ pub struct ServerDoc {
     pub confirmed: Option<ConfirmedBody>,
 }
 
+/// A burn-in as `disk life` shows it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BurnInBody {
+    pub run_id: String,
+    /// prepare | short-test | write | read | long-test | compare | done.
+    pub phase: String,
+    /// The whole run's progress, permille.
+    pub permille: u32,
+    pub eta_secs: Option<i64>,
+    /// passed | failed | aborted, once it ended.
+    pub result: Option<String>,
+    pub reason: String,
+    pub write_mbps: Option<u32>,
+    pub read_mbps: Option<u32>,
+}
+
+/// The SMART counters `disk life` shows.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SmartBody {
+    pub passed: Option<bool>,
+    pub reallocated: Option<u64>,
+    pub pending: Option<u64>,
+    pub uncorrectable: Option<u64>,
+    pub offline_uncorrectable: Option<u64>,
+    pub temp_c: Option<i64>,
+    pub power_on_hours: Option<u64>,
+    pub last_self_test: Option<String>,
+}
+
+/// One data disk as its node sees it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LifeRowBody {
+    pub node: String,
+    pub node_id: u64,
+    pub label: String,
+    /// The bay (`Slot 03`).
+    pub slot: String,
+    pub tag: String,
+    /// Empty without the inventory key.
+    pub serial: String,
+    pub model: String,
+    pub map_disk: Option<u32>,
+    pub map_state: Option<String>,
+    /// untested | burn-in | burn-in-failed | ready | serving | suspect | drain-advised |
+    /// draining | drained | out | safe-to-remove (unknown: a row that did not verify).
+    pub lifecycle: String,
+    pub burnin: Option<BurnInBody>,
+    pub smart: Option<SmartBody>,
+    /// ok | suspect | drain | out-now.
+    pub level: Option<String>,
+    pub reasons: Vec<String>,
+    pub weight_milli: Option<u32>,
+    pub hot: bool,
+    /// What a drain must still move.
+    pub live_bytes: Option<u64>,
+    pub safe_to_remove: Option<String>,
+    /// The next commands.
+    pub advice: Vec<String>,
+    pub updated_at: i64,
+    pub stale: bool,
+    /// Why the row is not trusted (its signature did not verify).
+    pub unverified: Option<String>,
+}
+
+/// `disk life`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LifeDoc {
+    pub disks: Vec<LifeRowBody>,
+    pub safe_to_remove: Vec<String>,
+}
+
 /// The page's documents.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServersBody {
@@ -306,6 +381,7 @@ pub enum ServersBody {
     Plan(PlanDoc),
     Progress(ProgressDoc),
     Server(ServerDoc),
+    Life(LifeDoc),
 }
 
 /// The commands this page reads.
@@ -313,7 +389,7 @@ pub enum ServersBody {
 pub fn handles(command: &str) -> bool {
     matches!(
         command,
-        "map show" | "map plan" | "map progress" | "server status" | "server confirm"
+        "map show" | "map plan" | "map progress" | "server status" | "server confirm" | "disk life"
     )
 }
 
@@ -327,6 +403,7 @@ pub fn read_body(command: &str, v: Value) -> Result<ServersBody, String> {
         "map show" => ServersBody::Map(serde_json::from_value(v).map_err(e)?),
         "map plan" => ServersBody::Plan(serde_json::from_value(v).map_err(e)?),
         "map progress" => ServersBody::Progress(serde_json::from_value(v).map_err(e)?),
+        "disk life" => ServersBody::Life(serde_json::from_value(v).map_err(e)?),
         _ => ServersBody::Server(serde_json::from_value(v).map_err(e)?),
     })
 }
@@ -358,6 +435,7 @@ pub fn fetches(f: &Filters) -> Vec<Fetch> {
         Fetch::new(MAP_KEY, &["map", "show"]),
         Fetch::new(PLAN_KEY, &["map", "plan"]),
         Fetch::new(PROGRESS_KEY, &["map", "progress"]),
+        Fetch::new(LIFE_KEY, &["disk", "life"]),
     ];
     let id = f.servers_server.trim();
     if !id.is_empty() {
@@ -482,6 +560,61 @@ pub fn replace_request(f: &Forms) -> Result<ActionRequest, String> {
     })
 }
 
+/// The slot of `disk life`.
+pub const LIFE_KEY: &str = "disk-life";
+
+/// `disk burnin <node> <disk> --confirm <typed>`: runs only with the disk's serial (or tag)
+/// typed into the page's field.
+///
+/// # Errors
+/// Nothing typed.
+pub fn burnin_request(node: &str, disk: &str, typed: &str) -> Result<ActionRequest, String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err(format!(
+            "type the serial of {disk} on {node} to confirm that its free space is overwritten"
+        ));
+    }
+    Ok(ActionRequest {
+        kind: ActionKind::DiskBurnin,
+        args: vec![
+            "disk".into(),
+            "burnin".into(),
+            node.to_string(),
+            disk.to_string(),
+            "--confirm".into(),
+            typed.to_string(),
+        ],
+    })
+}
+
+/// `disk burnin-abort <node> <disk>`.
+#[must_use]
+pub fn burnin_abort_request(node: &str, disk: &str) -> ActionRequest {
+    ActionRequest {
+        kind: ActionKind::DiskBurninAbort,
+        args: vec![
+            "disk".into(),
+            "burnin-abort".into(),
+            node.to_string(),
+            disk.to_string(),
+        ],
+    }
+}
+
+/// The burn-in progress (permille) of the disk with `tag`, from its node's view.
+#[must_use]
+pub fn burnin_progress(life: Option<&LifeDoc>, tag: &str) -> Option<u32> {
+    life?
+        .disks
+        .iter()
+        .find(|r| r.tag == tag && r.unverified.is_none())?
+        .burnin
+        .as_ref()
+        .filter(|b| b.result.is_none())
+        .map(|b| b.permille)
+}
+
 /// `map apply`.
 #[must_use]
 pub fn apply_request() -> ActionRequest {
@@ -543,6 +676,11 @@ pub mod id {
     pub const CONFIRM: &str = "servers-confirm";
     pub const CHECK: &str = "servers-check";
     pub const REPLACE: &str = "servers-replace";
+    /// The disks' life card, its table, the list of disks to pull, the burn-in field.
+    pub const LIFE: &str = "servers-life";
+    pub const LIFE_TABLE: &str = "servers-life-table";
+    pub const PULL: &str = "servers-pull";
+    pub const BURNIN_CONFIRM: &str = "servers-burnin-confirm";
 }
 
 fn gb(n: u64) -> String {
@@ -553,7 +691,7 @@ fn gb(n: u64) -> String {
     }
 }
 
-fn tree_card(col: &mut Dom, s: &AzCtl, d: &MapDoc, app: &RefAny) {
+fn tree_card(col: &mut Dom, s: &AzCtl, d: &MapDoc, life: Option<&LifeDoc>, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let shown = d.draft.as_ref().map(|x| &x.map).or(d.published.as_ref());
     let head = vec![badge(
@@ -633,8 +771,11 @@ fn tree_card(col: &mut Dom, s: &AzCtl, d: &MapDoc, app: &RefAny) {
                 .iter()
                 .filter(|k| k.server == srv.id && k.state != "out")
                 .map(|k| {
-                    let progress = match (k.state.as_str(), k.burnin_permille) {
+                    // the node's view says how far a burn-in is (`disk life`)
+                    let burnin = k.burnin_permille.or_else(|| burnin_progress(life, &k.tag));
+                    let progress = match (k.state.as_str(), burnin) {
                         ("burn-in", Some(p)) => format!("burn-in {}.{} %", p / 10, p % 10),
+                        ("burn-in", None) if life.is_some() => "burn-in not running".to_string(),
                         ("burn-in", None) => "burn-in running".to_string(),
                         _ => k
                             .fill_permille
@@ -1052,16 +1193,228 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     col.add_child(card_with("Add a server", Vec::new(), body).with_id(ids::id(id::WIZARD)));
 }
 
+fn life_tone(lifecycle: &str) -> Tone {
+    match lifecycle {
+        "serving" | "ready" => Tone::Ok,
+        "burn-in" | "untested" | "draining" | "drained" | "out" | "suspect" => Tone::Warn,
+        "burn-in-failed" | "drain-advised" | "safe-to-remove" | "unknown" => Tone::Bad,
+        _ => Tone::Muted,
+    }
+}
+
+/// A burn-in in words: its share and phase while it runs, its result once it ended.
+fn burnin_text(b: &BurnInBody) -> String {
+    match &b.result {
+        None => format!(
+            "{}.{} % ({}){}",
+            b.permille / 10,
+            b.permille % 10,
+            b.phase,
+            b.eta_secs
+                .map(|s| format!(", about {} h left", (s + 1800) / 3600))
+                .unwrap_or_default()
+        ),
+        Some(r) if b.reason.is_empty() => r.clone(),
+        Some(r) => format!("{r}: {}", b.reason),
+    }
+}
+
+fn smart_text(m: &SmartBody) -> String {
+    let n = |v: Option<u64>| v.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
+    let mut t = format!(
+        "5={} 197={} 187={} 198={}",
+        n(m.reallocated),
+        n(m.pending),
+        n(m.uncorrectable),
+        n(m.offline_uncorrectable)
+    );
+    if let Some(c) = m.temp_c {
+        t.push_str(&format!(", {c} C"));
+    }
+    if let Some(h) = m.power_on_hours {
+        t.push_str(&format!(", {h} h"));
+    }
+    if m.passed == Some(false) {
+        t.push_str(", health failed");
+    }
+    t
+}
+
+fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
+    if let Some(why) = &r.unverified {
+        return Row {
+            label: format!("{} not trusted", r.node),
+            cells: vec![
+                text(r.node.clone()),
+                text("-".to_string()),
+                badge("not trusted", Tone::Bad),
+                quiet(why.clone()),
+                text(String::new()),
+                text(String::new()),
+                text(String::new()),
+            ],
+            pick: None,
+            picked: false,
+        };
+    }
+    let who = if r.serial.is_empty() {
+        r.tag.clone()
+    } else {
+        r.serial.clone()
+    };
+    let in_use = matches!(r.map_state.as_deref(), Some("in" | "draining"));
+    let stem = format!("disk-{}-{}", r.node, r.label);
+    let next = match r.lifecycle.as_str() {
+        "burn-in" => button(
+            "Stop",
+            &format!("{stem}-stop"),
+            app,
+            Act::PlanDiskBurninAbort {
+                node: r.node.clone(),
+                disk: r.label.clone(),
+            },
+        ),
+        "untested" | "burn-in-failed" | "ready" if !in_use => button(
+            "Burn in",
+            &format!("{stem}-burnin"),
+            app,
+            Act::PlanDiskBurnin {
+                node: r.node.clone(),
+                disk: r.label.clone(),
+            },
+        ),
+        _ => quiet(r.advice.first().cloned().unwrap_or_default()),
+    };
+    let mut health = vec![text(
+        r.level
+            .clone()
+            .unwrap_or_else(|| "not read yet".to_string()),
+    )];
+    if !r.reasons.is_empty() {
+        health.push(quiet(r.reasons.join("; ")));
+    }
+    if r.hot {
+        health.push(badge("hotter than 55 C", Tone::Warn));
+    }
+    if let (Some(b), Some("draining" | "drained" | "out")) = (r.live_bytes, r.map_state.as_deref())
+    {
+        health.push(quiet(format!("{} GB left to move", b / 1_000_000_000)));
+    }
+    let mut smart = vec![text(
+        r.smart
+            .as_ref()
+            .map(smart_text)
+            .unwrap_or_else(|| "-".into()),
+    )];
+    if let Some(t) = r.smart.as_ref().and_then(|m| m.last_self_test.clone()) {
+        smart.push(quiet(format!("last self-test: {t}")));
+    }
+    let mut state = vec![badge(r.lifecycle.clone(), life_tone(&r.lifecycle))];
+    if r.stale {
+        state.push(badge("stale", Tone::Warn));
+    }
+    if let Some(p) = &r.safe_to_remove {
+        state.push(quiet(p.clone()));
+    }
+    Row {
+        label: format!("{} {} {}", r.node, r.label, r.lifecycle),
+        cells: vec![
+            vcol(
+                "min-width: 0px;",
+                vec![
+                    text(format!("{} {}", r.node, r.label)),
+                    quiet(if r.slot.is_empty() {
+                        "bay unknown".to_string()
+                    } else {
+                        r.slot.clone()
+                    }),
+                ],
+            ),
+            text(who),
+            vcol("min-width: 0px;", state),
+            text(r.burnin.as_ref().map(burnin_text).unwrap_or_default()),
+            vcol("min-width: 0px;", smart),
+            vcol("min-width: 0px;", health),
+            next,
+        ],
+        pick: None,
+        picked: false,
+    }
+}
+
+fn life_card(col: &mut Dom, s: &AzCtl, d: &LifeDoc, app: &RefAny) {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    let head = vec![if d.safe_to_remove.is_empty() {
+        badge("nothing to pull", Tone::Muted)
+    } else {
+        badge(format!("{} to pull", d.safe_to_remove.len()), Tone::Bad)
+    }];
+    let mut pull = vcol("min-width: 0px;", Vec::new());
+    for line in &d.safe_to_remove {
+        pull.add_child(badge(line.clone(), Tone::Bad));
+    }
+    body.add_child(pull.with_id(ids::id(id::PULL)));
+    let rows = d.disks.iter().map(|r| life_row(r, app)).collect();
+    body.add_child(table(
+        id::LIFE_TABLE,
+        &[
+            ("Disk", 16.0),
+            ("Serial", 13.0),
+            ("State", 15.0),
+            ("Burn-in", 15.0),
+            ("SMART", 17.0),
+            ("Health", 14.0),
+            ("Next", 10.0),
+        ],
+        rows,
+        app,
+    ));
+    body.add_child(form_row(vec![field(
+        "Type the serial of the disk to burn in (its free space is overwritten)",
+        Field::BurninConfirm,
+        s,
+        app,
+        id::BURNIN_CONFIRM,
+        "ZL2ABC14",
+        300.0,
+    )]));
+    body.add_child(quiet(
+        "Type the disk's serial, then press its Burn in: the plan shows first, and nothing is \
+         written before its Confirm. A burn-in takes 3 to 4 days; a passed disk can come in with \
+         the next map plan.",
+    ));
+    col.add_child(
+        card_with("Disks: burn-in, health, drains", head, body).with_id(ids::id(id::LIFE)),
+    );
+}
+
+/// The `disk life` document, when it arrived.
+fn life_doc(s: &AzCtl) -> Option<&LifeDoc> {
+    match s.doc(LIFE_KEY).map(|d| &d.body) {
+        Some(Body::Servers(b)) => match &**b {
+            ServersBody::Life(d) => Some(d),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The Servers & disks page.
 pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match slot(s, MAP_KEY, "the cluster map", &mut col).map(|d| &d.body) {
         Some(Body::Servers(b)) => {
             if let ServersBody::Map(d) = &**b {
-                tree_card(&mut col, s, d, app);
+                tree_card(&mut col, s, d, life_doc(s), app);
             }
         }
         _ => col.add_child(pending(s, MAP_KEY, "the cluster map")),
+    }
+    if let Some(Body::Servers(b)) = slot(s, LIFE_KEY, "the disks' life", &mut col).map(|d| &d.body)
+    {
+        if let ServersBody::Life(d) = &**b {
+            life_card(&mut col, s, d, app);
+        }
     }
     if let Some(Body::Servers(b)) = slot(s, PLAN_KEY, "the plan", &mut col).map(|d| &d.body) {
         if let ServersBody::Plan(p) = &**b {

@@ -615,6 +615,11 @@ pub enum Act {
     PlanDiskReplace,
     /// Pending changes' Confirm: `map apply`, planned.
     PlanMapApply,
+    /// A disk's Burn in: `disk burnin <node> <disk> --confirm <serial>` with the serial typed
+    /// into the page's field, planned.
+    PlanDiskBurnin { node: String, disk: String },
+    /// A burning disk's Stop: `disk burnin-abort <node> <disk>`, planned.
+    PlanDiskBurninAbort { node: String, disk: String },
 }
 
 /// The app and an act (a button's or a row's data).
@@ -1844,6 +1849,13 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, request);
         }
         Act::PlanMapApply => plan(app, s, info, Ok(servers::apply_request())),
+        Act::PlanDiskBurnin { node, disk } => {
+            let request = servers::burnin_request(&node, &disk, s.forms.get(Field::BurninConfirm));
+            plan(app, s, info, request);
+        }
+        Act::PlanDiskBurninAbort { node, disk } => {
+            plan(app, s, info, Ok(servers::burnin_abort_request(&node, &disk)));
+        }
         Act::AlertTest => submit_on(app, s, info, alerts::test_args(), "alerts test", Page::Alerts),
         Act::AlertMute { class, node, block } => submit_on(
             app,

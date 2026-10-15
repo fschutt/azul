@@ -133,6 +133,8 @@ pub enum Field {
     SrvWatchId,
     /// `disk replace <serial>` (" dead" at the end: `--dead`).
     DiskSerial,
+    /// `disk burnin ... --confirm <serial>`: the serial of the disk to burn in, typed.
+    BurninConfirm,
     /// The wizard's costs: `--price`.
     CostPrice,
     /// `--currency`.

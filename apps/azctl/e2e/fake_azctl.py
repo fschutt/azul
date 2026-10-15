@@ -85,6 +85,9 @@ ACTIONS = [
     (("server", "remove"), "server-remove"),
     (("disk", "replace"), "disk-replace"),
     (("map", "apply"), "map-apply"),
+    # the disks' life: a burn-in runs only with the disk's serial (or tag) typed
+    (("disk", "burnin"), "disk-burnin"),
+    (("disk", "burnin-abort"), "disk-burnin-abort"),
 ]
 
 # A read command's words (as many as given) and its fixture.
@@ -139,6 +142,7 @@ READS = [
     (("map", "show"), "map-show.json"),
     (("map", "plan"), "map-plan.json"),
     (("map", "progress"), "map-progress.json"),
+    (("disk", "life"), "disk-life.json"),
 ]
 
 
@@ -469,6 +473,12 @@ def main(argv):
                       % " ".join(prefix))
             if stem == "firewall-set":
                 doc = firewall_set(doc, flags)
+            if stem == "disk-burnin" and "--yes" in flags:
+                typed = flags.get("--confirm")
+                d = doc["details"]
+                if typed not in (d["serial"], d["tag"]):
+                    error("disk burnin", env, "refused",
+                          "%r is not the serial %s: nothing was started" % (typed, d["serial"]))
             doc["env"] = env
             emit(doc)
 

@@ -273,6 +273,10 @@ pub fn transitions(
                     format!("{name}: suspect, the next map should lower its weight: {why}"),
                 )
             }
+            Lifecycle::BurnInFailed => (
+                log::Level::Warn,
+                format!("{name}: its burn-in failed; it takes no shards"),
+            ),
             l => (
                 log::Level::Info,
                 format!("{name}: {} (was {})", l.as_str(), o.lifecycle.as_str()),
@@ -923,7 +927,8 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             if level == log::Level::Info {
                 super::status::status_event("disk", msg);
             } else {
-                crate::event!(level, "disk", "{msg}");
+                // the watcher raises disk-attention on these
+                crate::event!(level, "disk_attention", "{msg}");
             }
         }
         let dir = d.dir.clone();

@@ -70,6 +70,7 @@ pub enum Class {
     PgAtRisk,
     MapRefused,
     DiskFailed,
+    DiskAttention,
     ControlStale,
     TokenServerErrors,
     TokenServerStalled,
@@ -87,7 +88,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 32] = [
+    pub const ALL: [Class; 33] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -107,6 +108,7 @@ impl Class {
         Class::PgAtRisk,
         Class::MapRefused,
         Class::DiskFailed,
+        Class::DiskAttention,
         Class::ControlStale,
         Class::TokenServerErrors,
         Class::TokenServerStalled,
@@ -230,7 +232,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 32] = [
+pub static RULES: [Rule; 33] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -477,6 +479,19 @@ pub static RULES: [Rule; 32] = [
         dedup_secs: DAY,
         clear_secs: 15 * MIN,
         event: false,
+    },
+    Rule {
+        class: Class::DiskAttention,
+        id: "disk-attention",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) has a data disk that needs the operator",
+        cleared: "",
+        todo: "A disk should drain, is safe to pull, failed its burn-in, runs hot, or the map lets in a disk the node never burned in. `azctl disk life {node}` names the disk, its bay and serial, and the next command.",
+        when: "the node reported a disk that needs the operator in the last 24 hours",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: true,
     },
     Rule {
         class: Class::ControlStale,
@@ -876,6 +891,10 @@ pub struct NodeFacts {
     /// The node's newest `pg_at_risk` event: a placement group it acts for stayed at 4 of 6
     /// shards (or fewer) for more than an hour; the node repeats it daily while that lasts.
     pub pg_at_risk_at: Option<i64>,
+    /// The node's newest `disk_attention` event: a data disk needs the operator (it should
+    /// drain, is safe to pull, failed its burn-in, runs hot, or the map lets in a disk the node
+    /// never burned in).
+    pub disk_attention_at: Option<i64>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// When the boot's dropped log lines last grew ([`advance_marks`]).
@@ -1210,6 +1229,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     }
     if within(n.map_refused_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::MapRefused));
+    }
+    if within(n.disk_attention_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::DiskAttention));
     }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)
