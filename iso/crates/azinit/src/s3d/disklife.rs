@@ -266,6 +266,21 @@ pub fn transitions(
                 level_said = true;
                 (log::Level::Error, format!("{name}: should drain: {why}"))
             }
+            // the map has it in, yet it refuses every shard
+            Lifecycle::Untested
+                if matches!(
+                    o.lifecycle,
+                    Lifecycle::Serving | Lifecycle::Suspect | Lifecycle::DrainAdvised
+                ) =>
+            {
+                (
+                    log::Level::Error,
+                    format!(
+                        "{name}: takes no shards: its burn-in marker is gone or not this node's \
+                         (`azctl disk burnin` it again, or take it out of the map)"
+                    ),
+                )
+            }
             Lifecycle::Suspect => {
                 level_said = true;
                 (
@@ -434,7 +449,11 @@ impl DiskLife {
     pub fn drain_advised(&self) -> std::collections::BTreeSet<u32> {
         self.rows()
             .iter()
-            .filter(|r| r.assessment.as_ref().is_some_and(|a| a.level >= Level::Drain))
+            .filter(|r| {
+                r.assessment
+                    .as_ref()
+                    .is_some_and(|a| a.level >= Level::Drain)
+            })
             .filter(|r| r.map_state == Some(DiskState::In))
             .filter_map(|r| r.map_disk)
             .collect()
