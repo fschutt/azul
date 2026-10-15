@@ -36,6 +36,8 @@ pub struct Recovered {
     pub voided: u64,
     /// Volumes that take no more appends because a needle in their middle is broken.
     pub dirty: Vec<u32>,
+    /// Bytes past the newest volume's last whole needle were cleared: a crash tore its tail.
+    pub torn_tail: bool,
 }
 
 /// Brings `index` in line with the volumes in `dir` (a disk's shard directory). `rebuild` empties
@@ -151,7 +153,7 @@ pub fn recover(
     }
     if clear_tail {
         if let Some((n, end)) = out.append {
-            Volume::open(dir, n, end, capacity)?.clear_tail()?;
+            out.torn_tail = Volume::open(dir, n, end, capacity)?.clear_tail()?;
         }
     }
     Ok(out)

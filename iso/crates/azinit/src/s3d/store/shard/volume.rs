@@ -215,11 +215,28 @@ impl Volume {
 
     /// Zeros up to [`TAIL_CLEAR`] bytes after the end (within the file) and syncs them, so what an
     /// interrupted batch left there is gone before anything is appended.
-    pub fn clear_tail(&mut self) -> io::Result<()> {
+    pub fn clear_tail(&mut self) -> io::Result<bool> {
         let len = self.file.metadata()?.len();
         let stop = self.end.saturating_add(TAIL_CLEAR).min(len);
         if stop <= self.end {
-            return Ok(());
+            return Ok(false);
+        }
+        // whether anything but zeros lies there: the torn tail of a crash, worth reporting
+        let mut torn = false;
+        let mut block = vec![0u8; ZEROS.len()];
+        let mut at = self.end;
+        while at < stop && !torn {
+            // at most one block of ZEROS' size, so the cast keeps every bit
+            let n = (stop - at).min(block.len() as u64) as usize;
+            let Some(dst) = block.get_mut(..n) else {
+                break;
+            };
+            read_at(&self.file, dst, at)?;
+            torn = dst.iter().any(|b| *b != 0);
+            at = at.saturating_add(n as u64);
+        }
+        if !torn {
+            return Ok(false);
         }
         self.file.seek(SeekFrom::Start(self.end))?;
         let mut left = stop - self.end;
@@ -229,7 +246,8 @@ impl Volume {
             self.file.write_all(ZEROS.get(..n).unwrap_or_default())?;
             left = left.saturating_sub(n as u64);
         }
-        self.sync()
+        self.sync()?;
+        Ok(true)
     }
 }
 
