@@ -6219,6 +6219,7 @@ async fn test_soak(
 ) -> anyhow::Result<i32> {
     let started_here = !no_up && !dev::dev_json_path().exists();
     if started_here {
+        stage0_env();
         dev::up(dev::UpOpts {
             processes: true,
             nodes: 1,
@@ -6236,6 +6237,11 @@ async fn test_soak(
     let d = dev::load_dev()?;
     let target = dev_target(&d, "d_soak")?;
     let view = testing::dev_helpers::DevView::load()?;
+    // the soak runs the v1 store as stage 0 runs it
+    match testing::chaos_v1::bootstrap_stage0(&view).await {
+        Ok(what) => say!("== stage 0: {what}"),
+        Err(e) => say!("== stage 0 not reached ({e}): the soak runs what the stack has"),
+    }
     let proxy = testing::dev_helpers::Proxy::from_dev(&view);
     let res = std::sync::Arc::new(testing::invariants::Resources::default());
     say!(
@@ -6274,6 +6280,17 @@ struct ChaosOpts {
     keep: bool,
 }
 
+/// What a stack the v1 tests start gets, as stage 0 runs: the metadata group on an SSD of its own
+/// and the off-site copy to the WebDAV stand-in, whose faults the off-site scenarios set on
+/// 127.0.0.1:8798. Set before `dev up`, which writes them into the nodes' node.toml.
+fn stage0_env() {
+    std::env::set_var(dev::DEV_META_SSD_ENV, "1");
+    match dev::start_dav(8797, 8798) {
+        Ok(url) => std::env::set_var(dev::DEV_OFFSITE_ENV, url),
+        Err(e) => say!("no off-site target ({e}): the off-site scenarios stay pending"),
+    }
+}
+
 async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
     use testing::chaos;
     let started_here = !o.no_up && !dev::dev_json_path().exists();
@@ -6284,13 +6301,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         .is_some_and(|n| testing::chaos_v1::find(n).is_some());
     let v1 = o.store || v1_scenario;
     if started_here && v1 {
-        // stage 0 as it runs: the metadata group on an SSD of its own and the off-site copy to
-        // the WebDAV stand-in, whose faults the off-site scenarios set on 127.0.0.1:8798
-        std::env::set_var(dev::DEV_META_SSD_ENV, "1");
-        match dev::start_dav(8797, 8798) {
-            Ok(url) => std::env::set_var(dev::DEV_OFFSITE_ENV, url),
-            Err(e) => say!("no off-site target ({e}): the off-site scenarios stay pending"),
-        }
+        stage0_env();
     }
     if started_here {
         dev::up(dev::UpOpts {

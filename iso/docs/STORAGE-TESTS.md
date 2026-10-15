@@ -248,6 +248,8 @@ proxy). The checker is the load generator in ten-minute windows with keys of the
 window's compare-and-swap history is checked for linearizability on its own, a sample of every
 object acknowledged so far is re-read after each window, and all of them at the end once the
 monkey stopped and the nodes healed. Every fault that should leave an event is checked for it.
+A stack the soak starts itself runs stage 0 like the chaos run's (a directory as the SSD, the
+WebDAV stand-in as the off-site target, every disk burned in, the map applied).
 
 ```sh
 azctl test soak --minutes 240 --seed 7 --report /tmp/soak.json     # 4 h on the running stack
