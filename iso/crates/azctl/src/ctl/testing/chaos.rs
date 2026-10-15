@@ -3603,7 +3603,13 @@ async fn burnin_gate(cx: &Ctx, suite: &mut Suite, m: usize) {
             || async {
                 let body = json!({ "disk": label, "confirm": tag, "wipe": true });
                 match dh::admin_post(&n, "/admin/disks/burnin", body).await {
-                    Err(e) if e.contains("409") && e.contains("live data") => Ok("409".into()),
+                    // refused for its data, or because the dev map has it in already
+                    Err(e)
+                        if e.contains("409")
+                            && (e.contains("live data") || e.contains("the map has the disk")) =>
+                    {
+                        Ok("409".into())
+                    }
                     Ok(started) => {
                         // it must not run on a disk of the load: stop it at once
                         let stop = json!({ "disk": label });
