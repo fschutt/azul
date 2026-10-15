@@ -824,8 +824,21 @@ impl S3 for AzlinS3 {
             let body = if len == 0 {
                 StreamingBlob::from_bytes(Bytes::new())
             } else {
-                let rx = datapath::read_stream(self.node.clone(), meta.chunks.clone(), start, end);
-                StreamingBlob::wrap(RecvStream(rx, slot))
+                let mut rx =
+                    datapath::read_stream(self.node.clone(), meta.chunks.clone(), start, end);
+                // the first piece is read before the headers go out: an object whose start
+                // cannot be read is answered with an error status, never a 200 that breaks off
+                // (a later chunk that fails can only break the body off)
+                let first = match rx.recv().await {
+                    Some(Ok(b)) => Some(b),
+                    Some(Err(e)) => return Err(self.node_err(&cx, e)),
+                    None => None,
+                };
+                StreamingBlob::wrap(RecvStream {
+                    first,
+                    rx,
+                    _slot: slot,
+                })
             };
             let mut out = GetObjectOutput {
                 body: Some(body),
@@ -1590,10 +1603,14 @@ impl S3 for AzlinS3 {
 
 /// An object body: the data path's channel as a `Stream` (`Send + Sync`, as s3s wants). The second
 /// field is never read; it keeps the key's request slot taken until the body is sent.
-struct RecvStream(
-    tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>,
-    #[allow(dead_code)] Option<limits::KeySlot>,
-);
+struct RecvStream {
+    /// The first piece, read before the response's headers were sent.
+    first: Option<Bytes>,
+    /// The pieces after it, in order.
+    rx: tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>,
+    /// The key's request slot: held until the body is sent, never read.
+    _slot: Option<limits::KeySlot>,
+}
 
 impl futures::Stream for RecvStream {
     type Item = Result<Bytes, NodeError>;
@@ -1601,6 +1618,9 @@ impl futures::Stream for RecvStream {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        self.0.poll_recv(cx)
+        if let Some(b) = self.first.take() {
+            return std::task::Poll::Ready(Some(Ok(b)));
+        }
+        self.rx.poll_recv(cx)
     }
 }
