@@ -1860,3 +1860,20 @@ pub fn dev_ctl(dev: &DevJson) -> Ctl {
 pub fn is_dev(env: &str) -> bool {
     env == DEV_ENV
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A node that `test chaos` started is its child: once it exits it stays a zombie until
+    /// reaped, and `kill -0` still answers for it. It has stopped all the same.
+    #[test]
+    fn a_child_that_exited_and_was_not_reaped_is_not_alive() {
+        let child = Command::new("true").spawn().expect("spawns");
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!pid_alive(pid), "a zombie is not a running process");
+        drop(child);
+        assert!(pid_alive(std::process::id()), "this test runs");
+    }
+}
