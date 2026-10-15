@@ -100,7 +100,7 @@ async fn a_whole_shard_read_reads_exactly_its_needle_and_checks_it() {
 async fn a_range_read_reads_and_checks_only_the_blocks_it_lies_in() {
     let dir = tempfile::tempdir().unwrap();
     let p = data(300_000, 2);
-    let at = volume(dir.path(), &[p.clone()])[0];
+    let at = volume(dir.path(), std::slice::from_ref(&p))[0];
     let r = reader(dir.path(), 1, 16);
     let table = block_hashes(&p);
     let (off, len, check) = range_plan(at, 300_000, &table, 150_000, 10_000).unwrap();
@@ -134,7 +134,7 @@ async fn a_range_read_reads_and_checks_only_the_blocks_it_lies_in() {
 async fn a_flipped_byte_is_found_by_the_check_of_what_was_read() {
     let dir = tempfile::tempdir().unwrap();
     let p = data(300_000, 3);
-    let at = volume(dir.path(), &[p.clone()])[0];
+    let at = volume(dir.path(), std::slice::from_ref(&p))[0];
     {
         use std::io::{Seek, SeekFrom, Write};
         let path = super::super::volume::volume_path(dir.path(), 1);
@@ -209,7 +209,7 @@ async fn queued_reads_are_served_in_disk_order_from_where_the_last_one_ended() {
 async fn reads_that_lie_close_together_are_merged_into_one_pread() {
     let dir = tempfile::tempdir().unwrap();
     let p = data(300_000, 4);
-    let at = volume(dir.path(), &[p.clone()])[0];
+    let at = volume(dir.path(), std::slice::from_ref(&p))[0];
     let r = reader(dir.path(), 1, 64);
     let table = block_hashes(&p);
     r.pause(true);
@@ -240,7 +240,7 @@ async fn reads_that_lie_close_together_are_merged_into_one_pread() {
 async fn a_full_queue_answers_busy_instead_of_growing() {
     let dir = tempfile::tempdir().unwrap();
     let p = data(1000, 5);
-    let at = volume(dir.path(), &[p.clone()])[0];
+    let at = volume(dir.path(), std::slice::from_ref(&p))[0];
     let r = reader(dir.path(), 1, 3);
     let len = shard_payload_at(1000) + 1000;
     r.pause(true);
@@ -263,7 +263,7 @@ async fn a_full_queue_answers_busy_instead_of_growing() {
 async fn a_disk_fault_fails_the_read_and_a_bit_flip_is_caught() {
     let dir = tempfile::tempdir().unwrap();
     let p = data(1000, 6);
-    let at = volume(dir.path(), &[p.clone()])[0];
+    let at = volume(dir.path(), std::slice::from_ref(&p))[0];
     let faults = Arc::new(Faults::default());
     let cfg = ReadConfig {
         threads: 1,

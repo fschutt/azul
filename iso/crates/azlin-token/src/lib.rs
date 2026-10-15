@@ -1243,7 +1243,7 @@ mod tests {
     fn the_server_mints_with_the_newest_generation_turso_lists_and_it_holds() {
         let (g0, g1) = (m(0, 1), m(1, 2));
         let both = vec![g1.clone(), g0.clone()];
-        let legacy = pick_master(&[g0.clone()], &[]);
+        let legacy = pick_master(std::slice::from_ref(&g0), &[]);
         assert_eq!(legacy, Some(g0.clone()), "before generations");
         let only_root = vec![row(&g0)];
         assert_eq!(
@@ -1260,7 +1260,7 @@ mod tests {
             "a generation row whose key is not ours"
         );
         assert_eq!(
-            pick_master(&[g0.clone()], &active),
+            pick_master(std::slice::from_ref(&g0), &active),
             Some(g0),
             "never pushed the new master: the old one, until it retires"
         );

@@ -175,7 +175,7 @@ fn bank_fees_and_insurance_carry_no_vat_and_no_kennzahl() {
 #[test]
 fn foreign_vat_charged_by_mistake_is_not_deducted_and_is_flagged() {
     let wrong = invoice("Some B.V.", "2026-10-08", 1_000, 210, Treatment::ForeignVat);
-    let v = purchase_vat(&[wrong.clone()], october());
+    let v = purchase_vat(std::slice::from_ref(&wrong), october());
     assert_eq!((v.kz66_cents, v.not_deductible_cents), (0, 210));
     let f = check(&wrong);
     assert!(f.iter().any(|f| f.contains("not deductible")), "{f:?}");

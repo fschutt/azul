@@ -96,7 +96,7 @@ fn fact(xml: &str, name: &str) -> String {
     let open = format!("<de-gaap-ci:{name} ");
     let start = xml.find(&open).unwrap_or_else(|| panic!("no fact {name}"));
     let rest = &xml[start..];
-    let end = rest.find("/>").map_or(rest.len(), |e| e);
+    let end = rest.find("/>").unwrap_or(rest.len());
     let close = rest.find('>').unwrap_or(0);
     if close >= end {
         return "nil".to_string();

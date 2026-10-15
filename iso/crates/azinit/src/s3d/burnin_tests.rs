@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use azlin_proto::disklife::burnin::{Phase, MARKER_FILE};
 use azlin_proto::disklife::health::{
-    DiskHealth, Protocol, SelfTests, TestEntry, TestKind, TestOutcome,
+    DiskHealth, Protocol, SelfTests, TestEntry, TestOutcome,
 };
 use azlin_proto::inventory::{BurnInResult, SmartSummary};
 use azlin_proto::keys::Seed;

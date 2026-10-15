@@ -217,7 +217,7 @@ impl LogCopy {
     /// One write, with the write count raised in the same transaction.
     fn write(&self, op: &dyn Fn(&Connection) -> io::Result<()>) -> io::Result<()> {
         let tx = self.conn.unchecked_transaction().map_err(io_err)?;
-        op(&*tx)?;
+        op(&tx)?;
         let gen: u64 = tx
             .query_row("select value from kv where key=?1", params![GEN], |r| {
                 r.get::<_, Vec<u8>>(0)

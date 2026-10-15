@@ -526,6 +526,7 @@ pub struct UstvaDoc {
 }
 
 /// The UStVA of `period` (TAX-PLAN.md §9) with only Kz 66 given for the purchase side.
+#[cfg(test)]
 pub fn ustva_doc(
     entries: &[Entry],
     period: Period,

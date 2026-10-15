@@ -1604,7 +1604,7 @@ mod tests {
             r.get(&key("n2.s3.example", "A")).map(String::as_str),
             Some("203.0.113.11")
         );
-        assert!(!NODES_LISTEN_ON_IPV6);
+        const _: () = assert!(!NODES_LISTEN_ON_IPV6);
         assert!(r.keys().all(|(_, t)| t == "A"), "no AAAA: {r:?}");
         assert_eq!(r.len(), 2, "an IPv6-only node gets no record: {r:?}");
     }

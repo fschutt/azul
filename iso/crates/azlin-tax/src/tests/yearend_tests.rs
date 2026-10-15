@@ -315,6 +315,8 @@ fn a_large_loss_carried_offsets_a_million_in_full_and_then_seventy_percent() {
     assert_eq!(loss_offset(-5, 100, 700), 0);
 }
 
+// cents written as euros and cents (449_999_00 is EUR 449,999.00)
+#[allow(clippy::inconsistent_digit_grouping)]
 #[test]
 fn the_micro_company_test_uses_the_2024_thresholds() {
     // § 267a (1) HGB: at most two of EUR 450,000 total assets, EUR 900,000 revenue, 10 staff

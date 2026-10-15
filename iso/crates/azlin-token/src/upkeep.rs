@@ -519,7 +519,7 @@ mod tests {
             signed_block(3, "k3", Some(&theirs)),
             swapped,
         ];
-        let (ok, refused) = sealable_blocks(&rows, Some(&[ours.clone()]));
+        let (ok, refused) = sealable_blocks(&rows, Some(std::slice::from_ref(&ours)));
         assert_eq!(ok, vec![(1, "k1".to_string())]);
         assert_eq!(
             refused,
@@ -547,7 +547,7 @@ mod tests {
             swapped,
             signed_node(5, 2, "k5", Some(&ours)),
         ];
-        let (ok, refused) = sealable_nodes(&rows, &[1], Some(&[ours.clone()]));
+        let (ok, refused) = sealable_nodes(&rows, &[1], Some(std::slice::from_ref(&ours)));
         assert_eq!(ok, vec![(1, "k1".to_string())]);
         assert_eq!(
             refused,

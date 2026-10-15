@@ -312,9 +312,9 @@ fn read_needle(
     shard_dir: &Path,
     it: &Item,
 ) -> io::Result<Option<(ShardHeader, Vec<u8>, Vec<u8>)>> {
-    if !files.contains_key(&it.volume) {
+    if let std::collections::hash_map::Entry::Vacant(e) = files.entry(it.volume) {
         let f = open_read(&volume_path(shard_dir, it.volume))?;
-        files.insert(it.volume, f);
+        e.insert(f);
     }
     let Some(f) = files.get(&it.volume) else {
         return Ok(None);
@@ -688,7 +688,7 @@ impl PgEngine {
                 cfg: store.config(),
                 job: job.clone(),
             };
-            let watcher = self.clone().watch(store.clone(), disk, job.clone());
+            let watcher = self.clone().watch(store.clone(), disk);
             let blocking = tokio::task::spawn_blocking(move || {
                 let r = compact(&work, &mut file);
                 (r, file)
@@ -765,7 +765,6 @@ impl PgEngine {
         self: Arc<Self>,
         store: Arc<ShardStore>,
         disk: DiskId,
-        job: Arc<Job>,
     ) -> tokio::task::JoinHandle<()> {
         let open_at_start: BTreeSet<DiskId> = store.disk_ids().into_iter().collect();
         tokio::spawn(async move {

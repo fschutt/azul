@@ -34,6 +34,7 @@ impl Kind {
     /// ERiC's data type and version ("Datenartversion" `UStVA_2026`, `Bilanz_6.9`). To be checked
     /// against ERiC's list of the release in use.
     #[must_use]
+    #[cfg_attr(not(feature = "eric"), allow(dead_code))]
     pub fn taxonomy(self) -> (&'static str, &'static str) {
         match self {
             Kind::Ustva => ("UStVA", "2026"),

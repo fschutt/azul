@@ -88,7 +88,7 @@ fn the_tick_applies_every_retention_rule() {
         first(find("restore_requests", "status")),
         at(kept::RESTORES_SECS)
     );
-    assert!(
+    const _: () = assert!(
         kept::REVOCATIONS_SECS > 3 * 86_400,
         "longer than the 3 days the nodes read"
     );
