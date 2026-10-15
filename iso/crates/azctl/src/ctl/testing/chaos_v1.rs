@@ -1120,11 +1120,21 @@ pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
 /// A stack that runs placed storage already is left as it is.
 pub async fn bootstrap_stage0(dev: &DevView) -> Result<String, String> {
     let mut done = Vec::new();
+    let mut burned = false;
     for n in &dev.nodes {
-        if placed_on(n).await {
+        // `dev up` with a stage-0 layout publishes the map itself and the node opens its disks
+        // on its next poll; burning them in again would be refused (the map has them in)
+        let soon = Instant::now() + Duration::from_secs(60);
+        let mut placed = placed_on(n).await;
+        while !placed && Instant::now() < soon && map_has_disks().await {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            placed = placed_on(n).await;
+        }
+        if placed {
             done.push(format!("{}: placed storage on already", n.name));
             continue;
         }
+        burned = true;
         let disks = wait_disk_rows(n, Duration::from_secs(120)).await?;
         for (label, tag) in &disks {
             // the wipe is confirmed with the disk's tag, as the operator types it
@@ -1149,7 +1159,9 @@ pub async fn bootstrap_stage0(dev: &DevView) -> Result<String, String> {
         }
         done.push(format!("{}: {} disks burned in", n.name, labels.len()));
     }
-    apply().await?;
+    if burned {
+        apply().await?;
+    }
     let deadline = Instant::now() + Duration::from_secs(180);
     for n in &dev.nodes {
         while !placed_on(n).await {
@@ -1159,7 +1171,25 @@ pub async fn bootstrap_stage0(dev: &DevView) -> Result<String, String> {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     }
+    // the scenarios read repair, scrub and check from the PG engine's report, which its first
+    // pass writes: ask for that pass now instead of waiting for the engine's beat
+    for n in &dev.nodes {
+        let _ = dh::admin_post(n, "/admin/pg/repair", json!({"action": "now"})).await;
+        while sv::pg_health(n).await.is_none() {
+            if Instant::now() > deadline {
+                return Err(format!("{}: the PG engine reported nothing", n.name));
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
     Ok(done.join("; "))
+}
+
+/// A map is published that names disks (`dev up` published stage 0's).
+async fn map_has_disks() -> bool {
+    azctl(&["map", "show"])
+        .await
+        .is_ok_and(|doc| find_array(&doc, "disks").is_some_and(|a| !a.is_empty()))
 }
 
 /// The node runs placed storage: its map named its disks and the shard store opened them.
@@ -1454,7 +1484,9 @@ pub async fn azctl(args: &[&str]) -> Result<Value, String> {
             super::truncate(&String::from_utf8_lossy(&out.stderr), 400)
         )
     })?;
-    if let Some(err) = doc.get("error") {
+    // a failure's `error` is an object; some documents have an `error` of their own (null, or a
+    // plan's reason)
+    if let Some(err) = doc.get("error").filter(|e| e.is_object()) {
         return Err(format!("azctl {}: {err}", args.join(" ")));
     }
     Ok(doc)
