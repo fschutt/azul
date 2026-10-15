@@ -574,6 +574,21 @@ mod tests {
         );
         assert_eq!(r.zone_token, "zone-token");
         assert_eq!(r.key.jwk(), azlin_proto::acme::Es256::jwk(&key));
+        assert_eq!(
+            r.timing,
+            azlin_proto::acme::order::Timing::CRON,
+            "the cron's patience unless told"
+        );
+        let mut quick = full.clone();
+        quick.extend(["--acme-wait-secs".to_string(), "2".to_string()]);
+        let r = renewer(&parse(&quick).expect("parses"))
+            .expect("no error")
+            .expect("on");
+        assert_eq!(
+            (r.timing.dns_wait, r.timing.poll),
+            (2, 2),
+            "the local stack's mock CA answers at once"
+        );
         // a part missing is an error, not a server that silently renews nothing
         let partial = args(&["--acme-account-key", f.to_str().expect("utf-8")]);
         let err = renewer(&parse(&partial).expect("parses"))
