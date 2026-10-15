@@ -3,8 +3,9 @@
 //! - The light scrub walks the sealed volumes round and round reading only the needle headers,
 //!   and checks them against the disk's index: every live row must point at an intact header of
 //!   its own shard with its length and hash. It costs a seek per shard and no payload reads.
-//! - The deep scrub reads every byte of every sealed volume and checks each shard against its
-//!   BLAKE3 and its 64 KiB block hashes, once every 4 weeks per disk.
+//! - The deep scrub reads every byte of every sealed volume, and of the volume still taking writes
+//!   up to its index's end, and checks each shard against its BLAKE3 and its 64 KiB block
+//!   hashes, once every 4 weeks per disk.
 //!
 //! A shard found bad is forgotten (its needle marked void, its row dropped), which takes it out
 //! of its group's digest: the acting server's next survey sees the group short of a shard and
@@ -251,13 +252,15 @@ pub fn light_volume(
     Ok((end.needles, findings))
 }
 
-/// The deep check of one sealed volume: every needle's bytes against its hashes.
+/// The deep check of one volume: every needle's bytes against its hashes, up to `limit` (the
+/// index's end of a volume that still takes writes: what lies past it may be half written).
 pub fn deep_volume(
     shard_dir: &Path,
     index_path: &Path,
     icfg: IndexConfig,
     disk: DiskId,
     volume: u32,
+    limit: u64,
     budgets: &Budgets,
 ) -> io::Result<(u64, Vec<Finding>)> {
     let ix = Index::open_reader(index_path, icfg)?;
@@ -265,6 +268,9 @@ pub fn deep_volume(
     let mut findings = Vec::new();
     let end = scan(&path, 0, 0, |found| {
         let h = &found.header;
+        if found.offset >= limit {
+            return Ok(());
+        }
         budgets.disk_blocking(disk, shard_needle_size(h.len), 0);
         if found.intact || h.is_tombstone() || h.is_void() {
             return Ok(());
@@ -290,8 +296,8 @@ pub fn deep_volume(
     Ok((end.needles, findings))
 }
 
-/// One scrub step on this server's `disk`: the next sealed volume of the deep run when one is
-/// due (or asked for), else of the light round. Findings are forgotten right away.
+/// One scrub step on this server's `disk`: the next volume of the deep run when one is due (or
+/// asked for), else the next sealed volume of the light round. Findings are forgotten right away.
 pub async fn step(
     store: &ShardStore,
     state: &ScrubState,
@@ -314,14 +320,16 @@ pub async fn step(
         }
         None => {}
     }
-    let sealed: Vec<(u32, u64)> = store
-        .volumes(disk)
-        .await?
-        .into_iter()
-        .filter(|v| v.sealed)
+    let volumes = store.volumes(disk).await?;
+    let deep = s.deep_due(now);
+    // the light round reads the sealed volumes; the deep run also the one still taking writes,
+    // up to its index's end (a fresh shard there, a parity shard above all, is read by nothing
+    // else until the volume seals)
+    let sealed: Vec<(u32, u64)> = volumes
+        .iter()
+        .filter(|v| v.sealed || (deep && v.bytes > 0))
         .map(|v| (v.id, v.bytes))
         .collect();
-    let deep = s.deep_due(now);
     if deep && s.deep_started_at.is_none() {
         s.deep_started_at = Some(now);
         s.deep_volume = 0;
@@ -359,7 +367,7 @@ pub async fn step(
     let (dir, ix, b) = (shard_dir.clone(), index_path.clone(), budgets.clone());
     let (needles, findings) = tokio::task::spawn_blocking(move || {
         if deep {
-            deep_volume(&dir, &ix, icfg, disk, volume, &b)
+            deep_volume(&dir, &ix, icfg, disk, volume, bytes, &b)
         } else {
             light_volume(&dir, &ix, icfg, disk, volume, &b)
         }
