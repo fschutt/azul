@@ -105,6 +105,11 @@ pub mod kind {
     pub const DISK_REFUSED: &str = "disk_refused";
     /// A disk was drained automatically (SMART growth, read errors, scrub, latency).
     pub const DISK_DRAINING: &str = "disk_draining";
+    /// A burn-in started, passed, failed (an error, with the reasons) or was refused.
+    pub const BURNIN: &str = "burnin";
+    /// The shard store left a disk out or gave it no shards (no valid burn-in marker of this
+    /// node, a disk that would not open).
+    pub const SHARD_DISK: &str = "shard_disk";
     /// The metadata group restored its log or state from the second copy or a snapshot.
     pub const META_RESTORED: &str = "meta_restored";
     /// A checksum, a snapshot's verification or SQLite's integrity check found metadata damage.
@@ -158,6 +163,8 @@ pub struct DiskStatus {
     pub index_digest: Option<String>,
     /// Shards on the disk.
     pub shards: u64,
+    /// Why the disk takes no shards (no valid burn-in marker of this node); None when it does.
+    pub burnin: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

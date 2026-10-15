@@ -138,10 +138,10 @@ azctl test chaos --store --fault-proxy               # with the proxy, for the l
 | `fill-then-add-bays` | the 12 disks are filled to 75 %; 5 disks join in one signed epoch while the load runs | backfill moves about 5/17 of the shards onto the new disks (within 1.2x of `azctl map plan`), one read per shard; the fill drops; nothing is lost and reads go on | repair_finished | - | ingest, placement, repair (P1, P3, P4) | 0 |  |
 | `weight-change-storm` | six epochs that move disk weights back and forth are signed and published quickly | `azctl map sign` refuses a third unsettled epoch; the nodes settle on the newest epoch; nothing is lost and no PG drops below 5 of 6 because of a move | - | - | ingest, placement, repair (P1, P3, P4) | 0 |  |
 | `smr-disk-refused` | a new disk reports itself rotational with TRIM and an SMR model name | admission refuses it with the reason; it never becomes In and receives no shard | disk_refused | - | lifecycle (P5) | 0 | yes |
-| `burn-in-fails-on-smart-growth` | a new disk passes admission, but its reallocated sectors (SMART 5) climb during burn-in | burn-in fails on the SMART comparison and the disk is refused; it never becomes In | disk_refused | - | lifecycle (P5) | 0 | yes |
+| `burn-in-fails-on-smart-growth` | a new disk passes admission, but its reallocated sectors (SMART 5) climb during burn-in | burn-in fails on the SMART comparison and the disk is refused; it never becomes In | burnin | - | lifecycle (P5) | 0 | yes |
 | `no-burn-in-record-never-in` | a disk without our signed burn-in record is set In (`azctl disk state <d> in`, a hand-made map) | `azctl` refuses to sign the map; a map that says In anyway is not honoured by the node for that disk; the disk gets no shard | disk_refused | - | placement, lifecycle (P1, P5) | 0 | yes |
-| `no-passed-marker-no-writes` | a disk is In in the map, but its local burn-in passed marker is missing | the node refuses every shard write to that disk (the writer takes the next candidate) and reports it; reads of shards already there go on | disk_refused | - | ingest, lifecycle (P3, P5) | 0 | yes |
-| `burn-in-refuses-live-disk` | burn-in is started on a disk that still holds live needles | burn-in refuses to start (it would write over data); the needles are untouched and read back | disk_refused | - | ingest, lifecycle (P3, P5) | 0 | yes |
+| `no-passed-marker-no-writes` | a disk is In in the map, but its burn-in marker is missing; then another disk's marker is copied onto it | the node gives that disk no shards and says why in its status, both times (the writer takes the next candidate); shards already there read; with its own marker back it takes shards again | shard_disk | - | ingest, lifecycle (P3, P5) | 0 | yes |
+| `burn-in-refuses-live-disk` | burn-in is started on a disk that holds live shards: while it is In, and once a map takes it Out before its shards moved | burn-in refuses to start both times, naming why (In; live shards); the shards are untouched and read back | burnin | - | ingest, lifecycle (P3, P5) | 0 | yes |
 | `drain-on-smart-5` | one disk's reallocated sectors (SMART 5) climb from report to report | the disk is drained automatically: its shards are copied away (one read each) while it keeps serving, so no PG drops below 6 of 6 because of the drain | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 | yes |
 | `drain-on-smart-197` | one disk's pending sectors (SMART 197) climb | drained automatically, as for SMART 5 | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
 | `drain-on-smart-198` | one disk's offline uncorrectable sectors (SMART 198) climb | drained automatically, as for SMART 5 | disk_draining | - | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
@@ -292,7 +292,9 @@ three hours, once the canary had run.
 | `receipt_refused` | the commit check | bad receipts |
 | `map_refused` | the node's map poll, on a forged, older, forked or chain-breaking map | replayed and forged maps |
 | `offsite_error`, `offsite_lag`, `offsite_repair` | the off-site copier | the off-site scenarios, three disks die |
-| `disk_refused`, `disk_draining` | admission, burn-in, the monitoring rules | SMR, burn-in, the gate, no marker, every drain trigger |
+| `disk_refused`, `disk_draining` | admission, the monitoring rules | SMR, the map's burn-in gate, every drain trigger |
+| `burnin` | the burn-in job: started, passed, failed with its reasons (an error), a refused start | burn-in on SMART growth, burn-in on a busy disk |
+| `shard_disk` | the shard store: a disk left out at open, a disk without a valid burn-in marker of this node | no marker, a copied marker |
 | `meta_corrupt`, `meta_restored` | the metadata group at start | SSD lost, log entries, snapshots, SQLite integrity |
 | `quota_refused` | the S3 front | quota at the boundary (where it writes one) |
 

@@ -554,7 +554,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         name: "burn-in-fails-on-smart-growth",
         injects: "a new disk passes admission, but its reallocated sectors (SMART 5) climb during burn-in",
         expect: "burn-in fails on the SMART comparison and the disk is refused; it never becomes In",
-        events: &[k::DISK_REFUSED],
+        events: &[k::BURNIN],
         alert: None,
         needs: &[f::LIFECYCLE],
         stage: Stage::Zero,
@@ -574,9 +574,9 @@ pub const CATALOGUE: &[StoreScenario] = &[
     },
     StoreScenario {
         name: "no-passed-marker-no-writes",
-        injects: "a disk is In in the map, but its local burn-in passed marker is missing",
-        expect: "the node refuses every shard write to that disk (the writer takes the next candidate) and reports it; reads of shards already there go on",
-        events: &[k::DISK_REFUSED],
+        injects: "a disk is In in the map, but its burn-in marker is missing; then another disk's marker is copied onto it",
+        expect: "the node gives that disk no shards and says why in its status, both times (the writer takes the next candidate); shards already there read; with its own marker back it takes shards again",
+        events: &[k::SHARD_DISK],
         alert: None,
         needs: &[f::INGEST, f::LIFECYCLE],
         stage: Stage::Zero,
@@ -585,9 +585,9 @@ pub const CATALOGUE: &[StoreScenario] = &[
     },
     StoreScenario {
         name: "burn-in-refuses-live-disk",
-        injects: "burn-in is started on a disk that still holds live needles",
-        expect: "burn-in refuses to start (it would write over data); the needles are untouched and read back",
-        events: &[k::DISK_REFUSED],
+        injects: "burn-in is started on a disk that holds live shards: while it is In, and once a map takes it Out before its shards moved",
+        expect: "burn-in refuses to start both times, naming why (In; live shards); the shards are untouched and read back",
+        events: &[k::BURNIN],
         alert: None,
         needs: &[f::INGEST, f::LIFECYCLE],
         stage: Stage::Zero,
@@ -3212,47 +3212,120 @@ fn refused_for(outcome: Result<Value, String>, words: &[&str]) -> Result<String,
 
 async fn no_marker(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 12, 1024 * 1024).await;
-    let label = r.pick(1).into_iter().next().unwrap_or_default();
+    let picked = r.pick(2);
+    let label = picked.first().cloned().unwrap_or_default();
+    let other = picked.get(1).cloned().unwrap_or_default();
+    let marker = r.disk_dir(&label).join(MARKER_FILE);
+    let mut kept = Vec::new();
+    suite
+        .run(&format!("stop {}", r.node.name), || r.stop())
+        .await;
+    suite
+        .run(&format!("{label} loses its burn-in marker"), || async {
+            kept = std::fs::read(&marker).map_err(|e| format!("{}: {e}", marker.display()))?;
+            std::fs::remove_file(&marker).map_err(|e| format!("{}: {e}", marker.display()))?;
+            Ok(format!("{} removed", marker.display()))
+        })
+        .await;
+    suite
+        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .await;
+    let load = r.cx.load(r.sc.name);
+    gate_holds(r, suite, &label, "no burn-in marker").await;
+    // a marker is bound to its disk: another disk's, copied over, does not count
     suite
         .run(&format!("stop {}", r.node.name), || r.stop())
         .await;
     suite
         .run(
-            &format!("{label} loses its burn-in passed marker"),
+            &format!("{other}'s marker is copied onto {label}"),
             || async {
-                let files = find_files(&r.disk_dir(&label), MARKER_FILE);
-                let f = files
-                    .first()
-                    .ok_or_else(|| format!("no {MARKER_FILE} on {label}"))?;
-                std::fs::remove_file(f).map_err(|e| format!("{}: {e}", f.display()))?;
-                Ok(format!("{} removed", f.display()))
+                let from = r.disk_dir(&other).join(MARKER_FILE);
+                std::fs::copy(&from, &marker).map_err(|e| format!("{}: {e}", from.display()))?;
+                Ok("copied".to_string())
             },
         )
         .await;
     suite
         .run(&format!("start {}", r.node.name), || async { r.start() })
         .await;
-    let shards_before = r.status().await.disk(&label).map(|d| d.shards).unwrap_or(0);
-    let load = r.cx.load(r.sc.name);
-    tokio::time::sleep(r.cx.hold(10)).await;
-    suite
-        .run(&format!("no new shard lands on {label}"), || async {
-            let now = r.status().await.disk(&label).map(|d| d.shards).unwrap_or(0);
-            if now <= shards_before {
-                Ok(format!("{shards_before} -> {now}"))
-            } else {
-                Err(format!(
-                    "{shards_before} -> {now}: writes went to a disk without its marker"
-                ))
-            }
-        })
-        .await;
+    gate_holds(r, suite, &label, "does not count").await;
     suite
         .run("the shards already there still read", || {
             r.reads_back(&objs)
         })
         .await;
+    suite
+        .run(&format!("stop {}", r.node.name), || r.stop())
+        .await;
+    suite
+        .run(&format!("{label} gets its own marker back"), || async {
+            std::fs::write(&marker, &kept).map_err(|e| format!("{}: {e}", marker.display()))?;
+            Ok("restored".to_string())
+        })
+        .await;
+    suite
+        .run(&format!("start {}", r.node.name), || async { r.start() })
+        .await;
+    suite
+        .run(&format!("{label} takes shards again"), || async {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let st = r.status().await;
+                match st.disk(&label) {
+                    Some(d) if d.burnin.is_none() => return Ok(format!("{} shards", d.shards)),
+                    Some(d) if Instant::now() > deadline => {
+                        return Err(format!("still refused: {:?}", d.burnin))
+                    }
+                    None if Instant::now() > deadline => {
+                        return Err(format!("{label} is not in the store"))
+                    }
+                    _ => tokio::time::sleep(Duration::from_secs(2)).await,
+                }
+            }
+        })
+        .await;
     finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+/// The node reports `label` as taking no shards for a reason naming `why`, and under load no new
+/// shard lands on it.
+async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
+    let mut before = 0u64;
+    suite
+        .run(&format!("{label} takes no shards: {why}"), || async {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let st = r.status().await;
+                let disk = st.disk(label);
+                if let Some(reason) = disk.and_then(|d| d.burnin.clone()) {
+                    before = disk.map(|d| d.shards).unwrap_or(0);
+                    return if reason.contains(why) {
+                        Ok(reason)
+                    } else {
+                        Err(format!("refused, but not for {why:?}: {reason}"))
+                    };
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("{label} still takes shards"));
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        })
+        .await;
+    tokio::time::sleep(r.cx.hold(10)).await;
+    suite
+        .run(&format!("no new shard lands on {label}"), || async {
+            let now = r.status().await.disk(label).map(|d| d.shards).unwrap_or(0);
+            if now <= before {
+                Ok(format!("{before} -> {now}"))
+            } else {
+                Err(format!(
+                    "{before} -> {now}: writes went to a disk without a valid marker"
+                ))
+            }
+        })
+        .await;
 }
 
 #[derive(Debug, Clone, Copy)]
