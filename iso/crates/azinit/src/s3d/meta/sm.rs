@@ -785,7 +785,7 @@ mod tests {
             sm.apply(vec![entry(3, "k3")]).await.unwrap();
         }
         corrupt(&db);
-        let (mut sm, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        let (mut sm, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
         assert!(
             matches!(opened, MetaOpened::Restored { index: Some(2), .. }),
             "{opened:?}"
@@ -812,7 +812,7 @@ mod tests {
             sm.build_snapshot().await.unwrap();
         }
         std::fs::write(dir.path().join("meta").join(RECOVER_FILE), b"").unwrap();
-        let (_, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        let (_, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
         assert!(matches!(opened, MetaOpened::Restored { .. }), "{opened:?}");
         assert!(
             !dir.path().join("meta").join(RECOVER_FILE).exists(),
@@ -830,7 +830,7 @@ mod tests {
             sm.apply(vec![entry(1, "k1")]).await.unwrap();
         }
         corrupt(&db);
-        let (sm, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        let (sm, opened) = StateMachine::open_checked(&db, &snaps, None, None).unwrap();
         match opened {
             MetaOpened::Fresh {
                 kept_aside: Some(p),
@@ -838,6 +838,72 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(sm.lock().object("b", "k1", false).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_new_snapshot_is_kept_on_the_mirror_device_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let mirror = dir.path().join("hdd/snapshots");
+        let mut sm = open(dir.path()).with_snapshot_mirror(&mirror);
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        sm.build_snapshot().await.unwrap();
+        let primary = sm.verified_snapshot().unwrap();
+        let copy = std::fs::read(mirror.join("snap-2.db")).unwrap();
+        assert_eq!(
+            azlin_proto::hex(blake3::hash(&copy).as_bytes()),
+            primary.blake3
+        );
+        assert!(mirror.join("current.json").exists());
+    }
+
+    #[tokio::test]
+    async fn with_the_ssd_lost_meta_db_comes_back_from_the_snapshot_on_the_mirror() {
+        let dir = tempfile::tempdir().unwrap();
+        let mirror = dir.path().join("hdd/snapshots");
+        {
+            let mut sm = open(dir.path()).with_snapshot_mirror(&mirror);
+            sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+                .await
+                .unwrap();
+            sm.build_snapshot().await.unwrap();
+        }
+        // the SSD is gone: meta.db and its snapshots with it; the log (mirrored) was purged to 1
+        std::fs::remove_dir_all(dir.path().join("meta")).unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        let (sm, opened) = StateMachine::open_checked(&db, &snaps, Some(&mirror), Some(1)).unwrap();
+        assert!(
+            matches!(opened, MetaOpened::Restored { index: Some(2), .. }),
+            "{opened:?}"
+        );
+        assert!(sm.lock().object("b", "k2", false).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_meta_db_behind_the_logs_purge_point_is_restored_though_it_reads_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        {
+            let mut sm = open(dir.path());
+            sm.apply(vec![entry(1, "k1"), entry(2, "k2"), entry(3, "k3")])
+                .await
+                .unwrap();
+            sm.build_snapshot().await.unwrap();
+        }
+        // a fresh, empty meta.db: Raft could not replay entries the log no longer holds
+        std::fs::remove_file(&db).unwrap();
+        drop(StateMachine::open(&db, &snaps).unwrap());
+        let (_, opened) = StateMachine::open_checked(&db, &snaps, None, Some(2)).unwrap();
+        assert!(
+            matches!(opened, MetaOpened::Restored { index: Some(3), .. }),
+            "{opened:?}"
+        );
+        // and one at or past the purge point stays
+        let (_, again) = StateMachine::open_checked(&db, &snaps, None, Some(2)).unwrap();
+        assert_eq!(again, MetaOpened::Kept);
     }
 
     #[tokio::test]

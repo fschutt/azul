@@ -1009,6 +1009,16 @@ mod tests {
     }
 
     #[test]
+    fn the_log_tells_how_far_it_was_purged() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
+        assert_eq!(log.purged_index(), None);
+        let id = LogId::new(openraft::CommittedLeaderId::new(1, 1), 40);
+        log.set_kv("purged", &enc(&id).unwrap()).unwrap();
+        assert_eq!(log.purged_index(), Some(40));
+    }
+
+    #[test]
     fn a_raft_db_from_before_the_sums_gets_them_when_it_opens() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("raft.db");
