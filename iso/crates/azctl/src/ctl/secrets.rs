@@ -1700,6 +1700,35 @@ mod tests {
     }
 
     #[test]
+    fn the_token_server_gets_the_acme_account_key_and_the_challenge_zone_token_as_secrets() {
+        for (key, var) in [
+            ("acme_account_key", "ACME_ACCOUNT_KEY"),
+            ("challenge_zone_token", "CHALLENGE_ZONE_TOKEN"),
+        ] {
+            assert!(
+                TOKEN_SERVER_SECRETS.contains(&(key, var)),
+                "{key} -> {var}: {TOKEN_SERVER_SECRETS:?}"
+            );
+            let template = TEMPLATES
+                .iter()
+                .find(|(_, f, _)| *f == "token-server.yaml")
+                .map(|(_, _, t)| *t)
+                .unwrap_or_default();
+            assert!(template.contains(&format!("{key}:")), "{template}");
+        }
+        // the zone's name and id are no secrets: vars, in every environment
+        let (top, _) = worker_vars("token");
+        for v in [
+            "CHALLENGE_ZONE",
+            "CHALLENGE_ZONE_ID",
+            "ACME_DIRECTORY",
+            "CHALLENGE_DNS_API",
+        ] {
+            assert!(top.contains(v), "{v}: {top:?}");
+        }
+    }
+
+    #[test]
     fn secrets_push_knows_both_workers_and_pushes_from_their_folders() {
         let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
         for (name, worker, file) in [

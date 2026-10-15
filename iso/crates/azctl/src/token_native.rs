@@ -443,6 +443,49 @@ mod tests {
     }
 
     #[test]
+    fn the_certificate_renewal_needs_the_account_key_and_the_challenge_zone() {
+        let o = parse(&args(&[])).expect("parses");
+        assert!(
+            renewer(&o).expect("no error").is_none(),
+            "nothing given: off"
+        );
+        let key = super::super::ctl::acme::AccountKey::generate().expect("key");
+        let dir = tempfile::tempdir().expect("tmp");
+        let f = dir.path().join("acme-account");
+        std::fs::write(&f, azlin_proto::b64(key.pkcs8())).expect("write");
+        let full = args(&[
+            "--acme-account-key",
+            f.to_str().expect("utf-8"),
+            "--acme-directory",
+            "http://127.0.0.1:8785/acme/directory",
+            "--challenge-api",
+            "http://127.0.0.1:8785/client/v4",
+            "--challenge-zone",
+            "acme.azlin.test",
+            "--challenge-zone-id",
+            "local",
+            "--challenge-token",
+            "zone-token",
+        ]);
+        let o = parse(&full).expect("parses");
+        let r = renewer(&o).expect("no error").expect("on");
+        assert_eq!(r.directory, "http://127.0.0.1:8785/acme/directory");
+        assert_eq!(r.dns_api, "http://127.0.0.1:8785/client/v4");
+        assert_eq!(
+            (r.zone_name.as_str(), r.zone_id.as_str()),
+            ("acme.azlin.test", "local")
+        );
+        assert_eq!(r.zone_token, "zone-token");
+        assert_eq!(r.key.jwk(), azlin_proto::acme::Es256::jwk(&key));
+        // a part missing is an error, not a server that silently renews nothing
+        let partial = args(&["--acme-account-key", f.to_str().expect("utf-8")]);
+        let err = renewer(&parse(&partial).expect("parses"))
+            .err()
+            .expect("refused");
+        assert!(err.to_string().contains("--challenge-zone"), "{err}");
+    }
+
+    #[test]
     fn the_issuer_year_switch_sets_the_year_of_new_issuer_keys() {
         let o = parse(&args(&["--issuer-year", "2027"])).expect("parses");
         assert_eq!(o.issuer_year, Some(2027));
