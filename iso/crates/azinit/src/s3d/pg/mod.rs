@@ -30,6 +30,7 @@
 pub mod admin;
 pub mod budget;
 pub mod check;
+pub mod compact;
 pub mod heal;
 pub mod members;
 pub mod overlay;
@@ -119,6 +120,8 @@ pub struct PgEngine {
     pub budgets: Arc<Budgets>,
     /// Where each disk's scrubs are.
     pub scrub: scrub::ScrubState,
+    /// The maintenance compactions: the running one and the last of each disk.
+    pub compactions: compact::Jobs,
     /// Wakes the loop: `azctl repair now`, a disk that failed.
     pub kick: Notify,
     /// Repair is paused until then (unix seconds); 0 when it runs. Survey and health go on.
@@ -164,6 +167,7 @@ impl PgEngine {
                 LINK_BYTES_PER_SEC,
             )),
             scrub: scrub::ScrubState::default(),
+            compactions: compact::Jobs::default(),
             kick: Notify::new(),
             paused_until: AtomicI64::new(paused_until),
             focus: Mutex::new(Vec::new()),
@@ -574,7 +578,7 @@ impl PgEngine {
                 deep_permille: scrubbed.deep_permille(),
                 findings: scrubbed.findings,
                 rebuilding_pgs: u32::try_from(rebuilding).unwrap_or(u32::MAX),
-                compaction: None,
+                compaction: self.compaction(*disk),
             });
         }
         out

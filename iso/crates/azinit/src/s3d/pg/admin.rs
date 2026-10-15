@@ -163,10 +163,7 @@ pub async fn handle(
             engine.scrub.request(b.disk, b.deep);
             answer(StatusCode::OK, json!({ "ok": true }))
         }
-        ("POST", "/admin/pg/compact") => refuse(
-            StatusCode::NOT_IMPLEMENTED,
-            "compaction comes with the maintenance job",
-        ),
+        ("POST", "/admin/pg/compact") => super::compact::admin(node, body).await,
         _ => refuse(StatusCode::NOT_FOUND, "no such pg endpoint"),
     }
 }

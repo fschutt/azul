@@ -80,7 +80,7 @@ pub(crate) struct Stage0 {
     pub _dir: tempfile::TempDir,
     pub store: Arc<ShardStore>,
     pub map: Arc<ClusterMap>,
-    pub engine: PgEngine,
+    pub engine: Arc<PgEngine>,
 }
 
 impl Stage0 {
@@ -96,7 +96,7 @@ impl Stage0 {
             _dir: dir,
             store,
             map: Arc::new(map12()),
-            engine: PgEngine::for_tests(),
+            engine: Arc::new(PgEngine::for_tests()),
         }
     }
 

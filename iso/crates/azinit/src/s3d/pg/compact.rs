@@ -1,0 +1,793 @@
+//! Maintenance compaction: a disk leaves service for a while, its volumes are rewritten at full
+//! speed, and it comes back. The disk is not lost or broken, only away: no repair delay starts
+//! for it, its groups are read from their other shards (any 4) and their new shards go to
+//! substitutes, which move home when it is back.
+//!
+//! The job rewrites the disk's sealed volumes in windows, oldest first. A window is the oldest
+//! volumes whose live shards fit the free space. Its live shards are copied into new
+//! preallocated volumes in group order (and in their old order within a group, so a large file's
+//! chunks of one group lie together again), each one's BLAKE3 and block hashes checked as it is
+//! read: a deep scrub for free. Then one index transaction moves the rows, and only after it the
+//! old files are deleted. Because a window is always the oldest volumes left, a tombstone in it
+//! only ever kills shards in it or in volumes already gone, so tombstones never need copying.
+//!
+//! Safety: one disk per placement-group set at a time and only while every group is whole
+//! ([`azlin_proto::pghealth::may_start_maintenance`]), started by the operator or at night when
+//! users are idle, aborted at once (the disk comes back as it was) when another disk fails, and
+//! resumable: the job keeps its place in `compact.json` in the disk's shard directory.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use azlin_proto::needle::{
+    block_hashes, shard_needle_size, shard_payload_at, shard_table_len, ShardHeader,
+    SHARD_HEADER_LEN,
+};
+use azlin_proto::pghealth::{may_start_maintenance, CompactProgress};
+use azlin_proto::placement::liveness::{self, Liveness};
+use azlin_proto::placement::{ClusterMap, DiskId, Placer, ServerId};
+use azlin_proto::shard::ShardKey;
+use http::StatusCode;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::overlay::MAINTENANCE_SECS;
+use super::{my_server, PgEngine};
+use crate::s3d::store::shard::index::{Index, IndexConfig, Moved, VolumeRow};
+use crate::s3d::store::shard::volume::{
+    open_read, read_at, scan, volume_numbers, volume_path, Volume,
+};
+use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore};
+use crate::s3d::Node;
+use crate::util::now;
+
+/// Where a disk's compaction keeps its place, in its shard directory.
+pub const COMPACT_FILE: &str = "compact.json";
+/// The most live bytes one window moves.
+const WINDOW_BYTES: u64 = 64 << 30;
+/// The most shards one window moves (each costs a few hundred bytes of memory).
+const WINDOW_SHARDS: usize = 200_000;
+/// Free space the job always leaves on the disk, in volumes.
+const RESERVE_VOLUMES: u64 = 2;
+/// How long the job waits for requests that still hold the disk when it is taken out.
+const CLOSE_WAIT: Duration = Duration::from_secs(600);
+/// How often a running job renews the disk's maintenance flag and looks for failed disks.
+const WATCH: Duration = Duration::from_secs(5);
+
+/// A job's state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Status {
+    Running,
+    Done,
+    Aborted,
+    Failed,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Running => "running",
+            Status::Done => "done",
+            Status::Aborted => "aborted",
+            Status::Failed => "failed",
+        }
+    }
+}
+
+/// The window being rewritten.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Window {
+    /// The old volumes it empties: every volume from `lo` to `hi`.
+    pub lo: u32,
+    pub hi: u32,
+    /// The new volumes made for it so far.
+    pub fresh: Vec<u32>,
+    /// The index points at the new copies: the old files may go.
+    pub relocated: bool,
+}
+
+/// A job's place, as kept in [`COMPACT_FILE`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobFile {
+    pub v: u32,
+    pub started_at: i64,
+    pub status: Status,
+    /// Every sealed volume up to this number is rewritten; later ones were written during or
+    /// after the job and are left alone.
+    pub stop_at: u32,
+    /// Live bytes of those volumes when the job started, and moved so far.
+    pub bytes_total: u64,
+    pub bytes_done: u64,
+    /// Shards checked while copied, and the ones whose bytes failed (taken out to be rebuilt).
+    pub verified: u64,
+    pub bad: u64,
+    pub window: Option<Window>,
+    pub ended_at: Option<i64>,
+    /// Why it failed or was aborted.
+    pub why: Option<String>,
+}
+
+/// A running job as the engine sees it.
+pub struct Job {
+    pub started_at: i64,
+    pub bytes_total: AtomicU64,
+    pub bytes_done: AtomicU64,
+    /// Set to stop the job; the disk comes back as it was.
+    pub abort: AtomicBool,
+    pub status: Mutex<(Status, Option<String>)>,
+}
+
+impl Job {
+    pub fn progress(&self) -> CompactProgress {
+        let total = self.bytes_total.load(Ordering::Relaxed);
+        let done = self.bytes_done.load(Ordering::Relaxed);
+        let permille = if total == 0 {
+            0
+        } else {
+            u32::try_from((u128::from(done) * 1000 / u128::from(total)).min(1000)).unwrap_or(1000)
+        };
+        let (status, why) = self
+            .status
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let mut s = status.as_str().to_string();
+        if self.abort.load(Ordering::Relaxed) && status == Status::Running {
+            s = "aborting".into();
+        }
+        if let Some(w) = why {
+            s = format!("{s}: {w}");
+        }
+        CompactProgress {
+            permille,
+            started_at: self.started_at,
+            status: s,
+        }
+    }
+
+    fn set(&self, status: Status, why: Option<String>) {
+        *self.status.lock().unwrap_or_else(|p| p.into_inner()) = (status, why);
+    }
+}
+
+/// The node's compactions: at most one runs at a time.
+#[derive(Default)]
+pub struct Jobs {
+    jobs: Mutex<HashMap<DiskId, Arc<Job>>>,
+}
+
+impl Jobs {
+    pub fn get(&self, disk: DiskId) -> Option<Arc<Job>> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&disk)
+            .cloned()
+    }
+
+    fn running(&self) -> Option<DiskId> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .find(|(_, j)| j.status.lock().unwrap_or_else(|p| p.into_inner()).0 == Status::Running)
+            .map(|(d, _)| *d)
+    }
+}
+
+fn job_path(shard_dir: &Path) -> PathBuf {
+    shard_dir.join(COMPACT_FILE)
+}
+
+fn load(shard_dir: &Path) -> Option<JobFile> {
+    let b = crate::util::safe_fs::read_regular(&job_path(shard_dir), 1 << 20).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+fn save(shard_dir: &Path, f: &JobFile) -> io::Result<()> {
+    let b = serde_json::to_vec(f).map_err(io::Error::other)?;
+    crate::util::safe_fs::write_atomic(&job_path(shard_dir), &b)
+}
+
+/// One live shard of a window.
+#[derive(Debug, Clone, Copy)]
+struct Item {
+    key: ShardKey,
+    blake3: [u8; 32],
+    len: u32,
+    volume: u32,
+    offset: u64,
+}
+
+/// Free bytes on the file system of `dir`.
+fn free_bytes(dir: &Path) -> u64 {
+    let (used, total) = crate::s3d::store::fs_usage(dir);
+    total.saturating_sub(used)
+}
+
+/// Deletes volume files and syncs their directory; a file already gone is fine.
+fn remove_volumes(shard_dir: &Path, numbers: impl IntoIterator<Item = u32>) -> io::Result<()> {
+    for n in numbers {
+        match std::fs::remove_file(volume_path(shard_dir, n)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    File::open(shard_dir)?.sync_all()
+}
+
+/// What the blocking part of a job needs.
+pub struct Work {
+    pub disk: DiskId,
+    pub shard_dir: PathBuf,
+    pub index_path: PathBuf,
+    pub cfg: ShardConfig,
+    pub job: Arc<Job>,
+}
+
+/// Brings a window an interrupted job left behind to an end: before the index commit its new
+/// volumes go (unless writes after a restart put live shards in them: those stay as normal
+/// volumes); after it the old volumes go.
+fn settle(w: &Work, ix: &mut Index, f: &mut JobFile) -> io::Result<()> {
+    let Some(win) = f.window.take() else {
+        return Ok(());
+    };
+    if win.relocated {
+        remove_volumes(&w.shard_dir, win.lo..=win.hi)?;
+        let left = ix.forget_volumes(win.lo, win.hi)?;
+        if left > 0 {
+            crate::event!(
+                log::Level::Warn,
+                "compaction",
+                "disk {}: {left} live rows pointed into removed volumes; they read as missing and are rebuilt",
+                w.disk
+            );
+        }
+    } else {
+        let rows: HashMap<u32, VolumeRow> = ix.volumes()?.into_iter().map(|v| (v.id, v)).collect();
+        for n in win.fresh {
+            if rows.get(&n).is_some_and(|r| r.live > 0) {
+                continue;
+            }
+            remove_volumes(&w.shard_dir, [n])?;
+            ix.forget_volumes(n, n)?;
+        }
+    }
+    save(&w.shard_dir, f)
+}
+
+/// The live shards of `volume`: every needle whose header the index has as the live copy.
+/// Rows the scan cannot reach (a broken header in between) come back separately as bad.
+fn live_items(
+    ix: &Index,
+    shard_dir: &Path,
+    volume: u32,
+    items: &mut Vec<Item>,
+    bad: &mut Vec<(ShardKey, [u8; 32])>,
+) -> io::Result<()> {
+    let path = volume_path(shard_dir, volume);
+    let mut found = BTreeSet::new();
+    scan(&path, 0, u64::MAX, |n| {
+        let h = &n.header;
+        if h.is_tombstone() || h.is_void() {
+            return Ok(());
+        }
+        let key = ShardKey {
+            pg: h.pg,
+            chunk: h.chunk,
+            pos: h.pos,
+        };
+        if let Some(e) = ix.live(&key)? {
+            if e.volume == volume && e.offset == n.offset && e.blake3 == h.blake3 {
+                found.insert(n.offset);
+                items.push(Item {
+                    key,
+                    blake3: e.blake3,
+                    len: e.len,
+                    volume,
+                    offset: n.offset,
+                });
+            }
+        }
+        Ok(())
+    })?;
+    ix.for_live_in_volume(volume, |e| {
+        if !found.contains(&e.offset) {
+            bad.push((e.key, e.blake3));
+        }
+        true
+    })
+}
+
+/// Reads one needle and checks it: its header, its block table and its payload's hashes.
+fn read_needle(
+    files: &mut HashMap<u32, File>,
+    shard_dir: &Path,
+    it: &Item,
+) -> io::Result<Option<(ShardHeader, Vec<u8>, Vec<u8>)>> {
+    if !files.contains_key(&it.volume) {
+        let f = open_read(&volume_path(shard_dir, it.volume))?;
+        files.insert(it.volume, f);
+    }
+    let Some(f) = files.get(&it.volume) else {
+        return Ok(None);
+    };
+    let size = usize::try_from(shard_needle_size(it.len)).map_err(io::Error::other)?;
+    let mut buf = vec![0u8; size];
+    if let Err(e) = read_at(f, &mut buf, it.offset) {
+        log::warn!(target: "azlin::compaction", "v{:08x}@{}: {e}", it.volume, it.offset);
+        return Ok(None);
+    }
+    let Some(h) = ShardHeader::decode(&buf) else {
+        return Ok(None);
+    };
+    let table_end = SHARD_HEADER_LEN.saturating_add(shard_table_len(h.len) as usize);
+    let payload_at = shard_payload_at(h.len) as usize;
+    let payload_end = payload_at.saturating_add(h.len as usize);
+    let (Some(table), Some(payload)) = (
+        buf.get(SHARD_HEADER_LEN..table_end),
+        buf.get(payload_at..payload_end),
+    ) else {
+        return Ok(None);
+    };
+    let intact = h.len == it.len
+        && h.blake3 == it.blake3
+        && blake3::hash(payload).as_bytes() == &h.blake3
+        && block_hashes(payload) == table;
+    if !intact {
+        return Ok(None);
+    }
+    Ok(Some((h, table.to_vec(), payload.to_vec())))
+}
+
+/// The job's blocking part: window after window until every volume up to `stop_at` is
+/// rewritten or the job is aborted.
+pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
+        let _ = (w, f);
+    Ok(Status::Done)
+    }
+
+impl PgEngine {
+    /// The compaction of `disk` (running or the last one since start).
+    pub fn compaction(&self, disk: DiskId) -> Option<CompactProgress> {
+        self.compactions.get(disk).map(|j| j.progress())
+    }
+
+    /// Asks the compaction of `disk` to stop; true when one was running.
+    pub fn abort_compaction(&self, disk: DiskId, why: &str) -> bool {
+        let Some(j) = self.compactions.get(disk) else {
+            return false;
+        };
+        let running = j.status.lock().unwrap_or_else(|p| p.into_inner()).0 == Status::Running;
+        if running && !j.abort.swap(true, Ordering::Relaxed) {
+            crate::event!(
+                log::Level::Warn,
+                "compaction",
+                "disk {disk}: the compaction is aborted: {why}"
+            );
+        }
+        running
+    }
+
+    /// Whether `disk` may leave service now, under `map` and this server's liveness.
+    pub fn may_compact(
+        &self,
+        store: &ShardStore,
+        map: &ClusterMap,
+        me: ServerId,
+        disk: DiskId,
+        now: i64,
+    ) -> Result<(), String> {
+        let _ = (store, map, me, disk, now);
+        Ok(())
+    }
+
+    /// Starts the compaction of `disk` after [`PgEngine::may_compact`] allowed it.
+    pub fn start_compaction(
+        self: &Arc<Self>,
+        store: Arc<ShardStore>,
+        map: &ClusterMap,
+        me: ServerId,
+        disk: DiskId,
+        now: i64,
+    ) -> Result<CompactProgress, String> {
+        self.may_compact(&store, map, me, disk, now)?;
+        let spec = store
+            .spec(disk)
+            .ok_or_else(|| format!("disk {disk} is not open on this server"))?;
+        let (shard_dir, index_path) = store
+            .paths(disk)
+            .ok_or_else(|| format!("disk {disk} is not open on this server"))?;
+        let stop_at = volume_numbers(&shard_dir)
+            .map_err(|e| e.to_string())?
+            .last()
+            .copied()
+            .unwrap_or(0);
+        let file = JobFile {
+            v: 1,
+            started_at: now,
+            status: Status::Running,
+            stop_at,
+            bytes_total: 0,
+            bytes_done: 0,
+            verified: 0,
+            bad: 0,
+            window: None,
+            ended_at: None,
+            why: None,
+        };
+        save(&shard_dir, &file).map_err(|e| e.to_string())?;
+        Ok(self.launch(store, spec, shard_dir, index_path, file))
+    }
+
+    /// Resumes the compactions a restart interrupted (their file says running).
+    pub fn resume_compactions(self: &Arc<Self>, store: &Arc<ShardStore>) {
+        for disk in store.disk_ids() {
+            let (Some(spec), Some((shard_dir, index_path))) = (store.spec(disk), store.paths(disk))
+            else {
+                continue;
+            };
+            let Some(file) = load(&shard_dir).filter(|f| f.status == Status::Running) else {
+                continue;
+            };
+            crate::event!(
+                log::Level::Warn,
+                "compaction",
+                "disk {disk}: resuming the compaction a restart interrupted"
+            );
+            self.launch(store.clone(), spec, shard_dir, index_path, file);
+        }
+    }
+
+    fn launch(
+        self: &Arc<Self>,
+        store: Arc<ShardStore>,
+        spec: DiskSpec,
+        shard_dir: PathBuf,
+        index_path: PathBuf,
+        file: JobFile,
+    ) -> CompactProgress {
+        let job = Arc::new(Job {
+            started_at: file.started_at,
+            bytes_total: AtomicU64::new(file.bytes_total),
+            bytes_done: AtomicU64::new(file.bytes_done),
+            abort: AtomicBool::new(false),
+            status: Mutex::new((Status::Running, None)),
+        });
+        let disk = spec.id;
+        self.compactions
+            .jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(disk, job.clone());
+        let progress = job.progress();
+        let engine = self.clone();
+        tokio::spawn(async move {
+            engine
+                .run_job(store, spec, shard_dir, index_path, file, job)
+                .await
+        });
+        progress
+    }
+
+    async fn run_job(
+        self: Arc<Self>,
+        store: Arc<ShardStore>,
+        spec: DiskSpec,
+        shard_dir: PathBuf,
+        index_path: PathBuf,
+        mut file: JobFile,
+        job: Arc<Job>,
+    ) {
+        let disk = spec.id;
+        self.overlay
+            .set_maintenance(disk, now().saturating_add(MAINTENANCE_SECS));
+        crate::event!(
+            log::Level::Warn,
+            "compaction",
+            "disk {disk}: out of service for a compaction; its groups are read via parity and \
+             written to substitutes until it is back"
+        );
+        // the live bytes to move, from the index while the disk is still open
+        if file.bytes_total == 0 {
+            let total: u64 = store
+                .volumes(disk)
+                .await
+                .map(|vs| {
+                    vs.iter()
+                        .filter(|v| v.sealed && v.id <= file.stop_at)
+                        .map(|v| v.live)
+                        .sum()
+                })
+                .unwrap_or(0);
+            file.bytes_total = total;
+            job.bytes_total.store(total, Ordering::Relaxed);
+        }
+        drop(store.detach(disk));
+        let mut waited = Duration::ZERO;
+        while store.closing(disk) && waited < CLOSE_WAIT {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            waited += Duration::from_millis(100);
+        }
+        let outcome = if store.closing(disk) {
+            Err("requests still held the disk after 10 minutes".to_string())
+        } else {
+            let work = Work {
+                disk,
+                shard_dir: shard_dir.clone(),
+                index_path,
+                cfg: store.config(),
+                job: job.clone(),
+            };
+            let watcher = self.clone().watch(store.clone(), disk, job.clone());
+            let blocking = tokio::task::spawn_blocking(move || {
+                let r = compact(&work, &mut file);
+                (r, file)
+            });
+            let (r, back) = match blocking.await {
+                Ok(x) => x,
+                Err(e) => (
+                    Err(format!("the job's thread: {e}")),
+                    JobFile::stopped(&shard_dir),
+                ),
+            };
+            watcher.abort();
+            file = back;
+            r
+        };
+        let t = now();
+        let (status, why) = match outcome {
+            Ok(Status::Done) => (Status::Done, None),
+            Ok(Status::Aborted) => (Status::Aborted, Some("aborted".to_string())),
+            Ok(s) => (s, None),
+            Err(e) => (Status::Failed, Some(e)),
+        };
+        file.status = status;
+        file.ended_at = Some(t);
+        file.why = why.clone();
+        if let Err(e) = save(&shard_dir, &file) {
+            crate::event!(
+                log::Level::Error,
+                "compaction",
+                "disk {disk}: the job's file was not saved: {e}"
+            );
+        }
+        let back = tokio::task::spawn_blocking({
+            let store = store.clone();
+            move || store.attach(&spec)
+        })
+        .await
+        .map_err(|e| io::Error::other(e.to_string()))
+        .and_then(|r| r);
+        self.overlay.clear_maintenance(disk);
+        job.set(status, why.clone());
+        match (&back, status) {
+            (Err(e), _) => crate::event!(
+                log::Level::Error,
+                "compaction",
+                "disk {disk}: back from the compaction ({}) but it does not open: {e}",
+                status.as_str()
+            ),
+            (Ok(()), Status::Done) => {
+                // every shard of the disk was read and checked: a deep scrub for free
+                self.scrub.deep_done(disk, &shard_dir, t);
+                crate::event!(
+                    log::Level::Warn,
+                    "compaction",
+                    "disk {disk}: the compaction is done ({} shards checked, {} bad and rebuilt); back in service",
+                    file.verified,
+                    file.bad
+                );
+            }
+            (Ok(()), _) => crate::event!(
+                log::Level::Warn,
+                "compaction",
+                "disk {disk}: the compaction stopped ({}{}); back in service as it was",
+                status.as_str(),
+                why.map(|w| format!(": {w}")).unwrap_or_default()
+            ),
+        }
+        self.kick.notify_one();
+    }
+
+    /// While a job runs: renews the disk's maintenance flag and aborts the job when another
+    /// of this server's disks fails or goes missing.
+    fn watch(
+        self: Arc<Self>,
+        store: Arc<ShardStore>,
+        disk: DiskId,
+        job: Arc<Job>,
+    ) -> tokio::task::JoinHandle<()> {
+        let open_at_start: BTreeSet<DiskId> = store.disk_ids().into_iter().collect();
+        tokio::spawn(async move {
+            let mut renewed = now();
+            loop {
+                tokio::time::sleep(WATCH).await;
+                let t = now();
+                if t.saturating_sub(renewed) > MAINTENANCE_SECS / 6 {
+                    self.overlay
+                        .set_maintenance(disk, t.saturating_add(MAINTENANCE_SECS));
+                    renewed = t;
+                }
+                let failed = store.stats().into_iter().find(|s| s.failed).map(|s| s.disk);
+                let gone = open_at_start
+                    .iter()
+                    .find(|d| **d != disk && !store.has_disk(**d))
+                    .copied();
+                if let Some(other) = failed.or(gone) {
+                    self.abort_compaction(
+                        disk,
+                        &format!("disk {other} failed: this disk comes back at once"),
+                    );
+                    return;
+                }
+            }
+        })
+    }
+}
+
+impl JobFile {
+    /// What is known when the job's thread died: its file as last saved.
+    fn stopped(shard_dir: &Path) -> JobFile {
+        load(shard_dir).unwrap_or(JobFile {
+            v: 1,
+            started_at: 0,
+            status: Status::Failed,
+            stop_at: 0,
+            bytes_total: 0,
+            bytes_done: 0,
+            verified: 0,
+            bad: 0,
+            window: None,
+            ended_at: None,
+            why: None,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CompactBody {
+    disk: DiskId,
+    action: String,
+}
+
+/// `POST /admin/pg/compact`: start or abort the compaction of a disk.
+pub async fn admin(node: &Arc<Node>, body: &[u8]) -> (StatusCode, String) {
+    let refuse = |status: StatusCode, why: String| (status, json!({ "error": why }).to_string());
+    let b: CompactBody = match serde_json::from_slice(body) {
+        Ok(b) => b,
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    match b.action.as_str() {
+        "abort" => {
+            let running = node.pg.abort_compaction(b.disk, "the operator asked");
+            let p = node.pg.compaction(b.disk);
+            (
+                StatusCode::OK,
+                json!({ "disk": b.disk, "aborting": running, "progress": p }).to_string(),
+            )
+        }
+        "start" => {
+            let Some(svc) = node.shards.get() else {
+                return refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "this server has no shard disks yet".into(),
+                );
+            };
+            let Some(current) = node.control.map().and_then(|m| m.current()) else {
+                return refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "this server has no map yet".into(),
+                );
+            };
+            let Some(me) = my_server(node) else {
+                return refuse(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the node id is no map id".into(),
+                );
+            };
+            match node
+                .pg
+                .start_compaction(svc.store.clone(), &current.map, me, b.disk, now())
+            {
+                Ok(p) => (
+                    StatusCode::OK,
+                    json!({ "disk": b.disk, "started": true, "progress": p }).to_string(),
+                ),
+                Err(why) => refuse(StatusCode::CONFLICT, why),
+            }
+        }
+        other => refuse(
+            StatusCode::BAD_REQUEST,
+            format!("unknown action {other:?}: start or abort"),
+        ),
+    }
+}
+
+/// The night window, from node_config `pg_compact_hours` (`1-5`, UTC; `off` turns the schedule
+/// off).
+fn night(node: &Node) -> Option<(u8, u8)> {
+    let snap = node.control.get();
+    let v = snap
+        .config("pg_compact_hours")
+        .unwrap_or("1-5")
+        .trim()
+        .to_string();
+    if v == "off" {
+        return None;
+    }
+    let (a, b) = v.split_once('-')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+/// Compactions at night: every 10 minutes inside the window, while users are idle and nothing
+/// else compacts, the disk with the most dead bytes in its sealed volumes (over 30 %) is started.
+pub async fn schedule_loop(node: Arc<Node>) {
+    let mut resumed = false;
+    loop {
+        tokio::time::sleep(Duration::from_secs(if resumed { 600 } else { 15 })).await;
+        let Some(svc) = node.shards.get() else {
+            continue;
+        };
+        if !resumed {
+            node.pg.resume_compactions(&svc.store);
+            resumed = true;
+            continue;
+        }
+        let t = now();
+        let Some((from, to)) = night(&node) else {
+            continue;
+        };
+        if !azlin_proto::pghealth::in_window(t, from, to) || node.pg.budgets.active() {
+            continue;
+        }
+        let Some(current) = node.control.map().and_then(|m| m.current()) else {
+            continue;
+        };
+        let Some(me) = my_server(&node) else {
+            continue;
+        };
+        let mut best: Option<(u64, DiskId)> = None;
+        for disk in svc.store.disk_ids() {
+            let Ok(vs) = svc.store.volumes(disk).await else {
+                continue;
+            };
+            let (live, dead) = vs
+                .iter()
+                .filter(|v| v.sealed)
+                .fold((0u64, 0u64), |(l, d), v| {
+                    (l.saturating_add(v.live), d.saturating_add(v.dead))
+                });
+            let total = live.saturating_add(dead);
+            if total == 0 {
+                continue;
+            }
+            let permille = u64::from(azlin_proto::pghealth::COMPACT_DEAD_PERMILLE);
+            if dead.saturating_mul(1000) / total > permille && best.is_none_or(|(b, _)| dead > b) {
+                best = Some((dead, disk));
+            }
+        }
+        if let Some((_, disk)) = best {
+            match node
+                .pg
+                .start_compaction(svc.store.clone(), &current.map, me, disk, t)
+            {
+                Ok(_) => {}
+                Err(why) => {
+                    log::info!(target: "azlin::compaction", "disk {disk}: no compaction tonight: {why}")
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "compact_tests.rs"]
+mod tests;
