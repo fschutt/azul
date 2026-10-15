@@ -71,6 +71,8 @@ pub enum Class {
     MapRefused,
     DiskFailed,
     DiskAttention,
+    MetaCorrupt,
+    OffsiteLag,
     ControlStale,
     TokenServerErrors,
     TokenServerStalled,
@@ -86,7 +88,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 31] = [
+    pub const ALL: [Class; 33] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -107,6 +109,8 @@ impl Class {
         Class::MapRefused,
         Class::DiskFailed,
         Class::DiskAttention,
+        Class::MetaCorrupt,
+        Class::OffsiteLag,
         Class::ControlStale,
         Class::TokenServerErrors,
         Class::TokenServerStalled,
@@ -226,7 +230,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 31] = [
+pub static RULES: [Rule; 33] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -484,6 +488,32 @@ pub static RULES: [Rule; 31] = [
         todo: "A disk should drain, is safe to pull, failed its burn-in, runs hot, or the map lets in a disk the node never burned in. `azctl disk life {node}` names the disk, its bay and serial, and the next command.",
         when: "the node reported a disk that needs the operator in the last 24 hours",
         dedup_secs: DAY,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::MetaCorrupt,
+        id: "meta-corrupt",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) found damage in its metadata group's files",
+        cleared: "",
+        todo: "A copy of the Raft log was left out or a row failed its check, meta.db failed its check, or a snapshot no longer matches its hash. Read the node's errors (`azctl logs --node {node} --level error`, kind meta_corrupt) and `/admin/status` store_v1.meta; replace the failing device; the recovery steps are in monetization5.md section 8.7.",
+        when: "the node reported damage to a metadata copy in the last 24 hours",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::OffsiteLag,
+        id: "offsite-lag",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}): the off-site copy is more than an hour behind",
+        cleared: "",
+        todo: "A disaster now would lose more than the last hour of writes. `azctl offsite status --node {node}` shows the lag and the last error (the Storage Box unreachable, full, or its password changed).",
+        when: "the node reported the off-site copy more than an hour behind in the last 24 hours",
+        dedup_secs: 6 * HOUR,
         clear_secs: 0,
         event: true,
     },
@@ -863,6 +893,11 @@ pub struct NodeFacts {
     /// drain, is safe to pull, failed its burn-in, runs hot, or the map lets in a disk the node
     /// never burned in).
     pub disk_attention_at: Option<i64>,
+    /// The node's newest `meta_corrupt` event: a copy of its metadata group's files is damaged
+    /// or was left out.
+    pub meta_corrupt_at: Option<i64>,
+    /// The node's newest `offsite_lag` event: the off-site copy is more than an hour behind.
+    pub offsite_lag_at: Option<i64>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// When the boot's dropped log lines last grew ([`advance_marks`]).
@@ -1196,6 +1231,12 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     }
     if within(n.disk_attention_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::DiskAttention));
+    }
+    if within(n.meta_corrupt_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::MetaCorrupt));
+    }
+    if within(n.offsite_lag_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::OffsiteLag));
     }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)
