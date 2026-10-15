@@ -24,6 +24,7 @@ pub mod build;
 pub mod canary;
 pub mod cash;
 pub mod cert;
+pub mod cert_setup;
 pub mod config;
 pub mod connections;
 pub mod control;
