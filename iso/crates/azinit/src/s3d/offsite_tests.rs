@@ -1,0 +1,458 @@
+//! The off-site copy: a WebDAV client that copes with a Storage Box's answers, and a copier that
+//! follows the committed versions in order, drops purged ones, uploads verified snapshots and
+//! keeps its place in the copy itself.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
+
+use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::{Request, Response, StatusCode};
+
+use super::*;
+use crate::s3d::meta::db::MetaDb;
+
+/// An in-memory WebDAV server: PUT (409 when the parent collection is missing), GET with a
+/// Range (or the whole file when `ignore_range`), DELETE, MKCOL, PROPFIND at depth 1.
+#[derive(Default)]
+struct Dav {
+    files: BTreeMap<String, Vec<u8>>,
+    dirs: std::collections::BTreeSet<String>,
+    ignore_range: bool,
+}
+
+type Shared = Arc<Mutex<Dav>>;
+
+fn parent(path: &str) -> String {
+    let p = path.trim_end_matches('/');
+    match p.rfind('/') {
+        Some(i) => p[..=i].to_string(),
+        None => "/".to_string(),
+    }
+}
+
+async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let range = req
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let body = req.into_body().collect().await.unwrap().to_bytes();
+    let mut d = dav.lock().unwrap();
+    let reply = |st: StatusCode, b: Vec<u8>| {
+        Ok(Response::builder()
+            .status(st)
+            .body(Full::new(Bytes::from(b)))
+            .unwrap())
+    };
+    match method.as_str() {
+        "PUT" => {
+            let par = parent(&path);
+            if par != "/" && !d.dirs.contains(&par) {
+                return reply(StatusCode::CONFLICT, vec![]);
+            }
+            d.files.insert(path, body.to_vec());
+            reply(StatusCode::CREATED, vec![])
+        }
+        "MKCOL" => {
+            let dir = format!("{}/", path.trim_end_matches('/'));
+            let par = parent(&dir);
+            if par != "/" && !d.dirs.contains(&par) {
+                return reply(StatusCode::CONFLICT, vec![]);
+            }
+            if !d.dirs.insert(dir) {
+                return reply(StatusCode::METHOD_NOT_ALLOWED, vec![]);
+            }
+            reply(StatusCode::CREATED, vec![])
+        }
+        "GET" => match d.files.get(&path) {
+            None => reply(StatusCode::NOT_FOUND, vec![]),
+            Some(f) => match range.filter(|_| !d.ignore_range) {
+                Some(r) => {
+                    let (a, b) = r.trim_start_matches("bytes=").split_once('-').unwrap();
+                    let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+                    let end = (b + 1).min(f.len());
+                    reply(StatusCode::PARTIAL_CONTENT, f[a..end].to_vec())
+                }
+                None => reply(StatusCode::OK, f.clone()),
+            },
+        },
+        "DELETE" => {
+            if d.files.remove(&path).is_some() {
+                reply(StatusCode::NO_CONTENT, vec![])
+            } else {
+                reply(StatusCode::NOT_FOUND, vec![])
+            }
+        }
+        "PROPFIND" => {
+            let dir = format!("{}/", path.trim_end_matches('/'));
+            if !d.dirs.contains(&dir) {
+                return reply(StatusCode::NOT_FOUND, vec![]);
+            }
+            let mut xml = String::from("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">");
+            xml.push_str(&format!("<d:response><d:href>{dir}</d:href></d:response>"));
+            let kids = d
+                .files
+                .keys()
+                .chain(d.dirs.iter())
+                .filter(|k| parent(k) == dir && **k != dir)
+                .cloned()
+                .collect::<Vec<_>>();
+            for k in kids {
+                xml.push_str(&format!("<d:response><d:href>{k}</d:href></d:response>"));
+            }
+            xml.push_str("</d:multistatus>");
+            reply(StatusCode::MULTI_STATUS, xml.into_bytes())
+        }
+        _ => reply(StatusCode::METHOD_NOT_ALLOWED, vec![]),
+    }
+}
+
+/// Starts the stand-in; returns its base URL (with a `/copy/` prefix collection) and its state.
+async fn dav_server() -> (String, Shared) {
+    let dav: Shared = Arc::new(Mutex::new(Dav::default()));
+    dav.lock().unwrap().dirs.insert("/copy/".into());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shared = dav.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let d = shared.clone();
+            tokio::spawn(async move {
+                let svc = hyper::service::service_fn(move |req| serve(d.clone(), req));
+                let io = hyper_util::rt::TokioIo::new(stream);
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(io, svc)
+                    .await;
+            });
+        }
+    });
+    (format!("http://{addr}/copy/"), dav)
+}
+
+fn client(url: &str) -> DavClient {
+    let cfg = azlin_proto::node_toml::OffsiteToml {
+        url: Some(url.into()),
+        user: Some("u1".into()),
+        password: Some("pw".into()),
+    };
+    DavClient::new(&cfg, reqwest::Client::new()).unwrap()
+}
+
+#[tokio::test]
+async fn the_dav_client_puts_gets_ranges_lists_and_deletes() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    c.put_bytes("objects/ab/1.obj", Bytes::from_static(b"0123456789"))
+        .await
+        .unwrap();
+    assert_eq!(
+        c.get("objects/ab/1.obj", None, 1 << 20).await.unwrap(),
+        Some(Bytes::from_static(b"0123456789"))
+    );
+    assert_eq!(
+        c.get("objects/ab/1.obj", Some((2, 5)), 1 << 20)
+            .await
+            .unwrap(),
+        Some(Bytes::from_static(b"2345"))
+    );
+    assert_eq!(
+        c.list("objects/ab/").await.unwrap(),
+        vec!["1.obj".to_string()]
+    );
+    assert_eq!(
+        c.get("objects/ab/2.obj", None, 1 << 20).await.unwrap(),
+        None
+    );
+    c.delete("objects/ab/1.obj").await.unwrap();
+    c.delete("objects/ab/1.obj").await.unwrap();
+    assert_eq!(
+        c.get("objects/ab/1.obj", None, 1 << 20).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_ranged_get_answered_whole_is_cut_to_the_range() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    c.put_bytes("f", Bytes::from_static(b"abcdefgh"))
+        .await
+        .unwrap();
+    dav.lock().unwrap().ignore_range = true;
+    assert_eq!(
+        c.get("f", Some((1, 3)), 1 << 20).await.unwrap(),
+        Some(Bytes::from_static(b"bcd"))
+    );
+}
+
+#[tokio::test]
+async fn a_get_larger_than_its_cap_is_refused() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    c.put_bytes("big", Bytes::from(vec![7u8; 4096]))
+        .await
+        .unwrap();
+    assert!(c.get("big", None, 1024).await.is_err());
+}
+
+#[test]
+fn object_paths_sort_by_version_and_never_carry_the_key() {
+    let p = object_path("drive-a", "data/secret-name", 42);
+    assert!(p.starts_with("objects/"), "{p}");
+    assert!(p.contains("/00000000000000000042-"), "{p}");
+    assert!(!p.contains("secret"), "{p}");
+    assert!(p.ends_with(".obj"));
+    assert_ne!(p, object_path("drive-a", "data/other", 42));
+    assert_ne!(p, object_path("drive-b", "data/secret-name", 42));
+    assert!(object_path("drive-a", "k", 9) < object_path("drive-a", "k", 10));
+}
+
+#[test]
+fn the_lag_is_the_age_of_the_oldest_version_not_yet_copied() {
+    assert_eq!(lag_secs(None, 1000), 0, "caught up");
+    assert_eq!(lag_secs(Some(400), 1000), 600);
+    assert_eq!(lag_secs(Some(2000), 1000), 0, "a clock step back is no lag");
+    assert!(lag_secs(Some(0), LAG_ALERT_SECS + 1) > LAG_ALERT_SECS);
+}
+
+/// A copier source over an in-memory meta.db and the objects' bytes by version.
+struct Mem {
+    db: Mutex<MetaDb>,
+    bytes: Mutex<BTreeMap<u64, Vec<u8>>>,
+    snapshot: Mutex<Option<crate::s3d::meta::sm::VerifiedSnapshot>>,
+    index: Mutex<u64>,
+}
+
+impl Mem {
+    fn new() -> Mem {
+        Mem {
+            db: Mutex::new(MetaDb::open_memory().unwrap()),
+            bytes: Mutex::new(BTreeMap::new()),
+            snapshot: Mutex::new(None),
+            index: Mutex::new(0),
+        }
+    }
+
+    fn apply(&self, req: RaftRequest) -> RaftResponse {
+        let mut i = self.index.lock().unwrap();
+        *i += 1;
+        let mut db = self.db.lock().unwrap();
+        let tx = db.conn.transaction().unwrap();
+        let r = MetaDb::apply(&tx, *i, &req).unwrap();
+        tx.commit().unwrap();
+        r
+    }
+
+    fn put(&self, key: &str, body: &[u8], at: i64) -> u64 {
+        let r = self.apply(RaftRequest::Put {
+            bucket: "b".into(),
+            key: key.into(),
+            meta: ObjectMeta {
+                size: body.len() as u64,
+                etag: "e".into(),
+                created_at: at,
+                ..Default::default()
+            },
+            if_match: None,
+            if_none_match_any: false,
+            quota_bytes: 0,
+        });
+        let RaftResponse::Written { version, .. } = r else {
+            panic!("{r:?}")
+        };
+        self.bytes.lock().unwrap().insert(version, body.to_vec());
+        version
+    }
+}
+
+impl Source for Mem {
+    fn versions_after(
+        &self,
+        after: &VersionCursor,
+        limit: usize,
+    ) -> Result<Vec<VersionRow>, String> {
+        self.db
+            .lock()
+            .unwrap()
+            .versions_after(Some(after), limit)
+            .map_err(|e| e.to_string())
+    }
+
+    fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+        self.db
+            .lock()
+            .unwrap()
+            .version(&row.bucket, &row.key, row.version)
+            .map_err(|e| e.to_string())
+    }
+
+    fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
+        self.db
+            .lock()
+            .unwrap()
+            .purges_after(seq, limit)
+            .map_err(|e| e.to_string())
+    }
+
+    fn snapshot(&self) -> Option<crate::s3d::meta::sm::VerifiedSnapshot> {
+        self.snapshot.lock().unwrap().clone()
+    }
+
+    fn read(&self, meta: &ObjectMeta) -> BodyStream {
+        let b = self
+            .bytes
+            .lock()
+            .unwrap()
+            .get(&meta.version)
+            .cloned()
+            .unwrap_or_default();
+        Box::pin(futures::stream::iter(vec![Ok(Bytes::from(b))]))
+    }
+}
+
+#[tokio::test]
+async fn the_copier_copies_every_committed_version_in_order_and_drops_purged_ones() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let v1 = src.put("a", b"first", 100);
+    let v2 = src.put("a", b"second", 101);
+    let mut st = CopyState::default();
+    let done = round(&src, &c, &mut st, 200).await.unwrap();
+    assert_eq!(done.objects, 2);
+    assert_eq!(
+        c.get(&object_path("b", "a", v1), None, 1 << 20)
+            .await
+            .unwrap(),
+        Some(Bytes::from_static(b"first")),
+        "the overwritten version stays restorable"
+    );
+    assert_eq!(
+        c.get(&object_path("b", "a", v2), None, 1 << 20)
+            .await
+            .unwrap(),
+        Some(Bytes::from_static(b"second"))
+    );
+    let side = c
+        .get(&sidecar_path(&object_path("b", "a", v2)), None, 1 << 20)
+        .await
+        .unwrap()
+        .unwrap();
+    let side: Sidecar = serde_json::from_slice(&side).unwrap();
+    assert_eq!(
+        (side.bucket.as_str(), side.key.as_str(), side.version),
+        ("b", "a", v2)
+    );
+    // the retention purges the overwritten version: the copy drops it only now
+    src.apply(RaftRequest::Retention {
+        at: 10_000,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: vec![("b".into(), 9_000)],
+    });
+    round(&src, &c, &mut st, 10_001).await.unwrap();
+    assert_eq!(
+        c.get(&object_path("b", "a", v1), None, 1 << 20)
+            .await
+            .unwrap(),
+        None
+    );
+    assert!(c
+        .get(&object_path("b", "a", v2), None, 1 << 20)
+        .await
+        .unwrap()
+        .is_some());
+    assert!(dav.lock().unwrap().files.contains_key("/copy/cursor.json"));
+    assert_eq!(st.lag_secs, 0);
+}
+
+#[tokio::test]
+async fn a_copier_that_lost_its_local_state_goes_on_from_the_cursor_in_the_copy() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a", b"one", 100);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    src.put("b", b"two", 300);
+    let mut fresh = load_remote_state(&c)
+        .await
+        .unwrap()
+        .expect("a cursor in the copy");
+    assert_eq!(fresh.cursor, st.cursor);
+    let done = round(&src, &c, &mut fresh, 400).await.unwrap();
+    assert_eq!(done.objects, 1, "only the new version");
+}
+
+#[tokio::test]
+async fn the_newest_verified_snapshot_goes_off_site_with_its_hash() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("snap-7.db");
+    std::fs::write(&file, b"sqlite bytes").unwrap();
+    let src = Mem::new();
+    *src.snapshot.lock().unwrap() = Some(crate::s3d::meta::sm::VerifiedSnapshot {
+        path: file,
+        index: Some(7),
+        blake3: azlin_proto::hex(blake3::hash(b"sqlite bytes").as_bytes()),
+    });
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 5000).await.unwrap();
+    assert_eq!(st.snapshot_index, Some(7));
+    let got = c
+        .get(&snapshot_path(7), None, 1 << 20)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&got[..], b"sqlite bytes");
+    let info = c
+        .get(&sidecar_path(&snapshot_path(7)), None, 1 << 20)
+        .await
+        .unwrap()
+        .unwrap();
+    let info: serde_json::Value = serde_json::from_slice(&info).unwrap();
+    assert_eq!(
+        info["blake3"],
+        azlin_proto::hex(blake3::hash(b"sqlite bytes").as_bytes())
+    );
+}
+
+#[test]
+fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
+    let side = |key: &str, version: u64, deleted: Option<i64>| Sidecar {
+        bucket: "b".into(),
+        key: key.into(),
+        version,
+        size: 1,
+        etag: "e".into(),
+        content_type: None,
+        user_meta: vec![],
+        created_at: 0,
+        deleted_at: deleted,
+        cache_control: None,
+        content_disposition: None,
+        content_encoding: None,
+    };
+    let all = vec![
+        side("a", 1, Some(5)),
+        side("a", 3, None),
+        side("b", 2, None),
+        side("b", 4, Some(9)),
+        side("c", 5, None),
+    ];
+    let keep: Vec<(String, u64)> = newest_live(all)
+        .into_iter()
+        .map(|s| (s.key, s.version))
+        .collect();
+    assert_eq!(keep, vec![("a".to_string(), 3), ("c".to_string(), 5)]);
+}
