@@ -71,6 +71,12 @@ ACTIONS = [
     (("dev", "drive", "delete"), "dev-drive-delete"),
     (("dev", "use-local"), "dev-use-local"),
     (("dev", "use-default"), "dev-use-default"),
+    (("prices", "draft", "seed"), "prices-draft-seed"),
+    (("prices", "draft", "compute"), "prices-draft-compute"),
+    (("prices", "competitors", "apply"), "prices-competitors-seed"),
+    (("prices", "competitors", "seed"), "prices-competitors-seed"),
+    (("prices", "apply"), "prices-apply"),
+    (("prices", "schedule"), "prices-schedule"),
     (("finance", "filed"), "finance-filed"),
     (("finance", "post"), "finance-post"),
     (("dns", "failover", "enable"), "dns-failover-enable"),
@@ -129,6 +135,10 @@ READS = [
     (("config", "set"), "config-set-done.json"),
     # the watcher's alerts
     (("alerts", "list"), "alerts-list.json"),
+    # the price ladders
+    (("prices", "show"), "prices-show.json"),
+    (("prices", "compute"), "prices-compute.json"),
+    (("prices", "plan"), "prices-plan.json"),
 ]
 
 
