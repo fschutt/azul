@@ -1115,3 +1115,24 @@ async fn a_closed_disk_is_no_longer_served() {
     ));
     try_put(&store, 2, 9).await.unwrap();
 }
+
+/// Opening a disk after a crash finds needles past the index's end or torn ones: that recovery
+/// is a `store_recovered` event, so a crash never passes silently. A clean open says nothing.
+#[test]
+fn an_open_that_recovered_after_a_crash_says_so_and_a_clean_one_does_not() {
+    let clean = recover::Recovered::default();
+    assert_eq!(recovery_note(false, &clean), None);
+    let after_crash = recover::Recovered {
+        needles: 3,
+        voided: 1,
+        ..Default::default()
+    };
+    let note = recovery_note(false, &after_crash).expect("a note");
+    assert!(note.contains('3') && note.contains('1'), "{note}");
+    let dirty = recover::Recovered {
+        dirty: vec![7],
+        ..Default::default()
+    };
+    assert!(recovery_note(false, &dirty).is_some());
+    assert_eq!(recovery_note(true, &clean), None, "an empty new disk");
+}
