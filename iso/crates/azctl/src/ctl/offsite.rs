@@ -1,0 +1,98 @@
+//! `azctl offsite`: the one-server stage's off-site copy, through the leader's admin endpoint
+//! (`status`, `repair` of an object's lost chunks from the copy, `restore` of a new server from
+//! the copy), and the operator's own way to the copy for `backup export --offsite`.
+
+use std::time::Duration;
+
+use azlin_proto::node_toml::OffsiteToml;
+use serde_json::{json, Value};
+
+use super::config::CtlConfig;
+use super::ops::Ops;
+use super::secrets;
+
+/// The off-site target for the operator's uploads: `--to` (with `AZLIN_OFFSITE_USER` and
+/// `AZLIN_OFFSITE_PASSWORD`), else the secrets repo's `<env>/offsite.url`, `.user`, `.password`.
+pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<OffsiteToml> {
+    let from_repo = |k: &str| secrets::get(cfg, &format!("{env}/offsite.{k}")).ok();
+    let url = to.or_else(|| from_repo("url")).ok_or_else(|| {
+        anyhow::anyhow!("no off-site target: --to, or {env}/offsite.url in the secrets repo")
+    })?;
+    let user = std::env::var("AZLIN_OFFSITE_USER")
+        .ok()
+        .or_else(|| from_repo("user"));
+    let password = std::env::var("AZLIN_OFFSITE_PASSWORD")
+        .ok()
+        .or_else(|| from_repo("password"));
+    Ok(OffsiteToml {
+        url: Some(url),
+        user,
+        password,
+    })
+}
+
+/// `offsite status --node N`: the copier's state on that node.
+pub async fn status(ops: &Ops, node: &str) -> anyhow::Result<Value> {
+    let n = ops.ctl.node_by_name(node).await?;
+    let text = ops
+        .admin_get(&n, "/admin/offsite")
+        .await
+        .map_err(|e| anyhow::anyhow!("{node}: {e}"))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// `offsite repair --node N --bucket B --key K`: the object's chunks that no longer read come
+/// back from the copy.
+pub async fn repair(ops: &Ops, node: &str, bucket: &str, key: &str) -> anyhow::Result<Value> {
+    let n = ops.ctl.node_by_name(node).await?;
+    let body = json!({ "bucket": bucket, "key": key });
+    let text = super::sites::admin_post(ops, &n, "/admin/offsite/repair", body).await?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// `offsite restore --node N [--wait]`: the node writes every live object of the copy through
+/// its normal write path; with `wait`, until it is done.
+pub async fn restore(ops: &Ops, node: &str, wait: bool) -> anyhow::Result<Value> {
+    let n = ops.ctl.node_by_name(node).await?;
+    super::sites::admin_post(ops, &n, "/admin/offsite/restore", json!({})).await?;
+    if !wait {
+        return Ok(json!({ "started": true }));
+    }
+    loop {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let text = ops
+            .admin_get(&n, "/admin/offsite")
+            .await
+            .map_err(|e| anyhow::anyhow!("{node}: {e}"))?;
+        let v: Value = serde_json::from_str(&text)?;
+        let r = v.get("restore").cloned().unwrap_or(Value::Null);
+        if r.get("state").and_then(|s| s.as_str()) == Some("done") {
+            return Ok(r);
+        }
+        if let Some(done) = r.get("done") {
+            log::info!(
+                "restore: {done} of {} objects",
+                r.get("total").cloned().unwrap_or(Value::Null)
+            );
+        }
+    }
+}
+
+/// `offsite status`'s text.
+pub fn status_text(v: &Value) -> String {
+    let get = |k: &str| {
+        v.get(k)
+            .map(|x| x.to_string())
+            .unwrap_or_else(|| "-".into())
+    };
+    format!(
+        "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\nrestore {}\n",
+        get("target"),
+        get("lag_secs"),
+        get("copied_objects"),
+        get("copied_bytes"),
+        get("snapshot_index"),
+        get("last_error"),
+        get("restore")
+    )
+}

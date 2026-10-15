@@ -41,6 +41,7 @@ pub mod net;
 pub mod netops;
 pub mod node_admin;
 pub mod node_logs;
+pub mod offsite;
 pub mod ops;
 pub mod out;
 pub mod overflow;
@@ -405,6 +406,17 @@ pub enum Cmd {
     Overflow {
         #[command(subcommand)]
         cmd: OverflowCmd,
+    },
+    /// The one-server stage's off-site copy: its state, an object's repair from it, a server's
+    /// restore from it.
+    Offsite {
+        #[command(subcommand)]
+        cmd: OffsiteCmd,
+    },
+    /// Our own encrypted export of Turso (the control plane): make it, drill it, restore it.
+    Backup {
+        #[command(subcommand)]
+        cmd: BackupCmd,
     },
     /// Read every object of a bucket end to end and compare with recorded hashes (D49).
     Verify {
@@ -924,6 +936,64 @@ pub enum OverflowCmd {
         /// Bytes per object.
         #[arg(long, default_value_t = 1_048_576)]
         size: usize,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OffsiteCmd {
+    /// The copier's state on a node: the lag, what it copied, the last error, a restore's progress.
+    Status {
+        #[arg(long)]
+        node: String,
+    },
+    /// Puts back the chunks of an object that no longer read, from their range in the copy.
+    Repair {
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        bucket: String,
+        #[arg(long)]
+        key: String,
+    },
+    /// Writes every live object of the copy into a new server through its normal write path.
+    Restore {
+        #[arg(long)]
+        node: String,
+        /// Wait until the restore is done and show its totals.
+        #[arg(long)]
+        wait: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BackupCmd {
+    /// Exports every table of Turso, compressed and encrypted to the secrets repo's recipients.
+    Export {
+        /// The file (default `turso-<env>-<date>.azlb` here).
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Also upload it to the off-site target (`backups/`).
+        #[arg(long)]
+        offsite: bool,
+        /// The off-site target's URL (default: the secrets repo's `<env>/offsite.url`).
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// Opens an export, loads it into an in-memory SQLite and checks every table's rows.
+    Drill {
+        #[arg(long)]
+        from: std::path::PathBuf,
+    },
+    /// Loads an export into the Turso database of another environment (a fresh one).
+    Restore {
+        #[arg(long)]
+        from: std::path::PathBuf,
+        /// The environment whose Turso database receives it.
+        #[arg(long)]
+        into_env: String,
+        /// Restore even when the target holds rows.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -4184,6 +4254,127 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 LinkCmd::List => {
                     let d = incident::link_blocks_doc(&ctl).await?;
                     out::emit(&d, incident::link_blocks_text)?;
+                }
+            }
+        }
+        Cmd::Offsite { cmd } => {
+            let e = env_of(&cfg, &env);
+            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+            match cmd {
+                OffsiteCmd::Status { node } => {
+                    let v = offsite::status(&ops, &node).await?;
+                    out::emit(&v, offsite::status_text)?;
+                }
+                OffsiteCmd::Repair { node, bucket, key } => {
+                    live_guard(&e, yes)?;
+                    let v = offsite::repair(&ops, &node, &bucket, &key).await?;
+                    out::emit(&v, |v| format!("{v}\n"))?;
+                }
+                OffsiteCmd::Restore { node, wait } => {
+                    live_guard(&e, yes)?;
+                    let v = offsite::restore(&ops, &node, wait).await?;
+                    let failed = v
+                        .get("failed")
+                        .and_then(|f| f.as_array())
+                        .is_some_and(|f| !f.is_empty());
+                    out::emit(&v, |v| format!("{v}\n"))?;
+                    if wait {
+                        return Ok(finding(!failed && v.get("error").is_none()));
+                    }
+                }
+            }
+        }
+        Cmd::Backup { cmd } => {
+            let e = env_of(&cfg, &env);
+            match cmd {
+                BackupCmd::Export {
+                    out: file,
+                    offsite: upload,
+                    to,
+                } => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let t = azinit::util::now();
+                    let ex = backup::export(&ctl, &e, t).await?;
+                    let rows: usize = ex.tables.iter().map(|t| t.rows.len()).sum();
+                    let packed = backup::encode(&ex)?;
+                    let repo = secrets::repo(&cfg, false)?;
+                    let sealed = secrets::encrypt(&repo, &packed)?;
+                    let name = backup::file_name(&e, t);
+                    let path = file.unwrap_or_else(|| std::path::PathBuf::from(&name));
+                    config::write_private(&path, &sealed)?;
+                    let mut uploaded = None;
+                    if upload {
+                        let target = offsite::target(&cfg, &e, to)?;
+                        let dav =
+                            azinit::s3d::offsite::DavClient::new(&target, reqwest::Client::new())
+                                .map_err(|e| anyhow::anyhow!(e))?;
+                        let at = format!("backups/{name}");
+                        dav.put_bytes(&at, bytes::Bytes::from(sealed.clone()))
+                            .await
+                            .map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
+                        uploaded = Some(format!("{}{at}", dav.target()));
+                    }
+                    let doc = json!({
+                        "file": path,
+                        "tables": ex.tables.len(),
+                        "rows": rows,
+                        "bytes": sealed.len(),
+                        "offsite": uploaded,
+                    });
+                    out::emit(&doc, |d| {
+                        format!(
+                            "{}: {} tables, {} rows, {} bytes{}\n",
+                            d["file"].as_str().unwrap_or_default(),
+                            d["tables"],
+                            d["rows"],
+                            d["bytes"],
+                            d["offsite"]
+                                .as_str()
+                                .map(|u| format!(", copied to {u}"))
+                                .unwrap_or_default()
+                        )
+                    })?;
+                }
+                BackupCmd::Drill { from } => {
+                    let data = std::fs::read(&from)
+                        .map_err(|err| anyhow::anyhow!("{}: {err}", from.display()))?;
+                    let ex = backup::decode(&secrets::decrypt(&data)?)?;
+                    let rep = backup::drill(&ex)?;
+                    out::emit(&rep, |r| {
+                        let mut s = format!(
+                            "export of {} made {}: {}\n",
+                            r.env,
+                            azlin_proto::time::ymd(r.made_at),
+                            if r.ok { "restores" } else { "DOES NOT RESTORE" }
+                        );
+                        for t in &r.tables {
+                            s.push_str(&format!(
+                                "  {:<28} {:>8} rows {}\n",
+                                t.name,
+                                t.rows,
+                                if t.matches { "ok" } else { "MISMATCH" }
+                            ));
+                        }
+                        s
+                    })?;
+                    return Ok(finding(rep.ok));
+                }
+                BackupCmd::Restore {
+                    from,
+                    into_env,
+                    force,
+                } => {
+                    live_guard(&into_env, yes)?;
+                    let data = std::fs::read(&from)
+                        .map_err(|err| anyhow::anyhow!("{}: {err}", from.display()))?;
+                    let ex = backup::decode(&secrets::decrypt(&data)?)?;
+                    let ctl = ctl_for(&cfg, &into_env)?;
+                    let written = backup::restore(&ctl, &ex, force).await?;
+                    let doc =
+                        json!({ "into_env": into_env, "rows": written, "tables": ex.tables.len() });
+                    out::emit(&doc, |d| {
+                        format!("{} rows into {}\n", d["rows"], d["into_env"])
+                    })?;
                 }
             }
         }
