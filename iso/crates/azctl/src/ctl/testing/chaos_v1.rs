@@ -1111,6 +1111,121 @@ pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
 }
 
 /// The scenarios `--store` runs here, and the pending ones with what they wait for.
+/// Brings a fresh dev stack to stage 0 as an operator would: every directory disk of every node
+/// is burned in (the bounded process-mode run, seconds each), the node's disks are confirmed into
+/// the map's draft, the map is signed and published, and the nodes open placed storage from it.
+/// A stack that runs placed storage already is left as it is.
+pub async fn bootstrap_stage0(dev: &DevView) -> Result<String, String> {
+    let mut done = Vec::new();
+    for n in &dev.nodes {
+        if placed_on(n).await {
+            done.push(format!("{}: placed storage on already", n.name));
+            continue;
+        }
+        let disks = wait_disk_rows(n, Duration::from_secs(120)).await?;
+        for (label, tag) in &disks {
+            // the wipe is confirmed with the disk's tag, as the operator types it
+            let body = json!({"disk": label, "confirm": tag, "wipe": true});
+            if let Err(e) = dh::admin_post(n, "/admin/disks/burnin", body).await {
+                return Err(format!("{}: burn-in of {label}: {e}", n.name));
+            }
+        }
+        let labels: Vec<String> = disks.iter().map(|(l, _)| l.clone()).collect();
+        wait_burnins(n, &labels, Duration::from_secs(600)).await?;
+        // the hardware report with the burned-in disks goes out with the next heartbeats
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let doc = azctl(&["server", "confirm", &n.id.to_string()]).await?;
+            if find_array(&doc, "added").is_some_and(|a| !a.is_empty()) {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err(format!("{}: `server confirm` added no disk: {doc}", n.name));
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        done.push(format!("{}: {} disks burned in", n.name, labels.len()));
+    }
+    apply().await?;
+    let deadline = Instant::now() + Duration::from_secs(180);
+    for n in &dev.nodes {
+        while !placed_on(n).await {
+            if Instant::now() > deadline {
+                return Err(format!("{}: no placed storage 180 s after the map", n.name));
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+    Ok(done.join("; "))
+}
+
+/// The node runs placed storage: its map named its disks and the shard store opened them.
+async fn placed_on(n: &DevNode) -> bool {
+    let v = dh::admin_json(n, "/admin/status").await;
+    v["store_v1"]["placed"].as_bool().unwrap_or(false)
+}
+
+/// The (label, tag) of the data disks the node's disk monitor reports, once it reports them
+/// all.
+async fn wait_disk_rows(n: &DevNode, timeout: Duration) -> Result<Vec<(String, String)>, String> {
+    let want = sv::disk_labels(n).await;
+    let deadline = Instant::now() + timeout;
+    loop {
+        let v = dh::admin_json(n, "/admin/disks/life").await;
+        let seen: Vec<(String, String)> = v["disks"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|d| {
+                        let label = d["label"].as_str()?.to_string();
+                        Some((label, d["tag"].as_str()?.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !want.is_empty() && want.iter().all(|w| seen.iter().any(|(l, _)| l == w)) {
+            return Ok(seen.into_iter().filter(|(l, _)| want.contains(l)).collect());
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "{}: the disk monitor reports {seen:?}, the node has {want:?}",
+                n.name
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// Waits until the burn-in of every disk in `labels` passed; the first one that did not.
+async fn wait_burnins(n: &DevNode, labels: &[String], timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let v = dh::admin_json(n, "/admin/disks/life").await;
+        let runs = v["burnins"].as_array().cloned().unwrap_or_default();
+        let result = |label: &str| {
+            runs.iter()
+                .filter(|b| b["label"] == label)
+                .filter_map(|b| b["result"].as_str().map(String::from))
+                .last()
+        };
+        let mut waiting = Vec::new();
+        for label in labels {
+            match result(label).as_deref() {
+                Some("passed") => {}
+                Some(other) => return Err(format!("{}: burn-in of {label} {other}", n.name)),
+                None => waiting.push(label.clone()),
+            }
+        }
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err(format!("{}: burn-ins still running: {waiting:?}", n.name));
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
 pub async fn plan(dev: &DevView, quick: bool) -> (Vec<&'static str>, Vec<(&'static str, String)>) {
     let mut run = Vec::new();
     let mut waiting = Vec::new();

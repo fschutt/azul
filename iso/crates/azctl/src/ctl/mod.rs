@@ -6130,6 +6130,11 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         proxy,
     };
     if v1 {
+        // stage 0 as an operator brings it up: burned-in disks, the server confirmed, the map
+        match testing::chaos_v1::bootstrap_stage0(&cx.dev).await {
+            Ok(what) => say!("== stage 0: {what}"),
+            Err(e) => say!("== stage 0 not reached ({e}): the scenarios that need it stay pending"),
+        }
         let names: Vec<&'static str> = match &o.scenario {
             Some(name) => testing::chaos_v1::find(name)
                 .map(|s| vec![s.name])

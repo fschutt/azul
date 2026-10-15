@@ -355,13 +355,15 @@ or is let in by the map without this node's burn-in), `canary-failed`, `canary-s
 cd iso
 cargo test -p azinit -- s3d::store                        # the fault layer and the shard store under faults: all pass
 cargo test -p azinit -- s3d::store --ignored              # one red on purpose: a misdirected write in an old volume
+cargo test -p azinit -- s3d::ingest                       # incl. the wrong parity shard caught by its hash
 cargo test -p azlin-proto -- alerts                       # the canary rules among the others
-cargo test -p azctl --features dev -- canary sim_store soak vm::tests
+cargo test -p azctl --features dev -- canary sim_store soak vm::tests store_view chaos_v1
+cargo test -p azctl --features dev -- chaos_v1 --ignored  # two red on purpose: the lifecycle findings
 python3 ../local/test_mockdav.py                          # 5 tests OK
 target/debug/azctl test sim --store --stage 0 --seeds 50  # every seed ok, the replay ok
 target/debug/azctl test sim --store --stage 1 --seeds 50  # ok, or the datacenter-rule finding below
-target/debug/azctl dev up --processes --nodes 1 --disks 12 --layout 4+2   # stage 0 (P3)
-target/debug/azctl test chaos --store --quick             # the runnable quick scenarios pass, the rest listed pending
+target/debug/azctl dev down --wipe                        # so the next command starts stage 0 itself
+target/debug/azctl test chaos --store --quick             # "== stage 0: n1: 12 disks burned in"; the runnable quick scenarios pass, the rest listed pending
 target/debug/azctl test chaos --scenario forged-map       # placement's map trust: passes once STOREP1 is in
 target/debug/azctl test soak --minutes 30 --report /tmp/soak.json   # verdict ok
 target/debug/azctl canary --bucket <a test bucket>        # one round, ok
@@ -379,9 +381,12 @@ datacenter.
 - The client side (AzDrive sync under network flaps, sleep, two devices, renames, quota mid-sync,
   the iroh lane down and HTTPS by IP, DNS outages seen from the client) belongs to the client chaos
   wave, not here.
-- Repair, scrub, `azctl check`, the disk lifecycle, garbage collection and the growth stages are
-  written against the phases' expected interfaces (section 8); each scenario is pending until its
-  phase lands and may need its calls adjusted then.
+- Repair, scrub, the check, the disk lifecycle, the ingest and the off-site copy are called through
+  their phases' real endpoints (section 8); garbage collection, mode (a), the Turso export and the
+  growth stages are still written against expected interfaces and stay pending until they land.
+- `azctl test chaos --store` brings a stack it starts to stage 0 itself (every directory disk
+  burned in, the server confirmed, the map applied with `--dev-skip-burnin`, placed storage on);
+  `azctl dev up` alone does not.
 - The old block store's recovery truncates a volume at the first bad header (the ignored unit
   test); the shard store probes past the end instead.
 - The simulation models repair, the watcher and the metadata service; the placement, the map trust,
