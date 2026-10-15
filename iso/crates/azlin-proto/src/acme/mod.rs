@@ -135,6 +135,40 @@ pub fn jwk_of_point(point: &[u8]) -> Option<Value> {
     }))
 }
 
+/// The public point of a P-256 private key in PKCS#8 (RFC 5208 around RFC 5915's ECPrivateKey),
+/// from its optional `publicKey` field: how the Worker knows its account's JWK while WebCrypto
+/// keeps the key itself. None for another curve, or a key written without its public half.
+pub fn pkcs8_p256_point(pkcs8: &[u8]) -> Option<Vec<u8>> {
+    use crate::der::{expect, tlv};
+    const OID_EC: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+    const OID_P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    let (_, info) = expect(pkcs8, 0x30)?;
+    let (v, _) = expect(info, 0x02)?;
+    let rest = info.get(v..)?;
+    let (a, alg) = expect(rest, 0x30)?;
+    let (o, oid) = expect(alg, 0x06)?;
+    let (_, curve) = expect(alg.get(o..)?, 0x06)?;
+    if oid != OID_EC || curve != OID_P256 {
+        return None;
+    }
+    let (_, octets) = expect(rest.get(a..)?, 0x04)?;
+    let (_, ec) = expect(octets, 0x30)?;
+    let (v, _) = expect(ec, 0x02)?;
+    let mut fields = ec.get(v..)?;
+    let (k, _) = expect(fields, 0x04)?; // the private key
+    fields = fields.get(k..)?;
+    while !fields.is_empty() {
+        let (len, inner) = tlv(fields)?;
+        if fields.first() == Some(&0xa1) {
+            let (_, bits) = expect(inner, 0x03)?;
+            let point = bits.strip_prefix(&[0u8])?;
+            return (point.len() == 65 && point.first() == Some(&4)).then(|| point.to_vec());
+        }
+        fields = fields.get(len..)?;
+    }
+    None
+}
+
 /// RFC 7638: base64url(SHA-256) of the JWK's required members in lexical order, no whitespace.
 pub fn thumbprint(jwk: &Value) -> String {
     let member = |k: &str| jwk[k].as_str().unwrap_or("").to_string();
