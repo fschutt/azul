@@ -478,9 +478,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         }
     }
     dev_secret_env(&dir);
-    let (k, m) = control::parse_layout(&opts.layout)?;
-    let n = if opts.nodes == 0 { k + m } else { opts.nodes };
-    anyhow::ensure!(n == k + m, "a {}-node block needs layout k+m = {}", n, n);
+    let (k, m, n, stage0) = block_layout(&opts)?;
 
     // 1. sqld with JWT auth
     let seed = control::jwt_seed(DEV_ENV).ok_or_else(|| anyhow::anyhow!("dev jwt seed"))?;
@@ -587,11 +585,21 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         spawn_proxy(&dir, &dev)?;
         say!("fault proxy: admin 127.0.0.1:{PROXY_ADMIN_PORT}");
     }
+    if stage0 {
+        if let Some(nd) = nodes.first() {
+            offsite_for_dev(nd)?;
+        }
+    }
     for nd in &nodes {
         say!("{}: starting", nd.name);
         spawn_node(&dev, nd)?;
     }
     say!("nodes: {} started", nodes.len());
+    if stage0 {
+        if let Some(nd) = nodes.first() {
+            stage0_map(&ctl, nd).await?;
+        }
+    }
 
     // 4. the load balancer
     let mut cmd = Command::new(self_exe());
@@ -669,6 +677,157 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     );
     say!("next: `azctl test e2e --processes`, or `curl -X POST {}/v1/drives -d '{{\"tier\":\"100GB\"}}'`", dev.token_url);
     anyhow::ensure!(ok, "some nodes did not become healthy");
+    Ok(())
+}
+
+/// The disks a placement needs at least: one per shard of a chunk.
+const STAGE0_MIN_DISKS: u32 = 6;
+/// The cluster the dev nodes read their maps from (node.toml `[map] cluster`'s default).
+const DEV_CLUSTER: &str = "eu1";
+
+/// The block a `dev up` makes, its node count, and whether the environment is the storage
+/// design's stage 0: one node (`--nodes 1` with a larger layout) whose directories are the disks a
+/// one-server cluster map places 4+2 over. The block then has one slot (1+0): the map, not the
+/// block, decides where shards go, and the node is the metadata group's only voter.
+pub fn block_layout(opts: &UpOpts) -> anyhow::Result<(u32, u32, u32, bool)> {
+    let (k, m) = control::parse_layout(&opts.layout)?;
+    if opts.nodes == 1 && k + m > 1 {
+        anyhow::ensure!(
+            opts.disks_per_node >= STAGE0_MIN_DISKS,
+            "stage 0 places 6 shards per chunk on 6 different disks: --disks-per-node {} is too few (12 like the server)",
+            opts.disks_per_node
+        );
+        return Ok((1, 0, 1, true));
+    }
+    let n = if opts.nodes == 0 { k + m } else { opts.nodes };
+    anyhow::ensure!(
+        n == k + m,
+        "a {n}-node block needs layout k+m = {n}, not {}",
+        opts.layout
+    );
+    Ok((k, m, n, false))
+}
+
+/// The dev off-site target: `AZLIN_DEV_DAV` (local/mockdav.py, `http://127.0.0.1:8797/`) goes into
+/// the stage-0 node's `[offsite]`, so the copier runs locally too.
+fn offsite_for_dev(nd: &DevNode) -> anyhow::Result<()> {
+    let Some(url) = std::env::var("AZLIN_DEV_DAV")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let path = Path::new(&nd.dir).join("node.toml");
+    let mut toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&path)?)?;
+    toml.offsite.url = Some(url);
+    std::fs::write(&path, toml.to_toml())?;
+    Ok(())
+}
+
+/// A GET of a dev node's admin endpoint.
+async fn admin_get(nd: &DevNode, path: &str) -> Result<serde_json::Value, String> {
+    let r = super::http::shared()
+        .get(format!("http://127.0.0.1:{}{path}", nd.admin))
+        .timeout(Duration::from_secs(10))
+        .bearer_auth(&nd.admin_token)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !r.status().is_success() {
+        return Err(format!("{path}: {}", r.status()));
+    }
+    r.json().await.map_err(|e| e.to_string())
+}
+
+/// Stage 0: every directory disk of the node is burned in (a directory takes seconds), then a
+/// one-server map with them `In` and the node as the metadata group's only voter is signed with
+/// the dev map key and published. The node takes it on its next poll, opens the disks, and its
+/// Raft group forms with itself as the voter.
+async fn stage0_map(ctl: &Ctl, nd: &DevNode) -> anyhow::Result<()> {
+    use azlin_proto::placement::map::{ClusterMap, Disk, DiskState, Rule};
+    let toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(
+        Path::new(&nd.dir).join("node.toml"),
+    )?)?;
+    // the admin port answers once the node read its control rows
+    let mut up = false;
+    for _ in 0..120 {
+        if admin_get(nd, "/admin/disks/life").await.is_ok() {
+            up = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    anyhow::ensure!(up, "{}: the admin port did not answer", nd.name);
+    for dir in &toml.data_dirs {
+        let label = Path::new(dir)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let body = serde_json::json!({ "disk": label, "confirm": dir, "wipe": true });
+        super::testing::dev_helpers::admin_post(nd, "/admin/disks/burnin", body)
+            .await
+            .map_err(|e| anyhow::anyhow!("{}: burn-in of {label}: {e}", nd.name))?;
+    }
+    say!(
+        "{}: burning in {} directory disks",
+        nd.name,
+        toml.data_dirs.len()
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    loop {
+        let v = admin_get(nd, "/admin/disks/life")
+            .await
+            .map_err(|e| anyhow::anyhow!("{}: {e}", nd.name))?;
+        let runs = v["burnins"].as_array().cloned().unwrap_or_default();
+        let failed: Vec<String> = runs
+            .iter()
+            .filter(|r| matches!(r["result"].as_str(), Some("failed" | "aborted")))
+            .map(|r| format!("{} ({})", r["label"], r["reason"]))
+            .collect();
+        anyhow::ensure!(failed.is_empty(), "burn-in failed: {}", failed.join(", "));
+        let passed = runs
+            .iter()
+            .filter(|r| r["result"].as_str() == Some("passed"))
+            .count();
+        if passed >= toml.data_dirs.len() {
+            break;
+        }
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "{}: {passed} of {} burn-ins passed after 5 minutes",
+            nd.name,
+            toml.data_dirs.len()
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let (key, _) = super::map::key_init(ctl, DEV_ENV).await?;
+    let row = ctl.node_by_name(&nd.name).await?;
+    let mut m = ClusterMap::first(DEV_CLUSTER, Rule::ONE_SERVER, azinit::util::now());
+    let dc = super::map::ensure_dc(&mut m, "dev1", "dev");
+    let server = super::map::server_from_node(&row, dc);
+    let id = server.id;
+    m.servers.push(server);
+    for dir in &toml.data_dirs {
+        let disk = m.next_disk_id();
+        m.disks.push(Disk {
+            id: disk,
+            server: id,
+            tag: azlin_proto::inventory::disk_tag(&toml.seed, dir),
+            capacity_gb: 100,
+            state: DiskState::In,
+            weight_milli: 1000,
+        });
+    }
+    m.meta_voters = vec![id];
+    let signed = key
+        .sign(&m)
+        .map_err(|e| anyhow::anyhow!("signing the stage-0 map: {e}"))?;
+    super::map::publish(ctl, &signed).await?;
+    say!(
+        "cluster map {DEV_CLUSTER} epoch {}: one server, {} disks, rule one-server",
+        m.epoch,
+        m.disks.len()
+    );
     Ok(())
 }
 
