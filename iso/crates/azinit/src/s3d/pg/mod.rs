@@ -113,6 +113,15 @@ pub struct PassReport {
     pub busy: bool,
 }
 
+/// What counting the short groups found, over all of them.
+#[derive(Debug, Default)]
+struct Counted {
+    /// Chunks still being written.
+    in_flight: u64,
+    /// Chunks with fewer than 4 shards that are neither in flight nor being deleted.
+    lost: u64,
+}
+
 pub struct PgEngine {
     /// This server's view of its own disks' liveness; the compaction sets maintenance here.
     pub overlay: LocalOverlay,
@@ -373,6 +382,52 @@ impl PgEngine {
         risk.values().min().copied()
     }
 
+    /// Counts the groups the survey found short, chunk by chunk over every holder, and puts the
+    /// count in their state. The survey's digests only bound a group from below: a chunk its
+    /// writer is still sending, or shards split between a draining disk and its new home, make a
+    /// whole group look like 4 of 6 or "lost". The health, the paging and the order of repair
+    /// follow the count. A group that could not be listed whole keeps the survey's estimate.
+    async fn count_short(
+        &self,
+        members: &Members,
+        view: &View,
+        now: i64,
+        groups: &mut [GroupState],
+    ) -> Counted {
+        let cx = Ctx {
+            members,
+            view,
+            budgets: &self.budgets,
+            now,
+            stop: &self.stop,
+            repair: false,
+        };
+        let cx = &cx;
+        let short: Vec<u32> = groups
+            .iter()
+            .filter(|g| usize::from(g.estimate) < azlin_proto::placement::SHARDS)
+            .map(|g| g.pg)
+            .collect();
+        let counts: HashMap<u32, Healed> = futures::stream::iter(short)
+            .map(|pg| async move { (pg, heal_pg(cx, pg).await) })
+            .buffer_unordered(PARALLEL)
+            .collect()
+            .await;
+        let mut out = Counted::default();
+        for g in groups.iter_mut() {
+            let Some(h) = counts.get(&g.pg) else {
+                continue;
+            };
+            out.in_flight = out.in_flight.saturating_add(h.in_flight);
+            out.lost = out.lost.saturating_add(h.lost);
+            if h.listed {
+                g.estimate = h.worst;
+                g.priority = Priority::of_shards(h.worst);
+            }
+        }
+        out
+    }
+
     /// One pass over the groups this server acts for, under `map` at `now`.
     pub async fn pass(&self, members: &Members, map: Arc<ClusterMap>, now: i64) -> PassReport {
         self.stop.store(false, Ordering::Relaxed);
@@ -381,7 +436,8 @@ impl PgEngine {
         let earlier = self.maps_for(map.clone());
         let view = View::build(map, me, &entries, now, &earlier, &self.drain_advised());
         let acting = view.acting_pgs();
-        let (groups, survey_errors) = survey(members, &view, &acting).await;
+        let (mut groups, survey_errors) = survey(members, &view, &acting).await;
+        let counted = self.count_short(members, &view, now, &mut groups).await;
         let mut histogram = Histogram::default();
         for g in &groups {
             histogram.add(g.estimate);
@@ -447,6 +503,7 @@ impl PgEngine {
                 budgets: &self.budgets,
                 now,
                 stop: &self.stop,
+                repair: true,
             };
             // the groups go in by value: a closure over `&Task` makes the spawned future's Send
             // proof ask for every lifetime, which rustc cannot show
@@ -489,6 +546,7 @@ impl PgEngine {
                 report.pushed.push((disk, p));
             }
         }
+        let lost = lost.max(counted.lost);
         self.lost.store(lost, Ordering::Relaxed);
         if lost > 0 {
             crate::event!(
@@ -550,6 +608,7 @@ impl PgEngine {
             survey_at: Some(now),
             settled,
             disks,
+            in_flight: counted.in_flight,
         };
         report.groups = groups;
         report

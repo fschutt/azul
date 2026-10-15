@@ -34,11 +34,19 @@ pub const YOUNG_SECS: i64 = 120;
 /// Chunks whose homes are asked about at once.
 const BATCH: usize = 64;
 
-/// What healing one group did.
+/// What healing (or counting) one group did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Healed {
-    /// Shards of the group's worst chunk (6 for an empty group).
+    /// Shards of the group's worst settled chunk, wherever they are (homes, substitutes, disks of
+    /// earlier layouts, a draining disk): 6 for an empty group. A chunk still being written or
+    /// being deleted does not count; the group's health and the order of repair follow this.
     pub worst: u8,
+    /// Chunks still being written: some shards are missing and the newest is younger than
+    /// [`YOUNG_SECS`], so their writer is still sending. Counted apart from the group's health.
+    pub in_flight: u64,
+    /// Every holder of the group was listed to the end: `worst` covers the whole group. False
+    /// when a holder could not be listed or the pass stopped; then the survey's estimate stands.
+    pub listed: bool,
     /// Chunks looked at.
     pub chunks: u64,
     /// Shards rebuilt and written to their homes.
@@ -67,6 +75,9 @@ pub struct Ctx<'a> {
     /// Set when the view went stale (a disk failed, a new map): the pass stops after the chunk
     /// it is on, and the next one plans again.
     pub stop: &'a AtomicBool,
+    /// Rebuild what is missing. False only counts: the pass counts the groups the survey found
+    /// short before it orders the work, and counts while repair is paused.
+    pub repair: bool,
 }
 
 /// One holder's listing, a page at a time.
@@ -102,14 +113,19 @@ struct Need {
     /// Fewer than 4 positions exist: nothing can be rebuilt. It is lost unless it is being
     /// deleted or still being written.
     short: bool,
+    /// The distinct positions that exist, for the group's worst chunk once the chunk is known
+    /// not to be in flight or being deleted.
+    have: u8,
 }
 
-/// Heals group `pg`: the merge of its holders' listings, then the rebuilds.
+/// Heals group `pg`: the merge of its holders' listings, then the rebuilds (with `cx.repair`;
+/// without, the same walk only counts).
 pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
     let mut out = Healed {
         worst: SHARDS as u8,
         ..Healed::default()
     };
+    let mut stopped = false;
     let holders = cx.view.holders(pg);
     let homes: Vec<Option<DiskId>> = (0..SHARDS).map(|p| cx.view.home(pg, p)).collect();
     let mut cursors: Vec<Cursor> = holders
@@ -125,6 +141,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
     loop {
         if cx.stop.load(Ordering::Relaxed) {
             out.errors.push("stopped: the view changed".into());
+            stopped = true;
             break;
         }
         let mut failed_home = None;
@@ -176,7 +193,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
         positions.sort_unstable();
         positions.dedup();
         // at most 6 distinct positions, so the cast keeps every bit
-        out.worst = out.worst.min(positions.len() as u8);
+        let have = positions.len() as u8;
         let mut missing = Vec::new();
         for (pos, home) in homes.iter().enumerate() {
             let pos8 = pos as u8;
@@ -193,6 +210,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
             missing.push(pos8);
         }
         if missing.is_empty() {
+            out.worst = out.worst.min(have);
             continue;
         }
         batch.push(Need {
@@ -200,6 +218,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
             present,
             missing,
             short: positions.len() < DATA_SHARDS,
+            have,
         });
         if batch.len() >= BATCH {
             run_batch(cx, pg, &homes, std::mem::take(&mut batch), &mut out).await;
@@ -208,6 +227,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
     if !batch.is_empty() {
         run_batch(cx, pg, &homes, batch, &mut out).await;
     }
+    out.listed = !stopped && !cx.stop.load(Ordering::Relaxed);
     out
 }
 
@@ -291,10 +311,15 @@ async fn run_batch(
         });
         if young {
             out.waiting = out.waiting.saturating_add(n.missing.len() as u64);
+            out.in_flight = out.in_flight.saturating_add(1);
             continue;
         }
+        out.worst = out.worst.min(n.have);
         if n.short {
             out.lost = out.lost.saturating_add(1);
+            continue;
+        }
+        if !cx.repair {
             continue;
         }
         n.missing
