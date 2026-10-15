@@ -82,6 +82,7 @@ pub mod model;
 pub mod netops;
 pub mod pages;
 pub mod runner;
+pub mod servers;
 pub mod ui;
 pub mod view;
 
@@ -122,12 +123,13 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 15] = [
+pub const SCREENS: [&str; 16] = [
     "overview",
     "connections",
     "capacity",
     "logs",
     "disks",
+    "servers",
     "network",
     "selftest",
     "keys",
@@ -620,6 +622,21 @@ pub enum Act {
     PlanPricesDraftCompute,
     /// `prices schedule ...` with the Changes tab's fields, planned.
     PlanPricesSchedule,
+    /// The wizard's Register: `server add` with its details and costs, planned (Servers).
+    PlanServerAdd,
+    /// Look for a server's report: `server status <id>` (the id given, else the wizard's field).
+    ServerWatch(String),
+    /// `server confirm <id>`: its admitted disks into burn-in in the draft (no confirm: it only
+    /// edits the draft; `map apply` publishes).
+    ServerConfirm(String),
+    /// `server drain <id>`, planned.
+    PlanServerDrain(u32),
+    /// `server remove <id>`, planned.
+    PlanServerRemove(u32),
+    /// `disk replace <serial>` from the Replace field, planned.
+    PlanDiskReplace,
+    /// Pending changes' Confirm: `map apply`, planned.
+    PlanMapApply,
 }
 
 /// The app and an act (a button's or a row's data).
@@ -650,6 +667,8 @@ pub enum Seg {
     FinanceTab,
     /// The Prices page's tabs.
     PricesTab,
+    /// The Add-server wizard's steps (Servers & disks).
+    ServersStep,
 }
 
 /// The app and a segmented control.
@@ -1089,10 +1108,30 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 let args = vec!["firewall".to_string(), "status".to_string()];
                 run_check(app, s, info, "firewall", Ok(args), Page::Network);
             }
+            if request.kind == ActionKind::ServerAdd {
+                // the wizard's next steps read the new server's id and its boot instructions
+                if let Parsed::Doc(d) = &parsed {
+                    if let Body::Action(a) = &d.body {
+                        if let Some((id, _)) = servers::added(&a.result) {
+                            s.forms.set(Field::SrvWatchId, &id);
+                            s.filters.servers_server = id;
+                        }
+                    }
+                    let kept = s.slots.entry(servers::ADDED_KEY.to_string()).or_default();
+                    kept.doc = Some(d.clone());
+                }
+            }
             finish_change(s, page, request.label(), parsed);
             fetch_page(app, s, info, page, true);
         }
         Purpose::Submit { label } => {
+            if label == "server confirm" {
+                // the wizard shows which disks went into burn-in and which were refused
+                if let Parsed::Doc(d) = &parsed {
+                    let kept = s.slots.entry(servers::CONFIRMED_KEY.to_string()).or_default();
+                    kept.doc = Some(d.clone());
+                }
+            }
             let _ = finish_change(s, page, &label, parsed);
             fetch_page(app, s, info, page, true);
         }
@@ -1833,6 +1872,40 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanNodeFirewall { node, enabled } => {
             plan(app, s, info, netops::firewall_set_request(&node, enabled));
         }
+        Act::PlanServerAdd => {
+            let request = servers::add_request(&s.forms);
+            plan(app, s, info, request);
+        }
+        Act::ServerWatch(id) => {
+            let id = if id.is_empty() {
+                s.forms.get(Field::SrvWatchId).trim().to_string()
+            } else {
+                id
+            };
+            if id.parse::<u32>().is_err() {
+                form_error(s, Page::Servers, "the server id is a whole number (step 3 shows it)");
+            } else {
+                s.forms.set(Field::SrvWatchId, &id);
+                s.filters.servers_server = id;
+                s.filters.servers_step = servers::STEPS.len() - 1;
+                fetch_page(app, s, info, Page::Servers, true);
+            }
+        }
+        Act::ServerConfirm(id) => submit_on(
+            app,
+            s,
+            info,
+            servers::confirm_args(&id),
+            "server confirm",
+            Page::Servers,
+        ),
+        Act::PlanServerDrain(id) => plan(app, s, info, Ok(servers::drain_request(id))),
+        Act::PlanServerRemove(id) => plan(app, s, info, Ok(servers::remove_request(id))),
+        Act::PlanDiskReplace => {
+            let request = servers::replace_request(&s.forms);
+            plan(app, s, info, request);
+        }
+        Act::PlanMapApply => plan(app, s, info, Ok(servers::apply_request())),
         Act::AlertTest => submit_on(app, s, info, alerts::test_args(), "alerts test", Page::Alerts),
         Act::AlertMute { class, node, block } => submit_on(
             app,
@@ -2027,6 +2100,7 @@ pub extern "C" fn on_seg(mut data: RefAny, mut info: CallbackInfo, state: Segmen
             }
             fetch_page(&handle, s, &mut info, Page::Prices, false);
         }
+        Seg::ServersStep => s.filters.servers_step = index.min(servers::STEPS.len() - 1),
     }
     Update::RefreshDom
 }
@@ -2378,7 +2452,7 @@ mod tests {
         assert_eq!(digit(VirtualKeyCode::Key1), Some(0));
         assert_eq!(digit(VirtualKeyCode::Key0), Some(9));
         assert_eq!(digit(VirtualKeyCode::A), None);
-        assert_eq!(Page::at(9), Page::Releases);
+        assert_eq!(Page::at(9), Page::Customers);
     }
 
     #[test]

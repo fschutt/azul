@@ -1041,3 +1041,16 @@ fn the_capacity_status_opens_the_growth_fill_and_closed_tier_alerts_while_it_is_
     f.service.capacity = None;
     assert!(keys(&f).is_empty(), "{:?}", keys(&f));
 }
+
+#[test]
+fn a_node_that_refused_a_forged_older_or_forked_map_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[2].map_refused_at = Some(NOW - 2 * HOUR);
+    assert_eq!(keys(&f), strings(&["map-refused:n3"]));
+    f.nodes[2].map_refused_at = Some(NOW - 25 * HOUR);
+    assert!(
+        keys(&f).is_empty(),
+        "an event: it closes quietly after its window"
+    );
+    assert_eq!(Class::MapRefused.rule().severity, Severity::Critical);
+}

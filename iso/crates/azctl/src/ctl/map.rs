@@ -41,19 +41,24 @@ pub const DEFAULT_LINK_BYTES_PER_SEC: u64 = 1_000_000_000;
 /// A server `server add` registered that has not reported its hardware yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingServer {
+    /// The node id and name `server add` registered.
     pub id: ServerId,
     pub name: String,
+    /// The datacenter it goes into.
     pub dc: DcId,
+    /// When it was added, unix seconds.
     pub added_at: i64,
 }
 
 /// A disk `server confirm` or `disk replace` refused, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefusedDisk {
+    /// The server and the disk (its tag, its device name, its model) that admission refused.
     pub server: ServerId,
     pub tag: String,
     pub dev: String,
     pub model: String,
+    /// Admission's reason, shown to the operator.
     pub why: String,
 }
 
@@ -66,6 +71,7 @@ pub struct Draft {
     /// apply` refuses a draft whose base is no longer the newest epoch.
     pub base_epoch: u64,
     pub base_hash: String,
+    /// The next epoch's map.
     pub map: ClusterMap,
     /// Servers waiting for their first hardware report.
     #[serde(default)]
@@ -74,6 +80,7 @@ pub struct Draft {
     /// The draft lives only on the operator's machine.
     #[serde(default)]
     pub serials: BTreeMap<DiskId, String>,
+    /// Disks that `server confirm` refused, with the reason, until the server is confirmed again.
     #[serde(default)]
     pub refused: Vec<RefusedDisk>,
 }
@@ -325,6 +332,7 @@ pub fn remove_server(
 pub struct Confirmed {
     /// Disks put into the draft, now in burn-in: (disk id, tag, weight_milli).
     pub added: Vec<(DiskId, String, u32)>,
+    /// Disks admission refused.
     pub refused: Vec<RefusedDisk>,
     /// Disks the draft has already.
     pub known: Vec<String>,
@@ -512,6 +520,7 @@ fn changes(old: Option<&ClusterMap>, new: &ClusterMap) -> Vec<String> {
 /// A gate refusal as the plan shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GateRow {
+    /// The disk that may not become `In`, its server, and why.
     pub disk: DiskId,
     pub server: ServerId,
     pub why: String,
@@ -520,24 +529,31 @@ pub struct GateRow {
 /// `map plan`: everything the operator reads before `map apply`.
 #[derive(Debug, Clone, Serialize)]
 pub struct PlanDoc {
+    /// The cluster, the published epoch and the draft's.
     pub cluster: String,
     pub from_epoch: u64,
     pub to_epoch: u64,
+    /// The draft's rule by name.
     pub rule: String,
+    /// What the draft changes, a line each.
     pub changes: Vec<String>,
     /// The moves and the survival; None when the draft cannot be placed (see `error`).
     pub plan: Option<Plan>,
+    /// Why the draft cannot be placed or checked, when it cannot.
     pub error: Option<String>,
     /// Disks that would become `In` without a passed burn-in of their own: `map apply` refuses.
     pub gate: Vec<GateRow>,
+    /// What the cluster stores, what the moves copy, at what speed, and how long that takes.
     pub stored_bytes: u64,
     pub bytes_to_move: u64,
     pub link_bytes_per_sec: u64,
     pub seconds: u64,
+    /// Servers waiting for their first report, and disks refused at confirm.
     pub pending: Vec<PendingServer>,
     pub refused_disks: Vec<RefusedDisk>,
     /// The draft can be signed as it is.
     pub ok: bool,
+    /// The plan's warnings, the gate's refusals, the waiting servers, in sentences.
     pub warnings: Vec<String>,
 }
 
@@ -1007,18 +1023,22 @@ pub async fn apply(
 /// One node's view of the map, for `map progress`.
 #[derive(Debug, Clone, Serialize)]
 pub struct NodeEpoch {
+    /// The node.
     pub node_id: i64,
     pub name: String,
+    /// The map epoch its last heartbeat named, and when that was.
     pub epoch: Option<u64>,
     pub reported_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProgressDoc {
+    /// The cluster and its newest published epoch.
     pub cluster: String,
     pub epoch: Option<u64>,
     /// Nodes that hold the newest epoch, of all that report one.
     pub current: usize,
+    /// Every node's epoch.
     pub nodes: Vec<NodeEpoch>,
     /// Shard moves left: the PG engine reports them (a later phase); none until then.
     pub moves_left: Option<u64>,
@@ -1088,9 +1108,11 @@ pub fn progress_text(p: &ProgressDoc) -> String {
 #[derive(Debug, Clone, Serialize)]
 pub struct ShowDoc {
     pub cluster: String,
+    /// The newest published map, its hash and the map-key generation that signed it.
     pub published: Option<ClusterMap>,
     pub published_hash: Option<String>,
     pub key_gen: Option<u32>,
+    /// The draft on this machine, and what it changes.
     pub draft: Option<Draft>,
     pub changes: Vec<String>,
     /// Per server: disks by state, for the tree view.
@@ -1099,14 +1121,18 @@ pub struct ShowDoc {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerSummary {
+    /// The server, its name and its datacenter's name.
     pub id: ServerId,
     pub name: String,
     pub dc: String,
+    /// Its disks that are not out, then by state.
     pub disks: usize,
     pub in_disks: usize,
     pub burn_in: usize,
     pub draining: usize,
+    /// The capacity of its `In` disks.
     pub capacity_gb: u64,
+    /// Still waiting for its first hardware report.
     pub pending: bool,
 }
 

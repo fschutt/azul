@@ -120,6 +120,9 @@ pub enum Body {
     DnsStale(crate::netops::StaleDoc),
     /// `alerts list`: the watcher's open alerts, mutes and history.
     Alerts(crate::alerts::AlertsDoc),
+    /// `map show`, `map plan`, `map progress`, `server status`, `server confirm`
+    /// (crate::servers).
+    Servers(Box<crate::servers::ServersBody>),
     /// A command AzCtl shows as it came (a document of a command it has no page for).
     Other(Value),
 }
@@ -1918,6 +1921,9 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
             Body::Finance(Box::new(crate::finance::read_body(c, v)?))
         }
         c if crate::prices::handles(c) => Body::Prices(Box::new(crate::prices::read_body(c, v)?)),
+        c if crate::servers::handles(c) => {
+            Body::Servers(Box::new(crate::servers::read_body(c, v)?))
+        }
         _ => Body::Other(v),
     })
 }

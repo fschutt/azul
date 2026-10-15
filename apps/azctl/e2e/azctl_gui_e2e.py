@@ -43,6 +43,10 @@ in a log), and the script checks that
        nodes' Turso tokens (the renewal job planned, Cancel installs nothing), the failover
        domain's state and its switch (`dns failover enable --yes` only after Confirm), the
        runtime knobs (a sealed one by its size), the buckets, the cold archive, the drive pool;
+    7d. Servers & disks: the map's tree, the pending changes (Confirm plans `map apply`, Cancel
+       signs nothing, a second Confirm runs it), Drain planned and declined; the Add-server
+       wizard registers a server after Confirm, shows its boot instructions, waits for its
+       report, shows the configuration check and confirms its disks into burn-in;
     8. a screenshot after each step, the dark mode at the end.
 
 --real: no fake. AzCtl drives the real azctl (--azctl, else AZCTL_BIN, else the repository's
@@ -526,6 +530,67 @@ def alerts(app, fake_log, out):
     app.log("alerts: open alerts, mutes and history shown; test, mute and unmute ran at once")
 
 
+def servers(app, fake_log, out):
+    """Step 7d, Servers & disks: the map as a tree (a datacenter, its servers and their disks by
+    state), the pending changes with what they move and the burn-in gate, the spread of the
+    epoch; Confirm plans `map apply` and Cancel signs nothing, a second Confirm runs it with
+    --yes; Drain is planned and Cancel runs nothing. Then the Add-server wizard: the details,
+    the costs, Register (`server add`, planned, then run after Confirm) shows the boot
+    instructions; Check & confirm waits for the node's report, then shows the configuration
+    check (green, amber and red rows with their fixes), and Confirm puts the disks into burn-in."""
+    page(app, "servers", "LOADED map-show", "FINDINGS map-plan", "LOADED map-progress")
+    must_show(app, "Servers & disks", "Datacenter ams1", "ams1-s2 (4)", "Pending changes",
+              "may not come in", "Rebalance", "2 of 3 nodes hold epoch 3", "Add a server")
+    app.screenshot(os.path.join(out, "16g-servers.png"))
+    window = next_plan_window(app, "map apply", lambda: app.click(selector=P + "servers-apply"))
+    app.click_exact("Cancel", window=window)
+    app.frame(3)
+    if called(fake_log, "map", "apply", "--yes"):
+        raise Failure("Cancel signed the map")
+    window = next_plan_window(app, "map apply", lambda: app.click(selector=P + "servers-apply"))
+    done_after(app, "map apply", lambda: app.click_exact("Confirm", window=window))
+    if not called(fake_log, "map", "apply", "--yes"):
+        raise Failure("Confirm did not run `map apply --yes`")
+    window = next_plan_window(app, "server drain",
+                              lambda: app.click(selector=P + "server-1-drain"))
+    app.click_exact("Cancel", window=window)
+    app.frame(3)
+    if called(fake_log, "server", "drain", "1", "--yes"):
+        raise Failure("Cancel drained server 1")
+    # the wizard: details, costs, register
+    replace_text(app, "srv-name", "ams1-s2")
+    replace_text(app, "srv-dc", "ams1")
+    replace_text(app, "srv-public-ip", "198.51.100.4")
+    replace_text(app, "srv-ipmi-addr", "10.1.2.4")
+    app.click_within(P + "servers-steps", "2 Costs")
+    app.frame(2)
+    replace_text(app, "cost-price", "2499.00")
+    replace_text(app, "cost-rent", "514.00")
+    app.screenshot(os.path.join(out, "16h-servers-costs.png"))
+    app.click_within(P + "servers-steps", "3 Register & boot")
+    app.frame(2)
+    window = next_plan_window(app, "server add", lambda: app.click(selector=P + "servers-register"))
+    done_after(app, "server add", lambda: app.click_exact("Confirm", window=window))
+    if not called(fake_log, "server", "add", "--name", "ams1-s2", "--dc", "ams1",
+                  "--public-ip", "198.51.100.4", "--price", "2499.00", "--yes"):
+        raise Failure("Register did not run `server add` with the wizard's fields: %s"
+                      % calls(fake_log)[-2:])
+    must_show(app, "Server 4 is registered", "AZLINESP")
+    app.screenshot(os.path.join(out, "16i-servers-boot.png"))
+    app.click_within(P + "servers-steps", "4 Check & confirm")
+    app.frame(2)
+    must_show(app, "waiting for ams1-s2")
+    app.click(selector=P + "servers-watch")
+    must_show(app, "ams1-s2 reported: 12 disks found", "No SSD found",
+              "1 of 12 data disks refused", "Replace the refused disks")
+    app.screenshot(os.path.join(out, "16j-servers-check.png"))
+    app.click(selector=P + "servers-confirm")
+    app.until("server confirm", lambda: called(fake_log, "server", "confirm", "4"))
+    must_show(app, "11 disks into burn-in, 1 refused")
+    app.log("servers: tree, pending changes applied after Confirm, drain declined; a server "
+            "registered, waited for, checked and its disks confirmed into burn-in")
+
+
 def fake_body(args, logs, out):
     binary = find_app(args.bin)
     data_dir = os.path.join(logs, "data")
@@ -833,6 +898,7 @@ def fake_body(args, logs, out):
         # ---- 7. dark ----
         coverage(app, fake_log, out)
         alerts(app, fake_log, out)
+        servers(app, fake_log, out)
         page(app, "overview")
         app.must("set_mode", mode="dark")
         app.must("wait_settled")
@@ -876,6 +942,8 @@ def real_body(args, logs, out):
             ("capacity", ["LOADED capacity", "LOADED hetzner", "LOADED buckets"]),
             ("logs", ["LOADED logs", "LOADED audit"]),
             ("disks", ["LOADED disks"]),
+            # the cluster map: an empty draft has nothing to place, so its plan is a finding
+            ("servers", ["LOADED map-show", "LOADED map-progress"]),
             ("keys", ["LOADED secrets-status", "LOADED cert-status"]),
             ("customers", ["LOADED reports"]),
             ("releases", ["LOADED rollout"]),

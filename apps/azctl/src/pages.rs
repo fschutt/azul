@@ -17,6 +17,9 @@ pub enum Page {
     Capacity,
     Logs,
     Disks,
+    /// The cluster map: datacenter > server > disk, the pending changes and their plan, the
+    /// spread of a new epoch, the Add-server wizard.
+    Servers,
     Network,
     SelfTest,
     Keys,
@@ -38,12 +41,13 @@ pub enum Page {
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 15] = [
+    pub const ALL: [Page; 16] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
         Page::Logs,
         Page::Disks,
+        Page::Servers,
         Page::Network,
         Page::SelfTest,
         Page::Keys,
@@ -65,6 +69,7 @@ impl Page {
             Page::Capacity => "capacity",
             Page::Logs => "logs",
             Page::Disks => "disks",
+            Page::Servers => "servers",
             Page::Network => "network",
             Page::SelfTest => "selftest",
             Page::Keys => "keys",
@@ -87,6 +92,7 @@ impl Page {
             Page::Capacity => "Capacity & orders",
             Page::Logs => "Logs",
             Page::Disks => "Disks",
+            Page::Servers => "Servers & disks",
             Page::Network => "Network",
             Page::SelfTest => "Self-test",
             Page::Keys => "Keys & secrets",
@@ -109,6 +115,7 @@ impl Page {
             Page::Capacity => "storage",
             Page::Logs => "receipt_long",
             Page::Disks => "sd_storage",
+            Page::Servers => "dns",
             Page::Network => "network_check",
             Page::SelfTest => "fact_check",
             Page::Keys => "vpn_key",
@@ -167,6 +174,7 @@ impl Page {
                 v
             }
             Page::Disks => vec![Fetch::new("disks", &["disks"])],
+            Page::Servers => crate::servers::fetches(f),
             Page::Network => vec![
                 Fetch::new("failover", &["dns", "failover", "status"]),
                 Fetch::new("vswitch", &["vswitch", "status"]),
@@ -306,6 +314,10 @@ pub struct Filters {
     pub prices_tab: usize,
     /// `prices compute`'s flags (the Compute tab's Compute).
     pub prices_compute: Vec<String>,
+    /// An index into [`crate::servers::STEPS`]: the Add-server wizard's step.
+    pub servers_step: usize,
+    /// The server whose report and check the wizard shows (`server status <id>`); "" for none.
+    pub servers_server: String,
 }
 
 impl Default for Filters {
@@ -327,6 +339,8 @@ impl Default for Filters {
             finance_project: Vec::new(),
             prices_tab: 0,
             prices_compute: Vec::new(),
+            servers_step: 0,
+            servers_server: String::new(),
         }
     }
 }

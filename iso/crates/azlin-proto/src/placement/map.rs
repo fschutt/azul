@@ -48,8 +48,12 @@ pub struct ClusterMap {
     pub pg_bits: u8,
     /// How many shards one datacenter or server may hold, and which levels are used whole.
     pub rule: Rule,
+    /// The datacenters, in any order (placement sorts by id).
     pub dcs: Vec<Dc>,
+    /// The servers, each in one of the datacenters.
     pub servers: Vec<Server>,
+    /// Every disk ever admitted, `Out` ones included: a disk that left keeps its seat in the
+    /// placement and its id is never handed out again.
     pub disks: Vec<Disk>,
     /// The servers that vote in the metadata group.
     #[serde(default)]
@@ -166,6 +170,7 @@ pub const MAX_RELAX: u8 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dc {
+    /// Never reused, like every id of the map.
     pub id: DcId,
     /// The operator's name for it (`ams1`).
     pub name: String,
@@ -179,6 +184,7 @@ pub struct Dc {
 pub struct Server {
     /// The node id (`nodes.id`).
     pub id: ServerId,
+    /// The datacenter it stands in: the failure domain the rule's datacenter limit counts.
     pub dc: DcId,
     /// The operator's name for it (`ams1-s1`).
     pub name: String,
@@ -194,13 +200,16 @@ pub struct Server {
 /// A disk as placement needs it. The node finds its own disks by `tag`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Disk {
+    /// Never reused: a replaced disk gets a new one, so old shards are never looked for on it.
     pub id: DiskId,
+    /// The server it is in: the failure domain the rule's server limit counts.
     pub server: ServerId,
     /// The node's tag for the physical disk ([`crate::inventory::disk_tag`]): derived from the
     /// serial with a key only the node has, so the map does not carry serials.
     pub tag: String,
     /// Usable size in GB (10^9 bytes): the weight's base.
     pub capacity_gb: u32,
+    /// Whether it takes shards (`In`), gives them away (`Draining`), or neither.
     pub state: DiskState,
     /// 1000 = the full share for its capacity; lower for a suspect or overfull disk.
     pub weight_milli: u32,

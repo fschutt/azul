@@ -79,10 +79,14 @@ pub struct InvDisk {
     pub tag: String,
     /// The kernel's name (`sda`), or the directory in process mode.
     pub dev: String,
+    /// Vendor and model as the disk names itself: what the SMR and enterprise lists match.
     pub model: String,
+    /// The firmware revision (shown; a known-bad firmware is a later check).
     #[serde(default)]
     pub firmware: String,
+    /// The whole device's size: the map's capacity comes from it.
     pub size_bytes: u64,
+    /// A spinning disk (`queue/rotational`).
     pub rotational: bool,
     /// `/sys/block/<d>/queue/zoned`: `none`, `host-aware` or `host-managed`.
     #[serde(default)]
@@ -96,25 +100,31 @@ pub struct InvDisk {
     /// ATA IDENTIFY says TRIM (word 169): on a spinning disk, almost always drive-managed SMR.
     #[serde(default)]
     pub trim: Option<bool>,
+    /// SMART as read through the controller; `None` when it could not be read.
     #[serde(default)]
     pub smart: Option<SmartSummary>,
+    /// What the node uses it for.
     pub role: DiskRole,
 }
 
 /// One network interface.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nic {
+    /// The kernel's name (`eno1`).
     pub name: String,
     /// The negotiated speed (`/sys/class/net/<n>/speed`); `None` when the driver does not say.
     #[serde(default)]
     pub speed_mbps: Option<u32>,
+    /// The link is up (`operstate`); only up links count for the speed check.
     pub up: bool,
 }
 
 /// What a node reports about its hardware.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inventory {
+    /// The reporting node (`nodes.id`); a row naming another node is refused.
     pub node_id: u64,
+    /// When the node looked, unix seconds.
     pub reported_at: i64,
     /// The release it runs.
     pub release: String,
@@ -124,12 +134,16 @@ pub struct Inventory {
     /// A process-mode node: its "disks" are directories, nothing is real hardware.
     #[serde(default)]
     pub process_mode: bool,
+    /// Every whole disk the node sees (at most [`MAX_INV_DISKS`]).
     pub disks: Vec<InvDisk>,
+    /// Every network interface but loopback (at most [`MAX_INV_NICS`]).
     pub nics: Vec<Nic>,
+    /// MemTotal.
     pub ram_bytes: u64,
     /// ECC memory, when the platform says (EDAC); `None` when it cannot be told.
     #[serde(default)]
     pub ecc: Option<bool>,
+    /// CPU threads.
     #[serde(default)]
     pub cpus: u32,
     /// The clock was set from NTP (or the time check passed).
@@ -178,6 +192,7 @@ pub fn disk_tag(seed: &Seed, serial: &str) -> String {
 /// One `node_inventory` row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InventoryRow {
+    /// The node and the time, outside the body so azctl can query by them; signed with it.
     pub node_id: u64,
     pub reported_at: i64,
     /// The [`Inventory`] as JSON.
@@ -428,17 +443,22 @@ pub enum BurnInResult {
 /// disk's own server for that exact serial.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BurnInRecord {
+    /// The disk's serial: the gate matches it against the operator's inventory.
     pub serial: String,
     /// [`disk_tag`] of the serial on this node.
     pub tag: String,
+    /// The model and size the burn-in saw (a disk that is not what it claims fails).
     pub model: String,
     pub capacity_bytes: u64,
+    /// The node that ran it: only the disk's own server's record counts.
     pub node_id: u64,
     /// Unique per run (`br_<random>`).
     pub run_id: String,
+    /// When the run started and ended; the newest record of a disk decides.
     pub started_at: i64,
     pub finished_at: i64,
     pub result: BurnInResult,
+    /// SMART before and after: a counter that grew fails the run.
     pub smart_before: SmartSummary,
     pub smart_after: SmartSummary,
     /// What failed, in a sentence; empty when it passed.
@@ -501,6 +521,7 @@ impl BurnInRecord {
 /// sealed to the operator's inventory key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BurnInRow {
+    /// The record's run, node, disk tag, result and times, in the clear for queries.
     pub run_id: String,
     pub node_id: u64,
     pub disk_tag: String,
@@ -534,6 +555,7 @@ pub struct ServerInfo {
     /// The uplink the contract promises, Gbit/s.
     #[serde(default)]
     pub link_gbit: u32,
+    /// The operator's notes.
     #[serde(default)]
     pub notes: String,
 }
@@ -541,9 +563,12 @@ pub struct ServerInfo {
 /// What the operator keeps about a disk: its serial and model, by the disk's tag.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskInfo {
+    /// The serial printed on the disk: what `disk replace <serial>` and the technician use.
     pub serial: String,
+    /// The model, for the ledger.
     #[serde(default)]
     pub model: String,
+    /// The operator's notes (where it came from, a batch).
     #[serde(default)]
     pub notes: String,
 }
@@ -554,6 +579,7 @@ pub struct DiskInfo {
 pub struct Asset {
     /// `server` or `disk`.
     pub kind: String,
+    /// The server (for a server) or the disk's serial (for a disk) it belongs to.
     #[serde(default)]
     pub server_id: Option<u64>,
     #[serde(default)]
@@ -566,6 +592,7 @@ pub struct Asset {
     /// `YYYY-MM-DD`.
     #[serde(default)]
     pub purchase_date: Option<String>,
+    /// The invoice's number and who issued it, for the books.
     #[serde(default)]
     pub invoice_ref: String,
     #[serde(default)]
@@ -578,11 +605,13 @@ pub struct Asset {
     /// `straight-line`, `immediate` (a low-value asset) or `none` (rented).
     #[serde(default)]
     pub depreciation_method: String,
+    /// Months over which a straight-line write-off spreads the price.
     #[serde(default)]
     pub useful_life_months: Option<u32>,
     /// `reverse-charge` (an EU supplier such as Rack Rental), `domestic-19`, `domestic-7`, `none`.
     #[serde(default)]
     pub vat_treatment: String,
+    /// The operator's notes.
     #[serde(default)]
     pub notes: String,
 }
