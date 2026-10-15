@@ -999,6 +999,41 @@ mod tests {
         assert!(p.exists(), "the SSD's copy is rebuilt from the mirror");
     }
 
+    /// Bytes overwritten in the SSD copy's SQLite file (not one row: the file's own pages) make
+    /// it unreadable. The node starts on the mirror and builds a new SSD copy from it; the broken
+    /// file is kept aside.
+    #[test]
+    fn a_copy_whose_file_is_malformed_is_rebuilt_from_the_other_when_the_log_opens() {
+        use std::io::{Seek, SeekFrom, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let (p, m) = files(dir.path());
+        {
+            let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+            log.append_rows(rows(1, 40)).unwrap();
+            log.set_kv("vote", b"v1").unwrap();
+        }
+        let len = std::fs::metadata(&p).unwrap().len();
+        let mut f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+        for at in [0, 4096, len / 2] {
+            f.seek(SeekFrom::Start(at)).unwrap();
+            f.write_all(&[0xA5; 64]).unwrap();
+        }
+        drop(f);
+        let log = LogStore::open_mirrored(&p, Some(&m)).expect("opens on the mirror");
+        assert_eq!(log.read_rows(1, 40).unwrap(), rows(1, 40));
+        assert_eq!(log.get_kv("vote").unwrap().as_deref(), Some(&b"v1"[..]));
+        let fresh = raw(&p);
+        let n: i64 = fresh
+            .query_row("select count(*) from log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 39, "the SSD copy is whole again");
+        let kept = std::fs::read_dir(p.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("raft.db.broken-"));
+        assert!(kept, "the broken file is kept aside");
+    }
+
     #[test]
     fn a_copy_that_fails_a_write_is_left_out_and_the_log_goes_on() {
         let dir = tempfile::tempdir().unwrap();
