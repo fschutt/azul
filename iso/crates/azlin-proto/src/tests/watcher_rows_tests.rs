@@ -191,6 +191,8 @@ fn fixture() -> Tables {
         ),
         canary: rows(&["at", "failed_at"], vec![]),
         capacity: rows(&["at", "growth", "fill", "closed"], vec![]),
+        own_certs: rows(&["node_id", "not_after"], vec![]),
+        renewals: rows(&["node_id", "phase", "attempts"], vec![]),
         missing: vec![],
     }
 }
