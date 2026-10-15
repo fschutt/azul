@@ -204,8 +204,8 @@ pub async fn run(node: Arc<Node>) {
             continue;
         }
         let t = now();
-        let key_pem = match &key {
-            Some(k) => k.clone(),
+        let key_pem = match key.clone() {
+            Some(k) => k,
             None => {
                 let p = path.clone();
                 match tokio::task::spawn_blocking(move || load_or_make_key(&p)).await {
@@ -228,9 +228,13 @@ pub async fn run(node: Arc<Node>) {
             }
         };
         // the CSR for the names of now, with its key's hash (what tls_node_certs names)
-        let (csr_pem, key_sha256) = match &csr {
-            Some((n, pem, sha)) if *n == names => (pem.clone(), sha.clone()),
-            _ => match csr_for(&key_pem, &names).and_then(|pem| {
+        let cached = csr
+            .as_ref()
+            .filter(|(n, _, _)| *n == names)
+            .map(|(_, pem, sha)| (pem.clone(), sha.clone()));
+        let (csr_pem, key_sha256) = match cached {
+            Some(made) => made,
+            None => match csr_for(&key_pem, &names).and_then(|pem| {
                 let sha = Csr::from_pem(&pem)?.key_sha256();
                 Ok((pem, sha))
             }) {
