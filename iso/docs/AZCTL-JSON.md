@@ -255,6 +255,31 @@ reallocated sectors (`score`).
  "last_rebalance":{"state":"done","moved":3,"bytes":1024}}
 ```
 
+### `disk life [<node>]`
+
+Every data disk as its node sees it: the nodes' signed `disk_states` rows (a row whose signature
+does not verify comes with `unverified` set and nothing else), the serials joined from the sealed
+hardware reports (empty without the inventory key).
+
+```json
+{"contract":1,"command":"disk life","env":"dev","at":1759900000,
+ "disks":[{"node":"n1","node_id":1,"label":"azlin-data2","slot":"Slot 03","tag":"3333cccc4444dddd",
+   "serial":"ZL2ABC12","model":"WDC WUH721816ALE6L4","map_disk":12,"map_state":"burn-in",
+   "lifecycle":"burn-in",
+   "burnin":{"run_id":"br_x","phase":"write","permille":175,"eta_secs":169714,"result":null,
+     "reason":"","write_mbps":null,"read_mbps":null},
+   "smart":{"passed":true,"reallocated":1,"pending":0,"uncorrectable":0,"offline_uncorrectable":0,
+     "temp_c":39,"power_on_hours":31000,"last_self_test":"short passed at 31000 h"},
+   "level":"ok","reasons":[],"weight_milli":779,"hot":false,"live_bytes":0,
+   "safe_to_remove":null,"advice":[],"updated_at":1759899800,"stale":false,"unverified":null}],
+ "safe_to_remove":["n2: safe to remove: Slot 07, serial ZL2XYZ99"]}
+```
+
+`lifecycle`: `untested`, `burn-in`, `burn-in-failed`, `ready`, `serving`, `suspect`,
+`drain-advised`, `draining`, `drained`, `out`, `safe-to-remove`. `level`: `ok`, `suspect`, `drain`,
+`out-now`. `advice`: the next commands (`azctl disk burnin n1 azlin-data2`, `azctl disk weight 12
+500`, `azctl disk state 12 draining`, ...). `stale`: the row is older than 30 minutes.
+
 ### `repair <block>`
 
 ```json
@@ -983,6 +1008,8 @@ Each answers with the action document; `details` and `result` per command:
 | `rollback <version> [--block b]` | `{"version","nodes":[{"block","node","from"}]}` | `{"set":[{"block","node"}]}` |
 | `disk evacuate <node> <disk>` | `{"node","disk","pieces_move_to":[disk labels]}` | `{"reply"}` |
 | `disk rebalance <node>` | `{"node"}` | `{"reply"}` |
+| `disk burnin <node> <disk> --confirm <serial>` | `{"node","label","slot","tag","serial","lifecycle","map_state"}` (destructive; without `--confirm` naming the disk's serial or tag the run is a `needs_confirmation` error, a wrong one `refused`) | `{"run_id","label","tag","slot"}` |
+| `disk burnin-abort <node> <disk>` | `{"node","label","tag"}` | `{"aborting"}` |
 | `secrets rotate token-master` | `{"name","blocks":[..],"epochs":[..],"generation":{"from","to"},"overlap_secs","access_keys":n,"token_server":"restart (dev)" or "push (secrets push token-server)"}`; finishing an interrupted rotation (its generation is active in Turso, the keychain lags): `"resumed":true`, `"token_server":"unchanged"` | `{"blocks":[{"block","epochs":[..]}],"generation","activated_at","old_generation_until","access_keys_resigned","token_server":"restarted" or "pushed" or "none (dev up --no-token)"}`; resumed: `{"generation","resumed":true}` |
 | `secrets rotate node-admin <node>` / `--all` | `{"name":"node-admin","nodes":[{"node","admin_url","token":"present" or "missing","pending":bool}]}` | `{"nodes":[{"node","rotated":bool,"verified":bool,"error"}]}`; a node not rotated is a finding (exit 1) |
 | `secrets anchor [<node>]` / `--all` | `{"generation","key_id","nodes":[{"node","admin_url","token"}]}` | `{"nodes":[{"node","anchored":bool,"error"}],"rows_signed":n,"rows_left":n,"token_rows":{"families","recovery_keys","adopted","left"}}` (every row the nodes act on is signed by the generation first, and the token server's rows MAC'd again, AZLINSEC17; `rows_left` / `token_rows.left`: rows without a valid signature / MAC, left as they are and refused); a node not anchored is a finding (exit 1) |
