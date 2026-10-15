@@ -131,7 +131,9 @@ pub mod kind {
     pub const QUOTA_REFUSED: &str = "quota_refused";
 }
 
-/// The `store_v1` object of `/admin/status`: the contract between the v1 node and its tests.
+/// What the tests know about a node's v1 store, gathered from the node's reports: `store_v1` in
+/// `/admin/status` (the map epoch, the shard disks, the metadata files), the PG engine's report,
+/// the disk monitor's rows and the disks' usage.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct StoreStatus {
@@ -151,12 +153,44 @@ pub struct StoreStatus {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct MetaStatus {
-    /// The directory of the Raft log and state on the SSD (the primary copy).
+    /// The directory of the Raft log, the state and the snapshots (on the SSD when there is one).
     pub primary: String,
-    /// The synchronous second copy of the log (on an HDD at stage 0).
-    pub copies: Vec<String>,
-    /// The verified snapshots, newest first.
-    pub snapshots: Vec<String>,
+    /// The directory of the log's synchronous second copy (on a data disk); none without an SSD.
+    pub mirror: Option<String>,
+    /// The log's copies as the node sees them.
+    pub copies: Vec<LogCopy>,
+    /// The newest verified snapshot and the one before it.
+    pub snapshots: Snapshots,
+}
+
+/// One copy of the Raft log.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LogCopy {
+    pub name: String,
+    /// Its `raft.db`.
+    pub path: String,
+    /// It failed and is left out until it is rebuilt.
+    pub failed: bool,
+    /// Writes it took (its generation).
+    pub writes: Option<u64>,
+    pub entries: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Snapshots {
+    pub current: Option<SnapshotInfo>,
+    pub previous: Option<SnapshotInfo>,
+}
+
+/// A verified snapshot: its file in the snapshot directory, the log index it covers, its hash.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SnapshotInfo {
+    pub file: String,
+    pub index: Option<u64>,
+    pub blake3: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -165,6 +199,7 @@ pub struct DiskStatus {
     /// The data directory's name (`azlin-data3`): what `/admin/fault` takes.
     pub label: String,
     /// The disk's id in the map, once it has one.
+    #[serde(alias = "disk")]
     pub id: Option<u32>,
     /// `new`, `burn-in`, `in`, `draining`, `out` (the map's state, or the overlay's).
     pub state: String,
@@ -178,6 +213,10 @@ pub struct DiskStatus {
     pub shards: u64,
     /// Why the disk takes no shards (no valid burn-in marker of this node); None when it does.
     pub burnin: Option<String>,
+    /// Shards written to it since the node started.
+    pub puts: u64,
+    /// It refused a write for space.
+    pub full: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -232,21 +271,115 @@ impl StoreStatus {
     }
 }
 
-/// The node's v1 store status; none when it runs the block store or does not answer. The PG
-/// engine's own report fills the PG counts and the repair figures, so its scenarios run before
-/// the rest of the status exists.
+/// The node's v1 store status; none when it runs the block store or does not answer. Each
+/// part comes from the report that has it, so a phase's scenarios run as soon as its part exists.
 pub async fn status(n: &DevNode) -> Option<StoreStatus> {
-    let v = admin_json(n, "/admin/status").await;
-    let st: Option<StoreStatus> = v
-        .get("store_v1")
-        .and_then(|s| serde_json::from_value(s.clone()).ok());
-    match (st, pg_health(n).await) {
-        (st, Some(h)) => {
-            let mut st = st.unwrap_or_default();
-            with_pg_health(&mut st, &h, azinit::util::now());
-            Some(st)
+    let all = admin_json(n, "/admin/status").await;
+    let v1 = all.get("store_v1").filter(|v| v.is_object());
+    let pg = pg_health(n).await;
+    if v1.is_none() && pg.is_none() {
+        return None;
+    }
+    let mut st = v1.map(from_store_v1).unwrap_or_default();
+    if let Some(h) = &pg {
+        with_pg_health(&mut st, h, azinit::util::now());
+    }
+    let life = admin_json(n, "/admin/disks/life").await;
+    let rows: Vec<DiskRow> = life
+        .get("disks")
+        .and_then(|d| serde_json::from_value(d.clone()).ok())
+        .unwrap_or_default();
+    let usage = admin_json(n, "/admin/disks").await;
+    with_disks(&mut st, &rows, &usage["disks"]);
+    Some(st)
+}
+
+/// One field of a report, its default when it is missing or has another shape, so one changed
+/// field does not hide the others.
+fn field<T: serde::de::DeserializeOwned + Default>(v: &Value, key: &str) -> T {
+    v.get(key)
+        .cloned()
+        .and_then(|x| serde_json::from_value(x).ok())
+        .unwrap_or_default()
+}
+
+fn add_feature(st: &mut StoreStatus, f: &str) {
+    if !st.has(f) {
+        st.features.push(f.to_string());
+    }
+}
+
+/// The `store_v1` object, field by field. Placed storage that is on stands for the shard store,
+/// mode (b) and its sessions; a mirrored log or a verified snapshot for the metadata
+/// protections.
+pub fn from_store_v1(v: &Value) -> StoreStatus {
+    let mut st = StoreStatus {
+        features: field(v, "features"),
+        map_epoch: v["map_epoch"].as_u64().unwrap_or(0),
+        pgs: field(v, "pgs"),
+        disks: v["disks"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|d| serde_json::from_value(d.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        repair: field(v, "repair"),
+        offsite: field(v, "offsite"),
+        meta: field(v, "meta"),
+    };
+    if v["placed"].as_bool().unwrap_or(false) {
+        for f in [feature::RECEIPTS, feature::INGEST, feature::SESSIONS] {
+            add_feature(&mut st, f);
         }
-        (st, None) => st,
+    }
+    if st.meta.mirror.is_some() {
+        add_feature(&mut st, feature::META_SSD);
+    }
+    if !st.meta.copies.is_empty() || st.meta.snapshots.current.is_some() {
+        add_feature(&mut st, feature::META_PROTECT);
+    }
+    st
+}
+
+/// Each disk's shards and state from the disk monitor's rows, its usage from `/admin/disks`; a
+/// monitor that reports rows stands for the disk lifecycle.
+pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
+    for row in rows {
+        let at = match st.disks.iter().position(|d| d.label == row.label) {
+            Some(i) => i,
+            None => {
+                st.disks.push(DiskStatus {
+                    label: row.label.clone(),
+                    ..Default::default()
+                });
+                st.disks.len() - 1
+            }
+        };
+        if let Some(d) = st.disks.get_mut(at) {
+            if d.id.is_none() {
+                d.id = row.map_disk;
+            }
+            if let Some(live) = row.live {
+                d.shards = live;
+            }
+            d.state = match row.map_state {
+                Some(s) => s.as_str().to_string(),
+                None => row.lifecycle.as_str().to_string(),
+            };
+        }
+    }
+    for u in usage.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let label = u["label"].as_str().unwrap_or_default();
+        if let Some(d) = st.disks.iter_mut().find(|d| d.label == label) {
+            d.used = u["used"].as_u64().unwrap_or(d.used);
+            d.total = u["total"].as_u64().unwrap_or(d.total);
+            d.failed |= u["failed"].as_bool().unwrap_or(false);
+        }
+    }
+    if !rows.is_empty() {
+        add_feature(st, feature::LIFECYCLE);
     }
 }
 
@@ -291,9 +424,7 @@ pub fn with_pg_health(st: &mut StoreStatus, h: &PgHealth, now: i64) {
         st.map_epoch = e;
     }
     for f in [feature::REPAIR, feature::SCRUB, feature::CHECK] {
-        if !st.has(f) {
-            st.features.push(f.to_string());
-        }
+        add_feature(st, f);
     }
 }
 
@@ -532,6 +663,69 @@ pub async fn expect_no_page(dev: &DevView) -> Result<String, String> {
 mod tests {
     use super::*;
     use azlin_proto::pghealth::Priority;
+
+    /// The node's reports as the phases write them make one status: the shard store's disks
+    /// with their ids, puts and burn-in verdicts, the metadata files, the features they stand
+    /// for, and the monitor's live shards and states with the disks' usage.
+    #[test]
+    fn the_reports_of_the_phases_make_one_status() {
+        let v1 = json!({
+            "map_epoch": 4,
+            "placed": true,
+            "disks": [
+                {"disk": 1, "label": "azlin-data1", "failed": false, "full": false, "puts": 9,
+                 "opened": "clean", "read": {"queued": 0}, "burnin": null},
+                {"disk": 2, "label": "azlin-data2", "puts": 0, "burnin": "no burn-in marker"}
+            ],
+            "meta": {
+                "primary": "/m",
+                "mirror": "/d1/meta",
+                "copies": [{"name": "ssd", "path": "/m/raft.db", "failed": false, "writes": 3, "entries": 10}],
+                "snapshots": {"current": {"file": "snap-1", "index": 7, "blake3": "ab"}, "previous": null}
+            }
+        });
+        let mut st = from_store_v1(&v1);
+        assert_eq!(st.map_epoch, 4);
+        assert_eq!(st.disks.len(), 2);
+        assert_eq!((st.disks[0].id, st.disks[0].puts), (Some(1), 9));
+        assert_eq!(st.disks[1].burnin.as_deref(), Some("no burn-in marker"));
+        assert_eq!(st.meta.copies[0].path, "/m/raft.db");
+        assert_eq!(
+            st.meta.snapshots.current.as_ref().map(|c| c.file.as_str()),
+            Some("snap-1")
+        );
+        for f in [
+            feature::RECEIPTS,
+            feature::INGEST,
+            feature::SESSIONS,
+            feature::META_SSD,
+            feature::META_PROTECT,
+        ] {
+            assert!(st.has(f), "{f}");
+        }
+        assert!(!st.has(feature::LIFECYCLE));
+        let rows: Vec<DiskRow> = serde_json::from_value(json!([
+            {"node_id": 1, "tag": "t1", "label": "azlin-data1", "dev": "/x", "lifecycle": "serving",
+             "map_disk": 1, "map_state": "in", "live": 40, "updated_at": 5},
+            {"node_id": 1, "tag": "t3", "label": "azlin-data3", "dev": "/y", "lifecycle": "untested",
+             "updated_at": 5}
+        ]))
+        .unwrap();
+        let usage = json!([{"label": "azlin-data1", "used": 10, "total": 100, "failed": false}]);
+        with_disks(&mut st, &rows, &usage);
+        let d1 = st.disk("azlin-data1").unwrap();
+        assert_eq!(
+            (d1.shards, d1.state.as_str(), d1.used, d1.total),
+            (40, "in", 10, 100)
+        );
+        let d3 = st.disk("azlin-data3").unwrap();
+        assert_eq!((d3.state.as_str(), d3.id), ("untested", None));
+        assert!(st.has(feature::LIFECYCLE));
+        // a field of another shape leaves the rest
+        let odd =
+            from_store_v1(&json!({"map_epoch": null, "meta": 7, "disks": [1, {"label": "a"}]}));
+        assert_eq!((odd.map_epoch, odd.disks.len()), (0, 1));
+    }
 
     /// The PG engine's report becomes the counts and figures the scenarios read: PGs below 4 of 6
     /// are lost, and PGs at 4 or below count as over the hour once the oldest went past it.

@@ -310,15 +310,19 @@ Alerts the scenarios expect: `disk-failed`, `chunks-lost`, `dc-loss`, `map-refus
 
 ## 8. What the tests expect from the store's phases
 
-- `/admin/status` -> `store_v1`: `features` (`placement`, `receipts`, `ingest`, `sessions`, `offsite`,
-  `meta_ssd`, `meta_protect`, `turso_export`, `repair`, `scrub`, `check`, `lifecycle`, `gc`, `mode_a`,
-  `multi_server`), `map_epoch`, `pgs` (`"6"`, `"5"`, `"4"`, `"lost"`), `disks` (`label`, `id`,
-  `state`, `used`, `total`, `failed`, `index_digest`, `shards`, `burnin`), `repair` (`queued`, `bytes_left`,
-  `running`, `bytes_per_sec`, `bytes_moved`, `pgs_at_4_over_1h`), `offsite` (`lag_secs`,
-  `last_error`, `copied_objects`, `target`), `meta` (`primary`, `copies`, `snapshots`). A node with a
-  usable signed map (`cluster_map.usable`) counts as having placement before it reports `store_v1`.
-  The PG engine's `/admin/pg/status` (a `PgHealth` under a map) fills `pgs` and `repair` and counts
-  as `repair`, `scrub` and `check`.
+- The store status the tests read is put together from the node's reports, each part from the
+  phase that has it: `store_v1` in `/admin/status` (`map_epoch`, `placed`, `disks` as the shard
+  store's stats with `disk`, `label`, `failed`, `full`, `puts`, `burnin`, and `meta` with
+  `primary`, `mirror`, the log's `copies` and the verified `snapshots`), `/admin/pg/status` (PG
+  counts, repair figures), `/admin/disks/life` (each disk's live shards, map state and life),
+  `/admin/disks` (each disk's used and total bytes). Each field is read on its own, so one that
+  changes shape does not hide the rest. The features follow from the reports: placed storage on
+  stands for `receipts`, `ingest` and `sessions`; a mirror for `meta_ssd`; log copies or a
+  snapshot for `meta_protect`; the PG engine's report for `repair`, `scrub` and `check`; the disk
+  monitor's rows for `lifecycle`; a usable signed map for `placement`. Still contracts: a
+  per-disk `index_digest` (the BLAKE3 of the index's canonical dump), `pgs_at_4_over_1h` beyond
+  the engine's report, `offsite` (`lag_secs`, `last_error`, `copied_objects`, `target`), and
+  `features` for `offsite`, `turso_export`, `gc`, `mode_a`, `multi_server`.
 - The PG engine's admin endpoints, as they are: `POST /admin/pg/repair {"action": "now" | "pause" |
   "resume", "for_secs"}`, `POST /admin/pg/scrub {"disk": id, "deep": bool}`, `POST /admin/pg/check
   {"sample": 16384, "deep": true}` (a `NodeCheck`: the chunk checks with `shards[].state` = ok /

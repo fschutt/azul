@@ -2220,11 +2220,16 @@ async fn meta_damage(r: &Run<'_>, suite: &mut Suite, how: MetaDamage) {
                     smash(&log, 0.8, 64)
                 }
                 MetaDamage::Snapshot => {
-                    let snap = meta
+                    let file = meta
                         .snapshots
-                        .first()
-                        .map(PathBuf::from)
+                        .current
+                        .as_ref()
+                        .map(|c| c.file.clone())
                         .ok_or("the node reports no snapshot")?;
+                    let snap = find_files(&primary, &file)
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| format!("no {file} under {}", primary.display()))?;
                     if *round == "corrupt" {
                         smash(&snap, 0.5, 4096)
                     } else {
@@ -2270,6 +2275,22 @@ async fn meta_damage(r: &Run<'_>, suite: &mut Suite, how: MetaDamage) {
     events(r, suite).await;
 }
 
+/// The shard index of the disk `label` at `dir`: `index.db` on the disk itself, or `disk-<id>.db`
+/// in the SSD's index directory beside the metadata directory.
+fn index_files(st: &sv::StoreStatus, dir: &Path, label: &str) -> Vec<PathBuf> {
+    let on_disk = find_files(dir, "index.db");
+    if !on_disk.is_empty() {
+        return on_disk;
+    }
+    let (Some(id), Some(ssd)) = (
+        st.disk(label).and_then(|d| d.id),
+        Path::new(&st.meta.primary).parent(),
+    ) else {
+        return Vec::new();
+    };
+    find_files(&ssd.join("index"), &format!("disk-{id}.db"))
+}
+
 async fn disk_index(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 30, 1024 * 1024 + 5).await;
     let disks = r.pick(2);
@@ -2287,8 +2308,8 @@ async fn disk_index(r: &Run<'_>, suite: &mut Suite) {
                     if i == 0 { "overwritten" } else { "deleted" }
                 ),
                 || async {
-                    let files = find_files(&dir, "index.db");
-                    let file = files.first().ok_or("no index.db on the disk")?;
+                    let files = index_files(&before, &dir, label);
+                    let file = files.first().ok_or("no index of the disk")?;
                     if i == 0 {
                         smash(file, 0.5, 8192)
                     } else {
@@ -3358,8 +3379,8 @@ async fn no_marker(r: &Run<'_>, suite: &mut Suite) {
     finish(r, suite, load, expect_of(0, 6)).await;
 }
 
-/// The node reports `label` as taking no shards for a reason naming `why`, and under load no new
-/// shard lands on it.
+/// The node reports `label` as taking no shards for a reason naming `why`, and under load no
+/// shard is written to it.
 async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
     let mut before = 0u64;
     suite
@@ -3369,7 +3390,7 @@ async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
                 let st = r.status().await;
                 let disk = st.disk(label);
                 if let Some(reason) = disk.and_then(|d| d.burnin.clone()) {
-                    before = disk.map(|d| d.shards).unwrap_or(0);
+                    before = disk.map(|d| d.puts).unwrap_or(0);
                     return if reason.contains(why) {
                         Ok(reason)
                     } else {
@@ -3386,7 +3407,7 @@ async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
     tokio::time::sleep(r.cx.hold(10)).await;
     suite
         .run(&format!("no new shard lands on {label}"), || async {
-            let now = r.status().await.disk(label).map(|d| d.shards).unwrap_or(0);
+            let now = r.status().await.disk(label).map(|d| d.puts).unwrap_or(0);
             if now <= before {
                 Ok(format!("{before} -> {now}"))
             } else {
@@ -3679,7 +3700,7 @@ async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
                 std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
             }
             for m in std::iter::once(&meta.primary)
-                .chain(&meta.copies)
+                .chain(meta.mirror.as_ref())
                 .filter(|m| !m.is_empty())
             {
                 let p = Path::new(m);
