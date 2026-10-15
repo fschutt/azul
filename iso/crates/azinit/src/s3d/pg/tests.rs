@@ -639,3 +639,28 @@ async fn a_group_that_only_looks_short_does_not_go_before_a_real_five_of_six() {
     let first = r.tasks.first().map(|t| (t.pg, t.priority));
     assert_eq!(first, Some((real.pg, Priority::Degraded)), "{:?}", r.tasks);
 }
+
+/// A pass heals one priority at a time: no group at 5 of 6 starts while a group at 4 of 6 is
+/// still being healed, so the critical rebuilds never share the disks' background time with
+/// lesser ones. Within a priority the groups keep their order (most bytes at risk first).
+#[test]
+fn a_pass_heals_one_priority_at_a_time() {
+    let t = |pg: u32, priority: Priority| Task {
+        pg,
+        priority,
+        bytes_at_risk: 1,
+    };
+    let tasks = vec![
+        t(1, Priority::Lost),
+        t(2, Priority::Critical),
+        t(3, Priority::Critical),
+        t(4, Priority::Degraded),
+        t(5, Priority::Backfill),
+        t(6, Priority::Backfill),
+    ];
+    assert_eq!(
+        by_priority(&tasks),
+        vec![vec![1], vec![2, 3], vec![4], vec![5, 6]]
+    );
+    assert!(by_priority(&[]).is_empty());
+}
