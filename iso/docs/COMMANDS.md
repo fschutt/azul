@@ -2912,8 +2912,8 @@ Options:
   --effective D [--announce D] [--tiers ..] [--note ..]`, `prices draft seed|compute|set|delete`,
   `prices competitors seed|apply --file F`: actions (`--dry-run` plans, `--yes` runs; signing asks
   for the operator's key from the keychain, `azctl map key init` makes it).
-- `prices report [--out FILE] [--params FILE] [--offline]`: the offline page with the charts and
-  tables (`planning/research/pricing-compare.html`).
+- `prices report [--out FILE] [--params FILE] [--offline]`: the pricing explorer
+  (`planning/research/pricing-explorer.html`) with this environment's data.
 
 #### `azctl prices show`
 

@@ -340,7 +340,7 @@ pub enum Cmd {
     },
     /// Price ladders: the active one and every signed version, drafts, the plan, apply (signed
     /// with the operator's key, for new customers), a change for existing customers with its
-    /// notice, the competitor table, the ladder function, the offline report.
+    /// notice, the competitor table, the ladder function, the pricing explorer.
     Prices {
         #[command(subcommand)]
         cmd: PricesCmd,
@@ -1219,7 +1219,8 @@ pub enum PricesCmd {
         #[command(subcommand)]
         cmd: CompetitorsCmd,
     },
-    /// Write the offline comparison page (HTML with inline charts, no network).
+    /// Write the pricing explorer (one HTML page, no network) with this environment's competitor
+    /// table, ladders and running costs.
     Report {
         #[arg(long)]
         out: Option<std::path::PathBuf>,

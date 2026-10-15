@@ -163,7 +163,7 @@ azctl prices plan default --from 2026-11-01       # what changes for new custome
 azctl prices apply default --from 2026-11-01 --dry-run   # then --yes: signed as the next version
 azctl secrets push token-server                   # when apply made issuer keys for new tiers
 azctl prices schedule --from-version 1 --to-version 2 --effective 2027-01-15 --dry-run
-azctl prices report --out planning/research/pricing-compare.html
+azctl prices report --out planning/research/pricing-explorer.html
 ```
 
 AzCtl's Prices page does the same: the ladder with each tier's capacity state, the drafts with their

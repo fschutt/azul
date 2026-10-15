@@ -1,8 +1,9 @@
-//! The Prices page's charts and the offline comparison report, as plain SVG and HTML strings.
+//! The Prices page's charts as plain SVG strings, and the pricing explorer that `azctl prices
+//! report` writes.
 //!
-//! One generator serves both: AzCtl draws each chart's SVG as an image (light or dark, as its
-//! mode is), and `azctl prices report` writes them inline into one HTML page with both variants,
-//! switched by `prefers-color-scheme`. No script, no font, no link: the page opens offline.
+//! AzCtl draws each chart's SVG as an image (light or dark, as its mode is). The report is the
+//! interactive explorer page (planning/research/pricing-explorer.html) with its data block
+//! filled from this environment.
 //!
 //! Colors follow the entity, never its rank: our computed ladder is always slot 1, each known
 //! provider has its own slot, the signed ladder and two drafts the last ones. The palette is the
@@ -901,235 +902,107 @@ pub fn charts(
     out
 }
 
-const STYLE: &str = r#"
-:root { color-scheme: light dark; }
-body { margin: 0; padding: 24px; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  background: #f9f9f7; color: #0b0b0b; line-height: 1.45; }
-h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 28px 0 8px; }
-p, li { max-width: 860px; color: #52514e; }
-table { border-collapse: collapse; margin: 8px 0 16px; font-size: 13px; }
-th, td { padding: 4px 10px; border-bottom: 1px solid #e1e0d9; text-align: right; font-variant-numeric: tabular-nums; }
-th:first-child, td:first-child { text-align: left; }
-.chart { margin: 12px 0; } .dark { display: none; }
-.loss { color: #b02d2d; }
-.tiles { display: flex; gap: 12px; flex-wrap: wrap; }
-.tile { background: #fcfcfb; border: 1px solid rgba(11,11,11,0.10); border-radius: 8px; padding: 10px 14px; min-width: 150px; }
-.tile .label { font-size: 12px; color: #52514e; } .tile .value { font-size: 20px; font-weight: 600; }
-@media (prefers-color-scheme: dark) {
-  body { background: #0d0d0d; color: #ffffff; } p, li { color: #c3c2b7; }
-  th, td { border-bottom-color: #2c2c2a; } .light { display: none; } .dark { display: block; }
-  .loss { color: #e66767; }
-  .tile { background: #1a1a19; border-color: rgba(255,255,255,0.10); } .tile .label { color: #c3c2b7; }
-}
-"#;
+/// The pricing explorer page (planning/research/pricing-explorer.html) is the report: one chart
+/// with its controls, the ladder function computed live, per-tier margins, profit by customers.
+/// The report keeps the page and replaces only its data block.
+const EXPLORER: &str = include_str!("../../../../../planning/research/pricing-explorer.html");
+/// The opening of the page's data block; the block ends at the next `</script>`.
+const DATA_OPEN: &str = r#"<script id="data" type="application/json">"#;
 
-fn chart_html(out: &mut String, c: &Chart) {
-    let _ = write!(
-        out,
-        r#"<figure class="chart"><div class="light">{}</div><div class="dark">{}</div></figure>"#,
-        c.svg.replace(r#"xmlns="http://www.w3.org/2000/svg" "#, ""),
-        c.svg_dark
-            .replace(r#"xmlns="http://www.w3.org/2000/svg" "#, "")
-    );
+/// Euros from cents, as the page's data writes prices.
+fn euros(cents: i64) -> serde_json::Value {
+    serde_json::json!((cents as f64) / 100.0)
 }
 
-fn cell_money(cents: i64) -> String {
-    if cents < 0 {
-        format!(r#"<td class="loss">{}</td>"#, money(cents))
-    } else {
-        format!("<td>{}</td>", money(cents))
-    }
+/// The rows of `l` as the page reads ladders: `[gb, monthly, yearly]` in euros, monthly null for a
+/// yearly-only tier.
+fn ladder_rows(l: &Ladder) -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = l
+        .tiers
+        .iter()
+        .filter_map(|t| {
+            let p = t.price(&l.currency)?;
+            let gb = t.quota_bytes / 1_000_000_000;
+            let month = if t.yearly_only {
+                serde_json::Value::Null
+            } else {
+                euros(p.month_cents)
+            };
+            Some(serde_json::json!([gb, month, euros(p.year_cents)]))
+        })
+        .collect();
+    serde_json::Value::Array(rows)
 }
 
-/// The offline comparison page: the charts, the tiers against the cheapest competitor, the
-/// margins, the worst case per stage, the what-if, the competitor table with its sources, and
-/// the drafts.
-pub fn report_html(
-    doc: &ComputeDoc,
+/// The explorer with the real data: the signed competitor table, the drafts and the active
+/// ladder (under `active`, shown with `?ladder=active`), and the running costs of the cost model;
+/// the page's other assumptions (colocation, the customer mix, the function's sizes) stay as the
+/// page has them. Fails when the page has no data block.
+pub fn explorer_html(
+    competitors: &Competitors,
     drafts: &[(String, Ladder)],
     active: Option<&Ladder>,
-    now: i64,
-) -> String {
-    let mut out = String::from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">");
-    let _ = write!(
-        out,
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Azlin prices against the competitors</title><style>{STYLE}</style></head><body>"
-    );
-    let _ = write!(
-        out,
-        "<h1>Azlin prices against the competitors</h1><p>Written by <code>azctl prices report</code> on {} from the ladder function (no loss at {} % fill, a stored TB at EUR {} a month), competitor table version {}{}. Prices include 19 % VAT. Customers buy fixed tiers only; the curve between them is the function the tiers are taken from.</p>",
-        azlin_proto::time::ymd(now),
-        doc.params.fill_floor_permille / 10,
-        money(i64::from(doc.params.cost_cents_per_tb_month)),
-        doc.competitors.version,
-        if doc.competitors_signed { "" } else { " (the seed table, not signed yet)" }
-    );
-    let charts = charts(doc, drafts, active);
-    out.push_str("<h2>Price against size</h2>");
-    for c in charts.iter().filter(|c| c.id.starts_with("price-")) {
-        chart_html(&mut out, c);
-    }
-    out.push_str("<h2>Price per TB-month against size</h2>");
-    for c in charts.iter().filter(|c| c.id.starts_with("per-tb")) {
-        chart_html(&mut out, c);
-    }
-    out.push_str("<h2>The tiers against the cheapest competitor</h2><table><tr><th>tier</th><th>month</th><th>cheapest elsewhere, month</th><th>year</th><th>cheapest elsewhere, year</th><th>floor month / year</th></tr>");
-    for r in &doc.tiers {
-        let near = |c: &Option<ladder::CompetitorPrice>| {
-            c.as_ref().map_or("-".to_string(), |c| {
-                format!("{} {} {}", esc(&c.provider), esc(&c.plan), money(c.cents))
+    model: &azlin_tax::costmodel::Model,
+) -> Result<String, String> {
+    let start = EXPLORER
+        .find(DATA_OPEN)
+        .ok_or("the explorer page has no data block")?
+        + DATA_OPEN.len();
+    let len = EXPLORER
+        .get(start..)
+        .and_then(|rest| rest.find("</script>"))
+        .ok_or("the explorer's data block does not end")?;
+    let block = EXPLORER.get(start..start + len).unwrap_or_default();
+    let mut data: serde_json::Value =
+        serde_json::from_str(block).map_err(|e| format!("the explorer's data block: {e}"))?;
+    let plans: Vec<serde_json::Value> = competitors
+        .plans
+        .iter()
+        .map(|p| {
+            serde_json::json!({
+                "provider": p.provider,
+                "plan": p.plan,
+                "gb": p.size_gb,
+                "m": p.month_cents.map(euros),
+                "y": p.year_cents.map(euros),
             })
-        };
-        let _ = write!(
-            out,
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{} / {}</td></tr>",
-            ladder::size_id(r.size_gb),
-            money(r.month_cents),
-            near(&r.competitor_month),
-            money(r.year_cents),
-            near(&r.competitor_year),
-            money(r.floor_month_cents),
-            money(r.floor_year_cents)
-        );
-    }
-    out.push_str("</table>");
-    out.push_str("<h2>Margins by fill and stage</h2><p>The margin of one customer a month after VAT, card fees (1.5 % + 0.25 a charge), support and storage at the stage's cost per stored TB. Below zero the tier loses money.</p>");
-    for c in charts.iter().filter(|c| c.id.starts_with("margins-")) {
-        chart_html(&mut out, c);
-    }
-    out.push_str("<table><tr><th>tier</th><th>stage</th>");
-    for f in super::prices::FILLS {
-        let _ = write!(
-            out,
-            "<th>{} %, month</th><th>{} %, year</th>",
-            f / 10,
-            f / 10
-        );
-    }
-    out.push_str("</tr>");
-    for m in &doc.margins {
-        for s in &m.stages {
-            let _ = write!(out, "<tr><td>{}</td><td>{}</td>", m.tier, esc(&s.stage));
-            for f in &s.fills {
-                out.push_str(
-                    &f.month
-                        .map_or("<td>-</td>".to_string(), |x| cell_money(x.cents_month)),
-                );
-                out.push_str(&cell_money(f.year.cents_month));
-            }
-            out.push_str("</tr>");
+        })
+        .collect();
+    let mut providers: Vec<&str> = Vec::new();
+    for p in &competitors.plans {
+        if !providers.contains(&p.provider.as_str()) {
+            providers.push(&p.provider);
         }
     }
-    out.push_str("</table>");
-    out.push_str("<h2>The worst case: the capacity sold out at 100 % fill</h2><table><tr><th>stage</th><th>usable</th><th>the worst tier</th><th>per customer, month</th><th>per TB, month</th><th>sold out, month</th></tr>");
-    for w in &doc.worst {
-        match &w.worst {
-            Some(e) => {
-                let _ = write!(
-                    out,
-                    "<tr><td>{} {}</td><td>{} TB</td><td>{} ({})</td>{}{}{}</tr>",
-                    esc(&w.stage),
-                    esc(&w.label),
-                    w.usable_tb,
-                    ladder::size_id(e.size_gb),
-                    e.period.as_str(),
-                    cell_money(e.cents_month),
-                    cell_money(e.per_tb_cents_month),
-                    cell_money(e.sold_out_cents_month)
-                );
-            }
-            None => {
-                let _ = write!(
-                    out,
-                    "<tr><td>{}</td><td colspan=\"5\">-</td></tr>",
-                    esc(&w.stage)
-                );
-            }
-        }
+    let mut ladders = serde_json::Map::new();
+    for (name, l) in drafts {
+        ladders.insert(name.clone(), ladder_rows(l));
     }
-    out.push_str("</table>");
-    let s = &doc.scenario_input;
-    let _ = write!(
-        out,
-        "<h2>What if</h2><p>{} customers, {} % paying yearly, {} % average fill; the mix: {}. The infrastructure is the stage's servers, EUR {} of other fixed costs and the off-site copy of what is stored.</p><table><tr><th>stage</th><th>revenue</th><th>fees</th><th>support</th><th>infrastructure</th><th>profit</th><th>customers when sold out</th><th>profit sold out, 100 % fill</th></tr>",
-        s.customers,
-        s.yearly_permille / 10,
-        s.fill_permille / 10,
-        s.mix
-            .iter()
-            .map(|m| format!("{} {:.1} %", ladder::size_id(m.size_gb), f64::from(m.permille) / 10.0))
-            .collect::<Vec<_>>()
-            .join(", "),
-        money(ladder::OTHER_FIXED_CENTS_MONTH)
-    );
-    for sc in &doc.scenarios {
-        let r = &sc.result;
-        let _ = write!(
-            out,
-            "<tr><td>{} {}</td>{}{}{}{}{}<td>{}</td>{}</tr>",
-            esc(&sc.stage),
-            esc(&sc.label),
-            cell_money(r.revenue_cents_month),
-            cell_money(-r.fees_cents_month),
-            cell_money(-r.support_cents_month),
-            cell_money(-r.infra_cents_month),
-            cell_money(r.profit_cents_month),
-            r.sold_out_customers,
-            cell_money(r.sold_out_profit_cents_month)
-        );
+    if let Some(l) = active {
+        ladders.insert("active".into(), ladder_rows(l));
     }
-    out.push_str("</table>");
-    out.push_str("<h2>The competitor table</h2><table><tr><th>provider</th><th>plan</th><th>size</th><th>month</th><th>year</th><th>read</th><th>source</th></tr>");
-    for p in &doc.competitors.plans {
-        let _ = write!(
-            out,
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            esc(&p.provider),
-            esc(&p.plan),
-            size_label(f64::from(p.size_gb)),
-            p.month_cents.map_or("-".into(), money),
-            p.year_cents.map_or("-".into(), money),
-            esc(&p.read_on),
-            esc(&p.source)
-        );
-    }
-    out.push_str("</table>");
-    if !drafts.is_empty() || active.is_some() {
-        out.push_str("<h2>Our fixed ladders</h2><table><tr><th>ladder</th>");
-        let mut ids: Vec<(u64, String)> = drafts
-            .iter()
-            .map(|(_, l)| l)
-            .chain(active)
-            .flat_map(|l| l.tiers.iter().map(|t| (t.size_gb(), t.id.clone())))
-            .collect();
-        ids.sort();
-        ids.dedup();
-        for (_, id) in &ids {
-            let _ = write!(out, "<th>{id}</th>");
-        }
-        out.push_str("</tr>");
-        let named: Vec<(String, &Ladder)> = active
-            .map(|a| (format!("signed v{}", a.version), a))
-            .into_iter()
-            .chain(drafts.iter().map(|(n, l)| (format!("draft {n}"), l)))
-            .collect();
-        for (name, l) in named {
-            let _ = write!(out, "<tr><td>{}</td>", esc(&name));
-            for (_, id) in &ids {
-                let cell = l.tier(id).and_then(|t| {
-                    let p = t.price(&l.currency)?;
-                    Some(if t.yearly_only {
-                        format!("- / {}", money(p.year_cents))
-                    } else {
-                        format!("{} / {}", money(p.month_cents), money(p.year_cents))
-                    })
-                });
-                let _ = write!(out, "<td>{}</td>", cell.unwrap_or_else(|| "-".into()));
-            }
-            out.push_str("</tr>");
-        }
-        out.push_str("</table><p>Each cell: a month / a year.</p>");
-    }
-    out.push_str("</body></html>\n");
-    out
+    let sum = |items: &[azlin_tax::costmodel::Item]| -> serde_json::Value {
+        euros(items.iter().map(|i| i.cents).sum())
+    };
+    data["read_on"] = serde_json::json!(competitors.read_on);
+    data["competitors"] = serde_json::Value::Array(plans);
+    data["providers"] = serde_json::json!(providers);
+    data["ladders"] = serde_json::Value::Object(ladders);
+    let a = &mut data["assumptions"];
+    a["rent_monthly"] = sum(&model.per_server);
+    a["rent_sellable_tb"] = serde_json::json!(model.tb_per_server);
+    a["copy_per_tb"] = sum(&model.per_tb);
+    a["support"] = sum(&model.per_customer);
+    a["fixed_monthly"] = sum(&model.monthly_fixed);
+    a["fixed_yearly"] = sum(&model.yearly);
+    let json = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
+    // a `</` inside the data would end the script element early
+    let json = json.replace("</", "<\\/");
+    let mut out = String::with_capacity(EXPLORER.len() + json.len());
+    out.push_str(EXPLORER.get(..start).unwrap_or_default());
+    out.push('\n');
+    out.push_str(&json);
+    out.push('\n');
+    out.push_str(EXPLORER.get(start + len..).unwrap_or_default());
+    Ok(out)
 }

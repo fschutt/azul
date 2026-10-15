@@ -34,7 +34,7 @@ use super::config::CtlConfig;
 use super::control::Ctl;
 use super::map;
 use super::out::{self, Action};
-pub use super::prices_charts::{report_html, Chart};
+pub use super::prices_charts::{explorer_html, Chart};
 
 /// The fills the margins are shown at, permille of the quota used.
 pub const FILLS: [u32; 4] = [300, 500, 700, 1000];
@@ -1727,7 +1727,8 @@ pub struct ReportDoc {
     pub bytes: usize,
 }
 
-/// `prices report`: the offline comparison page from the same data as the Prices page.
+/// `prices report`: the pricing explorer page with the environment's competitor table, ladders
+/// and the cost model's running costs.
 pub async fn report(
     ctl: Option<&Ctl>,
     env: &str,
@@ -1761,10 +1762,15 @@ pub async fn report(
             None,
         ),
     };
-    let html = report_html(&doc, &drafts, active.as_ref(), now());
+    // the running costs come from the cost model in finance.toml (its defaults without one)
+    let model = super::finance::load_config()
+        .map(|c| c.model)
+        .unwrap_or_default();
+    let html = explorer_html(&doc.competitors, &drafts, active.as_ref(), &model)
+        .map_err(|e| anyhow::anyhow!(e))?;
     let path: PathBuf = out_path
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("pricing-compare.html"));
+        .unwrap_or_else(|| PathBuf::from("pricing-explorer.html"));
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
