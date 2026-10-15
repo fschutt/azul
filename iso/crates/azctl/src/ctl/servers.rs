@@ -489,6 +489,15 @@ pub struct ServerDoc {
     pub disks: Vec<serde_json::Value>,
 }
 
+/// A check row's mark in text output: `ok  `, `WARN`, `FAIL`.
+pub fn mark(level: Level) -> &'static str {
+    match level {
+        Level::Green => "ok  ",
+        Level::Amber => "WARN",
+        Level::Red => "FAIL",
+    }
+}
+
 pub fn server_text(d: &ServerDoc) -> String {
     if d.waiting {
         return format!(
@@ -508,12 +517,7 @@ pub fn server_text(d: &ServerDoc) -> String {
         ));
     }
     for r in &d.check {
-        let mark = match r.level {
-            Level::Green => "ok  ",
-            Level::Amber => "WARN",
-            Level::Red => "FAIL",
-        };
-        t.push_str(&format!("  [{mark}] {}\n", r.title));
+        t.push_str(&format!("  [{}] {}\n", mark(r.level), r.title));
         if r.level != Level::Green {
             t.push_str(&format!("         {}\n         fix: {}\n", r.detail, r.fix));
         }

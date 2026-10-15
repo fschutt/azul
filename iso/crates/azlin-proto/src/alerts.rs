@@ -67,6 +67,7 @@ pub enum Class {
     DcLoss,
     RepairStuck,
     ChunksLost,
+    PgAtRisk,
     MapRefused,
     DiskFailed,
     ControlStale,
@@ -86,7 +87,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 31] = [
+    pub const ALL: [Class; 32] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -103,6 +104,7 @@ impl Class {
         Class::DcLoss,
         Class::RepairStuck,
         Class::ChunksLost,
+        Class::PgAtRisk,
         Class::MapRefused,
         Class::DiskFailed,
         Class::ControlStale,
@@ -228,7 +230,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 31] = [
+pub static RULES: [Rule; 32] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -433,6 +435,19 @@ pub static RULES: [Rule; 31] = [
         cleared: "",
         todo: "Data was lost: a chunk had fewer pieces left than it needs. Read the node's errors (`azctl logs --node {node} --level error`) and follow the data-loss runbook.",
         when: "the node reported a lost piece in the last 24 hours",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::PgAtRisk,
+        id: "pg-at-risk",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) has placement groups at 4 of 6 shards for more than an hour",
+        cleared: "",
+        todo: "One more failed disk in those groups loses data. Run `azctl check` and `azctl disks`: find the failed or missing disks, keep the server running, and see `azctl repair status` for the backlog (a paused repair: `azctl repair resume`).",
+        when: "the node reported a placement group at 4 of 6 shards or fewer for more than an hour in the last 24 hours",
         dedup_secs: DAY,
         clear_secs: 0,
         event: true,
@@ -858,6 +873,9 @@ pub struct NodeFacts {
     pub piece_lost_at: Option<i64>,
     /// The node's newest `map_refused` event: it refused a forged, older or forked cluster map.
     pub map_refused_at: Option<i64>,
+    /// The node's newest `pg_at_risk` event: a placement group it acts for stayed at 4 of 6
+    /// shards (or fewer) for more than an hour; the node repeats it daily while that lasts.
+    pub pg_at_risk_at: Option<i64>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// When the boot's dropped log lines last grew ([`advance_marks`]).
@@ -1186,6 +1204,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     }
     if within(n.piece_lost_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::ChunksLost));
+    }
+    if within(n.pg_at_risk_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::PgAtRisk));
     }
     if within(n.map_refused_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::MapRefused));

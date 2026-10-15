@@ -1279,6 +1279,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(repair::audit_loop(node.clone()));
     tokio::spawn(pg::run(node.clone()));
     tokio::spawn(pg::scrub_loop(node.clone()));
+    tokio::spawn(pg::compact::schedule_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
     tokio::spawn(inventory::report_loop(node.clone()));
     // the data disks' life: cut-off burn-ins resume, every disk is watched, records reach Turso

@@ -153,6 +153,15 @@ impl ScrubState {
             .insert(disk, s);
     }
 
+    /// A job read and checked every shard of `disk` (a compaction): that counts as a deep run.
+    pub fn deep_done(&self, disk: DiskId, shard_dir: &Path, now: i64) {
+        let mut s = self.get(disk, shard_dir);
+        s.deep_started_at = None;
+        s.deep_volume = 0;
+        s.deep_done_at = Some(now);
+        self.put(disk, shard_dir, s);
+    }
+
     /// The operator asks for a deep run (or a new light round) on `disk`.
     pub fn request(&self, disk: DiskId, deep: bool) {
         let mut r = self.requested.lock().unwrap_or_else(|p| p.into_inner());

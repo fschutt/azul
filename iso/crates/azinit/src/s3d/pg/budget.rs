@@ -68,6 +68,11 @@ impl Budgets {
         self.share.store(share, Ordering::Relaxed);
     }
 
+    /// Users are active: background work gets half the disks' time.
+    pub fn active(&self) -> bool {
+        self.share.load(Ordering::Relaxed) == ACTIVE_SHARE_PERMILLE
+    }
+
     fn now_us(&self) -> u64 {
         u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
