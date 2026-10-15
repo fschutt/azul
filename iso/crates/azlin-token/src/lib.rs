@@ -1055,6 +1055,10 @@ mod schema_tests;
 pub(crate) mod price_tests;
 
 #[cfg(test)]
+#[path = "tests/provider_tests.rs"]
+mod provider_tests;
+
+#[cfg(test)]
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
