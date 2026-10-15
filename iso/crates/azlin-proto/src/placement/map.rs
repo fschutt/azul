@@ -445,6 +445,21 @@ impl ClusterMap {
         self.disks.iter_mut().find(|k| k.id == id)
     }
 
+    /// The map as a node acts on it while its disk monitor advises draining `disks`: those of
+    /// them that are In count as Draining (their positions move to new homes, they keep serving
+    /// reads until emptied). The signed map is not changed; the operator's `disk state` makes
+    /// it lasting.
+    #[must_use]
+    pub fn with_draining(&self, disks: &BTreeSet<DiskId>) -> ClusterMap {
+        let mut m = self.clone();
+        for k in m.disks.iter_mut() {
+            if k.state == DiskState::In && disks.contains(&k.id) {
+                k.state = DiskState::Draining;
+            }
+        }
+        m
+    }
+
     /// The datacenter a disk is in.
     pub fn dc_of_disk(&self, id: DiskId) -> Option<DcId> {
         let k = self.disk(id)?;

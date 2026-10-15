@@ -23,7 +23,7 @@
     )
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,7 +32,7 @@ use std::time::Duration;
 use azlin_proto::ingest::{bucket_id, AckRefusal};
 use azlin_proto::node_toml::MetaToml;
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
-use azlin_proto::placement::map::{ClusterMap, DiskState};
+use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState};
 use azlin_proto::raft::{
     ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, RaftRequest, RaftResponse, SESSION_SECS,
 };
@@ -217,10 +217,14 @@ pub struct MapCache {
     view: Mutex<Option<PreparedView>>,
     /// When the last out-of-cycle poll was asked for (unix seconds).
     asked: AtomicI64,
+    /// This server's disks its disk monitor advises draining: new shards are placed as if the
+    /// map said they were draining (the PG engine moves their old ones away).
+    draining: Mutex<BTreeSet<DiskId>>,
 }
 
-/// A prepared map and what it was built for: the epoch, the out set, the skip set.
-type PreparedView = (u64, OutSet, OutSet, Arc<Placed>);
+/// A prepared map and what it was built for: the epoch, the out set, the skip set, the disks
+/// advised to drain.
+type PreparedView = (u64, OutSet, OutSet, BTreeSet<DiskId>, Arc<Placed>);
 
 impl MapCache {
     pub fn new(state: Arc<MapState>, control: Option<Arc<Control>>) -> MapCache {
@@ -230,12 +234,18 @@ impl MapCache {
             overlay: Mutex::new(Vec::new()),
             view: Mutex::new(None),
             asked: AtomicI64::new(0),
+            draining: Mutex::new(BTreeSet::new()),
         }
     }
 
     /// Replaces the liveness overlay.
     pub fn set_overlay(&self, entries: Vec<(Subject, Liveness)>) {
         *self.overlay.lock().unwrap_or_else(|p| p.into_inner()) = entries;
+    }
+
+    /// Replaces the set of this server's disks advised to drain.
+    pub fn set_draining(&self, disks: BTreeSet<DiskId>) {
+        *self.draining.lock().unwrap_or_else(|p| p.into_inner()) = disks;
     }
 
     /// The overlay as last set.
@@ -259,14 +269,24 @@ impl MapCache {
                 liveness::skip_set(&cur.map, o.iter(), t),
             )
         };
+        let draining = self
+            .draining
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
         let mut v = self.view.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((epoch, o, s, p)) = v.as_ref() {
-            if *epoch == cur.map.epoch && *o == out && *s == skip {
+        if let Some((epoch, o, s, d, p)) = v.as_ref() {
+            if *epoch == cur.map.epoch && *o == out && *s == skip && *d == draining {
                 return Some(p.clone());
             }
         }
-        let p = Arc::new(Placed::with_skip(cur.map.clone(), &out, skip.clone()));
-        *v = Some((cur.map.epoch, out, skip, p.clone()));
+        let map = if draining.is_empty() {
+            cur.map.clone()
+        } else {
+            cur.map.with_draining(&draining)
+        };
+        let p = Arc::new(Placed::with_skip(map, &out, skip.clone()));
+        *v = Some((cur.map.epoch, out, skip, draining, p.clone()));
         Some(p)
     }
 }

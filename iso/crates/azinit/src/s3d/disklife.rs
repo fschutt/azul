@@ -429,6 +429,17 @@ impl DiskLife {
         e.scrub_bad = e.scrub_bad.saturating_add(n);
     }
 
+    /// The map disks of this node the monitoring rules say to drain (or take out now) and the
+    /// map still has In: the PG engine and the writers act on them as draining.
+    pub fn drain_advised(&self) -> std::collections::BTreeSet<u32> {
+        self.rows()
+            .iter()
+            .filter(|r| r.assessment.as_ref().is_some_and(|a| a.level >= Level::Drain))
+            .filter(|r| r.map_state == Some(DiskState::In))
+            .filter_map(|r| r.map_disk)
+            .collect()
+    }
+
     /// The rows of the last look.
     pub fn rows(&self) -> Vec<DiskRow> {
         self.watch

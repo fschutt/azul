@@ -56,14 +56,21 @@ fn layout(placer: &Placer) -> Vec<Option<Placement>> {
 
 impl View {
     /// The view of `map` for server `me` under the overlay `entries` at `now`; `earlier` are the
-    /// maps of the epochs before it whose groups may not have settled.
+    /// maps of the epochs before it whose groups may not have settled; `draining` the disks the
+    /// disk monitor advises draining, which count as draining in the map.
     pub fn build(
         map: Arc<ClusterMap>,
         me: ServerId,
         entries: &[(Subject, Liveness)],
         now: i64,
         earlier: &[Arc<ClusterMap>],
+        draining: &BTreeSet<DiskId>,
     ) -> View {
+        let map = if draining.is_empty() {
+            map
+        } else {
+            Arc::new(map.with_draining(draining))
+        };
         let out: OutSet = liveness::out_set(&map, entries.iter(), now);
         let skip: OutSet = liveness::skip_set(&map, entries.iter(), now);
         let placer = Placer::with_out(&map, &out);

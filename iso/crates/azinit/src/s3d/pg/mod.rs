@@ -38,7 +38,7 @@ pub mod plan;
 pub mod scrub;
 pub mod stray;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -148,6 +148,9 @@ pub struct PgEngine {
     stop: AtomicBool,
     /// Where [`STATE_FILE`] is; none in tests that keep nothing.
     state_file: Option<PathBuf>,
+    /// This server's disks the disk monitor advises draining (bad counters): the passes treat
+    /// them as draining, so their shards move away without waiting for the operator.
+    drain_advised: Mutex<BTreeSet<DiskId>>,
 }
 
 impl PgEngine {
@@ -181,7 +184,24 @@ impl PgEngine {
             rate: Mutex::new((0, 0, 0)),
             stop: AtomicBool::new(false),
             state_file,
+            drain_advised: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    /// The disks the disk monitor advises draining now (replaces the last set).
+    pub fn set_drain_advised(&self, disks: BTreeSet<DiskId>) {
+        let mut d = self.drain_advised.lock().unwrap_or_else(|p| p.into_inner());
+        if *d != disks {
+            log::warn!(target: "azlin::pg_repair", "disks advised to drain: {disks:?} (were {:?}): their shards move away", *d);
+            *d = disks;
+        }
+    }
+
+    fn drain_advised(&self) -> BTreeSet<DiskId> {
+        self.drain_advised
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// An engine for tests: no file, no budgets.
@@ -359,7 +379,7 @@ impl PgEngine {
         let me = members.me;
         let entries: Vec<(Subject, Liveness)> = self.overlay.entries(&map, me, &members.store, now);
         let earlier = self.maps_for(map.clone());
-        let view = View::build(map, me, &entries, now, &earlier);
+        let view = View::build(map, me, &entries, now, &earlier, &self.drain_advised());
         let acting = view.acting_pgs();
         let (groups, survey_errors) = survey(members, &view, &acting).await;
         let mut histogram = Histogram::default();
@@ -552,7 +572,7 @@ impl PgEngine {
             .unwrap_or_else(|p| p.into_inner())
             .1
             .clone();
-        let view = View::build(map, members.me, &entries, now, &earlier);
+        let view = View::build(map, members.me, &entries, now, &earlier, &self.drain_advised());
         check::check(members, &view, catalog, req).await
     }
 
@@ -651,6 +671,11 @@ pub async fn run(node: Arc<Node>) {
         node.pg
             .budgets
             .set_active(t.saturating_sub(last_active_at) < 60);
+        // the disk monitor's drain advice acts at once: the engine and the writers treat those
+        // disks as draining, the signed map follows at the operator's next session
+        let advised = node.disklife.drain_advised();
+        node.pg.set_drain_advised(advised.clone());
+        node.maps.set_draining(advised);
         let map = node.pg.map_arc(&current.map);
         let members = Members::new(svc.store.clone(), Some(node.cluster.clone()), &map, me);
         let report = node.pg.pass(&members, map, t).await;
