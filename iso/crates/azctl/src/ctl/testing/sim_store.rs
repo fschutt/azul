@@ -2075,6 +2075,14 @@ impl Sim {
     /// After the faults: everything that can come back does (dead disks stay dead), and repair
     /// must bring every chunk to 6 of 6 on its placement with no strays left.
     fn heal_all(&mut self) {
+        // the operator answers the map-refused page: a fork's second map is deleted from Turso,
+        // since a node takes no epoch that two signed maps claim (nor any chained onto it)
+        let chain = &self.chain;
+        self.rows.retain(|r| {
+            chain
+                .get(&r.epoch)
+                .is_some_and(|(hash, _)| *hash == r.hash.trim().to_ascii_lowercase())
+        });
         self.cuts.clear();
         self.jitter_until = 0;
         for d in self.disks.values_mut() {
