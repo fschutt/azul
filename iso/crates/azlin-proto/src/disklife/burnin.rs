@@ -319,8 +319,8 @@ pub struct Facts {
     /// passes; None with fewer than two of them.
     pub siblings_write_mbps: Option<u32>,
     pub siblings_read_mbps: Option<u32>,
-    /// A process-mode directory: the pass covers a bounded part of a shared disk, so coverage
-    /// and SMART are not judged.
+    /// A process-mode directory: the pass covers a bounded part of a shared disk, so coverage is
+    /// not judged (SMART is, from the directory's fake reading when it has one).
     pub process_mode: bool,
 }
 
@@ -396,9 +396,9 @@ pub fn judge(f: &Facts) -> Result<(), String> {
             }
         }
     }
-    if !f.process_mode {
-        smart_growth(&f.smart_before, &f.smart_after, &mut why);
-    }
+    // a process-mode directory without a fake reading has two empty summaries and no growth;
+    // one with a fake reading is judged like a disk, so the gate can be shown to refuse
+    smart_growth(&f.smart_before, &f.smart_after, &mut why);
     for (pass, rate, siblings) in [
         ("writes", f.write_mbps, f.siblings_write_mbps),
         ("reads", f.read_mbps, f.siblings_read_mbps),
