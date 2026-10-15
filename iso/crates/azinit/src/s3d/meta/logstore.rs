@@ -98,6 +98,33 @@ fn row_ok(data: &[u8], stored: Option<&[u8]>) -> bool {
     stored.is_none_or(|s| s == sum(data).as_slice())
 }
 
+/// A copy whose file cannot be read: the file (and its WAL) goes aside as
+/// `raft.db.broken-<unix time>`, and a fresh copy at `path` is filled from `truth`.
+fn rebuild_broken(
+    name: &'static str,
+    path: &Path,
+    truth: &LogCopy,
+    skip: &[i64],
+) -> io::Result<LogCopy> {
+    let file = path
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_else(|| "raft.db".into());
+    let aside = path.with_file_name(format!("{file}.broken-{}", crate::util::now()));
+    std::fs::rename(path, &aside)?;
+    for ext in ["-wal", "-shm"] {
+        let side = path.with_file_name(format!("{file}{ext}"));
+        match std::fs::remove_file(&side) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let fresh = open_copy(name, path)?;
+    fresh.rebuild_from(truth, skip)?;
+    Ok(fresh)
+}
+
 fn open_copy(name: &'static str, path: &Path) -> io::Result<LogCopy> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
@@ -329,18 +356,26 @@ impl Copies {
     /// Opens the copies and makes them agree: the copy with the most writes is the truth.
     fn open(paths: Vec<(&'static str, &Path)>) -> io::Result<Copies> {
         let mut list = Vec::new();
+        let mut surveys = Vec::new();
         let mut errors = Vec::new();
+        // copies that do not open or cannot be read through (SQLite's own pages damaged): built
+        // anew from the truth below
+        let mut broken: Vec<(&'static str, &Path)> = Vec::new();
         for (name, path) in paths {
-            match open_copy(name, path) {
-                Ok(c) => list.push(c),
+            match open_copy(name, path).and_then(|c| c.survey().map(|s| (c, s))) {
+                Ok((c, s)) => {
+                    list.push(c);
+                    surveys.push(s);
+                }
                 Err(e) => {
                     crate::event!(
                         log::Level::Error,
                         "meta_corrupt",
-                        "the Raft log copy {name} at {} does not open: {e}; the log goes on without it",
+                        "the Raft log copy {name} at {} cannot be read: {e}; it is built anew from the other copy",
                         path.display()
                     );
                     errors.push(format!("{name}: {e}"));
+                    broken.push((name, path));
                 }
             }
         }
@@ -349,10 +384,6 @@ impl Copies {
                 "no Raft log copy opens: {}",
                 errors.join("; ")
             )));
-        }
-        let mut surveys = Vec::with_capacity(list.len());
-        for c in &list {
-            surveys.push(c.survey()?);
         }
         // the truth: the highest write count with a sound count, the first copy on a tie
         let mut best: Option<(usize, u64)> = None;
@@ -393,6 +424,29 @@ impl Copies {
                     t.name
                 );
                 c.rebuild_from(t, &ts.bad_rows)?;
+            }
+        }
+        for (name, path) in broken {
+            let (Some(t), Some(ts)) = (list.get(truth), surveys.get(truth)) else {
+                break;
+            };
+            match rebuild_broken(name, path, t, &ts.bad_rows) {
+                Ok(c) => {
+                    crate::event!(
+                        log::Level::Warn,
+                        "meta_restored",
+                        "the Raft log copy {name} at {} was unreadable; built anew from {} (the broken file kept aside)",
+                        path.display(),
+                        t.name
+                    );
+                    list.push(c);
+                }
+                Err(e) => crate::event!(
+                    log::Level::Error,
+                    "meta_corrupt",
+                    "the Raft log copy {name} at {} could not be built anew: {e}; the log goes on without it",
+                    path.display()
+                ),
             }
         }
         if let Some(ts) = surveys.get(truth) {
