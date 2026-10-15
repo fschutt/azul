@@ -1,18 +1,18 @@
 //! The ACME protocol both `azctl cert` and the token server's cron run: the RFC test vectors, the
-//! CSR and certificate reading, and the order as a state machine against a fake CA that checks
-//! every request the way Let's Encrypt does (the signature, the nonce, the URL, `jwk` only for the
-//! account).
+//! CSR and certificate reading, and the order as a state machine against the mock CA, which checks
+//! every request the way Let's Encrypt does (the signature, an unused nonce, the URL, `jwk` only
+//! for the account) and plays the delegation into the challenge zone.
 
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
 use crate::acme::csr::Csr;
+use crate::acme::mock::MockCa;
 use crate::acme::order::{Ctx, OrderState, Phase, Timing};
 use crate::acme::{
     caa_value, challenge_name, delegated_name, dns_txt_value, jwk_of_point, jws, key_authorization,
-    relative_name, renewal_due, thumbprint, x509, AcmeHttp, BoxFut, Dns, Es256, HttpRequest, Reply,
+    relative_name, renewal_due, thumbprint, x509, BoxFut, ChallengeZone, Dns, Es256,
 };
 use crate::hrana::ready;
 use crate::{b64url, b64url_decode, sha256};
@@ -249,7 +249,7 @@ fn pem_blocks_come_back_from_their_der() {
     );
 }
 
-/// An account key whose "signature" is SHA-256 of the input twice: the fake CA recomputes it, so
+/// An account key whose "signature" is SHA-256 of the input twice: the mock CA recomputes it, so
 /// a JWS over the wrong bytes is caught without a real ECDSA implementation here.
 struct FakeKey;
 
@@ -286,264 +286,32 @@ fn a_jws_is_the_signature_over_the_protected_header_and_the_payload() {
     assert_eq!(as_get["payload"], "", "POST-as-GET has an empty payload");
 }
 
-/// The TXT records of the fake DNS: (name, value, removed).
-#[derive(Default)]
-struct FakeDns {
-    records: Mutex<Vec<(String, String, bool)>>,
-    /// Stores another value than the one asked for (a broken DNS).
-    corrupt: bool,
+const BASE: &str = "http://127.0.0.1:8785";
+const ZONE: &str = "acme.azlin-challenge.test";
+
+/// The shared mock CA, checking the fake signatures, issuing the fixture chain, playing the
+/// delegation into [`ZONE`] and wanting the challenge-zone token.
+fn mock() -> MockCa {
+    let mut ca = MockCa::new(
+        BASE,
+        Box::new(|_jwk: &Value, input: &[u8], sig: &[u8]| sig == fake_sig(input).as_slice()),
+        Box::new(|_csr: &[u8], _names: &[String]| -> Result<String, String> {
+            Ok(CERT_P256.to_string())
+        }),
+    );
+    ca.challenge_zone = Some(ZONE.to_string());
+    ca.dns_token = Some("zone-token".to_string());
+    ca
 }
 
-impl FakeDns {
-    fn alive(&self, name: &str) -> Vec<String> {
-        let r = self.records.lock().unwrap();
-        r.iter()
-            .filter(|(n, _, removed)| !removed && n == name)
-            .map(|(_, v, _)| v.clone())
-            .collect()
-    }
-}
-
-impl Dns for FakeDns {
-    fn add_txt<'a>(&'a self, name: &'a str, value: &'a str) -> BoxFut<'a, Result<String, String>> {
-        Box::pin(async move {
-            let mut r = self.records.lock().unwrap();
-            let value = if self.corrupt { "wrong" } else { value };
-            r.push((name.to_string(), value.to_string(), false));
-            Ok(format!("rec-{}", r.len()))
-        })
-    }
-    fn remove_txt<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<(), String>> {
-        Box::pin(async move {
-            let i: usize = id.trim_start_matches("rec-").parse().map_err(|_| "id")?;
-            self.records.lock().unwrap()[i - 1].2 = true;
-            Ok(())
-        })
-    }
-}
-
-const BASE: &str = "https://ca.test";
-
-/// The fake CA's state.
-#[derive(Default)]
-struct CaState {
-    nonce: u64,
-    account_jwk: Option<Value>,
-    /// authorization number -> (identifier, token, answered, verdict)
-    authz: BTreeMap<usize, (String, String, bool, Option<bool>)>,
-    identifiers: Vec<String>,
-    finalized_csr: Option<Vec<u8>>,
-    order_polls: u32,
-    /// Answers every request with 503 (the CA is down).
-    down: bool,
-    log: Vec<String>,
-}
-
-struct FakeCa<'d> {
-    st: Mutex<CaState>,
-    dns: &'d FakeDns,
-}
-
-impl FakeCa<'_> {
-    fn reply(st: &mut CaState, status: u16, headers: Vec<(&str, String)>, body: Value) -> Reply {
-        st.nonce += 1;
-        let mut h: Vec<(String, String)> = headers
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect();
-        h.push(("Replay-Nonce".into(), format!("nonce-{}", st.nonce)));
-        Reply {
-            status,
-            headers: h,
-            body: serde_json::to_vec(&body).unwrap(),
-        }
-    }
-
-    /// Checks a JWS: the fake signature, the newest nonce, the URL, `jwk` for the account only.
-    fn open(st: &CaState, url: &str, body: &[u8]) -> Result<(Value, Vec<u8>), Value> {
-        let jws: Value = serde_json::from_slice(body).map_err(|_| json!({"detail": "json"}))?;
-        let part = |k: &str| jws[k].as_str().unwrap_or("").to_string();
-        let protected: Value =
-            serde_json::from_slice(&b64url_decode(&part("protected")).unwrap_or_default())
-                .unwrap_or(Value::Null);
-        let input = format!("{}.{}", part("protected"), part("payload"));
-        if b64url_decode(&part("signature")) != Some(fake_sig(input.as_bytes())) {
-            return Err(
-                json!({"type": "urn:ietf:params:acme:error:malformed", "detail": "bad signature"}),
-            );
-        }
-        if protected["url"] != url {
-            return Err(
-                json!({"type": "urn:ietf:params:acme:error:unauthorized", "detail": "url"}),
-            );
-        }
-        if protected["nonce"] != format!("nonce-{}", st.nonce) {
-            return Err(
-                json!({"type": "urn:ietf:params:acme:error:badNonce", "detail": "stale nonce"}),
-            );
-        }
-        let account = url.ends_with("/new-acct");
-        let ok = match (&protected["jwk"], &protected["kid"]) {
-            (Value::Object(_), Value::Null) => account,
-            (Value::Null, Value::String(k)) => !account && k == &format!("{BASE}/acct/7"),
-            _ => false,
-        };
-        if !ok {
-            return Err(
-                json!({"type": "urn:ietf:params:acme:error:malformed", "detail": "jwk for new-acct only, kid after"}),
-            );
-        }
-        Ok((
-            protected,
-            b64url_decode(&part("payload")).unwrap_or_default(),
-        ))
-    }
-
-    fn txt_present(&self, st: &CaState, n: usize) -> bool {
-        let (id, token, _, _) = &st.authz[&n];
-        let ka = key_authorization(token, &thumbprint(st.account_jwk.as_ref().unwrap()));
-        self.dns
-            .alive(&challenge_name(id))
-            .contains(&dns_txt_value(&ka))
-    }
-
-    fn authz_doc(&self, st: &CaState, n: usize) -> Value {
-        let (id, token, answered, verdict) = st.authz[&n].clone();
-        let status = match (answered, verdict) {
-            (true, Some(true)) => "valid",
-            (true, Some(false)) => "invalid",
-            _ => "pending",
-        };
-        let mut chall = json!({"type": "dns-01", "url": format!("{BASE}/chall/{n}"), "token": token, "status": status});
-        if status == "invalid" {
-            chall["error"] = json!({"type": "urn:ietf:params:acme:error:unauthorized", "detail": format!("Incorrect TXT record found at {}", challenge_name(&id))});
-        }
-        json!({
-            "identifier": {"type": "dns", "value": id},
-            "status": status,
-            "challenges": [{"type": "http-01", "url": format!("{BASE}/chall/{n}/http"), "token": token}, chall],
-        })
-    }
-
-    fn log(&self) -> Vec<String> {
-        self.st.lock().unwrap().log.clone()
-    }
-}
-
-impl AcmeHttp for FakeCa<'_> {
-    fn send<'a>(&'a self, req: HttpRequest<'a>) -> BoxFut<'a, Result<Reply, String>> {
-        Box::pin(async move {
-            let mut st = self.st.lock().unwrap();
-            st.log.push(format!(
-                "{} {}",
-                req.method,
-                req.url.trim_start_matches(BASE)
-            ));
-            assert!(req.bearer.is_none(), "no token goes to the CA");
-            if st.down {
-                return Ok(Self::reply(&mut st, 503, vec![], json!({"detail": "down"})));
-            }
-            if req.method == "GET" && req.url == format!("{BASE}/dir") {
-                let dir = json!({"newNonce": format!("{BASE}/new-nonce"), "newAccount": format!("{BASE}/new-acct"), "newOrder": format!("{BASE}/new-order")});
-                return Ok(Self::reply(&mut st, 200, vec![], dir));
-            }
-            if req.method == "HEAD" && req.url == format!("{BASE}/new-nonce") {
-                return Ok(Self::reply(&mut st, 200, vec![], Value::Null));
-            }
-            assert_eq!(req.method, "POST", "{}", req.url);
-            assert_eq!(req.content_type, Some("application/jose+json"));
-            let (protected, payload) =
-                match Self::open(&st, req.url, req.body.as_deref().unwrap_or(b"")) {
-                    Ok(x) => x,
-                    Err(problem) => return Ok(Self::reply(&mut st, 400, vec![], problem)),
-                };
-            let payload: Value = serde_json::from_slice(&payload).unwrap_or(Value::Null);
-            let path = req.url.trim_start_matches(BASE).to_string();
-            let order = format!("{BASE}/order/1");
-            match path.as_str() {
-                "/new-acct" => {
-                    assert_eq!(payload["termsOfServiceAgreed"], true);
-                    st.account_jwk = Some(protected["jwk"].clone());
-                    Ok(Self::reply(
-                        &mut st,
-                        201,
-                        vec![("Location", format!("{BASE}/acct/7"))],
-                        json!({"status": "valid"}),
-                    ))
-                }
-                "/new-order" => {
-                    let ids: Vec<String> = payload["identifiers"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|i| i["value"].as_str().unwrap().to_string())
-                        .collect();
-                    for (i, id) in ids.iter().enumerate() {
-                        let token = b64url(&[i as u8 + 1; 32]);
-                        st.authz.insert(i + 1, (id.clone(), token, false, None));
-                    }
-                    st.identifiers = ids.clone();
-                    let doc = json!({
-                        "status": "pending",
-                        "authorizations": (1..=ids.len()).map(|n| format!("{BASE}/authz/{n}")).collect::<Vec<_>>(),
-                        "finalize": format!("{BASE}/finalize/1"),
-                    });
-                    Ok(Self::reply(&mut st, 201, vec![("Location", order)], doc))
-                }
-                p if p.starts_with("/authz/") => {
-                    assert!(payload.is_null(), "POST-as-GET");
-                    let n: usize = p.trim_start_matches("/authz/").parse().unwrap();
-                    let doc = self.authz_doc(&st, n);
-                    Ok(Self::reply(&mut st, 200, vec![], doc))
-                }
-                p if p.starts_with("/chall/") => {
-                    assert_eq!(payload, json!({}));
-                    let n: usize = p.trim_start_matches("/chall/").parse().unwrap();
-                    // a CA looks once and its verdict stays (RFC 8555 7.1.6)
-                    let present = self.txt_present(&st, n);
-                    let a = st.authz.get_mut(&n).unwrap();
-                    a.2 = true;
-                    a.3 = Some(present);
-                    Ok(Self::reply(
-                        &mut st,
-                        200,
-                        vec![],
-                        json!({"status": "processing"}),
-                    ))
-                }
-                "/finalize/1" => {
-                    let all_valid =
-                        (1..=st.authz.len()).all(|n| self.authz_doc(&st, n)["status"] == "valid");
-                    if !all_valid {
-                        let problem = json!({"type": "urn:ietf:params:acme:error:orderNotReady", "detail": "not ready"});
-                        return Ok(Self::reply(&mut st, 403, vec![], problem));
-                    }
-                    st.finalized_csr = b64url_decode(payload["csr"].as_str().unwrap());
-                    Ok(Self::reply(
-                        &mut st,
-                        200,
-                        vec![],
-                        json!({"status": "processing"}),
-                    ))
-                }
-                "/order/1" => {
-                    st.order_polls += 1;
-                    let doc = if st.order_polls >= 2 {
-                        json!({"status": "valid", "certificate": format!("{BASE}/cert/1")})
-                    } else {
-                        json!({"status": "processing"})
-                    };
-                    Ok(Self::reply(&mut st, 200, vec![], doc))
-                }
-                "/cert/1" => {
-                    assert_eq!(req.accept, Some("application/pem-certificate-chain"));
-                    let mut r = Self::reply(&mut st, 200, vec![], Value::Null);
-                    r.body = CERT_P256.as_bytes().to_vec();
-                    Ok(r)
-                }
-                other => panic!("unexpected {} {other}", req.method),
-            }
-        })
+/// The challenge zone at the mock's DNS API, as the token server writes it.
+fn zone(ca: &MockCa) -> ChallengeZone<'_> {
+    ChallengeZone {
+        http: ca,
+        api: ca.dns_api(),
+        zone_id: "z1".into(),
+        zone_name: ZONE.into(),
+        token: "zone-token".into(),
     }
 }
 
@@ -555,23 +323,29 @@ fn timing() -> Timing {
     }
 }
 
-/// Steps the order as the cron would: each tick 5 minutes later, the state through JSON (it lives
-/// in Turso between ticks). Answers the phase after each tick.
-fn run(ca: &FakeCa<'_>, dns: &FakeDns, csr: &[u8], ticks: usize) -> (OrderState, Vec<Phase>) {
-    let cx = Ctx {
+fn ctx<'a>(ca: &'a MockCa, dns: &'a dyn Dns, csr: &'a [u8]) -> Ctx<'a> {
+    Ctx {
         http: ca,
         key: &FakeKey,
         dns,
         csr_der: csr,
         timing: timing(),
-    };
-    let mut text =
-        serde_json::to_string(&OrderState::new(&format!("{BASE}/dir"), &names())).unwrap();
+    }
+}
+
+/// Steps the order as the cron would: each tick 5 minutes later, the state through JSON (it lives
+/// in Turso between ticks). Answers the phase after each tick.
+fn run(cx: &Ctx<'_>, ticks: usize) -> (OrderState, Vec<Phase>) {
+    let mut text = serde_json::to_string(&OrderState::new(
+        &format!("{BASE}/acme/directory"),
+        &names(),
+    ))
+    .unwrap();
     let mut phases = Vec::new();
     let mut now = 1_790_000_000;
     for _ in 0..ticks {
         let mut st: OrderState = serde_json::from_str(&text).unwrap();
-        let _ = ready(st.step(&cx, now));
+        let _ = ready(st.step(cx, now));
         phases.push(st.phase);
         text = serde_json::to_string(&st).unwrap();
         now += 300;
@@ -584,13 +358,10 @@ fn run(ca: &FakeCa<'_>, dns: &FakeDns, csr: &[u8], ticks: usize) -> (OrderState,
 
 #[test]
 fn an_order_goes_from_new_to_done_one_step_per_tick() {
-    let dns = FakeDns::default();
-    let ca = FakeCa {
-        st: Mutex::new(CaState::default()),
-        dns: &dns,
-    };
+    let ca = mock();
+    let dns = zone(&ca);
     let csr = first_der(CSR_P256, "CERTIFICATE REQUEST");
-    let (st, phases) = run(&ca, &dns, &csr, 12);
+    let (st, phases) = run(&ctx(&ca, &dns, &csr), 12);
     assert_eq!(
         phases,
         vec![
@@ -605,39 +376,49 @@ fn an_order_goes_from_new_to_done_one_step_per_tick() {
     );
     assert_eq!(st.chain_pem.as_deref(), Some(CERT_P256));
     assert_eq!(st.error, None);
-    // both names were validated at their own TXT names, and both records are gone
-    for n in names() {
-        assert!(dns.alive(&challenge_name(&n)).is_empty(), "{n}");
-    }
-    assert_eq!(dns.records.lock().unwrap().len(), 2);
-    assert_eq!(
-        ca.st.lock().unwrap().finalized_csr.as_deref(),
-        Some(&csr[..]),
-        "the CA got the node's request as it is"
-    );
+    assert_eq!(ca.issued(), 1);
+    // each name was validated at its delegation in the challenge zone, and every record is gone
+    assert_eq!(ca.record_count(), 0);
     let log = ca.log();
+    assert_eq!(
+        log.iter()
+            .filter(|l| l.starts_with("POST /client/v4/zones/z1/dns_records"))
+            .count(),
+        2,
+        "{log:?}"
+    );
     assert!(
-        !log.iter().any(|l| l.contains("http")),
+        !log.iter().any(|l| l.contains("http-01")),
         "DNS-01 only: {log:?}"
     );
 }
 
 #[test]
-fn a_step_before_its_time_asks_nothing() {
-    let dns = FakeDns::default();
-    let ca = FakeCa {
-        st: Mutex::new(CaState::default()),
-        dns: &dns,
-    };
+fn the_txt_records_sit_in_the_challenge_zone_under_the_delegated_names() {
+    let ca = mock();
+    let dns = zone(&ca);
     let csr = first_der(CSR_P256, "CERTIFICATE REQUEST");
-    let cx = Ctx {
-        http: &ca,
-        key: &FakeKey,
-        dns: &dns,
-        csr_der: &csr,
-        timing: timing(),
-    };
-    let mut st = OrderState::new(&format!("{BASE}/dir"), &names());
+    let cx = ctx(&ca, &dns, &csr);
+    let mut st = OrderState::new(&format!("{BASE}/acme/directory"), &names());
+    ready(st.step(&cx, 1)).unwrap();
+    ready(st.step(&cx, 1)).unwrap();
+    assert_eq!(st.phase, Phase::Answer);
+    for n in names() {
+        assert_eq!(ca.txt(&delegated_name(&n, ZONE)).len(), 1, "{n}");
+        assert!(
+            ca.txt(&challenge_name(&n)).is_empty(),
+            "nothing in the main zone"
+        );
+    }
+}
+
+#[test]
+fn a_step_before_its_time_asks_nothing() {
+    let ca = mock();
+    let dns = zone(&ca);
+    let csr = first_der(CSR_P256, "CERTIFICATE REQUEST");
+    let cx = ctx(&ca, &dns, &csr);
+    let mut st = OrderState::new(&format!("{BASE}/acme/directory"), &names());
     let t = 1_790_000_000;
     ready(st.step(&cx, t)).unwrap();
     ready(st.step(&cx, t)).unwrap();
@@ -654,23 +435,32 @@ fn a_step_before_its_time_asks_nothing() {
 }
 
 #[test]
-fn a_failed_challenge_fails_the_order_with_what_the_ca_saw_and_removes_the_records() {
-    let dns = FakeDns {
-        corrupt: true,
-        ..Default::default()
-    };
-    let ca = FakeCa {
-        st: Mutex::new(CaState::default()),
-        dns: &dns,
-    };
+fn a_stale_nonce_is_retried_once_with_the_one_the_answer_brought() {
+    let ca = mock();
+    ca.set_faults(|f| f.bad_nonce_once = true);
+    let dns = zone(&ca);
     let csr = first_der(CSR_P256, "CERTIFICATE REQUEST");
-    let (st, phases) = run(&ca, &dns, &csr, 12);
+    let (st, _) = run(&ctx(&ca, &dns, &csr), 12);
+    assert_eq!(st.phase, Phase::Done, "{:?}", st.error);
+    let orders = ca
+        .log()
+        .iter()
+        .filter(|l| *l == "POST /acme/new-order")
+        .count();
+    assert_eq!(orders, 2);
+}
+
+#[test]
+fn a_failed_challenge_fails_the_order_with_what_the_ca_saw_and_removes_the_records() {
+    let ca = mock();
+    ca.set_faults(|f| f.corrupt_dns = true);
+    let dns = zone(&ca);
+    let csr = first_der(CSR_P256, "CERTIFICATE REQUEST");
+    let (st, phases) = run(&ctx(&ca, &dns, &csr), 12);
     assert_eq!(phases.last(), Some(&Phase::Failed));
     let err = st.error.unwrap_or_default();
     assert!(err.contains("Incorrect TXT record"), "{err}");
-    for n in names() {
-        assert!(dns.alive(&challenge_name(&n)).is_empty(), "{n}");
-    }
+    assert_eq!(ca.record_count(), 0);
     assert!(st.authz.iter().all(|a| a.record.is_none()));
     assert!(
         !ca.log().iter().any(|l| l.contains("finalize")),
@@ -680,24 +470,15 @@ fn a_failed_challenge_fails_the_order_with_what_the_ca_saw_and_removes_the_recor
 
 #[test]
 fn a_ca_that_is_down_is_transient_and_the_order_keeps_its_place() {
-    let dns = FakeDns::default();
-    let ca = FakeCa {
-        st: Mutex::new(CaState::default()),
-        dns: &dns,
-    };
+    let ca = mock();
+    let dns = zone(&ca);
     let csr = first_der(CSR_P256, "CERTIFICATE REQUEST");
-    let cx = Ctx {
-        http: &ca,
-        key: &FakeKey,
-        dns: &dns,
-        csr_der: &csr,
-        timing: timing(),
-    };
-    let mut st = OrderState::new(&format!("{BASE}/dir"), &names());
+    let cx = ctx(&ca, &dns, &csr);
+    let mut st = OrderState::new(&format!("{BASE}/acme/directory"), &names());
     let t = 1_790_000_000;
     ready(st.step(&cx, t)).unwrap();
     assert_eq!(st.phase, Phase::Authorize);
-    ca.st.lock().unwrap().down = true;
+    ca.set_faults(|f| f.down = true);
     let err = ready(st.step(&cx, t + 300)).unwrap_err();
     assert!(err.contains("503"), "{err}");
     assert_eq!(
@@ -706,50 +487,40 @@ fn a_ca_that_is_down_is_transient_and_the_order_keeps_its_place() {
         "a CA that is down fails nothing"
     );
     assert_eq!(st.error, None);
-    ca.st.lock().unwrap().down = false;
+    ca.set_faults(|f| f.down = false);
     ready(st.step(&cx, t + 600)).unwrap();
     assert_eq!(st.phase, Phase::Answer, "and the next tick carries on");
 }
 
 #[test]
 fn a_dns_api_that_fails_is_transient_and_keeps_the_records_it_made() {
-    struct HalfDns(FakeDns, Mutex<u32>);
-    impl Dns for HalfDns {
+    /// The challenge zone whose second write fails.
+    struct HalfDns<'a>(ChallengeZone<'a>, Mutex<u32>);
+    impl Dns for HalfDns<'_> {
         fn add_txt<'a>(
             &'a self,
             name: &'a str,
             value: &'a str,
         ) -> BoxFut<'a, Result<String, String>> {
-            Box::pin(async move {
-                let second = {
-                    let mut calls = self.1.lock().unwrap();
-                    *calls += 1;
-                    *calls == 2
-                };
-                if second {
-                    return Err("Cloudflare answered 502".to_string());
-                }
-                self.0.add_txt(name, value).await
-            })
+            let second = {
+                let mut calls = self.1.lock().unwrap();
+                *calls += 1;
+                *calls == 2
+            };
+            if second {
+                return Box::pin(async { Err("Cloudflare answered 502".to_string()) });
+            }
+            self.0.add_txt(name, value)
         }
         fn remove_txt<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<(), String>> {
             self.0.remove_txt(id)
         }
     }
-    let dns = HalfDns(FakeDns::default(), Mutex::new(0));
-    let ca = FakeCa {
-        st: Mutex::new(CaState::default()),
-        dns: &dns.0,
-    };
+    let ca = mock();
+    let dns = HalfDns(zone(&ca), Mutex::new(0));
     let csr = first_der(CSR_P256, "CERTIFICATE REQUEST");
-    let cx = Ctx {
-        http: &ca,
-        key: &FakeKey,
-        dns: &dns,
-        csr_der: &csr,
-        timing: timing(),
-    };
-    let mut st = OrderState::new(&format!("{BASE}/dir"), &names());
+    let cx = ctx(&ca, &dns, &csr);
+    let mut st = OrderState::new(&format!("{BASE}/acme/directory"), &names());
     let t = 1_790_000_000;
     ready(st.step(&cx, t)).unwrap();
     let err = ready(st.step(&cx, t)).unwrap_err();
@@ -762,44 +533,79 @@ fn a_dns_api_that_fails_is_transient_and_keeps_the_records_it_made() {
     );
     ready(st.step(&cx, t + 300)).unwrap();
     assert_eq!(st.phase, Phase::Answer);
-    assert_eq!(dns.0.records.lock().unwrap().len(), 2);
+    assert_eq!(ca.record_count(), 2);
 }
 
 #[test]
 fn an_order_whose_authorizations_stay_pending_fails_after_its_polls() {
-    let dns = FakeDns::default();
-    let ca = FakeCa {
-        st: Mutex::new(CaState::default()),
-        dns: &dns,
-    };
+    let ca = mock();
+    ca.set_faults(|f| f.pending = true);
+    let dns = zone(&ca);
     let csr = first_der(CSR_P256, "CERTIFICATE REQUEST");
-    let cx = Ctx {
-        http: &ca,
-        key: &FakeKey,
-        dns: &dns,
-        csr_der: &csr,
-        timing: timing(),
-    };
-    let mut st = OrderState::new(&format!("{BASE}/dir"), &names());
-    let mut t = 1_790_000_000;
-    for _ in 0..3 {
-        ready(st.step(&cx, t)).unwrap();
-        t += 300;
-    }
-    assert_eq!(st.phase, Phase::Validate);
-    // the CA forgets it was asked: the authorizations stay pending
-    for a in ca.st.lock().unwrap().authz.values_mut() {
-        a.2 = false;
-    }
-    for _ in 0..6 {
-        ready(st.step(&cx, t)).unwrap();
-        t += 300;
-    }
-    assert_eq!(st.phase, Phase::Failed);
+    let (st, phases) = run(&ctx(&ca, &dns, &csr), 12);
+    assert_eq!(phases.last(), Some(&Phase::Failed));
     assert!(st.error.unwrap_or_default().contains("still pending"));
-    for n in names() {
-        assert!(dns.alive(&challenge_name(&n)).is_empty(), "{n}");
-    }
+    assert_eq!(ca.record_count(), 0);
+}
+
+#[test]
+fn a_csr_for_other_names_than_the_order_is_refused_by_the_ca() {
+    let ca = mock();
+    let dns = zone(&ca);
+    let csr = first_der(CSR_IP, "CERTIFICATE REQUEST");
+    let (st, phases) = run(&ctx(&ca, &dns, &csr), 12);
+    assert_eq!(phases.last(), Some(&Phase::Failed));
+    assert!(st.error.unwrap_or_default().contains("badCSR"));
+    assert_eq!(ca.issued(), 0);
+}
+
+#[test]
+fn the_mock_dns_answers_over_https_for_txt_cname_and_caa() {
+    let ca = mock();
+    let get = |q: &str| -> Value {
+        ca.handle("GET", &format!("/dns-query?{q}"), &[], b"")
+            .json()
+    };
+    let cname = get("name=_acme-challenge.n1.s3-trial.azlin.io&type=CNAME");
+    assert_eq!(
+        cname["Answer"][0]["data"],
+        "n1.s3-trial.azlin.io.acme.azlin-challenge.test."
+    );
+    assert_eq!(cname["Answer"][0]["type"], 5);
+    assert!(
+        get("name=n1.s3-trial.azlin.io&type=CAA")["Answer"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "no account yet"
+    );
+    // an order makes the account the CAA records name
+    let dns = zone(&ca);
+    let csr = first_der(CSR_P256, "CERTIFICATE REQUEST");
+    let cx = ctx(&ca, &dns, &csr);
+    let mut st = OrderState::new(&format!("{BASE}/acme/directory"), &names());
+    ready(st.step(&cx, 1)).unwrap();
+    let caa = get("name=s3-trial.azlin.io&type=CAA");
+    let data: Vec<String> = caa["Answer"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["data"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(data.len(), 2);
+    assert!(
+        data[0].starts_with("0 issue \"letsencrypt.org; accounturi="),
+        "{data:?}"
+    );
+    assert!(data[0].contains(&st.kid), "{data:?}");
+    // the DNS API wants the zone's token
+    let wrong = ca.handle(
+        "POST",
+        "/client/v4/zones/z1/dns_records",
+        &[],
+        br#"{"type":"TXT","name":"x.test","content":"\"v\""}"#,
+    );
+    assert_eq!(wrong.status, 403);
 }
 
 mod node_rows {
