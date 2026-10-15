@@ -815,7 +815,7 @@ fn fetch_page(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, page: Page, 
     }
     let now = format::now();
     for f in page.fetches(&s.filters) {
-        let due = force || s.slots.get(&f.key).map_or(true, |slot| slot.stale(now));
+        let due = force || s.slots.get(&f.key).is_none_or(|slot| slot.stale(now));
         if due {
             fetch(app, s, info, f, page, false);
         }

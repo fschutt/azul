@@ -304,7 +304,7 @@ impl Row {
     pub fn texts(cells: Vec<String>) -> Self {
         let label = cells.join(", ");
         Self {
-            cells: cells.into_iter().map(|c| text(c)).collect(),
+            cells: cells.into_iter().map(text).collect(),
             pick: None,
             picked: false,
             label,

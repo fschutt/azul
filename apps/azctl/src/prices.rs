@@ -343,8 +343,9 @@ pub struct PlanDoc {
     pub error: Option<String>,
 }
 
-/// A prices document, by its command.
+/// A prices document, by its command. It sits boxed in [`crate::model::Body`] already.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum PricesBody {
     Show(ShowDoc),
     Compute(ComputeDoc),
@@ -1129,7 +1130,7 @@ fn bytes(n: u64) -> String {
 }
 
 fn size_text(gb: u32) -> String {
-    if gb >= 1000 && gb % 1000 == 0 {
+    if gb >= 1000 && gb.is_multiple_of(1000) {
         format!("{} TB", gb / 1000)
     } else {
         format!("{gb} GB")
