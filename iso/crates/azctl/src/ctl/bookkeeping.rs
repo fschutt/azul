@@ -733,7 +733,7 @@ pub struct LedgerDoc {
 /// `finance yearend [--year Y]`.
 #[derive(Debug, Clone, Serialize)]
 pub struct YearEndDoc {
-    pub year: i64,
+    /// The year-end itself, its `year` among its fields.
     #[serde(flatten)]
     pub yearend: YearEnd,
     /// Whether the asset register lets the year close.
@@ -937,7 +937,6 @@ pub fn yearend_doc(b: &Books, year: i64) -> YearEndDoc {
         }
     }
     YearEndDoc {
-        year,
         register_closable: register.closable(),
         yearend: ye,
         notes: vec![
@@ -2006,7 +2005,7 @@ pub fn yearend_text(d: &YearEndDoc) -> String {
     let ye = &d.yearend;
     let mut out = format!(
         "Year-end {} ({}):\n",
-        d.year,
+        ye.year,
         if ye.posted { "posted" } else { "not posted" }
     );
     for p in ye
