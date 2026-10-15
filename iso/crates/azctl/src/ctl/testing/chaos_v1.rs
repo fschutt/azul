@@ -420,10 +420,11 @@ pub const CATALOGUE: &[StoreScenario] = &[
     StoreScenario {
         name: "turso-restore-drill",
         injects: "the control plane is lost: a fresh sqld is filled from our own daily encrypted export",
-        expect: "the export decrypts and verifies; accounts, drives, keys, the signed maps and the disk ledger come back; the nodes keep working against the restored database",
+        expect: "the export decrypts and its drill loads every table; accounts, drives, keys, the signed maps and the disk ledger come back; the nodes keep working against the restored database",
         events: &[],
         alert: None,
-        needs: &[f::TURSO_EXPORT],
+        // azctl's own command: no node reports it
+        needs: &[],
         stage: Stage::Zero,
         quick: false,
         body: Body::Own,
@@ -2567,9 +2568,17 @@ async fn turso_restore(r: &Run<'_>, suite: &mut Suite) {
     suite
         .run("the daily encrypted export", || async {
             let path = export.to_string_lossy().to_string();
-            azctl(&["turso", "export", "--out", &path])
+            azctl(&["backup", "export", "--out", &path])
                 .await
                 .map(|d| d.to_string())
+        })
+        .await;
+    suite
+        .run("its drill loads every table", || async {
+            let path = export.to_string_lossy().to_string();
+            azctl(&["backup", "drill", "--from", &path])
+                .await
+                .map(|d| super::truncate(&d.to_string(), 300))
         })
         .await;
     suite
@@ -2590,9 +2599,18 @@ async fn turso_restore(r: &Run<'_>, suite: &mut Suite) {
     suite
         .run("restore from the export", || async {
             let path = export.to_string_lossy().to_string();
-            azctl(&["turso", "restore", "--from", &path])
-                .await
-                .map(|d| d.to_string())
+            // the fresh database may hold the nodes' first heartbeats already
+            azctl(&[
+                "backup",
+                "restore",
+                "--from",
+                &path,
+                "--into-env",
+                dev::DEV_ENV,
+                "--force",
+            ])
+            .await
+            .map(|d| d.to_string())
         })
         .await;
     suite

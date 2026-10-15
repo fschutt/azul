@@ -49,7 +49,8 @@ pub mod feature {
     /// The metadata group's protections: a second synchronous copy of the Raft log, checksummed
     /// log entries, verified snapshots with fallback, SQLite integrity checks at start (P3).
     pub const META_PROTECT: &str = "meta_protect";
-    /// The daily encrypted export of Turso and its restore (P3, metadata protection).
+    /// The daily encrypted export of Turso and its restore (P3, metadata protection): azctl's
+    /// `backup` command, which no node reports, so no scenario waits for it.
     pub const TURSO_EXPORT: &str = "turso_export";
 
     /// The phase that builds a feature, for the "pending" line of a scenario.

@@ -126,7 +126,7 @@ azctl test chaos --store --fault-proxy               # with the proxy, for the l
 | `snapshot-corrupt-or-missing` | on a stopped node, the newest metadata snapshot is corrupted (then, in a second round, deleted) | the node verifies the snapshot, refuses it, falls back to an older verified one and replays the log from there; every committed object reads back | meta_corrupt, meta_restored | - | ingest, meta_protect (P3) | 0 |  |
 | `sqlite-integrity-fail` | on a stopped node, pages of the metadata state database (meta.db) are overwritten | SQLite's integrity check fails at start; the node rebuilds the state from a verified snapshot and the log instead of serving from a damaged file; every committed object reads back | meta_corrupt, meta_restored | - | ingest, meta_protect (P3) | 0 | yes |
 | `disk-index-corrupt` | on a stopped node, one disk's shard index is overwritten (and on a second disk, deleted) | the index is rebuilt from the needles and matches a dump of the old one exactly; every shard is found; reads are right | store_recovered | - | ingest, receipts (P2, P3) | 0 | yes |
-| `turso-restore-drill` | the control plane is lost: a fresh sqld is filled from our own daily encrypted export | the export decrypts and verifies; accounts, drives, keys, the signed maps and the disk ledger come back; the nodes keep working against the restored database | - | - | turso_export (P3) | 0 |  |
+| `turso-restore-drill` | the control plane is lost: a fresh sqld is filled from our own daily encrypted export | the export decrypts and its drill loads every table; accounts, drives, keys, the signed maps and the disk ledger come back; the nodes keep working against the restored database | - | - | - (azctl backup, P3) | 0 |  |
 | `abandoned-upload` | an upload stops after its shards were receipted and before the commit (the node dies there); the session's expiry passes | the receipted shards no commit names are queued for deletion when the session expires and are gone after GC; the quota they reserved is free again; nothing committed is touched | - | - | ingest, sessions, gc (P3, P6) | 0 |  |
 | `leader-loss-mid-commit` | the metadata group's leader is killed while commits are in flight (three voters) | a new leader takes over; each commit in flight is applied once or not at all, and its retry is answered with the first result | - | - | ingest, sessions, multi_server (P3, P8) | 1' |  |
 | `turso-down-writes` | sqld (Turso) is stopped under load | writes and reads go on: Turso is not in the data path; the events of the outage reach Turso once it is back | - | - | ingest (P3) | 0 | yes |
@@ -338,8 +338,8 @@ or is let in by the map without this node's burn-in), `canary-failed`, `canary-s
   "key"}` (a lost chunk back from the copy; answers `chunks_repaired`), `POST /admin/offsite/restore`
   (every live object of the copy written anew; `store_v1.offsite.restore.state` = `done`), `POST
   /admin/disks/burnin {"disk", "confirm": serial, "wipe": true}` and `GET /admin/disks/life`
-  (the run's `result` and `reason`; the monitor's rows). Still contracts: `azctl turso export --out
-  <f>` / `restore --from <f>`; `azctl test client --mode-a <scenario>`; `azctl dev add-server --dc
+  (the run's `result` and `reason`; the monitor's rows). Turso's own export: `azctl backup export --out <f>`, `backup drill --from <f>`, `backup
+  restore --from <f> --into-env dev --force`. Still contracts: `azctl test client --mode-a <scenario>`; `azctl dev add-server --dc
   <name>`; `map apply` refuses a third unsettled epoch with an error naming "unsettled".
 - The ingest codes a wrong parity shard when `Faults::take_corrupt_parity` says so, and PutObject
   and UploadPart pass the crash points `before_commit` and `after_commit` (the shard store passes
