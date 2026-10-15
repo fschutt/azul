@@ -121,7 +121,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         name: "one-disk-dies",
         injects: "one of the 12 disks is pulled under load and stays out",
         expect: "writes go on (5 receipts from other disks, the next candidate for the dead one); reads go on (any 4 shards); the dead disk's PGs fall to 5 of 6 and heal into the other 11 disks' free space; no page",
-        events: &[k::DISK_FAILED, k::PG_DEGRADED, k::REPAIR_STARTED, k::REPAIR_FINISHED],
+        events: &[k::DISK_FAILED, k::REPAIR_STARTED, k::REPAIR_FINISHED],
         alert: Some("disk-failed"),
         needs: HEALS,
         stage: Stage::Zero,
@@ -132,7 +132,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         name: "two-disks-die",
         injects: "two disks are pulled 5 s apart under load, before the first has healed",
         expect: "nothing acknowledged is lost; the PGs on both disks fall to 4 of 6 and are repaired before the PGs at 5 of 6; never wrong bytes",
-        events: &[k::DISK_FAILED, k::PG_DEGRADED, k::REPAIR_FINISHED],
+        events: &[k::DISK_FAILED, k::REPAIR_FINISHED],
         alert: Some("disk-failed"),
         needs: HEALS,
         stage: Stage::Zero,
@@ -176,7 +176,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         name: "disk-slow-then-dead",
         injects: "one disk gets 50 ms slower every 20 I/Os and dies after 200",
         expect: "acknowledgements never wait for the dying disk; when it stops answering it is marked failed and its PGs heal",
-        events: &[k::DISK_FAILED, k::PG_DEGRADED],
+        events: &[k::DISK_FAILED],
         alert: Some("disk-failed"),
         needs: HEALS,
         stage: Stage::Zero,
@@ -965,7 +965,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         name: "repair-priority",
         injects: "two disks die under load",
         expect: "the PGs at 4 of 6 are all back at 5 of 6 before the repair of PGs at 5 of 6 finishes (redundancy left decides the order)",
-        events: &[k::PG_DEGRADED],
+        events: &[k::DISK_FAILED],
         alert: None,
         needs: HEALS,
         stage: Stage::Zero,
@@ -987,7 +987,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
         name: "pg-at-4-pages",
         injects: "two disks die and repair is paused; the node's clock is moved past one hour",
         expect: "exactly one page for PGs at 4 of 6 for more than an hour; it resolves once repair runs",
-        events: &[k::PG_DEGRADED],
+        events: &[k::PG_AT_RISK],
         alert: Some("pg-at-risk"),
         needs: HEALS,
         stage: Stage::Zero,
@@ -1211,6 +1211,60 @@ impl Run<'_> {
 
     async fn admin(&self, path: &str, body: Value) -> Result<String, String> {
         dh::admin_post(&self.node, path, body).await
+    }
+
+    /// Pauses repair for an hour, or resumes it.
+    async fn pause_repair(&self, on: bool) -> Result<String, String> {
+        let body = if on {
+            json!({"action": "pause", "for_secs": 3600})
+        } else {
+            json!({"action": "resume"})
+        };
+        self.admin("/admin/pg/repair", body).await
+    }
+
+    /// Asks the PG engine for a repair pass now.
+    async fn repair_now(&self) -> Result<String, String> {
+        self.admin("/admin/pg/repair", json!({"action": "now"}))
+            .await
+    }
+
+    /// Asks for a scrub of one disk now: light (headers against the index) or deep (every byte
+    /// against its hash).
+    async fn scrub(&self, label: &str, deep: bool) -> Result<String, String> {
+        let h = sv::pg_health(&self.node)
+            .await
+            .ok_or_else(|| "the node has no PG engine report".to_string())?;
+        let d = h
+            .disks
+            .iter()
+            .find(|d| d.label == label)
+            .ok_or_else(|| format!("the PG engine does not report {label}"))?;
+        self.admin("/admin/pg/scrub", json!({"disk": d.disk, "deep": deep}))
+            .await
+    }
+
+    /// Asks for a scrub of every disk now.
+    async fn scrub_all(&self, deep: bool) -> Result<String, String> {
+        let h = sv::pg_health(&self.node)
+            .await
+            .ok_or_else(|| "the node has no PG engine report".to_string())?;
+        if h.disks.is_empty() {
+            return Err("the PG engine reports no disks".into());
+        }
+        for d in &h.disks {
+            self.admin("/admin/pg/scrub", json!({"disk": d.disk, "deep": deep}))
+                .await?;
+        }
+        Ok(format!("{} disks", h.disks.len()))
+    }
+
+    /// The node's check of every chunk of every group it acts for, what `azctl check` asks each
+    /// node for: all 6 shards read, each against its hash, the parity recomputed, the chunk hash.
+    async fn node_check(&self) -> Result<Value, String> {
+        let body = json!({"sample": azlin_proto::placement::PG_COUNT, "deep": true});
+        let text = self.admin("/admin/pg/check", body).await?;
+        serde_json::from_str(&text).map_err(|e| format!("the check's answer: {e}"))
     }
 
     /// Stops the node the way an operator does, and waits until its process is gone.
@@ -1817,9 +1871,9 @@ fn chunk_classes(c: &Value) -> Vec<&'static str> {
     out
 }
 
-/// The findings of `azctl check --deep` over every chunk: (class, chunk).
-async fn check_findings() -> Result<Vec<(String, String)>, String> {
-    let doc = azctl(&["check", "--deep", "--sample", "1000000"]).await?;
+/// The findings of the node's deep check over every chunk: (class, chunk).
+async fn check_findings(r: &Run<'_>) -> Result<Vec<(String, String)>, String> {
+    let doc = r.node_check().await?;
     let mut checks = Vec::new();
     chunk_checks(&doc, &mut checks);
     Ok(checks
@@ -1837,8 +1891,8 @@ async fn check_findings() -> Result<Vec<(String, String)>, String> {
 async fn repaired_and_clean(r: &Run<'_>) -> Result<String, String> {
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
-        r.admin("/admin/repair-now", json!({})).await?;
-        let left = check_findings().await?;
+        r.repair_now().await?;
+        let left = check_findings(r).await?;
         if left.is_empty() {
             return Ok("a second check is clean".into());
         }
@@ -1876,11 +1930,7 @@ async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
     let load = r.cx.load(r.sc.name);
     tokio::time::sleep(r.cx.hold(8)).await;
     // repair is paused, so the three failures overlap as they would within one rebuild
-    suite
-        .run("pause repair", || {
-            r.admin("/admin/repair-pause", json!({"on": true}))
-        })
-        .await;
+    suite.run("pause repair", || r.pause_repair(true)).await;
     for label in r.pick(3) {
         suite
             .run(&format!("{label} dies"), || async {
@@ -1899,11 +1949,7 @@ async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
         Ok(format!("{lost} lost of {:?}", st.pgs)),
     );
     worst_moment(r, suite).await;
-    suite
-        .run("resume repair", || {
-            r.admin("/admin/repair-pause", json!({"on": false}))
-        })
-        .await;
+    suite.run("resume repair", || r.pause_repair(false)).await;
     suite
         .run(
             "`azctl offsite repair` restores the lost chunks from the copy",
@@ -1937,11 +1983,7 @@ async fn bit_rot(r: &Run<'_>, suite: &mut Suite, parity: bool) {
             r.reads_back(&objs)
         })
         .await;
-    suite
-        .run("a deep scrub now", || {
-            r.admin("/admin/scrub-now", json!({"deep": true}))
-        })
-        .await;
+    suite.run("a deep scrub now", || r.scrub_all(true)).await;
     suite
         .run("the scrub finds it and repair rewrites it", || {
             sv::expect_events(
@@ -1981,18 +2023,15 @@ async fn wrong_parity(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run(
-            "`azctl check --all` names the 3 chunks as wrong parity",
-            || async {
-                let found = check_findings().await?;
-                let bad = found.iter().filter(|(c, _)| c == "wrong_parity").count();
-                if bad >= 3 {
-                    Ok(format!("{bad} wrong parity: {found:?}"))
-                } else {
-                    Err(format!("{bad} wrong parity of 3: {found:?}"))
-                }
-            },
-        )
+        .run("the check names the 3 chunks as wrong parity", || async {
+            let found = check_findings(r).await?;
+            let bad = found.iter().filter(|(c, _)| c == "wrong_parity").count();
+            if bad >= 3 {
+                Ok(format!("{bad} wrong parity: {found:?}"))
+            } else {
+                Err(format!("{bad} wrong parity of 3: {found:?}"))
+            }
+        })
         .await;
     suite
         .run("repair rewrites them", || repaired_and_clean(r))
@@ -2003,17 +2042,14 @@ async fn wrong_parity(r: &Run<'_>, suite: &mut Suite) {
 async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 24, 4 * 1024 * 1024 + 1).await;
     suite
-        .run(
-            "a clean store: `azctl check --all` finds nothing",
-            || async {
-                let found = check_findings().await?;
-                if found.is_empty() {
-                    Ok("clean".to_string())
-                } else {
-                    Err(format!("{found:?}"))
-                }
-            },
-        )
+        .run("a clean store: the check finds nothing", || async {
+            let found = check_findings(r).await?;
+            if found.is_empty() {
+                Ok("clean".to_string())
+            } else {
+                Err(format!("{found:?}"))
+            }
+        })
         .await;
     suite
         .run("one chunk written with a wrong parity shard", || async {
@@ -2064,23 +2100,20 @@ async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run(
-            "`azctl check --all` reports each fault in its class",
-            || async {
-                let found = check_findings().await?;
-                let want = ["wrong_parity", "bad_hash", "stale_epoch", "missing_shard"];
-                let missing: Vec<&str> = want
-                    .iter()
-                    .filter(|w| !found.iter().any(|(c, _)| c == *w))
-                    .copied()
-                    .collect();
-                if missing.is_empty() {
-                    Ok(format!("{found:?}"))
-                } else {
-                    Err(format!("not reported: {missing:?}; found {found:?}"))
-                }
-            },
-        )
+        .run("the check reports each fault in its class", || async {
+            let found = check_findings(r).await?;
+            let want = ["wrong_parity", "bad_hash", "stale_epoch", "missing_shard"];
+            let missing: Vec<&str> = want
+                .iter()
+                .filter(|w| !found.iter().any(|(c, _)| c == *w))
+                .copied()
+                .collect();
+            if missing.is_empty() {
+                Ok(format!("{found:?}"))
+            } else {
+                Err(format!("not reported: {missing:?}; found {found:?}"))
+            }
+        })
         .await;
     suite
         .run("repair fixes all four", || repaired_and_clean(r))
@@ -2117,7 +2150,7 @@ async fn lying_fsync(r: &Run<'_>, suite: &mut Suite) {
             if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
                 return Err("not healthy after 120 s".into());
             }
-            r.admin("/admin/scrub-now", json!({"deep": false})).await
+            r.scrub_all(false).await
         })
         .await;
     let exp = Expect {
@@ -3162,11 +3195,7 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                 )
                 .await;
             // repair is paused, so the shards stay on the disk after it goes Out
-            suite
-                .run("pause repair", || {
-                    r.admin("/admin/repair-pause", json!({"on": true}))
-                })
-                .await;
+            suite.run("pause repair", || r.pause_repair(true)).await;
             suite
                 .run(&format!("a published map takes {busy} Out"), || async {
                     azctl(&["disk", "state", &id, "out"]).await?;
@@ -3193,7 +3222,7 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                 .run(&format!("{busy} back In; repair resumes"), || async {
                     azctl(&["disk", "state", &id, "in"]).await?;
                     apply().await?;
-                    r.admin("/admin/repair-pause", json!({"on": false})).await
+                    r.pause_repair(false).await
                 })
                 .await;
         }
@@ -3358,7 +3387,7 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
                 }
                 Drain::Scrub => {
                     rot_many(&dir, 20)?;
-                    r.admin("/admin/scrub-now", json!({"deep": true})).await?;
+                    r.scrub(&label, true).await?;
                 }
                 Drain::Latency => {
                     let f = json!({"latency": {"base_ms": 300, "jitter_ms": 500}, "seed": 6});
@@ -4873,11 +4902,7 @@ async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
 
 async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
     let _objs = seed_step(r, suite, 40, 4 * 1024 * 1024).await;
-    suite
-        .run("pause repair", || {
-            r.admin("/admin/repair-pause", json!({"on": true}))
-        })
-        .await;
+    suite.run("pause repair", || r.pause_repair(true)).await;
     kill_disks(r, suite, 2).await;
     suite
         .run("the node reports PGs at 4 of 6", || async {
@@ -4913,7 +4938,7 @@ async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite
         .run("repair runs and the page resolves", || async {
-            r.admin("/admin/repair-pause", json!({"on": false})).await?;
+            r.pause_repair(false).await?;
             sv::wait_pgs(r.dev(), 5, Duration::from_secs(900)).await?;
             tokio::time::sleep(Duration::from_secs(15)).await;
             let open = sv::open_alerts_at(r.dev(), later + 120).await?;

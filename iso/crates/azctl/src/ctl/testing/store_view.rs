@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use azlin_proto::pghealth::PgHealth;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -75,19 +76,27 @@ pub mod kind {
     pub const DISK_FAILED: &str = "disk_failed";
     /// A disk refused a write for space (exists today).
     pub const DISK_FULL: &str = "disk_full";
+    // A value `a|b` means any of these kinds counts: the read path, the scrub and the check each
+    // report a bad shard under their own kind.
+
     /// A shard's bytes did not match its BLAKE3 on a read, a scrub or a check.
-    pub const SHARD_CORRUPT: &str = "shard_corrupt";
+    pub const SHARD_CORRUPT: &str = "shard_corrupt|scrub_finding|shard_wrong";
     /// A shard a PG member should hold is not there.
-    pub const SHARD_MISSING: &str = "shard_missing";
-    /// A decoded chunk did not match its chunk BLAKE3 (wrong parity, a buggy writer).
-    pub const CHUNK_MISMATCH: &str = "chunk_mismatch";
+    pub const SHARD_MISSING: &str = "shard_missing|scrub_finding";
+    /// A decoded chunk did not match its chunk BLAKE3 (wrong parity, a buggy writer): the check
+    /// and the repair replace the shard that does not fit.
+    pub const CHUNK_MISMATCH: &str = "chunk_mismatch|shard_wrong";
     /// A chunk has fewer than k shards anywhere: it needs the off-site copy.
-    pub const CHUNK_LOST: &str = "chunk_lost";
-    /// A PG dropped below 6 of 6 shards.
+    pub const CHUNK_LOST: &str = "chunk_lost|piece_lost";
+    /// A PG dropped below 6 of 6 shards because a server or datacenter is away (the liveness
+    /// overlay; a dead disk shows as `disk_failed`).
     pub const PG_DEGRADED: &str = "pg_degraded";
-    /// Repair started and finished (exist today).
-    pub const REPAIR_STARTED: &str = "repair_started";
-    pub const REPAIR_FINISHED: &str = "repair_finished";
+    /// PGs stayed at 4 of 6 or below for more than an hour (the PG engine; the watcher pages
+    /// with `pg-at-risk`).
+    pub const PG_AT_RISK: &str = "pg_at_risk";
+    /// A repair pass started and finished (the old store's kinds, or the PG engine's).
+    pub const REPAIR_STARTED: &str = "repair_started|pg_repair";
+    pub const REPAIR_FINISHED: &str = "repair_finished|pg_repair";
     /// A volume's torn tail was cut or the disk index was rebuilt at start.
     pub const STORE_RECOVERED: &str = "store_recovered";
     /// A receipt or a commit with receipts was refused (forged, replayed, wrong epoch or disk).
@@ -217,11 +226,60 @@ impl StoreStatus {
     }
 }
 
-/// The node's v1 store status; none when it runs the block store or does not answer.
+/// The node's v1 store status; none when it runs the block store or does not answer. The PG
+/// engine's own report fills the PG counts and the repair figures, so its scenarios run before
+/// the rest of the status exists.
 pub async fn status(n: &DevNode) -> Option<StoreStatus> {
     let v = admin_json(n, "/admin/status").await;
-    let s = v.get("store_v1")?;
-    serde_json::from_value(s.clone()).ok()
+    let st: Option<StoreStatus> = v
+        .get("store_v1")
+        .and_then(|s| serde_json::from_value(s.clone()).ok());
+    match (st, pg_health(n).await) {
+        (st, Some(h)) => {
+            let mut st = st.unwrap_or_default();
+            with_pg_health(&mut st, &h, azinit::util::now());
+            Some(st)
+        }
+        (st, None) => st,
+    }
+}
+
+/// The PG engine's report (`/admin/pg/status`); none without an engine working under a map,
+/// which is what a block-store node has.
+pub async fn pg_health(n: &DevNode) -> Option<PgHealth> {
+    let v = admin_json(n, "/admin/pg/status").await;
+    serde_json::from_value::<PgHealth>(v)
+        .ok()
+        .filter(|h| h.epoch.is_some())
+}
+
+/// Takes the PG counts, the repair figures and the features the engine stands for from its
+/// report. PGs whose worst chunk has fewer than 4 shards count as `lost`.
+pub fn with_pg_health(st: &mut StoreStatus, h: &PgHealth, now: i64) {
+    let at = |i: usize| h.histogram.pgs.get(i).copied().unwrap_or(0);
+    st.pgs = BTreeMap::from([
+        ("6".to_string(), at(6)),
+        ("5".to_string(), at(5)),
+        ("4".to_string(), at(4)),
+        ("lost".to_string(), (0..4).map(at).sum()),
+    ]);
+    st.repair.queued = h.backlog.values().sum();
+    st.repair.bytes_left = h.bytes_left;
+    st.repair.bytes_per_sec = h.rate;
+    st.repair.running = !h.paused && (st.repair.queued > 0 || h.bytes_left > 0);
+    st.repair.pgs_at_4_over_1h = if h.at_risk_since.is_some_and(|t| now - t >= 3600) {
+        (0..=4).map(at).sum()
+    } else {
+        0
+    };
+    if let (0, Some(e)) = (st.map_epoch, h.epoch) {
+        st.map_epoch = e;
+    }
+    for f in [feature::REPAIR, feature::SCRUB, feature::CHECK] {
+        if !st.has(f) {
+            st.features.push(f.to_string());
+        }
+    }
 }
 
 /// Whether the environment runs the v1 store (its first node reports `store_v1`).
@@ -334,20 +392,25 @@ pub async fn wait_pgs(dev: &DevView, min: u8, timeout: Duration) -> Result<Strin
 }
 
 /// One count of `node_events` rows of a kind since a time.
+/// Events of `kind` since `since`; a `kind` of `a|b` counts every one of its kinds.
 async fn events_since(dev: &DevView, kind: &str, since: i64) -> Result<i64, String> {
-    let rows = dev
-        .ctl()
-        .rows(
-            "select coalesce(sum(count), 0) as n from node_events where kind = ? and at >= ?",
-            azlin_proto::args![kind, since],
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(rows
-        .first()
-        .and_then(|r| r.get("n"))
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0))
+    let mut n = 0i64;
+    for one in kind.split('|') {
+        let rows = dev
+            .ctl()
+            .rows(
+                "select coalesce(sum(count), 0) as n from node_events where kind = ? and at >= ?",
+                azlin_proto::args![one, since],
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        n += rows
+            .first()
+            .and_then(|r| r.get("n"))
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+    }
+    Ok(n)
 }
 
 /// No silent failure: every kind in `kinds` has at least one `node_events` row since `since`.
@@ -447,5 +510,54 @@ pub async fn expect_no_page(dev: &DevView) -> Result<String, String> {
         Ok(format!("open: [{}]", open.join(", ")))
     } else {
         Err(format!("critical alerts open: {critical:?}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use azlin_proto::pghealth::Priority;
+
+    /// The PG engine's report becomes the counts and figures the scenarios read: PGs below 4 of 6
+    /// are lost, and PGs at 4 or below count as over the hour once the oldest went past it.
+    #[test]
+    fn the_pg_engines_report_fills_the_store_status() {
+        let mut h = PgHealth {
+            epoch: Some(9),
+            at_risk_since: Some(1_000),
+            bytes_left: 77,
+            rate: 5,
+            backlog: [(Priority::Critical, 3), (Priority::Degraded, 4)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        h.histogram.pgs = [1, 0, 2, 3, 4, 5, 100];
+        let mut st = StoreStatus::default();
+        with_pg_health(&mut st, &h, 1_000 + 3_599);
+        assert_eq!(
+            (
+                st.pgs_at("6"),
+                st.pgs_at("5"),
+                st.pgs_at("4"),
+                st.pgs_at("lost")
+            ),
+            (100, 5, 4, 6)
+        );
+        assert_eq!(st.repair.pgs_at_4_over_1h, 0, "not an hour yet");
+        assert_eq!((st.repair.queued, st.repair.bytes_left), (7, 77));
+        assert!(st.repair.running);
+        assert_eq!(st.map_epoch, 9);
+        assert!(st.has(feature::REPAIR) && st.has(feature::CHECK));
+        with_pg_health(&mut st, &h, 1_000 + 3_600);
+        assert_eq!(st.repair.pgs_at_4_over_1h, 10);
+        assert_eq!(
+            st.features.iter().filter(|f| *f == feature::REPAIR).count(),
+            1,
+            "a feature is named once"
+        );
+        h.paused = true;
+        with_pg_health(&mut st, &h, 0);
+        assert!(!st.repair.running, "paused");
     }
 }
