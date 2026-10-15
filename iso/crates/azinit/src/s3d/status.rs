@@ -1019,7 +1019,15 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             rate = rate.saturating_add(i64::try_from(h.rate).unwrap_or(i64::MAX));
         }
         let eta = if rate > 0 { bytes_left / rate } else { 0 };
-        let failed = node.store.failed_disks().join(",");
+        let shard_disks = node
+            .shards
+            .get()
+            .map(|svc| svc.store.stats())
+            .unwrap_or_default();
+        let failed = failed_labels(
+            node.store.failed_disks(),
+            shard_disks.into_iter().map(|d| (d.label, d.failed)),
+        );
         let mut stmts = vec![Stmt::new(
             "insert into node_status(node_id, release, role, term, applied_index, missing_pieces, repair_bytes_left, repair_rate, repair_eta, last_scrub_at, disk_used, disk_total, started_at, ready, reported_at, failed_disks) \
              values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) on conflict(node_id) do update set release=excluded.release, role=excluded.role, term=excluded.term, applied_index=excluded.applied_index, \
@@ -1374,6 +1382,19 @@ fn iroh_id(node: &Node) -> Option<String> {
         let _ = node;
         None
     }
+}
+
+/// The heartbeat's `failed_disks`: the labels of the data disks the block store or the shard
+/// store (`(label, failed)` pairs) marked failed, each once, in label order.
+fn failed_labels(block: Vec<String>, shard: impl IntoIterator<Item = (String, bool)>) -> String {
+    let mut all: std::collections::BTreeSet<String> = block.into_iter().collect();
+    all.extend(
+        shard
+            .into_iter()
+            .filter(|(_, failed)| *failed)
+            .map(|(l, _)| l),
+    );
+    all.into_iter().collect::<Vec<_>>().join(",")
 }
 
 #[cfg(test)]
