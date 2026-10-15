@@ -1,12 +1,13 @@
 #![no_main]
-//! The shard RPC bodies and receipts: any bytes split into a framed head and payload, decode into
+//! The shard RPC bodies and receipts (the repair's many-digest and peek requests too): any bytes
+//! split into a framed head and payload, decode into
 //! each request and answer, or fail, without a panic; a receipt that decodes re-encodes to the
 //! same bytes; a chunk range maps to data shards inside the chunk.
 use azlin_proto::receipt::Receipt;
 use azlin_proto::rpc;
 use azlin_proto::shard::{
-    data_ranges, shard_len, unframe, DigestPg, GetReply, GetShard, HasShard, ListPg, ListReply,
-    PutReply, PutShard,
+    data_ranges, shard_len, unframe, DigestMany, DigestPg, DigestsReply, GetReply, GetShard,
+    HasShard, ListPg, ListReply, Peek, PeekReply, PutReply, PutShard,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -20,6 +21,10 @@ fuzz_target!(|data: &[u8]| {
     let _ = rpc::decode::<HasShard>(data);
     let _ = rpc::decode::<ListPg>(data);
     let _ = rpc::decode::<DigestPg>(data);
+    let _ = rpc::decode::<DigestMany>(data);
+    let _ = rpc::decode::<DigestsReply>(data);
+    let _ = rpc::decode::<Peek>(data);
+    let _ = rpc::decode::<PeekReply>(data);
     let _ = rpc::decode::<PutReply>(data);
     let _ = rpc::decode::<ListReply>(data);
     let _ = rpc::decode::<Option<Receipt>>(data);
