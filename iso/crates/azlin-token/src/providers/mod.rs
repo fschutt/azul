@@ -16,6 +16,7 @@
 
 pub mod fake;
 pub mod gocardless;
+pub mod routes;
 pub mod stripe;
 
 #[cfg(test)]
@@ -78,7 +79,7 @@ impl Mode {
     }
 }
 
-/// One provider's settings and secrets (CHECKOUT-PLAN §3.12). Never written to `token.json` and
+/// One provider's settings and secrets. Never written to `token.json` and
 /// never shown: its `Debug` names the provider, the mode and what is set.
 #[derive(Clone)]
 pub struct Secrets {
@@ -208,7 +209,7 @@ fn key_in_mode(kind: Kind, mode: Mode, key: &str) -> bool {
     prefixes.iter().any(|p| key.starts_with(p))
 }
 
-/// Refuses what a token server must not start with (CHECKOUT-PLAN §3.12): a provider without an
+/// Refuses what a token server must not start with: a provider without an
 /// adapter, a key in the wrong mode, a live key on a dev server (`dev`: one at a loopback address,
 /// [`crate::dev_allowed`]), a local stand-in (`fake-*`) or a moved API address anywhere else, a
 /// provider without its webhook secret, Stripe without its publishable key, one provider twice.
@@ -258,7 +259,7 @@ pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Where a checkout's provider page or fields are shown (the app's surfaces, CHECKOUT-PLAN §3.3).
+/// Where a checkout's provider page or fields are shown (the app registry's surfaces).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceKind {
     /// The provider's hosted fields in the popover's webview.
@@ -333,7 +334,7 @@ impl Surface {
         }
     }
 
-    /// The answer's `surface` (CHECKOUT-PLAN §3.11).
+    /// The checkout answer's `surface`.
     pub fn to_json(&self) -> Value {
         match self {
             Surface::Fields {
@@ -381,7 +382,7 @@ pub struct SessionRequest<'a> {
     pub currency: &'a str,
     /// The line the payer sees, e.g. `Azlin Storage 1TB, 12 months`.
     pub description: &'a str,
-    /// A plan the provider charges every month until it is cancelled (CHECKOUT-PLAN §3.10).
+    /// A plan the provider charges every month until it is cancelled.
     pub recurring: bool,
     /// The free days before a recurring plan's first charge (the free month).
     pub free_days: i64,
@@ -517,10 +518,10 @@ impl Reversal {
     }
 }
 
-/// What the payment side does with an event (CHECKOUT-PLAN §3.8).
+/// What the payment side does with an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutcomeKind {
-    /// Approve the checkout (D37's good faith: a card paid, a mandate accepted and the debit
+    /// Approve the checkout, in good faith: a card paid, a mandate accepted and the debit
     /// submitted).
     Authorized,
     /// Money arrived: for a recurring plan one more month, counted once per `period` (the
@@ -620,7 +621,7 @@ impl AdapterError {
     }
 }
 
-/// One payment provider (CHECKOUT-PLAN §3.8). Every network call goes through `http`, the host's
+/// One payment provider. Every network call goes through `http`, the host's
 /// transport; `s` is this provider's [`Secrets`].
 pub trait ProviderAdapter: Shared {
     /// The app registry's id of this provider.

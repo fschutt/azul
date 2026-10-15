@@ -541,6 +541,9 @@ pub struct State {
     /// When the fill of the watched tiers was last read, and what it was.
     pub last_fill_at: i64,
     pub fills: Vec<tiers::FillReport>,
+    /// When pending provider checkouts were last read back from their providers
+    /// ([`providers::routes::reconcile`]).
+    pub last_reconcile: i64,
 }
 
 pub struct Service<H: HttpPost> {
@@ -554,6 +557,12 @@ pub struct Service<H: HttpPost> {
     pub prices: PriceConfig,
     /// Where the nodes' certificates are ordered ([`renew`]); none: the cron renews none.
     pub renewer: Option<renew::Renewer>,
+    /// The payment providers this server offers, with their secrets ([`providers`]); none: the
+    /// v1 checkout with the dev provider only.
+    pub providers: providers::Providers,
+    /// The host's transport to the providers' APIs (the same seam as ACME's); none: no
+    /// provider session can be made.
+    pub provider_http: Option<Box<dyn providers::Http>>,
 }
 
 /// The most client addresses the in-memory rate limit remembers (RCONTROL17 RC10); past it the
@@ -579,7 +588,20 @@ impl<H: HttpPost> Service<H> {
             platform: None,
             prices: PriceConfig::default(),
             renewer: None,
+            providers: providers::Providers::default(),
+            provider_http: None,
         }
+    }
+
+    /// The payment providers ([`providers::Providers::build`]) and the transport to them.
+    pub fn with_providers(
+        mut self,
+        list: providers::Providers,
+        http: Option<Box<dyn providers::Http>>,
+    ) -> Self {
+        self.providers = list;
+        self.provider_http = http;
+        self
     }
 
     /// The price ladders and the cluster map count only when the operator's key, anchored here,
@@ -827,6 +849,10 @@ impl<H: HttpPost> Service<H> {
         problems.extend(self.upkeep(now).await);
         // the nodes' certificates, one ACME step per order and tick
         problems.extend(renew::renew(self, now).await);
+        // pending provider checkouts read back hourly: a lost webhook only delays a drive
+        for p in providers::routes::reconcile(self, now).await {
+            problems.push(Problem::new(EVENT_TICK, p));
+        }
         self.record(&problems, now).await;
         // the token server's own heartbeat: the watcher alerts when the upkeep stops and before
         // this server's Turso token ends
@@ -914,10 +940,28 @@ impl<H: HttpPost> Service<H> {
                 }
             }
             ("POST", ["v1", "checkout"]) => payments::create_checkout(self, &req, now).await,
+            // before `checkout/{id}`: the offers of the provider adapters
+            ("GET", ["v1", "checkout", "options"]) => {
+                providers::routes::options(self, &req, now).await
+            }
             ("GET", ["v1", "checkout", id]) => payments::get_checkout(self, id, now).await,
             ("POST", ["v1", "checkout", id, "pay"]) => payments::pay(self, id, &req, now).await,
+            ("POST", ["v1", "checkout", id, "surface"]) => {
+                providers::routes::surface(self, id, &req, now).await
+            }
+            ("POST", ["v1", "checkout", id, "abandon"]) => {
+                providers::routes::abandon(self, id, now).await
+            }
+            ("POST", ["v1", "checkout", id, "cancel"]) => {
+                providers::routes::cancel(self, id, &req, now).await
+            }
             ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(self.config().dev, id)),
+            ("GET", ["return", page]) => Ok(providers::routes::return_page(page)),
+            // the dev provider's route, then one per provider adapter
             ("POST", ["v1", "webhook", "provider"]) => payments::webhook(self, &req, now).await,
+            ("POST", ["v1", "webhook", provider]) => {
+                providers::routes::webhook(self, provider, &req, now).await
+            }
             ("POST", ["v1", "tokens", "issue"]) => blind::issue(self, &req, now).await,
             ("GET", ["v1", "tokens", "keys"]) => blind::keys(self, now).await,
             ("POST", ["v1", "vouchers", "redeem"]) => {

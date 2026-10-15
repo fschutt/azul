@@ -1,0 +1,880 @@
+//! The checkout routes of the provider adapters (the claim contract, extended):
+//! the offers, a checkout's provider session, another surface for it, abandoning it, ending a
+//! recurring plan, the providers' webhooks, and the hourly reconcile that reads pending
+//! checkouts back from their provider so a lost webhook only delays a drive.
+//!
+//! A provider event becomes an [`Outcome`], and [`apply`] turns it into the payment side's state
+//! through the paths the dev provider uses too (`payments::approve`, `payments::record_reversal`):
+//! every transition ignores what already happened, so events may come twice, late or out of
+//! order. A checkout is found by our reference, else by any provider object linked to it
+//! (`provider_objects`: sessions, PaymentIntents, subscriptions, mandates, payments); an event
+//! naming nothing of ours is read back once from the provider before it is dropped.
+
+use azlin_proto::args;
+use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt};
+use serde_json::{json, Value};
+
+use super::{
+    AdapterError, Checkout, OfferCtx, Outcome, OutcomeKind, Provider, SessionRequest, SurfaceKind,
+    WebhookError,
+};
+use crate::{db_err, log_err, payments, ApiResult, Request, Response, Service};
+
+/// How long a provider session is open for paying (Stripe takes 30 minutes to 24 hours).
+pub const SESSION_SECS: i64 = 3600;
+/// The free month before a recurring plan's first charge.
+pub const FREE_DAYS: i64 = 30;
+/// How often the tick reads pending checkouts back from their providers.
+pub const RECONCILE_EVERY_SECS: i64 = 3600;
+/// How many pending checkouts one reconcile reads (the rest wait for the next).
+pub const RECONCILE_BATCH: i64 = 20;
+/// A pending provider checkout older than this is over (sessions end after 1 to 7 days).
+pub const PENDING_DAYS: i64 = 8;
+/// The most provider objects one event links to a checkout.
+const MAX_OBJECTS: usize = 16;
+
+/// The checkout found by our reference.
+const BY_REF: &str = "select * from checkouts where provider = ? and provider_ref = ?";
+/// The checkout of a provider object.
+const BY_OBJECT: &str = "select c.* from provider_objects po join checkouts c on c.id = po.checkout_id where po.provider = ? and po.object_id in";
+const LINK: &str = "insert or ignore into provider_objects(provider, object_id, checkout_id, day) values(?,?,?,?)";
+const OBJECTS_OF: &str = "select object_id from provider_objects where checkout_id = ? limit 64";
+const PERIOD_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = 'paid' and provider_ref = ? limit 1";
+const REVERSAL_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = ? and provider_ref = ? limit 1";
+
+/// A stored provider checkout, as the routes need it.
+#[derive(Debug, Clone)]
+pub(crate) struct Stored {
+    pub id: String,
+    pub status: String,
+    pub provider: Option<String>,
+    pub provider_ref: Option<String>,
+    pub provider_method: Option<String>,
+    pub provider_session: Option<String>,
+    pub mandate_ref: Option<String>,
+    pub recurring: bool,
+    pub recurring_ended: bool,
+    pub amount_cents: i64,
+    pub currency: String,
+    pub tier: String,
+    pub months: i64,
+    pub vat_country: Option<String>,
+    pub issue_key_hash: Option<String>,
+}
+
+impl Stored {
+    fn of(r: &Row<'_>) -> Stored {
+        Stored {
+            id: r.str("id"),
+            status: r.str("status"),
+            provider: r.opt_str("provider"),
+            provider_ref: r.opt_str("provider_ref"),
+            provider_method: r.opt_str("provider_method"),
+            provider_session: r.opt_str("provider_session"),
+            mandate_ref: r.opt_str("mandate_ref"),
+            recurring: r.i64("recurring") == 1,
+            recurring_ended: r.opt_i64("recurring_ended").is_some(),
+            amount_cents: r.i64("amount_cents"),
+            currency: r.opt_str("currency").unwrap_or_else(|| "EUR".into()),
+            tier: r.str("tier"),
+            months: r.i64("months"),
+            vat_country: r.opt_str("vat_country"),
+            issue_key_hash: r.opt_str("issue_key_hash"),
+        }
+    }
+}
+
+async fn stored<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Stored, Response> {
+    let rows = svc
+        .db
+        .query("select * from checkouts where id = ?", args![id])
+        .await
+        .map_err(db_err)?;
+    rows.first()
+        .map(|r| Stored::of(&r))
+        .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))
+}
+
+/// The return pages the provider sends the payer to (pay.azlin.io's, and this server's in the
+/// local stack): `{"success", "cancel", "pending"}`.
+pub fn returns_json<H: HttpPost>(svc: &Service<H>) -> Value {
+    let (ok, cancel, pending) = svc.providers.returns();
+    json!({"success": ok, "cancel": cancel, "pending": pending})
+}
+
+/// The surfaces of `query`'s `surfaces` (`fields,page,browser`); unknown names are ignored.
+fn surfaces_of(list: Option<String>) -> Vec<SurfaceKind> {
+    list.unwrap_or_default()
+        .split(',')
+        .filter_map(|s| SurfaceKind::parse(s.trim()))
+        .collect()
+}
+
+/// `GET /v1/checkout/options?tier&months&country&currency&surfaces&recurring`: which providers and
+/// methods to show, in which order, with the price and the legal texts; 404 on a server without
+/// providers (the apps then pay on the v1 page).
+pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
+    if svc.providers.is_empty() {
+        let why = "this token server has no payment options";
+        return Err(Response::error(404, "not_found", why));
+    }
+    let tier = azlin_proto::prices::normalize_id(&req.query_param("tier").unwrap_or_default());
+    let months = match req.query_param("months") {
+        Some(m) => m
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| Response::error(400, "bad_months", "months is no number"))?,
+        None => 1,
+    };
+    let upper = |name: &str, default: &str| {
+        let v = req.query_param(name).unwrap_or_default().trim().to_ascii_uppercase();
+        if v.len() == 2 || (name == "currency" && v.len() == 3) {
+            v
+        } else {
+            default.to_string()
+        }
+    };
+    let country = upper("country", "DE");
+    let currency = upper("currency", "EUR");
+    let recurring = req
+        .query_param("recurring")
+        .is_some_and(|v| v == "1" || v == "true");
+    let surfaces = surfaces_of(req.query_param("surfaces"));
+    let ctx = OfferCtx {
+        country: &country,
+        currency: &currency,
+        recurring,
+        surfaces: &surfaces,
+    };
+    let mut offers: Vec<Value> = Vec::new();
+    for p in &svc.providers.list {
+        if let Some(o) = p.adapter.offer(&ctx) {
+            let mut j = o.to_json();
+            // SEPA Direct Debit is the default way to pay
+            j["default"] = json!(p.keys.id.ends_with("gocardless"));
+            j["return"] = returns_json(svc);
+            offers.push(j);
+        }
+    }
+    // cash by post where this server takes it (CONTRACT cash v1): a slip on paper, no pages
+    if svc.config().cash.is_some() {
+        offers.push(json!({"provider": crate::cash::METHOD, "kind": "processor", "default": false,
+                           "methods": [{"method": crate::cash::METHOD, "surfaces": ["paper"],
+                                        "settles": "post", "recurring": false}]}));
+    }
+    if !offers.iter().any(|o| o["default"] == true) {
+        if let Some(first) = offers.first_mut() {
+            first["default"] = json!(true);
+        }
+    }
+    let mut out = json!({"offers": offers, "legal": crate::tiers::legal()});
+    if !tier.is_empty() {
+        let view = crate::tiers::view(svc, now).await;
+        let amount = view.active(now).and_then(|l| {
+            let t = l.tier(&tier)?;
+            Some((t.amount_cents(&l.currency, months)?, l.currency.clone()))
+        });
+        if let Some((amount, currency)) = amount {
+            let rate = payments::vat_rate(Some(country.as_str()));
+            let vat = (amount * rate + (1000 + rate) / 2) / (1000 + rate);
+            out["price"] = json!({"amount_cents": amount, "currency": currency,
+                                  "vat_rate_permille": rate, "vat_cents": vat, "vat_included": true});
+        }
+    }
+    Ok(Response::json(200, out))
+}
+
+/// What a checkout body asks of a provider, checked against what this server offers.
+#[derive(Debug, Clone)]
+pub(crate) struct Choice {
+    pub provider: String,
+    /// The provider method (`card`, `sepa_debit`, `paypal`).
+    pub method: &'static str,
+    /// The price ladder's method it is sold as (`sepa_debit` is `sepa`).
+    pub ladder_method: &'static str,
+    pub surface: SurfaceKind,
+    pub recurring: bool,
+}
+
+/// The provider part of `POST /v1/checkout`; none for a v1 checkout (no `provider`, or the dev
+/// provider's `fake`).
+pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value) -> Result<Option<Choice>, Response> {
+    let Some(provider) = body.get("provider").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    // the dev provider pays on the v1 page; cash by post is Azlin's own, on paper
+    if provider == "fake" || provider == crate::cash::METHOD {
+        return Ok(None);
+    }
+    let p = svc
+        .providers
+        .get(provider)
+        .ok_or_else(|| Response::error(400, "bad_provider", "this token server offers no such provider"))?;
+    let wanted = body.get("method").and_then(Value::as_str).unwrap_or("");
+    let (method, ladder_method) = super::METHODS
+        .iter()
+        .find(|(m, _)| *m == wanted)
+        .copied()
+        .ok_or_else(|| Response::error(400, "bad_method", "unknown payment method"))?;
+    let recurring = body.get("recurring").and_then(Value::as_bool).unwrap_or(false);
+    let country = body
+        .get("vat_country")
+        .or_else(|| body.get("country"))
+        .and_then(Value::as_str)
+        .map(|c| c.trim().to_ascii_uppercase())
+        .filter(|c| c.len() == 2)
+        .unwrap_or_else(|| "DE".into());
+    let ctx = OfferCtx {
+        country: &country,
+        currency: "EUR",
+        recurring,
+        surfaces: &[],
+    };
+    let offered = p
+        .adapter
+        .offer(&ctx)
+        .and_then(|o| o.methods.into_iter().find(|m| m.method == method))
+        .ok_or_else(|| Response::error(400, "bad_method", format!("{provider} takes no {method} here")))?;
+    let surface = match body.get("surface").and_then(Value::as_str) {
+        Some(name) => SurfaceKind::parse(name)
+            .filter(|s| offered.surfaces.contains(s))
+            .ok_or_else(|| Response::error(400, "surface_unavailable", format!("{provider} cannot show {name} for {method}")))?,
+        None => *offered
+            .surfaces
+            .first()
+            .ok_or_else(|| Response::error(400, "surface_unavailable", "no surface for this method"))?,
+    };
+    if body.get("withdrawal_consent").and_then(Value::as_bool) != Some(true) {
+        let why = "the service starts at once; consent to losing the withdrawal right is required";
+        return Err(Response::error(400, "consent_required", why));
+    }
+    Ok(Some(Choice {
+        provider: p.keys.id.clone(),
+        method,
+        ladder_method,
+        surface,
+        recurring,
+    }))
+}
+
+/// What the payer sees on the provider's page: the tier and the period, nothing of the checkout.
+fn description(tier: &str, months: i64, recurring: bool) -> String {
+    if recurring {
+        format!("Azlin Storage {tier}, monthly")
+    } else if months == 1 {
+        format!("Azlin Storage {tier}, 1 month")
+    } else {
+        format!("Azlin Storage {tier}, {months} months")
+    }
+}
+
+/// The session request of a stored checkout on `surface`.
+fn session_request<'a>(c: &'a Stored, method: &'a str, provider_ref: &'a str, desc: &'a str, surface: SurfaceKind, success: &'a str, cancel: &'a str, now: i64) -> SessionRequest<'a> {
+    SessionRequest {
+        provider_ref,
+        method,
+        surface,
+        amount_cents: c.amount_cents,
+        currency: &c.currency,
+        description: desc,
+        recurring: c.recurring,
+        free_days: if c.recurring { FREE_DAYS } else { 0 },
+        success_url: success,
+        cancel_url: cancel,
+        expires_at: now + SESSION_SECS,
+        locale: None,
+        now,
+    }
+}
+
+/// The host's transport to the providers; none on a server built without one.
+fn http_of<H: HttpPost>(svc: &Service<H>) -> Result<&dyn super::Http, Response> {
+    svc.provider_http
+        .as_deref()
+        .ok_or_else(|| Response::error(503, "provider_unavailable", "this server cannot reach a payment provider"))
+}
+
+/// A provider that failed: the answer for the app (the provider's own words stay in the log).
+fn unavailable(p: &Provider, what: &str, e: &AdapterError) -> Response {
+    log_err(&format!("{}: {what}: {e}", p.keys.id));
+    let why = "the payment provider did not answer; try again or pick another way to pay";
+    Response::error(502, "provider_unavailable", why)
+}
+
+/// Links provider objects to a checkout (the payment side's own table: it never names a drive).
+async fn link<H: HttpPost>(svc: &Service<H>, provider: &str, checkout: &str, objects: &[String], now: i64) -> Result<(), Response> {
+    if objects.is_empty() {
+        return Ok(());
+    }
+    let day = now.div_euclid(86_400);
+    let mut stmts = vec![Stmt::new(crate::schema_table("provider_objects"), vec![])];
+    for o in objects.iter().take(MAX_OBJECTS) {
+        stmts.push(Stmt::new(LINK, args![provider, o.clone(), checkout, day]));
+    }
+    svc.db.execute_many(&stmts).await.map(|_| ()).map_err(db_err)
+}
+
+async fn objects_of<H: HttpPost>(svc: &Service<H>, checkout: &str) -> Result<Vec<String>, Response> {
+    match svc.db.query(OBJECTS_OF, args![checkout]).await {
+        Ok(rows) => Ok(rows.iter().map(|r| r.str("object_id")).collect()),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
+        Err(e) => Err(db_err(e)),
+    }
+}
+
+fn adapter_view(c: &Stored, objects: Vec<String>) -> Checkout {
+    Checkout {
+        provider_ref: c.provider_ref.clone().unwrap_or_default(),
+        session_id: c.provider_session.clone(),
+        mandate_ref: c.mandate_ref.clone(),
+        objects,
+        recurring: c.recurring,
+    }
+}
+
+/// What a new checkout's session charges.
+pub(crate) struct Priced<'a> {
+    pub tier: &'a str,
+    pub months: i64,
+    pub amount_cents: i64,
+    pub currency: &'a str,
+}
+
+/// The provider session of the new checkout `id` (stored by `payments::create_checkout` with
+/// its `provider_ref`): the answer's provider fields, or 502 with the checkout expired (nobody
+/// can pay it, the app asks again).
+pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice: &Choice, provider_ref: &str, priced: &Priced<'_>, now: i64) -> Result<Value, Response> {
+    let p = svc
+        .providers
+        .get(&choice.provider)
+        .ok_or_else(|| Response::error(400, "bad_provider", "this token server offers no such provider"))?;
+    let (success, cancel, _) = svc.providers.returns();
+    let desc = description(priced.tier, priced.months, choice.recurring);
+    let req = SessionRequest {
+        provider_ref,
+        method: choice.method,
+        surface: choice.surface,
+        amount_cents: priced.amount_cents,
+        currency: priced.currency,
+        description: &desc,
+        recurring: choice.recurring,
+        free_days: if choice.recurring { FREE_DAYS } else { 0 },
+        success_url: &success,
+        cancel_url: &cancel,
+        expires_at: now + SESSION_SECS,
+        locale: None,
+        now,
+    };
+    let made = match http_of(svc) {
+        Ok(http) => p.adapter.create_session(http, &p.keys, &req).await.map_err(|e| unavailable(p, "a session was not made", &e)),
+        Err(e) => Err(e),
+    };
+    let s = match made {
+        Ok(s) => s,
+        Err(e) => {
+            let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
+            if let Err(db) = svc.db.execute(sql, args![id]).await {
+                log_err(&format!("{}: a checkout without a session stayed open: {db}", p.keys.id));
+            }
+            return Err(e);
+        }
+    };
+    let sql = "update checkouts set provider_session = ? where id = ?";
+    svc.db.execute(sql, args![s.session_id.clone(), id]).await.map_err(db_err)?;
+    link(svc, &p.keys.id, id, &s.objects, now).await?;
+    Ok(json!({
+        "provider": p.keys.id,
+        "method": choice.method,
+        "surface": s.surface.to_json(),
+        "return": returns_json(svc),
+        "expires_at": azlin_proto::time::rfc3339(s.expires_at),
+        "recurring": choice.recurring,
+    }))
+}
+
+/// The provider and the stored provider checkout `id`, while it is open.
+async fn open_checkout<'a, H: HttpPost>(svc: &'a Service<H>, id: &str) -> Result<(&'a Provider, Stored), Response> {
+    let c = stored(svc, id).await?;
+    let Some(provider) = c.provider.clone() else {
+        return Err(Response::error(409, "surface_unavailable", "a v1 checkout has its pay_url only"));
+    };
+    let p = svc
+        .providers
+        .get(&provider)
+        .ok_or_else(|| Response::error(409, "provider_unavailable", "this server no longer offers that provider"))?;
+    Ok((p, c))
+}
+
+/// `POST /v1/checkout/{id}/surface {"kind"}`: the same checkout on another surface of its method
+/// (the app's fallback chain): a page after the fields failed to load, the browser after that.
+pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    let (p, c) = open_checkout(svc, id).await?;
+    if c.status != "pending" {
+        return Err(Response::error(409, "checkout_closed", format!("the checkout is {}", c.status)));
+    }
+    let method = c.provider_method.clone().unwrap_or_default();
+    let name = req.json().get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+    let country = c.vat_country.clone().unwrap_or_else(|| "DE".into());
+    let ctx = OfferCtx {
+        country: &country,
+        currency: &c.currency,
+        recurring: c.recurring,
+        surfaces: &[],
+    };
+    let kind = SurfaceKind::parse(&name)
+        .filter(|k| {
+            p.adapter
+                .offer(&ctx)
+                .and_then(|o| o.methods.into_iter().find(|m| m.method == method))
+                .is_some_and(|m| m.surfaces.contains(k))
+        })
+        .ok_or_else(|| Response::error(409, "surface_unavailable", format!("no {name} for this checkout")))?;
+    let provider_ref = c.provider_ref.clone().unwrap_or_default();
+    let (success, cancel, _) = svc.providers.returns();
+    let desc = description(&c.tier, c.months, c.recurring);
+    let view = adapter_view(&c, objects_of(svc, id).await?);
+    let sreq = session_request(&c, &method, &provider_ref, &desc, kind, &success, &cancel, now);
+    let http = http_of(svc)?;
+    let s = match p.adapter.switch_surface(http, &p.keys, &view, &sreq).await {
+        Ok(s) => s,
+        Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
+            let why = "the payment went through; the checkout waits for the provider";
+            return Err(Response::error(409, "checkout_closed", why));
+        }
+        Err(e) => return Err(unavailable(p, "another surface was not made", &e)),
+    };
+    let sql = "update checkouts set provider_session = ? where id = ?";
+    svc.db.execute(sql, args![s.session_id.clone(), id]).await.map_err(db_err)?;
+    link(svc, &p.keys.id, id, &s.objects, now).await?;
+    Ok(Response::json(200, json!({
+        "checkout_id": id,
+        "surface": s.surface.to_json(),
+        "return": returns_json(svc),
+        "expires_at": azlin_proto::time::rfc3339(s.expires_at),
+    })))
+}
+
+/// `POST /v1/checkout/{id}/abandon`: the popover closed before paying; the provider session is
+/// expired so a forgotten tab cannot take money later. A session that was paid meanwhile stays
+/// (`pending`, the webhook approves it).
+pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, _now: i64) -> ApiResult {
+    let c = stored(svc, id).await?;
+    if c.status != "pending" {
+        return Ok(Response::json(200, json!({"checkout_id": id, "status": c.status})));
+    }
+    if let (Some(provider), Some(session)) = (&c.provider, &c.provider_session) {
+        let p = svc
+            .providers
+            .get(provider)
+            .ok_or_else(|| Response::error(409, "provider_unavailable", "this server no longer offers that provider"))?;
+        let http = http_of(svc)?;
+        match p.adapter.expire_session(http, &p.keys, session).await {
+            Ok(()) => {}
+            Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
+                return Ok(Response::json(200, json!({"checkout_id": id, "status": "pending"})));
+            }
+            // not expired: the app may ask again, the checkout stays as it is
+            Err(e) => return Err(unavailable(p, "a session was not expired", &e)),
+        }
+    }
+    let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
+    svc.db.execute(sql, args![id]).await.map_err(db_err)?;
+    Ok(Response::json(200, json!({"checkout_id": id, "status": "expired"})))
+}
+
+/// `POST /v1/checkout/{id}/cancel {"issue_key"}`: ends a recurring plan (§ 312k BGB's cancel
+/// button): only the app that holds the checkout's issue key (sealed in its signup) may. The
+/// months paid stay; their tokens can still be issued.
+pub async fn cancel<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    let (p, c) = open_checkout(svc, id).await?;
+    if !c.recurring {
+        return Err(Response::error(409, "not_recurring", "a prepaid checkout simply runs out"));
+    }
+    let body = req.json();
+    let given = body.get("issue_key").and_then(Value::as_str);
+    if given.is_none() {
+        return Err(Response::error(400, "issue_key_required", "the issue key from the signup"));
+    }
+    if !payments::issue_key_ok(c.issue_key_hash.as_deref(), given) {
+        return Err(Response::error(403, "issue_key_wrong", "not this checkout's issue key"));
+    }
+    if !c.recurring_ended {
+        let view = adapter_view(&c, objects_of(svc, id).await?);
+        let http = http_of(svc)?;
+        if let Err(e) = p.adapter.cancel_recurring(http, &p.keys, &view).await {
+            return Err(unavailable(p, "a plan was not cancelled", &e));
+        }
+        end_recurring(svc, &c.id, "cancelled by the payer", now).await?;
+    }
+    Ok(Response::json(200, json!({"checkout_id": id, "recurring": false, "months": c.months})))
+}
+
+async fn end_recurring<H: HttpPost>(svc: &Service<H>, id: &str, reason: &str, now: i64) -> Result<(), Response> {
+    let day = azlin_proto::time::day_start(now);
+    let stmts = [
+        Stmt::new("update checkouts set recurring_ended = ? where id = ? and recurring_ended is null", args![day, id]),
+        azlin_proto::stmts::payment_without_money(day, id, "recurring_cancelled", reason),
+    ];
+    svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
+}
+
+/// `POST /v1/webhook/{provider}`: the provider's own signature checked, each event id once, each
+/// event inside the replay window applied. An event the payment side could not record answers
+/// 500 and its id is forgotten, so the provider's retry is taken.
+pub async fn webhook<H: HttpPost>(svc: &Service<H>, provider: &str, req: &Request, now: i64) -> ApiResult {
+    let p = svc
+        .providers
+        .get(provider)
+        .ok_or_else(|| Response::error(404, "not_found", format!("no webhook for {provider}")))?;
+    let verified = match p.adapter.verify_webhook(req, &p.keys, now) {
+        Ok(v) => v,
+        Err(e @ (WebhookError::NotConfigured | WebhookError::BadSignature)) => {
+            if e == WebhookError::NotConfigured {
+                log_err(&format!("{provider}: no webhook secret: every event is refused"));
+            }
+            return Err(Response::error(p.adapter.refusal_status(), "bad_signature", e.to_string()));
+        }
+        Err(WebhookError::Stale) => {
+            return Err(Response::error(400, "stale_event", "the signature's time is outside the tolerance"));
+        }
+        Err(WebhookError::Malformed(why)) => {
+            log_err(&format!("{provider}: a signed webhook that is not the provider's: {why}"));
+            return Err(Response::error(400, "bad_request", "the webhook body is not understood"));
+        }
+    };
+    let (mut applied, mut duplicates, mut ignored, mut stale) = (0, 0, 0, 0);
+    for ev in &verified.events {
+        if !payments::webhook_fresh(ev.created_at, now) {
+            stale += 1;
+            continue;
+        }
+        let key = format!("{provider}:{}", ev.id);
+        if !first_time(svc, &key, now).await? {
+            duplicates += 1;
+            continue;
+        }
+        let Some(o) = p.adapter.map(ev) else {
+            ignored += 1;
+            continue;
+        };
+        if let Err(e) = apply(svc, p, &o, now).await {
+            forget(svc, &key).await;
+            return Err(e);
+        }
+        applied += 1;
+    }
+    if stale > 0 {
+        log_err(&format!("{provider}: {stale} event(s) outside the replay window were refused"));
+    }
+    Ok(Response::json(200, json!({"received": verified.events.len(), "applied": applied,
+                                  "duplicates": duplicates, "ignored": ignored, "stale": stale})))
+}
+
+/// Notes an event id; `false` when it was seen in the last [`payments::WEBHOOK_IDS_KEPT_DAYS`].
+async fn first_time<H: HttpPost>(svc: &Service<H>, key: &str, now: i64) -> Result<bool, Response> {
+    let day = now.div_euclid(86_400);
+    let seen = svc
+        .db
+        .execute_many(&[
+            Stmt::new(crate::schema_table("webhook_events"), vec![]),
+            Stmt::new("insert or ignore into webhook_events(event_id, day) values(?, ?)", args![key, day]),
+        ])
+        .await
+        .map_err(db_err)?;
+    Ok(seen.get(1).map(|r| r.affected_rows) != Some(0))
+}
+
+async fn forget<H: HttpPost>(svc: &Service<H>, key: &str) {
+    let sql = "delete from webhook_events where event_id = ?";
+    if let Err(e) = svc.db.execute(sql, args![key]).await {
+        log_err(&format!("webhook: forgetting a failed event: {e}"));
+    }
+}
+
+/// The checkout an outcome names: by our reference, else by a linked provider object.
+async fn resolve<H: HttpPost>(svc: &Service<H>, provider: &str, o: &Outcome) -> Result<Option<Stored>, Response> {
+    if let Some(r) = &o.provider_ref {
+        let rows = svc.db.query(BY_REF, args![provider, r.clone()]).await.map_err(db_err)?;
+        if let Some(row) = rows.first() {
+            return Ok(Some(Stored::of(&row)));
+        }
+    }
+    let named: Vec<String> = o
+        .objects
+        .iter()
+        .chain(o.key.iter())
+        .take(MAX_OBJECTS)
+        .cloned()
+        .collect();
+    if named.is_empty() {
+        return Ok(None);
+    }
+    let marks = vec!["?"; named.len()].join(", ");
+    let sql = format!("{BY_OBJECT} ({marks}) limit 1");
+    let mut a = args![provider];
+    a.extend(named.into_iter().map(azlin_proto::hrana::Value::from));
+    match svc.db.query(&sql, a).await {
+        Ok(rows) => Ok(rows.first().map(|r| Stored::of(&r))),
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(None),
+        Err(e) => Err(db_err(e)),
+    }
+}
+
+/// Whether a payment event of `kind` with the provider's `key` was recorded for `checkout`.
+async fn recorded<H: HttpPost>(svc: &Service<H>, sql: &str, a: Vec<azlin_proto::hrana::Value>) -> Result<bool, Response> {
+    svc.db.query(sql, a).await.map(|r| !r.is_empty()).map_err(db_err)
+}
+
+/// Records what `o` means for its checkout; `Err` only for what a retry can fix (the database,
+/// a provider read that did not answer). What it did, for the logs of the tests.
+pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outcome, now: i64) -> Result<&'static str, Response> {
+    let provider = p.keys.id.as_str();
+    let mut o = o.clone();
+    let mut found = resolve(svc, provider, &o).await?;
+    // an event that names nothing of ours yet (a dispute before its PaymentIntent was linked):
+    // the provider's own record of an object may carry our reference
+    if found.is_none() {
+        if let Some(http) = svc.provider_http.as_deref() {
+            let probes: Vec<String> = o.objects.iter().chain(o.key.iter()).take(3).cloned().collect();
+            for obj in probes {
+                let Ok(ev) = p.adapter.fetch(http, &p.keys, &obj).await else {
+                    continue;
+                };
+                o.provider_ref = o.provider_ref.take().or(ev.provider_ref);
+                for id in ev.objects {
+                    if !o.objects.contains(&id) {
+                        o.objects.push(id);
+                    }
+                }
+                found = resolve(svc, provider, &o).await?;
+                if found.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    let Some(c) = found else {
+        log_err(&format!("{provider}: an event for no checkout of ours"));
+        return Ok("unknown");
+    };
+    // the amount the event leaves out (a GoCardless chargeback or refund)
+    if o.amount_cents.is_none() {
+        if let (Some(obj), Some(http)) = (o.fetch.clone(), svc.provider_http.as_deref()) {
+            match p.adapter.fetch(http, &p.keys, &obj).await {
+                Ok(ev) => o.amount_cents = ev.amount_cents,
+                Err(e) if e.retryable() => return Err(unavailable(p, "an amount was not read", &e)),
+                Err(e) => log_err(&format!("{provider}: an amount was not read: {e}")),
+            }
+        }
+    }
+    let mut linked = o.objects.clone();
+    linked.extend(o.key.iter().cloned());
+    link(svc, provider, &c.id, &linked, now).await?;
+    if let Some(m) = &o.mandate_ref {
+        let sql = "update checkouts set mandate_ref = coalesce(mandate_ref, ?) where id = ?";
+        svc.db.execute(sql, args![m.clone(), c.id.clone()]).await.map_err(db_err)?;
+    }
+    if let Some(cc) = o.country {
+        let country = String::from_utf8_lossy(&cc).into_owned();
+        crate::tax::on_webhook(&svc.db, &c.id, &json!({ "instrument_country": country }), now).await;
+    }
+    let day = azlin_proto::time::day_start(now);
+    let amount = o.amount_cents.unwrap_or(c.amount_cents);
+    match &o.kind {
+        OutcomeKind::Authorized => authorize(svc, &c, now).await,
+        OutcomeKind::Paid { period } => {
+            if c.status == "pending" {
+                authorize(svc, &c, now).await?;
+            }
+            match period {
+                Some(period) if c.recurring => credit_period(svc, &c, period, amount, now).await,
+                _ => Ok("settled"),
+            }
+        }
+        OutcomeKind::Failed { reason } => {
+            if c.status != "approved" {
+                // the session stays open: the payer may try another card
+                return Ok("open");
+            }
+            let key = o.key.clone();
+            let credited = match &key {
+                Some(k) => recorded(svc, PERIOD_SEEN, args![c.id.clone(), k.clone()]).await?,
+                None => false,
+            };
+            if c.recurring && !credited {
+                // a month that was never credited: nothing to reverse, the month is not paid
+                let stmt = azlin_proto::stmts::payment_without_money(day, &c.id, "declined", reason);
+                svc.db.execute_many(&[stmt]).await.map_err(db_err)?;
+                return Ok("period unpaid");
+            }
+            reverse(svc, &c, super::Reversal::SepaReturn, amount, key, now).await
+        }
+        OutcomeKind::Declined { reason } => {
+            if c.status != "pending" {
+                return Ok("closed");
+            }
+            let stmts = [
+                Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![c.id.clone()]),
+                azlin_proto::stmts::payment_without_money(day, &c.id, "declined", reason),
+            ];
+            svc.db.transaction(&stmts).await.map_err(db_err)?;
+            Ok("declined")
+        }
+        OutcomeKind::Expired => {
+            let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
+            svc.db.execute(sql, args![c.id.clone()]).await.map_err(db_err)?;
+            Ok("expired")
+        }
+        OutcomeKind::Reversal(r) => reverse(svc, &c, *r, amount, o.key.clone(), now).await,
+        OutcomeKind::RecurringCancelled => {
+            if c.recurring && !c.recurring_ended {
+                end_recurring(svc, &c.id, "ended at the provider", now).await?;
+            }
+            Ok("recurring ended")
+        }
+        OutcomeKind::Linked => Ok("linked"),
+    }
+}
+
+/// Approves `c` (idempotent): a prepaid checkout books its sale, a recurring one starts with its
+/// free month and books each month when it is paid. A payment side refusal (a stopped mandate)
+/// is the outcome, not an error the provider should retry.
+async fn authorize<H: HttpPost>(svc: &Service<H>, c: &Stored, now: i64) -> Result<&'static str, Response> {
+    match payments::approve_with(svc, &c.id, None, !c.recurring, now).await {
+        Ok(()) => Ok("approved"),
+        Err(r) if r.status < 500 => {
+            log_err(&format!("an approval was refused: {}", crate::error_code(&r)));
+            Ok("refused")
+        }
+        Err(r) => Err(r),
+    }
+}
+
+/// One more paid month of a recurring checkout, once per provider period.
+async fn credit_period<H: HttpPost>(svc: &Service<H>, c: &Stored, period: &str, amount: i64, now: i64) -> Result<&'static str, Response> {
+    if recorded(svc, PERIOD_SEEN, args![c.id.clone(), period]).await? {
+        return Ok("period counted before");
+    }
+    if let Some(m) = &c.mandate_ref {
+        if payments::mandate_stopped(svc, m).await? {
+            let day = azlin_proto::time::day_start(now);
+            let stmt = azlin_proto::stmts::payment_without_money(day, &c.id, "declined", "mandate stopped");
+            svc.db.execute_many(&[stmt]).await.map_err(db_err)?;
+            return Ok("mandate stopped");
+        }
+    }
+    let day = azlin_proto::time::day_start(now);
+    let stmts = [
+        Stmt::new(
+            "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref) values(?,?,'paid',?,?,?)",
+            args![day, c.id.clone(), amount, c.vat_country.clone(), period],
+        ),
+        Stmt::new("update checkouts set months = months + 1 where id = ?", args![c.id.clone()]),
+    ];
+    svc.db.transaction(&stmts).await.map_err(db_err)?;
+    Ok("period paid")
+}
+
+/// A reversal of `c`, once per provider key, through the payment side's reversal path.
+async fn reverse<H: HttpPost>(svc: &Service<H>, c: &Stored, r: super::Reversal, amount: i64, key: Option<String>, now: i64) -> Result<&'static str, Response> {
+    if let Some(k) = &key {
+        if recorded(svc, REVERSAL_SEEN, args![c.id.clone(), r.kind(), k.clone()]).await? {
+            return Ok("reversal counted before");
+        }
+    }
+    payments::record_reversal(svc, &c.id, r.kind(), amount, key, now).await?;
+    Ok("reversed")
+}
+
+/// The hourly reconcile from the tick: pending provider checkouts are read back from their
+/// provider (a webhook may have been lost), and the ones past [`PENDING_DAYS`] are expired.
+/// Problems are returned for the tick's events.
+pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
+    let mut problems = Vec::new();
+    if svc.providers.is_empty() {
+        return problems;
+    }
+    {
+        let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        if now - st.last_reconcile < RECONCILE_EVERY_SECS {
+            return problems;
+        }
+        st.last_reconcile = now;
+    }
+    let old = azlin_proto::time::day_start(now) - PENDING_DAYS * 86_400;
+    let expire = "update checkouts set status = 'expired' where status = 'pending' and provider is not null and created_at < ?";
+    if let Err(e) = svc.db.execute(expire, args![old]).await {
+        problems.push(format!("reconcile: {e}"));
+        return problems;
+    }
+    let sql = "select * from checkouts where status = 'pending' and provider is not null and provider_session is not null order by created_at limit ?";
+    let rows = match svc.db.query(sql, args![RECONCILE_BATCH]).await {
+        Ok(r) => r,
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => return problems,
+        Err(e) => {
+            problems.push(format!("reconcile: {e}"));
+            return problems;
+        }
+    };
+    let Some(http) = svc.provider_http.as_deref() else {
+        return problems;
+    };
+    let pending: Vec<Stored> = rows.iter().map(|r| Stored::of(&r)).collect();
+    for c in pending {
+        let (Some(provider), Some(session)) = (&c.provider, &c.provider_session) else {
+            continue;
+        };
+        let Some(p) = svc.providers.get(provider) else {
+            continue;
+        };
+        let ev = match p.adapter.fetch(http, &p.keys, session).await {
+            Ok(ev) => ev,
+            Err(e) => {
+                // the code only: a checkout id next to a time would date its payment
+                problems.push(format!("reconcile: {provider}: {e}"));
+                continue;
+            }
+        };
+        let Some(mut o) = p.adapter.map(&ev) else {
+            continue;
+        };
+        // a read names its session: the checkout it was made for
+        if o.provider_ref.is_none() {
+            o.provider_ref = c.provider_ref.clone();
+        }
+        let key = format!("{provider}:{}", o.event_id);
+        match first_time(svc, &key, now).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                problems.push(format!("reconcile: {}", crate::error_code(&e)));
+                continue;
+            }
+        }
+        if let Err(e) = apply(svc, p, &o, now).await {
+            forget(svc, &key).await;
+            problems.push(format!("reconcile: {provider}: {}", crate::error_code(&e)));
+        }
+    }
+    problems
+}
+
+/// `GET /return/{ok|cancel|pending}`: the page a provider sends the payer back to. It names no
+/// checkout (the app knows which one it waits for); in the app's webview the navigation is
+/// cancelled before it loads, in a browser it says what happens next.
+pub fn return_page(which: &str) -> Response {
+    let (title, text) = match which {
+        "ok" => ("Payment received", "AzDrive adds your drive in a moment. You can close this tab."),
+        "cancel" => ("Payment cancelled", "Nothing was charged. You can close this tab and pick another way to pay in AzDrive."),
+        "pending" => ("Payment on its way", "Your bank confirms the payment in a few days; AzDrive adds your drive then. You can close this tab."),
+        _ => return Response::error(404, "not_found", "no such page"),
+    };
+    let html = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head>\
+         <body style=\"font: 15px system-ui, sans-serif; margin: 32px\"><h1>{title}</h1><p>{text}</p></body></html>"
+    );
+    let mut r = Response::text(200, &html, "text/html; charset=utf-8");
+    r.headers.push(("content-security-policy".into(), "default-src 'none'; style-src 'unsafe-inline'".into()));
+    r.headers.push(("cache-control".into(), "no-store".into()));
+    r
+}

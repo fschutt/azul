@@ -355,15 +355,27 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         .map_err(|e| Response::error(400, "claim_key_required", e.to_string()))?;
     let tier_id =
         azlin_proto::prices::normalize_id(body.get("tier").and_then(|t| t.as_str()).unwrap_or(""));
-    let method = body
-        .get("method")
-        .and_then(|m| m.as_str())
-        .unwrap_or("sepa")
-        .to_string();
+    // through a provider adapter: the provider's method, sold as the
+    // ladder's (`sepa_debit` is `sepa`)
+    let choice = crate::providers::routes::choice(svc, &body)?;
+    let cash_provider = body.get("provider").and_then(|p| p.as_str()) == Some(cash::METHOD);
+    let method = match &choice {
+        Some(c) => c.ladder_method.to_string(),
+        None => body
+            .get("method")
+            .and_then(|m| m.as_str())
+            .unwrap_or(if cash_provider { cash::METHOD } else { "sepa" })
+            .to_string(),
+    };
     if !azlin_proto::prices::METHODS.contains(&method.as_str()) {
         return Err(Response::error(400, "bad_method", "unknown payment method"));
     }
     let months = body.get("months").and_then(|m| m.as_i64()).unwrap_or(1);
+    let recurring = choice.as_ref().is_some_and(|c| c.recurring);
+    if recurring && months != 1 {
+        let why = "a monthly plan is paid one month at a time";
+        return Err(Response::error(400, "bad_months", why));
+    }
     if !azlin_proto::prices::PREPAY_MONTHS.contains(&months) {
         return Err(Response::error(
             400,
@@ -428,15 +440,17 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     if let Some(earlier) = &priced.renews {
         claim_lock(svc, earlier, &id).await?;
     }
+    // the only id the provider ever sees: never the checkout id, which is the app's capability
+    let provider_ref = choice.as_ref().map(|_| azlin_proto::random_id("pr_"));
     let insert = Stmt::new(
-        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone()],
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method), recurring],
     );
     match svc.db.execute(&insert.sql, insert.args.clone()).await {
         Ok(_) => {}
         // a database `schema apply` has not reached yet: the columns, then once more
         Err(HranaError::Stmt(msg, _))
-            if ["claim_key", "ladder_version", "currency", "renews"]
+            if ["claim_key", "ladder_version", "currency", "renews", "provider", "recurring"]
                 .iter()
                 .any(|c| msg.contains(c)) =>
         {
@@ -445,6 +459,11 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
                 "ladder_version integer",
                 "currency text",
                 "renews text",
+                "provider text",
+                "provider_method text",
+                "provider_session text",
+                "recurring integer not null default 0",
+                "recurring_ended integer",
             ] {
                 add_checkouts_column(svc, column).await?;
             }
@@ -484,10 +503,26 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         out["mail_to"] = json!(c.mail_to);
         out["expires_at"] = json!(azlin_proto::time::rfc3339(day + cash::EXPIRES_SECS));
     }
+    // the provider's session: its surface for the app, the return pages, when it ends
+    if let (Some(c), Some(r)) = (&choice, &provider_ref) {
+        let what = crate::providers::routes::Priced {
+            tier: &tier_id,
+            months,
+            amount_cents: amount,
+            currency: &priced.currency,
+        };
+        let extra = crate::providers::routes::open_session(svc, &id, c, r, &what, now).await?;
+        if let (Some(o), Some(e)) = (out.as_object_mut(), extra.as_object()) {
+            for (k, v) in e {
+                o.insert(k.clone(), v.clone());
+            }
+        }
+    }
     Ok(Response::json(201, out))
 }
 
-fn vat_rate(country: Option<&str>) -> i64 {
+/// The VAT rate (per mille) the order screen shows for `country` before the tax module books it.
+pub(crate) fn vat_rate(country: Option<&str>) -> i64 {
     match country {
         Some("DE") => 190,
         Some("AT") => 200,
@@ -710,6 +745,19 @@ pub async fn approve_paid<H: HttpPost>(
     paid_cents: Option<i64>,
     now: i64,
 ) -> Result<(), Response> {
+    approve_with(svc, id, paid_cents, true, now).await
+}
+
+/// [`approve_paid`]; `book`: whether the approval is a sale. A recurring plan starts with its
+/// free month (nothing was charged, so nothing is booked) and books each later month when the
+/// provider says it was paid (`providers::routes`).
+pub async fn approve_with<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    paid_cents: Option<i64>,
+    book: bool,
+    now: i64,
+) -> Result<(), Response> {
     let r = svc
         .db
         .query("select * from checkouts where id = ?", args![id])
@@ -749,10 +797,13 @@ pub async fn approve_paid<H: HttpPost>(
             ));
         }
     }
-    let paid = [
-        Stmt::new("update checkouts set status = 'approved', approved_at = ? where id = ?", args![day, id]),
-        Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![day, id, paid_cents.unwrap_or(row.i64("amount_cents")), row.opt_str("vat_country")]),
-    ];
+    let mut paid = vec![Stmt::new(
+        "update checkouts set status = 'approved', approved_at = ? where id = ?",
+        args![day, id],
+    )];
+    if book {
+        paid.push(Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![day, id, paid_cents.unwrap_or(row.i64("amount_cents")), row.opt_str("vat_country")]));
+    }
     let claim_key = row
         .opt_str("claim_key")
         .and_then(|k| claim::parse_key(&k).ok());
@@ -899,14 +950,16 @@ async fn sealed_signup<H: HttpPost>(
 /// checkout's claim key, CLAIM CONTRACT v1) | declined | reversed.
 pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
     svc.tick(now).await;
-    let r = svc
-        .db
-        .query(
-            "select status, tier, months, amount_cents, method, created_at from checkouts where id = ?",
-            args![id],
-        )
-        .await
-        .map_err(db_err)?;
+    let with_provider = "select status, tier, months, amount_cents, method, created_at, provider, provider_method, recurring, recurring_ended from checkouts where id = ?";
+    let r = match svc.db.query(with_provider, args![id]).await {
+        Ok(r) => r,
+        // a database `schema apply` has not given the provider columns yet: no provider checkouts
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => {
+            let v1 = "select status, tier, months, amount_cents, method, created_at from checkouts where id = ?";
+            svc.db.query(v1, args![id]).await.map_err(db_err)?
+        }
+        Err(e) => return Err(db_err(e)),
+    };
     let row = r
         .first()
         .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
@@ -925,6 +978,15 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     let mut out = json!({"checkout_id": id, "status": status, "tier": row.str("tier"), "months": row.i64("months"), "amount_cents": amount});
     if is_cash {
         out["expires_at"] = json!(azlin_proto::time::rfc3339(expires));
+    }
+    // a provider checkout: how fast it settles, the months paid so far, a recurring plan
+    if let Some(provider) = row.opt_str("provider") {
+        let days = row.opt_str("provider_method").as_deref() == Some("sepa_debit");
+        let paid = if status == "approved" { row.i64("months") } else { 0 };
+        out["provider"] = json!(provider);
+        out["settles"] = json!(if days { "days" } else { "instant" });
+        out["months_paid"] = json!(paid);
+        out["recurring"] = json!(row.i64("recurring") == 1 && row.opt_i64("recurring_ended").is_none());
     }
     // still waiting: the code and the address again (an app that lost its PDF prints it anew)
     if is_cash && status == cash::AWAITING {
@@ -1081,8 +1143,22 @@ async fn record_event<H: HttpPost>(
         approve_paid(svc, checkout, is_cash.then_some(amount), now).await?;
         return Ok(Response::json(200, json!({"ok": true})));
     }
-    // A reversal costs at most one period (§18.2): the first stays open for the operator, a repeat
-    // on the same mandate (or the same checkout without one) stops the mandate (X27).
+    record_reversal(svc, checkout, event, amount, provider_ref, now).await?;
+    Ok(Response::json(200, json!({"ok": true})))
+}
+
+/// Records a reversal (`kind`: one of [`REVERSALS`]) of `checkout` and blocks its tokens. A
+/// reversal costs at most one period: the first stays open for the operator, a repeat
+/// on the same mandate (or the same checkout without one) stops the mandate.
+/// `provider_ref` is the provider's id of what was reversed (a payment, a refund, a dispute).
+pub async fn record_reversal<H: HttpPost>(
+    svc: &Service<H>,
+    checkout: &str,
+    kind: &str,
+    amount: i64,
+    provider_ref: Option<String>,
+    now: i64,
+) -> Result<(), Response> {
     let earlier = svc
         .db
         .query(
@@ -1096,15 +1172,15 @@ async fn record_event<H: HttpPost>(
         .first()
         .map(|r| r.i64("n"))
         .unwrap_or(0);
-    let action = reversal_action(event, earlier);
+    let action = reversal_action(kind, earlier);
     svc.db
         .execute_many(&[
-            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![azlin_proto::time::day_start(now), checkout, event, amount, provider_ref, action]),
+            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![azlin_proto::time::day_start(now), checkout, kind, amount, provider_ref, action]),
             Stmt::new("update checkouts set status = 'reversed' where id = ?", args![checkout]),
         ])
         .await
         .map_err(db_err)?;
-    Ok(Response::json(200, json!({"ok": true})))
+    Ok(())
 }
 
 /// A voucher not redeemed yet: its code hash (`None` for the dev test codes), tier, months and

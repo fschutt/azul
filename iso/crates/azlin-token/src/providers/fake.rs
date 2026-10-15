@@ -1,4 +1,4 @@
-//! The dev provider (AZLINSEC17's contract) as one adapter among the others: webhooks signed in
+//! The dev provider as one adapter among the others: webhooks signed in
 //! `x-provider-signature` (the hex HMAC-SHA256 of the raw body under the webhook secret), one
 //! event per body naming the checkout itself. It has no sessions: its page is the dev server's
 //! own `/v1/pay/{checkout}` (the v1 `pay_url`), and `POST /v1/webhook/provider` stays its route.

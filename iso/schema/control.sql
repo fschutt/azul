@@ -280,7 +280,16 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   ladder_version integer,                                  -- the signed price ladder it bought from: renewals keep its price
   currency text,                                           -- the currency of amount_cents (EUR)
   renews text,                                             -- the earlier checkout whose price lock this renewal used
-  renewed_by text);                                        -- the renewal that used this checkout's lock (one per lock)
+  renewed_by text,                                         -- the renewal that used this checkout's lock (one per lock)
+  provider text,                                           -- the payment provider's adapter (stripe, gocardless, ...); null: the v1 checkout
+  provider_method text,                                    -- the method at the provider: card | sepa_debit | paypal
+  provider_session text,                                   -- the provider's session now (Stripe cs_..., GoCardless BRQ...)
+  recurring integer not null default 0,                    -- 1: a monthly plan the provider charges until it is cancelled
+  recurring_ended integer);                                -- the day the plan ended (the payer's cancel, or at the provider)
+create table if not exists provider_objects (  -- payment side: the provider's objects of a checkout (sessions, payments, mandates); never a drive
+  provider text not null, object_id text not null, checkout_id text not null,
+  day integer not null,                                    -- the day it was linked (unix seconds / 86400)
+  primary key (provider, object_id));
 create table if not exists token_issues (      -- AZLINSEC17: a period-token issue asked again gets its answer again; 30 days
   checkout_id text not null, request_hash text not null, key_id text not null,
   signatures text not null,                                -- the blind signatures (they name no token)
@@ -436,6 +445,8 @@ create index if not exists drive_tokens_drive on drive_tokens(drive);          -
 create index if not exists public_links_bucket on public_links(bucket);        -- lockdowns
 create index if not exists payment_events_checkout on payment_events(checkout_id);  -- reversals
 create index if not exists checkouts_mandate on checkouts(mandate_ref);        -- reversals, stopped mandates
+create index if not exists checkouts_provider_ref on checkouts(provider_ref);  -- a provider's events name our reference
+create index if not exists provider_objects_checkout on provider_objects(checkout_id);  -- a checkout's provider objects
 create index if not exists cluster_maps_newest on cluster_maps(cluster, epoch desc);  -- every node's poll
 create index if not exists burnin_records_disk on burnin_records(node_id, disk_tag);   -- map plan's gate
 create index if not exists quota_usage_at on quota_usage(at);                  -- the token server's fill trend
