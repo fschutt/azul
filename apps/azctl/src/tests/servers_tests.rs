@@ -191,3 +191,74 @@ fn a_registered_server_hands_its_id_and_boot_instructions_to_the_next_step() {
     assert_eq!(sid, "4");
     assert!(boot.contains("AZLINESP"));
 }
+
+#[test]
+fn the_disks_as_their_nodes_see_them_read_from_disk_life() {
+    let ServersBody::Life(d) = servers_body(fixture!("disk-life.json")) else {
+        panic!("disk life reads into the disks' life");
+    };
+    assert_eq!(d.disks.len(), 5);
+    let burning = &d.disks[0];
+    assert_eq!(burning.lifecycle, "burn-in");
+    assert_eq!(burning.burnin.as_ref().map(|b| b.permille), Some(175));
+    assert_eq!(burning.slot, "Slot 01");
+    let suspect = d.disks.iter().find(|r| r.lifecycle == "suspect").unwrap();
+    assert_eq!(suspect.smart.as_ref().and_then(|s| s.pending), Some(2));
+    assert_eq!(suspect.advice, vec!["azctl disk weight 4 500"]);
+    assert_eq!(
+        d.safe_to_remove,
+        vec!["ams1-s1: safe to remove: Slot 07, serial ZL2ABC07"]
+    );
+    assert!(d.disks[4].unverified.is_some(), "a row that did not verify");
+}
+
+#[test]
+fn the_page_fetches_the_disks_life_with_the_map() {
+    let f = fetches(&Filters::default());
+    assert!(
+        f.iter()
+            .any(|x| x.key == LIFE_KEY && x.args == vec!["disk".to_string(), "life".to_string()]),
+        "{f:?}"
+    );
+}
+
+#[test]
+fn a_burn_in_runs_only_with_the_disks_serial_typed() {
+    assert!(burnin_request("ams1-s2", "azlin-data2", "  ").is_err());
+    let r = burnin_request("ams1-s2", "azlin-data2", " ZL2ABC14 ").unwrap();
+    assert_eq!(r.kind, ActionKind::DiskBurnin);
+    assert_eq!(
+        r.args,
+        vec![
+            "disk",
+            "burnin",
+            "ams1-s2",
+            "azlin-data2",
+            "--confirm",
+            "ZL2ABC14"
+        ]
+    );
+    assert_eq!(r.plan_args().last().map(String::as_str), Some("--dry-run"));
+    assert!(r.run_args().contains(&"--yes".to_string()));
+    assert!(!r.run_args().contains(&"--dry-run".to_string()));
+    let a = burnin_abort_request("ams1-s2", "azlin-data1");
+    assert_eq!(a.kind, ActionKind::DiskBurninAbort);
+    assert_eq!(
+        a.args,
+        vec!["disk", "burnin-abort", "ams1-s2", "azlin-data1"]
+    );
+}
+
+#[test]
+fn a_disk_in_burn_in_on_the_map_shows_its_nodes_progress() {
+    let ServersBody::Life(d) = servers_body(fixture!("disk-life.json")) else {
+        panic!("disk life");
+    };
+    assert_eq!(burnin_progress(Some(&d), "a1b2c3d4e5f6000d"), Some(175));
+    assert_eq!(
+        burnin_progress(Some(&d), "a1b2c3d4e5f6000e"),
+        None,
+        "not started"
+    );
+    assert_eq!(burnin_progress(None, "a1b2c3d4e5f6000d"), None);
+}

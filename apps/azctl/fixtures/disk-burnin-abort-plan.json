@@ -1,0 +1,22 @@
+{
+ "contract": 1,
+ "command": "disk burnin-abort",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "disk burnin-abort",
+ "dry_run": true,
+ "summary": "Stop the burn-in of azlin-data1 on ams1-s2: the disk stays untested",
+ "steps": [
+  "ams1-s2 stops the run, removes its pattern files and records it as aborted"
+ ],
+ "warnings": [],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "node": "ams1-s2",
+  "label": "azlin-data1",
+  "tag": "a1b2c3d4e5f6000d"
+ },
+ "result": null
+}

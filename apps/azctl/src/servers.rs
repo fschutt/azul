@@ -299,6 +299,81 @@ pub struct ServerDoc {
     pub confirmed: Option<ConfirmedBody>,
 }
 
+/// A burn-in as `disk life` shows it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BurnInBody {
+    pub run_id: String,
+    /// prepare | short-test | write | read | long-test | compare | done.
+    pub phase: String,
+    /// The whole run's progress, permille.
+    pub permille: u32,
+    pub eta_secs: Option<i64>,
+    /// passed | failed | aborted, once it ended.
+    pub result: Option<String>,
+    pub reason: String,
+    pub write_mbps: Option<u32>,
+    pub read_mbps: Option<u32>,
+}
+
+/// The SMART counters `disk life` shows.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct SmartBody {
+    pub passed: Option<bool>,
+    pub reallocated: Option<u64>,
+    pub pending: Option<u64>,
+    pub uncorrectable: Option<u64>,
+    pub offline_uncorrectable: Option<u64>,
+    pub temp_c: Option<i64>,
+    pub power_on_hours: Option<u64>,
+    pub last_self_test: Option<String>,
+}
+
+/// One data disk as its node sees it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LifeRowBody {
+    pub node: String,
+    pub node_id: u64,
+    pub label: String,
+    /// The bay (`Slot 03`).
+    pub slot: String,
+    pub tag: String,
+    /// Empty without the inventory key.
+    pub serial: String,
+    pub model: String,
+    pub map_disk: Option<u32>,
+    pub map_state: Option<String>,
+    /// untested | burn-in | burn-in-failed | ready | serving | suspect | drain-advised |
+    /// draining | drained | out | safe-to-remove (unknown: a row that did not verify).
+    pub lifecycle: String,
+    pub burnin: Option<BurnInBody>,
+    pub smart: Option<SmartBody>,
+    /// ok | suspect | drain | out-now.
+    pub level: Option<String>,
+    pub reasons: Vec<String>,
+    pub weight_milli: Option<u32>,
+    pub hot: bool,
+    /// What a drain must still move.
+    pub live_bytes: Option<u64>,
+    pub safe_to_remove: Option<String>,
+    /// The next commands.
+    pub advice: Vec<String>,
+    pub updated_at: i64,
+    pub stale: bool,
+    /// Why the row is not trusted (its signature did not verify).
+    pub unverified: Option<String>,
+}
+
+/// `disk life`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LifeDoc {
+    pub disks: Vec<LifeRowBody>,
+    pub safe_to_remove: Vec<String>,
+}
+
 /// The page's documents.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServersBody {
@@ -306,6 +381,7 @@ pub enum ServersBody {
     Plan(PlanDoc),
     Progress(ProgressDoc),
     Server(ServerDoc),
+    Life(LifeDoc),
 }
 
 /// The commands this page reads.
@@ -480,6 +556,36 @@ pub fn replace_request(f: &Forms) -> Result<ActionRequest, String> {
         kind: ActionKind::DiskReplace,
         args,
     })
+}
+
+/// The slot of `disk life`.
+pub const LIFE_KEY: &str = "disk-life";
+
+/// `disk burnin <node> <disk> --confirm <typed>`: runs only with the disk's serial (or tag)
+/// typed into the page's field.
+///
+/// # Errors
+/// Nothing typed.
+pub fn burnin_request(node: &str, disk: &str, typed: &str) -> Result<ActionRequest, String> {
+    let _ = (node, disk, typed);
+    Err("not built".into())
+}
+
+/// `disk burnin-abort <node> <disk>`.
+#[must_use]
+pub fn burnin_abort_request(node: &str, disk: &str) -> ActionRequest {
+    let _ = (node, disk);
+    ActionRequest {
+        kind: ActionKind::DiskBurninAbort,
+        args: Vec::new(),
+    }
+}
+
+/// The burn-in progress (permille) of the disk with `tag`, from its node's view.
+#[must_use]
+pub fn burnin_progress(life: Option<&LifeDoc>, tag: &str) -> Option<u32> {
+    let _ = (life, tag);
+    None
 }
 
 /// `map apply`.
