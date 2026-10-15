@@ -494,6 +494,17 @@ impl PgEngine {
         }
         let rebuilt_now: u64 = report.healed.iter().map(|(_, h)| h.rebuilt).sum();
         let pushed_now: u64 = report.pushed.iter().map(|(_, p)| p.copied).sum();
+        if rebuilt_now > 0 || pushed_now > 0 {
+            // every repair reaches node_events, not only the log
+            super::status::status_event(
+                "pg_repair",
+                format!(
+                    "a repair pass rebuilt {rebuilt_now} shards in {} groups and moved \
+                     {pushed_now} to their homes",
+                    report.healed.iter().filter(|(_, h)| h.rebuilt > 0).count()
+                ),
+            );
+        }
         let settled = tasks.is_empty();
         if settled {
             self.settled();
