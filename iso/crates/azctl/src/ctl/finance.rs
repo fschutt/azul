@@ -133,7 +133,7 @@ pub struct ProjectConfig {
     pub fill: f64,
     /// The country mix's VAT (per mille); none: the journal's last 12 months, else 20 %.
     pub vat_permille: Option<u32>,
-    /// The tiers' shares of new subscribers (`tiers.rs` ids).
+    /// The tiers' shares of new subscribers, by tier id (`1TB`); a tier the ladder lacks counts 0.
     pub mix: BTreeMap<String, f64>,
     /// `azlin_tax::fees::Route` names.
     pub route_monthly: String,
@@ -142,13 +142,16 @@ pub struct ProjectConfig {
 
 impl Default for ProjectConfig {
     fn default() -> Self {
+        // the storage design's assumed mix of paying users
         let mix = [
             ("100GB", 30.0),
-            ("500GB", 25.0),
-            ("1TB", 25.0),
-            ("2TB", 12.0),
-            ("6TB", 6.0),
-            ("12TB", 2.0),
+            ("200GB", 15.0),
+            ("500GB", 20.0),
+            ("1TB", 18.0),
+            ("2TB", 10.0),
+            ("5TB", 5.0),
+            ("10TB", 1.5),
+            ("20TB", 0.5),
         ];
         ProjectConfig {
             months: 24,
@@ -1127,23 +1130,34 @@ pub fn journal_vat(entries: &[Entry], today: Day) -> Option<u32> {
     Some(permille as u32)
 }
 
-/// The projection of `cfg.project` with `o` applied, against `monthly_costs` (servers and items)
-/// and the configured compliance and per-TB costs (TAX-PLAN.md §14, §15).
+/// The projection of `cfg.project` with `o` applied, priced by `ladder` (the active signed one),
+/// against `monthly_costs` (servers and items) and the configured compliance and per-TB costs
+/// (TAX-PLAN.md §14, §15).
 pub fn project_doc(
     cfg: &FinanceConfig,
     o: &ProjectOverrides,
+    ladder: &azlin_proto::prices::Ladder,
     monthly_costs: Cents,
     journal_vat: Option<u32>,
 ) -> ProjectDoc {
     let p = &cfg.project;
-    let tiers: Vec<TierPlan> = azlin_token::tiers::TIERS
+    let tiers: Vec<TierPlan> = ladder
+        .tiers
         .iter()
-        .map(|t| TierPlan {
-            id: t.id.to_string(),
-            month_cents: t.cents_month,
-            year_cents: t.cents_year,
-            quota_tb: t.quota_bytes as f64 / 1e12,
-            share: p.mix.get(t.id).copied().unwrap_or(0.0),
+        .filter_map(|t| {
+            let price = t.price(&ladder.currency)?;
+            Some(TierPlan {
+                id: t.id.clone(),
+                // a tier sold only yearly is a twelfth of its year a month
+                month_cents: if t.yearly_only {
+                    price.year_cents / 12
+                } else {
+                    price.month_cents
+                },
+                year_cents: price.year_cents,
+                quota_tb: t.quota_bytes as f64 / 1e12,
+                share: p.mix.get(&t.id).copied().unwrap_or(0.0),
+            })
         })
         .collect();
     let route = |name: &str, fallback: Route| Route::parse(name).unwrap_or(fallback);
@@ -1595,7 +1609,20 @@ pub async fn project_cmd(ctl: &Ctl, api: &Api, o: &ProjectOverrides) -> anyhow::
     let cfg = load_config()?;
     let entries = load_journal(ctl, None, None).await?;
     let vat = journal_vat(&entries, Day::from_unix(now()));
-    Ok(project_doc(&cfg, o, costs.monthly_cents, vat))
+    // the prices new customers pay now; before any ladder is signed, the default draft's
+    let signed = super::prices::active_ladder(ctl, &ctl.env).await?;
+    let unsigned = signed.is_none();
+    let ladder = signed
+        .or_else(|| azlin_proto::prices::seed("default"))
+        .ok_or_else(|| anyhow::anyhow!("no price ladder"))?;
+    let mut doc = project_doc(&cfg, o, &ladder, costs.monthly_cents, vat);
+    if unsigned {
+        doc.notes.push(
+            "No price ladder is signed yet: the prices are the default draft's (`azctl prices apply`)."
+                .to_string(),
+        );
+    }
+    Ok(doc)
 }
 
 // ---- the actions -----------------------------------------------------------------------------

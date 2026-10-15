@@ -1,0 +1,1802 @@
+//! `azctl prices`: the price ladders from the operator's side.
+//!
+//! The token server sells only from ladders the operator's map key signed (`price_ladders`, see
+//! `azlin_proto::prices`), and only fixed tiers. Here the operator:
+//! - computes a ladder with the ladder function (`azlin_proto::ladder`) against the signed
+//!   competitor table and sees every size, the margins at 30 / 50 / 70 / 100 % fill per stage,
+//!   the worst case with the server sold out, a what-if scenario and the charts (`compute`);
+//! - keeps ladders as drafts (`price_drafts`: seeded, computed, or written by hand);
+//! - plans a draft against the active version (the version it gets, what changes for new
+//!   customers, the capacity, the issuer keys a new tier needs) and applies it: signed with the
+//!   key from the keychain, sold to new customers from its start;
+//! - schedules a change for the customers of an older version, never with less notice than the
+//!   law needs (`azlin_proto::prices::NOTICE_DAYS`);
+//! - writes the offline comparison report (`report`).
+//!
+//! Every change is planned first (`--dry-run`) and asks before it runs, as the rest of azctl.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use azlin_proto::args;
+use azlin_proto::ladder::{self, Competitors, LadderParams, Margin, Period, Price, Share};
+use azlin_proto::placement::sign::MapKey;
+use azlin_proto::prices::{
+    self, Book, Capacity, Gate, Ladder, LadderTier, PriceChange, RowRefusal, SignedRow, Sold,
+    TierPrice, TierState,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use azinit::util::now;
+
+use super::config::CtlConfig;
+use super::control::Ctl;
+use super::map;
+use super::out::{self, Action};
+pub use super::prices_charts::{report_html, Chart};
+
+/// The fills the margins are shown at, permille of the quota used.
+pub const FILLS: [u32; 4] = [300, 500, 700, 1000];
+
+// ---- reading the signed rows ------------------------------------------------------------------
+
+/// A signed row as Turso lists it; `id` names its key column (`version` or `id`).
+fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
+    SignedRow {
+        version: u64::try_from(r.i64(id)).unwrap_or(0),
+        body: r.str("body"),
+        hash: r.str("hash"),
+        key_gen: r.opt_i64("key_gen").and_then(|g| u32::try_from(g).ok()),
+        sig: r.opt_str("sig"),
+        created_at: r.i64("created_at"),
+    }
+}
+
+/// Rows of `sql`, none from a database that lacks the table (before `schema apply`).
+async fn rows_or_empty(
+    ctl: &Ctl,
+    sql: &str,
+    args: Vec<azlin_proto::hrana::Value>,
+) -> anyhow::Result<azlin_proto::hrana::Rows> {
+    match ctl.client.query(sql, args).await {
+        Ok(r) => Ok(r),
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
+            Ok(azlin_proto::hrana::Rows::default())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The signed ladders and price changes as the token server sees them, verified with the
+/// operator's own key chain ([`map::own_trust`]), and the rows that did not verify.
+pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>)> {
+    let keys = map::key_rows(ctl).await.unwrap_or_default();
+    let trust = map::own_trust(env, &keys);
+    let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
+    let ladders = rows_or_empty(
+        ctl,
+        "select version, body, hash, key_gen, sig, created_at from price_ladders order by version desc limit ?",
+        args![max],
+    )
+    .await?;
+    let changes = rows_or_empty(
+        ctl,
+        "select id, body, hash, key_gen, sig, created_at from price_changes order by id desc limit ?",
+        args![max],
+    )
+    .await?;
+    let ladders: Vec<SignedRow> = ladders.iter().map(|r| signed_row(&r, "version")).collect();
+    let changes: Vec<SignedRow> = changes.iter().map(|r| signed_row(&r, "id")).collect();
+    Ok(Book::from_rows(&trust, &ladders, &changes, now()))
+}
+
+/// The ladder new customers buy from now, if a signed one is active.
+pub async fn active_ladder(ctl: &Ctl, env: &str) -> anyhow::Result<Option<Ladder>> {
+    let (book, _) = book(ctl, env).await?;
+    Ok(book.active(now()).cloned())
+}
+
+/// Tier ids ascending by size.
+fn by_size(ids: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut v: Vec<(u32, String)> = ids
+        .into_iter()
+        .map(|id| (ladder::parse_size(&id).unwrap_or(0), id))
+        .collect();
+    v.sort();
+    v.dedup();
+    v.into_iter().map(|(_, id)| id).collect()
+}
+
+/// The tiers issuer keys are needed for: every tier of every signed ladder, else (nothing signed
+/// yet) every tier a seed names. Ascending by size.
+pub async fn ladder_tier_ids(ctl: &Ctl, env: &str) -> Vec<String> {
+    let ids: BTreeSet<String> = match book(ctl, env).await {
+        Ok((b, _)) => b.tier_ids(),
+        Err(_) => BTreeSet::new(),
+    };
+    if ids.is_empty() {
+        return azlin_token::tiers::known_tier_ids();
+    }
+    by_size(ids)
+}
+
+/// The signed competitor tables, newest first, verified with the operator's key chain.
+pub async fn competitor_tables(
+    ctl: &Ctl,
+    env: &str,
+) -> anyhow::Result<(Vec<Competitors>, Vec<RowRefusal>)> {
+    let keys = map::key_rows(ctl).await.unwrap_or_default();
+    let trust = map::own_trust(env, &keys);
+    let rows = rows_or_empty(
+        ctl,
+        "select version, body, hash, key_gen, sig, created_at from competitor_tables order by version desc limit 32",
+        vec![],
+    )
+    .await?;
+    let (mut good, mut refused) = (Vec::new(), Vec::new());
+    for r in rows.iter().map(|r| signed_row(&r, "version")) {
+        match prices::verify_competitors(&trust, &r, now()) {
+            Ok(c) => good.push(c),
+            Err(refusal) => refused.push(RowRefusal {
+                table: "competitor_tables".into(),
+                id: r.version,
+                refusal,
+            }),
+        }
+    }
+    Ok((good, refused))
+}
+
+/// The quota sold now, as the token server counts it.
+async fn sold(ctl: &Ctl) -> anyhow::Result<Sold> {
+    let drives = rows_or_empty(ctl, azlin_token::tiers::SOLD_SQL, vec![]).await?;
+    let pool = rows_or_empty(ctl, azlin_token::tiers::SLOTS_SQL, vec![]).await?;
+    Ok(azlin_token::tiers::sold_from(&drives, &pool).0)
+}
+
+/// The usable capacity of the newest signed map of the cluster.
+async fn capacity(ctl: &Ctl, env: &str) -> Option<Capacity> {
+    match map::published(ctl, env, map::DEFAULT_CLUSTER).await {
+        Ok(Some((_, m))) => Some(prices::capacity_of(&m)),
+        _ => None,
+    }
+}
+
+/// The tiers whose issuer key for `year` the token server has served (`issuer_keys`).
+async fn served_keys(ctl: &Ctl, year: i64) -> BTreeSet<String> {
+    rows_or_empty(
+        ctl,
+        "select tier from issuer_keys where year = ?",
+        args![year],
+    )
+    .await
+    .map(|r| r.iter().map(|r| r.str("tier")).collect())
+    .unwrap_or_default()
+}
+
+fn this_year() -> i64 {
+    azlin_proto::time::parts(now()).0
+}
+
+/// A time as the operator writes it: `now`, a day (`2026-11-01`, its start in UTC) or an
+/// RFC 3339 time.
+pub fn when(s: &str, now: i64) -> anyhow::Result<i64> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("now") {
+        return Ok(now);
+    }
+    let full = if s.len() == 10 {
+        format!("{s}T00:00:00Z")
+    } else {
+        s.to_string()
+    };
+    azlin_proto::time::parse_iso(&full).ok_or_else(|| {
+        out::err(
+            out::REFUSED,
+            format!("{s:?} is not a time: now, YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ"),
+        )
+    })
+}
+
+// ---- drafts -----------------------------------------------------------------------------------
+
+/// A working copy of a ladder in `price_drafts`: never sold, never read by the token server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Draft {
+    /// The ladder as it would be signed (version and start are set by `apply`).
+    pub ladder: Ladder,
+    /// The parameters the ladder function computed it with; none for a ladder written by hand.
+    #[serde(default)]
+    pub params: Option<LadderParams>,
+    /// The signed competitor table it was computed against.
+    #[serde(default)]
+    pub competitors_version: Option<u64>,
+}
+
+/// One draft as `prices show` lists it.
+#[derive(Debug, Clone, Serialize)]
+pub struct DraftLine {
+    pub name: String,
+    pub tiers: usize,
+    pub computed: bool,
+    pub updated_at: i64,
+    pub draft: Draft,
+}
+
+pub async fn drafts(ctl: &Ctl) -> anyhow::Result<Vec<DraftLine>> {
+    let rows = rows_or_empty(
+        ctl,
+        "select name, body, updated_at from price_drafts order by name",
+        vec![],
+    )
+    .await?;
+    let mut out = Vec::new();
+    for r in rows.iter() {
+        let Ok(draft) = serde_json::from_str::<Draft>(&r.str("body")) else {
+            log::warn!("price_drafts: {} is not a draft; skipped", r.str("name"));
+            continue;
+        };
+        out.push(DraftLine {
+            name: r.str("name"),
+            tiers: draft.ladder.tiers.len(),
+            computed: draft.params.is_some(),
+            updated_at: r.i64("updated_at"),
+            draft,
+        });
+    }
+    Ok(out)
+}
+
+pub async fn draft(ctl: &Ctl, name: &str) -> anyhow::Result<Draft> {
+    let rows = rows_or_empty(
+        ctl,
+        "select body from price_drafts where name = ?",
+        args![name],
+    )
+    .await?;
+    let body = rows.first().map(|r| r.str("body")).ok_or_else(|| {
+        out::err(
+            out::REFUSED,
+            format!("no draft {name:?} (`azctl prices draft list`)"),
+        )
+    })?;
+    serde_json::from_str(&body)
+        .map_err(|e| out::err(out::REFUSED, format!("draft {name:?} is not a draft: {e}")))
+}
+
+async fn save_draft(ctl: &Ctl, name: &str, d: &Draft) -> anyhow::Result<()> {
+    let stmts = [
+        azlin_proto::hrana::Stmt::new(azlin_token::schema_table("price_drafts"), vec![]),
+        azlin_proto::hrana::Stmt::new(
+            "insert or replace into price_drafts(name, body, updated_at) values(?, ?, ?)",
+            args![name, serde_json::to_string(d)?, now()],
+        ),
+    ];
+    ctl.client.execute_many(&stmts).await?;
+    Ok(())
+}
+
+fn draft_name_ok(name: &str) -> anyhow::Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(out::err(
+            out::REFUSED,
+            "a draft's name is 1-32 of a-z, 0-9 and -",
+        ))
+    }
+}
+
+/// `prices draft seed`: the four seed drafts (`default` from the ladder function, `decided`,
+/// `strict`, `competitive`); a draft of that name that exists is kept.
+pub async fn draft_seed(ctl: &Ctl, dry_run: bool, yes: bool) -> anyhow::Result<Action> {
+    let have: BTreeSet<String> = drafts(ctl).await?.into_iter().map(|d| d.name).collect();
+    let mut a = Action::new("prices draft seed", dry_run, "the seed price drafts");
+    let mut new = Vec::new();
+    for l in prices::seeds() {
+        if have.contains(&l.name) {
+            a.steps
+                .push(format!("keep the draft {} (it exists)", l.name));
+            continue;
+        }
+        a.steps.push(format!(
+            "add the draft {} ({} tiers)",
+            l.name,
+            l.tiers.len()
+        ));
+        new.push(l);
+    }
+    if dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm("add the seed drafts?", yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+    let params = LadderParams::default();
+    for l in &new {
+        let computed = l.name == "default";
+        let d = Draft {
+            ladder: l.clone(),
+            params: computed.then(|| params.clone()),
+            competitors_version: computed.then_some(ladder::seed_competitors().version),
+        };
+        save_draft(ctl, &l.name, &d).await?;
+    }
+    let names: Vec<&str> = new.iter().map(|l| l.name.as_str()).collect();
+    a.finish(json!({ "added": names }));
+    Ok(a)
+}
+
+/// `prices draft set <name> --file <ladder.json>`: a ladder written by hand as a draft.
+pub async fn draft_set(
+    ctl: &Ctl,
+    name: &str,
+    file: &Path,
+    dry_run: bool,
+    yes: bool,
+) -> anyhow::Result<Action> {
+    draft_name_ok(name)?;
+    let text = std::fs::read_to_string(file)?;
+    let mut l: Ladder = serde_json::from_str(&text).map_err(|e| {
+        out::err(
+            out::REFUSED,
+            format!("{} is not a ladder: {e}", file.display()),
+        )
+    })?;
+    l.version = 0;
+    l.active_from = None;
+    l.active_until = None;
+    l.validate()
+        .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    let mut a = Action::new(
+        "prices draft set",
+        dry_run,
+        format!("the draft {name} from {}", file.display()),
+    );
+    a.steps
+        .push(format!("store {} tiers as the draft {name}", l.tiers.len()));
+    if dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm(&format!("store the draft {name}?"), yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+    let d = Draft {
+        ladder: l,
+        params: None,
+        competitors_version: None,
+    };
+    save_draft(ctl, name, &d).await?;
+    a.finish(json!({ "name": name }));
+    Ok(a)
+}
+
+pub async fn draft_delete(
+    ctl: &Ctl,
+    name: &str,
+    dry_run: bool,
+    yes: bool,
+) -> anyhow::Result<Action> {
+    let mut a = Action::new(
+        "prices draft delete",
+        dry_run,
+        format!("delete the draft {name}"),
+    );
+    a.destructive = true;
+    a.steps
+        .push(format!("delete the draft {name} (signed versions stay)"));
+    if dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm(&format!("delete the draft {name}?"), yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+    let n = ctl
+        .client
+        .execute("delete from price_drafts where name = ?", args![name])
+        .await?;
+    a.finish(json!({ "deleted": n }));
+    Ok(a)
+}
+
+/// The ladder function's frozen tiers as a draft ladder named `name`.
+pub fn ladder_from_prices(
+    name: &str,
+    rows: &[Price],
+    p: &LadderParams,
+    competitors_version: u64,
+) -> Ladder {
+    let tiers = rows
+        .iter()
+        .map(|r| {
+            let mut prices = BTreeMap::new();
+            prices.insert(
+                p.currency.clone(),
+                TierPrice {
+                    month_cents: r.month_cents,
+                    year_cents: r.year_cents,
+                },
+            );
+            LadderTier {
+                id: ladder::size_id(r.size_gb),
+                quota_bytes: i64::from(r.size_gb) * ladder::GB as i64,
+                prices,
+                methods: Vec::new(),
+                yearly_only: false,
+                watch_fill: r.size_gb >= 1000,
+            }
+        })
+        .collect();
+    let undercut: Vec<String> = p
+        .undercut
+        .iter()
+        .map(|u| format!("{} % to {}", u.permille / 10, ladder::size_id(u.up_to_gb)))
+        .collect();
+    Ladder {
+        version: 0,
+        name: name.to_string(),
+        currency: p.currency.clone(),
+        active_from: None,
+        active_until: None,
+        tiers,
+        sell_limit_permille: 1000,
+        growth_alert_permille: 700,
+        fill_alert_permille: 500,
+        note: format!(
+            "Computed by the ladder function: no loss at {} % fill, cost {} per stored TB, undercut {}, competitor table version {competitors_version}.",
+            p.fill_floor_permille / 10,
+            money(i64::from(p.cost_cents_per_tb_month)),
+            if undercut.is_empty() { "none".to_string() } else { undercut.join(", ") }
+        ),
+    }
+}
+
+/// `prices draft compute <name>`: the ladder function's tiers stored as a draft.
+#[allow(clippy::too_many_arguments)]
+pub async fn draft_compute(
+    ctl: &Ctl,
+    env: &str,
+    name: &str,
+    params: Option<&Path>,
+    flags: &ParamFlags,
+    competitors: Option<u64>,
+    dry_run: bool,
+    yes: bool,
+) -> anyhow::Result<Action> {
+    draft_name_ok(name)?;
+    let mut p = load_params(params)?;
+    flags.apply(&mut p)?;
+    let (c, signed) = pick_competitors(ctl, env, competitors).await?;
+    let frozen = ladder::freeze(&p, &c).map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    let l = ladder_from_prices(name, &frozen, &p, c.version);
+    let mut a = Action::new(
+        "prices draft compute",
+        dry_run,
+        format!("the draft {name} from the ladder function"),
+    );
+    for r in &frozen {
+        a.steps.push(format!(
+            "{}: {} a month, {} a year",
+            ladder::size_id(r.size_gb),
+            money(r.month_cents),
+            money(r.year_cents)
+        ));
+    }
+    if !signed {
+        a.warnings.push(
+            "no competitor table is signed: computed against the seed table (`azctl prices competitors seed`)"
+                .to_string(),
+        );
+    }
+    a.details = json!({ "ladder": l, "params": p, "competitors_version": c.version });
+    if dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm(&format!("store the draft {name}?"), yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+    let d = Draft {
+        ladder: l,
+        params: Some(p),
+        competitors_version: Some(c.version),
+    };
+    save_draft(ctl, name, &d).await?;
+    a.finish(json!({ "name": name }));
+    Ok(a)
+}
+
+/// The ladder function's inputs as flags (AzCtl's Compute tab), on top of the defaults or a
+/// parameters file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParamFlags {
+    /// The fill at which the floor makes no loss, per cent.
+    pub floor_fill: Option<f64>,
+    /// The margin the floor keeps there, per cent.
+    pub floor_margin: Option<f64>,
+    /// What a stored TB costs a month, EUR.
+    pub cost_per_tb: Option<f64>,
+    /// `200GB:25,2TB:10`: the undercut up to each size, per cent.
+    pub undercut: Option<String>,
+    /// `49,99`: the cents prices end in.
+    pub endings: Option<String>,
+}
+
+fn permille(pct: f64, what: &str, max: f64) -> anyhow::Result<u32> {
+    if !pct.is_finite() || !(0.0..=max).contains(&pct) {
+        return Err(out::err(out::REFUSED, format!("{what} is 0 to {max} %")));
+    }
+    Ok((pct * 10.0).round() as u32)
+}
+
+impl ParamFlags {
+    pub fn apply(&self, p: &mut LadderParams) -> anyhow::Result<()> {
+        if let Some(v) = self.floor_fill {
+            p.fill_floor_permille = permille(v, "the floor fill", 100.0)?;
+        }
+        if let Some(v) = self.floor_margin {
+            p.floor_margin_permille = permille(v, "the floor margin", 50.0)?;
+        }
+        if let Some(v) = self.cost_per_tb {
+            if !v.is_finite() || !(0.0..=1000.0).contains(&v) {
+                return Err(out::err(
+                    out::REFUSED,
+                    "the cost per stored TB is 0 to 1000 EUR",
+                ));
+            }
+            p.cost_cents_per_tb_month = (v * 100.0).round() as u32;
+        }
+        if let Some(u) = &self.undercut {
+            let mut steps = Vec::new();
+            for part in u.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+                let (size, pct) = part.split_once(':').ok_or_else(|| {
+                    out::err(
+                        out::REFUSED,
+                        format!("{part:?}: an undercut is <tier>:<percent>"),
+                    )
+                })?;
+                let up_to_gb = ladder::parse_size(size)
+                    .ok_or_else(|| out::err(out::REFUSED, format!("{size:?} is not a size")))?;
+                let pct: f64 = pct
+                    .trim()
+                    .parse()
+                    .map_err(|_| out::err(out::REFUSED, format!("{pct:?} is not a percent")))?;
+                steps.push(ladder::UndercutStep {
+                    up_to_gb,
+                    permille: permille(pct, "an undercut", 90.0)?,
+                });
+            }
+            p.undercut = steps;
+        }
+        if let Some(e) = &self.endings {
+            let mut endings = Vec::new();
+            for part in e.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+                endings.push(part.parse::<u32>().map_err(|_| {
+                    out::err(out::REFUSED, format!("{part:?} is not a cent ending"))
+                })?);
+            }
+            p.endings = endings;
+        }
+        p.validate()
+            .map_err(|e| out::err(out::REFUSED, e.to_string()))
+    }
+}
+
+fn load_params(file: Option<&Path>) -> anyhow::Result<LadderParams> {
+    let p = match file {
+        Some(f) => {
+            serde_json::from_str::<LadderParams>(&std::fs::read_to_string(f)?).map_err(|e| {
+                out::err(
+                    out::REFUSED,
+                    format!("{} is not ladder parameters: {e}", f.display()),
+                )
+            })?
+        }
+        None => LadderParams::default(),
+    };
+    p.validate()
+        .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    Ok(p)
+}
+
+/// The competitor table to compute with: the signed `version`, else the newest signed one, else
+/// the seed table (unsigned: the answer says so).
+async fn pick_competitors(
+    ctl: &Ctl,
+    env: &str,
+    version: Option<u64>,
+) -> anyhow::Result<(Competitors, bool)> {
+    let (tables, _) = competitor_tables(ctl, env).await.unwrap_or_default();
+    match version {
+        Some(v) => tables
+            .into_iter()
+            .find(|c| c.version == v)
+            .map(|c| (c, true))
+            .ok_or_else(|| out::err(out::REFUSED, format!("no signed competitor table {v}"))),
+        None => Ok(match tables.into_iter().next() {
+            Some(c) => (c, true),
+            None => (ladder::seed_competitors(), false),
+        }),
+    }
+}
+
+// ---- margins ----------------------------------------------------------------------------------
+
+/// One fill's margins of a tier: a month paid monthly, a year paid yearly (per month).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FillMargin {
+    pub fill_permille: u32,
+    pub month: Option<Margin>,
+    pub year: Margin,
+}
+
+/// A tier's margins on one stage.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StageMargins {
+    pub stage: String,
+    pub label: String,
+    pub cents_per_tb_month: u32,
+    pub fills: Vec<FillMargin>,
+    /// The fill above which a customer loses money (more than 1000: never).
+    pub break_even_month_permille: Option<u32>,
+    pub break_even_year_permille: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TierMargins {
+    pub tier: String,
+    pub size_gb: u32,
+    pub month_cents: Option<i64>,
+    pub year_cents: i64,
+    pub stages: Vec<StageMargins>,
+}
+
+/// Every tier's margins at [`FILLS`] on every stage of [`ladder::STAGES`], with `p`'s VAT, fees
+/// and support.
+pub fn tier_margins(l: &Ladder, p: &LadderParams) -> Vec<TierMargins> {
+    let mut out = Vec::new();
+    for t in &l.tiers {
+        let Some(price) = t.price(&l.currency) else {
+            continue;
+        };
+        let gb = u32::try_from(t.size_gb()).unwrap_or(u32::MAX);
+        let month = (!t.yearly_only).then_some(price.month_cents);
+        let stages = ladder::STAGES
+            .iter()
+            .map(|s| StageMargins {
+                stage: s.stage.to_string(),
+                label: s.label.to_string(),
+                cents_per_tb_month: s.cents_per_tb_month,
+                fills: FILLS
+                    .iter()
+                    .map(|f| FillMargin {
+                        fill_permille: *f,
+                        month: month.map(|m| {
+                            ladder::margin(gb, m, Period::Month, *f, s.cents_per_tb_month, p)
+                        }),
+                        year: ladder::margin(
+                            gb,
+                            price.year_cents,
+                            Period::Year,
+                            *f,
+                            s.cents_per_tb_month,
+                            p,
+                        ),
+                    })
+                    .collect(),
+                break_even_month_permille: month.and_then(|m| {
+                    ladder::break_even_fill_permille(gb, m, Period::Month, s.cents_per_tb_month, p)
+                }),
+                break_even_year_permille: ladder::break_even_fill_permille(
+                    gb,
+                    price.year_cents,
+                    Period::Year,
+                    s.cents_per_tb_month,
+                    p,
+                ),
+            })
+            .collect();
+        out.push(TierMargins {
+            tier: t.id.clone(),
+            size_gb: gb,
+            month_cents: month,
+            year_cents: price.year_cents,
+            stages,
+        });
+    }
+    out
+}
+
+// ---- plan -------------------------------------------------------------------------------------
+
+/// What a draft changes for one tier.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TierChange {
+    pub id: String,
+    pub before: Option<TierPrice>,
+    pub after: Option<TierPrice>,
+    /// `new`, `same`, `cheaper`, `dearer`, `mixed` or `dropped`.
+    pub change: String,
+}
+
+/// `prices plan`: a draft against the active version.
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanDoc {
+    pub draft: String,
+    /// The version it would be signed as.
+    pub version: u64,
+    /// The active version now.
+    pub against: Option<u64>,
+    /// The ladder as it would be signed.
+    pub ladder: Ladder,
+    pub tiers: Vec<TierChange>,
+    pub margins: Vec<TierMargins>,
+    /// The capacity gate if it were active now; none without a signed map.
+    pub gate: Option<Gate>,
+    /// Its tiers that would be closed now.
+    pub closed: Vec<String>,
+    /// Tiers no signed version had: their blind-signature issuers are new.
+    pub new_tiers: Vec<String>,
+    /// Tiers whose issuer key for the year the token server has not served yet.
+    pub missing_issuer_keys: Vec<String>,
+    pub year: i64,
+    pub warnings: Vec<String>,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+fn compare(before: Option<&TierPrice>, after: Option<&TierPrice>) -> String {
+    match (before, after) {
+        (None, Some(_)) => "new",
+        (Some(_), None) => "dropped",
+        (None, None) => "same",
+        (Some(b), Some(a)) => {
+            let up = a.month_cents > b.month_cents || a.year_cents > b.year_cents;
+            let down = a.month_cents < b.month_cents || a.year_cents < b.year_cents;
+            match (up, down) {
+                (false, false) => "same",
+                (true, false) => "dearer",
+                (false, true) => "cheaper",
+                (true, true) => "mixed",
+            }
+        }
+    }
+    .to_string()
+}
+
+/// The stage of a capacity: the map rule names stage 0 (`one-server`); a bigger cluster is 1'.
+fn stage_of(cap: Option<&Capacity>) -> &'static ladder::StageCost {
+    let name = match cap.map(|c| c.stage.as_str()) {
+        Some("one-server") | None => "0",
+        Some(_) => "1'",
+    };
+    ladder::stage_cost(name).unwrap_or(&ladder::STAGES[0])
+}
+
+/// The plan of draft `name` signed as the next version from `from`: what new customers would pay
+/// against today, the margins, the gate with today's sold quota, the issuer keys of `year` that
+/// are not served yet (`keys`), and warnings.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_doc(
+    name: &str,
+    d: &Draft,
+    book: &Book,
+    cap: Option<&Capacity>,
+    sold: &Sold,
+    keys: &BTreeSet<String>,
+    year: i64,
+    from: i64,
+    now: i64,
+) -> PlanDoc {
+    let mut l = d.ladder.clone();
+    let version = book.newest().map_or(1, |n| n.version.saturating_add(1));
+    l.version = version;
+    l.active_from = Some(from);
+    let active = book.active(now);
+    let mut warnings = vec![
+        "a new version prices new customers only: customers of older versions keep their prices until `azctl prices schedule` moves them, with notice".to_string(),
+    ];
+    let mut error = l.validate().err().map(|e| e.to_string());
+    if error.is_none() {
+        let prev: Vec<Ladder> = book.ladders.clone();
+        error = prices::check_successor(&prev, &l)
+            .err()
+            .map(|e| e.to_string());
+    }
+    if from + 300 < now {
+        warnings.push("it starts in the past: new customers pay it at once".to_string());
+    }
+    let mut ids: Vec<String> = l.tiers.iter().map(|t| t.id.clone()).collect();
+    if let Some(a) = active {
+        ids.extend(a.tiers.iter().map(|t| t.id.clone()));
+    }
+    let tiers = by_size(ids)
+        .into_iter()
+        .map(|id| {
+            let before = active
+                .and_then(|a| a.tier(&id))
+                .and_then(|t| t.price(&l.currency))
+                .cloned();
+            let after = l.tier(&id).and_then(|t| t.price(&l.currency)).cloned();
+            let change = compare(before.as_ref(), after.as_ref());
+            TierChange {
+                id,
+                before,
+                after,
+                change,
+            }
+        })
+        .collect();
+    let params = d.params.clone().unwrap_or_default();
+    let margins = tier_margins(&l, &params);
+    let stage = stage_of(cap);
+    for m in &margins {
+        let Some(s) = m.stages.iter().find(|s| s.stage == stage.stage) else {
+            continue;
+        };
+        if let Some(full) = s.fills.iter().find(|f| f.fill_permille == 1000) {
+            let month_loss = full.month.is_some_and(|m| m.cents_month < 0);
+            if month_loss || full.year.cents_month < 0 {
+                warnings.push(format!(
+                    "{} loses money at 100 % fill on stage {} ({} a month per customer, yearly)",
+                    m.tier,
+                    stage.stage,
+                    money(full.year.cents_month)
+                ));
+            }
+        }
+    }
+    let gate = cap.map(|c| prices::gate(&l, Some(c), sold));
+    let closed: Vec<String> = gate
+        .as_ref()
+        .map(|g| {
+            l.tiers
+                .iter()
+                .filter(|t| g.state(&t.id) != TierState::Open)
+                .map(|t| t.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    if cap.is_none() {
+        warnings.push(
+            "no signed cluster map: the token server would sell nothing until one is published"
+                .to_string(),
+        );
+    }
+    if !closed.is_empty() {
+        warnings.push(format!(
+            "{} would be closed now: their full quota does not fit the capacity",
+            closed.join(", ")
+        ));
+    }
+    let known = book.tier_ids();
+    let new_tiers: Vec<String> = l
+        .tiers
+        .iter()
+        .filter(|t| !known.contains(&t.id))
+        .map(|t| t.id.clone())
+        .collect();
+    let missing_issuer_keys: Vec<String> = l
+        .tiers
+        .iter()
+        .filter(|t| !keys.contains(&t.id))
+        .map(|t| t.id.clone())
+        .collect();
+    if !missing_issuer_keys.is_empty() {
+        warnings.push(format!(
+            "no issuer key for {} served in {year} yet: apply makes the missing ones (`azctl secrets issuer-keys`), then push them (`azctl secrets push token-server`); a Worker sells a tier only with its key",
+            missing_issuer_keys.join(", ")
+        ));
+    }
+    PlanDoc {
+        draft: name.to_string(),
+        version,
+        against: active.map(|a| a.version),
+        ladder: l,
+        tiers,
+        margins,
+        gate,
+        closed,
+        new_tiers,
+        missing_issuer_keys,
+        year,
+        warnings,
+        ok: error.is_none(),
+        error,
+    }
+}
+
+pub async fn plan(ctl: &Ctl, env: &str, name: &str, from: Option<&str>) -> anyhow::Result<PlanDoc> {
+    let d = draft(ctl, name).await?;
+    let (b, _) = book(ctl, env).await?;
+    let t = now();
+    let from = match from {
+        Some(f) => when(f, t)?,
+        None => t,
+    };
+    let cap = capacity(ctl, env).await;
+    let sold = sold(ctl).await.unwrap_or_default();
+    let year = this_year();
+    let keys = served_keys(ctl, year).await;
+    Ok(plan_doc(
+        name,
+        &d,
+        &b,
+        cap.as_ref(),
+        &sold,
+        &keys,
+        year,
+        from,
+        t,
+    ))
+}
+
+pub fn plan_text(p: &PlanDoc) -> String {
+    let mut out = format!(
+        "draft {} as version {} (active now: {}), from {}\n",
+        p.draft,
+        p.version,
+        p.against.map_or("none".to_string(), |v| v.to_string()),
+        p.ladder
+            .active_from
+            .map(azlin_proto::time::rfc3339)
+            .unwrap_or_default()
+    );
+    for t in &p.tiers {
+        let show = |x: &Option<TierPrice>| {
+            x.as_ref().map_or("-".to_string(), |p| {
+                format!("{} / {}", money(p.month_cents), money(p.year_cents))
+            })
+        };
+        out.push_str(&format!(
+            "  {:<7} {:>18} -> {:<18} {}\n",
+            t.id,
+            show(&t.before),
+            show(&t.after),
+            t.change
+        ));
+    }
+    for w in &p.warnings {
+        out.push_str(&format!("  warning: {w}\n"));
+    }
+    if let Some(e) = &p.error {
+        out.push_str(&format!("  REFUSED: {e}\n"));
+    }
+    out
+}
+
+// ---- apply and schedule -----------------------------------------------------------------------
+
+/// The operator's key from the keychain: what signs ladders, competitor tables and changes. The
+/// dev environment makes one on first use, as `map apply` does.
+async fn operator_key(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
+    match map::map_key(env) {
+        Some(k) => {
+            // its row in map_keys, so the token server can follow the chain to it
+            map::key_init(ctl, env).await?;
+            Ok(k)
+        }
+        None if super::dev::is_dev(env) => Ok(map::key_init(ctl, env).await?.0),
+        None => Err(out::err(
+            out::NOT_CONFIGURED,
+            "no operator key in this keychain: `azctl map key init` (or copy it from the machine that has it)",
+        )),
+    }
+}
+
+/// `prices apply <draft>`: the plan, then the draft signed as the next version and stored; the
+/// issuer keys a new tier needs are made.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply(
+    cfg: &CtlConfig,
+    ctl: &Ctl,
+    env: &str,
+    name: &str,
+    from: Option<&str>,
+    until: Option<&str>,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let mut p = plan(ctl, env, name, from).await?;
+    if let Some(u) = until {
+        let u = when(u, now())?;
+        p.ladder.active_until = Some(u);
+        if let Err(e) = p.ladder.validate() {
+            p.ok = false;
+            p.error = Some(e.to_string());
+        }
+    }
+    let mut a = Action::new(
+        "prices apply",
+        dry_run,
+        format!(
+            "sign the draft {name} as price ladder version {} for new customers from {}",
+            p.version,
+            p.ladder
+                .active_from
+                .map(azlin_proto::time::rfc3339)
+                .unwrap_or_default()
+        ),
+    );
+    a.steps = vec![
+        format!(
+            "check the draft against version {}",
+            p.against.map_or("none".into(), |v| v.to_string())
+        ),
+        format!(
+            "sign version {} with the operator's key (keychain)",
+            p.version
+        ),
+        "insert it into price_ladders; the token server takes it within 10 minutes".to_string(),
+    ];
+    if !p.missing_issuer_keys.is_empty() {
+        a.steps.push(format!(
+            "make the missing issuer keys of {} ({})",
+            p.year,
+            p.missing_issuer_keys.join(", ")
+        ));
+    }
+    a.warnings = p.warnings.clone();
+    a.details = serde_json::to_value(&p)?;
+    if !p.ok {
+        return Err(out::err(
+            out::REFUSED,
+            format!("the draft cannot be applied:\n{}", plan_text(&p)),
+        ));
+    }
+    if dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm(&format!("sign and sell version {}?", p.version), yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+    let key = operator_key(ctl, env).await?;
+    let row = prices::sign_ladder(&key, &p.ladder, now())
+        .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    insert_signed(ctl, "price_ladders", "version", &row).await?;
+    let mut keys = Value::Null;
+    if !p.missing_issuer_keys.is_empty() {
+        keys = match super::secrets::issuer_keys(cfg, env, Some(p.year), false).await {
+            Ok(k) => json!({ "done": k.done, "summary": k.summary }),
+            Err(e) => json!({ "error": format!("{e:#}") }),
+        };
+    }
+    a.finish(json!({
+        "version": row.version,
+        "hash": row.hash,
+        "key_gen": row.key_gen,
+        "issuer_keys": keys,
+        "next": (!super::dev::is_dev(env)).then_some("azctl secrets push token-server"),
+    }));
+    Ok(a)
+}
+
+/// Inserts a signed row; an existing key (two operators applying at once) is refused by the
+/// primary key, so one version is never signed twice.
+async fn insert_signed(ctl: &Ctl, table: &str, id: &str, row: &SignedRow) -> anyhow::Result<()> {
+    let stmts = [
+        azlin_proto::hrana::Stmt::new(azlin_token::schema_table(table), vec![]),
+        azlin_proto::hrana::Stmt::new(
+            format!("insert into {table}({id}, body, hash, key_gen, sig, created_at) values(?, ?, ?, ?, ?, ?)"),
+            args![
+                row.version,
+                row.body.clone(),
+                row.hash.clone(),
+                row.key_gen,
+                row.sig.clone(),
+                row.created_at
+            ],
+        ),
+    ];
+    ctl.client.execute_many(&stmts).await?;
+    Ok(())
+}
+
+/// The change `prices schedule` would sign: the next id, the versions it names, an announcement
+/// not dated back, and the notice a change that costs customers more needs.
+#[allow(clippy::too_many_arguments)]
+pub fn schedule_plan(
+    book: &Book,
+    from_version: u64,
+    to_version: u64,
+    tiers: &[String],
+    announced_at: i64,
+    effective_at: i64,
+    note: &str,
+    now: i64,
+) -> anyhow::Result<PriceChange> {
+    if announced_at + 3600 < now {
+        return Err(out::err(
+            out::REFUSED,
+            "an announcement is dated now or later: the notice counts from when customers can see it",
+        ));
+    }
+    let id = book
+        .changes
+        .iter()
+        .map(|c| c.id)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    let c = PriceChange {
+        id,
+        from_version,
+        to_version,
+        tiers: tiers.iter().map(|t| prices::normalize_id(t)).collect(),
+        announced_at,
+        effective_at,
+        note: note.to_string(),
+    };
+    let (Some(from), Some(to)) = (book.version(from_version), book.version(to_version)) else {
+        return Err(out::err(
+            out::REFUSED,
+            format!("versions {from_version} and {to_version} must both be signed"),
+        ));
+    };
+    prices::check_change(&c, from, to).map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    Ok(c)
+}
+
+/// `prices schedule`: sign a change for the customers of one version.
+#[allow(clippy::too_many_arguments)]
+pub async fn schedule(
+    ctl: &Ctl,
+    env: &str,
+    from_version: u64,
+    to_version: u64,
+    tiers: &[String],
+    effective: &str,
+    announce: Option<&str>,
+    note: &str,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let t = now();
+    let (b, _) = book(ctl, env).await?;
+    let announced = match announce {
+        Some(s) => when(s, t)?,
+        None => t,
+    };
+    let effective = when(effective, t)?;
+    let c = schedule_plan(
+        &b,
+        from_version,
+        to_version,
+        tiers,
+        announced,
+        effective,
+        note,
+        t,
+    )?;
+    let mut a = Action::new(
+        "prices schedule",
+        dry_run,
+        format!(
+            "move the customers of version {from_version} to version {to_version}'s prices from {}",
+            azlin_proto::time::rfc3339(effective)
+        ),
+    );
+    a.steps = vec![
+        format!("sign change {} with the operator's key", c.id),
+        "insert it into price_changes: AzDrive shows it from the announcement".to_string(),
+        format!(
+            "from {} renewals of version {from_version} pay version {to_version}'s prices",
+            azlin_proto::time::rfc3339(effective)
+        ),
+    ];
+    a.warnings.push(
+        "customers must get the notice on a durable medium (AzDrive saves it as a document); a recurring payment needs their consent: see iso/docs/PRICES.md".to_string(),
+    );
+    a.details = serde_json::to_value(&c)?;
+    if dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm(&format!("sign change {}?", c.id), yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+    let key = operator_key(ctl, env).await?;
+    let row =
+        prices::sign_change(&key, &c, t).map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    insert_signed(ctl, "price_changes", "id", &row).await?;
+    a.finish(json!({ "id": c.id, "hash": row.hash }));
+    Ok(a)
+}
+
+// ---- competitors ------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CompetitorsDoc {
+    pub newest: Option<Competitors>,
+    pub versions: Vec<u64>,
+    pub refused: Vec<RowRefusal>,
+    /// The seed table, for comparison while none is signed.
+    pub seed: Competitors,
+}
+
+pub async fn competitors_show(ctl: &Ctl, env: &str) -> anyhow::Result<CompetitorsDoc> {
+    let (tables, refused) = competitor_tables(ctl, env).await?;
+    Ok(CompetitorsDoc {
+        versions: tables.iter().map(|c| c.version).collect(),
+        newest: tables.into_iter().next(),
+        refused,
+        seed: ladder::seed_competitors(),
+    })
+}
+
+pub fn competitors_text(d: &CompetitorsDoc) -> String {
+    let Some(c) = d.newest.as_ref() else {
+        return "no competitor table is signed (`azctl prices competitors seed`)\n".to_string();
+    };
+    let mut out = format!(
+        "competitor table version {} (read {})\n",
+        c.version, c.read_on
+    );
+    for p in &c.plans {
+        out.push_str(&format!(
+            "  {:<13} {:<20} {:>6} GB  {:>9} a month  {:>9} a year\n",
+            p.provider,
+            p.plan,
+            p.size_gb,
+            p.month_cents.map_or("-".into(), money),
+            p.year_cents.map_or("-".into(), money)
+        ));
+    }
+    out
+}
+
+/// `prices competitors seed` / `apply --file`: sign a competitor table as the next version.
+pub async fn competitors_apply(
+    ctl: &Ctl,
+    env: &str,
+    file: Option<&Path>,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let mut c = match file {
+        Some(f) => {
+            serde_json::from_str::<Competitors>(&std::fs::read_to_string(f)?).map_err(|e| {
+                out::err(
+                    out::REFUSED,
+                    format!("{} is not a competitor table: {e}", f.display()),
+                )
+            })?
+        }
+        None => ladder::seed_competitors(),
+    };
+    let (tables, _) = competitor_tables(ctl, env).await?;
+    if let Some(top) = tables.first() {
+        if top.plans == c.plans {
+            return Err(out::err(
+                out::REFUSED,
+                format!("version {} lists the same plans already", top.version),
+            ));
+        }
+    }
+    c.version = tables
+        .iter()
+        .map(|t| t.version)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    c.validate()
+        .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    let mut a = Action::new(
+        "prices competitors apply",
+        dry_run,
+        format!("sign the competitor table as version {}", c.version),
+    );
+    a.steps = vec![
+        format!(
+            "sign {} plans read on {} with the operator's key",
+            c.plans.len(),
+            c.read_on
+        ),
+        "insert them into competitor_tables".to_string(),
+    ];
+    a.details = serde_json::to_value(&c)?;
+    if dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm(&format!("sign competitor table {}?", c.version), yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+    let key = operator_key(ctl, env).await?;
+    let row = prices::sign_competitors(&key, &c, now())
+        .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    insert_signed(ctl, "competitor_tables", "version", &row).await?;
+    a.finish(json!({ "version": c.version, "hash": row.hash }));
+    Ok(a)
+}
+
+// ---- compute ----------------------------------------------------------------------------------
+
+/// The what-if: a customer mix, a share paying yearly, an average fill.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScenarioInput {
+    pub mix: Vec<Share>,
+    pub customers: u32,
+    pub yearly_permille: u32,
+    pub fill_permille: u32,
+}
+
+impl Default for ScenarioInput {
+    /// The storage design's assumed mix of paying users, 100 of them, 40 % paying yearly, 30 % fill.
+    fn default() -> Self {
+        let mix = [
+            (100, 300),
+            (200, 150),
+            (500, 200),
+            (1000, 180),
+            (2000, 100),
+            (5000, 50),
+            (10_000, 15),
+            (20_000, 5),
+        ]
+        .iter()
+        .map(|(size_gb, permille)| Share {
+            size_gb: *size_gb,
+            permille: *permille,
+        })
+        .collect();
+        ScenarioInput {
+            mix,
+            customers: 100,
+            yearly_permille: 400,
+            fill_permille: 300,
+        }
+    }
+}
+
+impl ScenarioInput {
+    /// `--mix 100GB:30,1TB:20,...` (shares in percent) on top of the defaults.
+    pub fn parse_mix(&mut self, s: &str) -> anyhow::Result<()> {
+        let mut mix = Vec::new();
+        for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let (id, pct) = part.split_once(':').ok_or_else(|| {
+                out::err(
+                    out::REFUSED,
+                    format!("{part:?}: a share is <tier>:<percent>"),
+                )
+            })?;
+            let size_gb = ladder::parse_size(id)
+                .ok_or_else(|| out::err(out::REFUSED, format!("{id:?} is not a tier")))?;
+            let pct: f64 = pct
+                .trim()
+                .parse()
+                .map_err(|_| out::err(out::REFUSED, format!("{pct:?} is not a percent")))?;
+            mix.push(Share {
+                size_gb,
+                permille: (pct * 10.0).round().clamp(0.0, 1000.0) as u32,
+            });
+        }
+        self.mix = mix;
+        Ok(())
+    }
+}
+
+/// A what-if on one stage.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScenarioDoc {
+    pub stage: String,
+    pub label: String,
+    pub result: ladder::Scenario,
+}
+
+/// The worst case on one stage: the capacity sold out as the worst tier and period at 100 % fill.
+#[derive(Debug, Clone, Serialize)]
+pub struct StageWorst {
+    pub stage: String,
+    pub label: String,
+    pub usable_tb: u32,
+    pub worst: Option<ladder::Exposure>,
+}
+
+/// `prices compute`: the ladder function's answer for the Prices page and the report.
+#[derive(Debug, Clone, Serialize)]
+pub struct ComputeDoc {
+    pub params: LadderParams,
+    pub competitors: Competitors,
+    /// Whether the table is a signed version (else the seed).
+    pub competitors_signed: bool,
+    /// Every 50 GB step: the curve.
+    pub rows: Vec<Price>,
+    /// The fixed tiers it would freeze.
+    pub tiers: Vec<Price>,
+    pub margins: Vec<TierMargins>,
+    pub worst: Vec<StageWorst>,
+    pub scenario_input: ScenarioInput,
+    pub scenarios: Vec<ScenarioDoc>,
+    pub charts: Vec<Chart>,
+}
+
+/// The ladder function over `competitors` with `p`: the curve, the tiers, the margins, the worst
+/// case and the what-if per stage, and the charts.
+pub fn compute_doc(
+    p: &LadderParams,
+    competitors: &Competitors,
+    signed: bool,
+    s: &ScenarioInput,
+) -> anyhow::Result<ComputeDoc> {
+    let rows = ladder::table(p, competitors, p.max_gb)
+        .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
+    let tiers: Vec<Price> = rows
+        .iter()
+        .filter(|r| p.sizes_gb.contains(&r.size_gb))
+        .cloned()
+        .collect();
+    let frozen = ladder_from_prices("computed", &tiers, p, competitors.version);
+    let margins = tier_margins(&frozen, p);
+    let worst = ladder::STAGES
+        .iter()
+        .map(|st| StageWorst {
+            stage: st.stage.to_string(),
+            label: st.label.to_string(),
+            usable_tb: st.usable_tb,
+            worst: ladder::worst_case(
+                &tiers,
+                u64::from(st.usable_tb) * 1_000_000_000_000,
+                st.cents_per_tb_month,
+                p,
+            ),
+        })
+        .collect();
+    let scenarios = ladder::STAGES
+        .iter()
+        .map(|st| ScenarioDoc {
+            stage: st.stage.to_string(),
+            label: st.label.to_string(),
+            result: ladder::scenario(
+                &tiers,
+                &s.mix,
+                s.customers,
+                s.yearly_permille,
+                s.fill_permille,
+                st,
+                p,
+            ),
+        })
+        .collect();
+    let mut doc = ComputeDoc {
+        params: p.clone(),
+        competitors: competitors.clone(),
+        competitors_signed: signed,
+        rows,
+        tiers,
+        margins,
+        worst,
+        scenario_input: s.clone(),
+        scenarios,
+        charts: Vec::new(),
+    };
+    doc.charts = super::prices_charts::charts(&doc, &[], None);
+    Ok(doc)
+}
+
+pub async fn compute(
+    ctl: Option<&Ctl>,
+    env: &str,
+    params: Option<&Path>,
+    flags: &ParamFlags,
+    competitors: Option<u64>,
+    s: &ScenarioInput,
+) -> anyhow::Result<ComputeDoc> {
+    let mut p = load_params(params)?;
+    flags.apply(&mut p)?;
+    let (c, signed) = match ctl {
+        Some(ctl) => pick_competitors(ctl, env, competitors).await?,
+        None => (ladder::seed_competitors(), false),
+    };
+    compute_doc(&p, &c, signed, s)
+}
+
+pub fn compute_text(d: &ComputeDoc) -> String {
+    let mut out = format!(
+        "the ladder function: no loss at {} % fill, competitor table {}{}\n",
+        d.params.fill_floor_permille / 10,
+        d.competitors.version,
+        if d.competitors_signed {
+            ""
+        } else {
+            " (the seed, not signed)"
+        }
+    );
+    for r in &d.tiers {
+        let near = r.competitor_month.as_ref().map_or("-".to_string(), |c| {
+            format!("{} {} {}", c.provider, c.plan, money(c.cents))
+        });
+        out.push_str(&format!(
+            "  {:<7} {:>8} a month  {:>9} a year   floor {} / {}   cheapest elsewhere: {}\n",
+            ladder::size_id(r.size_gb),
+            money(r.month_cents),
+            money(r.year_cents),
+            money(r.floor_month_cents),
+            money(r.floor_year_cents),
+            near
+        ));
+    }
+    for w in &d.worst {
+        if let Some(e) = &w.worst {
+            out.push_str(&format!(
+                "  stage {}: sold out at 100 % fill as {} ({}), {} a month\n",
+                w.stage,
+                ladder::size_id(e.size_gb),
+                e.period.as_str(),
+                money(e.sold_out_cents_month)
+            ));
+        }
+    }
+    out
+}
+
+// ---- show -------------------------------------------------------------------------------------
+
+/// One signed version as `prices show` lists it.
+#[derive(Debug, Clone, Serialize)]
+pub struct VersionLine {
+    pub version: u64,
+    pub name: String,
+    pub active_from: Option<i64>,
+    pub active_until: Option<i64>,
+    pub tiers: usize,
+    /// `active`, `scheduled` (starts later), `ended` or `superseded`.
+    pub state: String,
+}
+
+/// `prices show`.
+#[derive(Debug, Clone, Serialize)]
+pub struct ShowDoc {
+    pub active: Option<Ladder>,
+    pub versions: Vec<VersionLine>,
+    pub changes: Vec<PriceChange>,
+    pub scheduled: Vec<PriceChange>,
+    pub refused: Vec<RowRefusal>,
+    pub drafts: Vec<DraftLine>,
+    /// The token server's capacity status (`capacity_status`), as it wrote it.
+    pub capacity: Option<Value>,
+    pub capacity_at: Option<i64>,
+    pub margins: Vec<TierMargins>,
+    pub missing_issuer_keys: Vec<String>,
+    pub year: i64,
+    pub open_decisions: Vec<String>,
+}
+
+/// The user's calls this tool cannot make.
+pub fn open_decisions() -> Vec<String> {
+    vec![
+        "Which ladder is signed is the user's call: the drafts default (the ladder function with the lead's suggested parameters), decided (the user's fixed ladder of 2026-10-15), strict and competitive.".to_string(),
+        "The ladder function's parameters (no loss at 30 % fill; 25 % under the competitors to 200 GB, 10 % to 2 TB, none above) are the lead's suggestion.".to_string(),
+        "pCloud's 10 TB at 29.99 is matched by default and is the riskiest tier: at 100 % fill it loses about 43 EUR a month per customer on stage 0 and 23 on stage 1'.".to_string(),
+        "The notice for price increases is 60 days and AzDrive's saved notice as the durable medium: to be confirmed by a lawyer (iso/docs/PRICES.md).".to_string(),
+    ]
+}
+
+pub async fn show(ctl: &Ctl, env: &str) -> anyhow::Result<ShowDoc> {
+    let t = now();
+    let (b, refused) = book(ctl, env).await?;
+    let active = b.active(t).cloned();
+    let versions = b
+        .ladders
+        .iter()
+        .map(|l| {
+            let state = if active.as_ref().is_some_and(|a| a.version == l.version) {
+                "active"
+            } else if l.active_from.is_some_and(|f| f > t) {
+                "scheduled"
+            } else if l.active_until.is_some_and(|u| u <= t) {
+                "ended"
+            } else {
+                "superseded"
+            };
+            VersionLine {
+                version: l.version,
+                name: l.name.clone(),
+                active_from: l.active_from,
+                active_until: l.active_until,
+                tiers: l.tiers.len(),
+                state: state.to_string(),
+            }
+        })
+        .collect();
+    let status = rows_or_empty(
+        ctl,
+        "select at, body from capacity_status where id = 1",
+        vec![],
+    )
+    .await?;
+    let capacity = status
+        .first()
+        .and_then(|r| serde_json::from_str::<Value>(&r.str("body")).ok());
+    let capacity_at = status.first().map(|r| r.i64("at"));
+    let year = this_year();
+    let keys = served_keys(ctl, year).await;
+    let missing_issuer_keys = active
+        .as_ref()
+        .map(|a| {
+            a.tiers
+                .iter()
+                .filter(|t| !keys.contains(&t.id))
+                .map(|t| t.id.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let margins = active
+        .as_ref()
+        .map(|a| tier_margins(a, &LadderParams::default()))
+        .unwrap_or_default();
+    Ok(ShowDoc {
+        scheduled: b.scheduled(t).into_iter().cloned().collect(),
+        changes: b.changes.clone(),
+        active,
+        versions,
+        refused,
+        drafts: drafts(ctl).await?,
+        capacity,
+        capacity_at,
+        margins,
+        missing_issuer_keys,
+        year,
+        open_decisions: open_decisions(),
+    })
+}
+
+pub fn show_text(d: &ShowDoc) -> String {
+    let mut out = String::new();
+    match &d.active {
+        Some(a) => {
+            out.push_str(&format!(
+                "active: version {} ({}) since {}\n",
+                a.version,
+                a.name,
+                a.active_from
+                    .map(azlin_proto::time::rfc3339)
+                    .unwrap_or_default()
+            ));
+            for t in &a.tiers {
+                if let Some(p) = t.price(&a.currency) {
+                    let month = if t.yearly_only {
+                        "yearly only".to_string()
+                    } else {
+                        format!("{} a month", money(p.month_cents))
+                    };
+                    out.push_str(&format!(
+                        "  {:<7} {:>18}  {:>10} a year\n",
+                        t.id,
+                        month,
+                        money(p.year_cents)
+                    ));
+                }
+            }
+        }
+        None => out.push_str(
+            "no signed ladder is active: nothing is sold (`azctl prices apply <draft>`)\n",
+        ),
+    }
+    for c in &d.scheduled {
+        out.push_str(&format!(
+            "scheduled: version {} customers pay version {} from {}\n",
+            c.from_version,
+            c.to_version,
+            azlin_proto::time::rfc3339(c.effective_at)
+        ));
+    }
+    if let Some(c) = &d.capacity {
+        out.push_str(&format!(
+            "capacity: {} of {} sold ({} permille){}\n",
+            bytes_text(c["sold_bytes"].as_u64().unwrap_or(0)),
+            bytes_text(c["limit_bytes"].as_u64().unwrap_or(0)),
+            c["used_permille"],
+            if c["growth_alert"] == true {
+                "  GROWTH ALERT: order capacity"
+            } else {
+                ""
+            }
+        ));
+    }
+    if !d.missing_issuer_keys.is_empty() {
+        out.push_str(&format!(
+            "issuer keys of {} not served yet: {}\n",
+            d.year,
+            d.missing_issuer_keys.join(", ")
+        ));
+    }
+    for r in &d.refused {
+        out.push_str(&format!("REFUSED {} {}: {}\n", r.table, r.id, r.refusal));
+    }
+    out.push_str(&format!("{} draft(s): ", d.drafts.len()));
+    out.push_str(
+        &d.drafts
+            .iter()
+            .map(|x| x.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    out.push('\n');
+    out
+}
+
+// ---- report -----------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportDoc {
+    pub path: String,
+    pub bytes: usize,
+}
+
+/// `prices report`: the offline comparison page from the same data as the Prices page.
+pub async fn report(
+    ctl: Option<&Ctl>,
+    env: &str,
+    params: Option<&Path>,
+    out_path: Option<&Path>,
+) -> anyhow::Result<ReportDoc> {
+    let doc = compute(
+        ctl,
+        env,
+        params,
+        &ParamFlags::default(),
+        None,
+        &ScenarioInput::default(),
+    )
+    .await?;
+    let (drafts, active) = match ctl {
+        Some(ctl) => {
+            let d = drafts(ctl)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|d| (d.name, d.draft.ladder))
+                .collect::<Vec<_>>();
+            (d, active_ladder(ctl, env).await.unwrap_or_default())
+        }
+        None => (
+            prices::seeds()
+                .into_iter()
+                .map(|l| (l.name.clone(), l))
+                .collect(),
+            None,
+        ),
+    };
+    let html = report_html(&doc, &drafts, active.as_ref(), now());
+    let path: PathBuf = out_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("pricing-compare.html"));
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, html.as_bytes())?;
+    Ok(ReportDoc {
+        path: path.display().to_string(),
+        bytes: html.len(),
+    })
+}
+
+// ---- formatting -------------------------------------------------------------------------------
+
+/// Cents as people read them: `8.99`, `-43.15`, `1,099.00`.
+pub fn money(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let c = cents.unsigned_abs();
+    let euros = (c / 100).to_string();
+    let mut grouped = String::new();
+    for (i, ch) in euros.chars().enumerate() {
+        if i > 0 && (euros.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    format!("{sign}{grouped}.{:02}", c % 100)
+}
+
+fn bytes_text(b: u64) -> String {
+    const TB: u64 = 1_000_000_000_000;
+    if b >= TB {
+        format!("{:.1} TB", b as f64 / TB as f64)
+    } else {
+        format!("{} GB", b / 1_000_000_000)
+    }
+}

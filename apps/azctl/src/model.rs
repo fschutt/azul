@@ -87,6 +87,8 @@ pub enum Body {
     DevLogs(DevLogsDoc),
     /// `finance ...` (crate::finance).
     Finance(Box<crate::finance::FinanceBody>),
+    /// `prices show`, `prices compute`, `prices plan` (crate::prices).
+    Prices(Box<crate::prices::PricesBody>),
     Action(ActionDoc),
     /// `audit`: the operator's actions (`rollout_log`).
     Audit(AuditDoc),
@@ -1920,6 +1922,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         c if crate::finance::handles(c) => {
             Body::Finance(Box::new(crate::finance::read_body(c, v)?))
         }
+        c if crate::prices::handles(c) => Body::Prices(Box::new(crate::prices::read_body(c, v)?)),
         c if crate::servers::handles(c) => {
             Body::Servers(Box::new(crate::servers::read_body(c, v)?))
         }

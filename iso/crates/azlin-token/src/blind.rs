@@ -45,8 +45,11 @@ impl Issuer {
     }
 }
 
-/// The issuer for a tier and year, created on first use and persisted in the config (native) /
-/// returned for the Worker secret.
+/// The issuer for a tier and year. A native server creates it on first use and keeps it in
+/// `token.json`. A Worker never does: a key made in one isolate would be unknown to the others,
+/// so what one signed another could not finalize; it answers 503 `issuer_key_missing` until the
+/// key is pushed (`azctl token keys`, `azctl secrets push token-server`), and the tier is not
+/// sold meanwhile ([`tiers::sellable`]).
 fn issuer_for<H: HttpPost>(
     svc: &Service<H>,
     tier: &str,
@@ -62,6 +65,10 @@ fn issuer_for<H: HttpPost>(
                     .map_err(|e| Response::error(500, "internal", e))?,
             ));
         }
+    }
+    if svc.config().state_dir.is_none() {
+        let why = format!("no issuer key {key} on this server yet");
+        return Err(Response::error(503, "issuer_key_missing", why));
     }
     let issuer = Issuer::generate().map_err(|e| Response::error(500, "internal", e))?;
     let pem = issuer
@@ -83,23 +90,36 @@ fn issuer_for<H: HttpPost>(
     Ok((key, public))
 }
 
-/// `GET /v1/tokens/keys`: the public keys per tier and year (for AzDrive to verify what it finalizes).
+/// `GET /v1/tokens/keys`: the public keys per tier and year (for AzDrive to verify what it
+/// finalizes), for every tier a signed ladder sells or sold; the tiers whose key this server
+/// lacks are listed under `missing`.
 pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     let mut out = Vec::new();
+    let mut missing = Vec::new();
     // the clock's year (AZLINSEC17 F31)
     let year = svc.config().issuer_year(now);
-    for t in tiers::TIERS.iter() {
-        let (key, pem) = issuer_for(svc, t.id, year)?;
+    let view = tiers::view(svc, now).await;
+    for tier in view.issued_tiers() {
+        let (key, pem) = match issuer_for(svc, &tier, year) {
+            Ok(k) => k,
+            Err(_) => {
+                missing.push(tier);
+                continue;
+            }
+        };
         svc.db
             .execute(
                 "insert or replace into issuer_keys(tier, year, pubkey_pem) values(?,?,?)",
-                args![t.id, year, pem.clone()],
+                args![tier.clone(), year, pem.clone()],
             )
             .await
             .map_err(db_err)?;
-        out.push(json!({"tier": t.id, "year": year, "key_id": key, "public_key_pem": pem}));
+        out.push(json!({"tier": tier, "year": year, "key_id": key, "public_key_pem": pem}));
     }
-    Ok(Response::json(200, json!({"keys": out})))
+    Ok(Response::json(
+        200,
+        json!({"keys": out, "missing": missing}),
+    ))
 }
 
 /// `POST /v1/tokens/issue {"checkout_id", "blinded": ["<base64>", ...]}`: one blind signature per paid

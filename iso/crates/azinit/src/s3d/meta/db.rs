@@ -1294,6 +1294,23 @@ impl MetaDb {
             .unwrap_or((0, 0)))
     }
 
+    /// The stored bytes of every bucket with data, at most `max` of them: the leader's hourly
+    /// report groups them by quota (`quota_usage`); a block holds far fewer buckets than that.
+    pub fn usage_all(&self, max: usize) -> Result<Vec<(String, u64)>> {
+        let mut st = self
+            .conn
+            .prepare("select bucket, bytes from bucket_usage order by bucket limit ?1")?;
+        let rows = st.query_map(params![i64::try_from(max).unwrap_or(i64::MAX)], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (bucket, bytes) = r?;
+            out.push((bucket, u64::try_from(bytes).unwrap_or(0)));
+        }
+        Ok(out)
+    }
+
     pub fn totals(&self) -> Result<(u64, u64)> {
         let r: (i64, i64) = self.conn.query_row(
             "select coalesce(sum(bytes),0), coalesce(sum(objects),0) from bucket_usage",

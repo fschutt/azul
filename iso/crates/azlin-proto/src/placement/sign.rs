@@ -219,6 +219,12 @@ impl MapKey {
         }
     }
 
+    /// The signature (base64) of another operator document's canonical bytes. The price ladders
+    /// are signed with this key too; their rowsig table name keeps their bytes apart from a map's.
+    pub fn sign_bytes(&self, msg: &[u8]) -> String {
+        ed::sign_b64(&self.key, msg)
+    }
+
     /// The signed row of `map`. The map is checked first: a key never signs a map a node would
     /// refuse.
     pub fn sign(&self, map: &ClusterMap) -> Result<MapRow, MapError> {

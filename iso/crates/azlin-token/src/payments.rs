@@ -10,6 +10,8 @@ use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt};
 use azlin_proto::{args, claim, voucher};
 use serde_json::json;
 
+use azlin_proto::prices::TierState;
+
 use crate::{cash, db_err, drives, log_err, pool, tiers, ApiResult, Request, Response, Service};
 
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
@@ -140,6 +142,208 @@ pub fn iban_ok(iban: &str) -> bool {
     rem == 1
 }
 
+/// What a checkout costs and which ladder version it locks.
+struct Priced {
+    amount: i64,
+    /// The signed ladder version whose price it pays; renewals of it keep that price.
+    version: u64,
+    currency: String,
+    /// The earlier checkout whose lock a renewal uses.
+    renews: Option<String>,
+    /// What the answer tells the app about its price lock.
+    lock: serde_json::Value,
+}
+
+/// The price of a new customer's checkout: the active ladder's, and only while the tier's full
+/// quota fits the capacity (counted again now: the last sale may have filled it).
+async fn new_price<H: HttpPost>(
+    svc: &Service<H>,
+    view: &tiers::PriceView,
+    tier_id: &str,
+    method: &str,
+    months: i64,
+    now: i64,
+) -> Result<Priced, Response> {
+    let ladder = view.active(now).ok_or_else(|| {
+        let why = "nothing is for sale right now; try again later";
+        Response::error(503, "no_price_ladder", why)
+    })?;
+    let tier = ladder
+        .tier(tier_id)
+        .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
+    if !tier.takes(method) {
+        let why = "this tier is not sold with that payment method";
+        return Err(Response::error(400, "bad_method", why));
+    }
+    let amount = tier.amount_cents(&ladder.currency, months).ok_or_else(|| {
+        Response::error(400, "bad_months", "this tier is sold for 12 or 24 months")
+    })?;
+    let (sold, _) = tiers::sold_now(svc).await.map_err(db_err)?;
+    let gate = tiers::sellable(svc, view, &ladder, &sold, now);
+    if let TierState::Closed(why) = gate.state(&tier.id) {
+        tiers::count_refusal(svc, &tier.id, now).await;
+        return Err(Response::json(
+            409,
+            json!({"error": "tier_unavailable", "message": "temporarily unavailable", "waitlist": true, "reason": why}),
+        ));
+    }
+    Ok(Priced {
+        amount,
+        version: ladder.version,
+        currency: ladder.currency.clone(),
+        renews: None,
+        lock: json!({"version": ladder.version, "renews": null, "next": null, "ends_at": null}),
+    })
+}
+
+/// The price of a renewal: the earlier checkout (`renews`: its id and its issue key, which only
+/// its app has) locked a ladder version, and the renewal pays that version's price (or today's
+/// when lower) until a signed price change moves it. A renewal adds months to a drive that
+/// exists, so the capacity gate does not apply. Each lock renews once; a renewal that was never
+/// paid gives it back.
+async fn renewal_price<H: HttpPost>(
+    svc: &Service<H>,
+    view: &tiers::PriceView,
+    renews: &serde_json::Value,
+    tier_id: &str,
+    method: &str,
+    months: i64,
+    now: i64,
+) -> Result<Priced, Response> {
+    let earlier = renews
+        .get("checkout_id")
+        .and_then(|c| c.as_str())
+        .ok_or_else(|| Response::error(400, "bad_request", "renews.checkout_id required"))?
+        .to_string();
+    let key = renews.get("issue_key").and_then(|k| k.as_str());
+    let sql = "select id, tier, status, ladder_version, currency, issue_key_hash, renewed_by from checkouts where id = ? limit 1";
+    let rows = match svc.db.query(sql, args![earlier.clone()]).await {
+        Ok(r) => r,
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => {
+            let why = "this checkout has no price lock: buy at today's price";
+            return Err(Response::error(409, "no_lock", why));
+        }
+        Err(e) => return Err(db_err(e)),
+    };
+    let row = rows
+        .first()
+        .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
+    if row.str("status") != "approved" {
+        let why = "the earlier checkout was not paid";
+        return Err(Response::error(409, "not_paid", why));
+    }
+    if !issue_key_ok(row.opt_str("issue_key_hash").as_deref(), key) {
+        let why = "not the earlier checkout's issue key";
+        return Err(Response::error(403, "lock_key_wrong", why));
+    }
+    if azlin_proto::prices::normalize_id(&row.str("tier")) != tier_id {
+        let why = "a renewal keeps its tier; buy another tier as a new drive";
+        return Err(Response::error(400, "lock_tier", why));
+    }
+    if let Some(by) = row.opt_str("renewed_by") {
+        if renewal_paid(svc, &by).await? {
+            let why = "this checkout's price lock was used by a renewal already";
+            return Err(Response::error(409, "lock_used", why));
+        }
+    }
+    let currency = row
+        .opt_str("currency")
+        .or_else(|| view.active(now).map(|l| l.currency))
+        .unwrap_or_else(|| cash::CURRENCY.to_string());
+    let version = row
+        .opt_i64("ladder_version")
+        .and_then(|v| u64::try_from(v).ok());
+    let locked = version.and_then(|v| view.book.locked(v, tier_id, &currency, now));
+    let bad_months = || Response::error(400, "bad_months", "this tier is sold for 12 or 24 months");
+    let (amount, paid_version, lock) = match &locked {
+        Some(l) => (
+            l.amount_cents(months).ok_or_else(bad_months)?,
+            l.version,
+            json!({"version": l.version, "renews": earlier, "next": l.next, "ends_at": l.ends_at}),
+        ),
+        // no lock (a checkout from before the signed ladders) or its price ended: today's price
+        // while the active ladder still sells the tier
+        None => {
+            let ladder = view.active(now).ok_or_else(|| {
+                Response::error(
+                    503,
+                    "no_price_ladder",
+                    "nothing is for sale right now; try again later",
+                )
+            })?;
+            let t = ladder.tier(tier_id).ok_or_else(|| {
+                let why = "this tier is no longer sold; choose another";
+                Response::error(409, "tier_ended", why)
+            })?;
+            let amount = t
+                .amount_cents(&ladder.currency, months)
+                .ok_or_else(bad_months)?;
+            let lock = json!({"version": ladder.version, "renews": earlier, "next": null, "ends_at": null});
+            (amount, ladder.version, lock)
+        }
+    };
+    let takes = view
+        .book
+        .version(paid_version)
+        .and_then(|l| l.tier(tier_id))
+        .is_none_or(|t| t.takes(method));
+    if !takes {
+        let why = "this tier is not sold with that payment method";
+        return Err(Response::error(400, "bad_method", why));
+    }
+    // a Worker without this year's issuer key could not issue the paid months' tokens
+    let cfg = svc.config();
+    if !tiers::missing_issuer_keys(&cfg, std::iter::once(tier_id), now).is_empty() {
+        let why = "this tier's period tokens cannot be issued yet; try again later";
+        return Err(Response::error(503, "issuer_key_missing", why));
+    }
+    Ok(Priced {
+        amount,
+        version: paid_version,
+        currency,
+        renews: Some(earlier),
+        lock,
+    })
+}
+
+/// Whether the checkout that used a lock was paid (an unpaid one gave the lock back).
+async fn renewal_paid<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<bool, Response> {
+    let rows = svc
+        .db
+        .query("select status from checkouts where id = ?", args![id])
+        .await
+        .map_err(db_err)?;
+    Ok(rows.first().is_some_and(|r| r.str("status") == "approved"))
+}
+
+/// Takes `earlier`'s price lock for the renewal `id`: one renewal per lock, and only while no
+/// paid renewal holds it, so two renewals racing for one lock cannot both get its price.
+async fn claim_lock<H: HttpPost>(
+    svc: &Service<H>,
+    earlier: &str,
+    id: &str,
+) -> Result<(), Response> {
+    let sql = "update checkouts set renewed_by = ? where id = ? and (renewed_by is null or renewed_by not in (select id from checkouts where status = 'approved'))";
+    let mut taken = svc.db.execute(sql, args![id, earlier]).await;
+    if let Err(HranaError::Stmt(msg, _)) = &taken {
+        if msg.contains("renewed_by") {
+            add_checkouts_column(svc, "renewed_by text").await?;
+            taken = svc.db.execute(sql, args![id, earlier]).await;
+        }
+    }
+    match taken {
+        Ok(1) => Ok(()),
+        Ok(_) => {
+            let why = "this checkout's price lock was used by a renewal already";
+            Err(Response::error(409, "lock_used", why))
+        }
+        Err(e) => Err(db_err(e)),
+    }
+}
+
+/// `POST /v1/checkout {"tier", "method", "months", "claim_key", "vat_country"?, "renews"?}`: a new
+/// customer buys from the active signed ladder while the tier fits the capacity; a renewal names
+/// its earlier checkout (`renews`: `checkout_id`, `issue_key`) and keeps that checkout's price.
 pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
     // CLAIM CONTRACT v1: the app's X25519 key for this checkout; the signup is sealed to it
@@ -149,28 +353,18 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         .ok_or(claim::ClaimError::BadKey)
         .and_then(claim::parse_key)
         .map_err(|e| Response::error(400, "claim_key_required", e.to_string()))?;
-    let tier = tiers::find(body.get("tier").and_then(|t| t.as_str()).unwrap_or(""))
-        .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
+    let tier_id =
+        azlin_proto::prices::normalize_id(body.get("tier").and_then(|t| t.as_str()).unwrap_or(""));
     let method = body
         .get("method")
         .and_then(|m| m.as_str())
         .unwrap_or("sepa")
         .to_string();
-    if ![
-        "sepa",
-        "bank_transfer",
-        "prepaid",
-        "voucher",
-        "app_store",
-        "card",
-        cash::METHOD,
-    ]
-    .contains(&method.as_str())
-    {
+    if !azlin_proto::prices::METHODS.contains(&method.as_str()) {
         return Err(Response::error(400, "bad_method", "unknown payment method"));
     }
     let months = body.get("months").and_then(|m| m.as_i64()).unwrap_or(1);
-    if ![1, 3, 6, 12, 24].contains(&months) {
+    if !azlin_proto::prices::PREPAY_MONTHS.contains(&months) {
         return Err(Response::error(
             400,
             "bad_months",
@@ -202,9 +396,18 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         .get("business_vat_id")
         .and_then(|c| c.as_str())
         .map(String::from);
-    let amount = tiers::price_cents(&tier, months);
+    let view = tiers::view(svc, now).await;
+    let priced = match body.get("renews").filter(|r| !r.is_null()) {
+        Some(r) => renewal_price(svc, &view, r, &tier_id, &method, months, now).await?,
+        None => new_price(svc, &view, &tier_id, &method, months, now).await?,
+    };
+    if cash.is_some() && priced.currency != cash::CURRENCY {
+        let why = "cash by post is taken in EUR only";
+        return Err(Response::error(400, "cash_unavailable", why));
+    }
+    let amount = priced.amount;
     // TAX-PLAN §3: the evidence and the VAT the order screen shows; a blocked country stops here
-    let vat = crate::tax::provisional(&svc.db, req, &body, tier.id, months, amount, now).await?;
+    let vat = crate::tax::provisional(&svc.db, req, &body, &tier_id, months, amount, now).await?;
     let id = azlin_proto::random_id("ck_");
     // the payment side keeps the day only (D37: the provider knows the second)
     let day = azlin_proto::time::day_start(now);
@@ -221,19 +424,29 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     } else {
         "pending"
     };
+    // a renewal takes its lock before it is stored: one renewal per lock
+    if let Some(earlier) = &priced.renews {
+        claim_lock(svc, earlier, &id).await?;
+    }
     let insert = Stmt::new(
-        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key) values(?,?,?,?,?,?,?,?,?,?,?)",
-        args![id.clone(), tier.id, method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), status, day, business_vat, azlin_proto::b64(&claim_key)],
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone()],
     );
     match svc.db.execute(&insert.sql, insert.args.clone()).await {
         Ok(_) => {}
-        // a database `schema apply` has not reached yet: the column, then once more
-        Err(HranaError::Stmt(msg, _)) if msg.contains("claim_key") => {
-            let add = "alter table checkouts add column claim_key text";
-            if let Err(e) = svc.db.execute(add, vec![]).await {
-                if !e.to_string().contains("duplicate column") {
-                    return Err(db_err(e));
-                }
+        // a database `schema apply` has not reached yet: the columns, then once more
+        Err(HranaError::Stmt(msg, _))
+            if ["claim_key", "ladder_version", "currency", "renews"]
+                .iter()
+                .any(|c| msg.contains(c)) =>
+        {
+            for column in [
+                "claim_key text",
+                "ladder_version integer",
+                "currency text",
+                "renews text",
+            ] {
+                add_checkouts_column(svc, column).await?;
             }
             svc.db
                 .execute(&insert.sql, insert.args)
@@ -248,11 +461,13 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     let mut out = json!({
         "checkout_id": id,
         "pay_url": pay_url,
-        "tier": tier.id,
+        "tier": tier_id,
         "method": method,
         "months": months,
         "amount_cents": amount,
-        "currency": cash::CURRENCY,
+        "currency": priced.currency,
+        "ladder_version": priced.version,
+        "price_lock": priced.lock,
         "vat_country": vat_country,
         "vat": crate::tax::vat_view(&vat),
         "first_month_free": true,
@@ -456,9 +671,10 @@ pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
     !key.is_empty() && azlin_proto::ct_eq(issue_key_hash(key).as_bytes(), want.as_bytes())
 }
 
-/// Adds a `checkouts` column `schema apply` has not added yet (a Worker on an older database).
+/// Adds a `checkouts` column `schema apply` has not added yet (a Worker on an older database):
+/// `column` is its name and type (`renews text`).
 async fn add_checkouts_column<H: HttpPost>(svc: &Service<H>, column: &str) -> Result<(), Response> {
-    let add = format!("alter table checkouts add column {column} text");
+    let add = format!("alter table checkouts add column {column}");
     match svc.db.execute(&add, vec![]).await {
         Ok(_) => Ok(()),
         Err(e) if e.to_string().contains("duplicate column") => Ok(()),
@@ -546,25 +762,39 @@ pub async fn approve_paid<H: HttpPost>(
         svc.db.transaction(&paid).await.map_err(db_err)?;
         return Ok(());
     };
+    // A renewal (it used an earlier checkout's price lock) adds months to a drive its app has:
+    // the sealed signup carries only the period tokens' key, no drive.
+    let renewal = row.opt_str("renews");
     // The drive side: a drive of the pool, made before this checkout existed (D37). The app learns
     // about it only by opening the sealed signup with the key it made for this checkout; the
     // plaintext never rests anywhere. Its first credentials start at the approval's 6-hour slot.
-    let (drive, token) = pool::take(svc, &row.str("tier"), now).await?;
-    let first = pool::first_credentials_at(now);
-    let signup = drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
-    let mut signup = match signup.await {
-        Ok(s) => s,
-        Err(e) => {
-            pool::give_back(svc, &drive, &token, now).await;
-            return Err(e);
+    let taken = match &renewal {
+        Some(_) => None,
+        None => Some(pool::take(svc, &row.str("tier"), now).await?),
+    };
+    let mut signup = match &taken {
+        Some((drive, token)) => {
+            let first = pool::first_credentials_at(now);
+            let signup =
+                drives::signup_response(svc, drive, "Azlin Storage", "owner", token, first);
+            match signup.await {
+                Ok(s) => s,
+                Err(e) => {
+                    pool::give_back(svc, drive, token, now).await;
+                    return Err(e);
+                }
+            }
         }
+        None => json!({"renewal_of": renewal, "tier": row.str("tier")}),
     };
     // the key the app's period tokens are issued against, sealed with the drive (AZLINSEC17 F24)
     let (issue_key, issue_hash) = new_issue_key();
     let months = row.i64("months");
     signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key});
     // each computer that opens it claims a token family of its own (CASHBAN17)
-    signup["claim"] = pool::claim_fields(&token);
+    if let Some((_, token)) = &taken {
+        signup["claim"] = pool::claim_fields(token);
+    }
     let plain =
         serde_json::to_vec(&signup).map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let sealed = claim::seal(&claim_key, id, &plain)
@@ -582,7 +812,7 @@ pub async fn approve_paid<H: HttpPost>(
     let mut done = svc.db.transaction(&stmts).await;
     if let Err(HranaError::Stmt(msg, _)) = &done {
         if msg.contains("issue_key_hash") {
-            add_checkouts_column(svc, "issue_key_hash").await?;
+            add_checkouts_column(svc, "issue_key_hash text").await?;
             done = svc.db.transaction(&stmts).await;
         } else if old_handoff(msg) && !msg.contains("UNIQUE") {
             migrate_handoff(&svc.db).await.map_err(db_err)?;
@@ -594,12 +824,16 @@ pub async fn approve_paid<H: HttpPost>(
         // another approval of this checkout came first (its handoff row exists): this one's drive
         // goes back to the pool, and nothing about it is logged next to the checkout
         Err(HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
-            pool::give_back(svc, &drive, &token, now).await;
+            if let Some((drive, token)) = &taken {
+                pool::give_back(svc, drive, token, now).await;
+            }
             log_err("approve: a second approval of one checkout; the first one stands");
             Ok(())
         }
         Err(e) => {
-            pool::give_back(svc, &drive, &token, now).await;
+            if let Some((drive, token)) = &taken {
+                pool::give_back(svc, drive, token, now).await;
+            }
             Err(db_err(e))
         }
     }
@@ -996,11 +1230,20 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             let (_, member) = drives::authenticate_read(svc, &id, req, now).await?;
             let d = drives::load_drive(svc, &id).await?;
             drives::not_pending(&d, &member)?;
-            let tier = tiers::find(&d.tier)
-                .ok_or_else(|| Response::error(500, "internal", "drive tier"))?;
+            // the drive's tier as the signed ladders price it (a tier no longer sold included)
+            let view = tiers::view(svc, now).await;
+            let currency = view
+                .active(now)
+                .map_or_else(|| cash::CURRENCY.to_string(), |l| l.currency);
+            let cents = view
+                .tier_anywhere(&d.tier)
+                .and_then(|t| tiers::cents_per_month(&t, &currency))
+                .ok_or_else(|| {
+                    Response::error(503, "no_price_ladder", "no price for this drive's tier")
+                })?;
             let found = find_code(svc, code).await?;
             let (hash, _, months, value_cents) = found.ok_or_else(voucher_invalid)?;
-            let days = voucher_days(months, value_cents, tier.cents_month);
+            let days = voucher_days(months, value_cents, cents);
             if days == 0 {
                 return Err(voucher_too_small());
             }
@@ -1036,18 +1279,40 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             let tier_id = tier
                 .or_else(|| body.get("tier").and_then(|t| t.as_str()).map(String::from))
                 .unwrap_or_else(|| "100GB".into());
-            let t = tiers::find(&tier_id)
+            let view = tiers::view(svc, now).await;
+            let ladder = view.active(now).ok_or_else(|| {
+                Response::error(
+                    503,
+                    "no_price_ladder",
+                    "nothing is for sale right now; try again later",
+                )
+            })?;
+            let t = ladder
+                .tier(&tier_id)
+                .cloned()
                 .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
-            let days = voucher_days(months, value_cents, t.cents_month);
+            let cents = tiers::cents_per_month(&t, &ladder.currency)
+                .ok_or_else(|| Response::error(400, "bad_tier", "no price for this tier"))?;
+            let days = voucher_days(months, value_cents, cents);
             if days == 0 {
                 return Err(voucher_too_small());
+            }
+            // a voucher's new drive reserves its full quota like a sale (the voucher stays unused)
+            let (sold, _) = tiers::sold_now(svc).await.map_err(db_err)?;
+            let gate = tiers::sellable(svc, &view, &ladder, &sold, now);
+            if let TierState::Closed(why) = gate.state(&t.id) {
+                tiers::count_refusal(svc, &t.id, now).await;
+                return Err(Response::json(
+                    409,
+                    json!({"error": "tier_unavailable", "message": "temporarily unavailable", "waitlist": true, "reason": why}),
+                ));
             }
             if !consume_code(svc, hash.as_deref()).await? {
                 return Err(voucher_invalid());
             }
             // a drive of the pool, as for a paid checkout (D37): the voucher is anonymous, its
             // redemption must not date the drive either
-            let (mut drive, token) = match pool::take(svc, t.id, now).await {
+            let (mut drive, token) = match pool::take(svc, &t.id, now).await {
                 Ok(taken) => taken,
                 Err(e) => {
                     give_back_code(svc, hash.as_deref()).await;
@@ -1131,14 +1396,22 @@ mod tests {
 
     #[test]
     fn a_value_voucher_adds_its_worth_in_days_on_every_tier() {
-        for t in tiers::TIERS.iter() {
-            let days = voucher_days(0, 1000, t.cents_month);
-            assert!(days > 0, "{}: EUR 10 adds nothing", t.id);
-            let worth = days * t.cents_month;
-            assert!(worth <= 1000 * 30, "{}: more than it is worth", t.id);
+        for l in azlin_proto::prices::seeds() {
+            for t in &l.tiers {
+                let cents = tiers::cents_per_month(t, "EUR").expect("a price");
+                let days = voucher_days(0, 1000, cents);
+                assert!(days > 0, "{} {}: EUR 10 adds nothing", l.name, t.id);
+                let worth = days * cents;
+                assert!(
+                    worth <= 1000 * 30,
+                    "{} {}: more than it is worth",
+                    l.name,
+                    t.id
+                );
+            }
         }
-        assert_eq!(voucher_days(0, 1000, 1999), 15, "EUR 10 on 6 TB");
-        assert_eq!(voucher_days(0, 1000, 3499), 8, "EUR 10 on 12 TB");
+        assert_eq!(voucher_days(0, 1000, 1999), 15, "EUR 10 on 19.99 a month");
+        assert_eq!(voucher_days(0, 1000, 3499), 8, "EUR 10 on 34.99 a month");
         assert_eq!(voucher_days(1, 0, 1999), 30, "a month voucher");
         assert_eq!(voucher_days(0, 1, 3499), 0, "worth less than a day");
     }

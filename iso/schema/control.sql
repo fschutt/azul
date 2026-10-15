@@ -250,7 +250,11 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   created_at integer not null, approved_at integer, tokens_issued integer not null default 0,
   provider_ref text, mandate_ref text, business_vat_id text,
   claim_key text,                                          -- CLAIM CONTRACT v1: the app's X25519 key, until approval
-  issue_key_hash text);                                    -- AZLINSEC17 F24: the period tokens' key (sealed to the app), hashed
+  issue_key_hash text,                                     -- AZLINSEC17 F24: the period tokens' key (sealed to the app), hashed
+  ladder_version integer,                                  -- the signed price ladder it bought from: renewals keep its price
+  currency text,                                           -- the currency of amount_cents (EUR)
+  renews text,                                             -- the earlier checkout whose price lock this renewal used
+  renewed_by text);                                        -- the renewal that used this checkout's lock (one per lock)
 create table if not exists token_issues (      -- AZLINSEC17: a period-token issue asked again gets its answer again; 30 days
   checkout_id text not null, request_hash text not null, key_id text not null,
   signatures text not null,                                -- the blind signatures (they name no token)
@@ -267,6 +271,38 @@ create table if not exists period_tokens (     -- redeemed blind tokens (D37): t
   nonce_hash text primary key, tier text not null);
 create table if not exists issuer_keys (       -- one blind-RSA issuer key per tier and year (public half here)
   tier text not null, year integer not null, pubkey_pem text not null, primary key (tier, year));
+-- Prices: frozen ladders of fixed tiers, signed by the operator's map key (azlin_proto::prices).
+-- The token server reads only price_ladders and price_changes and refuses any row that does not verify.
+create table if not exists price_ladders (     -- one signed version per row; never updated
+  version integer primary key,
+  body text not null,                                      -- the ladder as JSON (prices::Ladder)
+  hash text not null,                                      -- hex BLAKE3 of its canonical bytes
+  key_gen integer, sig text,                               -- the operator key's generation and signature
+  created_at integer not null);
+create table if not exists price_changes (     -- signed: from effective_at, renewals of one version pay another's prices
+  id integer primary key, body text not null, hash text not null, key_gen integer, sig text,
+  created_at integer not null);
+create table if not exists competitor_tables ( -- signed competitor plans the ladder function reads (azctl only)
+  version integer primary key, body text not null, hash text not null, key_gen integer, sig text,
+  created_at integer not null);
+create table if not exists price_drafts (      -- azctl's working copies: unsigned, never sold, read by nobody else
+  name text primary key,
+  body text not null,                                      -- {"ladder": Ladder, "params": LadderParams or null}
+  updated_at integer not null);
+create table if not exists quota_usage (       -- the leader node of each block, hourly: its buckets grouped by quota
+  block_id integer not null, at integer not null,          -- at: the hour's start
+  quota_bytes integer not null, buckets integer not null, stored_bytes integer not null,
+  primary key (block_id, at, quota_bytes));
+create table if not exists capacity_refusals ( -- checkouts refused because a tier did not fit: demand while it is closed
+  day integer not null, tier text not null, n integer not null default 0,
+  primary key (day, tier));
+create table if not exists capacity_status (   -- the token server's latest capacity gate and alerts (AzCtl, the watcher)
+  id integer primary key check (id = 1),
+  at integer not null,
+  body text not null,                                      -- JSON: map epoch, usable, limit, sold, the tiers, the fills
+  growth integer not null default 0,                       -- the sold quota passed the growth alert
+  fill integer not null default 0,                         -- a watched tier's fill passed its alert
+  closed integer not null default 0);                      -- tiers of the active ladder that are not sold now
 create table if not exists client_error_rollups (  -- opt-in diagnostics (§13.9): per day, code and version
   day text not null, code text not null, app_version text not null, os text not null, block text,
   count integer not null default 0, primary key (day, code, app_version, os, block));
@@ -376,3 +412,5 @@ create index if not exists payment_events_checkout on payment_events(checkout_id
 create index if not exists checkouts_mandate on checkouts(mandate_ref);        -- reversals, stopped mandates
 create index if not exists cluster_maps_newest on cluster_maps(cluster, epoch desc);  -- every node's poll
 create index if not exists burnin_records_disk on burnin_records(node_id, disk_tag);   -- map plan's gate
+create index if not exists quota_usage_at on quota_usage(at);                  -- the token server's fill trend
+create index if not exists drives_tier on drives(tier, status);                 -- the capacity gate's sold quota

@@ -205,8 +205,8 @@ pub async fn provision<H: HttpPost>(
     n: usize,
     now: i64,
 ) -> Result<usize, Response> {
-    let tier =
-        tiers::find(tier_id).ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
+    let (tier, quota) =
+        tiers::quota_of(tier_id).ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
     let (block_id, _) = drives::pick_block(svc).await?;
     let master = svc.current_master().await?;
     let key = pool_key(&master);
@@ -227,7 +227,7 @@ pub async fn provision<H: HttpPost>(
         let row = Bucket {
             name: bucket.clone(),
             block_id,
-            quota_bytes: tier.quota_bytes,
+            quota_bytes: quota,
             read_only: false,
             canary: false,
             created_at: at,
@@ -237,7 +237,7 @@ pub async fn provision<H: HttpPost>(
             ban_until: None,
         };
         stmts.push(rowsig::bucket_insert(&master, &row));
-        stmts.push(Stmt::new("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values(?,?,?,?,?,'pool',?,?)", args![id.clone(), bucket, block_id, tier.id, tier.quota_bytes, until, at]));
+        stmts.push(Stmt::new("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values(?,?,?,?,?,'pool',?,?)", args![id.clone(), bucket, block_id, tier.clone(), quota, until, at]));
         // MAC'd like every family (AZLINSEC17 F25)
         let owner = FamilyRow {
             family,
@@ -261,7 +261,7 @@ pub async fn provision<H: HttpPost>(
         stmts.push(Stmt::new("insert or ignore into drive_members(drive, member, role, added_at) values(?,'owner','member',?)", args![id, at]));
         stmts.push(Stmt::new(
             "insert into drive_pool(rowid, slot, tier, gen, sealed, day) values(?,?,?,?,?,?)",
-            args![random_rowid(), slot, tier.id, master.gen, sealed, day],
+            args![random_rowid(), slot, tier.clone(), master.gen, sealed, day],
         ));
     }
     svc.db.transaction(&stmts).await.map_err(db_err)?;
@@ -324,11 +324,16 @@ async fn refill<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response>
     ];
     let rows = svc.db.execute_many(&stmts).await.map_err(db_err)?;
     let counts = rows.get(1).cloned().unwrap_or_default();
-    for t in tiers::TIERS.iter() {
+    // the tiers new customers can buy: those of the active signed ladder
+    let view = tiers::view(svc, now).await;
+    let Some(ladder) = view.active(now) else {
+        return Ok(());
+    };
+    for t in &ladder.tiers {
         let row = counts.iter().find(|r| r.str("tier") == t.id);
         let ready = row.map(|r| r.i64("n").max(0) as usize).unwrap_or(0);
         if ready < POOL_LOW {
-            provision(svc, t.id, POOL_TARGET - ready, now).await?;
+            provision(svc, &t.id, POOL_TARGET - ready, now).await?;
         }
     }
     Ok(())

@@ -31,6 +31,37 @@ pub const PROGRESS: &str = "progress";
 pub const CANCEL: &str = "cancel";
 pub const EMPTY: &str = "empty";
 
+// ---- Prices ----
+pub const PRICES_TAB: &str = "prices-tab";
+pub const PRICES_LADDER: &str = "prices-ladder";
+pub const PRICES_CAPACITY: &str = "prices-capacity";
+pub const PRICES_DRAFTS: &str = "prices-drafts";
+pub const PRICES_PLAN: &str = "prices-plan";
+pub const PRICES_SEED: &str = "prices-seed";
+pub const PRICES_FROM: &str = "prices-from";
+pub const PRICES_APPLY: &str = "prices-apply";
+pub const PRICES_FLOOR_FILL: &str = "prices-floor-fill";
+pub const PRICES_FLOOR_MARGIN: &str = "prices-floor-margin";
+pub const PRICES_COST: &str = "prices-cost";
+pub const PRICES_UNDERCUT: &str = "prices-undercut";
+pub const PRICES_ENDINGS: &str = "prices-endings";
+pub const PRICES_CUSTOMERS: &str = "prices-customers";
+pub const PRICES_YEARLY: &str = "prices-yearly";
+pub const PRICES_FILL: &str = "prices-fill";
+pub const PRICES_MIX: &str = "prices-mix";
+pub const PRICES_COMPUTE: &str = "prices-compute";
+pub const PRICES_DRAFT_NAME: &str = "prices-draft-name";
+pub const PRICES_SAVE: &str = "prices-save";
+pub const PRICES_RESULT: &str = "prices-result";
+pub const PRICES_CHARTS: &str = "prices-charts";
+pub const PRICES_WORST: &str = "prices-worst";
+pub const PRICES_SCENARIO: &str = "prices-scenario";
+pub const PRICES_CHANGES: &str = "prices-changes";
+pub const PRICES_CHANGE_FROM: &str = "prices-change-from";
+pub const PRICES_CHANGE_TO: &str = "prices-change-to";
+pub const PRICES_CHANGE_EFFECTIVE: &str = "prices-change-effective";
+pub const PRICES_SCHEDULE: &str = "prices-schedule";
+
 // ---- Finance ----
 pub const FINANCE_TAB: &str = "finance-tab";
 pub const FIN_YEAR: &str = "fin-year";

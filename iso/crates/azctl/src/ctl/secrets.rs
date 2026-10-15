@@ -932,7 +932,9 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         .iter()
         .map(|k| (k.tier.clone(), k.year))
         .collect();
-    let tiers: Vec<&str> = azlin_token::tiers::TIERS.iter().map(|t| t.id).collect();
+    // the tiers of the signed ladders: each needs an issuer key for the year
+    let tier_ids = super::prices::ladder_tier_ids(ctl, env).await;
+    let tiers: Vec<&str> = tier_ids.iter().map(String::as_str).collect();
     let active = ctl
         .rows(
             "select count(*) as n from access_keys where revoked_at is null and expires_at > ?",
@@ -1504,7 +1506,12 @@ pub async fn issuer_keys(
                 .collect()
         })
         .unwrap_or_default();
-    let tiers: Vec<&str> = azlin_token::tiers::TIERS.iter().map(|t| t.id).collect();
+    // every tier of the signed ladders (offline: every tier a seed names)
+    let tier_ids = match super::control::Ctl::connect(cfg, env) {
+        Ok(ctl) => super::prices::ladder_tier_ids(&ctl, env).await,
+        Err(_) => azlin_token::tiers::known_tier_ids(),
+    };
+    let tiers: Vec<&str> = tier_ids.iter().map(String::as_str).collect();
     let wanted: Vec<String> = tiers.iter().map(|t| format!("{t}/{year}")).collect();
     let new: Vec<String> = wanted
         .iter()

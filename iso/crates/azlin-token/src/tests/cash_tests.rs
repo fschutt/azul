@@ -4,7 +4,7 @@
 use super::*;
 use crate::drives::pending_tests::body_of;
 use crate::tests::{post, ready, scripted, scripted_sent, Row};
-use crate::{tiers, Request};
+use crate::Request;
 use serde_json::{json, Value as J};
 
 const T: i64 = 1_791_255_600;
@@ -107,14 +107,17 @@ fn checkout_body(method: &str) -> String {
 
 #[test]
 fn a_cash_checkout_waits_for_the_post_with_its_code_and_the_operator_s_address() {
-    let (svc, _, sent) = scripted_sent(vec![]);
+    // the operator's signed ladder prices it
+    let ladder = crate::price_tests::decided(1, 0);
+    let answers = crate::price_tests::priced_answers(&[(ladder.clone(), true)]);
+    let (svc, sent) = crate::price_tests::priced(answers);
     svc.cfg.lock().unwrap().cash = Some(config());
     let r = ready(svc.handle(post("/v1/checkout", &checkout_body("cash")), T));
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");
     assert_eq!(body["status"], AWAITING, "{body}");
-    let tier = tiers::find("100GB").expect("tier");
-    let amount = tiers::price_cents(&tier, 12);
+    let tier = ladder.tier("100GB").expect("tier");
+    let amount = tier.amount_cents("EUR", 12).expect("a yearly price");
     assert_eq!(body["amount_cents"], amount, "{body}");
     assert_eq!(body["currency"], "EUR", "{body}");
     let id = body["checkout_id"].as_str().unwrap_or("").to_string();

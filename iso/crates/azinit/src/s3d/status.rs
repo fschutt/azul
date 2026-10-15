@@ -926,12 +926,56 @@ pub async fn serve(node: Arc<Node>, listener: tokio::net::TcpListener) {
     }
 }
 
+/// The most buckets the hourly quota report reads from `bucket_usage`.
+const QUOTA_REPORT_MAX_BUCKETS: usize = 100_000;
+
+/// The leader's hourly `quota_usage` rows: this block's live buckets grouped by quota, with how
+/// many there are and what they store. The token server watches the fill of the big tiers with
+/// them; no row names a bucket.
+fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
+    let control = node.control.get();
+    let Some(block_id) = control.block().map(|b| b.id) else {
+        return Vec::new();
+    };
+    let usage = match node.sm.lock().usage_all(QUOTA_REPORT_MAX_BUCKETS) {
+        Ok(u) => u,
+        Err(e) => {
+            log::warn!(target: "azlin::heartbeat", "quota usage not read: {e}");
+            return Vec::new();
+        }
+    };
+    let stored: std::collections::HashMap<String, u64> = usage.into_iter().collect();
+    let buckets = control
+        .snap
+        .buckets
+        .iter()
+        .filter(|b| b.deleted_at.is_none())
+        .map(|b| (b.quota_bytes, stored.get(&b.name).copied().unwrap_or(0)));
+    let hour = t - t.rem_euclid(3600);
+    azlin_proto::prices::quota_classes(buckets)
+        .into_iter()
+        .map(|c| {
+            Stmt::new(
+                "insert or replace into quota_usage(block_id, at, quota_bytes, buckets, stored_bytes) values(?1,?2,?3,?4,?5)",
+                args![
+                    block_id,
+                    hour,
+                    c.quota_bytes,
+                    i64::try_from(c.buckets).unwrap_or(i64::MAX),
+                    i64::try_from(c.stored_bytes).unwrap_or(i64::MAX)
+                ],
+            )
+        })
+        .collect()
+}
+
 /// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health
-/// hourly, and block stats every 5 minutes from the leader.
+/// hourly, block stats every 5 minutes and the quota report hourly from the leader.
 pub async fn heartbeat_loop(node: Arc<Node>) {
     let interval = Duration::from_secs(if cfg!(feature = "dev") { 10 } else { 30 });
     let mut last_disk = 0i64;
     let mut last_stats = 0i64;
+    let mut last_quota = 0i64;
     let mut events_this_minute = (0i64, 0u32);
     let mut queue = EventQueue::default();
     let mut failing_since: Option<i64> = None;
@@ -1049,6 +1093,10 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 "insert or replace into block_stats(block_id, at, stored_bytes, objects, garbage_bytes, requests, errors, p50_ms, p99_ms) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 args![block_id, t, bytes as i64, objects as i64, garbage, req as i64, err as i64, p50 as i64, p99 as i64],
             ));
+        }
+        if m.state == openraft::ServerState::Leader && t - last_quota >= 3600 {
+            last_quota = t;
+            stmts.extend(quota_usage_stmts(&node, t));
         }
         if let Err(e) = client.execute_many(&stmts).await {
             if failing_since.is_none() {

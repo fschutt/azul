@@ -1,0 +1,348 @@
+//! The token server sells only from the operator's signed ladder: an unsigned row sells nothing,
+//! a checkout records the version it bought from and a renewal keeps that price, a tier whose
+//! full quota no longer fits is closed with a waitlist, and the growth alert reaches the
+//! capacity status.
+
+use azlin_proto::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
+use azlin_proto::placement::sign::MapKey;
+use azlin_proto::prices::{self, Ladder, TierPrice};
+use serde_json::{json, Value};
+
+use crate::drives::pending_tests::body_of;
+use crate::tests::{post, ready, scripted_sent, Row, Scripted};
+use crate::{tiers, PriceConfig, Request, Service};
+
+pub(crate) const T0: i64 = 1_791_255_600; // 2026-10-06T03:00:00Z
+const TB: u64 = 1_000_000_000_000;
+
+/// The operator's key of these tests (a fixed seed: every helper signs with the same one).
+pub(crate) fn operator_key() -> MapKey {
+    MapKey::from_seed(0, [9; 32])
+}
+
+/// What the server is told: the operator key's anchor and the cluster.
+pub(crate) fn prices_cfg() -> PriceConfig {
+    PriceConfig {
+        map_keys: vec![operator_key().anchor()],
+        cluster: "eu1".into(),
+    }
+}
+
+/// The user's ladder of 2026-10-15 as signed version `version`, sold from `from`.
+pub(crate) fn decided(version: u64, from: i64) -> Ladder {
+    let mut l = prices::seed("decided").expect("the decided seed");
+    l.version = version;
+    l.active_from = Some(from);
+    l
+}
+
+pub(crate) fn with_price(mut l: Ladder, tier: &str, month: i64, year: i64) -> Ladder {
+    if let Some(t) = l.tiers.iter_mut().find(|t| t.id == tier) {
+        t.prices.insert(
+            "EUR".into(),
+            TierPrice {
+                month_cents: month,
+                year_cents: year,
+            },
+        );
+    }
+    l
+}
+
+fn ladder_row(l: &Ladder, signed: bool) -> Row {
+    let r = prices::sign_ladder(&operator_key(), l, 0).expect("signs");
+    let (gen, sig) = if signed {
+        (json!(r.key_gen), json!(r.sig))
+    } else {
+        (Value::Null, Value::Null)
+    };
+    vec![
+        ("version", json!(r.version)),
+        ("body", json!(r.body)),
+        ("hash", json!(r.hash)),
+        ("key_gen", gen),
+        ("sig", sig),
+        ("created_at", json!(0)),
+    ]
+}
+
+/// One server of 12 x 16 TB disks: 128 TB usable.
+fn one_server() -> ClusterMap {
+    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+    m.dcs.push(Dc {
+        id: 1,
+        name: "ams1".into(),
+        metro: "ams".into(),
+    });
+    m.servers.push(Server {
+        id: 1,
+        dc: 1,
+        name: "ams1-s1".into(),
+        sign_pubkey: "c2lnbg==".into(),
+        cluster_addr: "10.0.0.1:7000".into(),
+        public_url: "https://b1.example".into(),
+    });
+    for id in 1..=12 {
+        m.disks.push(Disk {
+            id,
+            server: 1,
+            tag: format!("t{id}"),
+            capacity_gb: 16_000,
+            state: DiskState::In,
+            weight_milli: 1000,
+        });
+    }
+    m
+}
+
+/// The database answers of a server with these ladders (signed or not) and a signed map.
+pub(crate) fn priced_answers(ladders: &[(Ladder, bool)]) -> Vec<(&'static str, Vec<Row>)> {
+    let key = operator_key();
+    let root = key.root_row(0);
+    let keys: Row = vec![
+        ("gen", json!(root.gen)),
+        ("pubkey", json!(root.pubkey)),
+        ("vouched_by", Value::Null),
+        ("vouch", Value::Null),
+        ("activated_at", json!(0)),
+        ("created_at", json!(0)),
+    ];
+    let map = key.sign(&one_server()).expect("a valid map");
+    let maps: Row = vec![
+        ("cluster", json!(map.cluster)),
+        ("epoch", json!(map.epoch)),
+        ("body", json!(map.body)),
+        ("hash", json!(map.hash)),
+        ("key_gen", json!(map.key_gen)),
+        ("sig", json!(map.sig)),
+        ("created_at", json!(0)),
+    ];
+    vec![
+        (
+            "from price_ladders",
+            ladders.iter().map(|(l, s)| ladder_row(l, *s)).collect(),
+        ),
+        ("from map_keys", vec![keys]),
+        ("from cluster_maps", vec![maps]),
+    ]
+}
+
+/// The sold quota the server counts: `drives` live drives of `tier`, `bytes` of quota.
+pub(crate) fn sold(tier: &str, drives: u64, bytes: u64) -> (&'static str, Vec<Row>) {
+    let row: Row = vec![
+        ("tier", json!(tier)),
+        ("n", json!(drives)),
+        ("q", json!(bytes)),
+    ];
+    ("from drives where status in", vec![row])
+}
+
+/// A server on a scripted database, told the operator's key.
+pub(crate) fn priced(
+    answers: Vec<(&'static str, Vec<Row>)>,
+) -> (
+    Service<Scripted>,
+    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+) {
+    let (svc, _, sent) = scripted_sent(answers);
+    // as a Worker given its ISSUER_KEYS: a tier without a key for the year is not sold
+    {
+        let mut cfg = svc.cfg.lock().unwrap();
+        let year = cfg.year;
+        for id in tiers::known_tier_ids() {
+            cfg.issuer_keys
+                .insert(format!("{id}/{year}"), "a key".into());
+        }
+    }
+    (svc.with_prices(prices_cfg()), sent)
+}
+
+fn get(path: &str) -> Request {
+    let mut r = post(path, "");
+    r.method = "GET".into();
+    r
+}
+
+fn checkout(tier: &str, months: i64, renews: Option<(&str, &str)>) -> Request {
+    let (_, public) = azlin_proto::claim::generate();
+    let mut body = json!({
+        "tier": tier, "method": "sepa", "months": months, "country": "DE",
+        "claim_key": azlin_proto::b64(&public),
+    });
+    if let Some((id, key)) = renews {
+        body["renews"] = json!({"checkout_id": id, "issue_key": key});
+    }
+    post("/v1/checkout", &body.to_string())
+}
+
+fn ids(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t["id"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_unsigned_ladder_row_sells_nothing() {
+    let (svc, _) = priced(priced_answers(&[(decided(1, 0), false)]));
+    let r = ready(svc.handle(get("/v1/tiers"), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert!(ids(&body["tiers"]).is_empty(), "{body}");
+    assert_eq!(body["unavailable_reason"], "no_price_ladder", "{body}");
+    let r = ready(svc.handle(checkout("1TB", 12, None), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 503, "{body}");
+    assert_eq!(body["error"], "no_price_ladder", "{body}");
+}
+
+#[test]
+fn the_signed_ladder_is_what_the_tiers_and_a_checkout_show() {
+    let (svc, sent) = priced(priced_answers(&[(decided(1, 0), true)]));
+    let r = ready(svc.handle(get("/v1/tiers"), T0));
+    let body = body_of(&r);
+    assert_eq!(
+        ids(&body["tiers"]),
+        ["100GB", "200GB", "500GB", "1TB", "2TB", "5TB", "10TB", "20TB"],
+        "{body}"
+    );
+    assert_eq!(body["tiers"][3]["price_cents_month"], 599, "{body}");
+    assert_eq!(body["ladder"]["version"], 1, "{body}");
+    let r = ready(svc.handle(checkout("1TB", 12, None), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    assert_eq!(body["amount_cents"], 5999, "{body}");
+    assert_eq!(body["ladder_version"], 1, "{body}");
+    let sent = sent.lock().unwrap().clone();
+    let insert = sent
+        .iter()
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("insert into checkouts")
+        })
+        .expect("the checkout is stored");
+    assert!(
+        insert["sql"]
+            .as_str()
+            .unwrap_or("")
+            .contains("ladder_version"),
+        "{insert}"
+    );
+}
+
+#[test]
+fn a_renewal_keeps_the_price_of_the_version_its_checkout_locked() {
+    let (key, hash) = crate::payments::new_issue_key();
+    let earlier: Row = vec![
+        ("id", json!("ck_old")),
+        ("tier", json!("1TB")),
+        ("status", json!("approved")),
+        ("ladder_version", json!(1)),
+        ("issue_key_hash", json!(hash)),
+        ("renewed_by", Value::Null),
+    ];
+    let v2 = with_price(decided(2, T0 - 86_400), "1TB", 699, 6999);
+    let mut answers = priced_answers(&[(decided(1, 0), true), (v2, true)]);
+    answers.push(("renewed_by from checkouts where id", vec![earlier]));
+    let (svc, _) = priced(answers);
+    let new = ready(svc.handle(checkout("1TB", 12, None), T0));
+    assert_eq!(body_of(&new)["amount_cents"], 6999, "a new customer");
+    let r = ready(svc.handle(checkout("1TB", 12, Some(("ck_old", &key))), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    assert_eq!(body["amount_cents"], 5999, "the locked price: {body}");
+    assert_eq!(body["ladder_version"], 1, "{body}");
+    let wrong = ready(svc.handle(checkout("1TB", 12, Some(("ck_old", "not-the-key"))), T0));
+    assert_eq!(wrong.status, 403, "{}", body_of(&wrong));
+}
+
+#[test]
+fn a_tier_whose_full_quota_no_longer_fits_is_closed_with_a_waitlist() {
+    let mut answers = priced_answers(&[(decided(1, 0), true)]);
+    answers.push(sold("1TB", 110, 110 * TB));
+    let (svc, sent) = priced(answers);
+    let r = ready(svc.handle(get("/v1/tiers"), T0));
+    let body = body_of(&r);
+    let open = ids(&body["tiers"]);
+    assert!(open.contains(&"10TB".to_string()), "{body}");
+    assert!(!open.contains(&"20TB".to_string()), "{body}");
+    let closed = body["unavailable"].as_array().cloned().unwrap_or_default();
+    let twenty = closed
+        .iter()
+        .find(|t| t["id"] == "20TB")
+        .expect("20TB is listed as unavailable");
+    assert_eq!(twenty["reason"], "temporarily_unavailable", "{body}");
+    assert_eq!(twenty["waitlist"], true, "{body}");
+    let r = ready(svc.handle(checkout("20TB", 12, None), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 409, "{body}");
+    assert_eq!(body["error"], "tier_unavailable", "{body}");
+    assert_eq!(body["waitlist"], true, "{body}");
+    let sent = sent.lock().unwrap().clone();
+    let demand = sent.iter().any(|s| {
+        s["sql"]
+            .as_str()
+            .unwrap_or("")
+            .contains("capacity_refusals")
+    });
+    assert!(demand, "the refusal is counted as demand");
+}
+
+#[test]
+fn the_growth_alert_fires_in_the_capacity_status() {
+    let mut answers = priced_answers(&[(decided(1, 0), true)]);
+    answers.push(sold("1TB", 90, 90 * TB));
+    let (svc, sent) = priced(answers);
+    ready(tiers::report(&svc, T0));
+    let sent = sent.lock().unwrap().clone();
+    let status = sent
+        .iter()
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .contains("into capacity_status")
+        })
+        .expect("the capacity status is written");
+    assert_eq!(
+        status["args"][2],
+        json!({"type": "integer", "value": "1"}),
+        "growth: {status}"
+    );
+    let body: Value = serde_json::from_str(status["args"][1]["value"].as_str().unwrap_or("{}"))
+        .unwrap_or_default();
+    assert_eq!(body["used_permille"], 703, "{body}");
+}
+
+#[test]
+fn a_renewal_gets_its_period_tokens_without_a_new_drive() {
+    let (_, public) = azlin_proto::claim::generate();
+    let checkout: Row = vec![
+        ("id", json!("ck_new")),
+        ("status", json!("pending")),
+        ("tier", json!("1TB")),
+        ("months", json!(12)),
+        ("amount_cents", json!(5999)),
+        ("mandate_ref", Value::Null),
+        ("renews", json!("ck_old")),
+        ("claim_key", json!(azlin_proto::b64(&public))),
+    ];
+    let (svc, sent) = priced(vec![("from checkouts where id", vec![checkout])]);
+    let done = ready(crate::payments::approve(&svc, "ck_new", T0));
+    assert!(done.is_ok(), "{done:?}");
+    let sent = sent.lock().unwrap().clone();
+    let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
+    assert!(
+        !sql.iter().any(|s| s.contains("drive_pool")),
+        "no pool drive: {sql:#?}"
+    );
+    assert!(
+        sql.iter().any(|s| s.contains("into signup_handoff")),
+        "{sql:#?}"
+    );
+}

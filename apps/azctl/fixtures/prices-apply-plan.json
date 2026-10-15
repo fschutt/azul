@@ -1,0 +1,26 @@
+{
+ "contract": 1,
+ "command": "prices apply",
+ "env": "dev",
+ "at": 1791590400,
+ "action": "prices apply",
+ "dry_run": true,
+ "summary": "sign the draft default as price ladder version 2 for new customers from 2026-10-15T00:00:00Z",
+ "steps": [
+  "check the draft against version 1",
+  "sign version 2 with the operator's key (keychain)",
+  "insert it into price_ladders; the token server takes it within 10 minutes",
+  "make the missing issuer keys of 2026 (50GB, 3TB, 6TB, 12TB)"
+ ],
+ "warnings": [
+  "a new version prices new customers only: customers of older versions keep their prices until `azctl prices schedule` moves them, with notice",
+  "10TB loses money at 100 % fill on stage 0 (-47.04 a month per customer, yearly)"
+ ],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "version": 2
+ },
+ "result": null
+}

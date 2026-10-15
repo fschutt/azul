@@ -33,6 +33,23 @@ class FakeAzctl(unittest.TestCase):
     def event_ids(self, doc):
         return [e["id"] for e in doc["events"]]
 
+    def test_the_prices_reads_and_actions_answer_their_fixtures(self):
+        show = self.run_fake("prices", "show")
+        self.assertEqual(show["command"], "prices show")
+        self.assertEqual(show["active"]["version"], 1)
+        plan = self.run_fake("prices", "plan", "default")
+        self.assertEqual(plan["version"], 2)
+        compute = self.run_fake("prices", "compute", "--floor-fill", "30",
+                                "--undercut", "200GB:25,2TB:10")
+        self.assertEqual(len(compute["tiers"]), 12)
+        planned = self.run_fake("prices", "apply", "default", "--dry-run")
+        self.assertTrue(planned["dry_run"])
+        self.assertEqual(planned["action"], "prices apply")
+        done = self.run_fake("prices", "apply", "default", "--yes")
+        self.assertTrue(done["done"])
+        seeded = self.run_fake("prices", "draft", "seed", "--dry-run")
+        self.assertEqual(seeded["action"], "prices draft seed")
+
     def test_a_second_logs_read_brings_the_newer_event_on_dev(self):
         first = self.run_fake("logs", "--since", "24h")
         self.assertNotIn(18, self.event_ids(first), "the first read: the fixture as it is")

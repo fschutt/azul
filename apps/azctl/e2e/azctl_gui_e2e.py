@@ -11,7 +11,9 @@ in a log), and the script checks that
        Customers - a report read -, Releases, Finance - the returns, `finance filed oss` after
        Confirm, the projection, the cost calculator's flags, the year-end of the year typed, the
        E-Bilanz written, "Close the year" planned and declined, the jurisdictions abroad and one
-       code's checklist -, Settings), and Refresh fetches again; the Logs
+       code's checklist -, Prices - the ladder with each tier's capacity state, a draft's plan,
+       `prices apply default` after Confirm, the ladder function -, Settings), and Refresh
+       fetches again; the Logs
        table sorts by a header click (Kind, Z to A), and a refresh that brings a new event shows
        it in its place in that order;
     3. an error document renders with its hint (`secrets list`: not_configured);
@@ -965,6 +967,31 @@ def fake_body(args, logs, out):
         must_show(app, "GB: registration and filing", "MTD")
         app.screenshot(os.path.join(out, "14g-finance-abroad.png"))
         app.log("finance: the calculator, the books of 2026, the close declined, abroad")
+        # ---- the Prices page: the ladder and its capacity, a draft's plan, Apply after Confirm,
+        # the ladder function with its charts ----
+        page(app, "prices", "LOADED prices-show")
+        must_show(app, "Version 1 (decided)", "temporarily unavailable (full)",
+                  "growth alert: order capacity")
+        app.screenshot(os.path.join(out, "14h-prices.png"))
+        app.click_within(P + "prices-drafts-table", "default")
+        app.until("the draft's plan", lambda: count(app, "LOADED prices-plan", "prices") > 0)
+        app.frame(2)
+        must_show(app, "default would be signed as version 2", "dearer")
+        window = next_plan_window(app, "prices apply",
+                                  lambda: app.click(selector=P + "prices-apply"))
+        done_after(app, "prices apply", lambda: app.click_exact("Confirm", window=window))
+        if not called(fake_log, "prices", "apply", "default", "--yes"):
+            raise Failure("Confirm did not run `prices apply default --yes`")
+        app.click_within(P + "prices-tab", "Compute")
+        app.until("the ladder function",
+                  lambda: count(app, "LOADED prices-compute", "prices") > 0)
+        app.frame(2)
+        must_show(app, "Stage 0 sold out at 100 % fill", "What if: a month")
+        app.screenshot(os.path.join(out, "14i-prices-compute.png"))
+        if not called(fake_log, "prices", "compute", "--floor-fill", "30"):
+            raise Failure("the Compute tab did not send its fields as flags")
+        app.log("prices: the ladder and its capacity, a draft's plan, Apply after Confirm, "
+                "the ladder function with its charts")
         page(app, "settings", "LOADED dev-status")
         must_show(app, "libsql://127.0.0.1:8080?tls=0", FAKE)
         app.screenshot(os.path.join(out, "15-settings.png"))
@@ -1057,6 +1084,8 @@ def real_body(args, logs, out):
             # the watcher's pages in the dev database (`azctl schema apply` made the alert columns)
             ("alerts", ["LOADED alerts"]),
             ("finance", ["LOADED finance-summary"]),
+            # the signed ladders in the dev database (`azctl prices draft seed`, `apply`)
+            ("prices", ["LOADED prices-show"]),
             ("settings", ["LOADED dev-status", "LOADED node-config"]),
         ]:
             page(app, name, *markers)

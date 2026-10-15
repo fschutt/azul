@@ -728,8 +728,8 @@ pub async fn create_drive<H: HttpPost>(
     recovery_pubkey: Option<String>,
     now: i64,
 ) -> Result<(Drive, String), Response> {
-    let tier =
-        tiers::find(tier_id).ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
+    let (tier, quota) =
+        tiers::quota_of(tier_id).ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
     let (block_id, _) = pick_block(svc).await?;
     let id = azlin_proto::random_id("d_");
     let bucket = format!("d-{}", &id[2..]);
@@ -740,7 +740,7 @@ pub async fn create_drive<H: HttpPost>(
     let row = Bucket {
         name: bucket.clone(),
         block_id,
-        quota_bytes: tier.quota_bytes,
+        quota_bytes: quota,
         read_only: false,
         canary,
         created_at: day,
@@ -753,7 +753,7 @@ pub async fn create_drive<H: HttpPost>(
         rowsig::bucket_insert(&master, &row),
         Stmt::new(
             "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values(?,?,?,?,?,'active',?,?)",
-            args![id.clone(), bucket.clone(), block_id, tier.id, tier.quota_bytes, period_until, day],
+            args![id.clone(), bucket.clone(), block_id, tier.clone(), quota, period_until, day],
         ),
     ];
     // its first recovery key, MAC'd (D51, AZLINSEC17 F25)
@@ -765,8 +765,8 @@ pub async fn create_drive<H: HttpPost>(
         id: id.clone(),
         bucket,
         block_id,
-        tier: tier.id.into(),
-        quota_bytes: tier.quota_bytes,
+        tier,
+        quota_bytes: quota,
         status: "active".into(),
         recovery_pubkey: None,
         recovery_mac: None,

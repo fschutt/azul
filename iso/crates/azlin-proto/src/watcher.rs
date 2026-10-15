@@ -141,6 +141,8 @@ pub struct Tables {
     pub service: Rows,
     /// `at, failed_at`: the storage canary's newest round and its newest round with damage.
     pub canary: Rows,
+    /// `at, growth, fill, closed` of the token server's capacity status (one row, or none).
+    pub capacity: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -200,6 +202,9 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     let sql =
         "select max(at) as at, max(case when ok = 0 then at end) as failed_at from canary_runs";
     t.canary = rows_or_none(db, sql, vec![], m).await?;
+    // the token server's capacity gate and alerts (its tick writes the one row)
+    let sql = "select at, growth, fill, closed from capacity_status where id = 1";
+    t.capacity = rows_or_none(db, sql, vec![], m).await?;
     Ok(t)
 }
 
@@ -352,6 +357,12 @@ pub fn facts_from(
             watcher_token_until,
             canary_at: t.canary.first().and_then(|r| r.opt_i64("at")),
             canary_failed_at: t.canary.first().and_then(|r| r.opt_i64("failed_at")),
+            capacity: t.capacity.first().map(|r| alerts::CapacityFacts {
+                at: r.i64("at"),
+                growth: r.bool("growth"),
+                fill: r.bool("fill"),
+                closed: r.i64("closed"),
+            }),
         },
     }
 }

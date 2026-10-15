@@ -1946,6 +1946,42 @@ Options:
   `finance settings [--oss-since D] [--taxation ist|soll] [--sell CC] [--block CC] [--register
   CC:rate]`: actions (`--dry-run` plans, `--yes` runs; a member state can never be blocked).
 
+### `azctl prices`
+
+The price ladders (iso/docs/PRICES.md): what new customers pay, signed with the operator's key;
+changes for existing customers with notice; the ladder function the operator computes them with.
+
+```
+azctl prices [OPTIONS] <COMMAND>
+
+Commands:
+  show         The active ladder, every signed version, the changes, the drafts, the capacity, the margins
+  draft        The drafts: list, show, seed, compute, set, delete
+  compute      The ladder function over the competitor table: every size, the tiers, the margins, the worst case, a what-if and the charts. Changes nothing
+  plan         The dry run of a draft against the active version
+  apply        Sign a draft as the next version, for new customers from `--from` (default: now)
+  schedule     Move the customers of one version to another's prices from a date, after the notice
+  competitors  The signed competitor tables: show, seed, apply a file
+  report       Write the offline comparison page (HTML with inline charts, no network)
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+  -h, --help       Print help
+```
+
+- `prices compute [--floor-fill %] [--floor-margin %] [--cost-per-tb EUR] [--undercut
+  200GB:25,2TB:10] [--endings 49,99] [--params FILE] [--competitors V] [--mix 100GB:30,1TB:20]
+  [--customers N] [--yearly-permille N] [--fill-permille N] [--offline]`.
+- `prices plan <draft> [--from D]`: exit 1 when the draft cannot be signed.
+- `prices apply <draft> [--from D] [--until D]`, `prices schedule --from-version F --to-version T
+  --effective D [--announce D] [--tiers ..] [--note ..]`, `prices draft seed|compute|set|delete`,
+  `prices competitors seed|apply --file F`: actions (`--dry-run` plans, `--yes` runs; signing asks
+  for the operator's key from the keychain, `azctl map key init` makes it).
+- `prices report [--out FILE] [--params FILE] [--offline]`: the offline page with the charts and
+  tables (`planning/research/pricing-compare.html`).
+
 ### `azctl authority`
 
 Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond

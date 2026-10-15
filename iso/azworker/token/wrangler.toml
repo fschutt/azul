@@ -15,11 +15,16 @@ command = "cargo install -q worker-build --version 0.8.7 --locked && worker-buil
 # address as JSON {"name", "lines"}; without both, method "cash" is refused).
 # wrangler does not inherit `vars` into an [env.*]: every environment below names all of them
 # (`azctl`'s tests check it). ISSUER_YEAR "0": the clock's year (a number pins it, AZLINSEC17 F31).
+# MAP_KEYS: the operator's map key anchors (`azctl map key show`, comma-separated `g<N>:<base64>`),
+# public like node.toml's: only the price ladders and the cluster map that key signed count, and
+# with none set a production Worker sells nothing. CLUSTER: the map whose capacity it sells against.
 [vars]
 BASE_URL = "https://token.azlin.io"
 DEV = "0"
 LONG_LIVED = "0"
 ISSUER_YEAR = "0"
+MAP_KEYS = ""
+CLUSTER = "eu1"
 
 [triggers]
 # the periodic work of `Service::tick` (delayed approvals, lockdowns past 48 h)
@@ -27,12 +32,12 @@ crons = ["*/5 * * * *"]
 
 [env.trial]
 name = "azlin-token-trial"
-vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0" }
+vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1" }
 routes = [{ pattern = "token-trial.azlin.io", custom_domain = true }]
 
 [env.live]
 name = "azlin-token"
-vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0" }
+vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1" }
 routes = [{ pattern = "token.azlin.io", custom_domain = true }]
 
 # The fully local stack (iso/docs/GETTING-STARTED.md): `npx wrangler dev --env local --port 8081`,
@@ -44,4 +49,4 @@ routes = [{ pattern = "token.azlin.io", custom_domain = true }]
 # WEBHOOK_SECRET=<iso/dev/state/token-webhook-secret>.
 [env.local]
 name = "azlin-token-local"
-vars = { BASE_URL = "http://127.0.0.1:8081", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "0" }
+vars = { BASE_URL = "http://127.0.0.1:8081", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1" }

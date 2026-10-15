@@ -66,6 +66,7 @@ fn healthy(k: u32, m: u32) -> Facts {
             watcher_token_until: Some(NOW + 60 * DAY),
             canary_at: Some(NOW - 600),
             canary_failed_at: None,
+            capacity: None,
         },
     }
 }
@@ -249,6 +250,7 @@ fn everything_wrong() -> Facts {
         watcher_token_until: Some(NOW + 3 * DAY),
         canary_at: Some(NOW - 5 * HOUR),
         canary_failed_at: Some(NOW - 5 * HOUR),
+        capacity: None,
     };
     f
 }
@@ -1037,6 +1039,39 @@ fn the_canary_pages_when_a_round_found_damage_and_warns_when_it_stopped() {
     f.service.canary_at = Some(NOW - 4 * HOUR);
     assert_eq!(keys(&f), strings(&["canary-stalled"]));
     assert_eq!(Class::CanaryStalled.rule().severity, Severity::Warning);
+}
+
+#[test]
+fn the_capacity_status_opens_the_growth_fill_and_closed_tier_alerts_while_it_is_fresh() {
+    let mut f = healthy(4, 2);
+    f.service.capacity = Some(CapacityFacts {
+        at: NOW - 600,
+        growth: true,
+        fill: true,
+        closed: 2,
+    });
+    let k = keys(&f);
+    for want in ["capacity-growth", "tier-fill", "tier-closed"] {
+        assert!(k.contains(&want.to_string()), "{want}: {k:?}");
+    }
+    assert_eq!(Class::CapacityGrowth.rule().severity, Severity::Warning);
+    assert_eq!(Class::TierClosed.rule().severity, Severity::Notice);
+    // a status a day old says nothing any more (the stalled tick alerts on its own)
+    f.service.capacity = Some(CapacityFacts {
+        at: NOW - 2 * DAY,
+        growth: true,
+        fill: true,
+        closed: 2,
+    });
+    assert!(
+        !keys(&f)
+            .iter()
+            .any(|k| k.starts_with("capacity") || k.starts_with("tier-")),
+        "{:?}",
+        keys(&f)
+    );
+    f.service.capacity = None;
+    assert!(keys(&f).is_empty(), "{:?}", keys(&f));
 }
 
 #[test]

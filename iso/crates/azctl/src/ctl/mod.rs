@@ -52,6 +52,8 @@ pub mod ops;
 pub mod out;
 pub mod overflow;
 pub mod payments;
+pub mod prices;
+pub mod prices_charts;
 pub mod providers;
 pub mod release;
 pub mod secrets;
@@ -74,6 +76,8 @@ mod json_tests;
 mod keyrot_tests;
 #[cfg(test)]
 mod map_tests;
+#[cfg(test)]
+mod prices_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
@@ -332,6 +336,13 @@ pub enum Cmd {
     Payments {
         #[command(subcommand)]
         cmd: PaymentsCmd,
+    },
+    /// Price ladders: the active one and every signed version, drafts, the plan, apply (signed
+    /// with the operator's key, for new customers), a change for existing customers with its
+    /// notice, the competitor table, the ladder function, the offline report.
+    Prices {
+        #[command(subcommand)]
+        cmd: PricesCmd,
     },
     /// Abuse (CONTRACT ban v1): ban a drive with a grace period, lift a ban, delete the objects
     /// behind a reported share link.
@@ -1087,6 +1098,173 @@ pub enum ReportsCmd {
         decision: String,
         #[arg(long)]
         block: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PricesCmd {
+    /// The active ladder, every signed version, the changes, the drafts, the capacity, the margins.
+    Show,
+    /// The drafts: list, show, seed, compute, set, delete.
+    Draft {
+        #[command(subcommand)]
+        cmd: PriceDraftCmd,
+    },
+    /// The ladder function over the competitor table: every size, the tiers, the margins, the
+    /// worst case, a what-if and the charts. Changes nothing.
+    Compute {
+        /// Ladder parameters as JSON (default: the suggested ones).
+        #[arg(long)]
+        params: Option<std::path::PathBuf>,
+        /// A signed competitor table's version (default: the newest).
+        #[arg(long)]
+        competitors: Option<u64>,
+        /// The what-if's mix, `100GB:30,1TB:20,...` in percent.
+        #[arg(long)]
+        mix: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        customers: u32,
+        /// The share paying yearly, permille.
+        #[arg(long, default_value_t = 400)]
+        yearly_permille: u32,
+        /// The average fill, permille.
+        #[arg(long, default_value_t = 300)]
+        fill_permille: u32,
+        /// Compute without the database (the seed competitor table).
+        #[arg(long)]
+        offline: bool,
+        /// The fill at which the floor makes no loss, per cent.
+        #[arg(long)]
+        floor_fill: Option<f64>,
+        /// The margin the floor keeps at that fill, per cent.
+        #[arg(long)]
+        floor_margin: Option<f64>,
+        /// What a stored TB costs a month, EUR.
+        #[arg(long)]
+        cost_per_tb: Option<f64>,
+        /// The undercut up to each size, `200GB:25,2TB:10` (per cent).
+        #[arg(long)]
+        undercut: Option<String>,
+        /// The cents prices end in, `49,99`.
+        #[arg(long)]
+        endings: Option<String>,
+    },
+    /// The dry run of a draft against the active version.
+    Plan {
+        name: String,
+        /// When new customers start buying from it: now, YYYY-MM-DD or an RFC 3339 time.
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// Sign a draft as the next version, for new customers from `--from` (default: now).
+    Apply {
+        name: String,
+        #[arg(long)]
+        from: Option<String>,
+        /// When it stops pricing new checkouts (the version before takes over).
+        #[arg(long)]
+        until: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Move the customers of one version to another's prices from a date, after the notice.
+    Schedule {
+        #[arg(long)]
+        from_version: u64,
+        #[arg(long)]
+        to_version: u64,
+        /// When renewals pay the new prices: YYYY-MM-DD or an RFC 3339 time.
+        #[arg(long)]
+        effective: String,
+        /// When customers are told (default: now; never earlier).
+        #[arg(long)]
+        announce: Option<String>,
+        /// Only these tiers (default: every tier of the old version).
+        #[arg(long, value_delimiter = ',')]
+        tiers: Vec<String>,
+        #[arg(long, default_value = "")]
+        note: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The signed competitor tables: show, seed, apply a file.
+    Competitors {
+        #[command(subcommand)]
+        cmd: CompetitorsCmd,
+    },
+    /// Write the offline comparison page (HTML with inline charts, no network).
+    Report {
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        #[arg(long)]
+        params: Option<std::path::PathBuf>,
+        /// Without the database: the seed table and the seed drafts.
+        #[arg(long)]
+        offline: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PriceDraftCmd {
+    List,
+    Show {
+        name: String,
+    },
+    /// The seed drafts: default (the ladder function), decided, strict, competitive.
+    Seed {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The ladder function's tiers as the draft `name`.
+    Compute {
+        name: String,
+        #[arg(long)]
+        params: Option<std::path::PathBuf>,
+        #[arg(long)]
+        competitors: Option<u64>,
+        #[arg(long)]
+        floor_fill: Option<f64>,
+        #[arg(long)]
+        floor_margin: Option<f64>,
+        #[arg(long)]
+        cost_per_tb: Option<f64>,
+        #[arg(long)]
+        undercut: Option<String>,
+        #[arg(long)]
+        endings: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// A ladder written by hand (JSON) as the draft `name`.
+    Set {
+        name: String,
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    Delete {
+        name: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CompetitorsCmd {
+    /// The newest signed table and its versions.
+    Show,
+    /// Sign the seed table (prices read on 2026-10-14) as the next version.
+    Seed {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Sign a table from a JSON file as the next version.
+    Apply {
+        #[arg(long)]
+        file: std::path::PathBuf,
         #[arg(long)]
         dry_run: bool,
     },
@@ -5947,6 +6125,235 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         action_text(a, |_| format!("report #{id} decided\n"))
                     })?;
                 }
+            }
+        }
+        Cmd::Prices { cmd } => {
+            let e = env_of(&cfg, &env);
+            let done = |a: &Action| action_text(a, |a| format!("{}: done\n", a.summary));
+            match cmd {
+                PricesCmd::Compute {
+                    params,
+                    competitors,
+                    mix,
+                    customers,
+                    yearly_permille,
+                    fill_permille,
+                    offline,
+                    floor_fill,
+                    floor_margin,
+                    cost_per_tb,
+                    undercut,
+                    endings,
+                } => {
+                    let flags = prices::ParamFlags {
+                        floor_fill,
+                        floor_margin,
+                        cost_per_tb,
+                        undercut,
+                        endings,
+                    };
+                    let mut s = prices::ScenarioInput {
+                        customers,
+                        yearly_permille,
+                        fill_permille,
+                        ..prices::ScenarioInput::default()
+                    };
+                    if let Some(m) = mix.as_deref() {
+                        s.parse_mix(m)?;
+                    }
+                    let ctl = if offline {
+                        None
+                    } else {
+                        Some(ctl_for(&cfg, &e)?)
+                    };
+                    let d = prices::compute(
+                        ctl.as_ref(),
+                        &e,
+                        params.as_deref(),
+                        &flags,
+                        competitors,
+                        &s,
+                    )
+                    .await?;
+                    out::emit(&d, prices::compute_text)?;
+                    return Ok(0);
+                }
+                PricesCmd::Report {
+                    out: path,
+                    params,
+                    offline,
+                } => {
+                    let ctl = if offline {
+                        None
+                    } else {
+                        Some(ctl_for(&cfg, &e)?)
+                    };
+                    let d = prices::report(ctl.as_ref(), &e, params.as_deref(), path.as_deref())
+                        .await?;
+                    out::emit(&d, |d| format!("wrote {} ({} bytes)\n", d.path, d.bytes))?;
+                    return Ok(0);
+                }
+                _ => {}
+            }
+            let ctl = ctl_for(&cfg, &e)?;
+            match cmd {
+                PricesCmd::Show => {
+                    let d = prices::show(&ctl, &e).await?;
+                    out::emit(&d, prices::show_text)?;
+                }
+                PricesCmd::Draft { cmd } => match cmd {
+                    PriceDraftCmd::List => {
+                        let d = prices::drafts(&ctl).await?;
+                        out::emit(&d, |d| {
+                            d.iter()
+                                .map(|x| {
+                                    format!(
+                                        "{} ({} tiers{})\n",
+                                        x.name,
+                                        x.tiers,
+                                        if x.computed { ", computed" } else { "" }
+                                    )
+                                })
+                                .collect()
+                        })?;
+                    }
+                    PriceDraftCmd::Show { name } => {
+                        let d = prices::draft(&ctl, &name).await?;
+                        out::emit(&d, |d| {
+                            format!(
+                                "{}\n",
+                                serde_json::to_string_pretty(&d.ladder).unwrap_or_default()
+                            )
+                        })?;
+                    }
+                    PriceDraftCmd::Seed { dry_run } => {
+                        let a = prices::draft_seed(&ctl, dry_run, yes).await?;
+                        out::emit(&a, done)?;
+                    }
+                    PriceDraftCmd::Compute {
+                        name,
+                        params,
+                        competitors,
+                        floor_fill,
+                        floor_margin,
+                        cost_per_tb,
+                        undercut,
+                        endings,
+                        dry_run,
+                    } => {
+                        let flags = prices::ParamFlags {
+                            floor_fill,
+                            floor_margin,
+                            cost_per_tb,
+                            undercut,
+                            endings,
+                        };
+                        let a = prices::draft_compute(
+                            &ctl,
+                            &e,
+                            &name,
+                            params.as_deref(),
+                            &flags,
+                            competitors,
+                            dry_run,
+                            yes,
+                        )
+                        .await?;
+                        out::emit(&a, done)?;
+                    }
+                    PriceDraftCmd::Set {
+                        name,
+                        file,
+                        dry_run,
+                    } => {
+                        let a = prices::draft_set(&ctl, &name, &file, dry_run, yes).await?;
+                        out::emit(&a, done)?;
+                    }
+                    PriceDraftCmd::Delete { name, dry_run } => {
+                        let a = prices::draft_delete(&ctl, &name, dry_run, yes).await?;
+                        out::emit(&a, done)?;
+                    }
+                },
+                PricesCmd::Plan { name, from } => {
+                    let p = prices::plan(&ctl, &e, &name, from.as_deref()).await?;
+                    let ok = p.ok;
+                    out::emit(&p, prices::plan_text)?;
+                    return Ok(finding(ok));
+                }
+                PricesCmd::Apply {
+                    name,
+                    from,
+                    until,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = prices::apply(
+                        &cfg,
+                        &ctl,
+                        &e,
+                        &name,
+                        from.as_deref(),
+                        until.as_deref(),
+                        yes,
+                        dry_run,
+                    )
+                    .await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "signed price ladder version {} for new customers\n{}",
+                                a.result["version"],
+                                a.result["next"]
+                                    .as_str()
+                                    .map(|n| format!("next: {n}\n"))
+                                    .unwrap_or_default()
+                            )
+                        })
+                    })?;
+                }
+                PricesCmd::Schedule {
+                    from_version,
+                    to_version,
+                    effective,
+                    announce,
+                    tiers,
+                    note,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = prices::schedule(
+                        &ctl,
+                        &e,
+                        from_version,
+                        to_version,
+                        &tiers,
+                        &effective,
+                        announce.as_deref(),
+                        &note,
+                        yes,
+                        dry_run,
+                    )
+                    .await?;
+                    out::emit(&a, done)?;
+                }
+                PricesCmd::Competitors { cmd } => match cmd {
+                    CompetitorsCmd::Show => {
+                        let d = prices::competitors_show(&ctl, &e).await?;
+                        out::emit(&d, prices::competitors_text)?;
+                    }
+                    CompetitorsCmd::Seed { dry_run } => {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let a = prices::competitors_apply(&ctl, &e, None, yes, dry_run).await?;
+                        out::emit(&a, done)?;
+                    }
+                    CompetitorsCmd::Apply { file, dry_run } => {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let a =
+                            prices::competitors_apply(&ctl, &e, Some(&file), yes, dry_run).await?;
+                        out::emit(&a, done)?;
+                    }
+                },
+                PricesCmd::Compute { .. } | PricesCmd::Report { .. } => {}
             }
         }
         Cmd::Payments { cmd } => {

@@ -34,6 +34,7 @@ pub mod hwcheck;
 pub mod ingest;
 pub mod inventory;
 pub mod keys;
+pub mod ladder;
 pub mod master;
 pub mod needle;
 pub mod netops;
@@ -41,6 +42,7 @@ pub mod node_toml;
 pub mod paging;
 pub mod pghealth;
 pub mod placement;
+pub mod prices;
 pub mod raft;
 pub mod receipt;
 pub mod release;
@@ -65,8 +67,14 @@ mod ingest_tests;
 #[path = "tests/inventory_tests.rs"]
 mod inventory_tests;
 #[cfg(test)]
+#[path = "tests/ladder_tests.rs"]
+mod ladder_tests;
+#[cfg(test)]
 #[path = "tests/md5_tests.rs"]
 mod md5_tests;
+#[cfg(test)]
+#[path = "tests/prices_tests.rs"]
+mod prices_tests;
 #[cfg(test)]
 #[path = "tests/retry_tests.rs"]
 mod retry_tests;
