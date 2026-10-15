@@ -346,3 +346,44 @@ fn a_renewal_gets_its_period_tokens_without_a_new_drive() {
         "{sql:#?}"
     );
 }
+
+/// A voucher of whole months is worth 30 days a month on any tier, so redeeming it needs no
+/// price: a token server that cannot read a ladder still honours it. A voucher of an amount is
+/// worth what the tier costs, so without a price it is refused and stays unredeemed.
+#[test]
+fn a_voucher_of_whole_months_redeems_without_a_price_and_one_of_an_amount_waits_for_it() {
+    use crate::drives::pending_tests::{call, rows, T};
+    let voucher = |months: i64, value_cents: i64| -> Row {
+        vec![
+            ("tier", json!(null)),
+            ("months", json!(months)),
+            ("value_cents", json!(value_cents)),
+            ("redeemed", json!(0)),
+            ("voided", json!(0)),
+        ]
+    };
+    let body = json!({"code": azlin_proto::voucher::generate(), "drive_id": "d_x"}).to_string();
+    let mut answers = rows("owner", false);
+    answers.push(("from vouchers where code_hash", vec![voucher(1, 0)]));
+    let (svc, _, sent) = scripted_sent(answers);
+    let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let sent = sent.lock().unwrap().clone();
+    let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
+    assert!(
+        sql.iter().any(|s| s.contains("update drives set period_until")),
+        "{sql:#?}"
+    );
+    let mut answers = rows("owner", false);
+    answers.push(("from vouchers where code_hash", vec![voucher(0, 500)]));
+    let (svc, _, sent) = scripted_sent(answers);
+    let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "no_price_ladder");
+    let sent = sent.lock().unwrap().clone();
+    let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
+    assert!(
+        !sql.iter().any(|s| s.contains("update vouchers")),
+        "not redeemed: {sql:#?}"
+    );
+}
