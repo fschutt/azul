@@ -55,6 +55,12 @@ pub struct Scenario {
 
 pub const CATALOGUE: &[Scenario] = &[
     Scenario {
+        name: "burnin-gate",
+        about: "a burn-in is refused without the wipe confirmed and on a disk that holds data; every disk reports its life",
+        needs_proxy: false,
+        quick: true,
+    },
+    Scenario {
         name: "kill-node",
         about: "kill -9 a follower under load, restart it, it repairs",
         needs_proxy: false,
@@ -3085,6 +3091,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             compaction(cx, &mut suite).await;
         }
         "datacenter-loss" => datacenter_loss(cx, &mut suite).await,
+        "burnin-gate" => burnin_gate(cx, &mut suite, m).await,
         other => {
             suite
                 .run("known scenario", || async {
@@ -3547,6 +3554,80 @@ fn ops_for_dev() -> anyhow::Result<super::super::ops::Ops> {
 }
 
 /// §7.8 compaction: the leader folds and archives the raw events, and the archive reads back.
+/// The burn-in gate on running nodes under load: every node reports its data disks' life, and a
+/// burn-in (which overwrites a disk's free space) starts neither without the wipe confirmed by
+/// the disk's serial or tag nor on a disk that holds data.
+async fn burnin_gate(cx: &Ctx, suite: &mut Suite, m: usize) {
+    let load = cx.load("burnin-gate");
+    tokio::time::sleep(cx.hold(5)).await;
+    let Some(n) = cx.dev.nodes.first().cloned() else {
+        suite
+            .run("a node to ask", || async { Err("no node".to_string()) })
+            .await;
+        return;
+    };
+    // the lifecycle loop's first look comes 15 s after start, then every minute in process mode
+    let mut row = serde_json::Value::Null;
+    for _ in 0..30 {
+        let life = dh::admin_json(&n, "/admin/disks/life").await;
+        if let Some(r) = life["disks"].as_array().and_then(|a| a.first()) {
+            row = r.clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let label = row["label"].as_str().unwrap_or_default().to_string();
+    let tag = row["tag"].as_str().unwrap_or_default().to_string();
+    suite
+        .run(&format!("{} reports its disks' life", n.name), || async {
+            expect(!label.is_empty(), format!("no disk rows: {row}"))?;
+            Ok(format!("{label}: {}", row["lifecycle"]))
+        })
+        .await;
+    suite
+        .run(
+            "a burn-in without the wipe confirmed is refused",
+            || async {
+                match dh::admin_post(&n, "/admin/disks/burnin", json!({ "disk": label })).await {
+                    Err(e) if e.contains("409") && e.contains("confirm the wipe") => {
+                        Ok("409".into())
+                    }
+                    other => Err(format!("{other:?}")),
+                }
+            },
+        )
+        .await;
+    suite
+        .run(
+            "a burn-in of a disk that holds data is refused, confirmed or not",
+            || async {
+                let body = json!({ "disk": label, "confirm": tag, "wipe": true });
+                match dh::admin_post(&n, "/admin/disks/burnin", body).await {
+                    Err(e) if e.contains("409") && e.contains("live data") => Ok("409".into()),
+                    Ok(started) => {
+                        // it must not run on a disk of the load: stop it at once
+                        let stop = json!({ "disk": label });
+                        let _ = dh::admin_post(&n, "/admin/disks/burnin-abort", stop).await;
+                        Err(format!("a burn-in started on a disk in use: {started}"))
+                    }
+                    Err(e) => Err(e),
+                }
+            },
+        )
+        .await;
+    finish(
+        cx,
+        suite,
+        load,
+        Expect {
+            nodes_down: 0,
+            m,
+            ..Default::default()
+        },
+    )
+    .await;
+}
+
 async fn compaction(cx: &Ctx, suite: &mut Suite) {
     let dev = &cx.dev;
     let ops = ops_for_dev();
