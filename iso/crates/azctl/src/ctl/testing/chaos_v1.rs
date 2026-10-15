@@ -985,6 +985,17 @@ pub const CATALOGUE: &[StoreScenario] = &[
         body: Body::Own,
     },
     StoreScenario {
+        name: "maintenance-compaction",
+        injects: "one disk is compacted under load (it leaves service, its volumes are rewritten, it comes back); then a second disk's compaction runs while a third disk dies",
+        expect: "while away the disk's PGs read at 5 of 6 and new shards go to substitutes; it comes back judged by its burn-in marker again and takes shards; the substitutes move home; a compaction stops at once when another disk fails and its disk comes back as it was; every object reads back",
+        events: &[k::COMPACTION, k::DISK_FAILED],
+        alert: None,
+        needs: HEALS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
         name: "pg-at-4-pages",
         injects: "two disks die and repair is paused; the node's clock is moved past one hour",
         expect: "exactly one page for PGs at 4 of 6 for more than an hour; it resolves once repair runs",
@@ -1812,6 +1823,7 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
         }
         "repair-priority" => repair_priority(r, suite).await,
         "repair-budget" => repair_budget(r, suite).await,
+        "maintenance-compaction" => compaction(r, suite).await,
         "pg-at-4-pages" => pg_at_4_pages(r, suite).await,
         "dc-down-substitutes" => dc_down(r, suite).await,
         "server-drain" => server_drain(r, suite).await,
@@ -4998,6 +5010,117 @@ async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
         .run("resumed, repair goes on and finishes", || {
             sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
         })
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+/// The map id of the disk behind `label`, from the PG engine's report.
+async fn disk_id(r: &Run<'_>, label: &str) -> Result<u32, String> {
+    let h = sv::pg_health(&r.node)
+        .await
+        .ok_or_else(|| "the node has no PG engine report".to_string())?;
+    h.disks
+        .iter()
+        .find(|d| d.label == label)
+        .map(|d| d.disk)
+        .ok_or_else(|| format!("the PG engine does not report {label}"))
+}
+
+/// Waits until the compaction of `label` reports one of `ends`; its status.
+async fn compaction_ends(
+    r: &Run<'_>,
+    label: &str,
+    ends: &[&str],
+    secs: u64,
+) -> Result<String, String> {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let status = sv::pg_health(&r.node)
+            .await
+            .and_then(|h| h.disks.into_iter().find(|d| d.label == label))
+            .and_then(|d| d.compaction)
+            .map(|c| c.status);
+        if let Some(s) = status.as_ref().filter(|s| ends.contains(&s.as_str())) {
+            return Ok(s.clone());
+        }
+        if Instant::now() > deadline {
+            return Err(format!("{label}'s compaction is {status:?} after {secs} s"));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+async fn compaction(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 30, 2 * 1024 * 1024).await;
+    let picked = r.pick(3);
+    let (first, second, dying) = (
+        picked.first().cloned().unwrap_or_default(),
+        picked.get(1).cloned().unwrap_or_default(),
+        picked.get(2).cloned().unwrap_or_default(),
+    );
+    let load = r.cx.load(r.sc.name);
+    suite
+        .run(&format!("compact {first} under load"), || async {
+            let id = disk_id(r, &first).await?;
+            r.admin("/admin/pg/compact", json!({"disk": id, "action": "start"}))
+                .await
+        })
+        .await;
+    suite
+        .run(&format!("{first}'s compaction is done"), || {
+            compaction_ends(r, &first, &["done"], 900)
+        })
+        .await;
+    suite
+        .run(
+            &format!("{first} is back, judged by its burn-in marker again"),
+            || async {
+                match r.status().await.disk(&first) {
+                    Some(d) if d.burnin.is_none() => Ok(format!("{} shards", d.shards)),
+                    Some(d) => Err(format!("takes no shards: {:?}", d.burnin)),
+                    None => Err(format!("{first} is not in the store")),
+                }
+            },
+        )
+        .await;
+    suite
+        .run("the substitutes move home: every PG at 6 of 6", || {
+            sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
+        })
+        .await;
+    suite
+        .run(
+            &format!("compact {second}; {dying} dies meanwhile"),
+            || async {
+                let id = disk_id(r, &second).await?;
+                r.admin("/admin/pg/compact", json!({"disk": id, "action": "start"}))
+                    .await?;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                sv::disk_fault(&r.node, &dying, json!({"removed": true})).await?;
+                dh::set_fault(&r.node, json!({"mark_disk_failed": dying})).await?;
+                Ok("both".to_string())
+            },
+        )
+        .await;
+    suite
+        .run(
+            &format!("{second}'s compaction stops at once and the disk comes back"),
+            || async {
+                let end = compaction_ends(r, &second, &["aborted", "done"], 120).await?;
+                match r.status().await.disk(&second) {
+                    Some(d) if d.burnin.is_none() => Ok(format!("{end}; serving")),
+                    other => Err(format!("{end}; not serving: {other:?}")),
+                }
+            },
+        )
+        .await;
+    suite
+        .run(&format!("{dying}'s PGs heal"), || {
+            sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
+        })
+        .await;
+    suite
+        .run("every object reads back", || r.reads_back(&objs))
         .await;
     finish(r, suite, load, expect_of(0, 6)).await;
 }

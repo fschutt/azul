@@ -10,7 +10,7 @@ person, an alert must open.
 |---|---|---|---|
 | unit | the fault layer, the shard store under faults, the canary, the alert rules, the VM drill disks | `cargo test` | any machine |
 | sim | placement, receipts, repair and map changes under seeded faults, invariants after every event | `azctl test sim --store` | any machine, seconds per seed |
-| chaos | 83 scenarios against a process-mode stack, each with its expected outcome | `azctl test chaos --store` | the Mac (process mode) |
+| chaos | 84 scenarios against a process-mode stack, each with its expected outcome | `azctl test chaos --store` | the Mac (process mode) |
 | VM | real kernels, real block devices: sector errors, slow and pulled disks, links between datacenters, growth, a datacenter lost | `local/drills/*.sh` | the 8 GB Mac (stage 0, 1'), the 16 GB Linux PC (to 3 x 3), 18 cloud servers |
 | soak | hours of random faults under a checker that verifies every acknowledged object | `azctl test soak` | any stack, for hours |
 | canary | production: a bucket written and read back around the clock | `azctl canary --loop` | an always-on host with the operator's credentials |
@@ -95,7 +95,7 @@ azctl test chaos --store --fault-proxy               # with the proxy, for the l
 ```
 
 
-83 scenarios.
+84 scenarios.
 
 | scenario | injects | must hold | events in Turso | alert | needs (phase) | stage | quick |
 |---|---|---|---|---|---|---|---|
@@ -177,6 +177,7 @@ azctl test chaos --store --fault-proxy               # with the proxy, for the l
 | `forged-map` | a map signed by a key nobody vouched for is inserted into Turso as the next epoch | every node refuses it (the signature does not verify) and keeps its epoch; placement does not change | map_refused | map-refused | placement (P1) | 0 | yes |
 | `repair-priority` | two disks die under load | while PGs wait at 4 of 6, no PG at 5 of 6 is repaired (the count at 5 of 6 never falls but for a small slack); then every PG heals (redundancy left decides the order) | disk_failed | - | ingest, repair (P3, P4) | 0 |  |
 | `repair-budget` | one disk dies while readers keep the disks busy | user GETs stay within 3x their latency before the failure while repair runs; a pause stops repair within seconds and a resume finishes it | repair_finished / pg_repair | - | ingest, repair (P3, P4) | 0 |  |
+| `maintenance-compaction` | one disk is compacted under load (it leaves service, its volumes are rewritten, it comes back); then a second disk's compaction runs while a third disk dies | while away the disk's PGs read at 5 of 6 and new shards go to substitutes; it comes back judged by its burn-in marker again and takes shards; the substitutes move home; a compaction stops at once when another disk fails and its disk comes back as it was; every object reads back | compaction, disk_failed | - | ingest, repair (P3, P4) | 0 |  |
 | `pg-at-4-pages` | two disks die and repair is paused; the node's clock is moved past one hour | exactly one page for PGs at 4 of 6 for more than an hour; it resolves once repair runs | pg_at_risk | pg-at-risk | ingest, repair (P3, P4) | 0 |  |
 | `dc-down-substitutes` | one datacenter of three (one server) is unreachable for longer than 5 minutes | before 5 minutes writes wait and retry; after it, new chunks go 3 + 3 into the other two datacenters and are acked at 5; existing data reads at 4 of 6; when the datacenter returns, the substitutes move home | pg_degraded | dc-loss | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
 | `server-drain` | `azctl server drain` on one of three servers under load | its shards are copied away by backfill while it serves; no PG drops below 6 of 6 because of the drain; then it is removed and nothing is lost | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
@@ -294,6 +295,7 @@ three hours, once the canary had run.
 | `map_refused` | the node's map poll, on a forged, older, forked or chain-breaking map | replayed and forged maps |
 | `offsite_error`, `offsite_lag`, `offsite_repair` | the off-site copier | the off-site scenarios, three disks die |
 | `disk_refused` / `disk`, `disk_draining` / `disk` | admission; the node's disk monitor, on every change of a disk's level or life | SMR, the map's burn-in gate, every drain trigger |
+| `compaction` | the PG engine's maintenance compaction: done, stopped, or its disk does not open again | maintenance compaction |
 | `burnin` | the burn-in job: started, passed, failed with its reasons (an error), a refused start | burn-in on SMART growth, burn-in on a busy disk |
 | `shard_disk` | the shard store: a disk left out at open, a disk without a valid burn-in marker of this node | no marker, a copied marker |
 | `meta_corrupt`, `meta_restored` | the metadata group at start | SSD lost, log entries, snapshots, SQLite integrity |

@@ -116,6 +116,8 @@ pub mod kind {
     pub const DISK_REFUSED: &str = "disk_refused|disk";
     /// A disk was drained automatically (SMART growth, read errors, scrub, latency).
     pub const DISK_DRAINING: &str = "disk_draining|disk";
+    /// A maintenance compaction finished, stopped or could not bring its disk back.
+    pub const COMPACTION: &str = "compaction";
     /// A burn-in started, passed, failed (an error, with the reasons) or was refused.
     pub const BURNIN: &str = "burnin";
     /// The shard store left a disk out or gave it no shards (no valid burn-in marker of this
