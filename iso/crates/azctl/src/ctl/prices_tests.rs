@@ -237,7 +237,9 @@ fn the_report_is_the_pricing_explorer_with_our_table_ladders_and_running_costs()
     let data: serde_json::Value = serde_json::from_str(&html[start..start + len]).expect("JSON");
     for provider in competitors.providers() {
         assert!(
-            data["providers"].as_array().is_some_and(|a| a.contains(&serde_json::json!(provider))),
+            data["providers"]
+                .as_array()
+                .is_some_and(|a| a.contains(&serde_json::json!(provider))),
             "{provider}"
         );
     }
