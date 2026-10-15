@@ -64,12 +64,14 @@ pub(crate) fn store12(dir: &Path, volume_bytes: u64) -> Arc<ShardStore> {
             cache_kib: 512,
             ram_cached: false,
         },
+        burnin: crate::s3d::store::shard::BurnInGate::Off,
     };
     let specs = (1..=12)
         .map(|id| DiskSpec {
             id,
             dir: dir.join(format!("azlin-data{id}")),
             index: None,
+            tag: String::new(),
         })
         .collect();
     let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);

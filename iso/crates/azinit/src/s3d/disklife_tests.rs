@@ -1,0 +1,367 @@
+//! The node's side of a disk's life: which disk a request names, the counters the samples are
+//! made of, the events of every change, and the rows that reach Turso.
+
+use std::path::PathBuf;
+
+use azlin_proto::disklife::burnin::Phase;
+use azlin_proto::disklife::health::{DiskHealth, Protocol};
+use azlin_proto::disklife::monitor::{Level, Sample};
+use azlin_proto::disklife::Lifecycle;
+use azlin_proto::inventory::{BurnInRecord, BurnInResult, DiskRole, InvDisk, SmartSummary};
+use azlin_proto::placement::{ClusterMap, Disk, DiskState, Rule};
+
+use super::*;
+
+fn disk(label: &str, serial: &str, tag: &str) -> DataDisk {
+    DataDisk {
+        label: label.into(),
+        dir: PathBuf::from(format!("/data/{label}")),
+        dev: "sdc".into(),
+        serial: serial.into(),
+        tag: tag.into(),
+        inv: InvDisk {
+            tag: tag.into(),
+            dev: "sdc".into(),
+            model: "WDC WUH721816ALE6L4".into(),
+            firmware: String::new(),
+            size_bytes: 16_000_000_000_000,
+            rotational: true,
+            zoned: "none".into(),
+            transport: "sata".into(),
+            raid_virtual: false,
+            trim: Some(false),
+            smart: None,
+            role: DiskRole::Data,
+        },
+        slot: "Slot 03".into(),
+    }
+}
+
+#[test]
+fn a_request_names_a_disk_by_label_tag_serial_or_kernel_name() {
+    let disks = vec![
+        disk("azlin-data1", "ZL2AAA", "1111aaaa2222bbbb"),
+        disk("azlin-data2", "ZL2BBB", "3333cccc4444dddd"),
+    ];
+    for name in ["azlin-data2", "3333cccc4444dddd", "ZL2BBB", " ZL2BBB "] {
+        assert_eq!(
+            pick(&disks, name).map(|d| d.label.as_str()),
+            Some("azlin-data2"),
+            "{name:?}"
+        );
+    }
+    assert!(pick(&disks, "azlin-data9").is_none());
+    assert!(pick(&disks, "").is_none());
+}
+
+#[test]
+fn the_wipe_is_confirmed_only_by_naming_this_disk() {
+    let d = disk("azlin-data2", "ZL2BBB", "3333cccc4444dddd");
+    let req = |confirm: &str, wipe| BurnInRequest {
+        disk: "azlin-data2".into(),
+        confirm: confirm.into(),
+        wipe,
+    };
+    assert!(confirmed(&req("ZL2BBB", true), &d));
+    assert!(confirmed(&req("3333cccc4444dddd", true), &d));
+    assert!(!confirmed(&req("ZL2BBB", false), &d), "no wipe asked");
+    assert!(!confirmed(&req("ZL2AAA", true), &d), "another disk");
+    assert!(!confirmed(&req("", true), &d));
+    assert!(
+        !confirmed(&req("azlin-data2", true), &d),
+        "the label moves between disks"
+    );
+}
+
+#[test]
+fn the_block_statistics_give_the_mean_read_time_between_two_looks() {
+    let a = BlockStat::parse("  1000   20  8000  5000   10   0   80   30    0   900  5030 0 0 0 0")
+        .unwrap();
+    assert_eq!(
+        a,
+        BlockStat {
+            reads: 1000,
+            read_ms: 5000
+        }
+    );
+    let b = BlockStat {
+        reads: 1100,
+        read_ms: 6500,
+    };
+    assert_eq!(read_ms(a, b), Some(15));
+    assert_eq!(read_ms(a, a), None, "no reads");
+    assert_eq!(
+        read_ms(b, a),
+        None,
+        "the counters went back (a re-plugged disk)"
+    );
+    assert_eq!(BlockStat::parse("garbage"), None);
+    assert_eq!(BlockStat::parse(""), None);
+}
+
+#[test]
+fn the_kernels_error_counters_read_in_hex_or_decimal() {
+    assert_eq!(parse_counter("0x1a\n"), Some(26));
+    assert_eq!(parse_counter("42"), Some(42));
+    assert_eq!(parse_counter("0xzz"), None);
+    assert_eq!(parse_counter(""), None);
+}
+
+#[test]
+fn the_bay_is_the_enclosures_slot_name_else_the_scsi_address() {
+    let names = vec![
+        "driver".to_string(),
+        "enclosure_device:Slot 03".to_string(),
+        "power".to_string(),
+    ];
+    assert_eq!(slot_of(&names, Some("0:0:3:0")), "Slot 03");
+    assert_eq!(
+        slot_of(&["driver".to_string()], Some("0:0:3:0")),
+        "SCSI 0:0:3:0"
+    );
+    assert_eq!(slot_of(&[], None), "");
+}
+
+fn map_with(state: DiskState) -> ClusterMap {
+    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 1000);
+    m.disks.push(Disk {
+        id: 12,
+        server: 7,
+        tag: "3333cccc4444dddd".into(),
+        capacity_gb: 16_000,
+        state,
+        weight_milli: 1000,
+    });
+    m.disks.push(Disk {
+        id: 13,
+        server: 8,
+        tag: "5555eeee6666ffff".into(),
+        capacity_gb: 16_000,
+        state: DiskState::In,
+        weight_milli: 1000,
+    });
+    m
+}
+
+#[test]
+fn a_disk_is_found_in_the_map_by_its_tag_on_this_server_only() {
+    let m = map_with(DiskState::Draining);
+    assert_eq!(
+        map_disk(Some(&m), 7, "3333cccc4444dddd"),
+        Some((12, DiskState::Draining))
+    );
+    assert_eq!(
+        map_disk(Some(&m), 7, "5555eeee6666ffff"),
+        None,
+        "another server's"
+    );
+    assert_eq!(map_disk(None, 7, "3333cccc4444dddd"), None);
+}
+
+fn health(pending: u64, failed: bool) -> DiskHealth {
+    DiskHealth {
+        label: "azlin-data2".into(),
+        dev: "sdc".into(),
+        at: 5000,
+        protocol: Protocol::Ata,
+        smart: SmartSummary {
+            readable: true,
+            passed: Some(!failed),
+            reallocated: Some(1),
+            pending: Some(pending),
+            offline_uncorrectable: Some(0),
+            temp_c: Some(40),
+            power_on_hours: Some(30_000),
+            ..SmartSummary::default()
+        },
+        ..DiskHealth::default()
+    }
+}
+
+#[test]
+fn a_sample_takes_the_counters_and_keeps_the_running_totals_across_reboots() {
+    let first = sample(
+        1000,
+        Some(&health(0, false)),
+        None,
+        Some(5),
+        0,
+        Some(12),
+        Some(11),
+    );
+    assert_eq!(first.pending, Some(0));
+    assert_eq!(first.reallocated, Some(1));
+    assert_eq!(first.io_errors, 5);
+    assert_eq!(first.io_errors_raw, 5);
+    assert_eq!(first.read_ms, Some(12));
+    assert_eq!(first.temp_c, Some(40));
+    assert!(!first.smart_failed);
+    // the node rebooted: the kernel's count starts over at 2
+    let next = sample(
+        1600,
+        Some(&health(3, true)),
+        Some(&first),
+        Some(2),
+        1,
+        None,
+        None,
+    );
+    assert_eq!(next.io_errors, 7);
+    assert_eq!(next.io_errors_raw, 2);
+    assert_eq!(next.scrub_bad, 1);
+    assert!(next.smart_failed);
+    // no reading: the counters stay unknown, the totals stay
+    let blind = sample(2200, None, Some(&next), None, 1, None, None);
+    assert_eq!(blind.pending, None);
+    assert_eq!(blind.io_errors, 7);
+}
+
+fn seen(lifecycle: Lifecycle, level: Level) -> Seen {
+    Seen {
+        lifecycle,
+        level,
+        hot: false,
+    }
+}
+
+#[test]
+fn every_change_of_a_disk_is_an_event_and_what_needs_the_operator_is_a_warning() {
+    let reasons = vec!["SMART 197 (pending sectors) grew by 2 within a week".to_string()];
+    let ev = |old: Option<Seen>, new: Seen| {
+        transitions(
+            "azlin-data2",
+            "3333cccc4444dddd",
+            "Slot 03",
+            old.as_ref(),
+            &new,
+            &reasons,
+        )
+    };
+    assert!(ev(
+        Some(seen(Lifecycle::Serving, Level::Ok)),
+        seen(Lifecycle::Serving, Level::Ok)
+    )
+    .is_empty());
+    let up = ev(
+        Some(seen(Lifecycle::Serving, Level::Ok)),
+        seen(Lifecycle::Suspect, Level::Suspect),
+    );
+    assert!(
+        up.iter()
+            .any(|(l, m)| *l == log::Level::Warn && m.contains("197")),
+        "{up:?}"
+    );
+    let drain = ev(
+        Some(seen(Lifecycle::Suspect, Level::Suspect)),
+        seen(Lifecycle::DrainAdvised, Level::Drain),
+    );
+    assert!(
+        drain.iter().any(|(l, _)| *l == log::Level::Error),
+        "{drain:?}"
+    );
+    let pull = ev(
+        Some(seen(Lifecycle::Draining, Level::Ok)),
+        seen(Lifecycle::SafeToRemove, Level::Ok),
+    );
+    assert!(
+        pull.iter().any(|(l, m)| *l == log::Level::Warn
+            && m.contains("safe to remove")
+            && m.contains("Slot 03")),
+        "{pull:?}"
+    );
+    let ready = ev(
+        Some(seen(Lifecycle::BurnIn, Level::Ok)),
+        seen(Lifecycle::Ready, Level::Ok),
+    );
+    assert!(
+        ready.iter().all(|(l, _)| *l == log::Level::Info),
+        "{ready:?}"
+    );
+    assert!(!ready.is_empty());
+    let back = ev(
+        Some(seen(Lifecycle::Suspect, Level::Suspect)),
+        seen(Lifecycle::Serving, Level::Ok),
+    );
+    assert!(back.iter().all(|(l, _)| *l == log::Level::Info) && !back.is_empty());
+    let mut hot = seen(Lifecycle::Serving, Level::Ok);
+    hot.hot = true;
+    let heat = ev(Some(seen(Lifecycle::Serving, Level::Ok)), hot);
+    assert!(
+        heat.iter()
+            .any(|(l, m)| *l == log::Level::Warn && m.contains("55")),
+        "{heat:?}"
+    );
+    let first = ev(None, seen(Lifecycle::Untested, Level::Ok));
+    assert!(first.iter().all(|(l, _)| *l == log::Level::Info));
+    // the map lets in a disk this node never burned in: it takes no shards, the operator must know
+    let gap = ev(
+        Some(seen(Lifecycle::Ready, Level::Ok)),
+        seen(Lifecycle::Untested, Level::Ok),
+    );
+    assert!(gap.iter().all(|(l, _)| *l == log::Level::Info));
+}
+
+#[test]
+fn the_rows_for_turso_are_the_tables_columns() {
+    let seed = azlin_proto::keys::Seed([7; 32]);
+    let row = azlin_proto::disklife::DiskRow {
+        node_id: 7,
+        tag: "3333cccc4444dddd".into(),
+        label: "azlin-data2".into(),
+        dev: "sdc".into(),
+        slot: "Slot 03".into(),
+        map_disk: Some(12),
+        map_state: Some(DiskState::In),
+        lifecycle: Lifecycle::Serving,
+        burnin: None,
+        health: None,
+        assessment: None,
+        live: Some(10),
+        live_bytes: Some(1 << 30),
+        updated_at: 5000,
+    }
+    .sign(&seed)
+    .unwrap();
+    let st = disk_state_stmt(&row);
+    assert!(st.sql.starts_with("insert into disk_states"), "{}", st.sql);
+    assert!(st.sql.contains("on conflict(node_id, disk_tag) do update"));
+    let rec = super::super::burnin::RunRecord {
+        record: BurnInRecord {
+            serial: "ZL2BBB".into(),
+            tag: "3333cccc4444dddd".into(),
+            model: "WDC WUH721816ALE6L4".into(),
+            capacity_bytes: 16_000_000_000_000,
+            node_id: 7,
+            run_id: "br_one".into(),
+            started_at: 1000,
+            finished_at: 300_000,
+            result: BurnInResult::Passed,
+            smart_before: SmartSummary::default(),
+            smart_after: SmartSummary::default(),
+            reason: String::new(),
+        },
+        sig: "c2ln".into(),
+    };
+    let st = burnin_record_stmt(&rec, "sealed");
+    assert!(
+        st.sql.starts_with("insert into burnin_records"),
+        "{}",
+        st.sql
+    );
+    assert!(st.sql.contains("on conflict(run_id) do nothing"));
+    assert!(
+        !format!("{:?}", st.args).contains("ZL2BBB"),
+        "the serial goes sealed only"
+    );
+}
+
+#[test]
+fn a_progress_reports_its_phase_and_share_for_the_page() {
+    let mut p = azlin_proto::disklife::burnin::Progress::start("br_1", "t", "azlin-data2", 1, 0);
+    p.phase = Phase::Read;
+    p.phase_permille = 500;
+    let v = progress_json(&p);
+    assert_eq!(v["phase"], "read");
+    assert_eq!(v["permille"], p.total_permille());
+    let _ = Sample::default();
+}

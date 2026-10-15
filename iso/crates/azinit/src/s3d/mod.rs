@@ -2,13 +2,16 @@
 //! volume store, Raft, the cluster RPC, the S3 server and the admin server.
 
 pub mod admin;
+pub mod burnin;
 pub mod cluster;
 pub mod coldexport;
 pub mod compaction;
 pub mod control;
 pub mod datapath;
+pub mod disklife;
 pub mod disks;
 pub mod ec;
+pub mod health;
 pub mod ingest;
 pub mod inventory;
 pub mod meta;
@@ -196,6 +199,10 @@ pub struct Node {
     /// The placement-group engine: repair, backfill, scrub, the check and compaction on the
     /// shard disks. It idles until `shards` is set.
     pub pg: Arc<pg::PgEngine>,
+    /// The data disks' burn-ins (`POST /admin/disks/burnin`), at most one per disk.
+    pub burnins: Arc<burnin::BurnIns>,
+    /// What the node watches on each data disk: the samples, the verdicts, the rows for Turso.
+    pub disklife: disklife::DiskLife,
 }
 
 impl Node {
@@ -1223,6 +1230,19 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     }
     let admin = admin::AdminToken::new(admin_hash, persist_target(&a.node_toml));
     let pg_engine = Arc::new(pg::PgEngine::new(floor_path.parent()));
+    let health_files = health::HealthFiles::detect();
+    let burnin_cfg = if health_files.process_mode() {
+        burnin::Config::process()
+    } else {
+        burnin::Config::image()
+    };
+    let burnins = burnin::BurnIns::new(
+        node_id,
+        cfg.seed.clone(),
+        health_files,
+        store.faults.clone(),
+        burnin_cfg,
+    );
     let node = Arc::new(Node {
         admin,
         node_id,
@@ -1273,6 +1293,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         meta_paths,
         offsite: offsite::Offsite::default(),
         pg: pg_engine,
+        burnins,
+        disklife: disklife::DiskLife::default(),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -1314,6 +1336,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(pg::compact::schedule_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
     tokio::spawn(inventory::report_loop(node.clone()));
+    // the data disks' life: cut-off burn-ins resume, every disk is watched, records reach Turso
+    tokio::spawn(disklife::run(node.clone()));
     tokio::spawn(repair::retention_loop(node.clone()));
     tokio::spawn(compaction::compaction_loop(node.clone()));
     tokio::spawn(coldexport::export_loop(node.clone()));

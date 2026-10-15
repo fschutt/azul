@@ -16,7 +16,7 @@ use super::*;
 use crate::s3d::store::faults::{DiskFault, Faults};
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
-use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore};
+use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
 
 const BUCKET: &str = "drive-a";
 const NONCE: [u8; 32] = [9; 32];
@@ -74,6 +74,7 @@ fn stage0() -> Stage0 {
             id,
             dir: dir.path().join(label(id)),
             index: None,
+            tag: format!("t{id}"),
         })
         .collect();
     let cfg = ShardConfig {
@@ -90,6 +91,8 @@ fn stage0() -> Stage0 {
             cache_kib: 1024,
             ram_cached: false,
         },
+        // the burn-in gate has its own tests in the store
+        burnin: BurnInGate::Off,
     };
     let faults = Arc::new(Faults::default());
     let store = Arc::new(ShardStore::open(specs, key(), faults.clone(), cfg).unwrap());

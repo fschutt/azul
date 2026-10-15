@@ -74,6 +74,11 @@ pub enum ActionKind {
     MapApply,
     /// `disk compact <id>`: the disk out of service while its volumes are rewritten, then back.
     DiskCompact,
+    /// `disk burnin <node> <disk> --confirm <serial>`: 3 to 4 days of writes, reads and
+    /// self-tests; the disk's free space is overwritten.
+    DiskBurnin,
+    /// `disk burnin-abort <node> <disk>`: the run stops, the disk stays untested.
+    DiskBurninAbort,
 }
 
 impl ActionKind {
@@ -123,6 +128,8 @@ impl ActionKind {
             ActionKind::DiskReplace => "disk replace",
             ActionKind::MapApply => "map apply",
             ActionKind::DiskCompact => "disk compact",
+            ActionKind::DiskBurnin => "disk burnin",
+            ActionKind::DiskBurninAbort => "disk burnin-abort",
         }
     }
 

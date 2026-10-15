@@ -1033,3 +1033,18 @@ fn a_placement_group_at_four_of_six_for_over_an_hour_pages_the_operator() {
     assert_eq!(Class::PgAtRisk.rule().severity, Severity::Critical);
     assert_eq!(Class::ALL.len(), RULES.len(), "one rule per class");
 }
+
+#[test]
+fn a_node_with_a_disk_that_needs_the_operator_raises_disk_attention() {
+    let mut f = healthy(2, 1);
+    f.nodes[2].disk_attention_at = Some(NOW - 2 * HOUR);
+    assert_eq!(keys(&f), strings(&["disk-attention:n3"]));
+    let r = Class::DiskAttention.rule();
+    assert!(r.todo.contains("azctl disk life"), "{}", r.todo);
+    assert_eq!(r.severity, Severity::Warning);
+    f.nodes[2].disk_attention_at = Some(NOW - 25 * HOUR);
+    assert!(
+        keys(&f).is_empty(),
+        "an event: it closes quietly after its window"
+    );
+}

@@ -66,62 +66,46 @@ fn serial_of(name: &str) -> Option<String> {
     sysfs(&format!("/sys/block/{name}/device/wwid"))
 }
 
-/// The tag the cluster map knows the data disk mounted at `dir` by: in process mode the
-/// directory's path stands in for a serial; on a server it is the block device's serial (its name
-/// when it reports none), as the inventory report tags it. None when no block device is found
-/// behind the mount.
+/// The tag the cluster map knows the data disk mounted at `dir` by, as the hardware report tags
+/// it ([`data_disk`]): in process mode the directory's path stands in for a serial; on a server it
+/// is the block device's serial (its name when it reports none). None when no block device is
+/// found behind the mount.
 pub fn data_disk_tag(
     seed: &azlin_proto::keys::Seed,
     dir: &Path,
     process_mode: bool,
 ) -> Option<String> {
-    if process_mode {
-        return Some(disk_tag(seed, &dir.display().to_string()));
-    }
-    #[cfg(target_os = "linux")]
-    let dev = super::smart::device_for_mount(dir);
-    #[cfg(not(target_os = "linux"))]
-    let dev: Option<std::path::PathBuf> = None;
-    let name = dev?.file_name()?.to_string_lossy().into_owned();
-    Some(disk_tag(seed, serial_of(&name).as_deref().unwrap_or(&name)))
+    data_disk(seed, dir, "", process_mode).map(|(d, _)| d.tag)
 }
 
 /// Model strings of RAID controllers' virtual disks.
-fn is_raid_volume(model: &str) -> bool {
+pub(crate) fn is_raid_volume(model: &str) -> bool {
     let m = model.to_ascii_uppercase();
     ["PERC", "VIRTUAL DISK", "MEGARAID", "LOGICAL VOLUME", "RAID"]
         .iter()
         .any(|p| m.contains(p))
 }
 
-fn smart_of(dev: &Path) -> Option<SmartSummary> {
-    #[cfg(target_os = "linux")]
-    {
-        let s = super::smart::read_device(dev)?;
-        let u = |v: Option<i64>| v.and_then(|v| u64::try_from(v).ok());
-        Some(SmartSummary {
-            readable: true,
-            passed: Some(s.healthy),
-            reallocated: u(s.reallocated),
-            pending: u(s.pending),
-            crc_errors: u(s.io_errors),
-            temp_c: s.temp_c,
-            power_on_hours: u(s.power_on_hours),
-            ..SmartSummary::default()
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = dev;
-        None
+/// The SMART counters of a data disk, from init's reading (`s3d::health`): s3d itself may not
+/// talk to the disk's firmware. Other disks (the SSD, the boot device) have none.
+fn smart_of(data_dir: Option<&Path>) -> Option<SmartSummary> {
+    let dir = data_dir?;
+    match super::health::HealthFiles::detect().read(dir) {
+        Ok(h) => h.map(|h| h.smart).filter(|s| s.readable),
+        Err(e) => {
+            log::warn!(target: "azlin::inventory", "{e}");
+            None
+        }
     }
 }
 
-/// One whole block device (`sda`, `nvme0n1`) as an inventory disk, and its serial.
+/// One whole block device (`sda`, `nvme0n1`) as an inventory disk, and its serial. `data_dir`
+/// is the data directory mounted from it, when it is a data disk.
 fn block_disk(
     seed: &azlin_proto::keys::Seed,
     name: &str,
     role: DiskRole,
+    data_dir: Option<&Path>,
 ) -> (InvDisk, Option<String>) {
     let base = format!("/sys/block/{name}");
     let model = sysfs(&format!("{base}/device/model")).unwrap_or_default();
@@ -160,7 +144,7 @@ fn block_disk(
         zoned: sysfs(&format!("{base}/queue/zoned")).unwrap_or_else(|| "none".into()),
         transport: transport.to_string(),
         trim: Some(discard > 0),
-        smart: smart_of(Path::new(&format!("/dev/{name}"))),
+        smart: smart_of(data_dir),
         role,
     };
     (disk, serial)
@@ -200,6 +184,47 @@ fn ram_bytes() -> u64 {
         .unwrap_or(0)
 }
 
+/// The data disk mounted at `dir` (labelled `label`) as an inventory disk, and its serial. A
+/// process-mode directory stands in for a disk: its path is its serial. None when no block
+/// device is found behind the directory (logged).
+pub(crate) fn data_disk(
+    seed: &azlin_proto::keys::Seed,
+    dir: &Path,
+    label: &str,
+    process_mode: bool,
+) -> Option<(InvDisk, Option<String>)> {
+    if process_mode {
+        let serial = dir.display().to_string();
+        let tag = disk_tag(seed, &serial);
+        let (_, total) = super::store::fs_usage(dir);
+        let disk = InvDisk {
+            tag,
+            dev: label.to_string(),
+            model: "process-mode directory".into(),
+            firmware: String::new(),
+            size_bytes: total,
+            rotational: false,
+            zoned: "none".into(),
+            transport: "dir".into(),
+            raid_virtual: false,
+            trim: None,
+            smart: None,
+            role: DiskRole::Data,
+        };
+        return Some((disk, Some(serial)));
+    }
+    #[cfg(target_os = "linux")]
+    let dev = super::smart::device_for_mount(dir);
+    #[cfg(not(target_os = "linux"))]
+    let dev: Option<std::path::PathBuf> = None;
+    let Some(name) = dev.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+    else {
+        log::warn!(target: "azlin::inventory", "{}: no block device found behind it", dir.display());
+        return None;
+    };
+    Some(block_disk(seed, &name, DiskRole::Data, Some(dir)))
+}
+
 /// What the node finds now, and the serials by tag.
 pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     let seed = &node.cfg.seed;
@@ -208,42 +233,15 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     let mut serials = BTreeMap::new();
     let mut data_devs: Vec<String> = Vec::new();
     for d in node.store.disks() {
-        if process_mode {
-            // a directory stands in for a disk: its path is its serial
-            let serial = d.dir.display().to_string();
-            let tag = disk_tag(seed, &serial);
-            let (_, total) = d.usage();
-            serials.insert(tag.clone(), serial);
-            disks.push(InvDisk {
-                tag,
-                dev: d.label.clone(),
-                model: "process-mode directory".into(),
-                firmware: String::new(),
-                size_bytes: total,
-                rotational: false,
-                zoned: "none".into(),
-                transport: "dir".into(),
-                raid_virtual: false,
-                trim: None,
-                smart: None,
-                role: DiskRole::Data,
-            });
-            continue;
-        }
-        #[cfg(target_os = "linux")]
-        let dev = super::smart::device_for_mount(&d.dir);
-        #[cfg(not(target_os = "linux"))]
-        let dev: Option<std::path::PathBuf> = None;
-        let Some(name) = dev.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        else {
-            log::warn!(target: "azlin::inventory", "{}: no block device found behind it", d.dir.display());
+        let Some((disk, serial)) = data_disk(seed, &d.dir, &d.label, process_mode) else {
             continue;
         };
-        let (disk, serial) = block_disk(seed, &name, DiskRole::Data);
         if let Some(s) = serial {
             serials.insert(disk.tag.clone(), s);
         }
-        data_devs.push(name);
+        if !process_mode {
+            data_devs.push(disk.dev.clone());
+        }
         disks.push(disk);
     }
     if !process_mode {
@@ -268,7 +266,7 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
                 } else {
                     DiskRole::Boot
                 };
-                let (disk, serial) = block_disk(seed, &name, role);
+                let (disk, serial) = block_disk(seed, &name, role, None);
                 if let Some(s) = serial {
                     serials.insert(disk.tag.clone(), s);
                 }

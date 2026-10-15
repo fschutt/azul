@@ -31,7 +31,7 @@ recorded in `rollout_log` (`azctl trial report` counts them).
 kill-node, kill-leader, pause-leader, corrupt-needle, delete-meta-db, turso-down, turso-stale, disk-enospc,
 disk-removed, node-refuses-writes, clock-skew, two-down, double-fault, mass-delete, tampered-creds, revoked-key, token-down,
 lb-drain, rolling-upgrade, bad-release, crashloop, restart-all, sqld-restart, cold-start, quota-exceeded,
-disk-hot-add, disk-evacuate.
+disk-hot-add, disk-evacuate, burnin-gate.
 
 The long ones (run one at a time, `--scenario`): restart-loop, delete-meta-and-log, partition-leader,
 latency, packet-loss, bandwidth, disk-slow, delete-cooloff, compaction, no-dns (VM mode), upgrade-panic,

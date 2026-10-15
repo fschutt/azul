@@ -188,6 +188,25 @@ class FakeAzctl(unittest.TestCase):
         self.assertEqual(self.run_fake("map", "apply", "--yes")["result"]["epoch"], 4)
         self.assertEqual(self.run_fake("map", "progress")["current"], 2)
 
+    def test_a_burn_in_plans_first_and_runs_only_with_the_serial_typed(self):
+        life = self.run_fake("disk", "life")
+        self.assertEqual(life["safe_to_remove"],
+                         ["ams1-s1: safe to remove: Slot 07, serial ZL2ABC07"])
+        self.assertEqual(life["disks"][0]["burnin"]["permille"], 175)
+        words = ["disk", "burnin", "ams1-s2", "azlin-data2"]
+        self.assertEqual(self.run_fake(*words)["error"]["kind"], "needs_confirmation")
+        plan = self.run_fake(*words, "--confirm", "ZL2ABC14", "--dry-run")
+        self.assertTrue(plan["dry_run"])
+        self.assertTrue(plan["destructive"])
+        wrong = self.run_fake(*words, "--confirm", "ZL2ABC15", "--yes")
+        self.assertEqual(wrong["error"]["kind"], "refused")
+        done = self.run_fake(*words, "--confirm", "ZL2ABC14", "--yes")
+        self.assertTrue(done["done"])
+        self.assertEqual(done["result"]["label"], "azlin-data2")
+        stop = ["disk", "burnin-abort", "ams1-s2", "azlin-data1"]
+        self.assertEqual(self.run_fake(*stop)["error"]["kind"], "needs_confirmation")
+        self.assertTrue(self.run_fake(*stop, "--dry-run")["dry_run"])
+
 
 if __name__ == "__main__":
     unittest.main()
