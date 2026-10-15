@@ -94,6 +94,25 @@ async fn a_deep_scrub_finds_a_flipped_bit_and_the_shard_is_rebuilt() {
     assert_eq!(line.findings, 1);
 }
 
+/// A shard written a moment ago sits in the volume that still takes writes; the deep scrub reads
+/// that volume too (up to where its index ends), or rot there would wait for the volume to fill
+/// and seal. A parity shard is never read otherwise.
+#[tokio::test]
+async fn a_deep_scrub_finds_rot_in_the_volume_still_taking_writes() {
+    let s = Stage0::new();
+    let c = chunk(3);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[5];
+    let volumes = s.store.volumes(disk).await.unwrap();
+    assert!(volumes.iter().all(|v| !v.sealed), "nothing sealed yet");
+    let (path, offset, len) = s.store.locate(disk, &skey(&c, 5)).await.unwrap();
+    flip(&path, offset + shard_payload_at(len) + 7);
+    let (deep, found) = round(&s, disk, NOW).await;
+    assert!(deep);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].key, skey(&c, 5));
+}
+
 #[tokio::test]
 async fn a_light_scrub_finds_an_index_row_whose_needle_header_is_broken() {
     let s = Stage0::with_volume(64 * 1024);
