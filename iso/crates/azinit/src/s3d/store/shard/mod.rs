@@ -378,7 +378,10 @@ impl ShardDisk {
             Ok(Ok(last)) if last.is_empty() => Ok(()),
             Ok(Ok(last)) => Err(last),
             Ok(Err(e)) => Err(format!("the probe's thread: {e}")),
-            Err(_) => Err(format!("no answer to a one-page read in {} ms", wait.as_millis())),
+            Err(_) => Err(format!(
+                "no answer to a one-page read in {} ms",
+                wait.as_millis()
+            )),
         }
     }
 
@@ -1028,7 +1031,9 @@ impl ShardStore {
         let mut out = Vec::new();
         for (d, res) in disks.iter().zip(results) {
             if let Err(why) = res {
-                if d.status.fail(&d.label, &format!("the liveness probe failed: {why}")) {
+                if d.status
+                    .fail(&d.label, &format!("the liveness probe failed: {why}"))
+                {
                     out.push((d.id, why));
                 }
             }

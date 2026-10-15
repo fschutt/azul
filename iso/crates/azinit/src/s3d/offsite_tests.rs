@@ -484,14 +484,22 @@ async fn a_target_that_refuses_everything_shows_a_lag_from_the_last_success() {
     assert_eq!((st.lag_secs, st.updated_at), (0, 200));
     dav.lock().unwrap().refuse = Some(507);
     assert!(step(&src, &c, &mut st, 50, 1_000).await.is_err());
-    assert_eq!(st.lag_secs, 800, "nothing new pending: the age of the last success");
+    assert_eq!(
+        st.lag_secs, 800,
+        "nothing new pending: the age of the last success"
+    );
     src.put("b", b"two", 300);
     assert!(step(&src, &c, &mut st, 50, 2_000).await.is_err());
     assert_eq!(st.lag_secs, 1_800);
     assert!(st.last_error.is_some());
     let mut fresh = CopyState::default();
-    assert!(step(&Mem::new(), &c, &mut fresh, 1_500, 2_000).await.is_err());
-    assert_eq!(fresh.lag_secs, 500, "never copied: the age of the copier's start");
+    assert!(step(&Mem::new(), &c, &mut fresh, 1_500, 2_000)
+        .await
+        .is_err());
+    assert_eq!(
+        fresh.lag_secs, 500,
+        "never copied: the age of the copier's start"
+    );
     dav.lock().unwrap().refuse = None;
     step(&src, &c, &mut st, 50, 2_100).await.unwrap();
     assert_eq!((st.lag_secs, st.last_error.clone()), (0, None));
@@ -509,9 +517,15 @@ async fn a_round_over_a_slow_target_stops_after_its_time() {
     }
     dav.lock().unwrap().delay_ms = 150;
     let mut st = CopyState::default();
-    let done = round_within(&src, &c, &mut st, 1_000, std::time::Duration::from_millis(500))
-        .await
-        .unwrap();
+    let done = round_within(
+        &src,
+        &c,
+        &mut st,
+        1_000,
+        std::time::Duration::from_millis(500),
+    )
+    .await
+    .unwrap();
     assert!(done.more, "{done:?}");
     assert!(done.objects < 6, "{done:?}");
     assert!(st.lag_secs > 0, "the versions left are pending");

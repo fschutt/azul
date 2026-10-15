@@ -453,8 +453,9 @@ pub fn read_uncached(path: &Path) -> io::Result<usize> {
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     let page = ALIGN as usize;
     let mut o = OpenOptions::new();
-    o.read(true)
-        .custom_flags(crate::util::safe_fs::open_flags(OFlags::NOFOLLOW | OFlags::DIRECT));
+    o.read(true).custom_flags(crate::util::safe_fs::open_flags(
+        OFlags::NOFOLLOW | OFlags::DIRECT,
+    ));
     let file = match o.open(path) {
         Ok(f) => Some(f),
         // the file system has no O_DIRECT (tmpfs): read through the cache, emptied first

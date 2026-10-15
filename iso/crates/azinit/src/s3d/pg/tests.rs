@@ -595,7 +595,14 @@ async fn a_group_split_between_a_draining_disk_and_its_new_home_is_whole() {
     let moved = Placer::new(&drained).place(a.pg).unwrap();
     let b = sibling(&a, 41);
     for pos in 0..6u8 {
-        put_on(&s, &b, pos, moved.disks[pos as usize], &b.shards[pos as usize]).await;
+        put_on(
+            &s,
+            &b,
+            pos,
+            moved.disks[pos as usize],
+            &b.shards[pos as usize],
+        )
+        .await;
     }
     // the count alone: nothing moves while repair is paused
     s.engine.pause(NOW + 3600);
@@ -625,13 +632,18 @@ async fn a_group_that_only_looks_short_does_not_go_before_a_real_five_of_six() {
     let moved = Placer::new(&drained).place(looks.pg).unwrap();
     let b = sibling(&looks, 61);
     for pos in 0..6u8 {
-        put_on(&s, &b, pos, moved.disks[pos as usize], &b.shards[pos as usize]).await;
+        put_on(
+            &s,
+            &b,
+            pos,
+            moved.disks[pos as usize],
+            &b.shards[pos as usize],
+        )
+        .await;
     }
     let real = (100..)
         .map(chunk)
-        .find(|c| {
-            c.pg != looks.pg && !s.placement(c.pg).disks.iter().any(|d| draining.contains(d))
-        })
+        .find(|c| c.pg != looks.pg && !s.placement(c.pg).disks.iter().any(|d| draining.contains(d)))
         .unwrap();
     write(&s, &real, &[0]).await;
     s.engine.pause(NOW + 3600);

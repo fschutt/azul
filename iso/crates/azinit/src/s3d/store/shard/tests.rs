@@ -1196,7 +1196,10 @@ async fn an_idle_disk_that_dies_is_failed_by_the_liveness_probe_and_reported_onc
     let stats = store.stats();
     assert!(stats.iter().any(|s| s.disk == 2 && s.failed));
     assert!(stats.iter().any(|s| s.disk == 1 && !s.failed));
-    assert!(store.probe(wait).await.is_empty(), "a failed disk is reported once");
+    assert!(
+        store.probe(wait).await.is_empty(),
+        "a failed disk is reported once"
+    );
     let (_, got) = store.get(Some(1), &skey(chunk(40), 0), None).await.unwrap();
     assert_eq!(got.len(), 1000, "the other disk still serves");
 }
@@ -1220,7 +1223,11 @@ async fn a_disk_that_hangs_past_the_probe_time_is_failed() {
         .map(|(d, _)| *d)
         .collect();
     assert_eq!(failed, vec![1]);
-    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 /// Marking a disk failed, by a write that failed, a probe or a chaos test's hook, reports it
