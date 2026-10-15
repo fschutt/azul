@@ -436,7 +436,7 @@ fn append(
 ) -> Result<(u32, u64), Appended> {
     if let Some(e) = st.faults.write_error(&st.label) {
         if e.kind() == io::ErrorKind::StorageFull {
-            st.status.full.store(true, Ordering::Relaxed);
+            mark_full(st, &e.to_string());
             return Err(Appended::Full);
         }
         return Err(Appended::Failed(format!("write: {e}")));
@@ -447,8 +447,7 @@ fn append(
         let fresh = match Volume::create(&st.dir, number, st.capacity, st.preallocate) {
             Ok(v) => v,
             Err(e) if e.kind() == io::ErrorKind::StorageFull => {
-                st.status.full.store(true, Ordering::Relaxed);
-                log::warn!(target: "azlin::disk_full", "{}: no room for volume v{number:08x}: {e}", st.label);
+                mark_full(st, &format!("no room for volume v{number:08x}: {e}"));
                 return Err(Appended::Full);
             }
             Err(e) => return Err(Appended::Failed(format!("new volume v{number:08x}: {e}"))),
@@ -490,6 +489,19 @@ fn append(
             "append to v{:08x}: {e}",
             vol.number
         ))),
+    }
+}
+
+/// Marks the disk full; the first time it fills up (until a new volume fits again) that is a
+/// `disk_full` event, so the operator sees why new shards go to other disks.
+fn mark_full(st: &WriterState, why: &str) {
+    if !st.status.full.swap(true, Ordering::Relaxed) {
+        crate::event!(
+            log::Level::Warn,
+            "disk_full",
+            "{}: {why}; new shards go to the other disks",
+            st.label
+        );
     }
 }
 
