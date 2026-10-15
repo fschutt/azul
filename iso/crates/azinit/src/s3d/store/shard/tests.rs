@@ -1163,3 +1163,15 @@ async fn a_disk_that_fills_up_leaves_one_disk_full_event() {
         .collect();
     assert_eq!(full.len(), 1, "{full:?}");
 }
+
+/// A power cut that tore the tail of a volume left bytes past its last whole needle; the open
+/// clears them, and that is a recovery to report like the others.
+#[test]
+fn a_torn_tail_cleared_at_open_is_reported() {
+    let torn = recover::Recovered {
+        torn_tail: true,
+        ..Default::default()
+    };
+    let note = recovery_note(false, &torn).expect("a note");
+    assert!(note.contains("torn tail"), "{note}");
+}
