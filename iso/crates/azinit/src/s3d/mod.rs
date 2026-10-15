@@ -14,6 +14,7 @@ pub mod inventory;
 pub mod meta;
 pub mod netops;
 pub mod node_token;
+pub mod placed;
 pub mod raft;
 pub mod release_floor;
 pub mod map;

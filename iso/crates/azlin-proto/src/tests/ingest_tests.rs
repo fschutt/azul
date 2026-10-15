@@ -383,3 +383,15 @@ fn server_keys_skip_a_server_whose_key_does_not_parse() {
     assert!(keys.get(1).is_some());
     assert!(keys.get(2).is_none());
 }
+
+#[test]
+fn a_disk_may_hold_a_position_as_its_home_or_a_candidate_never_as_another_positions_home() {
+    let map = cluster(1, 1, 12, Rule::ONE_SERVER);
+    let ack = check(&map);
+    let pg = pg_of(&[5; 16]);
+    let p = ack.placer().place(pg).expect("placeable");
+    assert!(ack.may_hold(pg, 0, p.disks[0]));
+    assert!(!ack.may_hold(pg, 0, p.disks[1]));
+    assert!(!ack.may_hold(pg, 6, p.disks[0]), "there is no position 6");
+    assert!(!ack.may_hold(pg, 0, 99), "not a disk of the map");
+}
