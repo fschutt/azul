@@ -64,6 +64,7 @@ fn healthy(k: u32, m: u32) -> Facts {
             token_server_tick_at: Some(NOW - 600),
             token_server_token_until: Some(NOW + 60 * DAY),
             watcher_token_until: Some(NOW + 60 * DAY),
+            capacity: None,
         },
     }
 }
@@ -245,6 +246,7 @@ fn everything_wrong() -> Facts {
         token_server_tick_at: Some(NOW - 5 * HOUR),
         token_server_token_until: Some(NOW + 3 * DAY),
         watcher_token_until: Some(NOW + 3 * DAY),
+        capacity: None,
     };
     f
 }

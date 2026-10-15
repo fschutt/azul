@@ -139,6 +139,8 @@ pub struct Tables {
     pub errors: Rows,
     /// `service, reported_at, token_until` of the control plane's services.
     pub service: Rows,
+    /// `at, growth, fill, closed` of the token server's capacity status (one row, or none).
+    pub capacity: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -195,6 +197,9 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     t.errors = rows_or_none(db, sql, args![now - alerts::SERVER_ERRORS_SECS], m).await?;
     let sql = "select service, reported_at, token_until from service_status";
     t.service = rows_or_none(db, sql, vec![], m).await?;
+    // the token server's capacity gate and alerts (its tick writes the one row)
+    let sql = "select at, growth, fill, closed from capacity_status where id = 1";
+    t.capacity = rows_or_none(db, sql, vec![], m).await?;
     Ok(t)
 }
 
@@ -340,6 +345,12 @@ pub fn facts_from(
             token_server_tick_at: token_server.and_then(|r| r.opt_i64("reported_at")),
             token_server_token_until: token_server.and_then(|r| r.opt_i64("token_until")),
             watcher_token_until,
+            capacity: t.capacity.first().map(|r| alerts::CapacityFacts {
+                at: r.i64("at"),
+                growth: r.bool("growth"),
+                fill: r.bool("fill"),
+                closed: r.i64("closed"),
+            }),
         },
     }
 }

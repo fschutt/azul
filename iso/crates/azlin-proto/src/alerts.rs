@@ -76,6 +76,9 @@ pub enum Class {
     WatcherTokenEnding,
     SecretsEnding,
     LogsDropped,
+    CapacityGrowth,
+    TierFill,
+    TierClosed,
     Test,
     More,
     DailyReport,
@@ -83,7 +86,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 28] = [
+    pub const ALL: [Class; 31] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -109,6 +112,9 @@ impl Class {
         Class::WatcherTokenEnding,
         Class::SecretsEnding,
         Class::LogsDropped,
+        Class::CapacityGrowth,
+        Class::TierFill,
+        Class::TierClosed,
         Class::Test,
         Class::More,
         Class::DailyReport,
@@ -220,7 +226,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 28] = [
+pub static RULES: [Rule; 31] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -547,6 +553,45 @@ pub static RULES: [Rule; 28] = [
         event: false,
     },
     Rule {
+        class: Class::CapacityGrowth,
+        id: "capacity-growth",
+        severity: Severity::Warning,
+        subject: SubjectKind::None,
+        title: "the sold quota passed the growth threshold of the capacity",
+        cleared: "the sold quota is below the growth threshold again",
+        todo: "Order capacity before the tiers close: on one server, fill its free bays or order servers 2 and 3 in other datacenters. The Prices page shows the sold quota against the capacity (`azctl prices show`).",
+        when: "the token server's capacity status says the sold quota passed the active ladder's growth alert (70 % of the sellable capacity by default)",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::TierFill,
+        id: "tier-fill",
+        severity: Severity::Warning,
+        subject: SubjectKind::None,
+        title: "the customers of a big tier fill their quota toward 100 %",
+        cleared: "the fill of the big tiers is below its alert again",
+        todo: "A big tier's margin shrinks as it fills. Read the fill trend and the margins by fill on the Prices page; raise the big tiers' prices for new customers (`azctl prices draft`, `plan`, `apply`) and plan capacity.",
+        when: "a watched tier's average fill passed the ladder's fill alert, or its 30-day trend reaches 100 % within 90 days",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::TierClosed,
+        id: "tier-closed",
+        severity: Severity::Notice,
+        subject: SubjectKind::None,
+        title: "tiers are closed: their quota no longer fits, or their issuer key is missing",
+        cleared: "every tier of the ladder is sold again",
+        todo: "New customers see them as temporarily unavailable, and each refusal is counted. Add capacity, or push the year's issuer keys (`azctl secrets status`, `azctl secrets issuer-keys`).",
+        when: "the token server's capacity status lists a closed tier of the active ladder",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
         class: Class::Test,
         id: "test",
         severity: Severity::Notice,
@@ -856,7 +901,25 @@ pub struct ServiceFacts {
     pub token_server_token_until: Option<i64>,
     /// When the watcher's own Turso token ends.
     pub watcher_token_until: Option<i64>,
+    /// The token server's capacity status (`capacity_status`); none before it wrote one.
+    pub capacity: Option<CapacityFacts>,
 }
+
+/// What the token server's capacity status says (its tick writes it every 5 minutes).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CapacityFacts {
+    /// When it was written; a status older than [`CAPACITY_STATUS_STALE_SECS`] says nothing.
+    pub at: i64,
+    /// The sold quota passed the ladder's growth alert.
+    pub growth: bool,
+    /// A watched tier's fill passed its alert.
+    pub fill: bool,
+    /// Tiers of the active ladder that are not sold now.
+    pub closed: i64,
+}
+
+/// A capacity status this old is not believed (a stopped tick has its own alert).
+pub const CAPACITY_STATUS_STALE_SECS: i64 = 86_400;
 
 impl Facts {
     /// Every block's health for the block rules and the status page.
@@ -1167,6 +1230,20 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     }
     if ending(s.watcher_token_until) {
         out.push(Alert::plain(Class::WatcherTokenEnding));
+    }
+    let fresh = s
+        .capacity
+        .filter(|c| now.saturating_sub(c.at) < CAPACITY_STATUS_STALE_SECS);
+    if let Some(c) = fresh {
+        if c.growth {
+            out.push(Alert::plain(Class::CapacityGrowth));
+        }
+        if c.fill {
+            out.push(Alert::plain(Class::TierFill));
+        }
+        if c.closed > 0 {
+            out.push(Alert::plain(Class::TierClosed));
+        }
     }
     out
 }
