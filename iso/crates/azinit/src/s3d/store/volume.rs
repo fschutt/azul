@@ -14,7 +14,8 @@
 //! ```
 //!
 //! A torn tail (crash in the middle of an append) is found on open: the header CRC or the payload hash
-//! fails, and the file is truncated to the last good needle.
+//! fails, and the file is truncated to the last good needle. A needle broken in the middle of a
+//! volume (an intact one follows it) costs only itself: recovery goes on at the next intact needle.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -166,20 +167,31 @@ pub fn is_cold(volume: u32) -> bool {
 pub fn recover_tail(file: &mut File) -> io::Result<u64> {
     let total = file.metadata()?.len();
     let mut pos = 0u64;
+    // the end of the last intact needle: the append position
+    let mut end = 0u64;
     let mut header = [0u8; HEADER_LEN];
-    file.seek(SeekFrom::Start(0))?;
-    while pos + HEADER_LEN as u64 <= total {
-        file.seek(SeekFrom::Start(pos))?;
-        if file.read_exact(&mut header).is_err() {
-            break;
-        }
+    loop {
+        let Some(size) = needle_at(file, pos, total, &mut header)? else {
+            // a needle that does not decode: the torn tail of a crash, or a broken needle in the
+            // middle (a misdirected write) when an intact one follows within a needle's length;
+            // the needles after such a break were synced and receipted, so they stay
+            match next_intact(file, pos, total, &mut header)? {
+                Some(next) => {
+                    crate::event!(
+                        log::Level::Error,
+                        "store_recovered",
+                        "a volume holds a broken needle at {pos}; the next intact one is at \
+                         {next}, and the bytes between are skipped"
+                    );
+                    pos = next;
+                    continue;
+                }
+                None => break,
+            }
+        };
         let Some(h) = NeedleHeader::decode(&header) else {
             break;
         };
-        let size = needle_size(h.len);
-        if pos + size > total {
-            break;
-        }
         // The payload hash is only checked at the tail (the last needle): a crash can only tear the end.
         if pos + size == total || pos + 2 * size > total {
             let mut payload = vec![0u8; h.len as usize];
@@ -190,8 +202,56 @@ pub fn recover_tail(file: &mut File) -> io::Result<u64> {
             }
         }
         pos += size;
+        end = pos;
     }
-    Ok(pos)
+    Ok(end)
+}
+
+/// How far past a needle that does not decode [`recover_tail`] looks for the next intact one: a
+/// broken needle is at most one needle of the largest size, and needles start on 4 KiB
+/// boundaries.
+const PROBE: u64 = azlin_proto::raft::CHUNK_SIZE as u64 + 3 * azlin_proto::needle::ALIGN;
+
+/// The size of the needle at `pos` when its header decodes and it fits in the file (`total`
+/// bytes); the header is left in `header` and the file positioned after it.
+fn needle_at(
+    file: &mut File,
+    pos: u64,
+    total: u64,
+    header: &mut [u8; HEADER_LEN],
+) -> io::Result<Option<u64>> {
+    if pos.saturating_add(HEADER_LEN as u64) > total {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(pos))?;
+    if file.read_exact(header).is_err() {
+        return Ok(None);
+    }
+    let Some(h) = NeedleHeader::decode(header) else {
+        return Ok(None);
+    };
+    let size = needle_size(h.len);
+    Ok((pos.saturating_add(size) <= total).then_some(size))
+}
+
+/// The first 4 KiB boundary after `pos`, within [`PROBE`] bytes, where an intact needle that fits
+/// in the file starts.
+fn next_intact(
+    file: &mut File,
+    pos: u64,
+    total: u64,
+    header: &mut [u8; HEADER_LEN],
+) -> io::Result<Option<u64>> {
+    let align = azlin_proto::needle::ALIGN;
+    let stop = pos.saturating_add(PROBE).min(total);
+    let mut at = (pos / align).saturating_add(1).saturating_mul(align);
+    while at < stop {
+        if needle_at(file, at, total, header)?.is_some() {
+            return Ok(Some(at));
+        }
+        at = at.saturating_add(align);
+    }
+    Ok(None)
 }
 
 /// Whether the needle a locator names is there (for the slot audit): the header at `offset`
