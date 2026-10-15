@@ -1418,6 +1418,8 @@ pub enum DiskCmd {
         abort: bool,
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -4719,13 +4721,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     disk,
                     abort,
                     cluster,
+                    dry_run,
                 } => {
-                    if !abort {
-                        live_guard_unless(false, &e, yes)?;
+                    if abort {
+                        let d = health::compact_abort(&ops, &cluster, disk).await?;
+                        out::emit(&d, |d| d.text())?;
+                        return Ok(finding(d.ok()));
                     }
-                    let d = health::compact(&ops, &cluster, disk, abort).await?;
-                    out::emit(&d, |d| d.text())?;
-                    return Ok(finding(d.ok()));
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = health::compact(&ops, &cluster, disk, dry_run).await?;
+                    out::emit(&a, |a| a.text())?;
                 }
             }
         }
