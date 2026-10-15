@@ -22,6 +22,10 @@ struct Dav {
     files: BTreeMap<String, Vec<u8>>,
     dirs: std::collections::BTreeSet<String>,
     ignore_range: bool,
+    /// Every request is answered with this status (a target that is down or full).
+    refuse: Option<u16>,
+    /// Every request waits this long first (a slow target).
+    delay_ms: u64,
 }
 
 type Shared = Arc<Mutex<Dav>>;
@@ -43,6 +47,10 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
         .and_then(|v| v.to_str().ok())
         .map(String::from);
     let body = req.into_body().collect().await.unwrap().to_bytes();
+    let delay = dav.lock().unwrap().delay_ms;
+    if delay > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
     let mut d = dav.lock().unwrap();
     let reply = |st: StatusCode, b: Vec<u8>| {
         Ok(Response::builder()
@@ -50,6 +58,9 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
             .body(Full::new(Bytes::from(b)))
             .unwrap())
     };
+    if let Some(code) = d.refuse {
+        return reply(StatusCode::from_u16(code).unwrap(), vec![]);
+    }
     match method.as_str() {
         "PUT" => {
             let par = parent(&path);
@@ -455,4 +466,51 @@ fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
         .map(|s| (s.key, s.version))
         .collect();
     assert_eq!(keep, vec![("a".to_string(), 3), ("c".to_string(), 5)]);
+}
+
+/// While the target refuses every request, the reported lag grows from the copier's last
+/// success, not only from the versions written since: a full or dead target pages even when
+/// nothing new was written. A copier that never succeeded counts from its start.
+#[tokio::test]
+async fn a_target_that_refuses_everything_shows_a_lag_from_the_last_success() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a", b"one", 100);
+    let mut st = CopyState::default();
+    step(&src, &c, &mut st, 50, 200).await.unwrap();
+    assert_eq!((st.lag_secs, st.updated_at), (0, 200));
+    dav.lock().unwrap().refuse = Some(507);
+    assert!(step(&src, &c, &mut st, 50, 1_000).await.is_err());
+    assert_eq!(st.lag_secs, 800, "nothing new pending: the age of the last success");
+    src.put("b", b"two", 300);
+    assert!(step(&src, &c, &mut st, 50, 2_000).await.is_err());
+    assert_eq!(st.lag_secs, 1_800);
+    assert!(st.last_error.is_some());
+    let mut fresh = CopyState::default();
+    assert!(step(&src, &c, &mut fresh, 1_500, 2_000).await.is_err());
+    assert_eq!(fresh.lag_secs, 500, "never copied: the age of the copier's start");
+    dav.lock().unwrap().refuse = None;
+    step(&src, &c, &mut st, 50, 2_100).await.unwrap();
+    assert_eq!((st.lag_secs, st.last_error.clone()), (0, None));
+}
+
+/// A round over a slow target stops after its time and says there is more, so the lag and the
+/// cursor are published while the backlog is worked off instead of after it.
+#[tokio::test]
+async fn a_round_over_a_slow_target_stops_after_its_time() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    for i in 0..6 {
+        src.put(&format!("k{i}"), b"bytes", 100 + i);
+    }
+    dav.lock().unwrap().delay_ms = 150;
+    let mut st = CopyState::default();
+    let done = round_within(&src, &c, &mut st, 1_000, std::time::Duration::from_millis(500))
+        .await
+        .unwrap();
+    assert!(done.more, "{done:?}");
+    assert!(done.objects < 6, "{done:?}");
+    assert!(st.lag_secs > 0, "the versions left are pending");
 }
