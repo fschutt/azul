@@ -905,6 +905,32 @@ node's log, then `sqld`, `lb`, `token` and `proxy` (with `--node` only that node
 
 A failed drill is a finding (exit 1).
 
+### `offsite status --node <n>`
+
+```json
+{"contract":1,"command":"offsite status","env":"dev","at":1759900000,
+ "target":"http://127.0.0.1:8797/","lag_secs":0,"last_error":null,"copied_objects":42,
+ "copied_bytes":104857600,"snapshot_index":1200,"updated_at":1759899990,
+ "restore":{"state":"done","done":40,"total":40,"bytes":104000000,"failed":[]}}
+```
+
+`lag_secs` is the age of the oldest committed version not copied yet (null: this node does not copy; only
+the leader does). `offsite repair --node <n> --bucket <b> --key <k>` answers
+`{"version":7,"chunks_fine":3,"chunks_repaired":1}`; `offsite restore --node <n> --wait` answers the
+restore's totals (a `failed` entry is a finding, exit 1).
+
+### `backup drill --from <file>`
+
+```json
+{"contract":1,"command":"backup drill","env":"dev","at":1759900000,"env":"live","made_at":1759800000,
+ "tables":[{"name":"drives","rows":104,"matches":true}],"ok":true}
+```
+
+A table whose reloaded rows do not give the digest recorded at the export is a finding (exit 1).
+`backup export [--out F] [--offsite]` answers `{"file":"turso-live-2026-10-15.azlb","tables":61,"rows":5120,
+"bytes":402113,"offsite":"https://.../backups/turso-live-2026-10-15.azlb"}`; `backup restore --from F
+--into-env E [--force]` answers `{"into_env":"drill","rows":5120,"tables":61}`.
+
 ### `node-config` (no arguments)
 
 ```json
