@@ -1,4 +1,19 @@
-//! The node's side of a data disk's life.
+//! The node's side of a data disk's life: the burn-in it starts on the operator's request, the
+//! monitoring that looks at every data disk every 10 minutes, the rows and events that reach
+//! Turso, and the steps that make a disk safe to pull.
+//!
+//! - `POST /admin/disks/burnin` ([`start_burnin`]) checks a disk the way only the node can (the
+//!   map's state for it, the live data on it, admission by init's SMART reading, the operator's
+//!   confirmation naming the disk), wipes what the stores left on it and starts the run
+//!   (`s3d::burnin`).
+//! - [`run`] resumes burn-ins a restart cut off, samples every disk (SMART from init, the kernel's
+//!   I/O errors, read times against the sibling disks), applies the rules of
+//!   `azlin_proto::disklife::monitor`, turns every change into an event, writes the signed
+//!   `disk_states` row, uploads the burn-in records that wait on the disks, rechecks the shard
+//!   store's burn-in gate, and unmounts a disk that is out and empty so it can be pulled.
+//!
+//! The node never changes the signed map: a suspect disk's lower weight and a drain are advice
+//! that `azctl map plan` and the liveness overlay act on.
 #![cfg_attr(
     not(test),
     deny(
@@ -12,18 +27,36 @@
     )
 )]
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use azlin_proto::disklife::burnin::Progress;
-use azlin_proto::disklife::health::DiskHealth;
-use azlin_proto::disklife::monitor::{Level, Sample};
-use azlin_proto::disklife::{Lifecycle, SignedRow};
+use azlin_proto::args;
+use azlin_proto::disklife::burnin::{may_start, Progress, StartFacts};
+use azlin_proto::disklife::health::{admit_on_node, DiskHealth};
+use azlin_proto::disklife::monitor::{self, assess, Faults, Level, Limits, Sample};
+use azlin_proto::disklife::{lifecycle, DiskRow, LifeFacts, Lifecycle, SignedRow};
 use azlin_proto::hrana::Stmt;
-use azlin_proto::inventory::InvDisk;
+use azlin_proto::inventory::{BurnInResult, InvDisk};
 use azlin_proto::placement::{ClusterMap, DiskState};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-use super::burnin::RunRecord;
+use super::burnin::{self, BurnInDisk, RunRecord};
+use super::health::HealthFiles;
+use super::Node;
+use crate::util::{now, safe_fs};
+
+/// How often every disk is looked at on the image, and in process mode.
+const LOOK_SECS: u64 = 600;
+const LOOK_SECS_PROCESS: u64 = 60;
+/// A disk's row is written when it changes, and at least this often.
+const ROW_SECS: i64 = 3600;
+/// The history and totals of a disk, kept on the disk itself.
+const HISTORY_FILE: &str = "disklife.json";
+const HISTORY_MAX_BYTES: u64 = 1 << 20;
 
 /// One data disk of this node, as a burn-in and the monitoring need it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +76,19 @@ pub struct DataDisk {
     pub slot: String,
 }
 
+impl DataDisk {
+    pub fn burnin_disk(&self) -> BurnInDisk {
+        BurnInDisk {
+            label: self.label.clone(),
+            dir: self.dir.clone(),
+            serial: self.serial.clone(),
+            tag: self.tag.clone(),
+            model: self.inv.model.clone(),
+            capacity_bytes: self.inv.size_bytes,
+        }
+    }
+}
+
 /// `POST /admin/disks/burnin`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct BurnInRequest {
@@ -59,15 +105,20 @@ pub struct BurnInRequest {
 
 /// Which disk a request names: its label, its tag, its serial or its kernel name.
 pub fn pick<'a>(disks: &'a [DataDisk], name: &str) -> Option<&'a DataDisk> {
-    let _ = (disks, name);
-    None
+    let n = name.trim();
+    if n.is_empty() {
+        return None;
+    }
+    disks
+        .iter()
+        .find(|d| d.label == n || d.tag == n || d.serial.trim() == n || d.dev == n)
 }
 
 /// The operator confirmed the wipe of this disk: `wipe` set and `confirm` its serial or tag (not
 /// its label, which another disk takes after a swap).
 pub fn confirmed(req: &BurnInRequest, d: &DataDisk) -> bool {
-    let _ = (req, d);
-    false
+    let c = req.confirm.trim();
+    req.wipe && !c.is_empty() && (c == d.serial.trim() || c == d.tag)
 }
 
 /// `/sys/block/<dev>/stat`: reads completed and the milliseconds spent reading.
@@ -78,36 +129,54 @@ pub struct BlockStat {
 }
 
 impl BlockStat {
+    /// Fields 1 (reads completed) and 4 (milliseconds spent reading) of the kernel's line.
     pub fn parse(text: &str) -> Option<BlockStat> {
-        let _ = text;
-        None
+        let mut f = text.split_whitespace();
+        let reads = f.next()?.parse().ok()?;
+        let _merged = f.next()?;
+        let _sectors = f.next()?;
+        let read_ms = f.next()?.parse().ok()?;
+        Some(BlockStat { reads, read_ms })
     }
 }
 
 /// The mean time of a read between two looks; None without reads, or when the counters went
 /// back (a disk plugged in again).
 pub fn read_ms(prev: BlockStat, now: BlockStat) -> Option<u32> {
-    let _ = (prev, now);
-    None
+    let reads = now.reads.checked_sub(prev.reads).filter(|r| *r > 0)?;
+    let ms = now.read_ms.checked_sub(prev.read_ms)?;
+    u32::try_from(ms / reads).ok()
 }
 
 /// A kernel counter file (`ioerr_cnt` is hex, `0x1a`).
 pub fn parse_counter(text: &str) -> Option<u64> {
-    let _ = text;
-    None
+    let t = text.trim();
+    match t.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => t.parse().ok(),
+    }
 }
 
 /// The bay of a disk: the enclosure's name of its slot (an `enclosure_device:<name>` entry in
 /// its sysfs device directory), else its SCSI address; empty when neither is known.
 pub fn slot_of(entries: &[String], scsi_address: Option<&str>) -> String {
-    let _ = (entries, scsi_address);
-    String::new()
+    if let Some(name) = entries
+        .iter()
+        .find_map(|e| e.strip_prefix("enclosure_device:"))
+    {
+        return name.to_string();
+    }
+    scsi_address
+        .map(|a| format!("SCSI {a}"))
+        .unwrap_or_default()
 }
 
 /// The map's id and state of the disk `tag` of this server.
 pub fn map_disk(map: Option<&ClusterMap>, node_id: u64, tag: &str) -> Option<(u32, DiskState)> {
-    let _ = (map, node_id, tag);
-    None
+    map?.disks
+        .iter()
+        .find(|k| k.tag == tag && u64::from(k.server) == node_id)
+        .map(|k| (k.id, k.state))
 }
 
 /// The sample of one look at a disk: the reading's counters, the running I/O error total
@@ -121,10 +190,27 @@ pub fn sample(
     read_ms: Option<u32>,
     siblings_read_ms: Option<u32>,
 ) -> Sample {
-    let _ = (health, prev, io_raw, scrub_bad, read_ms, siblings_read_ms);
+    let h = health.filter(|h| h.smart.readable);
+    let (total, last_raw) = prev
+        .map(|p| (p.io_errors, p.io_errors_raw))
+        .unwrap_or((0, 0));
+    let (io_errors, io_errors_raw) = match io_raw {
+        Some(raw) => (monitor::advance(total, last_raw, raw), raw),
+        None => (total, last_raw),
+    };
     Sample {
         at,
-        ..Sample::default()
+        reallocated: h.and_then(|h| h.smart.reallocated),
+        pending: h.and_then(|h| h.smart.pending),
+        offline_uncorrectable: h.and_then(|h| h.smart.offline_uncorrectable),
+        io_errors,
+        io_errors_raw,
+        scrub_bad,
+        read_ms,
+        siblings_read_ms,
+        temp_c: h.and_then(|h| h.smart.temp_c),
+        power_on_hours: h.and_then(|h| h.smart.power_on_hours),
+        smart_failed: h.is_some_and(|h| h.smart.passed == Some(false) || h.predicts_failure),
     }
 }
 
@@ -146,27 +232,811 @@ pub fn transitions(
     new: &Seen,
     reasons: &[String],
 ) -> Vec<(log::Level, String)> {
-    let _ = (label, tag, slot, old, new, reasons);
-    Vec::new()
+    let name = if slot.is_empty() {
+        format!("{label}, disk {tag}")
+    } else {
+        format!("{label} in {slot}, disk {tag}")
+    };
+    let why = if reasons.is_empty() {
+        "no reason given".to_string()
+    } else {
+        reasons.join("; ")
+    };
+    let mut out = Vec::new();
+    let Some(o) = old else {
+        out.push((
+            log::Level::Info,
+            format!("{name}: {}", new.lifecycle.as_str()),
+        ));
+        return out;
+    };
+    let mut level_said = false;
+    if o.lifecycle != new.lifecycle {
+        out.push(match new.lifecycle {
+            Lifecycle::SafeToRemove => {
+                (
+                    log::Level::Warn,
+                    format!(
+                    "{name}: safe to remove ({}): it is out of the map and nothing on it is needed",
+                    if slot.is_empty() { "the bay is unknown" } else { slot }
+                ),
+                )
+            }
+            Lifecycle::DrainAdvised => {
+                level_said = true;
+                (log::Level::Error, format!("{name}: should drain: {why}"))
+            }
+            Lifecycle::Suspect => {
+                level_said = true;
+                (
+                    log::Level::Warn,
+                    format!("{name}: suspect, the next map should lower its weight: {why}"),
+                )
+            }
+            l => (
+                log::Level::Info,
+                format!("{name}: {} (was {})", l.as_str(), o.lifecycle.as_str()),
+            ),
+        });
+    }
+    if o.level != new.level && !level_said {
+        out.push(match new.level {
+            Level::Suspect if new.level > o.level => {
+                (log::Level::Warn, format!("{name}: suspect: {why}"))
+            }
+            Level::Drain if new.level > o.level => {
+                (log::Level::Error, format!("{name}: should drain: {why}"))
+            }
+            Level::OutNow => (log::Level::Error, format!("{name}: out now: {why}")),
+            l => (
+                log::Level::Info,
+                format!("{name}: its health is {} again", l.as_str()),
+            ),
+        });
+    }
+    if new.hot && !o.hot {
+        out.push((
+            log::Level::Warn,
+            format!("{name}: hotter than 55 C (a fan or a hot rack?)"),
+        ));
+    }
+    out
 }
 
 /// The `disk_states` upsert of a signed row.
 pub fn disk_state_stmt(r: &SignedRow) -> Stmt {
-    let _ = r;
-    Stmt::new("", vec![])
+    Stmt::new(
+        "insert into disk_states (node_id, disk_tag, lifecycle, updated_at, body, sig) values (?, ?, ?, ?, ?, ?) on conflict(node_id, disk_tag) do update set lifecycle = excluded.lifecycle, updated_at = excluded.updated_at, body = excluded.body, sig = excluded.sig",
+        args![
+            r.node_id,
+            r.tag.as_str(),
+            r.lifecycle.as_str(),
+            r.updated_at,
+            r.body.as_str(),
+            r.sig.as_str()
+        ],
+    )
 }
 
 /// The `burnin_records` insert of a waiting record, its body sealed to the operator's inventory
 /// key; a record Turso has already is left alone.
 pub fn burnin_record_stmt(r: &RunRecord, body_sealed: &str) -> Stmt {
-    let _ = (r, body_sealed);
-    Stmt::new("", vec![])
+    let rec = &r.record;
+    let result = match rec.result {
+        BurnInResult::Passed => "passed",
+        BurnInResult::Failed => "failed",
+        BurnInResult::Aborted => "aborted",
+    };
+    Stmt::new(
+        "insert into burnin_records (run_id, node_id, disk_tag, result, started_at, finished_at, body_sealed, sig) values (?, ?, ?, ?, ?, ?, ?, ?) on conflict(run_id) do nothing",
+        args![
+            rec.run_id.as_str(),
+            rec.node_id,
+            rec.tag.as_str(),
+            result,
+            rec.started_at,
+            rec.finished_at,
+            body_sealed,
+            r.sig.as_str()
+        ],
+    )
 }
 
 /// A run's progress as the admin endpoint and `azctl disk status` show it.
 pub fn progress_json(p: &Progress) -> serde_json::Value {
-    let _ = p;
-    serde_json::Value::Null
+    let permille = p.total_permille();
+    let elapsed = p.updated_at.saturating_sub(p.started_at).max(0);
+    let eta = (permille > 0 && permille < 1000 && p.result.is_none())
+        .then(|| elapsed.saturating_mul(i64::from(1000 - permille)) / i64::from(permille));
+    json!({
+        "run_id": p.run_id,
+        "label": p.label,
+        "tag": p.tag,
+        "phase": p.phase.as_str(),
+        "phase_permille": p.phase_permille,
+        "permille": permille,
+        "started_at": p.started_at,
+        "updated_at": p.updated_at,
+        "eta_secs": eta,
+        "target": p.target,
+        "written": p.written,
+        "verified": p.verified,
+        "mismatches": p.mismatches,
+        "read_errors": p.read_errors,
+        "write_errors": p.write_errors,
+        "slow_reads": p.slow_reads,
+        "max_read_ms": p.max_read_ms,
+        "write_mbps": p.write_mbps,
+        "read_mbps": p.read_mbps,
+        "short_test": p.short_test,
+        "long_test": p.long_test,
+        "result": p.result,
+        "reason": p.reason,
+    })
+}
+
+// ---- the node ----------------------------------------------------------------------------------
+
+/// What the node keeps about one disk between looks.
+#[derive(Debug, Default)]
+struct Watch {
+    /// A week of samples, oldest first (also on the disk, [`HISTORY_FILE`]).
+    history: Vec<Sample>,
+    /// The kernel's block counters at the last look.
+    stat: Option<BlockStat>,
+    /// What the last look said, for the events.
+    seen: Option<Seen>,
+    /// The row written last and when.
+    row: Option<DiskRow>,
+    row_written_at: i64,
+    /// Needles the deep scrub found bad (`note_scrub_bad`), a running total.
+    scrub_bad: u64,
+    /// The disk was asked to be unmounted for pulling.
+    unmount_asked: bool,
+    /// The v1 store was told to write nothing there while a burn-in runs.
+    v1_paused: bool,
+    /// The shard store's last refusal of the disk, to say each change once.
+    gate: Option<String>,
+    /// The history was read from the disk.
+    loaded: bool,
+}
+
+/// What a disk keeps about itself in [`HISTORY_FILE`].
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct HistoryFile {
+    v: u32,
+    history: Vec<Sample>,
+    scrub_bad: u64,
+}
+
+/// The node's lifecycle state of its data disks.
+#[derive(Default)]
+pub struct DiskLife {
+    /// By label.
+    watch: Mutex<BTreeMap<String, Watch>>,
+}
+
+impl DiskLife {
+    /// The deep scrub found `n` bad needles on the disk `label` (one of the five drain
+    /// counters).
+    pub fn note_scrub_bad(&self, label: &str, n: u64) {
+        let mut w = self.watch.lock().unwrap_or_else(|p| p.into_inner());
+        let e = w.entry(label.to_string()).or_default();
+        e.scrub_bad = e.scrub_bad.saturating_add(n);
+    }
+
+    /// The rows of the last look.
+    pub fn rows(&self) -> Vec<DiskRow> {
+        self.watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter_map(|w| w.row.clone())
+            .collect()
+    }
+}
+
+/// Whether this node runs outside the image (its "disks" are directories). The same test as the
+/// hardware report's, so both name the disks alike.
+fn process_mode() -> bool {
+    super::upgrade::image_target().is_none()
+}
+
+/// The bay of the disk `dev`, from sysfs.
+fn slot_for(dev: &str) -> String {
+    let base = format!("/sys/block/{dev}/device");
+    let entries: Vec<String> = std::fs::read_dir(&base)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let address = std::fs::read_link(&base)
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    slot_of(&entries, address.as_deref())
+}
+
+/// The node's data disks with their identities (sysfs reads: call off the async threads).
+pub fn data_disks(node: &Node) -> Vec<DataDisk> {
+    let process = process_mode();
+    node.store
+        .disks()
+        .iter()
+        .filter_map(|d| {
+            let (inv, serial) =
+                super::inventory::data_disk(&node.cfg.seed, &d.dir, &d.label, process)?;
+            // without a serial the tag stands for the kernel's name, as in the hardware report
+            let serial = serial.unwrap_or_else(|| inv.dev.clone());
+            let slot = if process {
+                String::new()
+            } else {
+                slot_for(&inv.dev)
+            };
+            Some(DataDisk {
+                label: d.label.clone(),
+                dir: d.dir.clone(),
+                dev: inv.dev.clone(),
+                serial,
+                tag: inv.tag.clone(),
+                inv,
+                slot,
+            })
+        })
+        .collect()
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::error!(target: "azlin::disk", "a disk task panicked: {e}");
+            None
+        }
+    }
+}
+
+/// The map's id and state of `tag` in the map this node holds.
+fn in_map(node: &Node, tag: &str) -> Option<(u32, DiskState)> {
+    let current = node.control.map().and_then(|m| m.current());
+    map_disk(current.as_ref().map(|c| &c.map), node.node_id, tag)
+}
+
+/// Bytes of live data on the disk: v1 pieces, plus the shards the shard store holds there when it
+/// has the disk open. A disk the map does not place (out, or not listed) holds no shard the
+/// cluster counts on. An index that cannot be read counts as not empty.
+async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
+    let dir = d.dir.clone();
+    let v1 = blocking(move || {
+        super::store::dir_size(&dir.join("volumes"))
+            .saturating_add(super::store::dir_size(&dir.join("cold")))
+    })
+    .await
+    .unwrap_or(1);
+    let v2 = match (node.shards.get(), map) {
+        (Some(svc), Some((id, _))) if svc.store.has_disk(id) => {
+            svc.store.live_bytes(id).await.unwrap_or_else(|e| {
+                log::warn!(target: "azlin::disk", "{}: the live shards cannot be counted ({e})", d.label);
+                1
+            })
+        }
+        _ => 0,
+    };
+    v1.saturating_add(v2)
+}
+
+/// `POST /admin/disks/burnin`: the checks, the wipe, the start. Errors are (HTTP status, why).
+pub async fn start_burnin(
+    node: &Arc<Node>,
+    body: &[u8],
+) -> Result<serde_json::Value, (u16, String)> {
+    let req: BurnInRequest =
+        serde_json::from_slice(body).map_err(|e| (400, format!("the request: {e}")))?;
+    let n = node.clone();
+    let disks = blocking(move || data_disks(&n))
+        .await
+        .ok_or((500, "the disks could not be listed".to_string()))?;
+    let d = pick(&disks, &req.disk)
+        .ok_or((404, format!("no data disk {:?} on this node", req.disk)))?
+        .clone();
+    let map = in_map(node, &d.tag);
+    let health = HealthFiles::detect().read(&d.dir).ok().flatten();
+    let facts = StartFacts {
+        map_state: map.map(|m| m.1),
+        live: live_bytes(node, &d, map).await,
+        confirmed: confirmed(&req, &d),
+        running: node.burnins.running(&d.label),
+        admission: admit_on_node(&d.inv, health.as_ref(), node.burnins.process_mode()),
+    };
+    may_start(&facts).map_err(|r| (409, r.to_string()))?;
+    let n = node.clone();
+    let d2 = d.clone();
+    blocking(move || wipe(&n, &d2, map))
+        .await
+        .ok_or((500, "the wipe did not run".to_string()))?
+        .map_err(|e| (500, e))?;
+    let run_id = node.burnins.start(d.burnin_disk()).map_err(|e| (409, e))?;
+    super::status::status_event(
+        "burnin",
+        format!(
+            "{} (disk {}): burn-in {run_id} requested; the operator confirmed the wipe",
+            d.label, d.tag
+        ),
+    );
+    Ok(json!({ "run_id": run_id, "label": d.label, "tag": d.tag, "slot": d.slot }))
+}
+
+/// What the stores left on a disk that is about to be burned in: the shard store closes it and
+/// its (empty) shard directory goes (volumes, index, map id); the v1 store writes nothing there
+/// while the run goes on.
+fn wipe(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> Result<(), String> {
+    if let (Some(svc), Some((id, _))) = (node.shards.get(), map) {
+        svc.store.close(id);
+    }
+    let shards = super::store::shard::volume::shard_dir(&d.dir);
+    match std::fs::remove_dir_all(&shards) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{}: {e}", shards.display())),
+    }
+    if let Some(v1) = node.store.disk(&d.label) {
+        v1.evacuating.store(true, Ordering::Relaxed);
+        node.disklife
+            .watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(d.label.clone())
+            .or_default()
+            .v1_paused = true;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+struct AbortRequest {
+    disk: String,
+}
+
+/// `POST /admin/disks/burnin-abort`.
+pub async fn abort_burnin(
+    node: &Arc<Node>,
+    body: &[u8],
+) -> Result<serde_json::Value, (u16, String)> {
+    let req: AbortRequest =
+        serde_json::from_slice(body).map_err(|e| (400, format!("the request: {e}")))?;
+    let n = node.clone();
+    let disks = blocking(move || data_disks(&n))
+        .await
+        .ok_or((500, "the disks could not be listed".to_string()))?;
+    let d = pick(&disks, &req.disk).ok_or((404, format!("no data disk {:?}", req.disk)))?;
+    if !node.burnins.abort(&d.label) {
+        return Err((409, format!("no burn-in runs on {}", d.label)));
+    }
+    Ok(json!({ "aborting": d.label }))
+}
+
+/// `GET /admin/disks/life`: the rows of the last look and every burn-in.
+pub fn status_json(node: &Node) -> serde_json::Value {
+    let runs: Vec<serde_json::Value> = node.burnins.all().iter().map(progress_json).collect();
+    json!({ "disks": node.disklife.rows(), "burnins": runs })
+}
+
+/// Resumes cut-off burn-ins, then looks at every disk on a fixed beat.
+pub async fn run(node: Arc<Node>) {
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    let n = node.clone();
+    if let Some(disks) = blocking(move || data_disks(&n)).await {
+        for d in disks {
+            let b = node.burnins.clone();
+            let label = d.label.clone();
+            if let Some(Some(id)) = blocking(move || b.resume(d.burnin_disk())).await {
+                log::info!(target: "azlin::burnin", "{label}: burn-in {id} resumed");
+            }
+        }
+    }
+    let every = if process_mode() {
+        LOOK_SECS_PROCESS
+    } else {
+        LOOK_SECS
+    };
+    loop {
+        let n = node.clone();
+        if let Some(disks) = blocking(move || data_disks(&n)).await {
+            look(&node, &disks).await;
+            upload_records(&node, &disks).await;
+        }
+        tokio::time::sleep(Duration::from_secs(every)).await;
+    }
+}
+
+/// What one look reads from a disk (blocking).
+struct Raw {
+    health: Option<DiskHealth>,
+    io_raw: Option<u64>,
+    stat: Option<BlockStat>,
+    vanished: bool,
+    marker: Option<String>,
+}
+
+fn read_raw(node_id: u64, sign_pubkey: &str, d: &DataDisk, process: bool) -> Raw {
+    let health = match HealthFiles::detect().read(&d.dir) {
+        Ok(h) => h,
+        Err(e) => {
+            log::warn!(target: "azlin::disk", "{}: {e}", d.label);
+            None
+        }
+    };
+    let sysfs = |f: &str| std::fs::read_to_string(format!("/sys/block/{}/{f}", d.dev)).ok();
+    let (io_raw, stat, vanished) = if process {
+        (None, None, !d.dir.is_dir())
+    } else {
+        (
+            sysfs("device/ioerr_cnt").and_then(|t| parse_counter(&t)),
+            sysfs("stat").and_then(|t| BlockStat::parse(&t)),
+            !Path::new(&format!("/sys/block/{}", d.dev)).exists(),
+        )
+    };
+    Raw {
+        health,
+        io_raw,
+        stat,
+        vanished,
+        marker: burnin::marker_refusal(&d.dir, node_id, &d.tag, sign_pubkey),
+    }
+}
+
+fn load_history(dir: &Path) -> HistoryFile {
+    let path = dir.join(HISTORY_FILE);
+    match safe_fs::read_regular(&path, HISTORY_MAX_BYTES) {
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+            log::warn!(target: "azlin::disk", "{}: {e}; the history starts over", path.display());
+            HistoryFile::default()
+        }),
+        Err(_) => HistoryFile::default(),
+    }
+}
+
+fn save_history(dir: &Path, f: &HistoryFile) {
+    let path = dir.join(HISTORY_FILE);
+    let res = serde_json::to_vec(f)
+        .map_err(std::io::Error::other)
+        .and_then(|b| safe_fs::write_atomic(&path, &b));
+    if let Err(e) = res {
+        log::warn!(target: "azlin::disk", "{}: {e}", path.display());
+    }
+}
+
+/// One look at every disk: samples, verdicts, events, rows, the gate, the unmount of a disk to
+/// pull.
+async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
+    let process = process_mode();
+    let sign_pubkey = node.cfg.seed.public_keys().0;
+    // a disk's history is read from it once, at its first look
+    let unloaded: Vec<bool> = {
+        let w = node
+            .disklife
+            .watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        disks
+            .iter()
+            .map(|d| !w.get(&d.label).is_some_and(|x| x.loaded))
+            .collect()
+    };
+    let (node_id, pk, list) = (node.node_id, sign_pubkey, disks.to_vec());
+    let Some(raws) = blocking(move || {
+        list.iter()
+            .zip(unloaded)
+            .map(|(d, load)| {
+                let file = if load {
+                    load_history(&d.dir)
+                } else {
+                    HistoryFile::default()
+                };
+                (read_raw(node_id, &pk, d, process), file)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    else {
+        return;
+    };
+    // the read times first: each disk is compared with the median of the others
+    let times: Vec<Option<u32>> = {
+        let w = node
+            .disklife
+            .watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        disks
+            .iter()
+            .zip(raws.iter())
+            .map(
+                |(d, (r, _))| match (w.get(&d.label).and_then(|x| x.stat), r.stat) {
+                    (Some(prev), Some(now)) => read_ms(prev, now),
+                    _ => None,
+                },
+            )
+            .collect()
+    };
+    let shard_stats = node
+        .shards
+        .get()
+        .map(|s| s.store.stats())
+        .unwrap_or_default();
+    let mut stmts = Vec::new();
+    let t = now();
+    for (i, (d, (raw, file))) in disks.iter().zip(raws).enumerate() {
+        let own = times.get(i).copied().flatten();
+        let others: Vec<u32> = times
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .filter_map(|(_, x)| *x)
+            .collect();
+        let siblings = azlin_proto::disklife::burnin::median(&others);
+        let map = in_map(node, &d.tag);
+        let live = live_bytes(node, d, map).await;
+        let running = node.burnins.running(&d.label);
+        let last_run = node.burnins.progress(&d.label);
+        let write_failed = node
+            .store
+            .disk(&d.label)
+            .is_some_and(|v1| v1.failed.load(Ordering::Relaxed))
+            || map.is_some_and(|(id, _)| shard_stats.iter().any(|s| s.disk == id && s.failed));
+        // the gate of an open shard disk follows its marker
+        let gate = match (node.shards.get(), map) {
+            (Some(svc), Some((id, _))) if svc.store.has_disk(id) => svc.store.recheck_burnin(id),
+            _ => raw.marker.clone(),
+        };
+        let mut events: Vec<(log::Level, String)> = Vec::new();
+        let row = {
+            let mut w = node
+                .disklife
+                .watch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let e = w.entry(d.label.clone()).or_default();
+            if !e.loaded {
+                e.loaded = true;
+                if e.history.is_empty() {
+                    e.history = file.history;
+                }
+                e.scrub_bad = e.scrub_bad.max(file.scrub_bad);
+            }
+            let s = sample(
+                t,
+                raw.health.as_ref(),
+                e.history.last(),
+                raw.io_raw,
+                e.scrub_bad,
+                own,
+                siblings,
+            );
+            monitor::keep(&mut e.history, s);
+            if raw.stat.is_some() {
+                e.stat = raw.stat;
+            }
+            let a = assess(
+                &e.history,
+                &Faults {
+                    write_failed,
+                    vanished: raw.vanished,
+                    read_timeouts: 0,
+                },
+                &Limits::default(),
+            );
+            let facts = LifeFacts {
+                map_state: map.map(|m| m.1),
+                burnin_running: running,
+                burnin_failed: last_run
+                    .as_ref()
+                    .is_some_and(|p| p.result == Some(BurnInResult::Failed)),
+                marker_ok: raw.marker.is_none(),
+                level: Some(a.level),
+                live: Some(live),
+            };
+            let life = lifecycle(&facts);
+            let seen = Seen {
+                lifecycle: life,
+                level: a.level,
+                hot: a.hot,
+            };
+            events.extend(transitions(
+                &d.label,
+                &d.tag,
+                &d.slot,
+                e.seen.as_ref(),
+                &seen,
+                &a.reasons,
+            ));
+            // the map lets in a disk this node never burned in: it takes no shards
+            if map.is_some_and(|m| m.1 == DiskState::In) && gate != e.gate {
+                if let Some(why) = &gate {
+                    events.push((
+                        log::Level::Error,
+                        format!(
+                            "{} (disk {}): the map lets it in, but it takes no shards: {why}",
+                            d.label, d.tag
+                        ),
+                    ));
+                }
+            }
+            e.gate = gate;
+            e.seen = Some(seen);
+            // the v1 store gets the disk back once its burn-in ended
+            if e.v1_paused && !running {
+                if let Some(v1) = node.store.disk(&d.label) {
+                    if !d.dir.join(super::store::EVACUATING_MARKER).exists() {
+                        v1.evacuating.store(false, Ordering::Relaxed);
+                    }
+                }
+                e.v1_paused = false;
+            }
+            let row = DiskRow {
+                node_id: node.node_id,
+                tag: d.tag.clone(),
+                label: d.label.clone(),
+                dev: d.dev.clone(),
+                slot: d.slot.clone(),
+                map_disk: map.map(|m| m.0),
+                map_state: map.map(|m| m.1),
+                lifecycle: life,
+                burnin: last_run.clone(),
+                health: raw.health.clone(),
+                assessment: Some(a),
+                live: None,
+                live_bytes: Some(live),
+                updated_at: t,
+            };
+            let changed = e.row.as_ref().is_none_or(|old| {
+                old.lifecycle != row.lifecycle
+                    || old.assessment.as_ref().map(|x| x.level)
+                        != row.assessment.as_ref().map(|x| x.level)
+                    || old.map_state != row.map_state
+                    || old
+                        .burnin
+                        .as_ref()
+                        .map(|p| (p.phase, p.total_permille() / 10))
+                        != row
+                            .burnin
+                            .as_ref()
+                            .map(|p| (p.phase, p.total_permille() / 10))
+            });
+            let due = changed || t.saturating_sub(e.row_written_at) >= ROW_SECS;
+            e.row = Some(row.clone());
+            let unmount =
+                life == Lifecycle::SafeToRemove && !e.unmount_asked && !raw.vanished && live == 0;
+            if unmount {
+                e.unmount_asked = true;
+            }
+            let keep = HistoryFile {
+                v: 1,
+                history: e.history.clone(),
+                scrub_bad: e.scrub_bad,
+            };
+            (row, due, unmount, keep)
+        };
+        let (row, due, unmount, keep) = row;
+        for (level, msg) in events {
+            if level == log::Level::Info {
+                super::status::status_event("disk", msg);
+            } else {
+                crate::event!(level, "disk", "{msg}");
+            }
+        }
+        let dir = d.dir.clone();
+        if !raw.vanished {
+            blocking(move || save_history(&dir, &keep)).await;
+        }
+        if unmount {
+            prepare_pull(node, d, map);
+        }
+        if due {
+            match row.sign(&node.cfg.seed) {
+                Ok(r) => stmts.push((d.label.clone(), disk_state_stmt(&r))),
+                Err(e) => log::warn!(target: "azlin::disk", "{}: the row: {e}", d.label),
+            }
+        }
+    }
+    let Some(c) = node.control.client() else {
+        return;
+    };
+    if stmts.is_empty() {
+        return;
+    }
+    let (labels, rows): (Vec<String>, Vec<Stmt>) = stmts.into_iter().unzip();
+    match c.execute_many(&rows).await {
+        Ok(_) => {
+            let mut w = node
+                .disklife
+                .watch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for l in labels {
+                if let Some(e) = w.get_mut(&l) {
+                    e.row_written_at = t;
+                }
+            }
+        }
+        Err(e) => {
+            log::warn!(target: "azlin::disk", "disk_states: {e}; written at the next look");
+        }
+    }
+}
+
+/// A disk out of the map with nothing on it needed: the stores let go of it and init unmounts
+/// it, so it can be pulled without a dirty file system.
+fn prepare_pull(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) {
+    if let (Some(svc), Some((id, _))) = (node.shards.get(), map) {
+        svc.store.close(id);
+    }
+    node.store.remove_disk(&d.label);
+    super::disks::request_init(&format!("umount-{}", d.label));
+    super::status::status_event(
+        "disk",
+        format!(
+            "{} (disk {}): unmounted for pulling{}",
+            d.label,
+            d.tag,
+            if d.slot.is_empty() {
+                String::new()
+            } else {
+                format!(" from {}", d.slot)
+            }
+        ),
+    );
+}
+
+/// Sends the burn-in records that wait on the disks to Turso, sealed to the operator's inventory
+/// key, and removes each one Turso has.
+async fn upload_records(node: &Arc<Node>, disks: &[DataDisk]) {
+    let Some(c) = node.control.client() else {
+        return;
+    };
+    let snap = node.control.get();
+    let pk = snap.snap.config("inventory_pubkey").map(String::from);
+    for d in disks {
+        let dir = d.dir.clone();
+        let Some(pending) = blocking(move || burnin::pending_records(&dir)).await else {
+            continue;
+        };
+        for (path, rec) in pending {
+            let Some(pk) = pk.as_deref() else {
+                log::warn!(target: "azlin::burnin", "{}: burn-in record {} waits: the node knows no inventory key (node_config inventory_pubkey)", d.label, rec.record.run_id);
+                break;
+            };
+            let sealed = match serde_json::to_vec(&rec.record)
+                .map_err(|e| e.to_string())
+                .and_then(|b| azlin_proto::keys::seal_to_b64(pk, &b).map_err(|e| e.to_string()))
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    log::warn!(target: "azlin::burnin", "{}: sealing burn-in record {}: {e}", d.label, rec.record.run_id);
+                    continue;
+                }
+            };
+            match c.execute_many(&[burnin_record_stmt(&rec, &sealed)]).await {
+                Ok(_) => {
+                    if let Err(e) = std::fs::remove_file(&path) {
+                        log::warn!(target: "azlin::burnin", "{}: {e}", path.display());
+                    }
+                    super::status::status_event(
+                        "burnin",
+                        format!(
+                            "{}: burn-in record {} reached Turso",
+                            d.label, rec.record.run_id
+                        ),
+                    );
+                }
+                Err(e) => {
+                    log::warn!(target: "azlin::burnin", "burnin_records: {e}; sent again at the next look");
+                    return;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

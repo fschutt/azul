@@ -361,6 +361,18 @@ fn reply(status: StatusCode, body: String, content_type: &str) -> Response<Full<
     r
 }
 
+/// A disk request's answer: its JSON, or its status and reason.
+fn disk_answer(r: Result<serde_json::Value, (u16, String)>) -> Response<Full<Bytes>> {
+    match r {
+        Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
+        Err((code, why)) => reply(
+            StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
+            format!("{why}\n"),
+            "text/plain",
+        ),
+    }
+}
+
 async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>> {
     let path = req.uri().path().to_string();
     let method = req.method().clone();
@@ -471,6 +483,17 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             Ok(()) => reply(StatusCode::OK, "rebalancing\n".into(), "text/plain"),
             Err(e) => reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain"),
         },
+        ("GET", "/admin/disks/life") => reply(
+            StatusCode::OK,
+            super::disklife::status_json(&node).to_string(),
+            "application/json",
+        ),
+        ("POST", "/admin/disks/burnin") => {
+            disk_answer(super::disklife::start_burnin(&node, &body).await)
+        }
+        ("POST", "/admin/disks/burnin-abort") => {
+            disk_answer(super::disklife::abort_burnin(&node, &body).await)
+        }
         ("POST", "/admin/disks/rescan") => {
             let added = super::disks::rescan(&node).await;
             reply(

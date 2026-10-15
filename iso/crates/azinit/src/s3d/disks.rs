@@ -411,7 +411,7 @@ pub async fn rescan(node: &Node) -> Vec<String> {
 
 /// Asks init for `what` (`rescan`, `umount-<label>`) by creating a file of that name. s3d cannot
 /// mount or unmount itself. In process mode there is no request directory, and nothing happens.
-fn request_init(what: &str) {
+pub(crate) fn request_init(what: &str) {
     if Path::new(REQUEST_DIR).is_dir() {
         if let Err(e) = std::fs::write(Path::new(REQUEST_DIR).join(what), b"") {
             log::error!(target: "azlin::disk_request", "asking init for {what}: {e}");

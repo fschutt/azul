@@ -177,6 +177,10 @@ pub struct Node {
     /// The shard disks and the map view the shard RPCs answer with. Set once the cluster map names
     /// this server's disks; until then the shard RPCs answer 503.
     pub shards: OnceLock<Arc<cluster::shards::ShardService>>,
+    /// The data disks' burn-ins (`POST /admin/disks/burnin`), at most one per disk.
+    pub burnins: Arc<burnin::BurnIns>,
+    /// What the node watches on each data disk: the samples, the verdicts, the rows for Turso.
+    pub disklife: disklife::DiskLife,
 }
 
 impl Node {
@@ -1182,6 +1186,19 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         log::warn!("node.toml has no admin_token_sha256: the admin port refuses every request");
     }
     let admin = admin::AdminToken::new(admin_hash, persist_target(&a.node_toml));
+    let health_files = health::HealthFiles::detect();
+    let burnin_cfg = if health_files.process_mode() {
+        burnin::Config::process()
+    } else {
+        burnin::Config::image()
+    };
+    let burnins = burnin::BurnIns::new(
+        node_id,
+        cfg.seed.clone(),
+        health_files,
+        store.faults.clone(),
+        burnin_cfg,
+    );
     let node = Arc::new(Node {
         admin,
         node_id,
@@ -1216,6 +1233,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         floor_path,
         refusals: Default::default(),
         shards: OnceLock::new(),
+        burnins,
+        disklife: disklife::DiskLife::default(),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -1254,6 +1273,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(repair::audit_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
     tokio::spawn(inventory::report_loop(node.clone()));
+    // the data disks' life: cut-off burn-ins resume, every disk is watched, records reach Turso
+    tokio::spawn(disklife::run(node.clone()));
     tokio::spawn(repair::retention_loop(node.clone()));
     tokio::spawn(compaction::compaction_loop(node.clone()));
     tokio::spawn(coldexport::export_loop(node.clone()));
