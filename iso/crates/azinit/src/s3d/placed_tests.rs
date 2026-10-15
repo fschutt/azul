@@ -216,3 +216,90 @@ fn a_process_mode_disk_is_tagged_by_its_directory() {
         ))
     );
 }
+
+#[test]
+fn a_server_the_block_rows_do_not_know_is_dialed_at_its_map_address() {
+    let m = map(3);
+    assert_eq!(map_dial(&m, 3).as_deref(), Some("10.0.0.3:9001"));
+    assert_eq!(map_dial(&m, 99), None);
+}
+
+#[test]
+fn the_cluster_tls_trusts_each_map_server_with_its_own_key_at_its_address() {
+    let mut m = map(2);
+    let k = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
+    m.servers[0].sign_pubkey = azlin_proto::b64(k.verifying_key().as_bytes());
+    m.servers[1].sign_pubkey = "not a key".into();
+    let pins = map_pins(&m);
+    assert_eq!(
+        pins,
+        vec![(1, "10.0.0.1:9001".to_string(), k.verifying_key().to_bytes())],
+        "a server without a usable key is not trusted"
+    );
+}
+
+#[test]
+fn a_disk_in_maintenance_takes_no_new_shard_and_stays_in_the_placement() {
+    use azlin_proto::placement::liveness::{Liveness, Subject};
+    let m = map(1);
+    let (_d, cache) = loaded(&m);
+    let pg = pg_of(&[3u8; 16]);
+    let home = Placer::new(&m).place(pg).unwrap().disks[0];
+    cache.set_overlay(vec![(
+        Subject::Disk(home),
+        Liveness::Maintenance { until: i64::MAX },
+    )]);
+    assert!(!cache.may_hold(home, pg, 0), "no put while in maintenance");
+    let v = cache.view().unwrap();
+    assert!(v.skip().disks.contains(&home), "writers go around it");
+    assert_eq!(
+        v.check.placer().place(pg).unwrap().disks[0],
+        home,
+        "maintenance never moves data"
+    );
+}
+
+#[test]
+fn a_disk_down_with_io_errors_leaves_the_placement_at_once() {
+    use azlin_proto::placement::liveness::{Liveness, Subject};
+    let m = map(1);
+    let (_d, cache) = loaded(&m);
+    let pg = pg_of(&[3u8; 16]);
+    let home = Placer::new(&m).place(pg).unwrap().disks[0];
+    cache.set_overlay(vec![(
+        Subject::Disk(home),
+        Liveness::Down {
+            since: crate::util::now(),
+            io_errors: true,
+        },
+    )]);
+    let v = cache.view().unwrap();
+    assert_ne!(v.check.placer().place(pg).unwrap().disks[0], home);
+}
+
+#[test]
+fn the_liveness_a_server_reports_is_its_own_disks_and_the_leader_judges_the_servers() {
+    use azlin_proto::placement::liveness::{Liveness, Subject};
+    let m = map(3);
+    // server 2 reports its disks; the leader (1) judges server 3 down for an hour
+    let mine = vec![(Subject::Disk(13), Liveness::Up)];
+    assert!(own_report_ok(&m, 2, &mine));
+    let foreign = vec![(Subject::Disk(1), Liveness::Up)];
+    assert!(
+        !own_report_ok(&m, 2, &foreign),
+        "a server reports only its own disks"
+    );
+    let judged = judge_servers(&m, 1, &[(2, true), (3, false)], &BTreeMap::new(), 1000);
+    assert!(judged.contains(&(Subject::Server(2), Liveness::Up)));
+    assert!(judged.contains(&(
+        Subject::Server(3),
+        Liveness::Down {
+            since: 1000,
+            io_errors: false
+        }
+    )));
+    assert!(
+        !judged.iter().any(|(s, _)| *s == Subject::Server(1)),
+        "the leader does not judge itself"
+    );
+}

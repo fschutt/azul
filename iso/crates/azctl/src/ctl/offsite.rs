@@ -96,3 +96,25 @@ pub fn status_text(v: &Value) -> String {
         get("restore")
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_check_takes_the_copiers_lag_from_the_server_that_copies() {
+        let docs = vec![
+            json!({ "lag_secs": null }),
+            json!({ "lag_secs": 120, "updated_at": 1000 }),
+            json!({ "error": "unreachable" }),
+        ];
+        assert_eq!(lag_of(&docs), Some(120));
+        assert_eq!(
+            lag_of(&[json!({ "lag_secs": null })]),
+            None,
+            "nobody copies"
+        );
+        let two = vec![json!({ "lag_secs": 30 }), json!({ "lag_secs": 7200 })];
+        assert_eq!(lag_of(&two), Some(7200), "the worst lag counts");
+    }
+}

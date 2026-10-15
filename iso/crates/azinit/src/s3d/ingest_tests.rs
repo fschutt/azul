@@ -282,3 +282,27 @@ fn a_session_allows_the_chunks_its_declared_size_needs() {
     assert_eq!(chunk_limit(4 << 20), 1);
     assert_eq!(chunk_limit((4 << 20) + 1), 2);
 }
+
+#[tokio::test]
+async fn a_write_puts_nothing_on_a_disk_the_overlay_skips() {
+    let s = stage0();
+    let mut skip = OutSet::default();
+    skip.disks.insert(5);
+    let view = Arc::new(Placed::with_skip(map(), &OutSet::default(), skip));
+    let b = body(9 << 20);
+    let w = write_body(
+        s.shards.clone(),
+        view.clone(),
+        BUCKET,
+        NONCE,
+        3,
+        stream(&b),
+        1 << 40,
+    )
+    .await
+    .unwrap();
+    assert!(w.receipts.iter().all(|r| r.disk != 5), "disk 5 is skipped");
+    view.check
+        .commit(bucket_id(BUCKET), &w.chunks, &w.receipts)
+        .expect("saved on substitutes");
+}
