@@ -277,6 +277,32 @@ mod tests {
         assert_eq!(get("scheduler"), Some("mq-deadline"));
     }
 
+    /// A disk that died after s3d asked for its unmount can hang the call in the kernel. PID 1's
+    /// loop must go on: the wait ends after its limit and the disk stays in the list of mounts,
+    /// so a later request or the shutdown tries again.
+    #[test]
+    fn an_unmount_that_hangs_is_given_up_and_the_disk_stays_listed() {
+        fn hangs(_: &str) -> std::io::Result<()> {
+            std::thread::sleep(Duration::from_secs(30));
+            Ok(())
+        }
+        fn works(_: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+        let target = "/data/azlin-data3-test".to_string();
+        let mut mounts = vec![target.clone()];
+        let start = Instant::now();
+        unmount_evacuated(&target, &mut mounts, hangs, Duration::from_millis(300));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "waited {:?} for an unmount that never returns",
+            start.elapsed()
+        );
+        assert_eq!(mounts, vec![target.clone()], "not unmounted: still listed");
+        unmount_evacuated(&target, &mut mounts, works, Duration::from_millis(300));
+        assert!(mounts.is_empty(), "unmounted: off the list");
+    }
+
     #[test]
     fn a_device_that_never_answers_is_skipped_and_the_others_are_read() {
         let devs: Vec<String> = ["sda", "sdb", "sdc", "sdd"]
