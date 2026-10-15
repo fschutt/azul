@@ -458,17 +458,20 @@ pub fn ladder_from_prices(
 }
 
 /// `prices draft compute <name>`: the ladder function's tiers stored as a draft.
+#[allow(clippy::too_many_arguments)]
 pub async fn draft_compute(
     ctl: &Ctl,
     env: &str,
     name: &str,
     params: Option<&Path>,
+    flags: &ParamFlags,
     competitors: Option<u64>,
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
     draft_name_ok(name)?;
-    let p = load_params(params)?;
+    let mut p = load_params(params)?;
+    flags.apply(&mut p)?;
     let (c, signed) = pick_competitors(ctl, env, competitors).await?;
     let frozen = ladder::freeze(&p, &c).map_err(|e| out::err(out::REFUSED, e.to_string()))?;
     let l = ladder_from_prices(name, &frozen, &p, c.version);
@@ -506,6 +509,82 @@ pub async fn draft_compute(
     save_draft(ctl, name, &d).await?;
     a.finish(json!({ "name": name }));
     Ok(a)
+}
+
+/// The ladder function's inputs as flags (AzCtl's Compute tab), on top of the defaults or a
+/// parameters file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ParamFlags {
+    /// The fill at which the floor makes no loss, per cent.
+    pub floor_fill: Option<f64>,
+    /// The margin the floor keeps there, per cent.
+    pub floor_margin: Option<f64>,
+    /// What a stored TB costs a month, EUR.
+    pub cost_per_tb: Option<f64>,
+    /// `200GB:25,2TB:10`: the undercut up to each size, per cent.
+    pub undercut: Option<String>,
+    /// `49,99`: the cents prices end in.
+    pub endings: Option<String>,
+}
+
+fn permille(pct: f64, what: &str, max: f64) -> anyhow::Result<u32> {
+    if !pct.is_finite() || !(0.0..=max).contains(&pct) {
+        return Err(out::err(out::REFUSED, format!("{what} is 0 to {max} %")));
+    }
+    Ok((pct * 10.0).round() as u32)
+}
+
+impl ParamFlags {
+    pub fn apply(&self, p: &mut LadderParams) -> anyhow::Result<()> {
+        if let Some(v) = self.floor_fill {
+            p.fill_floor_permille = permille(v, "the floor fill", 100.0)?;
+        }
+        if let Some(v) = self.floor_margin {
+            p.floor_margin_permille = permille(v, "the floor margin", 50.0)?;
+        }
+        if let Some(v) = self.cost_per_tb {
+            if !v.is_finite() || !(0.0..=1000.0).contains(&v) {
+                return Err(out::err(
+                    out::REFUSED,
+                    "the cost per stored TB is 0 to 1000 EUR",
+                ));
+            }
+            p.cost_cents_per_tb_month = (v * 100.0).round() as u32;
+        }
+        if let Some(u) = &self.undercut {
+            let mut steps = Vec::new();
+            for part in u.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+                let (size, pct) = part.split_once(':').ok_or_else(|| {
+                    out::err(
+                        out::REFUSED,
+                        format!("{part:?}: an undercut is <tier>:<percent>"),
+                    )
+                })?;
+                let up_to_gb = ladder::parse_size(size)
+                    .ok_or_else(|| out::err(out::REFUSED, format!("{size:?} is not a size")))?;
+                let pct: f64 = pct
+                    .trim()
+                    .parse()
+                    .map_err(|_| out::err(out::REFUSED, format!("{pct:?} is not a percent")))?;
+                steps.push(ladder::UndercutStep {
+                    up_to_gb,
+                    permille: permille(pct, "an undercut", 90.0)?,
+                });
+            }
+            p.undercut = steps;
+        }
+        if let Some(e) = &self.endings {
+            let mut endings = Vec::new();
+            for part in e.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+                endings.push(part.parse::<u32>().map_err(|_| {
+                    out::err(out::REFUSED, format!("{part:?} is not a cent ending"))
+                })?);
+            }
+            p.endings = endings;
+        }
+        p.validate()
+            .map_err(|e| out::err(out::REFUSED, e.to_string()))
+    }
 }
 
 fn load_params(file: Option<&Path>) -> anyhow::Result<LadderParams> {
@@ -1402,10 +1481,12 @@ pub async fn compute(
     ctl: Option<&Ctl>,
     env: &str,
     params: Option<&Path>,
+    flags: &ParamFlags,
     competitors: Option<u64>,
     s: &ScenarioInput,
 ) -> anyhow::Result<ComputeDoc> {
-    let p = load_params(params)?;
+    let mut p = load_params(params)?;
+    flags.apply(&mut p)?;
     let (c, signed) = match ctl {
         Some(ctl) => pick_competitors(ctl, env, competitors).await?,
         None => (ladder::seed_competitors(), false),
@@ -1653,7 +1734,15 @@ pub async fn report(
     params: Option<&Path>,
     out_path: Option<&Path>,
 ) -> anyhow::Result<ReportDoc> {
-    let doc = compute(ctl, env, params, None, &ScenarioInput::default()).await?;
+    let doc = compute(
+        ctl,
+        env,
+        params,
+        &ParamFlags::default(),
+        None,
+        &ScenarioInput::default(),
+    )
+    .await?;
     let (drafts, active) = match ctl {
         Some(ctl) => {
             let d = drafts(ctl)

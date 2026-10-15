@@ -1001,6 +1001,21 @@ pub enum PricesCmd {
         /// Compute without the database (the seed competitor table).
         #[arg(long)]
         offline: bool,
+        /// The fill at which the floor makes no loss, per cent.
+        #[arg(long)]
+        floor_fill: Option<f64>,
+        /// The margin the floor keeps at that fill, per cent.
+        #[arg(long)]
+        floor_margin: Option<f64>,
+        /// What a stored TB costs a month, EUR.
+        #[arg(long)]
+        cost_per_tb: Option<f64>,
+        /// The undercut up to each size, `200GB:25,2TB:10` (per cent).
+        #[arg(long)]
+        undercut: Option<String>,
+        /// The cents prices end in, `49,99`.
+        #[arg(long)]
+        endings: Option<String>,
     },
     /// The dry run of a draft against the active version.
     Plan {
@@ -1075,6 +1090,16 @@ pub enum PriceDraftCmd {
         params: Option<std::path::PathBuf>,
         #[arg(long)]
         competitors: Option<u64>,
+        #[arg(long)]
+        floor_fill: Option<f64>,
+        #[arg(long)]
+        floor_margin: Option<f64>,
+        #[arg(long)]
+        cost_per_tb: Option<f64>,
+        #[arg(long)]
+        undercut: Option<String>,
+        #[arg(long)]
+        endings: Option<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -5284,7 +5309,19 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     yearly_permille,
                     fill_permille,
                     offline,
+                    floor_fill,
+                    floor_margin,
+                    cost_per_tb,
+                    undercut,
+                    endings,
                 } => {
+                    let flags = prices::ParamFlags {
+                        floor_fill,
+                        floor_margin,
+                        cost_per_tb,
+                        undercut,
+                        endings,
+                    };
                     let mut s = prices::ScenarioInput {
                         customers,
                         yearly_permille,
@@ -5299,8 +5336,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     } else {
                         Some(ctl_for(&cfg, &e)?)
                     };
-                    let d = prices::compute(ctl.as_ref(), &e, params.as_deref(), competitors, &s)
-                        .await?;
+                    let d = prices::compute(
+                        ctl.as_ref(),
+                        &e,
+                        params.as_deref(),
+                        &flags,
+                        competitors,
+                        &s,
+                    )
+                    .await?;
                     out::emit(&d, prices::compute_text)?;
                     return Ok(0);
                 }
@@ -5360,13 +5404,26 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         name,
                         params,
                         competitors,
+                        floor_fill,
+                        floor_margin,
+                        cost_per_tb,
+                        undercut,
+                        endings,
                         dry_run,
                     } => {
+                        let flags = prices::ParamFlags {
+                            floor_fill,
+                            floor_margin,
+                            cost_per_tb,
+                            undercut,
+                            endings,
+                        };
                         let a = prices::draft_compute(
                             &ctl,
                             &e,
                             &name,
                             params.as_deref(),
+                            &flags,
                             competitors,
                             dry_run,
                             yes,
