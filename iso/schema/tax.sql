@@ -48,10 +48,10 @@ create table if not exists tax_filings (         -- what was filed (§9), with t
   note text);
 create trigger if not exists tax_filings_no_delete before delete on tax_filings begin select raise(abort, 'tax_filings are kept for 10 years'); end;
 create table if not exists tax_settings (        -- the operator's choices the token server reads (§13)
-  key text primary key,                            -- oss_since | taxation | ustva | extension | policy:<CC>
+  key text primary key,                            -- oss_since | taxation | ustva | extension | policy:<CC> | registered:<CC>
   value text not null,
   day integer not null);                           -- when it was set
-create table if not exists books_journal (       -- the books beside the sales (FIN23): purchase invoices, their stornos and payments, manual bookings, closed years
+create table if not exists books_journal (       -- the books beside the sales: purchase invoices, their stornos and payments, manual bookings, closed years
   seq integer primary key,                         -- 1, 2, 3 ... without gaps
   day integer not null,                            -- the voucher's day
   kind text not null,                              -- invoice | storno | payment | manual | closing

@@ -207,3 +207,83 @@ fn the_uk_return_goes_to_the_mtd_api_as_its_json_body() {
          \"totalValueGoodsSuppliedExVAT\":0,\"totalAcquisitionsExVAT\":0,\"finalised\":true}"
     );
 }
+
+// ---- the table built into the crate (TAXWORLD23's research) ----
+
+fn real() -> &'static Table {
+    embedded().expect("the table built into the crate")
+}
+
+/// The `n`th sale of a day, with a checkout id of its own.
+fn sale_n(country: &str, gross: Cents, day: &str, n: usize) -> Entry {
+    let mut e = sale(country, gross, day);
+    e.checkout_id = format!("ck_{country}_{day}_{n}");
+    e
+}
+
+#[test]
+fn the_built_in_table_is_taxworld23s_and_blocks_only_sanctioned_destinations() {
+    let t = real();
+    assert_eq!(t.schema_version, 1);
+    assert_eq!(t.jurisdictions.len(), 200);
+    for code in ["RU", "BY", "KP", "UA-43", "UA-40"] {
+        assert!(sanctioned(code), "{code}");
+    }
+    // the EU Blocking Statute: no US-style embargo of Iran, Syria or Cuba
+    for code in ["IR", "SY", "CU", "US", "GB", "CN", "UA", "XX"] {
+        assert!(!sanctioned(code), "{code}");
+    }
+}
+
+#[test]
+fn a_us_state_is_safely_under_its_threshold_while_all_us_sales_together_are() {
+    let one = vec![sale("US", 1_199, "2026-06-01")];
+    let s = statuses(real(), &one, 0, &fx(), d("2026-10-15"), &[]);
+    let dc = status_of(&s, "US-DC");
+    assert_eq!(dc.level, Level::Ok);
+    assert!(dc.note.contains("at most"), "{}", dc.note);
+    assert_eq!(status_of(&s, "US").level, Level::NotTaxable);
+}
+
+#[test]
+fn a_state_is_unknown_once_the_unrecorded_us_sales_could_cross_it_and_exact_once_recorded() {
+    // 180 sales would be 90 % of the District of Columbia's 200 sales if all were there
+    let many: Vec<Entry> = (0..180)
+        .map(|n| sale_n("US", 1_199, "2026-06-01", n))
+        .collect();
+    let today = d("2026-10-15");
+    let s = statuses(real(), &many, 0, &fx(), today, &[]);
+    let dc = status_of(&s, "US-DC");
+    assert_eq!(dc.level, Level::Unknown);
+    assert!(dc.note.contains("state"), "{}", dc.note);
+    // Texas counts turnover only (USD 500,000): far off even if every sale were there
+    assert_eq!(status_of(&s, "US-TX").level, Level::Ok);
+    // the buyers' states recorded (an optional field): DC is at 90 %, Texas has none
+    let regions: BTreeMap<String, String> = many
+        .iter()
+        .map(|e| (e.checkout_id.clone(), "US-DC".to_string()))
+        .collect();
+    let s = statuses_with(real(), &many, &regions, 0, &fx(), today, &[]);
+    let dc = status_of(&s, "US-DC");
+    assert_eq!(dc.level, Level::Act);
+    assert_eq!(dc.transactions, 180);
+    assert!(alerts(&s).iter().any(|a| a.code == "US-DC"));
+    let tx = status_of(&s, "US-TX");
+    assert_eq!((tx.level, tx.transactions), (Level::Ok, 0));
+}
+
+#[test]
+fn the_checkout_evidence_beyond_the_country_is_optional_and_per_jurisdiction() {
+    let t = real();
+    let fields = |code: &str| -> Vec<&'static str> {
+        let j = t.get(code).unwrap_or_else(|| panic!("no row {code}"));
+        evidence_fields(j).into_iter().map(|f| f.field).collect()
+    };
+    assert_eq!(fields("US-TX"), vec!["region", "postal_code"]);
+    assert_eq!(fields("US-DC"), vec!["region"]);
+    assert_eq!(fields("CA-QC"), vec!["region"]);
+    // Crimea can only be refused when the region is known
+    assert_eq!(fields("UA-43"), vec!["region"]);
+    assert!(fields("US-NY").is_empty(), "not taxed: nothing to ask");
+    assert!(fields("GB").is_empty());
+}

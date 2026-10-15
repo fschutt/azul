@@ -71,3 +71,14 @@ fn every_rule_names_its_country_once_and_its_source() {
     }
     assert_eq!(rule(c("US")), None, "per state, not one rule");
 }
+
+#[test]
+fn sanctioned_destinations_are_blocked_by_default_and_embargoes_of_other_countries_are_not() {
+    for code in ["RU", "BY", "KP"] {
+        assert_eq!(default_policy(c(code)), Policy::Block, "{code}");
+    }
+    // the EU Blocking Statute: Iran, Syria and Cuba are sold to
+    for code in ["IR", "SY", "CU"] {
+        assert_eq!(default_policy(c(code)), Policy::Sell, "{code}");
+    }
+}
