@@ -60,16 +60,52 @@ fn owner<'a>(m: &ClusterMap, nodes: &'a [Node], disk: DiskId) -> anyhow::Result<
 
 /// The server that acts for `pg` while every disk is up: the server of its first position.
 pub fn acting_server(m: &ClusterMap, pg: u32) -> Option<ServerId> {
-        let _ = (m, pg);
-    None
-    }
+    let p = Placer::new(m).place(pg).ok()?;
+    let d = p.disks.first()?;
+    m.disk(*d).map(|k| k.server)
+}
 
 /// SMART warnings from the newest `disk_health` row of every disk: a failed or unhealthy disk
 /// is red, growing defects, I/O errors and heat amber.
 pub fn smart_flags(rows: &[DiskRow]) -> Vec<SmartFlag> {
-        let _ = rows;
-    Vec::new()
+    let mut out = Vec::new();
+    for r in rows {
+        let mut what = Vec::new();
+        let mut level = Level::Amber;
+        match r.state.as_str() {
+            "failed" => {
+                level = Level::Red;
+                what.push("failed (the node says so)".to_string());
+            }
+            "unhealthy" => {
+                level = Level::Red;
+                what.push("SMART overall health failed".to_string());
+            }
+            _ => {}
+        }
+        if r.pending > 0 {
+            what.push(format!("{} pending sectors", r.pending));
+        }
+        if r.reallocated > 0 {
+            what.push(format!("{} reallocated sectors", r.reallocated));
+        }
+        if r.io_errors > 0 {
+            what.push(format!("{} I/O errors", r.io_errors));
+        }
+        if r.temp_c.is_some_and(|t| t > 55) {
+            what.push(format!("{} °C", r.temp_c.unwrap_or(0)));
+        }
+        if !what.is_empty() {
+            out.push(SmartFlag {
+                node: r.node.clone(),
+                disk: r.disk.clone(),
+                level,
+                what: what.join(", "),
+            });
+        }
     }
+    out
+}
 
 /// `azctl check`'s document.
 #[derive(Debug, Clone, Serialize)]
@@ -171,9 +207,43 @@ fn verdict_word(l: Level) -> &'static str {
 }
 
 pub fn check_text(d: &CheckDoc) -> String {
-        let _ = d;
-    String::new()
+    let mut t = format!(
+        "cluster {}, map epoch {}: {}\n",
+        d.cluster,
+        d.epoch.map(|e| e.to_string()).unwrap_or_else(|| "-".into()),
+        verdict_word(d.verdict)
+    );
+    for r in &d.rows {
+        t.push_str(&format!("  [{}] {}\n", servers::mark(r.level), r.title));
+        if r.level != Level::Green {
+            t.push_str(&format!("         {}\n", r.detail));
+            if !r.fix.is_empty() {
+                t.push_str(&format!("         fix: {}\n", r.fix));
+            }
+        }
     }
+    let h = &d.histogram;
+    t.push_str(&format!(
+        "placement groups: 6/6 {}, 5/6 {}, 4/6 {}, below {}\n",
+        h.pgs[6],
+        h.pgs[5],
+        h.pgs[4],
+        h.below(4)
+    ));
+    for n in &d.nodes {
+        t.push_str(&format!(
+            "  {}: {} chunks checked, {} groups, epoch {}\n",
+            n.name,
+            n.chunks.len(),
+            n.health.acting_pgs,
+            n.epoch.map(|e| e.to_string()).unwrap_or_else(|| "-".into())
+        ));
+        for e in n.errors.iter().take(3) {
+            t.push_str(&format!("    {e}\n"));
+        }
+    }
+    t
+}
 
 /// One node in `azctl repair status`.
 #[derive(Debug, Clone, Serialize)]
@@ -250,9 +320,38 @@ pub async fn repair_status(ops: &Ops, cluster: &str) -> anyhow::Result<RepairSta
 }
 
 pub fn repair_status_text(d: &RepairStatusDoc) -> String {
-        let _ = d;
-    String::new()
+    let mut t = if d.settled {
+        format!(
+            "cluster {}: every placement group is whole and in place\n",
+            d.cluster
+        )
+    } else {
+        format!(
+            "cluster {}: {} to copy or rebuild at {}/s, done in {}\n",
+            d.cluster,
+            human_bytes(d.bytes_left),
+            human_bytes(d.rate),
+            d.eta_secs
+                .map(|s| human_secs(i64::try_from(s).unwrap_or(i64::MAX)))
+                .unwrap_or_else(|| "unknown".into())
+        )
+    };
+    for (p, n) in &d.backlog {
+        t.push_str(&format!("  {:<9} {n} groups\n", p.as_str()));
     }
+    if !d.paused.is_empty() {
+        t.push_str(&format!(
+            "  paused on {} (`azctl repair resume`)\n",
+            d.paused.join(", ")
+        ));
+    }
+    for n in &d.nodes {
+        if let Some(e) = &n.error {
+            t.push_str(&format!("  {}: no answer ({e})\n", n.name));
+        }
+    }
+    t
+}
 
 /// One node's answer to a trigger.
 #[derive(Debug, Clone, Serialize)]
