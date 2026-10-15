@@ -118,7 +118,8 @@ const W: f64 = 760.0;
 const H: f64 = 380.0;
 const LEFT: f64 = 64.0;
 const RIGHT: f64 = 150.0;
-const TOP: f64 = 44.0;
+/// Room for the title and two rows of legend.
+const TOP: f64 = 64.0;
 const BOTTOM: f64 = 48.0;
 
 fn esc(s: &str) -> String {
@@ -179,16 +180,23 @@ impl XScale {
 struct YScale {
     min: f64,
     max: f64,
+    /// A log scale (prices from 0.99 to 189: a linear one would flatten every small tier).
+    log: bool,
 }
 
 impl YScale {
     fn y(&self, v: f64) -> f64 {
         let h = H - TOP - BOTTOM;
-        let t = if self.max > self.min {
-            (v - self.min) / (self.max - self.min)
+        let (v, lo, hi) = if self.log {
+            (
+                v.max(1e-9).ln(),
+                self.min.max(1e-9).ln(),
+                self.max.max(1e-9).ln(),
+            )
         } else {
-            0.0
+            (v, self.min, self.max)
         };
+        let t = if hi > lo { (v - lo) / (hi - lo) } else { 0.0 };
         H - BOTTOM - t.clamp(0.0, 1.0) * h
     }
 }
@@ -338,26 +346,77 @@ fn y_axis(min: f64, max: f64, fmt: &dyn Fn(f64) -> String) -> (YScale, Vec<(f64,
         v += step;
         guard += 1;
     }
-    (YScale { min: lo, max: hi }, ticks)
+    (
+        YScale {
+            min: lo,
+            max: hi,
+            log: false,
+        },
+        ticks,
+    )
 }
 
-/// The legend under the title: a key per series, in its color and shape, the name in ink.
+/// A log axis over positive values: the 1-2-5 steps that fall between `min` and `max`.
+fn y_log_axis(min: f64, max: f64, fmt: &dyn Fn(f64) -> String) -> (YScale, Vec<(f64, String)>) {
+    let lo = 10f64.powf(min.max(1e-6).log10().floor());
+    let hi = 10f64.powf(max.max(lo * 10.0).log10().ceil());
+    let mut ticks = Vec::new();
+    let mut decade = lo;
+    while decade < hi * 1.5 && ticks.len() < 40 {
+        for m in [1.0, 2.0, 5.0] {
+            let v = decade * m;
+            if v >= min * 0.999 && v <= max * 1.001 {
+                ticks.push((v, fmt(v)));
+            }
+        }
+        decade *= 10.0;
+    }
+    let (min, max) = (
+        ticks.first().map_or(lo, |t| t.0.min(min)),
+        ticks.last().map_or(hi, |t| t.0.max(max)),
+    );
+    (
+        YScale {
+            min,
+            max,
+            log: true,
+        },
+        ticks,
+    )
+}
+
+/// The legend under the title: a key per series, in its color and shape, the name in ink; a
+/// second row when the first is full.
 fn legend(out: &mut String, t: &Theme, series: &[(String, Option<usize>, Shape)]) {
-    let mut x = LEFT;
+    let (mut x, mut y) = (LEFT, 34.0);
     for (name, slot, shape) in series {
+        let width = 22.0 + 6.5 * name.len() as f64;
+        if x + width > W - 8.0 && x > LEFT {
+            x = LEFT;
+            y += 16.0;
+        }
         let color = slot
             .and_then(|s| t.series.get(s).copied())
             .unwrap_or(t.muted);
-        marker(out, *shape, x + 5.0, 34.0, color, t.surface, name);
+        marker(out, *shape, x + 5.0, y, color, t.surface, name);
         let _ = write!(
             out,
-            r#"<text x="{:.1}" y="38" font-size="11" fill="{}">{}</text>"#,
+            r#"<text x="{:.1}" y="{:.1}" font-size="11" fill="{}">{}</text>"#,
             x + 14.0,
+            y + 4.0,
             t.ink2,
             esc(name)
         );
-        x += 22.0 + 6.5 * name.len() as f64;
+        x += width;
     }
+}
+
+/// Whether a direct label at (x, y) would sit on one already placed; the legend carries a
+/// series whose label is left out.
+fn collides(placed: &[(f64, f64, f64)], x: f64, y: f64, w: f64) -> bool {
+    placed
+        .iter()
+        .any(|(px, py, pw)| (y - py).abs() < 13.0 && x < px + pw && px < &(x + w))
 }
 
 fn line_chart(
@@ -367,17 +426,23 @@ fn line_chart(
     y_label: &str,
     series: &[Series],
     fmt: &dyn Fn(f64) -> String,
+    log_y: bool,
 ) -> String {
-    let max = series
-        .iter()
-        .flat_map(|s| {
+    let values = || {
+        series.iter().flat_map(|s| {
             s.line
                 .iter()
                 .map(|p| p.1)
                 .chain(s.marks.iter().map(|m| m.1))
         })
-        .fold(0.0f64, f64::max);
-    let (y, ticks) = y_axis(0.0, max * 1.08, fmt);
+    };
+    let max = values().fold(0.0f64, f64::max);
+    let min = values().filter(|v| *v > 0.0).fold(f64::MAX, f64::min);
+    let (y, ticks) = if log_y && min < f64::MAX {
+        y_log_axis(min * 0.9, max * 1.1, fmt)
+    } else {
+        y_axis(0.0, max * 1.08, fmt)
+    };
     let mut out = String::new();
     frame(
         &mut out,
@@ -433,17 +498,46 @@ fn line_chart(
         for (mx, my, tip) in &s.marks {
             marker(&mut out, s.shape, x.x(*mx), y.y(*my), color, t.surface, tip);
         }
-        // the name at the series' last mark, in ink, beside its colored mark
-        if let Some((mx, my, _)) = s.marks.last() {
-            let _ = write!(
-                out,
-                r#"<text x="{:.1}" y="{:.1}" font-size="11" fill="{}">{}</text>"#,
-                x.x(*mx) + 8.0,
-                y.y(*my) + 4.0,
-                t.ink,
-                esc(&s.name)
-            );
-        }
+    }
+    // the names at each series' last mark, in ink with a halo of the surface, over the lines: to
+    // the right of the mark, else to its left; one that would sit on another label or on a mark
+    // is left to the legend
+    let marks: Vec<(f64, f64)> = series
+        .iter()
+        .flat_map(|s| s.marks.iter().map(|(a, b, _)| (x.x(*a), y.y(*b))))
+        .collect();
+    let mut placed: Vec<(f64, f64, f64)> = Vec::new();
+    for s in series {
+        let Some((mx, my, _)) = s.marks.last() else {
+            continue;
+        };
+        let (px, py) = (x.x(*mx), y.y(*my));
+        let lw = 6.5 * s.name.len() as f64;
+        let on_mark = |lx: f64| {
+            marks.iter().any(|(ax, ay)| {
+                (ax - px).abs() > 0.5
+                    && (ay - (py - 4.0)).abs() < 9.0
+                    && *ax > lx - 6.0
+                    && *ax < lx + lw + 6.0
+            })
+        };
+        let ly = py + 4.0;
+        let right = px + 8.0;
+        let left = px - 8.0 - lw;
+        let spot = [right, left].into_iter().find(|lx| {
+            *lx >= LEFT && *lx + lw <= W - 2.0 && !collides(&placed, *lx, ly, lw) && !on_mark(*lx)
+        });
+        let Some(lx) = spot else {
+            continue;
+        };
+        placed.push((lx, ly, lw));
+        let _ = write!(
+            out,
+            r#"<text x="{lx:.1}" y="{ly:.1}" font-size="11" fill="{}" stroke="{}" stroke-width="3" paint-order="stroke">{}</text>"#,
+            t.ink,
+            t.surface,
+            esc(&s.name)
+        );
     }
     out.push_str("</svg>");
     out
@@ -468,6 +562,7 @@ fn price_series(
     period: Period,
     value: &dyn Fn(u32, f64) -> f64,
     unit: &dyn Fn(f64) -> String,
+    steps: bool,
 ) -> Vec<Series> {
     let pick = |r: &Price| match period {
         Period::Month => r.month_cents,
@@ -517,7 +612,8 @@ fn price_series(
             Some(slot) => out.push(Series {
                 name: provider.clone(),
                 slot: Some(slot),
-                draw: Draw::Step,
+                // the price a buyer of each size pays is a step; a price per TB joins the plans
+                draw: if steps { Draw::Step } else { Draw::Line },
                 shape: Shape::Circle,
                 line: points.iter().map(|(a, b, _)| (*a, *b)).collect(),
                 marks: points,
@@ -594,7 +690,13 @@ fn price_charts(
         (Period::Month, "price-month", "a month, paid monthly"),
         (Period::Year, "price-year", "a year, paid yearly"),
     ] {
-        let euros = |v: f64| format!("{:.2}", v / 100.0);
+        let euros = |v: f64| {
+            if v >= 1000.0 {
+                format!("{:.0}", v / 100.0)
+            } else {
+                format!("{:.2}", v / 100.0)
+            }
+        };
         let s = price_series(
             &doc.competitors,
             &doc.rows,
@@ -604,12 +706,13 @@ fn price_charts(
             period,
             &|_, cents| per(cents as i64, period, false),
             &|v| money(v.round() as i64),
+            true,
         );
-        let title = format!("Price against size: EUR {what}");
+        let title = format!("Price against size: EUR {what} (both axes log)");
         out.push(Chart {
             id: id.to_string(),
-            svg: line_chart(&LIGHT, &title, &x, "EUR", &s, &euros),
-            svg_dark: line_chart(&DARK, &title, &x, "EUR", &s, &euros),
+            svg: line_chart(&LIGHT, &title, &x, "EUR, log scale", &s, &euros, true),
+            svg_dark: line_chart(&DARK, &title, &x, "EUR, log scale", &s, &euros, true),
             title,
         });
     }
@@ -630,13 +733,14 @@ fn price_charts(
             period,
             &value,
             &|v| format!("{} per TB-month", money(v.round() as i64)),
+            false,
         );
         let title = format!("Price per TB-month against size, {what}");
         let euros = |v: f64| format!("{:.0}", v / 100.0);
         out.push(Chart {
             id: id.to_string(),
-            svg: line_chart(&LIGHT, &title, &x, "EUR per TB-month", &s, &euros),
-            svg_dark: line_chart(&DARK, &title, &x, "EUR per TB-month", &s, &euros),
+            svg: line_chart(&LIGHT, &title, &x, "EUR per TB-month", &s, &euros, false),
+            svg_dark: line_chart(&DARK, &title, &x, "EUR per TB-month", &s, &euros, false),
             title,
         });
     }
