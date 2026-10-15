@@ -1001,7 +1001,7 @@ pub struct StageCost {
 }
 
 /// The stages the Prices page compares.
-pub const STAGES: [StageCost; 3] = [
+pub static STAGES: [StageCost; 3] = [
     StageCost {
         stage: "0",
         label: "one server, 12 x 16 TB, with the off-site copy",
