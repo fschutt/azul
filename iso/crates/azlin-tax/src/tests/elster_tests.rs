@@ -207,3 +207,14 @@ fn the_dry_run_checks_flag_a_jump_an_undeducted_reverse_charge_and_a_period_not_
 fn xml_text_is_escaped() {
     assert_eq!(escape("a<b>&\"c'"), "a&lt;b&gt;&amp;&quot;c&apos;");
 }
+
+#[test]
+fn mein_elsters_upload_takes_the_xml_in_iso_8859_15() {
+    let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Name>Grüße € Š ✓</Name>\n";
+    let bytes = upload_bytes(xml);
+    let head = b"<?xml version=\"1.0\" encoding=\"ISO-8859-15\"?>\n<Name>Gr";
+    assert!(bytes.starts_with(head), "{bytes:?}");
+    let name: Vec<u8> = bytes[head.len() - 2..].iter().copied().take(11).collect();
+    // u-umlaut, sharp s, the euro sign and S-caron at their Latin-9 places; the check mark is '?'
+    assert_eq!(name, b"Gr\xfc\xdfe \xa4 \xa6 ?".to_vec());
+}

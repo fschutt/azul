@@ -260,6 +260,37 @@ pub fn envelope(
     ))
 }
 
+/// `xml` as Mein ELSTER's upload wants it: ISO-8859-15 (Latin-9), the declaration saying so.
+/// Latin-9 is Latin-1 with eight places changed (the euro sign among them); a character it lacks
+/// becomes `?`.
+#[must_use]
+pub fn upload_bytes(xml: &str) -> Vec<u8> {
+    let body = match xml.strip_prefix("<?xml") {
+        Some(rest) => rest.split_once("?>").map_or(rest, |(_, b)| b),
+        None => xml,
+    };
+    let mut out = b"<?xml version=\"1.0\" encoding=\"ISO-8859-15\"?>".to_vec();
+    for c in body.chars() {
+        let b = match c {
+            '\u{20ac}' => 0xa4,
+            '\u{160}' => 0xa6,
+            '\u{161}' => 0xa8,
+            '\u{17d}' => 0xb4,
+            '\u{17e}' => 0xb8,
+            '\u{152}' => 0xbc,
+            '\u{153}' => 0xbd,
+            '\u{178}' => 0xbe,
+            // the Latin-1 characters Latin-9 replaced
+            '\u{a4}' | '\u{a6}' | '\u{a8}' | '\u{b4}' | '\u{b8}' | '\u{bc}' | '\u{bd}'
+            | '\u{be}' => b'?',
+            c if (c as u32) < 0x100 => c as u32 as u8,
+            _ => b'?',
+        };
+        out.push(b);
+    }
+    out
+}
+
 /// The ZM lines as ELSTER's CSV import 3.0: the buyer's VAT ID, the sum in whole euros, `S` for
 /// a service (all our EU business sales are services).
 pub fn zm_csv(lines: &[ZmLine]) -> Result<String, String> {

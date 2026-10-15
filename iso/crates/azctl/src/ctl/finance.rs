@@ -1428,7 +1428,8 @@ pub async fn ustva(
         let text =
             azlin_tax::elster::ustva_xml(&doc.figures, &company, manufacturer, b.today, corrected)
                 .map_err(|e| out::err(out::REFUSED, e))?;
-        std::fs::write(path, text)?;
+        // Mein ELSTER's upload takes ISO-8859-15; ERiC gets the UTF-8 text (`finance submit`)
+        std::fs::write(path, azlin_tax::elster::upload_bytes(&text))?;
         doc.xml_path = Some(path.to_string());
     }
     Ok(doc)
