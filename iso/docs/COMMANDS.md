@@ -1928,8 +1928,12 @@ Options:
 - `finance submit ustva <period> | ebilanz <year> [--certificate FILE] [--test] [--dry-run]`:
   ERiC's check and the signed transfer (the certificate's PIN asked at the send, never stored;
   needs the `eric` feature, the company's Hersteller-ID and ERiC itself, notes/USER-TODO.md).
-- `finance jurisdictions [--code CC] [--fx-ecb]`: an alert (register now) exits 1; `finance settings
-  --register CC:rate` then charges that VAT at checkout.
+- `finance jurisdictions [--code CC] [--fx-ecb]`: the 200 jurisdictions of the table built into
+  azlin-tax (TAX-COUNTRIES.md); an alert (register now) exits 1; `finance settings --register
+  CC:rate` then charges that tax at checkout. Checkout refuses only the sanctioned destinations
+  (Russia, Belarus, North Korea; Crimea and Sevastopol once the region is known), whatever
+  `--sell` says. `--code` lists the registration steps and the optional evidence the checkout
+  would need there (a US state, a Canadian province, a postal code for local rates).
 - `finance oss <quarter> [--csv FILE]`: the return's lines, corrections and total; `--csv` writes
   the BZSt portal's import file (exit 1 when a correction lacks the figures filed before).
 - `finance datev --from YYYY-MM-DD --to YYYY-MM-DD --out FILE`: Windows-1252, the accounts and

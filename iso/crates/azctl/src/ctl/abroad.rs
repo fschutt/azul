@@ -4,14 +4,14 @@
 //! register at checkout (`finance settings --register CC:rate`).
 //!
 //! The table is read from `finance.toml` `[jurisdictions] path`, else the one built into
-//! azlin-tax. The exchange rates are the ECB's reference rates (`--fx-ecb` fetches today's),
+//! azlin-tax (`data/jurisdictions.toml`). The exchange rates are the ECB's reference rates (`--fx-ecb` fetches today's),
 //! else `finance.toml` `[jurisdictions.fx]`.
 
 use std::collections::BTreeMap;
 
 use azlin_tax::day::Day;
 use azlin_tax::journal::Entry;
-use azlin_tax::jurisdictions::{self, Alert, Fx, Status, Table};
+use azlin_tax::jurisdictions::{self, Alert, EvidenceField, Fx, Status, Table};
 use azlin_tax::money::Cents;
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +80,8 @@ pub struct JurisdictionsDoc {
     pub code: Option<String>,
     pub checklist: Vec<String>,
     pub checkout_rate_permille: Option<u32>,
+    /// `--code`: what the checkout would need beyond the country (optional, not collected).
+    pub evidence_fields: Vec<EvidenceField>,
     pub notes: Vec<String>,
 }
 
@@ -135,13 +137,20 @@ pub fn jurisdictions_doc(
         code: picked.map(|j| j.code.clone()),
         checklist: picked.map(jurisdictions::checklist).unwrap_or_default(),
         checkout_rate_permille: picked.map(jurisdictions::checkout_rate_permille),
+        evidence_fields: picked
+            .map(jurisdictions::evidence_fields)
+            .unwrap_or_default(),
         notes: vec![
             "Checkout sells everywhere; only sanctioned destinations are blocked (the table's \
-             `blocked`). Register where an alert says so, then `finance settings --register \
-             CC:rate` makes the checkout charge that VAT."
+             `blocked`: Russia, Belarus, North Korea, Crimea, Sevastopol). Register where an \
+             alert says so, then `finance settings --register CC:rate` makes the checkout charge \
+             that tax."
                 .into(),
-            "A US state counts the sales into the state; the checkout records the country only \
-             so far, so the states stay unknown until it records the state too."
+            "A US state or a Canadian province counts the sales into it, but the checkout records \
+             the buyer's country only: a region's counter is an upper bound (all of the \
+             country's sales) until the region is recorded, an optional field the operator has \
+             not decided on (`--code` names what a jurisdiction would need). Crimea and \
+             Sevastopol can only be refused once the region is known."
                 .into(),
         ],
     }
@@ -149,19 +158,19 @@ pub fn jurisdictions_doc(
 
 /// The table: `finance.toml`'s file, else the built-in one.
 fn load_table(cfg: &JurisdictionsConfig) -> anyhow::Result<(Table, String)> {
-    let (text, source) = match (&cfg.path, jurisdictions::EMBEDDED) {
-        (Some(p), _) => (std::fs::read_to_string(p)?, p.clone()),
-        (None, Some(t)) => (t.to_string(), "built into azlin-tax".to_string()),
-        (None, None) => {
-            return Err(out::err(
-                out::NOT_CONFIGURED,
-                "no jurisdictions table: set finance.toml [jurisdictions] path to \
-                 iso/crates/azlin-tax/data/jurisdictions.toml",
-            ))
-        }
+    let Some(path) = &cfg.path else {
+        let table = jurisdictions::embedded().ok_or_else(|| {
+            out::err(
+                out::FAILED,
+                "the built-in jurisdictions table does not parse: set finance.toml \
+                 [jurisdictions] path to a table that does",
+            )
+        })?;
+        return Ok((table.clone(), "built into azlin-tax".to_string()));
     };
+    let text = std::fs::read_to_string(path)?;
     let table = jurisdictions::parse(&text).map_err(|e| out::err(out::FAILED, e))?;
-    Ok((table, source))
+    Ok((table, path.clone()))
 }
 
 /// The ECB's rates of today.
@@ -241,6 +250,9 @@ pub fn jurisdictions_text(d: &JurisdictionsDoc) -> String {
             out.push_str(&format!(
                 "  register at checkout with `finance settings --register {c}:{r}`\n"
             ));
+        }
+        for f in &d.evidence_fields {
+            out.push_str(&format!("  optional evidence {}: {}\n", f.field, f.why));
         }
     }
     for n in &d.notes {

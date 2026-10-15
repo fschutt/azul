@@ -1046,8 +1046,12 @@ around it. The export writes `bookings-Y.csv`, `assets-Y.csv`, `invoices-Y.csv` 
 0.85},"fx_source":"ecb"|"finance.toml","registered":["GB"],"statuses":[{"code","name","level":
 "not_taxable"|"blocked"|"ok"|"watch"|"act"|"over"|"register"|"registered"|"unknown","share",
 "sales_cents","transactions","counted","threshold","currency","from","to","policy","note"}],
-"alerts":[{"code","text"}],"code","checklist":[..],"checkout_rate_permille","notes":[..]}`; an alert
-exits 1.
+"alerts":[{"code","text"}],"code","checklist":[..],"checkout_rate_permille","evidence_fields":[{"field":
+"region"|"postal_code","why"}],"notes":[..]}`; an alert exits 1. The table is the one built into
+azlin-tax (`data/jurisdictions.toml`) unless `[jurisdictions] path` names another. A region (US state,
+Canadian province) whose sales' regions are not recorded counts all of its country's sales as an upper
+bound: `ok` with a note "at most ..." while that stays under half, else `unknown`.
+`evidence_fields` (with `--code`): what the checkout would need beyond the country, all optional.
 
 ---
 
