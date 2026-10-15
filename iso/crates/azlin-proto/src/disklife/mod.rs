@@ -47,7 +47,8 @@ pub enum Lifecycle {
     Serving,
     /// In the map, but a counter grew: the next map should lower its weight.
     Suspect,
-    /// In the map, and the rules say drain it: waiting for the overlay or the operator.
+    /// In the map, and the rules say drain it: the node drains it at once (its PG engine and its
+    /// writers treat it as draining); the operator's `disk state draining` makes that lasting.
     DrainAdvised,
     /// Draining in the map: its shards are being copied away.
     Draining,

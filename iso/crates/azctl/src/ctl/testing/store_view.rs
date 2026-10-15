@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use azlin_proto::disklife::DiskRow;
+use azlin_proto::disklife::{DiskRow, Lifecycle};
 use azlin_proto::pghealth::PgHealth;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -380,9 +380,12 @@ pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
             if let Some(live) = row.live {
                 d.shards = live;
             }
-            d.state = match row.map_state {
-                Some(s) => s.as_str().to_string(),
-                None => row.lifecycle.as_str().to_string(),
+            // a disk the rules say to drain is drained by the node itself while the map still
+            // has it in
+            d.state = match (row.lifecycle, row.map_state) {
+                (Lifecycle::DrainAdvised, _) => "draining".to_string(),
+                (_, Some(s)) => s.as_str().to_string(),
+                (l, None) => l.as_str().to_string(),
             };
         }
     }
