@@ -40,6 +40,8 @@ pub enum ActionKind {
     FinanceFiled,
     /// `finance post`: the paid checkouts booked into the tax journal.
     FinancePost,
+    /// `finance yearend --post --year Y`: the year's closing bookings, its figures frozen.
+    FinanceYearend,
     /// `payments cash activate <code> --received <cents>`: cash by post arrived (CONTRACT cash v1).
     CashActivate,
     /// `payments cash reject <code> --reason ..`: the customer's app shows the reason.
@@ -104,6 +106,7 @@ impl ActionKind {
             ActionKind::DevUseDefault => "dev use-default",
             ActionKind::FinanceFiled => "finance filed",
             ActionKind::FinancePost => "finance post",
+            ActionKind::FinanceYearend => "finance yearend",
             ActionKind::CashActivate => "payments cash activate",
             ActionKind::CashReject => "payments cash reject",
             ActionKind::DrivesBan => "drives ban",
@@ -676,6 +679,16 @@ pub fn drives_delete_objects(
 #[must_use]
 pub fn finance_post() -> ActionRequest {
     ActionRequest::new(ActionKind::FinancePost, words(&["finance", "post"]))
+}
+
+/// `finance yearend --post --year Y`: close the year `year` (four digits).
+///
+/// # Errors
+/// A year that is not four digits from 2000 to 2100.
+pub fn finance_yearend(year: &str) -> Result<ActionRequest, String> {
+    let year = crate::finance::books_year(year)?;
+    let args = words(&["finance", "yearend", "--post", "--year", &year]);
+    Ok(ActionRequest::new(ActionKind::FinanceYearend, args))
 }
 
 /// `payments stop-mandate <id>`: no more period tokens for the event's mandate.

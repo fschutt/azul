@@ -537,6 +537,24 @@ pub enum Act {
     PlanFiledOss,
     /// `finance post`.
     PlanFinancePost,
+    /// Finance, Costs & assets: take the calculator's fields and fetch again.
+    FinanceCalc,
+    /// Finance, Books: take the year and fetch again.
+    FinanceBooksYear,
+    /// Finance, Abroad: take the jurisdiction's code and fetch again.
+    FinanceAbroadCode,
+    /// Finance: write the month's UStVA XML for Mein ELSTER's upload.
+    FinanceUstvaXml,
+    /// Finance: write the quarter's ZM CSV.
+    FinanceZm,
+    /// Finance: export the year's books (bookings, assets, invoices, DATEV).
+    FinanceExport,
+    /// Finance: write the year's E-Bilanz (XBRL).
+    FinanceEbilanz,
+    /// Finance: write the year's balance sheet for the deposit.
+    FinanceDeposit,
+    /// `finance yearend --post --year Y`, planned.
+    PlanYearend,
     ShowAuthority(i64),
     PlanRespond,
     SubmitAuthority,
@@ -1663,6 +1681,63 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             plan(app, s, info, request);
         }
         Act::PlanFinancePost => plan(app, s, info, Ok(actions::finance_post())),
+        Act::FinanceCalc => {
+            s.filters.finance_month = s.forms.get(Field::FinanceMonth).trim().to_string();
+            match finance::model_args(&s.forms) {
+                Ok(args) => {
+                    s.filters.finance_model = args;
+                    fetch_page(app, s, info, Page::Finance, true);
+                }
+                Err(why) => {
+                    s.say(format!("Check the form: {why}"));
+                    s.outcome = Some(Outcome::form(Page::Finance, &why));
+                }
+            }
+        }
+        Act::FinanceBooksYear => match finance::books_year(s.forms.get(Field::FinanceYear)) {
+            Ok(year) => {
+                s.filters.finance_year = year;
+                fetch_page(app, s, info, Page::Finance, true);
+            }
+            Err(why) => {
+                s.say(format!("Check the form: {why}"));
+                s.outcome = Some(Outcome::form(Page::Finance, &why));
+            }
+        },
+        Act::FinanceAbroadCode => match finance::abroad_code(s.forms.get(Field::FinanceCode)) {
+            Ok(code) => {
+                s.filters.finance_code = code;
+                fetch_page(app, s, info, Page::Finance, true);
+            }
+            Err(why) => {
+                s.say(format!("Check the form: {why}"));
+                s.outcome = Some(Outcome::form(Page::Finance, &why));
+            }
+        },
+        Act::FinanceUstvaXml => {
+            let args = finance::ustva_xml_args(&s.filters.finance_month);
+            run_check(app, s, info, "finance-ustva", args, Page::Finance);
+        }
+        Act::FinanceZm => {
+            let args = finance::zm_args(&s.filters.finance_quarter);
+            run_check(app, s, info, "finance-zm", args, Page::Finance);
+        }
+        Act::FinanceExport => {
+            let args = finance::books_args_home("export", &s.filters.finance_year);
+            run_check(app, s, info, "finance-export", args, Page::Finance);
+        }
+        Act::FinanceEbilanz => {
+            let args = finance::books_args_home("ebilanz", &s.filters.finance_year);
+            run_check(app, s, info, "finance-ebilanz", args, Page::Finance);
+        }
+        Act::FinanceDeposit => {
+            let args = finance::books_args_home("deposit", &s.filters.finance_year);
+            run_check(app, s, info, "finance-deposit", args, Page::Finance);
+        }
+        Act::PlanYearend => {
+            let request = actions::finance_yearend(&s.filters.finance_year);
+            plan(app, s, info, request);
+        }
         Act::PlanStopMandate => {
             let request = match s.payment_pick {
                 Some(id) => actions::payments_stop_mandate(&id.to_string()),

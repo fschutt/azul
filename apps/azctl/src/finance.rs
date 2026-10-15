@@ -1,19 +1,29 @@
-//! The Finance page (iso/docs/TAX-PLAN.md §15): Azlin's own VAT, from `azctl --json finance ...`
-//! (iso/docs/AZCTL-JSON.md). Four tabs:
+//! The Finance page: Azlin's own VAT and the UG's books, from `azctl --json finance ...` (the
+//! JSON contract). Seven tabs:
 //!
 //! - **Overview:** revenue, net and VAT this year, by country; the EUR 10,000 and EUR 100,000
 //!   thresholds; buyers outside the EU against theirs; the next deadlines with their amounts and
 //!   what the operator does by hand.
-//! - **Returns:** a month's UStVA (the Kennzahlen to type into Mein ELSTER) and a quarter's OSS
-//!   return (its lines, corrections and total); "Write the BZSt CSV", "Export for the tax advisor
-//!   (DATEV)", "Record as filed" (planned and confirmed like every action), "Post the journal".
+//! - **Returns:** a month's UStVA (the Kennzahlen, the dry run's checks, "Write the UStVA XML" for
+//!   Mein ELSTER's upload) and a quarter's OSS return (its lines, corrections and total); "Write
+//!   the BZSt CSV", "Write the ZM CSV", "Export DATEV", "Record as filed" (planned and confirmed
+//!   like every action), "Post the journal".
 //! - **Evidence:** the sales whose country evidence needs a look, the conflicts, the sales in
 //!   blocked countries, and whether the journal's hash chain verifies.
 //! - **Projection:** revenue against costs over the months ahead with adjustable assumptions, and
 //!   the same months through a merchant of record.
+//! - **Costs & assets:** the calculator (customers, cash, one-time costs paid: break-even, runway,
+//!   the money needed up front, the five kinds of cost and every amount), the month's actual
+//!   costs per stored TB and per customer with their invoices, and the asset register.
+//! - **Books:** the year's balance sheet, income statement, taxes and the UG's reserve, the annual
+//!   returns' figures, the ledger's trial balance and chain; "Export the books", "Write the
+//!   E-Bilanz", "Write the deposit", "Close the year" (planned and confirmed).
+//! - **Abroad:** the jurisdictions outside the EU that matter now (sales, alerts, sanctions) and
+//!   one jurisdiction's registration checklist.
 //!
-//! azctl computes everything; AzCtl renders it and never files anything (TAX-PLAN.md §10). The
-//! documents' structs take missing fields as defaults and ignore unknown ones, like `model`'s.
+//! azctl computes everything and writes the files; AzCtl renders it and never files anything
+//! itself. The documents' structs take missing fields as defaults and ignore unknown ones, like
+//! `model`'s.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -163,6 +173,12 @@ pub struct UstvaDoc {
     pub due: String,
     pub moved: bool,
     pub filed: Option<Filed>,
+    /// The dry run's findings (an `error` means nothing may be sent).
+    pub checks: Vec<CheckRow>,
+    /// Where `--xml` wrote ELSTER's XML.
+    pub xml_path: Option<String>,
+    /// Purchase invoices of the month whose record looks wrong.
+    pub purchase_findings: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -290,6 +306,11 @@ pub struct CostsDoc {
     pub compliance_yearly_cents: i64,
     pub hetzner_error: Option<String>,
     pub config_path: String,
+    /// `--month`: what the month really cost, from the books.
+    pub month: Option<MonthCosts>,
+    /// `--model`: the cost model (boxed: it is large and most documents have none).
+    pub model: Option<Box<ModelDoc>>,
+    pub findings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -365,6 +386,444 @@ pub struct ProjectDoc {
     pub notes: Vec<String>,
 }
 
+/// A dry run's finding.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CheckRow {
+    /// `error` (nothing may be sent) | `warn` | `info`.
+    pub level: String,
+    pub text: String,
+}
+
+/// One amount of the cost model.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CostItem {
+    pub name: String,
+    pub cents: i64,
+    /// Where the amount comes from, or "estimate".
+    pub note: String,
+}
+
+/// The cost model's amounts, by how they grow.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CostModel {
+    pub one_time: Vec<CostItem>,
+    pub yearly: Vec<CostItem>,
+    pub monthly_fixed: Vec<CostItem>,
+    pub per_server: Vec<CostItem>,
+    pub per_tb: Vec<CostItem>,
+    pub per_customer: Vec<CostItem>,
+    pub revenue_per_customer_cents: i64,
+    pub stored_tb_per_customer: f64,
+    pub tb_per_server: f64,
+    pub min_servers: i64,
+}
+
+/// What the calculator was asked.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ModelInputs {
+    pub customers: i64,
+    pub cash_cents: i64,
+    pub one_time_paid_cents: i64,
+}
+
+/// A month at a number of customers.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ModelPoint {
+    pub customers: i64,
+    pub servers: i64,
+    pub stored_tb: f64,
+    pub revenue_cents: i64,
+    pub fixed_cents: i64,
+    pub servers_cents: i64,
+    pub variable_cents: i64,
+    pub margin_cents: i64,
+}
+
+/// What the model gives: the sums of each kind, break-even, the runway.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ModelReport {
+    pub one_time_cents: i64,
+    pub yearly_cents: i64,
+    pub monthly_fixed_cents: i64,
+    pub per_server_cents: i64,
+    pub per_tb_cents: i64,
+    pub per_customer_cents: i64,
+    /// What a customer leaves a month after the per-customer and per-TB costs.
+    pub contribution_cents: i64,
+    pub break_even: Option<ModelPoint>,
+    pub break_even_with_yearly: Option<ModelPoint>,
+    pub now: ModelPoint,
+    pub points: Vec<ModelPoint>,
+    pub burn_cents: i64,
+    pub runway_months: Option<i64>,
+    pub upfront_cents: i64,
+    pub notes: Vec<String>,
+}
+
+/// `finance costs --model`'s model.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ModelDoc {
+    pub model: CostModel,
+    pub inputs: ModelInputs,
+    pub report: ModelReport,
+}
+
+/// A purchase invoice of the books.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct InvoiceRow {
+    pub id: String,
+    pub supplier: String,
+    pub number: String,
+    pub day: String,
+    pub net_cents: i64,
+    pub vat_cents: i64,
+    /// `domestic-19` | `reverse-charge-eu` | `reverse-charge-foreign` | ...
+    pub treatment: String,
+    pub category: String,
+    /// The month whose UStVA it belongs to.
+    pub vat_month: String,
+    pub paid: Option<String>,
+    pub asset: Option<String>,
+    pub note: String,
+    pub findings: Vec<String>,
+}
+
+/// `finance costs --month`: what a month really cost.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct MonthCosts {
+    pub month: String,
+    pub invoices: Vec<InvoiceRow>,
+    pub invoice_cents: i64,
+    pub depreciation_cents: i64,
+    pub actual_cents: i64,
+    pub stored_tb: f64,
+    pub customers: i64,
+    pub per_tb_cents: Option<i64>,
+    pub per_customer_cents: Option<i64>,
+}
+
+/// An asset of the register (or one written off as an expense).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AssetLine {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub supplier: String,
+    pub invoice: String,
+    pub acquired: String,
+    /// `one-year` | `straight-line` | `immediate` | `pool` | `expense`.
+    pub method: String,
+    pub life_months: i64,
+    pub installed_in: Option<String>,
+    pub cost_cents: i64,
+    pub opening_cents: i64,
+    pub addition_cents: i64,
+    pub depreciation_cents: i64,
+    pub disposal_cents: i64,
+    pub proceeds_cents: i64,
+    pub closing_cents: i64,
+    pub disposed: Option<String>,
+    pub asset_account: String,
+    pub depreciation_account: String,
+}
+
+/// The register's sums.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AssetTotals {
+    pub opening_cents: i64,
+    pub additions_cents: i64,
+    pub depreciation_cents: i64,
+    pub disposals_cents: i64,
+    pub proceeds_cents: i64,
+    pub closing_cents: i64,
+    pub gains_cents: i64,
+    pub losses_cents: i64,
+    pub by_account: BTreeMap<String, i64>,
+}
+
+/// A finding of the register.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AssetFinding {
+    pub id: String,
+    /// `error` | `warn`.
+    pub level: String,
+    pub text: String,
+}
+
+/// A rented server: no asset, its rent is a cost.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RentedRow {
+    pub id: String,
+    pub supplier: String,
+    pub monthly_cents: i64,
+}
+
+/// `finance assets`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AssetsDoc {
+    pub year: i64,
+    pub lines: Vec<AssetLine>,
+    pub expensed: Vec<AssetLine>,
+    pub totals: AssetTotals,
+    pub findings: Vec<AssetFinding>,
+    /// No record in error: the year can close.
+    pub closable: bool,
+    pub rented: Vec<RentedRow>,
+    pub notes: Vec<String>,
+}
+
+/// An account of the trial balance.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct TrialRow {
+    pub account: String,
+    pub name: String,
+    pub debit: i64,
+    pub credit: i64,
+    /// Debit minus credit.
+    pub balance: i64,
+}
+
+/// `finance ledger`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LedgerDoc {
+    pub year: i64,
+    pub records: i64,
+    pub verified: bool,
+    pub chain_error: Option<String>,
+    pub trial_balance: Vec<TrialRow>,
+    pub findings: Vec<String>,
+}
+
+/// A position of the balance sheet or the income statement.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Position {
+    /// `A`, `A.II`, ... on the balance sheet; `1` .. `8` in the income statement.
+    pub key: String,
+    pub label: String,
+    pub cents: i64,
+    /// The accounts in it and their amounts.
+    pub accounts: Vec<(String, i64)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct BalanceSheet {
+    pub assets: Vec<Position>,
+    pub equity_liabilities: Vec<Position>,
+    pub total_assets_cents: i64,
+    pub total_equity_liabilities_cents: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct IncomeStatement {
+    pub lines: Vec<Position>,
+}
+
+/// The year's income taxes.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct YearTaxes {
+    pub profit_before_tax_cents: i64,
+    pub loss_used_cents: i64,
+    pub loss_carried_cents: i64,
+    pub taxable_income_euros: i64,
+    pub corporate_tax_cents: i64,
+    pub solidarity_cents: i64,
+    pub trade_add_backs_cents: i64,
+    pub trade_income_euros: i64,
+    pub trade_loss_carried_cents: i64,
+    pub trade_tax_base_cents: i64,
+    pub trade_tax_cents: i64,
+    pub corporate_prepaid_cents: i64,
+    pub trade_prepaid_cents: i64,
+    pub corporate_provision_cents: i64,
+    pub trade_provision_cents: i64,
+}
+
+/// The UG's statutory reserve: a quarter of the year's surplus less the loss carried.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Reserve {
+    pub loss_carried_before_cents: i64,
+    pub allocation_cents: i64,
+    pub total_cents: i64,
+}
+
+/// Whether the company is a micro company, and from what.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Micro {
+    pub total_assets_cents: i64,
+    pub revenue_cents: i64,
+    pub micro: bool,
+}
+
+/// `finance yearend`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct YearEndDoc {
+    pub year: i64,
+    pub balance_sheet: BalanceSheet,
+    pub income_statement: IncomeStatement,
+    pub taxes: YearTaxes,
+    pub reserve: Reserve,
+    pub net_income_cents: i64,
+    /// The closing bookings are in the books and the year's figures frozen.
+    pub posted: bool,
+    pub micro: Micro,
+    pub findings: Vec<String>,
+    pub register_closable: bool,
+    pub notes: Vec<String>,
+}
+
+/// A line of a return's form.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FormLine {
+    pub label: String,
+    pub value: String,
+}
+
+/// A return's lines and what remains to pay (negative: a refund).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReturnFigures {
+    pub lines: Vec<FormLine>,
+    pub remaining_cents: i64,
+    pub loss_carried_cents: i64,
+}
+
+/// The annual VAT return's sums.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct VatYear {
+    pub prepaid_cents: i64,
+    pub remaining_cents: i64,
+}
+
+/// `finance annual`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct AnnualDoc {
+    pub year: i64,
+    pub vat: VatYear,
+    pub corporate: ReturnFigures,
+    pub trade: ReturnFigures,
+    pub notes: Vec<String>,
+}
+
+/// A file azctl wrote.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FileRow {
+    pub name: String,
+    pub path: String,
+    pub bytes: i64,
+    pub what: String,
+}
+
+/// `finance export`, `finance ebilanz`, `finance deposit`: the files written and the checks.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct FilesDoc {
+    pub year: i64,
+    pub files: Vec<FileRow>,
+    pub checks: Vec<CheckRow>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ZmLine {
+    pub vat_id: String,
+    pub net_cents: i64,
+    pub entries: i64,
+}
+
+/// `finance zm`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ZmDoc {
+    pub quarter: String,
+    pub lines: Vec<ZmLine>,
+    pub csv: Option<String>,
+    pub csv_path: Option<String>,
+    pub csv_error: Option<String>,
+    pub notes: Vec<String>,
+}
+
+/// Where a jurisdiction outside the EU stands.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct JStatus {
+    pub code: String,
+    pub name: String,
+    /// `not_taxable` | `blocked` | `ok` | `watch` | `act` | `over` | `register` | `registered` |
+    /// `unknown`.
+    pub level: String,
+    pub share: f64,
+    pub sales_cents: i64,
+    pub transactions: i64,
+    pub counted: f64,
+    pub threshold: f64,
+    pub currency: String,
+    pub policy: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct JAlert {
+    pub code: String,
+    pub text: String,
+}
+
+/// Checkout evidence a jurisdiction would need beyond the country (none of it collected).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct EvidenceField {
+    /// `region` | `postal_code`.
+    pub field: String,
+    pub why: String,
+}
+
+/// `finance jurisdictions`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct JurisdictionsDoc {
+    pub today: String,
+    pub table: String,
+    pub schema_version: i64,
+    pub fx: BTreeMap<String, f64>,
+    pub fx_source: String,
+    pub registered: Vec<String>,
+    pub statuses: Vec<JStatus>,
+    pub alerts: Vec<JAlert>,
+    pub code: Option<String>,
+    pub checklist: Vec<String>,
+    pub checkout_rate_permille: Option<i64>,
+    pub evidence_fields: Vec<EvidenceField>,
+    pub notes: Vec<String>,
+}
+
 /// A finance document, by its command.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FinanceBody {
@@ -377,10 +836,19 @@ pub enum FinanceBody {
     Journal(JournalDoc),
     Costs(CostsDoc),
     Project(ProjectDoc),
+    Assets(AssetsDoc),
+    Ledger(LedgerDoc),
+    Yearend(YearEndDoc),
+    Annual(AnnualDoc),
+    /// `finance export`, `finance ebilanz`, `finance deposit`.
+    Files(FilesDoc),
+    Zm(ZmDoc),
+    Jurisdictions(JurisdictionsDoc),
 }
 
-/// The finance commands AzCtl reads (the actions are action documents).
-pub const COMMANDS: [&str; 9] = [
+/// The finance commands AzCtl reads (the actions are action documents: `finance yearend` is one
+/// with `--post`).
+pub const COMMANDS: [&str; 18] = [
     "finance summary",
     "finance deadlines",
     "finance ustva",
@@ -390,6 +858,15 @@ pub const COMMANDS: [&str; 9] = [
     "finance journal",
     "finance costs",
     "finance project",
+    "finance assets",
+    "finance ledger",
+    "finance yearend",
+    "finance annual",
+    "finance export",
+    "finance ebilanz",
+    "finance deposit",
+    "finance zm",
+    "finance jurisdictions",
 ];
 
 /// Whether `command` is one of [`COMMANDS`].
@@ -417,6 +894,13 @@ pub fn read_body(command: &str, v: Value) -> Result<FinanceBody, String> {
         "finance journal" => FinanceBody::Journal(read(v)?),
         "finance costs" => FinanceBody::Costs(read(v)?),
         "finance project" => FinanceBody::Project(read(v)?),
+        "finance assets" => FinanceBody::Assets(read(v)?),
+        "finance ledger" => FinanceBody::Ledger(read(v)?),
+        "finance yearend" => FinanceBody::Yearend(read(v)?),
+        "finance annual" => FinanceBody::Annual(read(v)?),
+        "finance export" | "finance ebilanz" | "finance deposit" => FinanceBody::Files(read(v)?),
+        "finance zm" => FinanceBody::Zm(read(v)?),
+        "finance jurisdictions" => FinanceBody::Jurisdictions(read(v)?),
         other => return Err(format!("{other} is no finance read")),
     })
 }
@@ -424,7 +908,22 @@ pub fn read_body(command: &str, v: Value) -> Result<FinanceBody, String> {
 // ==== the page's fetches ====
 
 /// The tabs.
-pub const TABS: [&str; 4] = ["Overview", "Returns", "Evidence", "Projection"];
+pub const TABS: [&str; 7] = [
+    "Overview",
+    "Returns",
+    "Evidence",
+    "Projection",
+    "Costs & assets",
+    "Books",
+    "Abroad",
+];
+
+/// The year the Books tab opens on at `now` (unix seconds): the last one, the one to close.
+#[must_use]
+pub fn default_year(now: i64) -> String {
+    let (y, _, _) = format::civil_from_days(now.div_euclid(86_400));
+    format!("{:04}", y - 1)
+}
 
 /// The month and the quarter the Returns tab opens on at `now` (unix seconds): the last ones
 /// that have ended, the ones whose returns are due next.
@@ -459,6 +958,30 @@ pub fn fetches(f: &Filters) -> Vec<Fetch> {
                 Fetch::new("finance-project", &args),
                 Fetch::new("finance-costs", &["finance", "costs"]),
             ]
+        }
+        4 => {
+            let month = f.finance_month.as_str();
+            let mut args = vec!["finance", "costs", "--month", month, "--model"];
+            args.extend(f.finance_model.iter().map(String::as_str));
+            vec![
+                Fetch::new("finance-model", &args),
+                Fetch::new("finance-assets", &["finance", "assets"]),
+            ]
+        }
+        5 => {
+            let y = f.finance_year.as_str();
+            vec![
+                Fetch::new("finance-yearend", &["finance", "yearend", "--year", y]),
+                Fetch::new("finance-ledger", &["finance", "ledger", "--year", y]),
+                Fetch::new("finance-annual", &["finance", "annual", "--year", y]),
+            ]
+        }
+        6 => {
+            let mut args = vec!["finance", "jurisdictions"];
+            if !f.finance_code.is_empty() {
+                args.extend(["--code", f.finance_code.as_str()]);
+            }
+            vec![Fetch::new("finance-jurisdictions", &args)]
         }
         _ => vec![
             Fetch::new("finance-summary", &["finance", "summary"]),
@@ -498,6 +1021,125 @@ pub fn project_args(forms: &Forms) -> Result<Vec<String>, String> {
     Ok(pairs
         .into_iter()
         .flat_map(|(flag, value)| [flag.to_string(), value])
+        .collect())
+}
+
+/// Euros as typed (`5000`, `5000.50`, `5000,50`): never negative, at most two decimals, no
+/// thousands separators. The text with a decimal point.
+fn euros_typed(text: &str, what: &str) -> Result<String, String> {
+    let t = text.trim().replace(',', ".");
+    let (whole, frac) = t.split_once('.').unwrap_or((t.as_str(), ""));
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let bad_frac = t.contains('.') && (!digits(frac) || frac.len() > 2);
+    if !digits(whole) || bad_frac || whole.len() > 12 {
+        return Err(format!("{what}: {text:?} is not an amount in euros (e.g. 5000 or 5000.50)"));
+    }
+    Ok(t)
+}
+
+/// The calculator's flags after `finance costs --model`; an empty field leaves azctl's own figure
+/// (the paying drives now, the cash and paid costs of finance.toml).
+///
+/// # Errors
+/// A field that is not a whole number of customers, or not euros.
+pub fn model_args(forms: &Forms) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let customers = forms.get(Field::CalcCustomers).trim();
+    if !customers.is_empty() {
+        let n: u32 = customers
+            .parse()
+            .map_err(|_| format!("the customers: {customers:?} is not a whole number"))?;
+        if n > 10_000_000 {
+            return Err("the customers are at most 10,000,000".to_string());
+        }
+        out.extend(["--customers".to_string(), n.to_string()]);
+    }
+    let money = [
+        (Field::CalcCash, "--cash", "the cash"),
+        (Field::CalcPaid, "--one-time-paid", "the one-time costs paid"),
+    ];
+    for (field, flag, what) in money {
+        let raw = forms.get(field);
+        if !raw.trim().is_empty() {
+            out.extend([flag.to_string(), euros_typed(raw, what)?]);
+        }
+    }
+    Ok(out)
+}
+
+/// A year of the books as typed: four digits, 2000 to 2100.
+///
+/// # Errors
+/// Anything else.
+pub fn books_year(text: &str) -> Result<String, String> {
+    let t = text.trim();
+    let year: Option<u32> = (t.len() == 4).then(|| t.parse().ok()).flatten();
+    match year {
+        Some(y) if (2000..=2100).contains(&y) => Ok(t.to_string()),
+        _ => Err(format!("{t:?} is no year of the books (YYYY)")),
+    }
+}
+
+/// A jurisdiction's code as typed (`gb`, `us-tx`), in capitals; empty for none.
+///
+/// # Errors
+/// More than ten characters, or anything but letters, digits and dashes.
+pub fn abroad_code(text: &str) -> Result<String, String> {
+    let t = text.trim().to_ascii_uppercase();
+    let fits = t.len() <= 10 && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !fits {
+        return Err(format!("{t:?} is no jurisdiction code (GB, US-TX, CA-QC)"));
+    }
+    Ok(t)
+}
+
+/// What the Books tab writes into `dir`: `export` (a folder `books-Y`), `ebilanz`
+/// (`ebilanz-Y.xml`) or `deposit` (`deposit-Y.html`).
+///
+/// # Errors
+/// Another `what`, or not a year.
+pub fn books_args(what: &str, year: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let year = books_year(year)?;
+    let out = match what {
+        "export" => dir.join(format!("books-{year}")),
+        "ebilanz" => dir.join(format!("ebilanz-{year}.xml")),
+        "deposit" => dir.join(format!("deposit-{year}.html")),
+        other => return Err(format!("{other:?} is no file of the books")),
+    };
+    let out = out.display().to_string();
+    let args = ["finance", what, "--year", &year, "--out", &out];
+    Ok(args.iter().map(|a| (*a).to_string()).collect())
+}
+
+/// `finance ustva <month> --xml <dir>/ustva-<month>.xml`.
+///
+/// # Errors
+/// Not a month (YYYY-MM).
+pub fn ustva_xml_args_in(month: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let m = month.trim();
+    if m.contains('Q') || period_bounds(m).is_none() {
+        return Err(format!("{m:?} is no month (YYYY-MM)"));
+    }
+    let file = dir.join(format!("ustva-{m}.xml")).display().to_string();
+    Ok(["finance", "ustva", m, "--xml", file.as_str()]
+        .iter()
+        .map(|a| (*a).to_string())
+        .collect())
+}
+
+/// `finance zm <quarter> --csv <dir>/zm-<quarter>.csv`.
+///
+/// # Errors
+/// Not a quarter (YYYY-Qn).
+pub fn zm_args_in(quarter: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let q = quarter.trim();
+    if !q.contains('Q') || period_bounds(q).is_none() {
+        return Err(format!("{q:?} is no quarter (YYYY-Qn)"));
+    }
+    let file = dir.join(format!("zm-{q}.csv")).display().to_string();
+    Ok(["finance", "zm", q, "--csv", file.as_str()]
+        .iter()
+        .map(|a| (*a).to_string())
         .collect())
 }
 
@@ -541,14 +1183,43 @@ pub fn export_dir(home: &Path) -> PathBuf {
     home.join("Documents").join("Azlin").join("finance")
 }
 
-/// A file of [`export_dir`] under the user's home, the directory made if need be.
-fn export_file(name: &str) -> Result<String, String> {
+/// [`export_dir`] under the user's home, made if need be.
+fn finance_dir() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .ok_or("no home directory to write the export to")?;
     let dir = export_dir(Path::new(&home));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir.join(name).display().to_string())
+    Ok(dir)
+}
+
+/// A file of [`export_dir`] under the user's home, the directory made if need be.
+fn export_file(name: &str) -> Result<String, String> {
+    Ok(finance_dir()?.join(name).display().to_string())
+}
+
+/// [`ustva_xml_args_in`] the finance folder under the user's home.
+///
+/// # Errors
+/// Not a month, or no folder to write to.
+pub fn ustva_xml_args(month: &str) -> Result<Vec<String>, String> {
+    ustva_xml_args_in(month, &finance_dir()?)
+}
+
+/// [`zm_args_in`] the finance folder under the user's home.
+///
+/// # Errors
+/// Not a quarter, or no folder to write to.
+pub fn zm_args(quarter: &str) -> Result<Vec<String>, String> {
+    zm_args_in(quarter, &finance_dir()?)
+}
+
+/// [`books_args`] in the finance folder under the user's home.
+///
+/// # Errors
+/// Not a year, or no folder to write to.
+pub fn books_args_home(what: &str, year: &str) -> Result<Vec<String>, String> {
+    books_args(what, year, &finance_dir()?)
 }
 
 /// `finance oss <quarter> --csv <file>`: the file in [`export_dir`] (created if need be).
@@ -597,11 +1268,15 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
         1 => returns(&mut col, s, app),
         2 => evidence(&mut col, s, app),
         3 => projection(&mut col, s, app),
+        4 => costs_tab(&mut col, s, app),
+        5 => books(&mut col, s, app),
+        6 => abroad(&mut col, s, app),
         _ => overview(&mut col, s, app),
     }
     col.add_child(quiet(
-        "azctl computes and prepares; you file in Mein ELSTER and the BZSt portal and pay. Not \
-         legal or tax advice: TAX-PLAN.md §16 lists what the tax advisor must confirm.",
+        "azctl computes, checks and writes the files; you upload them in Mein ELSTER, the BZSt \
+         portal and the Unternehmensregister (or `azctl finance submit` sends them once ERiC is set \
+         up) and pay. Not legal or tax advice: TAX-PLAN.md lists the points to verify.",
     ));
     col
 }
@@ -620,6 +1295,7 @@ fn scheme_words(scheme: &str) -> &'static str {
         "oss" => "OSS",
         "non_eu" => "outside the EU",
         "reverse_charge" => "reverse charge",
+        "registered" => "registered abroad",
         _ => "?",
     }
 }
@@ -646,6 +1322,12 @@ fn filing_words(filing: &str) -> &'static str {
         "oss" => "OSS return",
         "zm" => "ZM",
         "annual_vat" => "annual VAT return",
+        "corporate_tax" => "corporate tax return",
+        "trade_tax" => "trade tax return",
+        "annual_statements" => "annual statements",
+        "adoption" => "adoption of the statements",
+        "deposit" => "deposit (Unternehmensregister)",
+        "transparency" => "Transparenzregister",
         _ => "?",
     }
 }
@@ -791,8 +1473,8 @@ fn summary(col: &mut Dom, d: &SummaryDoc, app: &RefAny) {
         let mut foreign = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_FOREIGN));
         foreign.add_child(table("fin-foreign-table", &cols, rows, app));
         foreign.add_child(quiet(
-            "Outside the EU each country's own threshold counts (TAX-PLAN.md §8): at \"act now\" \
-             block it, register, or route it to a merchant of record.",
+            "Outside the EU each country's own threshold counts: the Abroad tab has every \
+             jurisdiction, what to register and when.",
         ));
         col.add_child(card("Outside the EU", foreign));
     }
@@ -826,10 +1508,22 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 let reference = f.reference.clone().unwrap_or_else(|| "-".into());
                 ustva.add_child(badge(format!("filed {} ({reference})", f.filed_day), Tone::Ok));
             }
+            for c in &u.checks {
+                ustva.add_child(badge(c.text.clone(), check_tone(&c.level)));
+            }
+            for f in &u.purchase_findings {
+                ustva.add_child(badge(f.clone(), Tone::Warn));
+            }
+            if let Some(p) = &u.xml_path {
+                ustva.add_child(badge(format!("XML written: {p}"), Tone::Ok));
+            }
             for n in &u.notes {
                 ustva.add_child(quiet(n.clone()));
             }
-            ustva.add_child(button("Record the UStVA as filed", ids::FIN_FILED_USTVA, app, Act::PlanFiledUstva));
+            ustva.add_child(form_row(vec![
+                button("Write the UStVA XML", ids::FIN_USTVA_XML, app, Act::FinanceUstvaXml),
+                button("Record the UStVA as filed", ids::FIN_FILED_USTVA, app, Act::PlanFiledUstva),
+            ]));
         }
         _ => ustva.add_child(pending(s, "finance-ustva", "UStVA")),
     }
@@ -846,9 +1540,18 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     oss.add_child(form_row(vec![
         field("Reference (BZSt / ELSTER)", Field::FinanceReference, s, app, ids::FIN_REFERENCE, "the return's reference number", 220.0),
         button("Write the BZSt CSV", ids::FIN_CSV, app, Act::FinanceCsv),
-        button("Export for the tax advisor (DATEV)", ids::FIN_DATEV, app, Act::FinanceDatev),
+        button("Write the ZM CSV", ids::FIN_ZM, app, Act::FinanceZm),
+        button("Export DATEV", ids::FIN_DATEV, app, Act::FinanceDatev),
         button("Record the OSS return as filed", ids::FIN_FILED_OSS, app, Act::PlanFiledOss),
     ]));
+    if let Some(FinanceBody::Zm(z)) = finance_doc(s, "finance-zm", "the ZM", &mut oss) {
+        let what = format!("ZM {}: {} line(s)", z.quarter, z.lines.len());
+        match (&z.csv_path, &z.csv_error) {
+            (Some(p), _) => oss.add_child(badge(format!("{what}, CSV written: {p}"), Tone::Ok)),
+            (None, Some(e)) => oss.add_child(badge(format!("{what}, no CSV: {e}"), Tone::Bad)),
+            (None, None) => oss.add_child(badge(what, Tone::Muted)),
+        }
+    }
     if let Some(FinanceBody::Datev(d)) = finance_doc(s, "finance-datev", "the DATEV export", &mut oss) {
         oss.add_child(badge(format!("DATEV batch: {} bookings in {}", d.entries, d.file), Tone::Ok));
         for w in &d.warnings {
@@ -945,7 +1648,7 @@ fn evidence(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ("Resolved by", rules.join(", ")),
             ]));
             let lists = [
-                ("For review (the advisor's periodic check)", &d.review, "fin-review"),
+                ("For review", &d.review, "fin-review"),
                 ("Conflicts (an item names another country)", &d.conflicts, "fin-conflicts"),
                 ("In blocked countries (refund at the provider)", &d.blocked, "fin-blocked"),
             ];
@@ -1090,6 +1793,592 @@ fn project_body(col: &mut Dom, p: &ProjectDoc, app: &RefAny) {
     for n in &p.notes {
         col.add_child(quiet(n.clone()));
     }
+}
+
+// ---- Costs & assets ----
+
+/// The five kinds of cost: what each sums to and how it counts.
+#[must_use]
+pub fn model_kinds(m: &ModelDoc) -> Vec<(String, String, String)> {
+    let r = &m.report;
+    let row = |kind: &str, amount: String, counts: &str| {
+        (kind.to_string(), amount, counts.to_string())
+    };
+    vec![
+        row("(a) one-time", format::eur(r.one_time_cents), "apart: the money needed up front"),
+        row(
+            "(b) yearly",
+            format!("{} a year", format::eur(r.yearly_cents)),
+            "apart: the runway spreads it over its months",
+        ),
+        row(
+            "(c) monthly fixed",
+            format!("{} a month", format::eur(r.monthly_fixed_cents)),
+            "break-even",
+        ),
+        row(
+            "(d) per server",
+            format!("{} a server-month", format::eur(r.per_server_cents)),
+            "break-even; a server more each time the stored TB fill one",
+        ),
+        row(
+            "(e) per stored TB",
+            format!("{} a TB-month", format::eur(r.per_tb_cents)),
+            "break-even",
+        ),
+        row(
+            "(e) per customer",
+            format!("{} a customer-month", format::eur(r.per_customer_cents)),
+            "break-even",
+        ),
+    ]
+}
+
+fn treatment_words(t: &str) -> &'static str {
+    match t {
+        "domestic-19" => "German VAT 19 %",
+        "domestic-7" => "German VAT 7 %",
+        "reverse-charge-eu" => "reverse charge (EU)",
+        "reverse-charge-foreign" => "reverse charge (outside the EU)",
+        "eu-goods" => "goods from the EU",
+        "exempt" => "exempt",
+        "none" => "no VAT",
+        "foreign-vat" => "foreign VAT",
+        _ => "?",
+    }
+}
+
+fn costs_tab(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    col.add_child(form_row(vec![
+        field("Month", Field::FinanceMonth, s, app, ids::FIN_MONTH, "2026-09", 90.0),
+        field("Paying customers", Field::CalcCustomers, s, app, ids::CALC_CUSTOMERS, "today's", 110.0),
+        field("Cash (EUR)", Field::CalcCash, s, app, ids::CALC_CASH, "finance.toml", 110.0),
+        field("One-time paid (EUR)", Field::CalcPaid, s, app, ids::CALC_PAID, "0", 120.0),
+        primary("Calculate", ids::FIN_CALC, app, Act::FinanceCalc),
+    ]));
+    let mut model = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_MODEL));
+    let mut month = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_MONTH_COSTS));
+    match finance_doc(s, "finance-model", "the cost model", &mut model) {
+        Some(FinanceBody::Costs(c)) => {
+            match &c.model {
+                Some(m) => model_body(&mut model, m, app),
+                None => model.add_child(quiet("azctl sent no model (an older azctl?)")),
+            }
+            match &c.month {
+                Some(m) => month_body(&mut month, m, app),
+                None => month.add_child(quiet("no month's invoices in the books")),
+            }
+            for f in &c.findings {
+                month.add_child(badge(f.clone(), Tone::Warn));
+            }
+        }
+        _ => model.add_child(pending(s, "finance-model", "cost model")),
+    }
+    col.add_child(card("Break-even and runway", model));
+    col.add_child(card(&format!("Costs of {}", s.filters.finance_month), month));
+    let mut assets = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_ASSETS));
+    let mut title = "Asset register".to_string();
+    match finance_doc(s, "finance-assets", "the asset register", &mut assets) {
+        Some(FinanceBody::Assets(a)) => {
+            title = format!("Asset register {}", a.year);
+            assets_body(&mut assets, a, app);
+        }
+        _ => assets.add_child(pending(s, "finance-assets", "asset register")),
+    }
+    col.add_child(card(&title, assets));
+}
+
+fn model_body(col: &mut Dom, m: &ModelDoc, app: &RefAny) {
+    let r = &m.report;
+    let users = |p: &Option<ModelPoint>| {
+        p.as_ref().map_or_else(|| "not within reach".to_string(), |p| format!("{} paying users", p.customers))
+    };
+    let with_yearly = r
+        .break_even_with_yearly
+        .as_ref()
+        .map_or_else(|| "with the yearly costs: never".to_string(), |p| format!("{} with the yearly costs", p.customers));
+    let runway = r
+        .runway_months
+        .map_or_else(|| "nothing burns".to_string(), |n| format!("{n} months"));
+    col.add_child(card_row(vec![
+        big("Break-even", users(&r.break_even), with_yearly),
+        big(
+            &format!("A month at {} users", r.now.customers),
+            format::eur(r.now.margin_cents),
+            format!("each user leaves {}", format::eur(r.contribution_cents)),
+        ),
+        big("Runway", runway, format!("burning {} a month", format::eur(r.burn_cents))),
+        big(
+            "Needed up front",
+            format::eur(r.upfront_cents),
+            "the one-time costs not paid and a year of the yearly ones".to_string(),
+        ),
+    ]));
+    let rows = model_kinds(m)
+        .into_iter()
+        .map(|(kind, amount, counts)| Row::texts(vec![kind, amount, counts]))
+        .collect();
+    let cols = [("Kind of cost", 24.0), ("Amount", 30.0), ("Counts for", 46.0)];
+    col.add_child(table("fin-model-kinds", &cols, rows, app));
+    let rows = r
+        .points
+        .iter()
+        .map(|p| {
+            Row::texts(vec![
+                p.customers.to_string(),
+                p.servers.to_string(),
+                format!("{:.1} TB", p.stored_tb),
+                format::eur(p.revenue_cents),
+                format::eur(p.fixed_cents + p.servers_cents + p.variable_cents),
+                format::eur(p.margin_cents),
+            ])
+        })
+        .collect();
+    let cols = [
+        ("Users", 12.0),
+        ("Servers", 12.0),
+        ("Stored", 14.0),
+        ("Revenue", 20.0),
+        ("Costs (c-e)", 21.0),
+        ("A month", 21.0),
+    ];
+    col.add_child(table("fin-model-points", &cols, rows, app));
+    let kinds = [
+        ("(a)", &m.model.one_time),
+        ("(b)", &m.model.yearly),
+        ("(c)", &m.model.monthly_fixed),
+        ("(d)", &m.model.per_server),
+        ("(e) TB", &m.model.per_tb),
+        ("(e) user", &m.model.per_customer),
+    ];
+    let rows = kinds
+        .iter()
+        .flat_map(|(kind, items)| {
+            items.iter().map(move |i| {
+                Row::texts(vec![(*kind).to_string(), i.name.clone(), format::eur(i.cents), i.note.clone()])
+            })
+        })
+        .collect();
+    let cols = [("", 10.0), ("Cost", 36.0), ("Amount", 14.0), ("Source", 40.0)];
+    col.add_child(para("Every amount (edit them in finance.toml [model])".to_string(), look::QUIET));
+    col.add_child(table("fin-model-items", &cols, rows, app));
+    for n in &r.notes {
+        col.add_child(quiet(n.clone()));
+    }
+}
+
+fn month_body(col: &mut Dom, m: &MonthCosts, app: &RefAny) {
+    let or_dash = |v: Option<i64>| v.map_or_else(|| "-".to_string(), format::eur);
+    col.add_child(card_row(vec![
+        big(
+            "Actual costs",
+            format::eur(m.actual_cents),
+            format!(
+                "invoices {} and write-offs {}",
+                format::eur(m.invoice_cents),
+                format::eur(m.depreciation_cents)
+            ),
+        ),
+        big("Per stored TB", or_dash(m.per_tb_cents), format!("{:.1} TB stored", m.stored_tb)),
+        big("Per customer", or_dash(m.per_customer_cents), format!("{} paying", m.customers)),
+    ]));
+    let rows = m
+        .invoices
+        .iter()
+        .map(|i| {
+            Row::texts(vec![
+                i.day.clone(),
+                i.supplier.clone(),
+                i.number.clone(),
+                format::eur(i.net_cents),
+                treatment_words(&i.treatment).to_string(),
+                i.vat_month.clone(),
+                i.paid.clone().unwrap_or_else(|| "open".to_string()),
+            ])
+        })
+        .collect();
+    let cols = [
+        ("Day", 12.0),
+        ("Supplier", 20.0),
+        ("Invoice", 16.0),
+        ("Net", 12.0),
+        ("VAT", 18.0),
+        ("UStVA", 10.0),
+        ("Paid", 12.0),
+    ];
+    col.add_child(table("fin-invoices", &cols, rows, app));
+    for i in &m.invoices {
+        for f in &i.findings {
+            col.add_child(badge(format!("{} {}: {f}", i.supplier, i.number), Tone::Warn));
+        }
+    }
+}
+
+fn method_words(m: &str) -> &'static str {
+    match m {
+        "one-year" => "one year (BMF 2022)",
+        "straight-line" => "straight-line",
+        "immediate" => "low-value, at once",
+        "pool" => "pool, 5 years",
+        "expense" => "an expense",
+        "none" => "rented",
+        _ => "?",
+    }
+}
+
+fn assets_body(col: &mut Dom, a: &AssetsDoc, app: &RefAny) {
+    let t = &a.totals;
+    col.add_child(card_row(vec![
+        big("At the start", format::eur(t.opening_cents), format!("bought {}", format::eur(t.additions_cents))),
+        big("Written off", format::eur(t.depreciation_cents), format!("disposed {}", format::eur(t.disposals_cents))),
+        big("At the end", format::eur(t.closing_cents), format!("{} asset(s)", a.lines.len())),
+    ]));
+    col.add_child(if a.closable {
+        badge("no record in error: the year can close", Tone::Ok)
+    } else {
+        badge("records in error: fix them before the year closes", Tone::Bad)
+    });
+    for f in &a.findings {
+        let tone = if f.level == "error" { Tone::Bad } else { Tone::Warn };
+        col.add_child(badge(format!("{}: {}", f.id, f.text), tone));
+    }
+    let rows = a
+        .lines
+        .iter()
+        .map(|l| {
+            Row::texts(vec![
+                l.label.clone(),
+                l.acquired.clone(),
+                format!("{} / {}", l.supplier, l.invoice),
+                method_words(&l.method).to_string(),
+                format::eur(l.cost_cents),
+                format::eur(l.depreciation_cents),
+                format::eur(l.closing_cents),
+                format!("{} / {}", l.asset_account, l.depreciation_account),
+            ])
+        })
+        .collect();
+    let cols = [
+        ("Asset", 20.0),
+        ("Bought", 10.0),
+        ("From / invoice", 20.0),
+        ("Written off", 12.0),
+        ("Cost", 9.0),
+        ("This year", 9.0),
+        ("Left", 9.0),
+        ("Accounts", 11.0),
+    ];
+    col.add_child(table("fin-assets-table", &cols, rows, app));
+    if !a.expensed.is_empty() {
+        let rows = a
+            .expensed
+            .iter()
+            .map(|l| {
+                Row::texts(vec![
+                    l.label.clone(),
+                    l.acquired.clone(),
+                    l.supplier.clone(),
+                    format::eur(l.cost_cents),
+                    l.depreciation_account.clone(),
+                ])
+            })
+            .collect();
+        let cols = [("Expensed", 36.0), ("Day", 14.0), ("From", 24.0), ("Cost", 14.0), ("Account", 12.0)];
+        col.add_child(table("fin-expensed-table", &cols, rows, app));
+    }
+    for r in &a.rented {
+        col.add_child(quiet(format!(
+            "{} is rented from {}: {} a month, a cost and no asset",
+            r.id,
+            r.supplier,
+            format::eur(r.monthly_cents)
+        )));
+    }
+    for n in &a.notes {
+        col.add_child(quiet(n.clone()));
+    }
+}
+
+// ---- Books ----
+
+/// A balance sheet's or income statement's positions as table rows (the totals' letters and
+/// numbers stand out by their keys).
+#[must_use]
+pub fn position_rows(positions: &[Position]) -> Vec<Row> {
+    positions
+        .iter()
+        .map(|p| {
+            let accounts: Vec<&str> = p.accounts.iter().map(|(a, _)| a.as_str()).collect();
+            Row::texts(vec![p.key.clone(), p.label.clone(), format::eur(p.cents), accounts.join(" ")])
+        })
+        .collect()
+}
+
+const POSITION_COLS: [(&str, f32); 4] = [("", 8.0), ("Position", 56.0), ("Amount", 18.0), ("Accounts", 18.0)];
+
+fn files_result(col: &mut Dom, s: &AzCtl) {
+    for (key, what) in [
+        ("finance-export", "the export"),
+        ("finance-ebilanz", "the E-Bilanz"),
+        ("finance-deposit", "the deposit"),
+    ] {
+        if let Some(FinanceBody::Files(f)) = finance_doc(s, key, what, col) {
+            for file in &f.files {
+                col.add_child(badge(format!("written: {} ({})", file.path, file.what), Tone::Ok));
+            }
+            for c in &f.checks {
+                col.add_child(badge(c.text.clone(), check_tone(&c.level)));
+            }
+            for n in &f.notes {
+                col.add_child(quiet(n.clone()));
+            }
+        }
+    }
+}
+
+fn check_tone(level: &str) -> Tone {
+    match level {
+        "error" => Tone::Bad,
+        "warn" => Tone::Warn,
+        _ => Tone::Muted,
+    }
+}
+
+fn books(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    col.add_child(form_row(vec![
+        field("Year", Field::FinanceYear, s, app, ids::FIN_BOOKS_YEAR, "2025", 70.0),
+        primary("Show", ids::FIN_BOOKS_SHOW, app, Act::FinanceBooksYear),
+        button("Export the books", ids::FIN_EXPORT, app, Act::FinanceExport),
+        button("Write the E-Bilanz", ids::FIN_EBILANZ, app, Act::FinanceEbilanz),
+        button("Write the deposit", ids::FIN_DEPOSIT, app, Act::FinanceDeposit),
+        button("Close the year", ids::FIN_CLOSE, app, Act::PlanYearend),
+    ]));
+    let mut files = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_FILES));
+    files_result(&mut files, s);
+    col.add_child(files);
+    let mut ye = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_YEAREND));
+    let mut title = format!("Year-end {}", s.filters.finance_year);
+    match finance_doc(s, "finance-yearend", "the year-end", &mut ye) {
+        Some(FinanceBody::Yearend(y)) => {
+            title = format!("Year-end {}", y.year);
+            yearend_body(&mut ye, y, app);
+        }
+        _ => ye.add_child(pending(s, "finance-yearend", "year-end")),
+    }
+    col.add_child(card(&title, ye));
+    let mut annual = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_ANNUAL));
+    match finance_doc(s, "finance-annual", "the annual returns", &mut annual) {
+        Some(FinanceBody::Annual(a)) => annual_body(&mut annual, a, app),
+        _ => annual.add_child(pending(s, "finance-annual", "annual returns")),
+    }
+    col.add_child(card("Annual returns", annual));
+    let mut ledger = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_LEDGER));
+    match finance_doc(s, "finance-ledger", "the ledger", &mut ledger) {
+        Some(FinanceBody::Ledger(l)) => ledger_body(&mut ledger, l, app),
+        _ => ledger.add_child(pending(s, "finance-ledger", "ledger")),
+    }
+    col.add_child(card("Ledger (SKR 04)", ledger));
+}
+
+fn yearend_body(col: &mut Dom, y: &YearEndDoc, app: &RefAny) {
+    let t = &y.taxes;
+    let taxes = t.corporate_tax_cents + t.solidarity_cents + t.trade_tax_cents;
+    col.add_child(card_row(vec![
+        big(
+            "Net income",
+            format::eur(y.net_income_cents),
+            if y.posted { "posted and frozen".to_string() } else { "not posted yet".to_string() },
+        ),
+        big(
+            "Income taxes",
+            format::eur(taxes),
+            format!("loss carried {}", format::eur(t.loss_carried_cents)),
+        ),
+        big(
+            "UG reserve",
+            format::eur(y.reserve.total_cents),
+            format!("this year {}", format::eur(y.reserve.allocation_cents)),
+        ),
+    ]));
+    if y.micro.micro {
+        col.add_child(badge("a micro company: the short forms apply", Tone::Ok));
+    } else {
+        col.add_child(badge("no micro company: the small company's forms apply", Tone::Warn));
+    }
+    for f in &y.findings {
+        col.add_child(badge(f.clone(), Tone::Bad));
+    }
+    let b = &y.balance_sheet;
+    col.add_child(para(format!("Balance sheet: assets {}", format::eur(b.total_assets_cents)), look::QUIET));
+    col.add_child(table("fin-bs-assets", &POSITION_COLS, position_rows(&b.assets), app));
+    col.add_child(para(
+        format!("Equity and liabilities {}", format::eur(b.total_equity_liabilities_cents)),
+        look::QUIET,
+    ));
+    col.add_child(table("fin-bs-equity", &POSITION_COLS, position_rows(&b.equity_liabilities), app));
+    col.add_child(para("Income statement".to_string(), look::QUIET));
+    col.add_child(table("fin-pl", &POSITION_COLS, position_rows(&y.income_statement.lines), app));
+    col.add_child(facts(vec![
+        ("Profit before tax", format::eur(t.profit_before_tax_cents)),
+        ("Corporate tax and solidarity", format::eur(t.corporate_tax_cents + t.solidarity_cents)),
+        ("Trade tax", format::eur(t.trade_tax_cents)),
+        ("Provisions", format::eur(t.corporate_provision_cents + t.trade_provision_cents)),
+    ]));
+    for n in &y.notes {
+        col.add_child(quiet(n.clone()));
+    }
+}
+
+fn annual_body(col: &mut Dom, a: &AnnualDoc, app: &RefAny) {
+    col.add_child(card_row(vec![
+        big("VAT to settle", format::eur(a.vat.remaining_cents), format!("UStVAs {}", format::eur(a.vat.prepaid_cents))),
+        big("Corporate tax to settle", format::eur(a.corporate.remaining_cents), format!("loss carried {}", format::eur(a.corporate.loss_carried_cents))),
+        big("Trade tax to settle", format::eur(a.trade.remaining_cents), format!("loss carried {}", format::eur(a.trade.loss_carried_cents))),
+    ]));
+    let cols = [("Line", 70.0), ("Value", 30.0)];
+    for (what, id, r) in [
+        ("Corporate tax (KSt 1)", "fin-kst", &a.corporate),
+        ("Trade tax (GewSt 1 A)", "fin-gewst", &a.trade),
+    ] {
+        col.add_child(para(what.to_string(), look::QUIET));
+        let rows = r.lines.iter().map(|l| Row::texts(vec![l.label.clone(), l.value.clone()])).collect();
+        col.add_child(table(id, &cols, rows, app));
+    }
+    for n in &a.notes {
+        col.add_child(quiet(n.clone()));
+    }
+}
+
+fn ledger_body(col: &mut Dom, l: &LedgerDoc, app: &RefAny) {
+    col.add_child(match (&l.chain_error, l.verified) {
+        (Some(e), _) => badge(format!("the books journal's chain is broken: {e}"), Tone::Bad),
+        (None, true) => badge(format!("all {} records verify", l.records), Tone::Ok),
+        (None, false) => badge("not verified", Tone::Warn),
+    });
+    for f in &l.findings {
+        col.add_child(badge(f.clone(), Tone::Bad));
+    }
+    let rows = l
+        .trial_balance
+        .iter()
+        .map(|t| {
+            Row::texts(vec![
+                t.account.clone(),
+                t.name.clone(),
+                format::eur(t.debit),
+                format::eur(t.credit),
+                format::eur(t.balance),
+            ])
+        })
+        .collect();
+    let cols = [("Account", 10.0), ("Name", 45.0), ("Debit", 15.0), ("Credit", 15.0), ("Balance", 15.0)];
+    col.add_child(table("fin-trial", &cols, rows, app));
+}
+
+// ---- Abroad ----
+
+/// The jurisdictions worth a row: with sales, or with something to do or know (sanctions, a
+/// registration, a counter near or past its threshold, a counter that cannot be computed).
+#[must_use]
+pub fn relevant(statuses: &[JStatus]) -> Vec<&JStatus> {
+    statuses
+        .iter()
+        .filter(|s| {
+            s.sales_cents != 0
+                || s.transactions != 0
+                || matches!(
+                    s.level.as_str(),
+                    "blocked" | "register" | "registered" | "watch" | "act" | "over" | "unknown"
+                )
+        })
+        .collect()
+}
+
+fn level_badge(level: &str) -> Dom {
+    match level {
+        "blocked" => badge("blocked (sanctions)", Tone::Muted),
+        "register" => badge("register now", Tone::Bad),
+        "over" => badge("over", Tone::Bad),
+        "act" => badge("act now", Tone::Bad),
+        "watch" => badge("watch", Tone::Warn),
+        "registered" => badge("registered", Tone::Ok),
+        "unknown" => badge("unknown", Tone::Warn),
+        "not_taxable" => badge("not taxed", Tone::Muted),
+        _ => badge("ok", Tone::Ok),
+    }
+}
+
+fn abroad(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    col.add_child(form_row(vec![
+        field("Jurisdiction", Field::FinanceCode, s, app, ids::FIN_CODE, "GB, US-TX", 110.0),
+        primary("Show its checklist", ids::FIN_CODE_SHOW, app, Act::FinanceAbroadCode),
+    ]));
+    let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_ABROAD));
+    match finance_doc(s, "finance-jurisdictions", "the jurisdictions", &mut body) {
+        Some(FinanceBody::Jurisdictions(j)) => {
+            for a in &j.alerts {
+                body.add_child(badge(a.text.clone(), Tone::Bad));
+            }
+            let shown = relevant(&j.statuses);
+            let rows = shown
+                .iter()
+                .map(|x| Row {
+                    label: format!("{} {} {}", x.code, x.name, x.level),
+                    cells: vec![
+                        text(x.code.clone()),
+                        text(x.name.clone()),
+                        level_badge(&x.level),
+                        text(format::eur(x.sales_cents)),
+                        text(format::percent(x.share)),
+                        para(x.note.clone(), look::QUIET),
+                    ],
+                    pick: None,
+                    picked: false,
+                })
+                .collect();
+            let cols = [
+                ("Code", 8.0),
+                ("Jurisdiction", 18.0),
+                ("", 14.0),
+                ("Sales", 12.0),
+                ("Of its threshold", 10.0),
+                ("Why", 38.0),
+            ];
+            body.add_child(table("fin-abroad-table", &cols, rows, app));
+            body.add_child(quiet(format!(
+                "{} of {} jurisdictions shown: the rest have no sales and nothing to do",
+                shown.len(),
+                j.statuses.len()
+            )));
+            let registered = if j.registered.is_empty() { "none".to_string() } else { j.registered.join(", ") };
+            body.add_child(facts(vec![
+                ("Table", format!("{} (schema {})", j.table, j.schema_version)),
+                ("Exchange rates", j.fx_source.clone()),
+                ("Registered in", registered),
+            ]));
+            if let Some(code) = &j.code {
+                let mut steps = vcol("min-width: 0px;", Vec::new());
+                for c in &j.checklist {
+                    steps.add_child(para(format!("- {c}"), look::QUIET));
+                }
+                if let Some(r) = j.checkout_rate_permille {
+                    steps.add_child(quiet(format!(
+                        "once registered: `azctl finance settings --register {code}:{r}` makes the checkout charge {}",
+                        rate(r)
+                    )));
+                }
+                for f in &j.evidence_fields {
+                    steps.add_child(quiet(format!("optional evidence {}: {}", f.field, f.why)));
+                }
+                body.add_child(card(&format!("{code}: registration and filing"), steps));
+            }
+            for n in &j.notes {
+                body.add_child(quiet(n.clone()));
+            }
+        }
+        _ => body.add_child(pending(s, "finance-jurisdictions", "jurisdictions")),
+    }
+    col.add_child(card("Outside the EU", body));
 }
 
 #[cfg(test)]

@@ -20,6 +20,10 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
 - `reports add` and `authority add` (no confirmation) answer their done documents at once, and
   so do `alerts test`, `alerts mute` and `alerts unmute` (none deletes anything);
 - `payments list --all` and `authority list --all` answer their lists with `all` set;
+- the Finance page's books: `finance costs --model` answers the cost model's fixture, `finance
+  jurisdictions --code CC` the one with a checklist (its code set); `--year` sets the year of the
+  books' documents, and `--xml`, `--csv` and `--out` the paths the documents say they wrote;
+  `finance yearend` is a read, and an action only with `--post`;
 - $AZCTL_FAKE_FAIL=`<command>=<kind>` makes that command answer an error document of that kind;
 - the local environment (`dev ...`) keeps its state in the log: it runs ($AZCTL_FAKE_DEV=running,
   the default) or not (`stopped`) until a `dev up` or a `dev down` (a wiping one only with
@@ -73,6 +77,8 @@ ACTIONS = [
     (("dev", "use-default"), "dev-use-default"),
     (("finance", "filed"), "finance-filed"),
     (("finance", "post"), "finance-post"),
+    # only with --post (main skips it otherwise): a read without
+    (("finance", "yearend"), "finance-yearend"),
     (("dns", "failover", "enable"), "dns-failover-enable"),
     (("dns", "failover", "disable"), "dns-failover-disable"),
     (("cert", "schedule"), "cert-schedule"),
@@ -117,6 +123,15 @@ READS = [
     (("finance", "journal"), "finance-journal.json"),
     (("finance", "costs"), "finance-costs.json"),
     (("finance", "project"), "finance-project.json"),
+    (("finance", "assets"), "finance-assets.json"),
+    (("finance", "ledger"), "finance-ledger.json"),
+    (("finance", "yearend"), "finance-yearend.json"),
+    (("finance", "annual"), "finance-annual.json"),
+    (("finance", "export"), "finance-export.json"),
+    (("finance", "ebilanz"), "finance-ebilanz.json"),
+    (("finance", "deposit"), "finance-deposit.json"),
+    (("finance", "zm"), "finance-zm.json"),
+    (("finance", "jurisdictions"), "finance-jurisdictions.json"),
     # the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage")
     (("audit",), "audit.json"),
     (("drives", "bans"), "drives-bans.json"),
@@ -202,7 +217,8 @@ def progress(line):
 # The switches that never take a value.
 BOOLEAN = {"--json", "--dry-run", "--yes", "--follow", "--nodes", "--no-ping", "--uplink-10g",
            "--raw", "--no-dns", "--no-wait", "--all", "--gag-order", "--quick", "--show-secrets",
-           "--wipe", "--processes", "--vms", "--accept-short"}
+           "--wipe", "--processes", "--vms", "--accept-short", "--model", "--post", "--corrected",
+           "--fx-ecb", "--test"}
 
 
 def split(argv):
@@ -447,6 +463,8 @@ def main(argv):
             emit(doc, code)
 
     for prefix, stem in ACTIONS:
+        if stem == "finance-yearend" and "--post" not in flags:
+            continue
         if tuple(words[:len(prefix)]) == prefix:
             if "--dry-run" in flags:
                 doc = load(stem + "-plan.json")
@@ -521,6 +539,11 @@ def main(argv):
         doc = load("net.json")
         doc["env"] = env
         emit(doc, 1)  # a finding: n3 does not answer
+    elif words[:2] == ["finance", "costs"] and "--model" in flags:
+        doc = load("finance-costs-model.json")
+    elif words[:2] == ["finance", "jurisdictions"] and isinstance(flags.get("--code"), str):
+        doc = load("finance-jurisdictions-code.json")
+        doc["code"] = flags["--code"].upper()
     elif words[:1] == ["speed"]:
         slow = float(os.environ.get("AZCTL_FAKE_SLOW", "30"))
         end = time.time() + slow
@@ -540,8 +563,29 @@ def main(argv):
     if doc.get("error"):
         doc["env"] = env
         emit(doc, 1)
+    if words[:1] == ["finance"]:
+        books(doc, words, flags)
     doc["env"] = env
     emit(doc)
+
+
+def books(doc, words, flags):
+    """A finance document as azctl would answer these flags: the year asked for, and the paths
+    it wrote to."""
+    year = flags.get("--year")
+    if isinstance(year, str) and year.isdigit() and "year" in doc:
+        doc["year"] = int(year)
+    if isinstance(flags.get("--xml"), str) and "xml_path" in doc:
+        doc["xml_path"] = flags["--xml"]
+    if isinstance(flags.get("--csv"), str) and "csv_path" in doc:
+        doc["csv_path"] = flags["--csv"]
+    out = flags.get("--out")
+    if isinstance(out, str) and doc.get("files"):
+        if words[1:2] == ["export"]:
+            for f in doc["files"]:
+                f["path"] = os.path.join(out, f["name"])
+        else:
+            doc["files"][0]["path"] = out
 
 
 if __name__ == "__main__":
