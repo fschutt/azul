@@ -466,16 +466,22 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
     let mut unmatched = Vec::new();
     for d in mine {
         match local.iter().find(|(t, _)| *t == d.tag) {
-            Some((_, dir)) => specs.push(DiskSpec {
-                id: d.id,
-                dir: dir.clone(),
-                index: node
+            Some((_, dir)) => {
+                let index = node
                     .meta_paths
                     .indexes
                     .as_ref()
-                    .map(|i| i.join(format!("disk-{}.db", d.id))),
-                tag: d.tag.clone(),
-            }),
+                    .map(|i| i.join(format!("disk-{}.db", d.id)));
+                if let Some(ix) = &index {
+                    forget_stale_index(dir, ix);
+                }
+                specs.push(DiskSpec {
+                    id: d.id,
+                    dir: dir.clone(),
+                    index,
+                    tag: d.tag.clone(),
+                });
+            }
             None => unmatched.push(d.id),
         }
     }
@@ -537,6 +543,34 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
             .map_or(0, |p| p.shards.store.disk_ids().len())
     );
     Ok(true)
+}
+
+/// An index on the SSD outlives its disk: a disk wiped by a burn-in (or a new disk under a
+/// reused file name) has no shard directory id any more, and its old index would name shards
+/// that are gone. Such an index is removed before the disk opens, so the store builds a new one
+/// from what the disk holds.
+fn forget_stale_index(dir: &Path, index: &Path) {
+    let id_file =
+        super::store::shard::volume::shard_dir(dir).join(super::store::shard::DISK_ID_FILE);
+    if id_file.exists() || !index.exists() {
+        return;
+    }
+    match super::store::shard::index::remove(index) {
+        Ok(()) => crate::event!(
+            log::Level::Warn,
+            "shard_index",
+            "{} names no disk id any more (wiped or new): its old index {} was removed",
+            dir.display(),
+            index.display()
+        ),
+        Err(e) => crate::event!(
+            log::Level::Error,
+            "shard_index",
+            "the stale index {} of {} could not be removed: {e}",
+            index.display(),
+            dir.display()
+        ),
+    }
 }
 
 /// Opens placed storage as soon as the map allows it.

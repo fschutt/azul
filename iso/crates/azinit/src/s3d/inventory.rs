@@ -66,24 +66,16 @@ fn serial_of(name: &str) -> Option<String> {
     sysfs(&format!("/sys/block/{name}/device/wwid"))
 }
 
-/// The tag the cluster map knows the data disk mounted at `dir` by: in process mode the
-/// directory's path stands in for a serial; on a server it is the block device's serial (its name
-/// when it reports none), as the inventory report tags it. None when no block device is found
-/// behind the mount.
+/// The tag the cluster map knows the data disk mounted at `dir` by, as the hardware report tags
+/// it ([`data_disk`]): in process mode the directory's path stands in for a serial; on a server it
+/// is the block device's serial (its name when it reports none). None when no block device is
+/// found behind the mount.
 pub fn data_disk_tag(
     seed: &azlin_proto::keys::Seed,
     dir: &Path,
     process_mode: bool,
 ) -> Option<String> {
-    if process_mode {
-        return Some(disk_tag(seed, &dir.display().to_string()));
-    }
-    #[cfg(target_os = "linux")]
-    let dev = super::smart::device_for_mount(dir);
-    #[cfg(not(target_os = "linux"))]
-    let dev: Option<std::path::PathBuf> = None;
-    let name = dev?.file_name()?.to_string_lossy().into_owned();
-    Some(disk_tag(seed, serial_of(&name).as_deref().unwrap_or(&name)))
+    data_disk(seed, dir, "", process_mode).map(|(d, _)| d.tag)
 }
 
 /// Model strings of RAID controllers' virtual disks.

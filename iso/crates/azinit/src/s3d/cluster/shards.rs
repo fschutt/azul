@@ -212,7 +212,7 @@ pub fn put_reply(res: Result<Receipt, PutError>) -> Result<PutReply, String> {
         Err(PutError::UnknownDisk) => PutReply::NotCandidate,
         // a disk this node never burned in is no candidate, whatever the caller's map says
         Err(PutError::NotBurnedIn(why)) => {
-            log::debug!(target: "azlin::shards", "a shard for map disk {} refused: {why}", req.disk);
+            log::debug!(target: "azlin::shards", "a shard refused: {why}");
             PutReply::NotCandidate
         }
         Err(PutError::Full) => PutReply::Full,

@@ -74,7 +74,7 @@ fn stage0() -> Stage0 {
             id,
             dir: dir.path().join(label(id)),
             index: None,
-            tag: String::new(),
+            tag: format!("t{id}"),
         })
         .collect();
     let cfg = ShardConfig {
@@ -91,7 +91,7 @@ fn stage0() -> Stage0 {
             cache_kib: 1024,
             ram_cached: false,
         },
-        // the gate has tests of its own
+        // the burn-in gate has its own tests in the store
         burnin: BurnInGate::Off,
     };
     let faults = Arc::new(Faults::default());
