@@ -484,7 +484,7 @@ pub fn median(rates: &[u32]) -> Option<u32> {
 pub struct StartFacts {
     /// The disk's state in the map the node holds; None when the map does not list it.
     pub map_state: Option<DiskState>,
-    /// Live shards (store v2) and pieces (store v1) the node holds on it.
+    /// Bytes of live shards (store v2) and pieces (store v1) the node holds on it.
     pub live: u64,
     /// The operator confirmed that the disk's contents are wiped, naming this disk.
     pub confirmed: bool,
@@ -504,7 +504,7 @@ pub enum StartRefusal {
     InUse {
         state: DiskState,
     },
-    /// Live shards or pieces are on it: drain it first.
+    /// Live shards or pieces are on it (`live` bytes): drain it first.
     NotEmpty {
         live: u64,
     },
@@ -528,7 +528,7 @@ impl std::fmt::Display for StartRefusal {
             ),
             StartRefusal::NotEmpty { live } => write!(
                 f,
-                "{live} live shards are still on the disk: drain it and wait until it is empty"
+                "{live} bytes of live data are still on the disk: drain it and wait until it is empty"
             ),
             StartRefusal::NotAdmitted { why } => write!(f, "the disk is refused: {why}"),
         }

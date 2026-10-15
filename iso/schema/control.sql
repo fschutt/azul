@@ -335,6 +335,14 @@ create table if not exists burnin_records (   -- a node's signed burn-in runs; `
   started_at integer not null, finished_at integer not null,
   body_sealed text not null,            -- the record (inventory::BurnInRecord, with its serial) sealed to the inventory key
   sig text not null);                   -- the node key's signature over BurnInRecord::msg
+create table if not exists disk_states (      -- each node's view of its data disks (disklife::DiskRow), signed; the node writes its own rows
+  node_id integer not null,
+  disk_tag text not null,               -- the map's tag of the disk (no serial in the clear)
+  lifecycle text not null,              -- untested | burn-in | burn-in-failed | ready | serving | suspect | drain-advised | draining | drained | out | safe-to-remove
+  updated_at integer not null,
+  body text not null,                   -- JSON: slot, map state, burn-in progress, SMART, the rules' verdict, live bytes
+  sig text not null,                    -- the node key's signature (disklife::row_msg)
+  primary key (node_id, disk_tag));
 create table if not exists operator_inventory (   -- what only the operator reads: providers, IPMI addresses, serials, notes
   id text primary key,                  -- server:<node id> | disk:<tag>
   kind text not null,                   -- server | disk

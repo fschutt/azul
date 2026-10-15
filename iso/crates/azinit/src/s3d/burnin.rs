@@ -339,6 +339,11 @@ impl BurnIns {
             .cloned()
     }
 
+    /// The disks are directories (process mode): no self-tests, a bounded pass.
+    pub fn process_mode(&self) -> bool {
+        self.health.process_mode()
+    }
+
     /// Asks the run on `label` to stop; false when none runs.
     pub fn abort(&self, label: &str) -> bool {
         match self.run(label) {

@@ -90,7 +90,8 @@ pub struct LifeFacts {
     pub marker_ok: bool,
     /// The monitoring rules' level for it; None before the first sample.
     pub level: Option<Level>,
-    /// Live shards and pieces the node's stores hold on it; None when they cannot be counted.
+    /// Bytes of live shards and pieces the node's stores hold on it; None when they cannot be
+    /// counted.
     pub live: Option<u64>,
 }
 
