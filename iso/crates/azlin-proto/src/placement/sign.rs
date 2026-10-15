@@ -100,6 +100,8 @@ pub fn map_hash_hex(map: &ClusterMap) -> String {
 /// One `cluster_maps` row: append-only, one per (cluster, epoch).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapRow {
+    /// The cluster and epoch, repeated outside the body so a reader can query by them; they
+    /// must match the body's.
     pub cluster: String,
     pub epoch: u64,
     /// The map as JSON.
@@ -110,6 +112,7 @@ pub struct MapRow {
     pub key_gen: u32,
     /// Ed25519 over the canonical bytes, base64.
     pub sig: String,
+    /// When it was signed (the body's created_at).
     pub created_at: i64,
 }
 
@@ -131,7 +134,9 @@ impl MapRow {
 /// An operator map key of one generation. Never printed: `Debug` shows the generation only.
 #[derive(Clone)]
 pub struct MapKey {
+    /// The generation: rows name it (`key_gen`), anchors carry it (`g<N>:`).
     pub gen: u32,
+    /// The Ed25519 key; private so it cannot be printed or copied out by accident.
     key: ed25519_dalek::SigningKey,
 }
 
@@ -340,7 +345,9 @@ fn short(h: &str) -> &str {
 /// A refused row and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapRefusal {
+    /// The refused row's epoch.
     pub epoch: u64,
+    /// Why it was refused.
     pub refusal: Refusal,
 }
 
@@ -348,8 +355,11 @@ pub struct MapRefusal {
 /// roll the node back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapMemory {
+    /// The cluster the memory is of (a node reads one).
     pub cluster: String,
+    /// The newest epoch taken: nothing lower is taken again.
     pub epoch: u64,
+    /// Its hash: a different map at this epoch is a fork, and the next epoch's prev must name it.
     pub hash: String,
 }
 
@@ -401,6 +411,8 @@ pub fn verify_row(trust: &Trust, row: &MapRow, now: i64) -> Result<ClusterMap, R
 pub struct Outcome {
     /// The newest good map above the one held, to install and remember.
     pub take: Option<(MapRow, ClusterMap)>,
+    /// Every row not taken for a reason worth an event (older history below the held epoch is
+    /// not listed unless every row is below it).
     pub refused: Vec<MapRefusal>,
 }
 

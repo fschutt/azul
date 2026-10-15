@@ -62,6 +62,16 @@ pub enum ActionKind {
     DnsForget,
     /// `firewall set --node <n> --enabled true|false`: the node firewall on or off.
     FirewallSet,
+    /// `server add ...`: a new server registered, its details and costs sealed, the map draft.
+    ServerAdd,
+    /// `server drain <id>`: the server's disks start draining in the map draft.
+    ServerDrain,
+    /// `server remove <id>`: the server's disks go out in the map draft.
+    ServerRemove,
+    /// `disk replace <serial>`: the disk drains, its successor starts burn-in.
+    DiskReplace,
+    /// `map apply`: the draft signed with the map key and published.
+    MapApply,
 }
 
 impl ActionKind {
@@ -105,6 +115,11 @@ impl ActionKind {
             ActionKind::VswitchSet => "vswitch set",
             ActionKind::DnsForget => "dns forget",
             ActionKind::FirewallSet => "firewall set",
+            ActionKind::ServerAdd => "server add",
+            ActionKind::ServerDrain => "server drain",
+            ActionKind::ServerRemove => "server remove",
+            ActionKind::DiskReplace => "disk replace",
+            ActionKind::MapApply => "map apply",
         }
     }
 

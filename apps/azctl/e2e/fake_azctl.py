@@ -79,6 +79,12 @@ ACTIONS = [
     (("dns", "forget"), "dns-forget"),
     (("vswitch", "set"), "vswitch-set"),
     (("firewall", "set"), "firewall-set"),
+    # the cluster map (Servers & disks)
+    (("server", "add"), "server-add"),
+    (("server", "drain"), "server-drain"),
+    (("server", "remove"), "server-remove"),
+    (("disk", "replace"), "disk-replace"),
+    (("map", "apply"), "map-apply"),
 ]
 
 # A read command's words (as many as given) and its fixture.
@@ -129,6 +135,10 @@ READS = [
     (("config", "set"), "config-set-done.json"),
     # the watcher's alerts
     (("alerts", "list"), "alerts-list.json"),
+    # the cluster map (Servers & disks); `server status` waits for the report first (below)
+    (("map", "show"), "map-show.json"),
+    (("map", "plan"), "map-plan.json"),
+    (("map", "progress"), "map-progress.json"),
 ]
 
 
@@ -233,6 +243,21 @@ def follow(env):
 # ---- the local environment ----------------------------------------------------------------------
 
 MASK = "********"
+
+
+def server_waiting():
+    """A server registered by `server add --yes` answers `server status` as waiting once, then
+    with its report (the node booted and reported meanwhile)."""
+    added_at = None
+    statuses = 0
+    for i, argv in enumerate(calls_logged()):
+        _, words, flags = split(argv)
+        if words[:2] == ["server", "add"] and "--yes" in flags:
+            added_at = i
+            statuses = 0
+        elif words[:2] == ["server", "status"] and added_at is not None:
+            statuses += 1
+    return added_at is not None and statuses <= 1
 
 
 def dev_calls():
@@ -472,6 +497,15 @@ def main(argv):
         doc = load("authority-add-done.json")
     elif words[:2] in (["alerts", "test"], ["alerts", "mute"], ["alerts", "unmute"]):
         doc = load("alerts-%s-done.json" % words[1])
+    elif words[:2] == ["server", "status"]:
+        doc = load("server-status-waiting.json" if server_waiting() else "server-status.json")
+    elif words[:2] == ["server", "confirm"]:
+        # it only edits the map draft (`map apply` publishes): no confirmation
+        doc = load("server-confirm.json")
+    elif words[:1] == ["map"] and words[1:2] == ["plan"]:
+        doc = load("map-plan.json")
+        doc["env"] = env
+        emit(doc, 1)  # a finding: disk 23 has no burn-in record yet
     elif words[:2] == ["payments", "list"]:
         doc = load("payments-list.json")
         doc["all"] = "--all" in flags

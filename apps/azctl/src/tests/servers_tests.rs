@@ -1,0 +1,193 @@
+//! The Servers & disks page's documents, read from the fixtures the fake azctl answers with, and
+//! what its buttons and the Add-server wizard run. No azul types.
+
+use super::*;
+use crate::actions::ActionKind;
+use crate::forms::{Field, Forms};
+use crate::model::{parse, Body, Parsed};
+use crate::pages::{Filters, Page};
+
+macro_rules! fixture {
+    ($name:literal) => {
+        include_str!(concat!("../../fixtures/", $name))
+    };
+}
+
+fn servers_body(text: &str) -> ServersBody {
+    match parse(text, Some(0)) {
+        Parsed::Doc(d) => match d.body {
+            Body::Servers(b) => *b,
+            other => panic!("not the page's document: {other:?}"),
+        },
+        other => panic!("not a document: {other:?}"),
+    }
+}
+
+#[test]
+fn the_map_reads_into_its_tree_with_the_draft_on_top_of_the_published_epoch() {
+    let ServersBody::Map(d) = servers_body(fixture!("map-show.json")) else {
+        panic!("map show reads into the map");
+    };
+    assert_eq!(d.published.as_ref().map(|m| m.epoch), Some(3));
+    let draft = d.draft.as_ref().expect("a draft");
+    assert_eq!(draft.map.epoch, 4);
+    assert_eq!(draft.map.servers.len(), 2);
+    assert_eq!(
+        draft
+            .map
+            .disks
+            .iter()
+            .filter(|k| k.state == "burn-in")
+            .count(),
+        11
+    );
+    assert_eq!(draft.refused[0].dev, "sdl");
+    assert_eq!(d.servers[1].burn_in, 11);
+}
+
+#[test]
+fn the_plan_says_what_moves_how_long_it_takes_and_why_it_is_not_ready() {
+    let ServersBody::Plan(p) = servers_body(fixture!("map-plan.json")) else {
+        panic!("map plan reads into the plan");
+    };
+    assert!(!p.ok);
+    let m = p.plan.as_ref().expect("moves");
+    assert_eq!((m.moved, m.optimum), (45_210, 40_960));
+    assert!(!m.survival.survives_server);
+    assert_eq!(p.gate[0].disk, 23);
+    assert!(p.gate[0].why.contains("burn-in"));
+    assert_eq!(p.seconds, 5519);
+}
+
+#[test]
+fn a_server_is_waiting_until_it_reported_then_its_check_shows_each_level() {
+    let ServersBody::Server(w) = servers_body(fixture!("server-status-waiting.json")) else {
+        panic!("server status reads into the server");
+    };
+    assert!(w.waiting);
+    assert!(w.check.is_empty());
+    let ServersBody::Server(d) = servers_body(fixture!("server-status.json")) else {
+        panic!("server status reads into the server");
+    };
+    assert!(!d.waiting);
+    let level = |id: &str| {
+        d.check
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.level.as_str())
+    };
+    assert_eq!(level("ssd"), Some("amber"));
+    assert_eq!(level("disks"), Some("red"));
+    assert_eq!(level("link"), Some("green"));
+    assert!(d
+        .check
+        .iter()
+        .filter(|r| r.level != "green")
+        .all(|r| !r.fix.is_empty()));
+    assert_eq!(d.inventory.as_ref().map(|i| i.disks.len()), Some(12));
+}
+
+#[test]
+fn confirm_names_the_disks_it_took_and_the_ones_it_refused() {
+    let ServersBody::Server(d) = servers_body(fixture!("server-confirm.json")) else {
+        panic!("server confirm reads into the server");
+    };
+    let c = d.confirmed.expect("what confirm did");
+    assert_eq!(c.added.len(), 11);
+    assert_eq!(c.refused.len(), 1);
+    assert!(c.refused[0].why.contains("SMR"));
+}
+
+#[test]
+fn the_page_fetches_the_map_the_plan_the_spread_and_the_wizards_server() {
+    let mut f = Filters::default();
+    let keys: Vec<String> = Page::Servers
+        .fetches(&f)
+        .into_iter()
+        .map(|x| x.key)
+        .collect();
+    assert_eq!(keys, [MAP_KEY, PLAN_KEY, PROGRESS_KEY]);
+    f.servers_server = "4".into();
+    let all = Page::Servers.fetches(&f);
+    let status = all
+        .iter()
+        .find(|x| x.key == SERVER_KEY)
+        .expect("the wizard's server");
+    assert_eq!(status.args, ["server", "status", "4"]);
+    assert_eq!(Page::named("servers"), Some(Page::Servers));
+}
+
+fn wizard_forms() -> Forms {
+    let mut f = Forms::default();
+    f.set(Field::SrvName, "ams1-s2");
+    f.set(Field::SrvDc, "ams1");
+    f.set(Field::SrvMetro, "ams");
+    f.set(Field::SrvPublicIp, "198.51.100.4, 2001:db8::4");
+    f.set(Field::SrvIpmiAddr, "10.1.2.4");
+    f.set(Field::CostPrice, "2499.00");
+    f.set(Field::CostRent, "514.00");
+    f
+}
+
+#[test]
+fn register_plans_server_add_with_the_details_and_the_costs() {
+    let r = add_request(&wizard_forms()).expect("the form checks out");
+    assert_eq!(r.kind, ActionKind::ServerAdd);
+    let a = r.plan_args();
+    let has = |flag: &str, value: &str| a.windows(2).any(|w| w[0] == flag && w[1] == value);
+    assert!(has("--name", "ams1-s2") && has("--dc", "ams1") && has("--metro", "ams"));
+    assert!(has("--public-ip", "198.51.100.4") && has("--public-ip", "2001:db8::4"));
+    assert!(has("--price", "2499.00") && has("--rent", "514.00"));
+    assert!(has("--provider", "rackrental"), "the defaults go along");
+    assert!(has("--vat", "reverse-charge"));
+    assert_eq!(
+        a.last().map(String::as_str),
+        Some("--dry-run"),
+        "planned first"
+    );
+    assert!(
+        !a.iter().any(|x| x.contains("password")),
+        "no IPMI password ever"
+    );
+    let mut bad = wizard_forms();
+    bad.set(Field::SrvPublicIp, "not-an-ip");
+    assert!(add_request(&bad).is_err());
+    let mut nameless = wizard_forms();
+    nameless.set(Field::SrvName, " ");
+    assert!(add_request(&nameless).is_err());
+}
+
+#[test]
+fn drain_remove_replace_and_apply_are_planned_before_they_run() {
+    assert_eq!(
+        drain_request(4).plan_args(),
+        ["server", "drain", "4", "--dry-run"]
+    );
+    assert_eq!(
+        remove_request(4).run_args(),
+        ["server", "remove", "4", "--yes"]
+    );
+    let mut f = Forms::default();
+    f.set(Field::DiskSerial, "ZL2ABC05 dead");
+    assert_eq!(
+        replace_request(&f).unwrap().args,
+        ["disk", "replace", "ZL2ABC05", "--dead"]
+    );
+    f.set(Field::DiskSerial, "");
+    assert!(replace_request(&f).is_err());
+    assert_eq!(apply_request().plan_args(), ["map", "apply", "--dry-run"]);
+    assert_eq!(confirm_args(" 4 "), ["server", "confirm", "4"]);
+}
+
+#[test]
+fn a_registered_server_hands_its_id_and_boot_instructions_to_the_next_step() {
+    let Parsed::Doc(d) = parse(fixture!("server-add-done.json"), Some(0)) else {
+        panic!("a document");
+    };
+    let Body::Action(a) = d.body else {
+        panic!("an action");
+    };
+    let (sid, boot) = added(&a.result).expect("the new server");
+    assert_eq!(sid, "4");
+    assert!(boot.contains("AZLINESP"));
+}

@@ -49,8 +49,11 @@ const MAX_LOGGED: usize = 256;
 /// The map in use.
 #[derive(Debug, Clone)]
 pub struct Current {
+    /// The signed row as Turso had it (what the cache file keeps).
     pub row: MapRow,
+    /// Its map, parsed and checked.
     pub map: ClusterMap,
+    /// Its epoch and hash: what nothing older or forked may replace.
     pub memory: MapMemory,
 }
 
@@ -58,22 +61,28 @@ pub struct Current {
 struct MapFile {
     /// The file's format version.
     v: u32,
+    /// The epoch and hash taken last; kept even when the row no longer checks out.
     memory: MapMemory,
+    /// The row itself, so a restart without Turso serves the same map.
     row: MapRow,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PinsFile {
+    /// The file's format version.
     v: u32,
+    /// The map keys trusted on first use and after.
     pins: Vec<Pin>,
 }
 
 /// What the last poll found, for `/admin/status` and the heartbeat.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PollReport {
+    /// When the poll ran.
     pub at: i64,
     /// The epoch taken by this poll, if any.
     pub took: Option<u64>,
+    /// The rows refused, and why.
     pub refused: Vec<MapRefusal>,
     /// The poll could not read Turso.
     pub error: Option<String>,
@@ -89,11 +98,13 @@ pub struct MapState {
     allow_tofu: bool,
     /// The first data disk, where the files live; None in tests that keep nothing.
     dir: Option<PathBuf>,
+    /// The map in use (or only the memory of it, after a cache that no longer checks out).
     current: RwLock<Option<Arc<Current>>>,
     /// The map-key rows trusted before ([`MAP_KEYS_FILE`]).
     remembered: RwLock<Vec<GenerationRow>>,
     /// Refusals already logged, so a bad row in Turso is one event, not one per poll.
     logged: Mutex<HashSet<String>>,
+    /// The last poll, for `/admin/status`.
     last: RwLock<PollReport>,
 }
 
@@ -114,6 +125,17 @@ fn write_json<T: Serialize>(p: &Path, v: &T) {
         .and_then(|b| safe_fs::write_atomic(p, &b));
     if let Err(e) = res {
         log::error!(target: "azlin::map", "{}: {e}", p.display());
+    }
+}
+
+/// The `node_events` kind of a refusal: `map_refused` for the ones the watcher pages on
+/// (forged signatures, older epochs, forks, broken chains), `map` for the rest (no anchor yet,
+/// a key not trusted yet, a body that does not parse).
+pub fn event_kind(r: &azlin_proto::placement::sign::Refusal) -> &'static str {
+    if r.alerts() {
+        "map_refused"
+    } else {
+        "map"
     }
 }
 
@@ -303,10 +325,10 @@ impl MapState {
                 return;
             }
         }
-        if r.refusal.alerts() {
+        if event_kind(&r.refusal) == "map_refused" {
             crate::event!(
                 log::Level::Error,
-                "map",
+                "map_refused",
                 "cluster map {} epoch {} refused: {}",
                 self.cluster,
                 r.epoch,

@@ -17,7 +17,9 @@ use crate::inventory::{BurnInRecord, BurnInResult};
 /// A burn-in record and the node's signature over it, as `azctl` read it (unsealed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
+    /// The record as the node wrote it.
     pub record: BurnInRecord,
+    /// The node key's signature over [`BurnInRecord::msg`], base64.
     pub sig: String,
 }
 
@@ -70,7 +72,9 @@ impl std::fmt::Display for GateRefusal {
 /// One disk the gate stops.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stopped {
+    /// The disk that stays out.
     pub disk: DiskId,
+    /// Why.
     pub refusal: GateRefusal,
 }
 

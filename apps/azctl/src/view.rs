@@ -124,6 +124,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Capacity => capacity(s, app),
         Page::Logs => logs(s, app),
         Page::Disks => disks(s, app),
+        Page::Servers => crate::servers::view(s, app),
         Page::Network => network(s, app),
         Page::SelfTest => selftest(s, app),
         Page::Keys => keys(s, app),
@@ -3089,7 +3090,7 @@ fn copy_button(what: &str, value: &str, app: &RefAny) -> Dom {
 }
 
 /// A value in mono type with its copy button.
-fn copyable(what: &str, value: &str, app: &RefAny) -> Dom {
+pub(crate) fn copyable(what: &str, value: &str, app: &RefAny) -> Dom {
     hrow(
         "gap: 6px; min-width: 0px;",
         vec![para(value.to_string(), look::MONO), copy_button(what, value, app)],
