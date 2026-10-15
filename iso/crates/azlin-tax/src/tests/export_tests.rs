@@ -1,4 +1,5 @@
 use super::*;
+use crate::day::Day;
 use crate::assets::{self, Asset, Method};
 use crate::ledger::{Booking, Tax};
 use crate::purchases::{Category, Invoice, Treatment};

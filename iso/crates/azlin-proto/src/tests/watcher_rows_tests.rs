@@ -189,6 +189,8 @@ fn fixture() -> Tables {
             &["service", "reported_at", "token_until"],
             vec![args!["token-server", NOW - 600, NOW + 60 * DAY]],
         ),
+        canary: rows(&["at", "failed_at"], vec![]),
+        capacity: rows(&["at", "growth", "fill", "closed"], vec![]),
         missing: vec![],
     }
 }
