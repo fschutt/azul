@@ -118,6 +118,17 @@ pub enum Change {
     Needle { volume: u32, found: Found },
     /// A volume takes no more appends.
     Seal(u32),
+    /// A live shard whose bytes were found bad (a scrub, a check): its row goes, so it reads as
+    /// absent and the repair rebuilds it. It is not a deletion: a deleted shard leaves a dead
+    /// row, which the repair never brings back. The needle was marked void first, so a rebuild
+    /// from the volumes agrees.
+    Forget {
+        key: ShardKey,
+        blake3: [u8; 32],
+        volume: u32,
+        offset: u64,
+        len: u32,
+    },
 }
 
 /// What a needle did to the index.
@@ -135,6 +146,17 @@ pub enum Applied {
     Nothing,
     /// The payload did not match its hashes, or the needle was marked void: not indexed.
     Broken,
+}
+
+/// A live shard that a compaction copied to another place on the same disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    pub key: ShardKey,
+    /// The shard's hash: only the row with exactly these bytes moves.
+    pub blake3: [u8; 32],
+    /// Where the copy is.
+    pub volume: u32,
+    pub offset: u64,
 }
 
 /// One disk's index.
@@ -242,6 +264,26 @@ impl Index {
                 Change::Needle { volume, found } => {
                     out.push(apply_needle(&tx, *volume, found).map_err(db)?)
                 }
+                Change::Forget {
+                    key,
+                    blake3,
+                    volume,
+                    offset,
+                    len,
+                } => {
+                    let gone = tx
+                        .execute(
+                            "delete from shards where pg = ?1 and chunk = ?2 and pos = ?3 \
+                             and blake3 = ?4 and volume = ?5 and offset = ?6 and dead = 0",
+                            params![key.pg, key.chunk, key.pos, blake3, volume, signed(*offset)],
+                        )
+                        .map_err(db)?;
+                    if gone > 0 {
+                        change_digest(&tx, key.pg, &key.chunk, false).map_err(db)?;
+                        let size = signed(shard_needle_size(*len));
+                        count(&tx, *volume, size.saturating_neg(), size).map_err(db)?;
+                    }
+                }
             }
         }
         tx.commit().map_err(db)?;
@@ -328,6 +370,139 @@ impl Index {
             out.push(row.map_err(db)?);
         }
         Ok(out)
+    }
+
+    /// Commits one window of a compaction in one transaction: the `moved` shards now live in
+    /// the compaction's new volumes (`fresh`, sealed), the `bad` ones (their bytes failed their
+    /// hash while being copied) count as missing, so the repair rebuilds them. Afterwards no live
+    /// shard may still point into the volumes `lo ..= hi` the window empties; if one does, nothing
+    /// is committed and the error says how many, so the caller never deletes a live shard's only
+    /// copy. The old volumes' rows go in [`Index::forget_volumes`], after their files.
+    pub fn relocate(
+        &mut self,
+        moved: &[Moved],
+        bad: &[(ShardKey, [u8; 32])],
+        fresh: &[VolumeRow],
+        lo: u32,
+        hi: u32,
+    ) -> io::Result<()> {
+        let tx = self.conn.transaction().map_err(db)?;
+        for v in fresh {
+            tx.execute(
+                "insert or replace into volumes(id, bytes, live, dead, sealed) \
+                 values(?1, ?2, ?3, ?4, ?5)",
+                params![
+                    v.id,
+                    signed(v.bytes),
+                    signed(v.live),
+                    signed(v.dead),
+                    i64::from(v.sealed)
+                ],
+            )
+            .map_err(db)?;
+        }
+        for m in moved {
+            tx.execute(
+                "update shards set volume = ?4, offset = ?5 \
+                 where pg = ?1 and chunk = ?2 and pos = ?3 and blake3 = ?6 and dead = 0",
+                params![
+                    m.key.pg,
+                    m.key.chunk,
+                    m.key.pos,
+                    m.volume,
+                    signed(m.offset),
+                    m.blake3
+                ],
+            )
+            .map_err(db)?;
+        }
+        for (key, blake3) in bad {
+            let changed = tx
+                .execute(
+                    "update shards set dead = 1 \
+                     where pg = ?1 and chunk = ?2 and pos = ?3 and blake3 = ?4 and dead = 0",
+                    params![key.pg, key.chunk, key.pos, blake3],
+                )
+                .map_err(db)?;
+            if changed > 0 {
+                change_digest(&tx, key.pg, &key.chunk, false).map_err(db)?;
+            }
+        }
+        let left: i64 = tx
+            .query_row(
+                "select count(*) from shards where dead = 0 and volume between ?1 and ?2",
+                params![lo, hi],
+                |r| r.get(0),
+            )
+            .map_err(db)?;
+        if left > 0 {
+            // dropping the transaction rolls it back
+            return Err(io::Error::other(format!(
+                "{left} live shards would stay in volumes {lo}..={hi}; nothing committed"
+            )));
+        }
+        tx.commit().map_err(db)
+    }
+
+    /// Forgets the volumes `lo ..= hi` after a compaction deleted their files: their rows and
+    /// every shard row that points into them. Normally only dead rows are left there; a live one
+    /// (a crash between the compaction's commit and the files' removal let a scan index an old
+    /// needle again) leaves its group's digest too, so the survey sees the shard as missing.
+    /// Returns how many live rows went.
+    pub fn forget_volumes(&mut self, lo: u32, hi: u32) -> io::Result<u64> {
+        let tx = self.conn.transaction().map_err(db)?;
+        let live: Vec<(u32, [u8; 16])> = {
+            let mut st = tx
+                .prepare("select pg, chunk from shards where dead = 0 and volume between ?1 and ?2")
+                .map_err(db)?;
+            let rows = st
+                .query_map(params![lo, hi], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(db)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(db)?);
+            }
+            out
+        };
+        for (pg, chunk) in &live {
+            change_digest(&tx, *pg, chunk, false).map_err(db)?;
+        }
+        tx.execute(
+            "delete from shards where volume between ?1 and ?2",
+            params![lo, hi],
+        )
+        .map_err(db)?;
+        tx.execute(
+            "delete from volumes where id between ?1 and ?2",
+            params![lo, hi],
+        )
+        .map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(live.len() as u64)
+    }
+
+    /// Calls `f` with every live shard whose needle is in `volume`, row by row (a scan of the
+    /// whole table: only the light scrub uses it, when a volume's live bytes disagree with its
+    /// needles). `f` returns false to stop.
+    pub fn for_live_in_volume(
+        &self,
+        volume: u32,
+        mut f: impl FnMut(&Entry) -> bool,
+    ) -> io::Result<()> {
+        let mut st = self
+            .conn
+            .prepare(
+                "select pg, chunk, pos, bucket, volume, offset, len, k, m, blake3, blocks, epoch, \
+                 written_at, dead from shards where volume = ?1 and dead = 0",
+            )
+            .map_err(db)?;
+        let rows = st.query_map(params![volume], entry).map_err(db)?;
+        for row in rows {
+            if !f(&row.map_err(db)?) {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Empties every table, before a rebuild from the volumes.

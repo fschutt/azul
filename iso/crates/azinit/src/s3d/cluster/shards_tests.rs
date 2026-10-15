@@ -4,7 +4,7 @@ use crate::s3d::store::faults::Faults;
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
 use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore};
-use azlin_proto::shard::{frame, GetShard, HasShard, ListPg, ShardKey};
+use azlin_proto::shard::{frame, GetShard, HasShard, Held, ListPg, ShardKey};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -419,4 +419,59 @@ impl RpcHandler for TestNode {
             }
         })
     }
+}
+
+#[tokio::test]
+async fn a_server_answers_many_digests_and_peeks_for_its_disks_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = service(dir.path(), Arc::default());
+    let bytes = vec![7u8; 5000];
+    let req = put_req(3, 1, 9, 2, &bytes);
+    assert!(matches!(
+        put(&svc, Some(3), &req, &bytes).await,
+        PutReply::Stored(_)
+    ));
+    let many = DigestMany {
+        from: 3,
+        disk: 1,
+        pgs: vec![9, 10],
+    };
+    let body = call(&svc, Some(3), shard::DIGESTS, rpc::encode(&many))
+        .await
+        .unwrap();
+    let r: DigestsReply = rpc::decode(&body).unwrap();
+    assert_eq!(r.digests.len(), 2);
+    assert_eq!((r.digests[0].shards, r.digests[1].shards), (1, 0));
+    let other = ShardKey {
+        pg: 9,
+        chunk: [9; 16],
+        pos: 3,
+    };
+    let peek = Peek {
+        from: 3,
+        disk: 1,
+        keys: vec![req.key, other],
+    };
+    let body = call(&svc, Some(3), shard::PEEK, rpc::encode(&peek))
+        .await
+        .unwrap();
+    let r: PeekReply = rpc::decode(&body).unwrap();
+    assert!(matches!(r.held[0], Held::Live { len: 5000, .. }), "{r:?}");
+    assert_eq!(r.held[1], Held::Absent);
+    let forged = call(&svc, Some(4), shard::PEEK, rpc::encode(&peek)).await;
+    assert_eq!(forged.unwrap_err().0, StatusCode::FORBIDDEN);
+    let too_many = DigestMany {
+        from: 3,
+        disk: 1,
+        pgs: vec![0; shard::MAX_DIGESTS + 1],
+    };
+    let r = call(&svc, Some(3), shard::DIGESTS, rpc::encode(&too_many)).await;
+    assert_eq!(r.unwrap_err().0, StatusCode::BAD_REQUEST);
+    let none = DigestMany {
+        from: 3,
+        disk: 7,
+        pgs: vec![1],
+    };
+    let r = call(&svc, Some(3), shard::DIGESTS, rpc::encode(&none)).await;
+    assert_eq!(r.unwrap_err().0, StatusCode::NOT_FOUND, "no such disk");
 }

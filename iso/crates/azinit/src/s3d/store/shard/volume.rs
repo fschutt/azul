@@ -397,6 +397,14 @@ fn header_after(f: &File, end: u64, file_len: u64, block: &mut [u8]) -> io::Resu
     Ok(false)
 }
 
+/// The header of the needle at `offset` of the volume at `path`, if an intact one is there.
+pub fn header_at(path: &Path, offset: u64) -> io::Result<Option<ShardHeader>> {
+    let f = open_read(path)?;
+    let file_len = f.metadata()?.len();
+    let mut head = [0u8; HEAD_MAX];
+    Ok(read_head(&f, offset, file_len, &mut head)?.map(|(h, _)| h))
+}
+
 /// Marks the needle at `offset` of the volume at `path` void ([`FLAG_VOID`]): its header is
 /// rewritten with the flag and synced. A scan found its payload broken; the mark makes every later
 /// scan of the volume reach the same decision.

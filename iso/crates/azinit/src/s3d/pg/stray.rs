@@ -1,0 +1,239 @@
+//! Shards on this server's disks that their position's home does not have: a substitute's
+//! shards once the home is back (Dynamo's hinted handoff), an old holder's after a map change
+//! moved the position, a draining disk's. This server pushes each one home (one read, one
+//! write, no decoding) and deletes its own copy only after the home holds the same bytes, so a
+//! shard always has a copy somewhere. While the home cannot be written, the copy stays and keeps
+//! serving reads.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use azlin_proto::placement::{DiskId, PG_COUNT};
+use azlin_proto::shard::{Held, ListEntry, PutShard, ShardKey, MAX_DIGESTS, MAX_LIST};
+
+use super::budget::Budgets;
+use super::members::{Members, ReadFail};
+use super::plan::View;
+
+/// What one disk's stray pass did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pushed {
+    /// Shards copied home.
+    pub copied: u64,
+    pub bytes: u64,
+    /// Local copies deleted after their home held them.
+    pub deleted: u64,
+    /// Strays left: their home cannot be written now, or holds other bytes.
+    pub left: u64,
+    pub errors: Vec<String>,
+}
+
+/// The groups `disk` holds shards of where it is not a home of the group at all: every shard
+/// it holds of them is a stray. (A disk that is a home of a group can also hold another
+/// position's shard after a map change; `full` lists those groups too.)
+async fn stray_groups(
+    members: &Members,
+    view: &View,
+    disk: DiskId,
+    full: bool,
+) -> Result<Vec<u32>, String> {
+    let all: Vec<u32> = (0..PG_COUNT).collect();
+    let mut out = Vec::new();
+    for part in all.chunks(MAX_DIGESTS) {
+        let ds = members.digests(disk, part.to_vec()).await?;
+        for (pg, d) in part.iter().zip(ds) {
+            if d.shards == 0 {
+                continue;
+            }
+            let member =
+                (0..azlin_proto::placement::SHARDS).any(|p| view.home(*pg, p) == Some(disk));
+            if full || !member {
+                out.push(*pg);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Pushes the strays of this server's `disk` home. `full` also looks inside the groups the disk
+/// is a home of (after a map change).
+pub async fn push_strays(
+    members: &Members,
+    view: &View,
+    budgets: &Budgets,
+    disk: DiskId,
+    full: bool,
+    stop: &AtomicBool,
+) -> Pushed {
+    let mut out = Pushed::default();
+    let groups = match stray_groups(members, view, disk, full).await {
+        Ok(g) => g,
+        Err(e) => {
+            out.errors.push(e);
+            return out;
+        }
+    };
+    for pg in groups {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let mut after = None;
+        loop {
+            let page = match members.list(disk, pg, after, MAX_LIST).await {
+                Ok(p) => p,
+                Err(e) => {
+                    out.errors.push(e);
+                    break;
+                }
+            };
+            if let Some(last) = page.entries.last() {
+                after = Some((last.chunk, last.pos));
+            }
+            let strays: Vec<&ListEntry> = page
+                .entries
+                .iter()
+                .filter(|e| view.home(pg, usize::from(e.pos)) != Some(disk))
+                .collect();
+            push_page(members, view, budgets, disk, pg, &strays, &mut out).await;
+            if !page.more || page.entries.is_empty() || stop.load(Ordering::Relaxed) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// One page of strays: ask their homes, copy what is absent, delete what is safe.
+async fn push_page(
+    members: &Members,
+    view: &View,
+    budgets: &Budgets,
+    disk: DiskId,
+    pg: u32,
+    strays: &[&ListEntry],
+    out: &mut Pushed,
+) {
+    // the homes, grouped, so each is asked once per page
+    let mut by_home: Vec<(DiskId, Vec<&ListEntry>)> = Vec::new();
+    for &e in strays {
+        let home = view
+            .home(pg, usize::from(e.pos))
+            .filter(|h| !view.away.contains(h));
+        let Some(home) = home else {
+            out.left = out.left.saturating_add(1);
+            continue;
+        };
+        match by_home.iter_mut().find(|(h, _)| *h == home) {
+            Some((_, v)) => v.push(e),
+            None => by_home.push((home, vec![e])),
+        }
+    }
+    for (home, entries) in by_home {
+        let keys: Vec<ShardKey> = entries
+            .iter()
+            .map(|e| ShardKey {
+                pg,
+                chunk: e.chunk,
+                pos: e.pos,
+            })
+            .collect();
+        let held = match members.peek(home, keys.clone()).await {
+            Ok(h) => h,
+            Err(e) => {
+                out.left = out.left.saturating_add(entries.len() as u64);
+                out.errors.push(e);
+                continue;
+            }
+        };
+        for ((e, k), h) in entries.iter().zip(keys.iter()).zip(held) {
+            let safe = match h {
+                // the home holds these very bytes, or deleted them: the copy is not needed
+                Held::Live { blake3, .. } if blake3 == e.blake3 => true,
+                Held::Dead { .. } => true,
+                Held::Live { .. } => {
+                    out.left = out.left.saturating_add(1);
+                    out.errors.push(format!(
+                        "disk {home} holds other bytes for shard {} of chunk {}; the copy on disk {disk} stays",
+                        e.pos,
+                        azlin_proto::hex(&e.chunk)
+                    ));
+                    false
+                }
+                Held::Absent => copy_home(members, view, budgets, disk, home, k, out).await,
+            };
+            if !safe {
+                continue;
+            }
+            match members.delete_local(disk, k).await {
+                Ok(_) => out.deleted = out.deleted.saturating_add(1),
+                Err(e) => out.errors.push(e),
+            }
+        }
+    }
+}
+
+/// Copies one shard from this server's `disk` to its `home`; true once the home holds it.
+async fn copy_home(
+    members: &Members,
+    view: &View,
+    budgets: &Budgets,
+    disk: DiskId,
+    home: DiskId,
+    k: &ShardKey,
+    out: &mut Pushed,
+) -> bool {
+    let (info, bytes) = match members.get(disk, k).await {
+        Ok(r) => r,
+        Err(ReadFail::Missing) => return false,
+        Err(ReadFail::Corrupt) => {
+            // a broken copy is worth nothing: it is taken out, and the group's repair rebuilds
+            // the shard at home from the others
+            if let Err(e) = members.forget_local(disk, k, None).await {
+                out.errors.push(e);
+            }
+            out.left = out.left.saturating_add(1);
+            return false;
+        }
+        Err(ReadFail::Unavailable(e)) => {
+            out.left = out.left.saturating_add(1);
+            out.errors.push(e);
+            return false;
+        }
+    };
+    let (Some(chunk_len), Some(chunk_blake3)) = (info.chunk_len, info.chunk_blake3) else {
+        out.left = out.left.saturating_add(1);
+        out.errors
+            .push(format!("disk {disk}: a shard came without its header"));
+        return false;
+    };
+    let len = bytes.len() as u64;
+    budgets.disk(disk, len, 1).await;
+    if members.is_mine(home) {
+        budgets.disk(home, len, 1).await;
+    } else {
+        budgets.link(len).await;
+    }
+    let req = PutShard {
+        from: u64::from(members.me),
+        disk: home,
+        key: *k,
+        bucket: info.bucket,
+        epoch: view.epoch(),
+        k: info.k,
+        m: info.m,
+        blake3: info.blake3,
+        chunk_len,
+        chunk_blake3,
+    };
+    match members.put(req, bytes).await {
+        Ok(_) => {
+            out.copied = out.copied.saturating_add(1);
+            out.bytes = out.bytes.saturating_add(len);
+            true
+        }
+        Err(e) => {
+            out.left = out.left.saturating_add(1);
+            out.errors.push(e);
+            false
+        }
+    }
+}

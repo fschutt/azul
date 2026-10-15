@@ -1,7 +1,8 @@
 //! The shard RPCs between servers: an ingest server, a repairing disk or a reader puts, gets and
 //! checks shards on another server's disks over the cluster's mutual TLS. The paths and bodies are
 //! in [`azlin_proto::shard`]; [`handle`] answers them for this server's disks, and the calls on
-//! [`Client`] send them.
+//! [`Client`] send them. The repair's survey asks for many digests at once and peeks at keys
+//! before it rebuilds or deletes anything.
 //!
 //! Every request names its sender, which must be the node the TLS handshake proved, so a server can
 //! only ever speak for itself (a refusal is a `cluster_identity` event). A put is also checked
@@ -16,7 +17,8 @@ use std::time::Duration;
 use azlin_proto::receipt::Receipt;
 use azlin_proto::rpc;
 use azlin_proto::shard::{
-    self, DigestPg, GetReply, GetShard, HasShard, ListPg, ListReply, PgDigest, PutReply, PutShard,
+    self, DigestMany, DigestPg, DigestsReply, GetReply, GetShard, HasShard, ListPg, ListReply,
+    Peek, PeekReply, PgDigest, PutReply, PutShard, MAX_DIGESTS, MAX_PEEK,
 };
 use bytes::Bytes;
 use http::StatusCode;
@@ -129,6 +131,32 @@ pub async fn handle(
                 .await
                 .map_err(unavailable)?;
             Ok(Bytes::from(rpc::encode(&digest)))
+        }
+        shard::DIGESTS => {
+            let req: DigestMany = rpc::decode(&body).map_err(bad)?;
+            admit(refusals, "shard digests", caller, Some(req.from))?;
+            if req.pgs.len() > MAX_DIGESTS {
+                return Err(bad(format!("more than {MAX_DIGESTS} placement groups")));
+            }
+            let digests = svc
+                .store
+                .digests(req.disk, req.pgs)
+                .await
+                .map_err(unavailable)?;
+            Ok(Bytes::from(rpc::encode(&DigestsReply { digests })))
+        }
+        shard::PEEK => {
+            let req: Peek = rpc::decode(&body).map_err(bad)?;
+            admit(refusals, "shard peek", caller, Some(req.from))?;
+            if req.keys.len() > MAX_PEEK {
+                return Err(bad(format!("more than {MAX_PEEK} keys")));
+            }
+            let held = svc
+                .store
+                .peek(req.disk, req.keys)
+                .await
+                .map_err(unavailable)?;
+            Ok(Bytes::from(rpc::encode(&PeekReply { held })))
         }
         _ => Err((StatusCode::NOT_FOUND, "no such shard rpc".into())),
     }
@@ -262,6 +290,24 @@ impl Client {
         req.from = self.me();
         let wait = Duration::from_secs(SMALL_SECS);
         self.post(node, shard::DIGEST, &req, wait).await
+    }
+
+    /// Many placement groups' digests on one of `node`'s disks, in the order asked.
+    pub async fn pg_digests(
+        &self,
+        node: u64,
+        mut req: DigestMany,
+    ) -> Result<DigestsReply, ClusterError> {
+        req.from = self.me();
+        let wait = Duration::from_secs(SMALL_SECS);
+        self.post(node, shard::DIGESTS, &req, wait).await
+    }
+
+    /// What one of `node`'s disks holds under some keys, in the order asked.
+    pub async fn peek(&self, node: u64, mut req: Peek) -> Result<PeekReply, ClusterError> {
+        req.from = self.me();
+        let wait = Duration::from_secs(SMALL_SECS);
+        self.post(node, shard::PEEK, &req, wait).await
     }
 }
 
