@@ -724,6 +724,17 @@ fn short(req: &RaftRequest) -> String {
 mod tests {
     use super::*;
     use crate::s3d::raft::RaftNode;
+
+    /// A meta.db that started empty is whole again once Raft replays the log into it, as long as
+    /// the log was never purged: that is a restore (meta_restored), not a loss. After a purge the
+    /// entries before it are gone, and the empty start stays a loss to report.
+    #[test]
+    fn an_empty_start_on_a_log_never_purged_is_a_restore_from_the_log() {
+        let fresh = MetaOpened::Fresh { kept_aside: None };
+        assert!(replay_restores(&fresh, None).is_some());
+        assert!(replay_restores(&fresh, Some(120)).is_none(), "entries were purged");
+        assert!(replay_restores(&MetaOpened::Kept, None).is_none());
+    }
     use std::time::Duration;
 
     fn entry(index: u64, key: &str) -> Entry {
