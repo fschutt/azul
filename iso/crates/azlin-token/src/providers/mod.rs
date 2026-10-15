@@ -1,0 +1,928 @@
+//! The payment providers behind the in-app checkout: one [`ProviderAdapter`] per provider, compiled
+//! into both hosts of the token server (native `azctl token` and the Worker).
+//!
+//! An adapter creates the provider's session for a checkout, verifies the provider's webhooks with
+//! the provider's own scheme, and maps the provider's events to the few [`OutcomeKind`]s the
+//! payment side records. The provider only ever sees the checkout's random `provider_ref`, never
+//! the checkout id (the app's capability for the poll and the period tokens), and nothing of the
+//! payer leaves an adapter: event bodies are parsed into structs that have no field for a name,
+//! an email, an address or card details.
+//!
+//! The network is the host's: adapters talk through the one HTTP seam both hosts implement
+//! ([`Http`], the same one ACME uses), so the tests and the local stack drive them against fakes.
+//! Each provider's secrets come from the environment ([`keys_from_env`]); a server refuses to
+//! start with a live key in a dev environment, a key in the wrong mode, or a local stand-in on a
+//! public address ([`check_keys`]).
+
+pub mod fake;
+pub mod gocardless;
+pub mod stripe;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+pub use azlin_proto::acme::{AcmeHttp as Http, BoxFut, HttpRequest, Reply};
+
+use crate::Request;
+
+/// What every provider call says it is; no person and no address in it.
+pub const USER_AGENT: &str = "azlin-token";
+
+/// The longest provider reference, error code or object id an adapter keeps from a body.
+pub const MAX_ID_LEN: usize = 64;
+
+/// The countries SEPA Direct Debit reaches (the SEPA scheme's members), where the debit is offered.
+pub const SEPA_COUNTRIES: [&str; 36] = [
+    "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GR", "HR", "HU", "IE", "IT",
+    "LT", "LU", "LV", "MT", "NL", "PL", "PT", "RO", "SE", "SI", "SK", "IS", "LI", "NO", "CH", "GB",
+    "MC", "SM", "VA", "AD",
+];
+
+/// The provider methods (the app registry's names), and the ladder method each one is sold as.
+pub const METHODS: [(&str, &str); 3] = [("card", "card"), ("sepa_debit", "sepa"), ("paypal", "card")];
+
+/// The price ladder's method for a provider `method` (`sepa_debit` is the ladder's `sepa`); none
+/// for a method no adapter takes.
+pub fn ladder_method(method: &str) -> Option<&'static str> {
+    METHODS.iter().find(|(m, _)| *m == method).map(|(_, l)| *l)
+}
+
+/// What the adapters need to be shared: across the native server's tasks, not in the Worker.
+#[cfg(not(target_family = "wasm"))]
+pub trait Shared: Send + Sync {}
+#[cfg(not(target_family = "wasm"))]
+impl<T: Send + Sync> Shared for T {}
+#[cfg(target_family = "wasm")]
+pub trait Shared {}
+#[cfg(target_family = "wasm")]
+impl<T> Shared for T {}
+
+/// Test mode (Stripe's test keys, GoCardless's sandbox) or live money.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Test,
+    Live,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Test => "test",
+            Mode::Live => "live",
+        }
+    }
+}
+
+/// One provider's settings and secrets (CHECKOUT-PLAN §3.12). Never written to `token.json` and
+/// never shown: its `Debug` names the provider, the mode and what is set.
+#[derive(Clone)]
+pub struct Secrets {
+    /// The provider id, the app registry's (`stripe`, `gocardless`, `fake-stripe`, ...): it picks
+    /// the adapter and names the webhook route `/v1/webhook/<id>`.
+    pub id: String,
+    /// Which keys these are; checked against the key's own prefix ([`check_keys`]).
+    pub mode: Mode,
+    /// The secret API key or access token (Stripe `sk_`/`rk_`, GoCardless `sandbox_`/`live_`).
+    pub secret_key: String,
+    /// The webhook signing secrets: one, or two while the provider rolls it.
+    pub webhook_secrets: Vec<String>,
+    /// The publishable key the fields page needs (Stripe `pk_`); public.
+    pub public: Option<String>,
+    /// Another API address: a local stand-in's (`fake-*`), only on a dev server.
+    pub api_base: Option<String>,
+    /// Another fields page for the popover (a fake's own); default the pay site's.
+    pub fields_page: Option<String>,
+    /// Stripe test mode: each recurring checkout gets a test clock, so renewals can be run ahead.
+    pub test_clocks: bool,
+}
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Secrets")
+            .field("id", &self.id)
+            .field("mode", &self.mode)
+            .field("secret_key", &!self.secret_key.is_empty())
+            .field("webhook_secrets", &self.webhook_secrets.len())
+            .field("public", &self.public.is_some())
+            .field("api_base", &self.api_base)
+            .field("fields_page", &self.fields_page)
+            .field("test_clocks", &self.test_clocks)
+            .finish()
+    }
+}
+
+/// `fake-stripe` -> `FAKE_STRIPE`: a provider id as part of a variable's name.
+pub fn env_name(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The providers of `PROVIDERS` (`stripe:test,gocardless:test`) with their
+/// `PROVIDER_<ID>_SECRET_KEY`, `_WEBHOOK_SECRET` (comma-separated, two during a roll), `_PUBLIC`,
+/// `_API`, `_FIELDS_PAGE` and `_TEST_CLOCKS`, read through `get` (the Worker's variables, or the
+/// native server's switches). No `PROVIDERS`: none. A provider without its secret key or webhook
+/// secret is an error: it could take money and never hear of it.
+pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets>, String> {
+    let set = |name: &str| get(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let mut out = Vec::new();
+    let Some(list) = set("PROVIDERS") else {
+        return Ok(out);
+    };
+    for item in list.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+        let (id, mode) = item
+            .split_once(':')
+            .ok_or_else(|| format!("PROVIDERS: {item} names no mode (stripe:test or stripe:live)"))?;
+        let id = id.trim().to_ascii_lowercase();
+        let mode = match mode.trim() {
+            "test" => Mode::Test,
+            "live" => Mode::Live,
+            other => return Err(format!("PROVIDERS: {id}: the mode is test or live, not {other}")),
+        };
+        let name = |what: &str| format!("PROVIDER_{}_{what}", env_name(&id));
+        let secret_key = set(&name("SECRET_KEY")).ok_or_else(|| format!("{} is not set", name("SECRET_KEY")))?;
+        let webhook_secrets: Vec<String> = set(&name("WEBHOOK_SECRET"))
+            .map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if webhook_secrets.is_empty() {
+            return Err(format!("{} is not set", name("WEBHOOK_SECRET")));
+        }
+        let public = set(&name("PUBLIC"));
+        let api_base = set(&name("API"));
+        let fields_page = set(&name("FIELDS_PAGE"));
+        let clocks = set(&name("TEST_CLOCKS"));
+        let test_clocks = clocks.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        out.push(Secrets {
+            id,
+            mode,
+            secret_key,
+            webhook_secrets,
+            public,
+            api_base,
+            fields_page,
+            test_clocks,
+        });
+    }
+    Ok(out)
+}
+
+/// Which implementation a provider id runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Stripe,
+    GoCardless,
+}
+
+fn kind_of(id: &str) -> Option<Kind> {
+    match id {
+        "stripe" | "fake-stripe" => Some(Kind::Stripe),
+        "gocardless" | "fake-gocardless" => Some(Kind::GoCardless),
+        _ => None,
+    }
+}
+
+/// Whether `key` is a key of `mode` for a provider of `kind`, by its documented prefix.
+fn key_in_mode(kind: Kind, mode: Mode, key: &str) -> bool {
+    let prefixes: &[&str] = match (kind, mode) {
+        (Kind::Stripe, Mode::Test) => &["sk_test_", "rk_test_"],
+        (Kind::Stripe, Mode::Live) => &["sk_live_", "rk_live_"],
+        (Kind::GoCardless, Mode::Test) => &["sandbox_"],
+        (Kind::GoCardless, Mode::Live) => &["live_"],
+    };
+    prefixes.iter().any(|p| key.starts_with(p))
+}
+
+/// Refuses what a token server must not start with (CHECKOUT-PLAN §3.12): a provider without an
+/// adapter, a key in the wrong mode, a live key on a dev server (`dev`: one at a loopback address,
+/// [`crate::dev_allowed`]), a local stand-in (`fake-*`) or a moved API address anywhere else, a
+/// provider without its webhook secret, Stripe without its publishable key, one provider twice.
+pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for k in keys {
+        let id = k.id.as_str();
+        let kind = kind_of(id).ok_or_else(|| format!("{id}: no adapter for this provider"))?;
+        if !seen.insert(id) {
+            return Err(format!("{id}: named twice"));
+        }
+        let fake = id.starts_with("fake-");
+        if fake && !dev {
+            return Err(format!("{id} is a local stand-in: only on a server at a loopback address"));
+        }
+        if fake && k.api_base.is_none() {
+            return Err(format!("{id}: the stand-in's address is not set (PROVIDER_{}_API)", env_name(id)));
+        }
+        if fake && k.mode == Mode::Live {
+            return Err(format!("{id}: a stand-in has test keys only"));
+        }
+        if !fake && k.api_base.is_some() && !dev {
+            return Err(format!("{id}: the provider's API address is its own outside the local stack"));
+        }
+        if k.mode == Mode::Live && dev {
+            return Err(format!("{id}: a live key on a dev server"));
+        }
+        if k.secret_key.is_empty() || !key_in_mode(kind, k.mode, &k.secret_key) {
+            return Err(format!("{id}: the secret key is not a {} key", k.mode.name()));
+        }
+        if k.webhook_secrets.is_empty() || k.webhook_secrets.iter().any(|s| s.is_empty()) {
+            return Err(format!("{id}: no webhook secret: every event of it would be refused"));
+        }
+        if kind == Kind::Stripe {
+            if k.webhook_secrets.iter().any(|s| !s.starts_with("whsec_")) {
+                return Err(format!("{id}: a Stripe webhook secret starts with whsec_"));
+            }
+            let want = format!("pk_{}_", k.mode.name());
+            if !k.public.as_deref().is_some_and(|p| p.starts_with(&want)) {
+                return Err(format!("{id}: the publishable key ({want}...) is not set"));
+            }
+        }
+        if k.webhook_secrets.len() > 2 {
+            return Err(format!("{id}: at most two webhook secrets (the old and the new one)"));
+        }
+    }
+    Ok(())
+}
+
+/// Where a checkout's provider page or fields are shown (the app's surfaces, CHECKOUT-PLAN §3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceKind {
+    /// The provider's hosted fields in the popover's webview.
+    Fields,
+    /// The provider's hosted page in the webview.
+    Page,
+    /// The provider's hosted page in the system browser.
+    Browser,
+    /// A native IBAN field talking to the provider directly.
+    Iban,
+    /// The platform's payment sheet (Apple Pay).
+    Sheet,
+}
+
+impl SurfaceKind {
+    pub const ALL: [SurfaceKind; 5] = [
+        SurfaceKind::Fields,
+        SurfaceKind::Page,
+        SurfaceKind::Browser,
+        SurfaceKind::Iban,
+        SurfaceKind::Sheet,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SurfaceKind::Fields => "fields",
+            SurfaceKind::Page => "page",
+            SurfaceKind::Browser => "browser",
+            SurfaceKind::Iban => "iban",
+            SurfaceKind::Sheet => "sheet",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<SurfaceKind> {
+        SurfaceKind::ALL.into_iter().find(|k| k.name() == name)
+    }
+}
+
+/// What the app gets to show for a checkout. Its `Debug` never shows a client secret.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Surface {
+    Fields {
+        page: String,
+        publishable_key: String,
+        client_secret: String,
+    },
+    Page {
+        url: String,
+    },
+    Browser {
+        url: String,
+    },
+}
+
+impl std::fmt::Debug for Surface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Surface::Fields { page, .. } => write!(f, "Fields {{ page: {page:?}, keys: <redacted> }}"),
+            // a hosted page's URL may carry a session's secret in its fragment
+            Surface::Page { url } => write!(f, "Page {{ {} }}", host_of(url)),
+            Surface::Browser { url } => write!(f, "Browser {{ {} }}", host_of(url)),
+        }
+    }
+}
+
+impl Surface {
+    pub fn kind(&self) -> SurfaceKind {
+        match self {
+            Surface::Fields { .. } => SurfaceKind::Fields,
+            Surface::Page { .. } => SurfaceKind::Page,
+            Surface::Browser { .. } => SurfaceKind::Browser,
+        }
+    }
+
+    /// The answer's `surface` (CHECKOUT-PLAN §3.11).
+    pub fn to_json(&self) -> Value {
+        match self {
+            Surface::Fields {
+                page,
+                publishable_key,
+                client_secret,
+            } => json!({"kind": "fields", "page": page, "publishable_key": publishable_key,
+                        "client_secret": client_secret}),
+            Surface::Page { url } => json!({"kind": "page", "url": url}),
+            Surface::Browser { url } => json!({"kind": "browser", "url": url}),
+        }
+    }
+}
+
+/// The host of `url` (no scheme, path, query or userinfo), for logs.
+pub fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.rsplit('@').next().unwrap_or(authority)
+}
+
+/// One provider session for one checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    /// The provider's id of the session (`cs_...`, `BRQ...`): what is expired or read later.
+    pub session_id: String,
+    pub surface: Surface,
+    /// When the provider ends the session.
+    pub expires_at: i64,
+    /// Further provider objects it made (a Billing Request Flow): they name this checkout.
+    pub objects: Vec<String>,
+}
+
+/// What a session is created for. Nothing in it names the checkout or the payer.
+#[derive(Debug, Clone)]
+pub struct SessionRequest<'a> {
+    /// The checkout's opaque reference (`pr_<base32>`): the provider's metadata and the root of
+    /// every idempotency key, so a retried POST never makes two sessions.
+    pub provider_ref: &'a str,
+    /// `card`, `sepa_debit` or `paypal`.
+    pub method: &'a str,
+    pub surface: SurfaceKind,
+    /// What the session charges: the whole prepaid amount, or one month of a recurring plan.
+    pub amount_cents: i64,
+    pub currency: &'a str,
+    /// The line the payer sees, e.g. `Azlin Storage 1TB, 12 months`.
+    pub description: &'a str,
+    /// A plan the provider charges every month until it is cancelled (CHECKOUT-PLAN §3.10).
+    pub recurring: bool,
+    /// The free days before a recurring plan's first charge (the free month).
+    pub free_days: i64,
+    pub success_url: &'a str,
+    pub cancel_url: &'a str,
+    pub expires_at: i64,
+    /// The page's language (`de`), when the app said.
+    pub locale: Option<&'a str>,
+    pub now: i64,
+}
+
+/// What an adapter knows of a stored checkout: never its id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checkout {
+    pub provider_ref: String,
+    /// The provider session it has now (none before it was made).
+    pub session_id: Option<String>,
+    /// The provider's mandate or subscription.
+    pub mandate_ref: Option<String>,
+    /// Every provider object known to belong to it (`provider_objects`).
+    pub objects: Vec<String>,
+    pub recurring: bool,
+}
+
+/// What the token server can show of one provider for one checkout (the app's pills).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderOffer {
+    pub provider: &'static str,
+    /// `processor` (Azlin sells) or `merchant_of_record` (the provider sells).
+    pub kind: &'static str,
+    /// The hosts its pages live on (the app's registry has the binding list).
+    pub origins: Vec<String>,
+    pub fields_page: Option<String>,
+    pub methods: Vec<MethodOffer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MethodOffer {
+    pub method: &'static str,
+    pub surfaces: Vec<SurfaceKind>,
+    /// `instant` or `days` (a SEPA debit settles in days).
+    pub settles: &'static str,
+    pub recurring: bool,
+}
+
+impl ProviderOffer {
+    pub fn to_json(&self) -> Value {
+        let methods: Vec<Value> = self
+            .methods
+            .iter()
+            .map(|m| {
+                let surfaces: Vec<&str> = m.surfaces.iter().map(|s| s.name()).collect();
+                json!({"method": m.method, "surfaces": surfaces, "settles": m.settles,
+                       "recurring": m.recurring})
+            })
+            .collect();
+        let mut v = json!({"provider": self.provider, "kind": self.kind, "origins": self.origins,
+                           "methods": methods});
+        if let Some(p) = &self.fields_page {
+            v["fields_page"] = json!(p);
+        }
+        v
+    }
+}
+
+/// What an offer is asked for.
+#[derive(Debug, Clone)]
+pub struct OfferCtx<'a> {
+    /// The VAT country (two letters).
+    pub country: &'a str,
+    pub currency: &'a str,
+    pub recurring: bool,
+    /// The surfaces the app can show; empty: every one.
+    pub surfaces: &'a [SurfaceKind],
+}
+
+impl OfferCtx<'_> {
+    /// `wanted` narrowed to what the app can show.
+    pub fn narrow(&self, wanted: &[SurfaceKind]) -> Vec<SurfaceKind> {
+        wanted
+            .iter()
+            .copied()
+            .filter(|s| self.surfaces.is_empty() || self.surfaces.contains(s))
+            .collect()
+    }
+
+    pub fn sepa(&self) -> bool {
+        self.currency.eq_ignore_ascii_case("EUR") && SEPA_COUNTRIES.contains(&self.country)
+    }
+}
+
+/// One provider event after its signature was checked: typed fields only, nothing of the payer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderEvent {
+    /// The provider's event id: each counts once (`webhook_events`).
+    pub id: String,
+    /// The provider's time of the event (unix seconds), for the replay window.
+    pub created_at: i64,
+    /// The provider's event type (`payment_intent.succeeded`, `payments.confirmed`).
+    pub kind: String,
+    /// The object the event is about.
+    pub object_id: Option<String>,
+    /// Our reference (`pr_...`) where the object carries it.
+    pub provider_ref: Option<String>,
+    /// Every provider object the event names (sessions, payments, mandates, subscriptions).
+    pub objects: Vec<String>,
+    /// The provider's payment the event is about (a PaymentIntent, a GoCardless payment).
+    pub payment: Option<String>,
+    /// The provider's mandate or subscription.
+    pub mandate: Option<String>,
+    pub amount_cents: Option<i64>,
+    /// A decline code or reason code (`insufficient_funds`, `AM04`): never the provider's text.
+    pub reason: Option<String>,
+    /// The payment instrument's country: VAT evidence, nothing more.
+    pub country: Option<[u8; 2]>,
+}
+
+/// What a recorded payment was reversed by (`payment_events.kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reversal {
+    SepaReturn,
+    Chargeback,
+    Refund,
+}
+
+impl Reversal {
+    pub fn kind(self) -> &'static str {
+        match self {
+            Reversal::SepaReturn => "sepa_return",
+            Reversal::Chargeback => "chargeback",
+            Reversal::Refund => "refund",
+        }
+    }
+}
+
+/// What the payment side does with an event (CHECKOUT-PLAN §3.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutcomeKind {
+    /// Approve the checkout (D37's good faith: a card paid, a mandate accepted and the debit
+    /// submitted).
+    Authorized,
+    /// Money arrived: for a recurring plan one more month, counted once per `period` (the
+    /// provider's invoice or payment); for a prepaid one the settlement of what was approved.
+    Paid { period: Option<String> },
+    /// A payment failed: nothing on an open checkout (the payer may try again), a SEPA return on
+    /// an approved one.
+    Failed { reason: String },
+    /// The provider's session is over without a payment.
+    Declined { reason: String },
+    /// The session ran out.
+    Expired,
+    Reversal(Reversal),
+    /// The recurring plan ended at the provider; the months paid stay.
+    RecurringCancelled,
+    /// Nothing changes; the event links provider objects to the checkout (and maybe a country).
+    Linked,
+}
+
+/// One event's meaning for one checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    /// Our reference, when the event carries it.
+    pub provider_ref: Option<String>,
+    /// The provider objects that name the checkout when the reference is missing.
+    pub objects: Vec<String>,
+    /// The provider's id of what this outcome is about (a payment, a refund, a dispute): a
+    /// reversal or a failure counts once per key.
+    pub key: Option<String>,
+    pub event_id: String,
+    pub created_at: i64,
+    pub kind: OutcomeKind,
+    pub amount_cents: Option<i64>,
+    pub mandate_ref: Option<String>,
+    pub country: Option<[u8; 2]>,
+    /// An object to read before the outcome is recorded (its amount is not in the event).
+    pub fetch: Option<String>,
+}
+
+impl Outcome {
+    /// `kind` for `ev`, with what the event names.
+    pub fn of(ev: &ProviderEvent, kind: OutcomeKind) -> Outcome {
+        Outcome {
+            provider_ref: ev.provider_ref.clone(),
+            objects: ev.objects.clone(),
+            key: None,
+            event_id: ev.id.clone(),
+            created_at: ev.created_at,
+            kind,
+            amount_cents: ev.amount_cents,
+            mandate_ref: ev.mandate.clone(),
+            country: ev.country,
+            fetch: None,
+        }
+    }
+}
+
+/// The events of one verified webhook (GoCardless sends several at once).
+#[derive(Debug, Clone, Default)]
+pub struct Verified {
+    pub events: Vec<ProviderEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WebhookError {
+    #[error("no webhook secret is configured for this provider")]
+    NotConfigured,
+    #[error("the webhook signature does not verify")]
+    BadSignature,
+    #[error("the signature's time is outside the tolerance")]
+    Stale,
+    #[error("the webhook body is not the provider's: {0}")]
+    Malformed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AdapterError {
+    /// No answer at all.
+    #[error("the provider was not reached: {0}")]
+    Transport(String),
+    /// The provider refused the request (a 4xx): its error code only.
+    #[error("the provider refused ({status}): {code}")]
+    Refused { status: u16, code: String },
+    /// The provider failed or limited us (a 5xx, 429): try again later.
+    #[error("the provider is unavailable ({status})")]
+    Unavailable { status: u16 },
+    #[error("the provider's answer was not understood: {0}")]
+    Answer(String),
+    #[error("{0}")]
+    Unsupported(&'static str),
+}
+
+impl AdapterError {
+    /// Whether the same call may work later.
+    pub fn retryable(&self) -> bool {
+        matches!(self, AdapterError::Transport(_) | AdapterError::Unavailable { .. })
+    }
+}
+
+/// One payment provider (CHECKOUT-PLAN §3.8). Every network call goes through `http`, the host's
+/// transport; `s` is this provider's [`Secrets`].
+pub trait ProviderAdapter: Shared {
+    /// The app registry's id of this provider.
+    fn id(&self) -> &'static str;
+    /// What this provider offers for this country, currency and kind of plan (the pills).
+    fn offer(&self, ctx: &OfferCtx<'_>) -> Option<ProviderOffer>;
+    /// One provider session for one checkout, created once per `provider_ref` (the provider's
+    /// idempotency key).
+    fn create_session<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>>;
+    /// The same checkout on another surface (`req.surface`): the old session is expired first
+    /// when the provider needs a new one.
+    fn switch_surface<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a Checkout,
+        req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>>;
+    /// Ends a session nobody may pay any more (the popover closed before paying).
+    fn expire_session<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        session_id: &'a str,
+    ) -> BoxFut<'a, Result<(), AdapterError>>;
+    /// The provider's own webhook scheme.
+    fn verify_webhook(&self, req: &Request, s: &Secrets, now: i64) -> Result<Verified, WebhookError>;
+    /// The status a webhook that does not verify is answered with.
+    fn refusal_status(&self) -> u16 {
+        401
+    }
+    /// An object read with our secret key, as an event: the reconcile poll, and what an event
+    /// leaves out (whose payment, what amount).
+    fn fetch<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        object_id: &'a str,
+    ) -> BoxFut<'a, Result<ProviderEvent, AdapterError>>;
+    /// A provider event's meaning; none for an event that changes nothing.
+    fn map(&self, ev: &ProviderEvent) -> Option<Outcome>;
+    /// Ends a recurring plan at the provider (§ 312k BGB's cancel button).
+    fn cancel_recurring<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a Checkout,
+    ) -> BoxFut<'a, Result<(), AdapterError>>;
+    /// Refunds `cents` of the provider's `payment` (the operator's decision).
+    fn refund<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a Checkout,
+        payment: &'a str,
+        cents: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>>;
+}
+
+/// One provider with its secrets.
+pub struct Provider {
+    pub keys: Secrets,
+    pub adapter: Box<dyn ProviderAdapter>,
+}
+
+/// The providers a token server offers, in the order `PROVIDERS` names them.
+#[derive(Default)]
+pub struct Providers {
+    pub list: Vec<Provider>,
+    /// Where the return pages and the fields pages live (`https://pay.azlin.io`; the token
+    /// server's own address in the local stack). No trailing slash.
+    pub pay_base: String,
+}
+
+impl std::fmt::Debug for Providers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ids: Vec<&str> = self.list.iter().map(|p| p.keys.id.as_str()).collect();
+        f.debug_struct("Providers")
+            .field("ids", &ids)
+            .field("pay_base", &self.pay_base)
+            .finish()
+    }
+}
+
+impl Providers {
+    /// The adapters for `keys`, after [`check_keys`]; `dev`: the server is at a loopback address.
+    pub fn build(keys: Vec<Secrets>, dev: bool, pay_base: &str) -> Result<Providers, String> {
+        check_keys(&keys, dev)?;
+        let pay_base = pay_base.trim().trim_end_matches('/').to_string();
+        let mut list = Vec::new();
+        for k in keys {
+            let adapter = adapter_for(&k, &pay_base)?;
+            list.push(Provider { keys: k, adapter });
+        }
+        Ok(Providers { list, pay_base })
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Provider> {
+        self.list.iter().find(|p| p.keys.id == id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// The return pages a session sends the payer to: they carry no id (the app knows which
+    /// checkout it waits for).
+    pub fn returns(&self) -> (String, String, String) {
+        let base = &self.pay_base;
+        (
+            format!("{base}/return/ok"),
+            format!("{base}/return/cancel"),
+            format!("{base}/return/pending"),
+        )
+    }
+}
+
+/// `scheme://host[:port]` of `url`.
+fn origin_of(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => format!("{scheme}://{}", rest.split('/').next().unwrap_or("")),
+        None => url.to_string(),
+    }
+}
+
+fn adapter_for(k: &Secrets, pay_base: &str) -> Result<Box<dyn ProviderAdapter>, String> {
+    let api = k.api_base.as_deref();
+    let fields = |own: String| k.fields_page.clone().unwrap_or(own);
+    match k.id.as_str() {
+        "stripe" => {
+            let page = fields(format!("{pay_base}/fields/stripe/v1"));
+            Ok(Box::new(stripe::Stripe::new("stripe", api.unwrap_or(stripe::API), &page)))
+        }
+        "fake-stripe" => {
+            let api = api.ok_or("fake-stripe: no API address")?;
+            let page = fields(format!("{}/fields/fake-stripe/v1", origin_of(api)));
+            Ok(Box::new(stripe::Stripe::new("fake-stripe", api, &page)))
+        }
+        "gocardless" => {
+            let own = match k.mode {
+                Mode::Test => gocardless::SANDBOX_API,
+                Mode::Live => gocardless::LIVE_API,
+            };
+            Ok(Box::new(gocardless::GoCardless::new("gocardless", api.unwrap_or(own))))
+        }
+        "fake-gocardless" => {
+            let api = api.ok_or("fake-gocardless: no API address")?;
+            Ok(Box::new(gocardless::GoCardless::new("fake-gocardless", api)))
+        }
+        other => Err(format!("{other}: no adapter for this provider")),
+    }
+}
+
+// ---- helpers the adapters share ----
+
+/// `application/x-www-form-urlencoded`, as Stripe's API takes it (brackets percent-encoded).
+pub fn form_encode<K: AsRef<str>, V: AsRef<str>>(pairs: &[(K, V)]) -> String {
+    fn enc(s: &str, out: &mut String) {
+        for b in s.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
+                b' ' => out.push('+'),
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+    }
+    let mut out = String::new();
+    for (i, (k, v)) in pairs.iter().enumerate() {
+        if i > 0 {
+            out.push('&');
+        }
+        enc(k.as_ref(), &mut out);
+        out.push('=');
+        enc(v.as_ref(), &mut out);
+    }
+    out
+}
+
+/// The pairs of a form body, decoded (`+` is a space, `%XX` a byte, invalid UTF-8 replaced).
+pub fn form_decode(body: &str) -> Vec<(String, String)> {
+    fn dec(s: &str) -> String {
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while let Some(&b) = bytes.get(i) {
+            let hex = |at: usize| bytes.get(at).and_then(|c| (*c as char).to_digit(16));
+            match b {
+                b'+' => out.push(b' '),
+                b'%' => match (hex(i + 1), hex(i + 2)) {
+                    (Some(h), Some(l)) => {
+                        out.push((h * 16 + l) as u8);
+                        i += 2;
+                    }
+                    _ => out.push(b'%'),
+                },
+                _ => out.push(b),
+            }
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+    body.split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.split_once('=') {
+            Some((k, v)) => (dec(k), dec(v)),
+            None => (dec(p), String::new()),
+        })
+        .collect()
+}
+
+/// A provider id we keep (an object id, a reference, a code): ASCII letters, digits, `_`, `-`
+/// and `.`, at most [`MAX_ID_LEN`]; anything else is dropped, so a body cannot put text into
+/// our tables or a path into a URL.
+pub fn clean_id(v: Option<&str>) -> Option<String> {
+    let v = v?.trim();
+    let ok = !v.is_empty()
+        && v.len() <= MAX_ID_LEN
+        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
+    ok.then(|| v.to_string())
+}
+
+/// Our reference (`pr_` and base32), or none.
+pub fn clean_ref(v: Option<&str>) -> Option<String> {
+    clean_id(v).filter(|r| r.starts_with("pr_") && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+}
+
+/// A country code as the VAT evidence keeps it.
+pub fn clean_country(v: Option<&str>) -> Option<[u8; 2]> {
+    let b = v?.trim().as_bytes();
+    match b {
+        [a, c] if a.is_ascii_alphabetic() && c.is_ascii_alphabetic() => {
+            Some([a.to_ascii_uppercase(), c.to_ascii_uppercase()])
+        }
+        _ => None,
+    }
+}
+
+/// One call to a provider's API.
+pub(crate) struct Call {
+    pub method: &'static str,
+    pub url: String,
+    pub body: Option<Vec<u8>>,
+    pub content_type: Option<&'static str>,
+    pub headers: Vec<(&'static str, String)>,
+}
+
+/// Sends `c` with `secret` as the bearer token and reads the JSON answer: a 2xx is the body, a
+/// 429 or 5xx is [`AdapterError::Unavailable`], any other status [`AdapterError::Refused`] with
+/// the provider's error code read by `code_of` (never its message, which may name the payer).
+pub(crate) async fn call(
+    http: &dyn Http,
+    secret: &str,
+    c: Call,
+    code_of: fn(&Value) -> Option<String>,
+) -> Result<(u16, Value), AdapterError> {
+    let mut headers = c.headers;
+    headers.push(("user-agent", USER_AGENT.to_string()));
+    let req = HttpRequest {
+        method: c.method,
+        url: &c.url,
+        body: c.body,
+        content_type: c.content_type,
+        accept: Some("application/json"),
+        bearer: Some(secret),
+        headers,
+    };
+    let reply = http.send(req).await.map_err(|e| {
+        let short: String = e.chars().take(200).collect();
+        AdapterError::Transport(short)
+    })?;
+    let body: Value = if reply.body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&reply.body).unwrap_or(Value::Null)
+    };
+    match reply.status {
+        200..=299 => Ok((reply.status, body)),
+        429 | 500..=599 => Err(AdapterError::Unavailable {
+            status: reply.status,
+        }),
+        status => Err(AdapterError::Refused {
+            status,
+            code: code_of(&body).unwrap_or_else(|| "unknown".into()),
+        }),
+    }
+}
+
+/// The ids of `list` that are set and clean, without repeats.
+pub(crate) fn ids<'a>(list: impl IntoIterator<Item = Option<&'a str>>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in list.into_iter().filter_map(clean_id) {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Metadata as the adapters read it: our reference and nothing else.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct RefMeta {
+    pub provider_ref: Option<String>,
+}

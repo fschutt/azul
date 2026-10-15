@@ -967,7 +967,9 @@ const EXPIRE_CASH: &str =
 pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let secret = svc.config().webhook_secret;
     let signature = req.header(SIGNATURE_HEADER);
-    if !webhook_signature_ok(secret.as_deref(), &req.body, signature) {
+    // the dev provider is one adapter among the others (providers::fake)
+    let secrets: Vec<String> = secret.iter().cloned().collect();
+    if !crate::providers::fake::signature_ok(&secrets, &req.body, signature) {
         if secret.as_deref().is_none_or(str::is_empty) {
             crate::log_err("webhook: no webhook secret configured: every event is refused");
         }

@@ -203,7 +203,7 @@ fn the_providers_come_from_the_environment_with_their_mode_and_secrets() {
     let shown = format!("{keys:?}");
     assert!(!shown.contains("rk_test_restricted") && !shown.contains("whsec_new"), "{shown}");
     assert!(!shown.contains("sandbox_local") && !shown.contains("local-secret"), "{shown}");
-    let none = |_: &str| None;
+    let none = |_: &str| -> Option<String> { None };
     assert!(keys_from_env(&none).expect("no providers").is_empty());
     let missing = BTreeMap::from([("PROVIDERS", "stripe:test")]);
     let get = |k: &str| missing.get(k).map(|v| v.to_string());
@@ -222,6 +222,7 @@ fn a_server_refuses_live_keys_in_dev_test_keys_in_live_and_fakes_outside_the_loc
     let live_in_dev = Secrets {
         mode: Mode::Live,
         secret_key: "sk_live_x".into(),
+        public: Some("pk_live_x".into()),
         ..stripe_keys()
     };
     assert!(check_keys(&[live_in_dev.clone()], true).is_err(), "a live key in DEV");

@@ -29,6 +29,7 @@ pub mod cash;
 pub mod drives;
 pub mod payments;
 pub mod pool;
+pub mod providers;
 pub mod recovery;
 pub mod renew;
 pub mod tax;
