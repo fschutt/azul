@@ -1007,7 +1007,7 @@ async fn upload_records(node: &Arc<Node>, disks: &[DataDisk]) {
         return;
     };
     let snap = node.control.get();
-    let pk = snap.snap.config("inventory_pubkey").map(String::from);
+    let pk = snap.config("inventory_pubkey").map(String::from);
     for d in disks {
         let dir = d.dir.clone();
         let Some(pending) = blocking(move || burnin::pending_records(&dir)).await else {

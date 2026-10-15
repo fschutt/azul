@@ -331,7 +331,7 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
 fn row(node: &Node) -> Result<(InventoryRow, String), String> {
     let (inv, serials) = collect(node);
     let snap = node.control.get();
-    let sealed = match snap.snap.config("inventory_pubkey") {
+    let sealed = match snap.config("inventory_pubkey") {
         Some(pk) => {
             let json = serde_json::to_vec(&serials).map_err(|e| e.to_string())?;
             Some(

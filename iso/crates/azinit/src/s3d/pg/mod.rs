@@ -428,12 +428,13 @@ impl PgEngine {
                 now,
                 stop: &self.stop,
             };
-            let mut runs = futures::stream::iter(tasks.iter().map(|t| {
-                let cx = &cx;
-                let pg = t.pg;
-                async move { (pg, heal_pg(cx, pg).await) }
-            }))
-            .buffered(PARALLEL);
+            // the groups go in by value: a closure over `&Task` makes the spawned future's Send
+            // proof ask for every lifetime, which rustc cannot show
+            let pgs: Vec<_> = tasks.iter().map(|t| t.pg).collect();
+            let cx = &cx;
+            let mut runs = futures::stream::iter(pgs)
+                .map(|pg| async move { (pg, heal_pg(cx, pg).await) })
+                .buffered(PARALLEL);
             while let Some((pg, h)) = runs.next().await {
                 if disks_now() != disks_at_start {
                     self.stop.store(true, Ordering::Relaxed);

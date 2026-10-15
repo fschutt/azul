@@ -761,8 +761,8 @@ impl Job {
                 if self.aborted() {
                     return Err(End::Abort);
                 }
-                if let Some(ms) = self.owner.faults.slow_io_ms(&label) {
-                    std::thread::sleep(Duration::from_millis(ms));
+                if let Some(wait) = self.owner.faults.io_delay(&label) {
+                    std::thread::sleep(wait);
                 }
                 let chunk = usize::try_from(len - off).unwrap_or(io).min(io);
                 let b = buf.slice(chunk);
@@ -845,8 +845,8 @@ impl Job {
                 if self.aborted() {
                     return Err(End::Abort);
                 }
-                if let Some(ms) = self.owner.faults.slow_io_ms(&label) {
-                    std::thread::sleep(Duration::from_millis(ms));
+                if let Some(wait) = self.owner.faults.io_delay(&label) {
+                    std::thread::sleep(wait);
                 }
                 let chunk = usize::try_from(len - off).unwrap_or(io).min(io);
                 let step = chunk as u64;
