@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use azlin_proto::disklife::DiskRow;
 use azlin_proto::pghealth::PgHealth;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -110,10 +111,11 @@ pub mod kind {
     pub const OFFSITE_LAG: &str = "offsite_lag";
     /// Chunks were restored from the off-site copy.
     pub const OFFSITE_REPAIR: &str = "offsite_repair";
-    /// Admission refused a disk (SMR, SMART, not on the allow list).
-    pub const DISK_REFUSED: &str = "disk_refused";
+    /// Admission refused a disk (SMR, SMART, not on the allow list); the node's disk monitor
+    /// reports every change of a disk's level or life under `disk`.
+    pub const DISK_REFUSED: &str = "disk_refused|disk";
     /// A disk was drained automatically (SMART growth, read errors, scrub, latency).
-    pub const DISK_DRAINING: &str = "disk_draining";
+    pub const DISK_DRAINING: &str = "disk_draining|disk";
     /// A burn-in started, passed, failed (an error, with the reasons) or was refused.
     pub const BURNIN: &str = "burnin";
     /// The shard store left a disk out or gave it no shards (no valid burn-in marker of this
@@ -244,6 +246,14 @@ pub async fn status(n: &DevNode) -> Option<StoreStatus> {
         }
         (st, None) => st,
     }
+}
+
+/// The node's disk monitor's row for the data disk `label` (`/admin/disks/life`): its life,
+/// the rules' verdict with the reasons, the live shards a drain still has to move.
+pub async fn disk_life(n: &DevNode, label: &str) -> Option<DiskRow> {
+    let v = admin_json(n, "/admin/disks/life").await;
+    let rows: Vec<DiskRow> = serde_json::from_value(v.get("disks")?.clone()).ok()?;
+    rows.into_iter().find(|r| r.label == label)
 }
 
 /// The PG engine's report (`/admin/pg/status`); none without an engine working under a map,

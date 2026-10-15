@@ -17,6 +17,7 @@ use azinit::s3d::health::FAKE_FILE;
 use azinit::s3d::store::shard::volume as shard_volume;
 use azlin_proto::disklife::burnin::MARKER_FILE;
 use azlin_proto::disklife::health::{DiskHealth, Identity, Protocol};
+use azlin_proto::disklife::monitor::Level;
 use azlin_proto::inventory::SmartSummary;
 use azlin_proto::needle::{shard_needle_size, shard_payload_at, ShardHeader};
 use azlin_proto::placement::sign::{MapKey, MapRow};
@@ -2993,10 +2994,38 @@ fn write_health(dir: &Path, h: &DiskHealth) -> Result<(), String> {
     std::fs::rename(&tmp, &to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
-/// `azctl disk burnin` on the disk behind `label`; a process-mode disk's serial is its path.
+/// Burns in the disk behind `label` the way `azctl disk burnin` asks the node to, confirming the
+/// wipe with its serial (a process-mode disk's serial is its path), and waits for the run's end:
+/// the run as the node reports it, or the node's refusal.
 async fn burnin(r: &Run<'_>, label: &str) -> Result<Value, String> {
     let serial = r.disk_dir(label).display().to_string();
-    azctl(&["disk", "burnin", &serial, "--confirm", &serial]).await
+    let started = r
+        .admin(
+            "/admin/disks/burnin",
+            json!({"disk": label, "confirm": serial, "wipe": true}),
+        )
+        .await?;
+    let run_id = serde_json::from_str::<Value>(&started)
+        .ok()
+        .and_then(|v| v["run_id"].as_str().map(String::from))
+        .ok_or_else(|| format!("no run id in {started}"))?;
+    let deadline = Instant::now() + Duration::from_secs(900);
+    loop {
+        let life = dh::admin_json(&r.node, "/admin/disks/life").await;
+        let run = life["burnins"]
+            .as_array()
+            .and_then(|a| a.iter().find(|b| b["run_id"] == run_id.as_str()))
+            .cloned();
+        if let Some(run) = run.filter(|b| !b["result"].is_null()) {
+            return Ok(run);
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "burn-in {run_id} on {label} did not end within 900 s"
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 /// The first array under `key` anywhere in a document (`server confirm`'s `added` and `refused`
@@ -3096,8 +3125,8 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                         let outcome = burnin(r, label).await;
                         climber.abort();
                         match outcome {
-                            Ok(d) if d["passed"] == false || d["result"] == "failed" => {
-                                let why = d.to_string();
+                            Ok(d) if d["result"] == "failed" => {
+                                let why = d["reason"].to_string();
                                 if why.contains("SMART 5") {
                                     Ok(why)
                                 } else {
@@ -3357,6 +3386,18 @@ async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
         .await;
 }
 
+/// The fewest shards any PG has now: 6, 5, or 4 for 4 of 6 and below.
+async fn worst_now(r: &Run<'_>) -> u64 {
+    let st = r.status().await;
+    if st.pgs_at("4") > 0 || st.pgs_at("lost") > 0 {
+        4
+    } else if st.pgs_at("5") > 0 {
+        5
+    } else {
+        6
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Drain {
     /// A SMART attribute climbs.
@@ -3398,49 +3439,66 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
         })
         .await;
     let mut worst = 6u64;
+    // the words the monitor's reason names the counter with
+    let what = match why {
+        Drain::Smart(attr) => format!("SMART {attr}"),
+        Drain::ReadErrors => "I/O errors".to_string(),
+        Drain::Scrub => "scrub".to_string(),
+        Drain::Latency => "slower".to_string(),
+    };
     suite
-        .run(&format!("{label} is drained automatically"), || async {
-            let deadline = Instant::now() + Duration::from_secs(600);
-            let mut counter = 0u64;
-            loop {
-                if let Drain::Smart(attr) = why {
-                    // the counter climbs by 25 a reading, past every limit within a few samples
-                    counter += 25;
-                    write_health(&dir, &health(good_identity(), smart_with(attr, counter)))?;
-                    dh::set_fault(&r.node, json!({"smart_report_now": true})).await?;
+        .run(
+            &format!("the node's disk monitor advises draining {label} for {what}"),
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(600);
+                let mut counter = 0u64;
+                loop {
+                    if let Drain::Smart(attr) = why {
+                        // the counter climbs by 25 a reading, past every limit within two samples
+                        counter += 25;
+                        write_health(&dir, &health(good_identity(), smart_with(attr, counter)))?;
+                        dh::set_fault(&r.node, json!({"smart_report_now": true})).await?;
+                    }
+                    worst = worst.min(worst_now(r).await);
+                    let row = sv::disk_life(&r.node, &label).await;
+                    let verdict = row.as_ref().and_then(|d| d.assessment.clone());
+                    if let Some(a) = verdict.as_ref().filter(|a| a.level >= Level::Drain) {
+                        let reasons = a.reasons.join("; ");
+                        return if reasons.contains(&what) {
+                            Ok(reasons)
+                        } else {
+                            Err(format!("a drain, but not for {what}: {reasons}"))
+                        };
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!("no drain advice after 600 s: {verdict:?}"));
+                    }
+                    tokio::time::sleep(Duration::from_secs(3)).await;
                 }
-                let st = r.status().await;
-                if st.pgs_at("4") > 0 || st.pgs_at("lost") > 0 {
-                    worst = worst.min(4);
-                } else if st.pgs_at("5") > 0 {
-                    worst = worst.min(5);
-                }
-                let state = st.disk(&label).map(|d| d.state.clone()).unwrap_or_default();
-                if state == "draining" || state == "out" {
-                    return Ok(state);
-                }
-                if Instant::now() > deadline {
-                    return Err(format!("{label} still {state:?} after 600 s"));
-                }
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-        })
+            },
+        )
         .await;
     suite
-        .run("its shards are copied away while it serves", || async {
-            let deadline = Instant::now() + Duration::from_secs(900);
-            loop {
-                let st = r.status().await;
-                let left = st.disk(&label).map(|d| d.shards).unwrap_or(0);
-                if left == 0 {
-                    return Ok("empty".to_string());
+        .run(
+            &format!("{label} is drained while it serves: its live shards count down to 0"),
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(900);
+                loop {
+                    worst = worst.min(worst_now(r).await);
+                    let row = sv::disk_life(&r.node, &label).await;
+                    match row.as_ref().and_then(|d| d.live) {
+                        Some(0) => {
+                            let life = row.map(|d| d.lifecycle.as_str()).unwrap_or("?");
+                            return Ok(format!("empty, {life}"));
+                        }
+                        left if Instant::now() > deadline => {
+                            return Err(format!("{left:?} live shards left after 900 s"));
+                        }
+                        _ => tokio::time::sleep(Duration::from_secs(5)).await,
+                    }
                 }
-                if Instant::now() > deadline {
-                    return Err(format!("{left} shards left after 900 s"));
-                }
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        })
+            },
+        )
         .await;
     let expected = if matches!(why, Drain::Scrub | Drain::ReadErrors) {
         5
