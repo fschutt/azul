@@ -172,6 +172,15 @@ pub async fn check(
             Vec::new()
         }
     };
+    // the off-site copy's lag: the leader copies, every server says what it knows
+    let mut offsite = Vec::new();
+    for n in &nodes {
+        if let Ok(text) = ops.admin_get(n, "/admin/offsite").await {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                offsite.push(v);
+            }
+        }
+    }
     let input = CheckInput {
         now: now(),
         published_epoch: Some(m.epoch),
@@ -180,7 +189,7 @@ pub async fn check(
         unreachable,
         config,
         smart,
-        offsite_lag_secs: None,
+        offsite_lag_secs: super::offsite::lag_of(&offsite),
     };
     let a = assess(&input);
     Ok(CheckDoc {

@@ -98,7 +98,10 @@ pub async fn handle(
             let map = engine.map_arc(&current.map);
             let members = Members::new(svc.store.clone(), Some(node.cluster.clone()), &map, me);
             let epoch = Some(map.epoch);
-            let (chunks, errors) = engine.check(&members, map, now(), &req, None).await;
+            let catalog = crate::s3d::placed::MetaCatalog::new(node);
+            let (chunks, errors) = engine
+                .check(&members, map, now(), &req, Some(&catalog))
+                .await;
             let doc = NodeCheck {
                 node: node.node_id,
                 name: node.name.clone(),

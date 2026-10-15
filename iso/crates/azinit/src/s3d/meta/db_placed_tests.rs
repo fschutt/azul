@@ -45,6 +45,7 @@ fn proof(sid: u8) -> Proof {
         session: [sid; 16],
         receipts: Vec::new(),
         missing: Vec::new(),
+        shards: Vec::new(),
         checked: true,
         object: 0,
     }
@@ -452,7 +453,7 @@ fn a_liveness_report_replaces_what_its_reporter_said_before() {
         |reporter: u32, entries: Vec<(Subject, Liveness)>, at: i64| RaftRequest::Liveness {
             reporter,
             at,
-            entries,
+            entries: entries.into_iter().map(LiveFact::from).collect(),
         };
     apply(
         &mut db,

@@ -12,6 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::placement::liveness::{Liveness, Subject};
 use crate::receipt::Receipt;
 
 /// Where one piece lives: `(disk label, volume, offset, length, BLAKE3)` (§4.5).
@@ -134,6 +135,10 @@ pub struct Proof {
     /// Chunks saved with a position missing: (chunk id, bitmap of the positions without a
     /// receipt). Filled by the leader; the repair takes them from the `degraded` table.
     pub missing: Vec<([u8; 16], u8)>,
+    /// Each chunk's saved shards as the valid receipts name them (position, disk, BLAKE3).
+    /// Filled by the leader; meta.db keeps them for the check that compares the disks with what
+    /// was acknowledged.
+    pub shards: Vec<([u8; 16], Vec<crate::ingest::ShardRecord>)>,
     /// Set by the leader after the check. Apply refuses a placed commit without it, so no path
     /// around the check can commit unproven chunks.
     pub checked: bool,
@@ -257,6 +262,70 @@ pub enum RaftRequest {
         part: PartMeta,
         proof: Proof,
     },
+    /// What a server knows about liveness: a server reports its own disks (from its engine's
+    /// overlay), the leader its judgement of the other servers and the datacenters. A report
+    /// replaces what the same reporter said before; a reporting server is up.
+    Liveness {
+        reporter: u32,
+        at: i64,
+        entries: Vec<LiveFact>,
+    },
+}
+
+/// One liveness fact as the Raft log carries it. The placement's own types are tagged for JSON,
+/// which the log's binary encoding cannot read back, so the log has these plain twins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveFact {
+    pub subject: LiveSubject,
+    pub state: LiveState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveSubject {
+    Disk(u32),
+    Server(u32),
+    Dc(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveState {
+    Up,
+    Down { since: i64, io_errors: bool },
+    Maintenance { until: i64 },
+}
+
+impl From<(Subject, Liveness)> for LiveFact {
+    fn from((s, l): (Subject, Liveness)) -> LiveFact {
+        LiveFact {
+            subject: match s {
+                Subject::Disk(d) => LiveSubject::Disk(d),
+                Subject::Server(v) => LiveSubject::Server(v),
+                Subject::Dc(d) => LiveSubject::Dc(d),
+            },
+            state: match l {
+                Liveness::Up => LiveState::Up,
+                Liveness::Down { since, io_errors } => LiveState::Down { since, io_errors },
+                Liveness::Maintenance { until } => LiveState::Maintenance { until },
+            },
+        }
+    }
+}
+
+impl LiveFact {
+    /// The fact in the placement's types.
+    pub fn pair(&self) -> (Subject, Liveness) {
+        let s = match self.subject {
+            LiveSubject::Disk(d) => Subject::Disk(d),
+            LiveSubject::Server(v) => Subject::Server(v),
+            LiveSubject::Dc(d) => Subject::Dc(d),
+        };
+        let l = match self.state {
+            LiveState::Up => Liveness::Up,
+            LiveState::Down { since, io_errors } => Liveness::Down { since, io_errors },
+            LiveState::Maintenance { until } => Liveness::Maintenance { until },
+        };
+        (s, l)
+    }
 }
 
 impl RaftRequest {
@@ -290,7 +359,8 @@ impl RaftRequest {
             | RaftRequest::BucketPurge { at, .. }
             | RaftRequest::Restore { at, .. }
             | RaftRequest::SessionOpen { at, .. }
-            | RaftRequest::SessionAbort { at, .. } => *at = now,
+            | RaftRequest::SessionAbort { at, .. }
+            | RaftRequest::Liveness { at, .. } => *at = now,
             RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
                 part.at = now
             }

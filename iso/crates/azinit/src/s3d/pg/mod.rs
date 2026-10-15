@@ -679,7 +679,11 @@ async fn audit(node: &Arc<Node>, svc: &crate::s3d::cluster::shards::ShardService
         pg: None,
         deep: false,
     };
-    let (chunks, errors) = node.pg.check(&members, map, now(), &req, None).await;
+    let catalog = crate::s3d::placed::MetaCatalog::new(node);
+    let (chunks, errors) = node
+        .pg
+        .check(&members, map, now(), &req, Some(&catalog))
+        .await;
     let bad: Vec<String> = chunks
         .iter()
         .filter(|c| c.level() == azlin_proto::hwcheck::Level::Red)

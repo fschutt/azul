@@ -78,6 +78,14 @@ pub async fn restore(ops: &Ops, node: &str, wait: bool) -> anyhow::Result<Value>
     }
 }
 
+/// The copier's lag from the servers' `/admin/offsite` documents: the worst one a server reports
+/// (only the leader copies; the others report none). None when no server copies.
+pub fn lag_of(docs: &[Value]) -> Option<i64> {
+    docs.iter()
+        .filter_map(|d| d.get("lag_secs").and_then(|l| l.as_i64()))
+        .max()
+}
+
 /// `offsite status`'s text.
 pub fn status_text(v: &Value) -> String {
     let get = |k: &str| {

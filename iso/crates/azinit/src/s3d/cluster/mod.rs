@@ -247,7 +247,11 @@ impl Client {
         }
         drop(overrides);
         let st = self.control.get();
-        let peer = st.snap.node(i64::try_from(node).ok()?)?;
+        let Some(peer) = st.snap.node(i64::try_from(node).ok()?) else {
+            // a server of the map that the block's rows do not name: its map address
+            let cur = self.control.map().and_then(|m| m.current())?;
+            return crate::s3d::placed::map_dial(&cur.map, node);
+        };
         let mine = super::netops::my_private(&st.snap, self.control.node_id);
         let theirs = super::netops::peer_private(&st.snap, peer.id);
         Some(azlin_proto::netops::cluster_target(

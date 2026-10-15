@@ -14,15 +14,15 @@ pub mod ec;
 pub mod health;
 pub mod ingest;
 pub mod inventory;
+pub mod map;
 pub mod meta;
 pub mod netops;
 pub mod node_token;
 pub mod offsite;
-pub mod placed;
 pub mod pg;
+pub mod placed;
 pub mod raft;
 pub mod release_floor;
-pub mod map;
 pub mod remote;
 pub mod repair;
 pub mod s3;
@@ -369,6 +369,25 @@ impl Node {
         req.stamp(now());
         // a placed commit counts only with receipts that save every chunk under the newest map
         placed::check_proof(self, &mut req)?;
+        // another server's liveness report speaks only of its own disks
+        if let RaftRequest::Liveness {
+            reporter, entries, ..
+        } = &req
+        {
+            if u64::from(*reporter) != self.node_id {
+                let pairs: Vec<_> = entries.iter().map(|f| f.pair()).collect();
+                let ok = self
+                    .control
+                    .map()
+                    .and_then(|m| m.current())
+                    .is_some_and(|c| placed::own_report_ok(&c.map, *reporter, &pairs));
+                if !ok {
+                    return Err(ProposeError::Throttled(
+                        "a liveness report about another server's disks".into(),
+                    ));
+                }
+            }
+        }
         let st = self.control.get();
         match &mut req {
             RaftRequest::Put {
@@ -861,6 +880,9 @@ impl Node {
                 if let Some(slot) = cluster::caller::slot_claim(&p.request) {
                     self.speaks_for_itself(peer, "propose", self.node_for_slot(slot))?;
                 }
+                if let RaftRequest::Liveness { reporter, .. } = &p.request {
+                    self.speaks_for_itself(peer, "liveness", Some(u64::from(*reporter)))?;
+                }
                 let reply = if self.raft.leader().await != Some(self.node_id) {
                     ProposeReply::NotLeader {
                         leader: self.raft.leader().await,
@@ -1347,6 +1369,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // group's hourly snapshot and checks
     tokio::spawn(placed::placed_loop(node.clone()));
     tokio::spawn(placed::care_loop(node.clone()));
+    // the metadata group's liveness overlay: own disks, and the leader's view of the others
+    tokio::spawn(placed::liveness_loop(node.clone()));
     // the off-site copy of the one-server stage, when node.toml names a target
     tokio::spawn(offsite::copier_loop(node.clone()));
     if node.control.client().is_some() {
@@ -1612,6 +1636,15 @@ fn refresh_pins(control: &Control, pins: &Pins) {
         })
         .flatten()
         .collect();
+    // the map's servers the block's rows do not name: each at its map address with its map key
+    let mut nodes = nodes;
+    if let Some(cur) = control.map().and_then(|m| m.current()) {
+        for (id, addr, key) in placed::map_pins(&cur.map) {
+            if !nodes.iter().any(|(n, _, _)| *n == id) {
+                nodes.push((id, addr, key));
+            }
+        }
+    }
     pins.set_nodes(nodes);
 }
 
