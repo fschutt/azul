@@ -326,7 +326,7 @@ pub struct ScsiPages<'a> {
 }
 
 /// `b` when it is the page asked for, else None.
-fn page<'a>(b: Option<&'a [u8]>, code: u8, sub: u8) -> Option<&'a [u8]> {
+fn page(b: Option<&[u8]>, code: u8, sub: u8) -> Option<&[u8]> {
     b.filter(|b| is_page(b, code, sub))
 }
 

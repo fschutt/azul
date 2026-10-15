@@ -232,7 +232,7 @@ pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits) -> Assessmen
         }
     }
     // worst first; the order within a level stays as found
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
     let level = found.first().map(|f| f.0).unwrap_or(Level::Ok);
     let age = inventory::age_weight_milli(newest.and_then(|n| n.power_on_hours).unwrap_or(0));
     let weight_milli = if level >= Level::Suspect {

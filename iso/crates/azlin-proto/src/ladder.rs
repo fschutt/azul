@@ -438,7 +438,7 @@ impl LadderParams {
         if !(1..=1000).contains(&self.step_gb) {
             return invalid("the step is 1 to 1000 GB");
         }
-        if self.max_gb < self.step_gb || self.max_gb % self.step_gb != 0 {
+        if self.max_gb < self.step_gb || !self.max_gb.is_multiple_of(self.step_gb) {
             return invalid("the largest size is a whole number of steps");
         }
         if self.max_gb / self.step_gb > MAX_STEPS {
@@ -801,7 +801,7 @@ fn pass(
 pub fn table(p: &LadderParams, c: &Competitors, up_to_gb: u32) -> Result<Vec<Price>, LadderError> {
     p.validate()?;
     c.validate()?;
-    if up_to_gb < p.step_gb || up_to_gb % p.step_gb != 0 {
+    if up_to_gb < p.step_gb || !up_to_gb.is_multiple_of(p.step_gb) {
         return Err(LadderError::NotAStep(up_to_gb));
     }
     if up_to_gb > p.max_gb {
@@ -837,7 +837,7 @@ pub fn price_for(
     if currency != p.currency {
         return Err(LadderError::Currency(currency.to_string()));
     }
-    if n_gb == 0 || p.step_gb == 0 || n_gb % p.step_gb != 0 {
+    if n_gb == 0 || p.step_gb == 0 || !n_gb.is_multiple_of(p.step_gb) {
         return Err(LadderError::NotAStep(n_gb));
     }
     if n_gb > p.max_gb {
@@ -875,7 +875,7 @@ pub fn freeze(p: &LadderParams, c: &Competitors) -> Result<Vec<Price>, LadderErr
 
 /// A size as people write it: `50GB`, `1050GB`, `1TB`. Whole terabytes use TB.
 pub fn size_id(n_gb: u32) -> String {
-    if n_gb >= 1000 && n_gb % 1000 == 0 {
+    if n_gb >= 1000 && n_gb.is_multiple_of(1000) {
         format!("{}TB", n_gb / 1000)
     } else {
         format!("{n_gb}GB")
@@ -891,10 +891,8 @@ pub fn parse_size(id: &str) -> Option<u32> {
         .to_ascii_uppercase();
     let (num, mult) = if let Some(n) = s.strip_suffix("TB") {
         (n, 1000u64)
-    } else if let Some(n) = s.strip_suffix("GB") {
-        (n, 1u64)
     } else {
-        return None;
+        (s.strip_suffix("GB")?, 1u64)
     };
     if num.is_empty() || num.len() > 9 || !num.bytes().all(|b| b.is_ascii_digit()) {
         return None;
