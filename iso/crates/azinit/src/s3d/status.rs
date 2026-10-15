@@ -813,6 +813,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 if let Some(disk) = node.store.disk(d) {
                     disk.failed.store(true, Ordering::Relaxed);
                 }
+                // the same directory as a shard disk of placed storage
+                if let Some(svc) = node.shards.get() {
+                    svc.store.mark_failed(d);
+                }
             }
             if let Some(how) = v.get("power_cut") {
                 let how = match serde_json::from_value::<super::store::PowerCut>(how.clone()) {

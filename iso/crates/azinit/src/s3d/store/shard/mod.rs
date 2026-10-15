@@ -927,6 +927,20 @@ impl ShardStore {
         }
     }
 
+    /// Marks the disk under `label` failed, as a failed write or sync does: it takes no more
+    /// shards, still serves what it holds, and the PG engine's overlay takes it out. A chaos
+    /// test's `mark_disk_failed` comes here. False when no open disk has that label.
+    pub fn mark_failed(&self, label: &str) -> bool {
+        let disks = self.disks.read().unwrap_or_else(|p| p.into_inner());
+        match disks.values().find(|d| d.label == label) {
+            Some(d) => {
+                d.status.failed.store(true, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Reads disk `id`'s burn-in marker again (a burn-in passed, or a new one removed it) and
     /// returns the refusal that holds now.
     pub fn recheck_burnin(&self, id: u32) -> Option<String> {
