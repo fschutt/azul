@@ -44,6 +44,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use super::cluster::shards::{get_reply, put_reply};
 use super::cluster::Client as ClusterClient;
 use super::ec::{self, Layout};
+use super::store::faults::Faults;
 use super::store::shard::ShardStore;
 use super::NodeError;
 
@@ -76,6 +77,11 @@ pub trait Shards: Send + Sync + 'static {
         server: ServerId,
         req: GetShard,
     ) -> impl Future<Output = Result<(GetReply, Bytes), String>> + Send;
+    /// The node's fault layer, where a test can make the writer code a wrong parity shard; none
+    /// where there is none.
+    fn faults(&self) -> Option<&Faults> {
+        None
+    }
 }
 
 /// The node's shards: its own store, and the cluster client for the other servers.
@@ -118,6 +124,10 @@ impl Shards for StoreShards {
         c.get_shard(u64::from(server), req)
             .await
             .map_err(|e| e.to_string())
+    }
+
+    fn faults(&self) -> Option<&Faults> {
+        Some(self.store.faults().as_ref())
     }
 }
 
@@ -241,10 +251,18 @@ pub async fn write_chunk<T: Shards>(
         .ok()
         .filter(|l| *l as usize <= CHUNK_SIZE)
         .ok_or_else(|| NodeError::Internal("a chunk longer than 4 MiB".into()))?;
+    // a test's buggy writer: one parity shard comes out wrong and is hashed as it is, so only
+    // the chunk's hash after a decode through it shows the error
+    let corrupt = t.faults().is_some_and(|f| f.take_corrupt_parity());
     // coding and hashing take milliseconds of CPU: off the async runtime
     let (shards, hashes, chunk_hash) = tokio::task::spawn_blocking(move || {
-        let shards = ec::encode(Layout::new(DATA_SHARDS as u32, PARITY_SHARDS as u32), &data)
+        let mut shards = ec::encode(Layout::new(DATA_SHARDS as u32, PARITY_SHARDS as u32), &data)
             .map_err(|e| NodeError::Internal(e.to_string()))?;
+        if corrupt {
+            if let Some(b) = shards.get_mut(DATA_SHARDS).and_then(|s| s.first_mut()) {
+                *b ^= 0x5a;
+            }
+        }
         let hashes: Vec<[u8; 32]> = shards.iter().map(|s| *blake3::hash(s).as_bytes()).collect();
         Ok::<_, NodeError>((shards, hashes, *blake3::hash(&data).as_bytes()))
     })

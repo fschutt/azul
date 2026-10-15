@@ -144,6 +144,24 @@ impl AzlinS3 {
         errors::from_node(e, &self.node.alt_endpoints(), &cx.rid)
     }
 
+    /// A crash test's point on the commit path: the node ends here when a test armed it (with
+    /// hooks on and nothing armed, one atomic load). Where the crash only returns an error (unit
+    /// tests), a body not yet committed is given up as an abort would.
+    async fn crash_point(
+        &self,
+        cx: &Ctx,
+        point: &str,
+        uncommitted: Option<&placed::BodyWritten>,
+    ) -> S3Result<()> {
+        let Err(e) = self.node.store.faults.crash_point(point) else {
+            return Ok(());
+        };
+        if let Some(w) = uncommitted {
+            w.abort(&self.node).await;
+        }
+        Err(self.node_err(cx, NodeError::Internal(e.to_string())))
+    }
+
     fn azlin(&self, cx: &Ctx, code: AzlinError, msg: &str) -> S3Error {
         errors::azlin(code, msg, &self.node.alt_endpoints(), &cx.rid)
     }
@@ -748,6 +766,7 @@ impl S3 for AzlinS3 {
                 if_match_value(input.if_match.as_ref()),
                 none_match_any(input.if_none_match.as_ref()),
             );
+            self.crash_point(&cx, "before_commit", Some(&written)).await?;
             let r = match self.propose(&cx, commit).await {
                 Ok(r) => r,
                 Err(e) => {
@@ -755,6 +774,7 @@ impl S3 for AzlinS3 {
                     return Err(e);
                 }
             };
+            self.crash_point(&cx, "after_commit", None).await?;
             // a placed commit that was not written ended its session already; a block write's
             // pieces become garbage here
             if !matches!(r, RaftResponse::Written { .. }) && written.session.is_none() {
@@ -1350,6 +1370,7 @@ impl S3 for AzlinS3 {
                 at: now(),
             };
             let commit = written.part_request(input.bucket, input.upload_id, part);
+            self.crash_point(&cx, "before_commit", Some(&written)).await?;
             let r = match self.propose(&cx, commit).await {
                 Ok(r) => r,
                 Err(e) => {
@@ -1357,6 +1378,7 @@ impl S3 for AzlinS3 {
                     return Err(e);
                 }
             };
+            self.crash_point(&cx, "after_commit", None).await?;
             if !matches!(r, RaftResponse::Written { .. }) && written.session.is_none() {
                 written.abort(&self.node).await;
             }
