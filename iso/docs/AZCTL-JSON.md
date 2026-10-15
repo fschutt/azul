@@ -964,6 +964,67 @@ exits 1. `<entry>`: `{"seq","day","kind","checkout_id","country","scheme","rate_
 "break_even":[{"tier","period":"month"|"year","price_cents","mor","monthly_cents"}],"notes":[..]}`.
 `growth`, `churn`, `yearly_share`, `fill` are shares (0.05); the flags take per cent.
 
+### `prices ...` (the price ladders, iso/docs/PRICES.md)
+
+Amounts are `*_cents` in the ladder's currency (EUR, VAT included), shares `*_permille`, times unix
+seconds. Read with the operator's own key chain (`map_keys`): a row that does not verify is listed
+under `refused`, never shown as a price.
+
+`prices show`:
+
+```json
+{"contract":1,"command":"prices show","env":"dev","at":1791590400,
+ "active":{"version":1,"name":"decided","currency":"EUR","active_from":1789862400,"active_until":null,
+  "tiers":[{"id":"1TB","quota_bytes":1000000000000,"prices":{"EUR":{"month_cents":599,"year_cents":5999}},
+            "methods":[],"yearly_only":false,"watch_fill":true}],
+  "sell_limit_permille":1000,"growth_alert_permille":700,"fill_alert_permille":500,"note":""},
+ "versions":[{"version":1,"name":"decided","active_from":..,"active_until":null,"tiers":8,"state":"active"}],
+ "changes":[{"id","from_version","to_version","tiers":[..],"announced_at","effective_at","note"}],
+ "scheduled":[the changes announced and not yet in effect],
+ "refused":[{"table":"price_ladders","id":3,"refusal":{"kind":"unsigned"}}],
+ "drafts":[{"name","tiers","computed","updated_at","draft":{"ladder":{..},"params":{..} or null,"competitors_version"}}],
+ "capacity":{the token server's capacity_status body: "at","ladder_version","stage","map_epoch","usable_bytes",
+  "limit_bytes","sold_bytes","free_bytes","used_permille","growth_alert","growth_alert_permille",
+  "fill_alert_permille","tiers":[{"id","quota_bytes","state":{"state":"open"} or {"state":"closed","reason":
+  "capacity-full"|"capacity-unknown"|"not-sold"|"not-ready"},"sold_drives","sold_bytes","watch_fill"}],
+  "fills":[{"tier","trend":{"permille","per_30_days_permille","days_to_full"},"alert","samples"}],
+  "refused_rows":[..],"map_refused":[..],"missing_issuer_keys":[..],"trusted","dev"} or null,
+ "capacity_at":..,"margins":[the active ladder's, as in `prices plan`],"missing_issuer_keys":["20TB"],
+ "year":2026,"open_decisions":[..]}
+```
+
+`prices compute [--params FILE] [--competitors V] [--floor-fill %] [--floor-margin %] [--cost-per-tb EUR]
+[--undercut 200GB:25,2TB:10] [--endings 49,99] [--mix 100GB:30,..] [--customers N] [--yearly-permille N]
+[--fill-permille N] [--offline]` (changes nothing):
+`{"params":{"currency","step_gb","max_gb","sizes_gb":[..],"fill_floor_permille","floor_margin_permille",
+"cost_cents_per_tb_month","vat_permille","fee_ppm","fee_fixed_cents","support_cents_month",
+"undercut":[{"up_to_gb","permille"}],"endings":[49,99],"yearly_without_envelope_months"},
+"competitors":{"version","read_on","plans":[{"provider","plan","size_gb","month_cents","year_cents",
+"currency","read_on","source"}],"note"},"competitors_signed":bool,
+"rows":[every 50 GB step: {"size_gb","month_cents","year_cents","floor_month_cents","floor_year_cents",
+"competitor_month":{"provider","plan","size_gb","cents"} or null,"competitor_year":..}],
+"tiers":[the rows at the tier sizes],"margins":[{"tier","size_gb","month_cents","year_cents",
+"stages":[{"stage","label","cents_per_tb_month","fills":[{"fill_permille","month":{"net_cents_month",
+"cents_month","permille"} or null,"year":{..}}],"break_even_month_permille","break_even_year_permille"}]}],
+"worst":[{"stage","label","usable_tb","worst":{"size_gb","period","cents_month","per_tb_cents_month",
+"sold_out_cents_month"}}],"scenario_input":{"mix":[{"size_gb","permille"}],"customers","yearly_permille",
+"fill_permille"},"scenarios":[{"stage","label","result":{"customers","revenue_cents_month",
+"fees_cents_month","support_cents_month","infra_cents_month","profit_cents_month","sold_quota_gb",
+"stored_gb","sold_out_customers","sold_out_profit_cents_month"}}],
+"charts":[{"id":"price-month"|"price-year"|"per-tb-month"|"per-tb-year"|"margins-0"|"margins-1p"|"margins-2",
+"title","svg","svg_dark"}]}`. The charts are complete SVG documents (AzCtl draws them as images).
+
+`prices plan <draft> [--from now|YYYY-MM-DD|RFC 3339]` (exit 1 when the draft cannot be signed):
+`{"draft","version","against","ladder":{as it would be signed},"tiers":[{"id","before":{"month_cents",
+"year_cents"} or null,"after":..,"change":"new"|"same"|"cheaper"|"dearer"|"mixed"|"dropped"}],
+"margins":[..],"gate":{"capacity_known","limit_bytes","sold_bytes","free_bytes","used_permille",
+"growth_alert","tiers":{"1TB":{"state":"open"}}} or null,"closed":[ids],"new_tiers":[ids],
+"missing_issuer_keys":[ids],"year","warnings":[..],"ok":bool,"error":string or null}`.
+
+`prices draft list`: `[{"name","tiers","computed","updated_at","draft"}]` (a bare array in the
+envelope's body). `prices competitors show`: `{"newest":{a table} or null,"versions":[..],"refused":[..],
+"seed":{the seed table}}`. `prices report [--out FILE] [--params FILE] [--offline]`: `{"path","bytes"}`.
+
 ---
 
 ## Action commands (plan with `--dry-run`, run with `--yes`)
@@ -997,6 +1058,12 @@ Each answers with the action document; `details` and `result` per command:
 | `drives unban <drive>` | `{"drive","bucket","ban_reason","ban_until","locked":bool,"bucket_restored":bool}` | `{"unbanned":true,"bucket_restored":bool}` |
 | `drives delete-objects <drive> (--share <link> \| --key <k> ...) --reason ..` | `{"drive","bucket","source":"share <id>" or "the keys given","count":n,"keys":[the first 50],"reason"}` (destructive; never a file name) | `{"deleted":n,"failed":n,"blocked":n}` |
 | `authority respond <id> --decision .. --provided .. [--notes ..]` | `{"id","authority","decision","provided","gag_order","deadline","overdue"}` | `{"responded_at"}` |
+| `prices apply <draft> [--from D] [--until D]` | the plan of `prices plan` (refused when it is not ok) | `{"version","hash","key_gen","issuer_keys":{"done","summary"} or {"error"} or null,"next":"azctl secrets push token-server" or null}` |
+| `prices schedule --from-version F --to-version T --effective D [--announce D] [--tiers 1TB,2TB] [--note ..]` | the change: `{"id","from_version","to_version","tiers","announced_at","effective_at","note"}` (refused with less than 60 days' notice for a change that costs customers more) | `{"id","hash"}` |
+| `prices draft seed` | `{}` (the steps name each draft added or kept) | `{"added":[names]}` |
+| `prices draft compute <name> [the compute flags]` | `{"ladder","params","competitors_version"}` | `{"name"}` |
+| `prices draft set <name> --file LADDER.json` / `prices draft delete <name>` | `{}` | `{"name"}` / `{"deleted":n}` |
+| `prices competitors seed` / `prices competitors apply --file TABLE.json` | the table as it would be signed (the next version) | `{"version","hash"}` |
 | `secrets issuer-keys [--year YYYY]` | `{"year","tiers":[..],"new":[ids],"kept":[ids],"store":"secrets repo trial/token-server.issuer_keys" or "dev token server"}` | `{"new":[ids]}` |
 | `revoke <drive> [--member m]` | `{"drive","member","bucket","tier","status","members":[..]}` | `{"revoked":true}` |
 | `link block <link-id> [--reason ..] [--report N]` | `{"link_id","bucket","object_key","reason","report"}` | `{"blocked":true}` |
