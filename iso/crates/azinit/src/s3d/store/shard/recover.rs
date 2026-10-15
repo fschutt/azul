@@ -83,16 +83,30 @@ pub fn recover(
             continue;
         }
         let path = volume_path(dir, n);
-        let from = if rebuild {
+        let mut from = if rebuild {
             0
         } else {
             row.map_or(0, |r| r.bytes)
         };
-        let verify_from = match (rebuild, Some(n) == newest || Some(n) == second) {
+        let mut verify_from = match (rebuild, Some(n) == newest || Some(n) == second) {
             (false, _) => from,
             (true, true) => 0,
             (true, false) => u64::MAX,
         };
+        if !rebuild && row.is_some() && !holds_indexed(&path, from)? {
+            // the index would hand out offsets with nothing behind them and appends would
+            // start past the real end: this volume is indexed again from its start
+            let forgotten = index.forget_volumes(n, n)?;
+            crate::event!(
+                log::Level::Error,
+                "shard_index",
+                "{label}: v{n:08x}: the index names needles the volume does not hold (a sync \
+                 the disk lied about, then a power cut); indexed again from its start \
+                 ({forgotten} shards were indexed there)"
+            );
+            from = 0;
+            verify_from = 0;
+        }
         let mut changes = vec![Change::Volume(n)];
         let mut voided = 0u64;
         let end = scan(&path, from, verify_from, |found| {
@@ -141,4 +155,13 @@ pub fn recover(
         }
     }
     Ok(out)
+}
+
+/// Whether the volume at `path` still reaches `bytes`, where the index says its needles end. A
+/// disk whose fdatasync lied loses what it held back at a power cut: the file ends earlier, while
+/// the index, synced on another disk or before the cut, still names the needles that were there.
+/// (A preallocated volume keeps its length; there the lost needles read as broken and the repair
+/// rebuilds them.)
+fn holds_indexed(path: &Path, bytes: u64) -> io::Result<bool> {
+    Ok(std::fs::metadata(path)?.len() >= bytes)
 }
