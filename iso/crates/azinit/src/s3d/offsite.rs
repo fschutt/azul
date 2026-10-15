@@ -1,4 +1,1064 @@
-//! The off-site copy of the one-server stage (written in the next commit).
+//! The off-site copy of the one-server stage. While all shards sit in one server, a fire, a theft
+//! or a cancelled contract would lose everything; so every committed object is copied, as the
+//! ciphertext the server holds, to another provider's WebDAV storage (a Hetzner Storage Box),
+//! minutes behind. The copy is not part of the ack rule.
+//!
+//! The leader's copier follows the object versions in log order with a cursor, reads each through
+//! the normal read path and uploads it with a small JSON sidecar (bucket, key, version, headers).
+//! A version leaves the copy only when the server's own retention purged it, so the copy outlives
+//! a mistaken or malicious delete for as long as the retention keeps it. The newest verified Raft
+//! snapshot goes along every hour. The cursor is written into the copy itself, so a new leader, or
+//! a server restored from the copy, goes on from there. The lag (the age of the oldest version not
+//! copied yet) is in `/admin/status`; above an hour it is an `offsite_lag` event the watcher
+//! pages on.
+//!
+//! The copy also brings back what the server lost: [`repair_object`] reads a lost chunk's 4 MiB
+//! range from the copy, checks it against the chunk's BLAKE3 and writes all six shards anew;
+//! [`restore`] writes every live object of the copy into a new server through the normal write
+//! path, so they get fresh chunks and placement.
+//!
+//! Layout of the copy, under the target's base URL:
+//! `objects/<bucket id>/<version / 10000>/<version>-<key hash>.obj` (and `.json` beside it),
+//! `meta/snap-<index>.db` (and `.json`), `cursor.json`. Keys never appear in names.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
+use std::collections::{BTreeMap, HashSet};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use azlin_proto::ingest::bucket_id;
+use azlin_proto::node_toml::OffsiteToml;
+use azlin_proto::raft::{ObjectMeta, RaftResponse, MAX_OBJECT_SIZE};
+use bytes::{Bytes, BytesMut};
+use futures::{Stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::meta::db::{PurgeRow, VersionCursor, VersionRow};
+use super::meta::sm::VerifiedSnapshot;
+use super::{Node, NodeError};
+use crate::util::now;
+
+/// A lag above this pages the operator.
+pub const LAG_ALERT_SECS: i64 = 3600;
+/// Versions and purges one round handles.
+const BATCH: usize = 64;
+/// Snapshots the copy keeps (48 hours of hourly ones).
+const KEEP_SNAPSHOTS: usize = 48;
+/// The copier's cursor in the copy.
+const CURSOR: &str = "cursor.json";
+/// The copier's state on this server, in the metadata group's directory.
+pub const STATE_FILE: &str = "offsite.json";
+/// Time limit of a small request (a sidecar, a listing, a delete).
+const SMALL_SECS: u64 = 30;
+/// The slowest upload rate an object's time limit allows for, bytes per second.
+const MIN_RATE: u64 = 5_000_000;
+/// The largest sidecar, listing or cursor read back.
+const SMALL_MAX: usize = 4 << 20;
+/// The pause between rounds when the copy is caught up, and after an error.
+const IDLE: Duration = Duration::from_secs(30);
+const AFTER_ERROR: Duration = Duration::from_secs(60);
+
+/// An object's bytes on their way to or from the copy.
+pub type BodyStream = Pin<Box<dyn Stream<Item = Result<Bytes, NodeError>> + Send>>;
+
+/// A WebDAV error: the request failed or the server answered with an unexpected status.
+#[derive(Debug, thiserror::Error)]
+pub enum DavError {
+    #[error("{0}")]
+    Http(String),
+    #[error("{op} {path}: status {status}")]
+    Status {
+        op: &'static str,
+        path: String,
+        status: u16,
+    },
+    #[error("{0} is longer than {1} bytes")]
+    TooLarge(String, usize),
+}
+
+/// A small WebDAV client: PUT, GET (with a byte range), DELETE, MKCOL, PROPFIND at depth 1.
+pub struct DavClient {
+    /// The target's base URL, ending in `/`.
+    base: String,
+    /// Basic-auth user and password.
+    auth: Option<(String, Option<String>)>,
+    /// The HTTP client (the node's resolver).
+    http: reqwest::Client,
+    /// Collections known to exist, so each is made once.
+    dirs: Mutex<HashSet<String>>,
+}
+
+impl DavClient {
+    /// The client for node.toml's `[offsite]`; an error when no URL is set.
+    pub fn new(cfg: &OffsiteToml, http: reqwest::Client) -> Result<DavClient, String> {
+        let url = cfg
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .ok_or("no [offsite] url")?;
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err(format!("[offsite] url {url}: not an http(s) URL"));
+        }
+        let base = if url.ends_with('/') {
+            url.to_string()
+        } else {
+            format!("{url}/")
+        };
+        Ok(DavClient {
+            base,
+            auth: cfg.user.clone().map(|u| (u, cfg.password.clone())),
+            http,
+            dirs: Mutex::new(HashSet::new()),
+        })
+    }
+
+    /// The base URL, for the status (it carries no credentials).
+    pub fn target(&self) -> &str {
+        &self.base
+    }
+
+    fn req(&self, method: &str, path: &str) -> Result<reqwest::RequestBuilder, DavError> {
+        let m = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|e| DavError::Http(e.to_string()))?;
+        let r = self.http.request(m, format!("{}{path}", self.base));
+        Ok(match &self.auth {
+            Some((u, p)) => r.basic_auth(u, p.as_ref()),
+            None => r,
+        })
+    }
+
+    async fn send(
+        &self,
+        r: reqwest::RequestBuilder,
+        secs: u64,
+    ) -> Result<reqwest::Response, DavError> {
+        r.timeout(Duration::from_secs(secs))
+            .send()
+            .await
+            .map_err(|e| DavError::Http(e.to_string()))
+    }
+
+    /// Makes the collections `path` lies in, outermost first; each is made once.
+    async fn ensure_dirs(&self, path: &str) -> Result<(), DavError> {
+        let mut at = 0usize;
+        while let Some(i) = path.get(at..).and_then(|rest| rest.find('/')) {
+            let dir = path.get(..at + i + 1).unwrap_or_default().to_string();
+            at += i + 1;
+            if self
+                .dirs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(&dir)
+            {
+                continue;
+            }
+            self.mkcol(&dir).await?;
+            self.dirs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(dir);
+        }
+        Ok(())
+    }
+
+    /// Makes one collection; one that exists already is fine.
+    pub async fn mkcol(&self, dir: &str) -> Result<(), DavError> {
+        let r = self.send(self.req("MKCOL", dir)?, SMALL_SECS).await?;
+        match r.status().as_u16() {
+            200 | 201 | 204 | 405 => Ok(()),
+            s => Err(DavError::Status {
+                op: "MKCOL",
+                path: dir.to_string(),
+                status: s,
+            }),
+        }
+    }
+
+    /// Stores small bytes at `path`.
+    pub async fn put_bytes(&self, path: &str, bytes: Bytes) -> Result<(), DavError> {
+        self.ensure_dirs(path).await?;
+        let len = bytes.len() as u64;
+        let r = self
+            .req("PUT", path)?
+            .header(http::header::CONTENT_LENGTH, len)
+            .body(bytes);
+        let r = self.send(r, SMALL_SECS).await?;
+        put_status(path, r.status().as_u16())
+    }
+
+    /// Streams `size` bytes to `path`. The length is sent ahead, as WebDAV servers want it.
+    pub async fn put_stream(
+        &self,
+        path: &str,
+        body: BodyStream,
+        size: u64,
+    ) -> Result<(), DavError> {
+        self.ensure_dirs(path).await?;
+        let secs = (size / MIN_RATE).saturating_add(60);
+        let r = self
+            .req("PUT", path)?
+            .header(http::header::CONTENT_LENGTH, size)
+            .body(reqwest::Body::wrap_stream(body));
+        let r = self.send(r, secs).await?;
+        put_status(path, r.status().as_u16())
+    }
+
+    /// The file at `path`, or bytes `a..=b` of it; None when it is not there. More than `max`
+    /// bytes is an error.
+    pub async fn get(
+        &self,
+        path: &str,
+        range: Option<(u64, u64)>,
+        max: usize,
+    ) -> Result<Option<Bytes>, DavError> {
+        let mut r = self.req("GET", path)?;
+        if let Some((a, b)) = range {
+            r = r.header(http::header::RANGE, format!("bytes={a}-{b}"));
+        }
+        let secs = (max as u64 / MIN_RATE).saturating_add(SMALL_SECS);
+        let resp = self.send(r, secs).await?;
+        let status = resp.status().as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        if status != 200 && status != 206 {
+            return Err(DavError::Status {
+                op: "GET",
+                path: path.to_string(),
+                status,
+            });
+        }
+        // a server that ignores the range answers 200 with the whole file: only the range is kept
+        // as it streams past, so memory stays bounded by the range
+        let whole = status == 200 && range.is_some();
+        let (skip, keep) = match (whole, range) {
+            (true, Some((a, b))) => (a, b.saturating_sub(a).saturating_add(1)),
+            _ => (0, (max as u64).saturating_add(1)),
+        };
+        let mut body = BytesMut::new();
+        let mut seen = 0u64;
+        let mut stream = resp.bytes_stream();
+        while let Some(piece) = stream.next().await {
+            let piece = piece.map_err(|e| DavError::Http(e.to_string()))?;
+            let start = seen;
+            seen = seen.saturating_add(piece.len() as u64);
+            let len = piece.len();
+            let from = usize::try_from(skip.saturating_sub(start)).map_or(len, |v| v.min(len));
+            let to = usize::try_from(skip.saturating_add(keep).saturating_sub(start))
+                .map_or(len, |v| v.min(len));
+            if let Some(part) = piece.get(from..to) {
+                body.extend_from_slice(part);
+            }
+            if body.len() > max {
+                return Err(DavError::TooLarge(path.to_string(), max));
+            }
+            if whole && seen >= skip.saturating_add(keep) {
+                break;
+            }
+        }
+        Ok(Some(body.freeze()))
+    }
+
+    /// The file at `path` as a stream, for a restore; None when it is not there.
+    pub async fn get_stream(&self, path: &str, size: u64) -> Result<Option<BodyStream>, DavError> {
+        let secs = (size / MIN_RATE).saturating_add(60);
+        let resp = self.send(self.req("GET", path)?, secs).await?;
+        match resp.status().as_u16() {
+            404 => Ok(None),
+            200 => Ok(Some(Box::pin(
+                resp.bytes_stream()
+                    .map(|r| r.map_err(|e| NodeError::Body(e.to_string()))),
+            ))),
+            status => Err(DavError::Status {
+                op: "GET",
+                path: path.to_string(),
+                status,
+            }),
+        }
+    }
+
+    /// Deletes the file at `path`; one that is not there is fine.
+    pub async fn delete(&self, path: &str) -> Result<(), DavError> {
+        let r = self.send(self.req("DELETE", path)?, SMALL_SECS).await?;
+        match r.status().as_u16() {
+            200 | 202 | 204 | 404 => Ok(()),
+            s => Err(DavError::Status {
+                op: "DELETE",
+                path: path.to_string(),
+                status: s,
+            }),
+        }
+    }
+
+    /// The names in the collection `dir` (ending in `/`), without the collection itself; a
+    /// collection that is not there is empty.
+    pub async fn list(&self, dir: &str) -> Result<Vec<String>, DavError> {
+        let r = self.req("PROPFIND", dir)?.header("depth", "1");
+        let resp = self.send(r, SMALL_SECS).await?;
+        let status = resp.status().as_u16();
+        if status == 404 {
+            return Ok(Vec::new());
+        }
+        if status != 207 && status != 200 {
+            return Err(DavError::Status {
+                op: "PROPFIND",
+                path: dir.to_string(),
+                status,
+            });
+        }
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| DavError::Http(e.to_string()))?;
+        if body.len() > SMALL_MAX * 16 {
+            return Err(DavError::TooLarge(dir.to_string(), SMALL_MAX * 16));
+        }
+        let text = String::from_utf8_lossy(&body);
+        let own = dir.trim_end_matches('/');
+        let own = own.rsplit('/').next().unwrap_or(own).to_string();
+        let mut names: Vec<String> = hrefs(&text)
+            .into_iter()
+            .filter_map(|h| {
+                let h = h.trim_end_matches('/');
+                h.rsplit('/').next().map(String::from)
+            })
+            .filter(|n| !n.is_empty() && *n != own)
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+}
+
+fn put_status(path: &str, status: u16) -> Result<(), DavError> {
+    match status {
+        200 | 201 | 204 => Ok(()),
+        s => Err(DavError::Status {
+            op: "PUT",
+            path: path.to_string(),
+            status: s,
+        }),
+    }
+}
+
+/// The texts of the `href` elements of a PROPFIND answer, whatever the namespace prefix.
+fn hrefs(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("href>") {
+        let after = rest.get(i + 5..).unwrap_or_default();
+        // an opening tag ends with `href>` too; a closing one is `</..href>`
+        let opening = rest
+            .get(..i)
+            .and_then(|b| b.rfind('<'))
+            .and_then(|lt| rest.get(lt + 1..lt + 2))
+            != Some("/");
+        if opening {
+            if let Some(end) = after.find("</") {
+                out.push(after.get(..end).unwrap_or_default().trim().to_string());
+            }
+        }
+        rest = after;
+    }
+    out
+}
+
+/// A short, fixed-width hash of a bucket and key: names in the copy never carry keys.
+fn key_hash(bucket: &str, key: &str) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(bucket.as_bytes());
+    h.update(&[0]);
+    h.update(key.as_bytes());
+    azlin_proto::hex(h.finalize().as_bytes().get(..8).unwrap_or_default())
+}
+
+/// Where a version's bytes go in the copy.
+pub fn object_path(bucket: &str, key: &str, version: u64) -> String {
+    format!(
+        "objects/{:016x}/{:016}/{version:020}-{}.obj",
+        bucket_id(bucket),
+        version / 10_000,
+        key_hash(bucket, key)
+    )
+}
+
+/// The JSON beside a file of the copy.
+pub fn sidecar_path(path: &str) -> String {
+    let stem = path
+        .strip_suffix(".obj")
+        .or_else(|| path.strip_suffix(".db"))
+        .unwrap_or(path);
+    format!("{stem}.json")
+}
+
+/// Where a metadata snapshot goes in the copy.
+pub fn snapshot_path(index: u64) -> String {
+    format!("meta/snap-{index:020}.db")
+}
+
+/// The age of the oldest version not copied yet; 0 when the copy is caught up.
+pub fn lag_secs(oldest_pending: Option<i64>, now: i64) -> i64 {
+    oldest_pending.map_or(0, |t| now.saturating_sub(t).max(0))
+}
+
+/// What the copy keeps beside each object: enough to put it back under its key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sidecar {
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    pub size: u64,
+    pub etag: String,
+    pub content_type: Option<String>,
+    pub user_meta: Vec<(String, String)>,
+    pub created_at: i64,
+    /// As it was when the version was copied; a restore takes newer tombstones from the newest
+    /// snapshot in the copy.
+    pub deleted_at: Option<i64>,
+    pub cache_control: Option<String>,
+    pub content_disposition: Option<String>,
+    pub content_encoding: Option<String>,
+}
+
+impl Sidecar {
+    fn of(row: &VersionRow, m: &ObjectMeta) -> Sidecar {
+        Sidecar {
+            bucket: row.bucket.clone(),
+            key: row.key.clone(),
+            version: row.version,
+            size: m.size,
+            etag: m.etag.clone(),
+            content_type: m.content_type.clone(),
+            user_meta: m.user_meta.clone(),
+            created_at: m.created_at,
+            deleted_at: m.deleted_at,
+            cache_control: m.cache_control.clone(),
+            content_disposition: m.content_disposition.clone(),
+            content_encoding: m.content_encoding.clone(),
+        }
+    }
+}
+
+/// Each key's newest version, unless that one is deleted: what a restore puts back.
+pub fn newest_live(all: Vec<Sidecar>) -> Vec<Sidecar> {
+    let mut newest: BTreeMap<(String, String), Sidecar> = BTreeMap::new();
+    for s in all {
+        let k = (s.bucket.clone(), s.key.clone());
+        match newest.get(&k) {
+            Some(have) if have.version >= s.version => {}
+            _ => {
+                newest.insert(k, s);
+            }
+        }
+    }
+    newest
+        .into_values()
+        .filter(|s| s.deleted_at.is_none())
+        .collect()
+}
+
+/// Where the copier stands; kept on this server and in the copy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyState {
+    /// The last version copied.
+    pub cursor: VersionCursor,
+    /// The last purge applied to the copy.
+    pub purge_seq: i64,
+    /// The snapshot copied last.
+    pub snapshot_index: Option<u64>,
+    /// Totals since the copy began.
+    pub copied_objects: u64,
+    pub copied_bytes: u64,
+    /// The age of the oldest version not copied yet, at the last round.
+    #[serde(default)]
+    pub lag_secs: i64,
+    /// The last round's error, if it failed.
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// When the last round ended.
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// What one round did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RoundDone {
+    pub objects: u64,
+    pub bytes: u64,
+    pub purged: u64,
+    /// A full batch: more is waiting.
+    pub more: bool,
+}
+
+/// What the copier reads: the node's metadata group and read path (tests use a stand-in).
+pub trait Source: Send + Sync {
+    fn versions_after(
+        &self,
+        after: &VersionCursor,
+        limit: usize,
+    ) -> Result<Vec<VersionRow>, String>;
+    /// The version's metadata; None once it was purged.
+    fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String>;
+    fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String>;
+    /// The newest snapshot whose bytes match their hash.
+    fn snapshot(&self) -> Option<VerifiedSnapshot>;
+    /// The newest snapshot's index without hashing it: a round hashes only a new one.
+    fn snapshot_index(&self) -> Option<u64> {
+        self.snapshot().and_then(|s| s.index)
+    }
+    /// The version's bytes.
+    fn read(&self, meta: &ObjectMeta) -> BodyStream;
+}
+
+impl Source for Node {
+    fn versions_after(
+        &self,
+        after: &VersionCursor,
+        limit: usize,
+    ) -> Result<Vec<VersionRow>, String> {
+        self.sm
+            .lock()
+            .versions_after(Some(after), limit)
+            .map_err(|e| e.to_string())
+    }
+
+    fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+        self.sm
+            .lock()
+            .version(&row.bucket, &row.key, row.version)
+            .map_err(|e| e.to_string())
+    }
+
+    fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
+        self.sm
+            .lock()
+            .purges_after(seq, limit)
+            .map_err(|e| e.to_string())
+    }
+
+    fn snapshot(&self) -> Option<VerifiedSnapshot> {
+        self.sm.verified_snapshot()
+    }
+
+    fn snapshot_index(&self) -> Option<u64> {
+        self.sm.snapshot_index()
+    }
+
+    fn read(&self, meta: &ObjectMeta) -> BodyStream {
+        let rx = super::datapath::read_stream(self.self_arc(), meta.chunks.clone(), 0, meta.size);
+        Box::pin(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        }))
+    }
+}
+
+fn dav_err(e: DavError) -> String {
+    e.to_string()
+}
+
+/// One round: copy the next versions, drop purged ones, upload a new snapshot, write the
+/// cursor into the copy.
+pub async fn round<S: Source + ?Sized>(
+    src: &S,
+    dav: &DavClient,
+    st: &mut CopyState,
+    now: i64,
+) -> Result<RoundDone, String> {
+    let mut done = RoundDone::default();
+    let rows = src.versions_after(&st.cursor, BATCH)?;
+    done.more = rows.len() >= BATCH;
+    for row in rows {
+        // a version purged since it was listed is gone: nothing to copy
+        if let Some(meta) = src.version(&row)? {
+            let path = object_path(&row.bucket, &row.key, row.version);
+            dav.put_stream(&path, src.read(&meta), meta.size)
+                .await
+                .map_err(dav_err)?;
+            let side = serde_json::to_vec(&Sidecar::of(&row, &meta)).map_err(|e| e.to_string())?;
+            dav.put_bytes(&sidecar_path(&path), Bytes::from(side))
+                .await
+                .map_err(dav_err)?;
+            done.objects += 1;
+            done.bytes = done.bytes.saturating_add(meta.size);
+            st.copied_objects = st.copied_objects.saturating_add(1);
+            st.copied_bytes = st.copied_bytes.saturating_add(meta.size);
+        }
+        st.cursor = row.cursor();
+    }
+    for p in src.purges_after(st.purge_seq, BATCH)? {
+        let path = object_path(&p.bucket, &p.key, p.version);
+        dav.delete(&path).await.map_err(dav_err)?;
+        dav.delete(&sidecar_path(&path)).await.map_err(dav_err)?;
+        st.purge_seq = p.seq;
+        done.purged += 1;
+    }
+    let index = src.snapshot_index();
+    if index.is_some() && index != st.snapshot_index {
+        if let Some(s) = src.snapshot() {
+            upload_snapshot(dav, &s, now).await?;
+            st.snapshot_index = s.index;
+        }
+    }
+    let pending = src.versions_after(&st.cursor, 1)?;
+    st.lag_secs = lag_secs(pending.first().map(|r| r.created_at), now);
+    st.updated_at = now;
+    st.last_error = None;
+    let cursor = serde_json::to_vec(st).map_err(|e| e.to_string())?;
+    dav.put_bytes(CURSOR, Bytes::from(cursor))
+        .await
+        .map_err(dav_err)?;
+    Ok(done)
+}
+
+/// Uploads a verified snapshot with its hash and keeps the newest [`KEEP_SNAPSHOTS`].
+async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Result<(), String> {
+    let Some(index) = s.index else {
+        return Ok(());
+    };
+    let file = tokio::fs::File::open(&s.path)
+        .await
+        .map_err(|e| format!("{}: {e}", s.path.display()))?;
+    let size = file.metadata().await.map_err(|e| e.to_string())?.len();
+    let path = snapshot_path(index);
+    dav.put_stream(&path, file_stream(file), size)
+        .await
+        .map_err(dav_err)?;
+    let info = json!({ "index": index, "blake3": s.blake3, "size": size, "at": now });
+    dav.put_bytes(&sidecar_path(&path), Bytes::from(info.to_string()))
+        .await
+        .map_err(dav_err)?;
+    let mut snaps: Vec<String> = dav
+        .list("meta/")
+        .await
+        .map_err(dav_err)?
+        .into_iter()
+        .filter(|n| n.starts_with("snap-") && n.ends_with(".db"))
+        .collect();
+    snaps.sort();
+    let drop = snaps.len().saturating_sub(KEEP_SNAPSHOTS);
+    for old in snaps.into_iter().take(drop) {
+        let p = format!("meta/{old}");
+        dav.delete(&p).await.map_err(dav_err)?;
+        dav.delete(&sidecar_path(&p)).await.map_err(dav_err)?;
+    }
+    Ok(())
+}
+
+/// A file's bytes as a stream of 1 MiB pieces.
+fn file_stream(f: tokio::fs::File) -> BodyStream {
+    use tokio::io::AsyncReadExt;
+    Box::pin(futures::stream::unfold(Some(f), |f| async move {
+        let mut f = f?;
+        let mut buf = vec![0u8; 1 << 20];
+        match f.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok(Bytes::from(buf)), Some(f)))
+            }
+            Err(e) => Some((Err(NodeError::Internal(e.to_string())), None)),
+        }
+    }))
+}
+
+/// The cursor the copy holds, for a copier without local state.
+pub async fn load_remote_state(dav: &DavClient) -> Result<Option<CopyState>, String> {
+    match dav.get(CURSOR, None, SMALL_MAX).await.map_err(dav_err)? {
+        Some(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|e| format!("{CURSOR}: {e}")),
+        None => Ok(None),
+    }
+}
+
+/// The node's copier and restore, for `/admin/status` and `/admin/offsite`.
+#[derive(Default)]
+pub struct Offsite {
+    /// The copier's state after its last round.
+    pub copy: Mutex<Option<CopyState>>,
+    /// The running or last restore.
+    pub restore: Mutex<Option<serde_json::Value>>,
+}
+
+/// The node's client for `[offsite]`, when one is configured.
+pub fn client(node: &Node) -> Option<DavClient> {
+    node.cfg.offsite.url.as_ref()?;
+    match DavClient::new(&node.cfg.offsite, node.http.clone()) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            crate::event!(log::Level::Error, "offsite_error", "[offsite]: {e}");
+            None
+        }
+    }
+}
+
+fn load_local(node: &Node) -> Option<CopyState> {
+    let p = node.meta_paths.dir.join(STATE_FILE);
+    let b = std::fs::read(&p).ok()?;
+    match serde_json::from_slice(&b) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log::warn!(target: "azlin::offsite", "{}: {e}", p.display());
+            None
+        }
+    }
+}
+
+fn save_local(node: &Node, st: &CopyState) {
+    let p = node.meta_paths.dir.join(STATE_FILE);
+    let res = serde_json::to_vec(st)
+        .map_err(std::io::Error::other)
+        .and_then(|b| crate::util::safe_fs::write_atomic(&p, &b));
+    if let Err(e) = res {
+        log::warn!(target: "azlin::offsite", "{}: {e}", p.display());
+    }
+}
+
+/// The leader copies; the others wait. A failed round is an `offsite_error` event (each error
+/// once until the copier recovers) and is tried again after a pause; a lag above an hour is an
+/// `offsite_lag` event, at most once an hour.
+pub async fn copier_loop(node: Arc<Node>) {
+    let Some(dav) = client(&node) else {
+        return;
+    };
+    let mut st: Option<CopyState> = None;
+    let mut said = String::new();
+    let mut lag_said = 0i64;
+    let mut pause = IDLE;
+    loop {
+        tokio::time::sleep(pause).await;
+        pause = IDLE;
+        if node.draining.load(std::sync::atomic::Ordering::Relaxed) || !node.raft.is_leader().await
+        {
+            // another server copies; its cursor is in the copy when this one leads again
+            st = None;
+            continue;
+        }
+        let mut state = match st.take() {
+            Some(s) => s,
+            None => match load_local(&node) {
+                Some(s) => s,
+                None => match load_remote_state(&dav).await {
+                    Ok(s) => s.unwrap_or_default(),
+                    Err(e) => {
+                        crate::event!(log::Level::Error, "offsite_error", "the copy's cursor: {e}");
+                        pause = AFTER_ERROR;
+                        continue;
+                    }
+                },
+            },
+        };
+        let t = now();
+        match round(&*node, &dav, &mut state, t).await {
+            Ok(done) => {
+                if done.more {
+                    pause = Duration::from_millis(10);
+                }
+                said.clear();
+            }
+            Err(e) => {
+                if e != said {
+                    crate::event!(log::Level::Error, "offsite_error", "the off-site copy: {e}");
+                    said = e.clone();
+                }
+                state.last_error = Some(e);
+                pause = AFTER_ERROR;
+            }
+        }
+        if state.lag_secs > LAG_ALERT_SECS && t.saturating_sub(lag_said) >= 3600 {
+            crate::event!(
+                log::Level::Error,
+                "offsite_lag",
+                "the off-site copy is {} s behind (more than {LAG_ALERT_SECS} s)",
+                state.lag_secs
+            );
+            lag_said = t;
+        }
+        save_local(&node, &state);
+        *node.offsite.copy.lock().unwrap_or_else(|p| p.into_inner()) = Some(state.clone());
+        st = Some(state);
+    }
+}
+
+/// `/admin/status` `store_v1.offsite` and `/admin/offsite`.
+pub fn status_json(node: &Node) -> serde_json::Value {
+    let copy = node
+        .offsite
+        .copy
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let restore = node
+        .offsite
+        .restore
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    json!({
+        "target": node.cfg.offsite.url,
+        "lag_secs": copy.as_ref().map(|c| c.lag_secs),
+        "last_error": copy.as_ref().and_then(|c| c.last_error.clone()),
+        "copied_objects": copy.as_ref().map(|c| c.copied_objects),
+        "copied_bytes": copy.as_ref().map(|c| c.copied_bytes),
+        "snapshot_index": copy.as_ref().and_then(|c| c.snapshot_index),
+        "updated_at": copy.as_ref().map(|c| c.updated_at),
+        "restore": restore,
+    })
+}
+
+/// Puts back the chunks of `bucket`/`key` (its newest version) that no longer read, from the
+/// copy: each lost chunk's range is read from the copy, checked against the chunk's BLAKE3 and
+/// written as six new shards. `/admin/offsite/repair`.
+pub async fn repair_object(
+    node: &Node,
+    bucket: &str,
+    key: &str,
+) -> Result<serde_json::Value, String> {
+    let dav = client(node).ok_or("no [offsite] url")?;
+    let ctx = node
+        .placed
+        .get()
+        .ok_or("this server runs no placed storage")?;
+    let view = node.maps.view().ok_or("no cluster map")?;
+    let meta = node
+        .sm
+        .lock()
+        .object(bucket, key, true)
+        .map_err(|e| e.to_string())?
+        .ok_or("no such object")?;
+    let path = object_path(bucket, key, meta.version);
+    let (mut fine, mut repaired) = (0u64, 0u64);
+    let mut offset = 0u64;
+    for c in &meta.chunks {
+        let len = u64::from(c.len);
+        if c.is_placed()
+            && super::ingest::read_chunk(&ctx.shards, &view, c)
+                .await
+                .is_err()
+        {
+            let end = offset.saturating_add(len).saturating_sub(1);
+            let bytes = dav
+                .get(&path, Some((offset, end)), c.len as usize)
+                .await
+                .map_err(dav_err)?
+                .ok_or_else(|| format!("{path} is not in the copy"))?;
+            if blake3::hash(&bytes).as_bytes() != &c.blake3 {
+                return Err(format!(
+                    "chunk {} from the copy does not match its BLAKE3",
+                    azlin_proto::hex(&c.id)
+                ));
+            }
+            super::ingest::write_chunk(&ctx.shards, &view, bucket_id(bucket), c.id, bytes)
+                .await
+                .map_err(|e| e.to_string())?;
+            crate::event!(
+                log::Level::Warn,
+                "offsite_repair",
+                "chunk {} of {bucket}/{key} came back from the off-site copy",
+                azlin_proto::hex(&c.id)
+            );
+            repaired += 1;
+        } else {
+            fine += 1;
+        }
+        offset = offset.saturating_add(len);
+    }
+    Ok(json!({ "version": meta.version, "chunks_fine": fine, "chunks_repaired": repaired }))
+}
+
+/// The tombstones of the newest snapshot in the copy: versions deleted (or purged: absent) as of
+/// that snapshot. None when the copy has no snapshot.
+async fn snapshot_tombstones(
+    node: &Node,
+    dav: &DavClient,
+    sides: &[Sidecar],
+) -> Result<Option<(u64, BTreeMap<(String, String, u64), Option<i64>>)>, String> {
+    let mut snaps: Vec<String> = dav
+        .list("meta/")
+        .await
+        .map_err(dav_err)?
+        .into_iter()
+        .filter(|n| n.starts_with("snap-") && n.ends_with(".db"))
+        .collect();
+    snaps.sort();
+    let Some(newest) = snaps.pop() else {
+        return Ok(None);
+    };
+    let index: u64 = newest
+        .trim_start_matches("snap-")
+        .trim_end_matches(".db")
+        .parse()
+        .map_err(|_| format!("{newest}: no index"))?;
+    let local = node.meta_paths.dir.join("restore-snapshot.db");
+    let body = dav
+        .get_stream(&format!("meta/{newest}"), 1 << 40)
+        .await
+        .map_err(dav_err)?
+        .ok_or("the snapshot vanished")?;
+    write_stream(&local, body).await?;
+    let path = local.clone();
+    let keys: Vec<(String, String, u64)> = sides
+        .iter()
+        .filter(|s| s.version <= index)
+        .map(|s| (s.bucket.clone(), s.key.clone(), s.version))
+        .collect();
+    let found = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let db = super::meta::db::MetaDb::open_reader(&path).map_err(|e| e.to_string())?;
+        let mut out = BTreeMap::new();
+        for k in keys {
+            let deleted = db.deleted_at(&k.0, &k.1, k.2).map_err(|e| e.to_string())?;
+            // a version missing from the snapshot was purged by then: it stays out
+            out.insert(k, deleted.unwrap_or(Some(0)));
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if let Err(e) = std::fs::remove_file(&local) {
+        log::warn!(target: "azlin::offsite", "{}: {e}", local.display());
+    }
+    Ok(Some((index, found)))
+}
+
+async fn write_stream(path: &std::path::Path, mut body: BodyStream) -> Result<(), String> {
+    use tokio::io::AsyncWriteExt;
+    let mut f = tokio::fs::File::create(path)
+        .await
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    while let Some(piece) = body.next().await {
+        let piece = piece.map_err(|e| e.to_string())?;
+        f.write_all(&piece).await.map_err(|e| e.to_string())?;
+    }
+    f.sync_all().await.map_err(|e| e.to_string())
+}
+
+/// Writes every live object of the copy into this server through the normal write path (a new
+/// server after the old one was lost): each key's newest version, tombstones taken from the
+/// newest snapshot in the copy. Progress goes into `/admin/offsite`; returns the totals.
+pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
+    let dav = client(&node).ok_or("no [offsite] url")?;
+    let progress = |v: serde_json::Value| {
+        *node
+            .offsite
+            .restore
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(v);
+    };
+    progress(json!({ "state": "listing" }));
+    let mut sides = Vec::new();
+    for b in dav.list("objects/").await.map_err(dav_err)? {
+        for group in dav.list(&format!("objects/{b}/")).await.map_err(dav_err)? {
+            let dir = format!("objects/{b}/{group}/");
+            for name in dav.list(&dir).await.map_err(dav_err)? {
+                if !name.ends_with(".json") {
+                    continue;
+                }
+                let Some(raw) = dav
+                    .get(&format!("{dir}{name}"), None, SMALL_MAX)
+                    .await
+                    .map_err(dav_err)?
+                else {
+                    continue;
+                };
+                match serde_json::from_slice::<Sidecar>(&raw) {
+                    Ok(s) => sides.push(s),
+                    Err(e) => log::warn!(target: "azlin::offsite", "{dir}{name}: {e}"),
+                }
+            }
+        }
+    }
+    if let Some((index, tombs)) = snapshot_tombstones(&node, &dav, &sides).await? {
+        for s in sides.iter_mut().filter(|s| s.version <= index) {
+            if let Some(d) = tombs.get(&(s.bucket.clone(), s.key.clone(), s.version)) {
+                s.deleted_at = *d;
+            }
+        }
+    }
+    let live = newest_live(sides);
+    let total = live.len();
+    let (mut done, mut bytes, mut failed) = (0usize, 0u64, Vec::new());
+    for s in live {
+        progress(
+            json!({ "state": "writing", "done": done, "total": total, "bytes": bytes, "failed": failed.len() }),
+        );
+        match restore_one(&node, &dav, &s).await {
+            Ok(()) => {
+                done += 1;
+                bytes = bytes.saturating_add(s.size);
+            }
+            Err(e) => {
+                crate::event!(
+                    log::Level::Error,
+                    "offsite_error",
+                    "restore of {}/{}: {e}",
+                    s.bucket,
+                    s.key
+                );
+                failed.push(format!("{}/{}: {e}", s.bucket, s.key));
+            }
+        }
+    }
+    let report =
+        json!({ "state": "done", "done": done, "total": total, "bytes": bytes, "failed": failed });
+    progress(report.clone());
+    Ok(report)
+}
+
+async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), String> {
+    let path = object_path(&s.bucket, &s.key, s.version);
+    let body = dav
+        .get_stream(&path, s.size)
+        .await
+        .map_err(dav_err)?
+        .ok_or_else(|| format!("{path} is not in the copy"))?;
+    let written = super::placed::write_body(node, &s.bucket, s.size, body, MAX_OBJECT_SIZE)
+        .await
+        .map_err(|e| e.to_string())?;
+    if written.size != s.size || (written.md5 != s.etag && !s.etag.contains('-')) {
+        written.abort(node).await;
+        return Err(format!(
+            "{path}: {} bytes with MD5 {} back, the copy says {} and {}",
+            written.size, written.md5, s.size, s.etag
+        ));
+    }
+    let meta = ObjectMeta {
+        version: 0,
+        size: written.size,
+        // a multipart object keeps its ETag
+        etag: s.etag.clone(),
+        content_type: s.content_type.clone(),
+        user_meta: s.user_meta.clone(),
+        created_at: now(),
+        chunks: written.chunks.clone(),
+        cache_control: s.cache_control.clone(),
+        content_disposition: s.content_disposition.clone(),
+        content_encoding: s.content_encoding.clone(),
+        deleted_at: None,
+    };
+    let commit = written.put_request(s.bucket.clone(), s.key.clone(), meta, None, false);
+    match node.propose(commit).await {
+        Ok(RaftResponse::Written { .. }) => Ok(()),
+        Ok(other) => Err(format!("commit: {other:?}")),
+        Err(e) => {
+            written.abort(node).await;
+            Err(e.to_string())
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "offsite_tests.rs"]

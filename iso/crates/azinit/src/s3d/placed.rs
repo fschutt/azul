@@ -611,6 +611,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
             "copies": node.meta_log.status().get("copies").cloned(),
             "snapshots": node.sm.snapshots_json(),
         },
+        "offsite": super::offsite::status_json(node),
     })
 }
 

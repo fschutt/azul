@@ -65,6 +65,37 @@ pub struct NodeToml {
     /// Where the metadata group keeps its files: the SSD, and the mirror of its Raft log.
     #[serde(default)]
     pub meta: MetaToml,
+    /// The off-site copy of the one-server stage: a WebDAV target at another provider.
+    #[serde(default)]
+    pub offsite: OffsiteToml,
+}
+
+/// node.toml's `[offsite]`: where the one-server stage copies its committed objects and its
+/// metadata snapshots (a Hetzner Storage Box over WebDAV). node.toml is the node's private,
+/// provisioned file, so the target's password lives here and never in Turso.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct OffsiteToml {
+    /// The target's base URL, ending in `/` (`https://u123.your-storagebox.de/azlin/`); none:
+    /// no off-site copy (from stage 1' on, or in tests).
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The WebDAV user.
+    #[serde(default)]
+    pub user: Option<String>,
+    /// The WebDAV password.
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+/// Shown without the password, so a logged node.toml never carries it.
+impl std::fmt::Debug for OffsiteToml {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OffsiteToml")
+            .field("url", &self.url)
+            .field("user", &self.user)
+            .field("password", &self.password.as_ref().map(|_| "(set)"))
+            .finish()
+    }
 }
 
 /// node.toml's `[meta]`: the metadata group's devices. Every commit waits for the Raft log's sync,
@@ -399,6 +430,7 @@ mod tests {
             vswitch: None,
             map: Default::default(),
             meta: Default::default(),
+            offsite: Default::default(),
         };
         let s = n.to_toml();
         let back = NodeToml::parse(&s).unwrap();
@@ -450,6 +482,7 @@ mod tests {
             vswitch: None,
             map: Default::default(),
             meta: Default::default(),
+            offsite: Default::default(),
         };
         // a key from a newer release this one does not know
         let text = format!("future_knob = 3\n{}", n.to_toml());
@@ -501,6 +534,7 @@ mod tests {
             vswitch: None,
             map: Default::default(),
             meta: Default::default(),
+            offsite: Default::default(),
         };
         let text = n.to_toml();
         assert!(
@@ -571,6 +605,7 @@ mod tests {
             vswitch: None,
             map: Default::default(),
             meta: Default::default(),
+            offsite: Default::default(),
         };
         let text = n.to_toml();
         let old = text.split("[tls]").next().unwrap();

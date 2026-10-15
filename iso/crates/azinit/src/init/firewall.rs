@@ -813,6 +813,7 @@ mod tests {
             vswitch: None,
             map: Default::default(),
             meta: Default::default(),
+            offsite: Default::default(),
         }
     }
 

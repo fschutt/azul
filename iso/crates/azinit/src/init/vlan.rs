@@ -353,6 +353,7 @@ mod tests {
             vswitch: Some(vs(None)),
             map: Default::default(),
             meta: Default::default(),
+            offsite: Default::default(),
         }
     }
 
