@@ -268,7 +268,13 @@ pub fn start_dav(port: u16, admin: u16) -> anyhow::Result<String> {
     stop(&dir, "dav");
     let mut cmd = Command::new("python3");
     cmd.arg(&script)
-        .args(["--port", &port.to_string(), "--admin", &admin.to_string(), "--root"])
+        .args([
+            "--port",
+            &port.to_string(),
+            "--admin",
+            &admin.to_string(),
+            "--root",
+        ])
         .arg(&root);
     spawn(&dir, "dav", cmd)?;
     Ok(format!("http://127.0.0.1:{port}/"))

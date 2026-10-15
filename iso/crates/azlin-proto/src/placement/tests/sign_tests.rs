@@ -131,7 +131,13 @@ fn a_fork_is_refused() {
     let mut other = maps[1].0.clone();
     other.disks[3].weight_milli = 500;
     let fork = key.sign(&other).expect("signs");
-    let out = accept(&anchored(&key), Some(&held), "eu1", std::slice::from_ref(&fork), T0);
+    let out = accept(
+        &anchored(&key),
+        Some(&held),
+        "eu1",
+        std::slice::from_ref(&fork),
+        T0,
+    );
     assert!(out.take.is_none());
     assert!(matches!(out.refused[0].refusal, Refusal::Fork { .. }));
     assert!(out.refused[0].refusal.alerts());

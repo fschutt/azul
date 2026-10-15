@@ -1780,7 +1780,8 @@ fn age_epoch(disk_dir: &Path) -> Result<String, String> {
 /// Zeros a disk's last shard needle: the shard is gone, as after a lost tail.
 fn drop_last_shard(disk_dir: &Path) -> Result<String, String> {
     let (path, at, h) = needles(disk_dir)?
-        .into_iter().rfind(|(_, _, h)| !h.is_tombstone())
+        .into_iter()
+        .rfind(|(_, _, h)| !h.is_tombstone())
         .ok_or("no shard on the disk")?;
     let size = usize::try_from(shard_needle_size(h.len)).map_err(|e| e.to_string())?;
     rewrite(&path, at, size, |b| b.fill(0))?;

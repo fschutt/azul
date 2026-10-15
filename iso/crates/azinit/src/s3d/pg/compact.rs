@@ -761,11 +761,7 @@ impl PgEngine {
 
     /// While a job runs: renews the disk's maintenance flag and aborts the job when another
     /// of this server's disks fails or goes missing.
-    fn watch(
-        self: Arc<Self>,
-        store: Arc<ShardStore>,
-        disk: DiskId,
-    ) -> tokio::task::JoinHandle<()> {
+    fn watch(self: Arc<Self>, store: Arc<ShardStore>, disk: DiskId) -> tokio::task::JoinHandle<()> {
         let open_at_start: BTreeSet<DiskId> = store.disk_ids().into_iter().collect();
         tokio::spawn(async move {
             let mut renewed = now();

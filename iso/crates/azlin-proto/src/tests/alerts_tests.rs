@@ -887,9 +887,14 @@ fn a_muted_page_opens_but_sends_nothing_until_the_mute_ends() {
         block: None,
         until: NOW + HOUR,
     };
-    assert!(due_notices(std::slice::from_ref(&open), std::slice::from_ref(&all), NOW, None)
-        .notices
-        .is_empty());
+    assert!(due_notices(
+        std::slice::from_ref(&open),
+        std::slice::from_ref(&all),
+        NOW,
+        None
+    )
+    .notices
+    .is_empty());
     assert_eq!(
         due_notices(std::slice::from_ref(&open), &[all], NOW + HOUR, None)
             .notices
@@ -914,9 +919,11 @@ fn a_muted_page_opens_but_sends_nothing_until_the_mute_ends() {
         block: None,
         until: NOW + HOUR,
     };
-    assert!(due_notices(std::slice::from_ref(&open), &[this_node], NOW, None)
-        .notices
-        .is_empty());
+    assert!(
+        due_notices(std::slice::from_ref(&open), &[this_node], NOW, None)
+            .notices
+            .is_empty()
+    );
     let other_class = Mute {
         class: Class::DiskFailed,
         node: None,
