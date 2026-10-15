@@ -1173,6 +1173,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     if within(n.map_refused_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::MapRefused));
     }
+    if within(n.disk_attention_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::DiskAttention));
+    }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)
     {
