@@ -1386,12 +1386,20 @@ impl Run<'_> {
         Ok(format!("{} disks", h.disks.len()))
     }
 
-    /// The node's check of every chunk of every group it acts for, what `azctl check` asks each
-    /// node for: all 6 shards read, each against its hash, the parity recomputed, the chunk hash.
+    /// `azctl check --deep` over every group, as the operator runs it: each node reads all 6
+    /// shards of its chunks where they lie, each against its hash, recomputes the parity and
+    /// checks the chunk hash. The node's own check answers when azctl cannot run it.
     async fn node_check(&self) -> Result<Value, String> {
-        let body = json!({"sample": azlin_proto::placement::PG_COUNT, "deep": true});
-        let text = self.admin("/admin/pg/check", body).await?;
-        serde_json::from_str(&text).map_err(|e| format!("the check's answer: {e}"))
+        let sample = azlin_proto::placement::PG_COUNT.to_string();
+        match azctl(&["check", "--deep", "--sample", &sample]).await {
+            Ok(doc) => Ok(doc),
+            Err(e) => {
+                say!("  azctl check: {e}; asking the node");
+                let body = json!({"sample": azlin_proto::placement::PG_COUNT, "deep": true});
+                let text = self.admin("/admin/pg/check", body).await?;
+                serde_json::from_str(&text).map_err(|e| format!("the check's answer: {e}"))
+            }
+        }
     }
 
     /// Stops the node the way an operator does, and waits until its process is gone.
@@ -2029,7 +2037,7 @@ fn chunk_classes(c: &Value) -> Vec<&'static str> {
     out
 }
 
-/// The findings of the node's deep check over every chunk: (class, chunk).
+/// The findings of `azctl check --deep` over every chunk: (class, chunk).
 async fn check_findings(r: &Run<'_>) -> Result<Vec<(String, String)>, String> {
     let doc = r.node_check().await?;
     let mut checks = Vec::new();
@@ -2195,15 +2203,18 @@ async fn wrong_parity(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("the check names the 3 chunks as wrong parity", || async {
-            let found = check_findings(r).await?;
-            let bad = found.iter().filter(|(c, _)| c == "wrong_parity").count();
-            if bad >= 3 {
-                Ok(format!("{bad} wrong parity: {found:?}"))
-            } else {
-                Err(format!("{bad} wrong parity of 3: {found:?}"))
-            }
-        })
+        .run(
+            "`azctl check` names the 3 chunks as wrong parity",
+            || async {
+                let found = check_findings(r).await?;
+                let bad = found.iter().filter(|(c, _)| c == "wrong_parity").count();
+                if bad >= 3 {
+                    Ok(format!("{bad} wrong parity: {found:?}"))
+                } else {
+                    Err(format!("{bad} wrong parity of 3: {found:?}"))
+                }
+            },
+        )
         .await;
     suite
         .run("repair rewrites them", || repaired_and_clean(r))
@@ -2214,7 +2225,7 @@ async fn wrong_parity(r: &Run<'_>, suite: &mut Suite) {
 async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 24, 4 * 1024 * 1024 + 1).await;
     suite
-        .run("a clean store: the check finds nothing", || async {
+        .run("a clean store: `azctl check` finds nothing", || async {
             let found = check_findings(r).await?;
             if found.is_empty() {
                 Ok("clean".to_string())
@@ -2272,7 +2283,7 @@ async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run("the check reports each fault in its class", || async {
+        .run("`azctl check` reports each fault in its class", || async {
             let found = check_findings(r).await?;
             let want = ["wrong_parity", "bad_hash", "stale_epoch", "missing_shard"];
             let missing: Vec<&str> = want

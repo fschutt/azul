@@ -326,8 +326,9 @@ or is let in by the map without this node's burn-in), `canary-failed`, `canary-s
   the engine's report, `offsite` (`lag_secs`, `last_error`, `copied_objects`, `target`), and
   `features` for `offsite`, `turso_export`, `gc`, `mode_a`, `multi_server`.
 - The PG engine's admin endpoints, as they are: `POST /admin/pg/repair {"action": "now" | "pause" |
-  "resume", "for_secs"}`, `POST /admin/pg/scrub {"disk": id, "deep": bool}`, `POST /admin/pg/check
-  {"sample": 16384, "deep": true}` (a `NodeCheck`: the chunk checks with `shards[].state` = ok /
+  "resume", "for_secs"}`, `POST /admin/pg/scrub {"disk": id, "deep": bool}`, and `azctl check --deep --sample
+  16384` (each node's `NodeCheck` under `nodes`; the node's own `POST /admin/pg/check` when azctl
+  cannot run it: the chunk checks with `shards[].state` = ok /
   missing / corrupt / mismatch / unreachable, `parity_ok`, `chunk_hash_ok`; the scenarios read them
   as wrong_parity, bad_hash, missing_shard, header_mismatch, and expect a shard placed under an
   epoch its group has moved on from to show as a stale state, `stale_epoch`, which the check does
