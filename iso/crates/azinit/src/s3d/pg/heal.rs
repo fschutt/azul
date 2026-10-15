@@ -8,7 +8,9 @@
 //!   own server pushes it home ([`super::stray`]), one read instead of four;
 //! - else, when at least 4 positions exist, any 4 are read, decoded, checked against the chunk's
 //!   BLAKE3, and the missing shards are encoded again and written to their homes;
-//! - fewer than 4: the chunk is lost here (an event; the off-site copy has it).
+//! - fewer than 4: the chunk is lost here (an event; the off-site copy has it), unless a home
+//!   holds its tombstone (it is being deleted) or it was written moments ago (its writer is
+//!   still sending shards).
 //!
 //! Before anything is rebuilt the homes are asked what they hold: a shard that was deleted
 //! there must not come back, and a chunk written moments ago is still on its way from its writer.
@@ -97,6 +99,9 @@ struct Need {
     present: Vec<(DiskId, u8)>,
     /// Home positions that lack their shard and have no copy elsewhere.
     missing: Vec<u8>,
+    /// Fewer than 4 positions exist: nothing can be rebuilt. It is lost unless it is being
+    /// deleted or still being written.
+    short: bool,
 }
 
 /// Heals group `pg`: the merge of its holders' listings, then the rebuilds.
@@ -190,14 +195,11 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
         if missing.is_empty() {
             continue;
         }
-        if positions.len() < DATA_SHARDS {
-            out.lost = out.lost.saturating_add(1);
-            continue;
-        }
         batch.push(Need {
             chunk: next,
             present,
             missing,
+            short: positions.len() < DATA_SHARDS,
         });
         if batch.len() >= BATCH {
             run_batch(cx, pg, &homes, std::mem::take(&mut batch), &mut out).await;
@@ -291,6 +293,10 @@ async fn run_batch(
             out.waiting = out.waiting.saturating_add(n.missing.len() as u64);
             continue;
         }
+        if n.short {
+            out.lost = out.lost.saturating_add(1);
+            continue;
+        }
         n.missing
             .retain(|p| !matches!(at_home(*p), Some(Held::Live { .. })));
         if n.missing.is_empty() {
@@ -361,7 +367,7 @@ pub fn solve(
         let shards = ec::encode(layout, &chunk).map_err(|e| e.to_string())?;
         let wrong = have
             .iter()
-            .filter(|(p, b)| shards.get(usize::from(*p)).map(|s| s.as_slice()) != Some(&b[..]))
+            .filter(|(p, b)| shards.get(usize::from(*p)).map(|s| s.as_slice()) != Some(b.as_ref()))
             .map(|(p, _)| *p)
             .collect();
         return Ok(Solved { shards, wrong });

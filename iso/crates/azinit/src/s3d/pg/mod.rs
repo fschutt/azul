@@ -407,6 +407,19 @@ impl PgEngine {
         let paused = self.paused(now);
         let mut lost = 0u64;
         let mut errors: Vec<String> = survey_errors;
+        // a disk failing or leaving mid-pass changes the view: the pass stops and plans again,
+        // so the groups that fall to 4 of 6 by it come first
+        let disks_now = || -> (Vec<DiskId>, Vec<DiskId>) {
+            let failed = members
+                .store
+                .stats()
+                .into_iter()
+                .filter(|d| d.failed)
+                .map(|d| d.disk)
+                .collect();
+            (members.store.disk_ids(), failed)
+        };
+        let disks_at_start = disks_now();
         if !paused {
             let cx = Ctx {
                 members,
@@ -422,6 +435,9 @@ impl PgEngine {
             }))
             .buffered(PARALLEL);
             while let Some((pg, h)) = runs.next().await {
+                if disks_now() != disks_at_start {
+                    self.stop.store(true, Ordering::Relaxed);
+                }
                 self.repaired.fetch_add(h.rebuilt, Ordering::Relaxed);
                 self.count_bytes(now, h.bytes);
                 lost = lost.saturating_add(h.lost);
