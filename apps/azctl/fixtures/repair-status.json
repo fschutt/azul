@@ -1,0 +1,190 @@
+{
+ "contract": 1,
+ "command": "repair status",
+ "env": "dev",
+ "at": 1760500000,
+ "cluster": "eu1",
+ "epoch": 3,
+ "nodes": [
+  {
+   "name": "ams1-s1",
+   "health": {
+    "at": 1760499990,
+    "epoch": 3,
+    "acting_pgs": 16384,
+    "histogram": {
+     "pgs": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      3,
+      16381
+     ]
+    },
+    "at_risk_since": null,
+    "lost_chunks": 0,
+    "backlog": {
+     "degraded": 3,
+     "backfill": 12
+    },
+    "bytes_left": 3145728,
+    "rate": 52428,
+    "eta_secs": 60,
+    "repaired": 12,
+    "paused": false,
+    "survey_at": 1760499990,
+    "settled": false,
+    "disks": [
+     {
+      "disk": 1,
+      "label": "azlin-data1",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 2,
+      "label": "azlin-data2",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 3,
+      "label": "azlin-data3",
+      "condition": "compacting",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": {
+       "permille": 420,
+       "started_at": 1760496000,
+       "status": "running"
+      }
+     },
+     {
+      "disk": 4,
+      "label": "azlin-data4",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 5,
+      "label": "azlin-data5",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 6,
+      "label": "azlin-data6",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 7,
+      "label": "azlin-data7",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 2,
+      "rebuilding_pgs": 3,
+      "compaction": null
+     },
+     {
+      "disk": 8,
+      "label": "azlin-data8",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 9,
+      "label": "azlin-data9",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 10,
+      "label": "azlin-data10",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 11,
+      "label": "azlin-data11",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     },
+     {
+      "disk": 12,
+      "label": "azlin-data12",
+      "condition": "in",
+      "light_scrub_at": 1760499000,
+      "deep_scrub_at": 1760400000,
+      "deep_permille": 0,
+      "findings": 0,
+      "rebuilding_pgs": 0,
+      "compaction": null
+     }
+    ]
+   },
+   "error": null
+  }
+ ],
+ "backlog": {
+  "degraded": 3,
+  "backfill": 12
+ },
+ "bytes_left": 3145728,
+ "rate": 52428,
+ "eta_secs": 60,
+ "paused": [],
+ "settled": false
+}

@@ -460,31 +460,61 @@ pub async fn scrub_start(
     Ok(doc)
 }
 
-/// `azctl disk compact <disk> [--abort]`: takes the disk out of service, rewrites its volumes
-/// and brings it back; the node refuses unless every group is whole and no other disk of its
-/// groups is away.
+/// `azctl disk compact <disk> --abort`: the disk comes back at once, as it was.
+pub async fn compact_abort(ops: &Ops, cluster: &str, disk: DiskId) -> anyhow::Result<TriggerDoc> {
+    let (m, nodes) = servers_of(ops, cluster).await?;
+    let n = owner(&m, &nodes, disk)?;
+    let body = json!({ "disk": disk, "action": "abort" });
+    let r = post(ops, n, "/admin/pg/compact", body).await;
+    let mut doc = TriggerDoc {
+        action: format!("compaction abort of disk {disk}"),
+        nodes: Vec::new(),
+    };
+    doc.push(&n.name, r);
+    Ok(doc)
+}
+
+/// `azctl disk compact <disk> [--dry-run]`: the plan asks the disk's node whether it may start
+/// (every group whole, no other disk of its groups away, nothing else compacting); the run
+/// starts it. The node refuses with its reason either way.
 pub async fn compact(
     ops: &Ops,
     cluster: &str,
     disk: DiskId,
-    abort: bool,
-) -> anyhow::Result<TriggerDoc> {
+    dry_run: bool,
+) -> anyhow::Result<out::Action> {
     let (m, nodes) = servers_of(ops, cluster).await?;
     let n = owner(&m, &nodes, disk)?;
-    let action = if abort { "abort" } else { "start" };
-    let r = post(
+    let action = if dry_run { "check" } else { "start" };
+    let answer = post(
         ops,
         n,
         "/admin/pg/compact",
         json!({ "disk": disk, "action": action }),
     )
-    .await;
-    let mut doc = TriggerDoc {
-        action: format!("compaction {action} of disk {disk}"),
-        nodes: Vec::new(),
-    };
-    doc.push(&n.name, r);
-    Ok(doc)
+    .await
+    .map_err(|e| out::err(out::REFUSED, format!("{}: {e}", n.name)))?;
+    let mut a = out::Action::new(
+        "disk compact",
+        dry_run,
+        format!(
+            "Disk {disk} on {} leaves service for a compaction and comes back when it is done",
+            n.name
+        ),
+    );
+    a.steps = vec![
+        format!("{} puts disk {disk} into maintenance: its placement groups are read from their other shards, new shards go to substitutes; no repair starts for it", n.name),
+        "its sealed volumes are rewritten oldest first, the live shards in group order, each checked against its hashes (a deep scrub for free)".into(),
+        "the old volumes go once the index points at the new copies: the dead space is free".into(),
+        "the disk comes back and the substitutes' shards move home".into(),
+    ];
+    a.warnings = vec![
+        "while it runs, the disk's placement groups have 5 of 6 shards".into(),
+        "another disk failing stops it at once and brings this disk back as it was".into(),
+    ];
+    a.details = json!({ "disk": disk, "node": n.name });
+    a.finish(answer);
+    Ok(a)
 }
 
 #[cfg(test)]

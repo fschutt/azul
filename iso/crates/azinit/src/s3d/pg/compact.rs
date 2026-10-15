@@ -836,7 +836,7 @@ pub async fn admin(node: &Arc<Node>, body: &[u8]) -> (StatusCode, String) {
                 json!({ "disk": b.disk, "aborting": running, "progress": p }).to_string(),
             )
         }
-        "start" => {
+        "start" | "check" => {
             let Some(svc) = node.shards.get() else {
                 return refuse(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -855,6 +855,19 @@ pub async fn admin(node: &Arc<Node>, body: &[u8]) -> (StatusCode, String) {
                     "the node id is no map id".into(),
                 );
             };
+            if b.action == "check" {
+                // the plan: would the node start it now, and if not, why not
+                return match node
+                    .pg
+                    .may_compact(&svc.store, &current.map, me, b.disk, now())
+                {
+                    Ok(()) => (
+                        StatusCode::OK,
+                        json!({ "disk": b.disk, "may_start": true }).to_string(),
+                    ),
+                    Err(why) => refuse(StatusCode::CONFLICT, why),
+                };
+            }
             match node
                 .pg
                 .start_compaction(svc.store.clone(), &current.map, me, b.disk, now())
@@ -868,7 +881,7 @@ pub async fn admin(node: &Arc<Node>, body: &[u8]) -> (StatusCode, String) {
         }
         other => refuse(
             StatusCode::BAD_REQUEST,
-            format!("unknown action {other:?}: start or abort"),
+            format!("unknown action {other:?}: start, check or abort"),
         ),
     }
 }

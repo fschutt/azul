@@ -350,9 +350,14 @@ that moved).
    "progress":{"permille":0,"started_at":1759900000,"status":"running"}},"error":null}]}
 ```
 
-`error` holds the node's refusal (a compaction while a group is below 6 of 6, or while another
-disk of its groups is away: `{"error": "..."}` with HTTP 409 from the node). Exit code 1 when a
-node refused or did not answer. `disk compact` without `--abort` needs `--yes` outside dev.
+`error` holds the node's refusal or why it gave no answer. Exit code 1 when a node refused or did
+not answer.
+
+`disk compact <disk> [--dry-run]` (without `--abort`) answers with the action document: the plan
+asks the disk's node whether it may start (`details`: disk, node), the run (`--yes` outside dev)
+starts it (`result`: the node's `{"disk", "started", "progress"}`). A refusal (a group below 6 of
+6, another disk of its groups away, another compaction running) is the error kind `refused` with
+the node's reason.
 
 ### `trace <request-id>`
 

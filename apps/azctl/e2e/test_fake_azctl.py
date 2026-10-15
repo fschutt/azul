@@ -144,6 +144,24 @@ class FakeAzctl(unittest.TestCase):
         self.assertEqual(asked["error"]["kind"], "needs_confirmation")
         self.assertEqual(self.run_fake("firewall", "status")["command"], "firewall status")
 
+    def test_the_health_page_reads_the_check_and_its_triggers_answer_at_once(self):
+        check = self.run_fake("check")
+        self.assertEqual(check["verdict"], "amber")
+        self.assertIn("read via parity",
+                      next(r["title"] for r in check["rows"] if r["id"] == "maintenance"))
+        self.assertEqual(self.run_fake("repair", "status")["backlog"]["degraded"], 3)
+        for words in (("repair", "now"), ("repair", "pause", "--for", "4h"),
+                      ("repair", "resume"), ("scrub", "start", "--disk", "7", "--deep"),
+                      ("disk", "compact", "3", "--abort")):
+            answer = self.run_fake(*words)
+            self.assertNotIn("error", answer, words)
+            self.assertIsNone(answer["nodes"][0]["error"], words)
+        self.assertEqual(self.run_fake("disk", "compact", "5")["error"]["kind"],
+                         "needs_confirmation")
+        self.assertTrue(self.run_fake("disk", "compact", "5", "--dry-run")["dry_run"])
+        started = self.run_fake("disk", "compact", "5", "--yes")
+        self.assertTrue(started["result"]["started"])
+
     def test_a_new_server_waits_for_its_report_and_the_map_changes_plan_before_they_run(self):
         shown = self.run_fake("map", "show")
         self.assertEqual(shown["draft"]["map"]["epoch"], 4)

@@ -6,7 +6,7 @@
 //! | `POST /admin/pg/check` | [`CheckRequest`] | [`NodeCheck`] |
 //! | `POST /admin/pg/repair` | `{"action": "now" \| "pause" \| "resume", "disk"?, "pg"?, "for_secs"?}` | `{"ok": true}` |
 //! | `POST /admin/pg/scrub` | `{"disk": D, "deep": bool}` | `{"ok": true}` |
-//! | `POST /admin/pg/compact` | `{"disk": D, "action": "start" \| "abort"}` | the compaction's progress |
+//! | `POST /admin/pg/compact` | `{"disk": D, "action": "start" \| "check" \| "abort"}` | the compaction's progress (`check`: whether it may start, else 409 with why) |
 //!
 //! `azctl check`, `azctl repair`, `azctl scrub` and `azctl disk compact` call them, and AzCtl's
 //! Health page through azctl.

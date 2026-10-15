@@ -20,6 +20,10 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
 - `reports add` and `authority add` (no confirmation) answer their done documents at once, and
   so do `alerts test`, `alerts mute` and `alerts unmute` (none deletes anything);
 - `payments list --all` and `authority list --all` answer their lists with `all` set;
+- the Health page: `check` and `repair status` answer their fixtures; `repair now|pause|resume`,
+  `scrub start` and `disk compact --abort` answer their done documents at once (none deletes
+  anything, they only start or stop background work); `disk compact` without `--abort` is an
+  action (plan, then confirm);
 - $AZCTL_FAKE_FAIL=`<command>=<kind>` makes that command answer an error document of that kind;
 - the local environment (`dev ...`) keeps its state in the log: it runs ($AZCTL_FAKE_DEV=running,
   the default) or not (`stopped`) until a `dev up` or a `dev down` (a wiping one only with
@@ -88,6 +92,8 @@ ACTIONS = [
     # the disks' life: a burn-in runs only with the disk's serial (or tag) typed
     (("disk", "burnin"), "disk-burnin"),
     (("disk", "burnin-abort"), "disk-burnin-abort"),
+    # the Health page's compaction (`--abort` answers at once, below)
+    (("disk", "compact"), "disk-compact"),
 ]
 
 # A read command's words (as many as given) and its fixture.
@@ -143,6 +149,9 @@ READS = [
     (("map", "plan"), "map-plan.json"),
     (("map", "progress"), "map-progress.json"),
     (("disk", "life"), "disk-life.json"),
+    # the Health page
+    (("check",), "check.json"),
+    (("repair", "status"), "repair-status.json"),
 ]
 
 
@@ -206,7 +215,7 @@ def progress(line):
 # The switches that never take a value.
 BOOLEAN = {"--json", "--dry-run", "--yes", "--follow", "--nodes", "--no-ping", "--uplink-10g",
            "--raw", "--no-dns", "--no-wait", "--all", "--gag-order", "--quick", "--show-secrets",
-           "--wipe", "--processes", "--vms", "--accept-short"}
+           "--wipe", "--processes", "--vms", "--accept-short", "--abort", "--deep"}
 
 
 def split(argv):
@@ -449,6 +458,17 @@ def main(argv):
         if doc is not None:
             doc["env"] = env
             emit(doc, code)
+
+    # the Health page's triggers start or stop background work only: no confirmation
+    if words[:2] == ["disk", "compact"] and "--abort" in flags:
+        doc = load("disk-compact-abort-done.json")
+        doc["env"] = env
+        emit(doc)
+    if words[:2] in (["repair", "now"], ["repair", "pause"], ["repair", "resume"],
+                     ["scrub", "start"]):
+        doc = load("%s-%s-done.json" % (words[0], words[1]))
+        doc["env"] = env
+        emit(doc)
 
     for prefix, stem in ACTIONS:
         if tuple(words[:len(prefix)]) == prefix:
