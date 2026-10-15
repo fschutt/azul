@@ -1389,12 +1389,29 @@ impl Run<'_> {
             .await
     }
 
+    /// The PG engine's report. A node that just started writes its first one with its first
+    /// pass: ask for that pass and wait for the report (90 s at most).
+    async fn pg_report(&self) -> Result<azlin_proto::pghealth::PgHealth, String> {
+        if let Some(h) = sv::pg_health(&self.node).await {
+            return Ok(h);
+        }
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let _ = self.repair_now().await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if let Some(h) = sv::pg_health(&self.node).await {
+                return Ok(h);
+            }
+            if Instant::now() > deadline {
+                return Err("the node has no PG engine report after 90 s".to_string());
+            }
+        }
+    }
+
     /// Asks for a scrub of one disk now: light (headers against the index) or deep (every byte
     /// against its hash).
     async fn scrub(&self, label: &str, deep: bool) -> Result<String, String> {
-        let h = sv::pg_health(&self.node)
-            .await
-            .ok_or_else(|| "the node has no PG engine report".to_string())?;
+        let h = self.pg_report().await?;
         let d = h
             .disks
             .iter()
@@ -1406,9 +1423,7 @@ impl Run<'_> {
 
     /// Asks for a scrub of every disk now.
     async fn scrub_all(&self, deep: bool) -> Result<String, String> {
-        let h = sv::pg_health(&self.node)
-            .await
-            .ok_or_else(|| "the node has no PG engine report".to_string())?;
+        let h = self.pg_report().await?;
         if h.disks.is_empty() {
             return Err("the PG engine reports no disks".into());
         }
@@ -5308,9 +5323,7 @@ async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
 
 /// The map id of the disk behind `label`, from the PG engine's report.
 async fn disk_id(r: &Run<'_>, label: &str) -> Result<u32, String> {
-    let h = sv::pg_health(&r.node)
-        .await
-        .ok_or_else(|| "the node has no PG engine report".to_string())?;
+    let h = r.pg_report().await?;
     h.disks
         .iter()
         .find(|d| d.label == label)
