@@ -355,13 +355,15 @@ impl MapState {
                 vec![],
             )
             .await;
-        let floor = self.memory().map(|m| m.epoch).unwrap_or(0);
+        // the newest rows, not only those from the held epoch on: when Turso's newest is older
+        // than what this node holds (a row deleted, a database restored from an old backup), the
+        // judge sees it and refuses it with an alert instead of seeing nothing
         let maps = c
             .query(
                 &format!(
-                    "select cluster, epoch, case when length(body) <= ? then body else '' end as body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? and epoch >= ? order by epoch desc limit {POLL_ROWS}"
+                    "select cluster, epoch, case when length(body) <= ? then body else '' end as body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? order by epoch desc limit {POLL_ROWS}"
                 ),
-                args![MAX_BODY as i64, self.cluster.as_str(), floor],
+                args![MAX_BODY as i64, self.cluster.as_str()],
             )
             .await;
         let (keys, maps) = match (keys, maps) {
@@ -373,7 +375,8 @@ impl MapState {
                     last.error.as_deref() != Some(msg.as_str())
                 };
                 if first {
-                    log::warn!(target: "azlin::map", "cluster map: the poll failed ({msg}); keeping epoch {floor}");
+                    let held = self.memory().map(|m| m.epoch).unwrap_or(0);
+                    log::warn!(target: "azlin::map", "cluster map: the poll failed ({msg}); keeping epoch {held}");
                 }
                 let report = PollReport {
                     at: now,
