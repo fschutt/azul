@@ -5651,7 +5651,6 @@ mod tests {
     /// written after the node started) still drains when its counters then climb: growth counts
     /// from the oldest sample that reported the counter.
     #[test]
-    #[ignore = "the monitor measures growth from the week's oldest sample and gives up when that one lacks the counter"]
     fn a_counter_that_starts_reporting_mid_week_still_drains() {
         use azlin_proto::disklife::monitor::{assess, Faults, Level, Limits, Sample};
         let history = [
