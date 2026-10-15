@@ -1169,6 +1169,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     if within(n.piece_lost_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::ChunksLost));
     }
+    if within(n.pg_at_risk_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::PgAtRisk));
+    }
     if within(n.map_refused_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::MapRefused));
     }
