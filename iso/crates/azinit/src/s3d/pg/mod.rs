@@ -505,24 +505,29 @@ impl PgEngine {
                 stop: &self.stop,
                 repair: true,
             };
-            // the groups go in by value: a closure over `&Task` makes the spawned future's Send
-            // proof ask for every lifetime, which rustc cannot show
-            let pgs: Vec<_> = tasks.iter().map(|t| t.pg).collect();
             let cx = &cx;
-            let mut runs = futures::stream::iter(pgs)
-                .map(|pg| async move { (pg, heal_pg(cx, pg).await) })
-                .buffered(PARALLEL);
-            while let Some((pg, h)) = runs.next().await {
-                if disks_now() != disks_at_start {
-                    self.stop.store(true, Ordering::Relaxed);
+            // one priority at a time: a group at 5 of 6 starts only once every group at 4 of 6
+            // is done, so the critical rebuilds have the disks' background time to themselves
+            for class in by_priority(&tasks) {
+                if self.stop.load(Ordering::Relaxed) {
+                    break;
                 }
-                self.repaired.fetch_add(h.rebuilt, Ordering::Relaxed);
-                self.count_bytes(now, h.bytes);
-                lost = lost.saturating_add(h.lost);
-                errors.extend(h.errors.iter().take(ERRORS_SHOWN).cloned());
-                report.healed.push((pg, h));
+                // the groups go in by value: a closure over `&Task` makes the spawned future's
+                // Send proof ask for every lifetime, which rustc cannot show
+                let mut runs = futures::stream::iter(class)
+                    .map(|pg| async move { (pg, heal_pg(cx, pg).await) })
+                    .buffered(PARALLEL);
+                while let Some((pg, h)) = runs.next().await {
+                    if disks_now() != disks_at_start {
+                        self.stop.store(true, Ordering::Relaxed);
+                    }
+                    self.repaired.fetch_add(h.rebuilt, Ordering::Relaxed);
+                    self.count_bytes(now, h.bytes);
+                    lost = lost.saturating_add(h.lost);
+                    errors.extend(h.errors.iter().take(ERRORS_SHOWN).cloned());
+                    report.healed.push((pg, h));
+                }
             }
-            drop(runs);
             for disk in members.store.disk_ids() {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
@@ -697,6 +702,19 @@ impl PgEngine {
         }
         out
     }
+}
+
+/// The groups of a pass's ordered tasks, split where the priority changes: the pass heals each
+/// class to the end before it starts the next.
+pub fn by_priority(tasks: &[Task]) -> Vec<Vec<u32>> {
+    let mut out: Vec<(Priority, Vec<u32>)> = Vec::new();
+    for t in tasks {
+        match out.last_mut() {
+            Some((p, pgs)) if *p == t.priority => pgs.push(t.pg),
+            _ => out.push((t.priority, vec![t.pg])),
+        }
+    }
+    out.into_iter().map(|(_, pgs)| pgs).collect()
 }
 
 /// This server's id in the map: its node id.
