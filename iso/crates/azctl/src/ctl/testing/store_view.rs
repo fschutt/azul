@@ -190,6 +190,8 @@ pub struct RepairStatus {
     pub bytes_moved: u64,
     /// PGs below 5 of 6 for longer than the page threshold.
     pub pgs_at_4_over_1h: u64,
+    /// Shards copied or rebuilt since the node started: stands still while repair is paused.
+    pub shards_repaired: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -266,6 +268,7 @@ pub fn with_pg_health(st: &mut StoreStatus, h: &PgHealth, now: i64) {
     st.repair.queued = h.backlog.values().sum();
     st.repair.bytes_left = h.bytes_left;
     st.repair.bytes_per_sec = h.rate;
+    st.repair.shards_repaired = h.repaired;
     st.repair.running = !h.paused && (st.repair.queued > 0 || h.bytes_left > 0);
     st.repair.pgs_at_4_over_1h = if h.at_risk_since.is_some_and(|t| now - t >= 3600) {
         (0..=4).map(at).sum()
@@ -527,6 +530,7 @@ mod tests {
             at_risk_since: Some(1_000),
             bytes_left: 77,
             rate: 5,
+            repaired: 12,
             backlog: [(Priority::Critical, 3), (Priority::Degraded, 4)]
                 .into_iter()
                 .collect(),
@@ -546,6 +550,7 @@ mod tests {
         );
         assert_eq!(st.repair.pgs_at_4_over_1h, 0, "not an hour yet");
         assert_eq!((st.repair.queued, st.repair.bytes_left), (7, 77));
+        assert_eq!(st.repair.shards_repaired, 12);
         assert!(st.repair.running);
         assert_eq!(st.map_epoch, 9);
         assert!(st.has(feature::REPAIR) && st.has(feature::CHECK));

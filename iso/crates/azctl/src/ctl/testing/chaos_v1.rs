@@ -964,7 +964,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
     StoreScenario {
         name: "repair-priority",
         injects: "two disks die under load",
-        expect: "the PGs at 4 of 6 are all back at 5 of 6 before the repair of PGs at 5 of 6 finishes (redundancy left decides the order)",
+        expect: "while PGs wait at 4 of 6, no PG at 5 of 6 is repaired (the count at 5 of 6 never falls but for a small slack); then every PG heals (redundancy left decides the order)",
         events: &[k::DISK_FAILED],
         alert: None,
         needs: HEALS,
@@ -975,7 +975,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
     StoreScenario {
         name: "repair-budget",
         injects: "one disk dies while readers keep the disks busy",
-        expect: "repair stays within its background budget (bytes per second per disk); user GETs stay within 3x their latency before the failure",
+        expect: "user GETs stay within 3x their latency before the failure while repair runs; a pause stops repair within seconds and a resume finishes it",
         events: &[k::REPAIR_FINISHED],
         alert: None,
         needs: HEALS,
@@ -4825,32 +4825,51 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
     let _objs = seed_step(r, suite, 60, 4 * 1024 * 1024).await;
     let load = r.cx.load(r.sc.name);
     kill_disks(r, suite, 2).await;
+    // Repairing a PG at 4 of 6 leaves the count at 5 of 6 the same or higher; only repairing a
+    // PG at 5 of 6 lowers it. So while PGs at 4 of 6 wait, that count must not fall, but for the
+    // few repairs already running when the last of them was picked up.
     suite
         .run(
-            "PGs at 4 of 6 reach 5 of 6 before the repair of PGs at 5 of 6 finishes",
+            "while PGs wait at 4 of 6, no PG at 5 of 6 is repaired; then all heal",
             || async {
                 let started = Instant::now();
+                let (mut base5, mut min5) = (None, u64::MAX);
                 let (mut t4, mut t5) = (None, None);
                 while started.elapsed() < Duration::from_secs(900) {
                     let st = r.status().await;
-                    if t4.is_none() && st.pgs_at("4") == 0 && st.pgs_at("lost") == 0 {
+                    let at4 = st.pgs_at("4") + st.pgs_at("lost");
+                    let at5 = st.pgs_at("5");
+                    if base5.is_none() && at4 > 0 {
+                        base5 = Some(at5);
+                    }
+                    if base5.is_some() && at4 > 0 {
+                        min5 = min5.min(at5);
+                    }
+                    if base5.is_some() && t4.is_none() && at4 == 0 {
                         t4 = Some(started.elapsed());
                     }
-                    if t5.is_none() && st.degraded() == 0 {
+                    if t4.is_some() && st.degraded() == 0 {
                         t5 = Some(started.elapsed());
-                    }
-                    if t5.is_some() {
                         break;
                     }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
+                let Some(base5) = base5 else {
+                    return Err("no PG was ever seen at 4 of 6".into());
+                };
+                let slack = (base5 / 50).max(8);
+                if min5.saturating_add(slack) < base5 {
+                    return Err(format!(
+                        "PGs at 5 of 6 fell from {base5} to {min5} while PGs at 4 of 6 waited"
+                    ));
+                }
                 match (t4, t5) {
-                    (Some(a), Some(b)) if a <= b => Ok(format!(
-                        "4 of 6 done at {} s, 5 of 6 at {} s",
+                    (Some(a), Some(b)) => Ok(format!(
+                        "at 5 of 6: {base5}, never below {min5} while 4 of 6 waited; 4 of 6 done at {} s, all at {} s",
                         a.as_secs(),
                         b.as_secs()
                     )),
-                    other => Err(format!("{other:?}")),
+                    other => Err(format!("not healed within 900 s: {other:?}")),
                 }
             },
         )
@@ -4890,13 +4909,38 @@ async fn repair_budget(r: &Run<'_>, suite: &mut Suite) {
         },
     );
     suite.add(
-        "repair keeps to its background budget",
+        "repair runs within its budget meanwhile",
         Instant::now(),
         Ok(format!(
             "{} B/s with {} queued",
             st.repair.bytes_per_sec, st.repair.queued
         )),
     );
+    // the operator's lever on the budget: a pause stops repair within seconds, a resume starts it
+    suite.run("pause repair", || r.pause_repair(true)).await;
+    suite
+        .run("paused, no shard is repaired for 15 s", || async {
+            // the passes running when the pause came finish first
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let a = r.status().await.repair.shards_repaired;
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let b = r.status().await.repair.shards_repaired;
+            if a == b {
+                Ok(format!("{a} shards repaired, before and after"))
+            } else {
+                Err(format!(
+                    "{} shards repaired while paused",
+                    b.saturating_sub(a)
+                ))
+            }
+        })
+        .await;
+    suite.run("resume repair", || r.pause_repair(false)).await;
+    suite
+        .run("resumed, repair goes on and finishes", || {
+            sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
+        })
+        .await;
     finish(r, suite, load, expect_of(0, 6)).await;
 }
 
