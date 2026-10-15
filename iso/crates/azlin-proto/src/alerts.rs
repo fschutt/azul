@@ -64,6 +64,8 @@ pub enum Class {
     DnsStale,
     CertExpiring,
     CertExpired,
+    NodeCertExpiring,
+    CertRenewalFailing,
     DcLoss,
     RepairStuck,
     ChunksLost,
@@ -93,7 +95,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 38] = [
+    pub const ALL: [Class; 40] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -107,6 +109,8 @@ impl Class {
         Class::DnsStale,
         Class::CertExpiring,
         Class::CertExpired,
+        Class::NodeCertExpiring,
+        Class::CertRenewalFailing,
         Class::DcLoss,
         Class::RepairStuck,
         Class::ChunksLost,
@@ -208,6 +212,8 @@ pub const DNS_FALLBACK_SECS: i64 = 1800;
 pub const DNS_STALE_SECS: i64 = 900;
 /// A certificate notifies this long before it ends: two weeks to renew it.
 pub const CERT_WARN_SECS: i64 = 14 * 86_400;
+/// Transient failures in a row (5-minute ticks) after which a node's renewal counts as failing.
+pub const RENEWAL_FAILING_ATTEMPTS: i64 = 6;
 /// A node's `tls_expired` event counts this long (the node reports it hourly).
 pub const TLS_EXPIRED_WINDOW_SECS: i64 = 2 * 3600;
 /// A block without the next epoch's sealed secret notifies this long before that epoch starts.
@@ -408,6 +414,32 @@ pub static RULES: [Rule; 38] = [
         cleared: "block {block}'s TLS certificate is valid again",
         todo: "Clients refuse every HTTPS connection to the block. Renew it now (`azctl cert renew`, and `azctl cert renew --failover` for the failover domain).",
         when: "the block's certificate has ended, or one of its nodes reported serving an expired one in the last 2 hours",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::NodeCertExpiring,
+        id: "node-cert-expiring",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) has its own TLS certificate ending within 14 days",
+        cleared: "node {node} (block {block}) has a renewed TLS certificate",
+        todo: "The token server renews it at two thirds of its life and did not. `azctl cert status` shows the node's order and why it stopped; `azctl cert setup` checks the challenge delegation and the CAA records.",
+        when: "the node's own certificate (tls_node_certs) ends within 14 days",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::CertRenewalFailing,
+        id: "cert-renewal-failing",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) cannot get its TLS certificate renewed",
+        cleared: "node {node} (block {block}) gets its TLS certificate renewed again",
+        todo: "`azctl cert status` shows the order and the CA's words. A refused request: the node's CSR or its rows. A failed challenge: the _acme-challenge CNAME of its names (`azctl cert setup`). The CA or the DNS API not answering: the order is tried again; a failed one again after 6 hours.",
+        when: "the node's renewal order failed, or the CA or the DNS API has not answered for 30 minutes",
         dedup_secs: 6 * HOUR,
         clear_secs: 0,
         event: false,
@@ -959,6 +991,11 @@ pub struct NodeFacts {
     pub crash_rollback_at: Option<i64>,
     /// The node's newest `tls_expired` event.
     pub tls_expired_at: Option<i64>,
+    /// When the node's own certificate (`tls_node_certs`) ends; none before its first one.
+    pub own_cert_until: Option<i64>,
+    /// The node's renewal (`acme_orders`) failed, or has not reached the CA or the DNS API for
+    /// [`RENEWAL_FAILING_ATTEMPTS`] ticks in a row.
+    pub cert_renewal_failing: bool,
     /// The node's newest `piece_lost` event.
     pub piece_lost_at: Option<i64>,
     /// The node's newest `map_refused` event: it refused a forged, older or forked cluster map.
@@ -1341,6 +1378,15 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)
     {
         out.push(alert(Class::NodeTokenEnding));
+    }
+    // from Turso's rows, not the node's report: they hold for a silent node too
+    if n.own_cert_until
+        .is_some_and(|t| t.saturating_sub(now) < CERT_WARN_SECS)
+    {
+        out.push(alert(Class::NodeCertExpiring));
+    }
+    if n.cert_renewal_failing {
+        out.push(alert(Class::CertRenewalFailing));
     }
     if within(n.logs_dropped_at, LOGS_DROPPED_WINDOW_SECS)
         || within(n.events_dropped_at, LOGS_DROPPED_WINDOW_SECS)

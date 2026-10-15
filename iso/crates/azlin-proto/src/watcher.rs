@@ -130,6 +130,10 @@ pub struct Tables {
     pub crashes: Rows,
     /// `block_id, not_after` of every block's certificate.
     pub certs: Rows,
+    /// `node_id, not_after` of every node's own certificate.
+    pub own_certs: Rows,
+    /// `node_id, phase, attempts` of every node's renewal order.
+    pub renewals: Rows,
     /// `block_id, epoch` of every unexpired sealed block secret (a block without one: a null epoch).
     pub sealed: Rows,
     /// `id, token_until, delivered`: per node, its own report of its token and the newest one
@@ -183,6 +187,10 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     t.boots = rows_or_none(db, BOOTS_SQL, vec![], m).await?;
     t.crashes = rows_or_none(db, CRASHES_SQL, args![now - alerts::EVENT_WINDOW_SECS], m).await?;
     t.certs = rows_or_none(db, "select block_id, not_after from tls_certs", vec![], m).await?;
+    let sql = "select node_id, not_after from tls_node_certs";
+    t.own_certs = rows_or_none(db, sql, vec![], m).await?;
+    let sql = "select node_id, phase, attempts from acme_orders";
+    t.renewals = rows_or_none(db, sql, vec![], m).await?;
     let sql = "select b.id as block_id, s.epoch as epoch from blocks b left join block_secrets s on s.block_id = b.id and s.not_after > ? order by b.id";
     t.sealed = rows_or_none(db, sql, args![now], m).await?;
     // the node's own report of its token (node_status.token_until), else the newest delivered
@@ -265,6 +273,19 @@ pub fn facts_from(
             .filter_map(|r| r.opt_i64("at"))
             .max()
     };
+    let own_cert_until = |node: i64| {
+        t.own_certs
+            .iter()
+            .find(|r| r.i64("node_id") == node)
+            .and_then(|r| r.opt_i64("not_after"))
+    };
+    let renewal_failing = |node: i64| {
+        t.renewals.iter().any(|r| {
+            r.i64("node_id") == node
+                && (r.str("phase") == "failed"
+                    || r.i64("attempts") >= alerts::RENEWAL_FAILING_ATTEMPTS)
+        })
+    };
     let token_until = |node: i64| {
         t.tokens
             .iter()
@@ -301,6 +322,8 @@ pub fn facts_from(
                 boot: newest_boot(n.id),
                 crash_rollback_at: crash_at(n.id),
                 tls_expired_at: event_at(n.id, "tls_expired"),
+                own_cert_until: own_cert_until(n.id),
+                cert_renewal_failing: renewal_failing(n.id),
                 piece_lost_at: event_at(n.id, "piece_lost"),
                 map_refused_at: event_at(n.id, "map_refused"),
                 pg_at_risk_at: event_at(n.id, "pg_at_risk"),
