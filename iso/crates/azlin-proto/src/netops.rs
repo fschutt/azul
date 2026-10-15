@@ -653,22 +653,24 @@ mod tests {
 
     #[test]
     fn a_node_calls_the_block_domain_and_the_failover_domain_its_own() {
-        let mut snap = ControlSnapshot::default();
-        snap.block = Some(Block {
-            id: 1,
-            name: "b1".into(),
-            endpoint: "https://b1.s3.azlin.io".into(),
-            box_pubkey: String::new(),
-            k: 2,
-            m: 1,
-            backend: "local".into(),
-            created_at: 0,
-        });
-        snap.nodes = vec![
-            node(1, "https://n1.s3.azlin.io"),
-            node(2, "https://N2.S3.azlin.io:8443/"),
-            node(3, "http://203.0.113.3:9000"),
-        ];
+        let mut snap = ControlSnapshot {
+            block: Some(Block {
+                id: 1,
+                name: "b1".into(),
+                endpoint: "https://b1.s3.azlin.io".into(),
+                box_pubkey: String::new(),
+                k: 2,
+                m: 1,
+                backend: "local".into(),
+                created_at: 0,
+            }),
+            nodes: vec![
+                node(1, "https://n1.s3.azlin.io"),
+                node(2, "https://N2.S3.azlin.io:8443/"),
+                node(3, "http://203.0.113.3:9000"),
+            ],
+            ..Default::default()
+        };
         snap.node_config
             .insert("failover_domain".into(), "Azlin-DNS-Failover.com.".into());
         assert_eq!(
@@ -679,14 +681,18 @@ mod tests {
             ]
         );
         // a dev block addressed by IP: no zone; a bare top-level domain never
-        let mut dev = ControlSnapshot::default();
-        dev.nodes = vec![
-            node(1, "http://127.0.0.1:9001"),
-            node(2, "http://localhost:9002"),
-        ];
+        let dev = ControlSnapshot {
+            nodes: vec![
+                node(1, "http://127.0.0.1:9001"),
+                node(2, "http://localhost:9002"),
+            ],
+            ..Default::default()
+        };
         assert!(own_zones(&dev).is_empty());
-        let mut short = ControlSnapshot::default();
-        short.nodes = vec![node(1, "https://azlin.io")];
+        let short = ControlSnapshot {
+            nodes: vec![node(1, "https://azlin.io")],
+            ..Default::default()
+        };
         assert!(own_zones(&short).is_empty(), "the parent of azlin.io is io");
         assert_eq!(
             url_host("https://b1.s3.azlin.io:8443/x").as_deref(),

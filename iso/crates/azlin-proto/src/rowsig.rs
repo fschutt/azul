@@ -1984,7 +1984,10 @@ mod tests {
         assert!(mac_ok(&held, &msg, Some(&mac)));
         let old = row_mac(&m0, &msg);
         assert!(mac_ok(&held, &msg, Some(&old)), "an older one it holds");
-        assert!(!mac_ok(&[m1.clone()], &msg, Some(&old)), "one it dropped");
+        assert!(
+            !mac_ok(std::slice::from_ref(&m1), &msg, Some(&old)),
+            "one it dropped"
+        );
         assert!(!mac_ok(&held, &msg, None), "a Turso writer's row");
         assert!(!mac_ok(&held, &msg, Some("g1:00")));
         let forged = row_mac(&master(1, 66), &msg);

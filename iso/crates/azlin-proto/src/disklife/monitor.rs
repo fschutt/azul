@@ -232,7 +232,7 @@ pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits) -> Assessmen
         }
     }
     // worst first; the order within a level stays as found
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
     let level = found.first().map(|f| f.0).unwrap_or(Level::Ok);
     let age = inventory::age_weight_milli(newest.and_then(|n| n.power_on_hours).unwrap_or(0));
     let weight_milli = if level >= Level::Suspect {
@@ -250,11 +250,13 @@ pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits) -> Assessmen
     }
 }
 
-/// How much a counter grew over `week` (oldest first): the newest value less the oldest one.
-/// None when either end did not report it.
+/// How much a counter grew over `week` (oldest first): the newest value it reported less the
+/// oldest one. A counter that started reporting within the week (after a failed read, or a
+/// reading that appeared after the node started) counts from its first value; None when no
+/// sample reported it.
 fn growth(week: &[&Sample], get: fn(&Sample) -> Option<u64>) -> Option<u64> {
-    let first = get(week.first()?)?;
-    let last = get(week.last()?)?;
+    let first = week.iter().find_map(|s| get(s))?;
+    let last = week.iter().rev().find_map(|s| get(s))?;
     Some(last.saturating_sub(first))
 }
 

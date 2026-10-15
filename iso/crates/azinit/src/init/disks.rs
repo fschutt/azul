@@ -232,25 +232,51 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
             // The log ring may keep a segment open on this disk, and the unmount would fail
             // with EBUSY. Move the ring away first.
             super::ring::detach(&target);
-            match sys::umount(&target) {
-                Ok(()) => {
-                    initlog!("unmounted {target} (evacuated; the disk can be pulled)");
-                    mounts.retain(|m| m != &target);
-                    // An empty mount point left behind is harmless: the next rescan reuses it.
-                    let _ = std::fs::remove_dir(&target);
-                }
-                Err(e) => initwarn!("umount {target}: {e}"),
-            }
+            unmount_evacuated(&target, mounts, sys::umount, UMOUNT_LIMIT);
         }
     }
     added
 }
 
+/// How long PID 1 waits for one unmount. A disk that died can hang the call in the kernel, and
+/// init's loop (or the shutdown) must go on without it.
+const UMOUNT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Unmounts `target`, a data disk s3d has moved its data away from, through `umount`, waiting
+/// at most `limit`. The mount point leaves `mounts` only when the unmount finished, so a disk
+/// whose unmount hung is tried again by a later request or at shutdown.
+fn unmount_evacuated(
+    target: &str,
+    mounts: &mut Vec<String>,
+    umount: fn(&str) -> std::io::Result<()>,
+    limit: std::time::Duration,
+) {
+    let t = target.to_string();
+    match sys::run_bounded("umount", limit, move || umount(&t)) {
+        Some(Ok(())) => {
+            initlog!("unmounted {target} (evacuated; the disk can be pulled)");
+            mounts.retain(|m| m != target);
+            // An empty mount point left behind is harmless: the next rescan reuses it.
+            let _ = std::fs::remove_dir(target);
+        }
+        Some(Err(e)) => initwarn!("umount {target}: {e}"),
+        None => initwarn!(
+            "umount {target} did not finish within {} s; going on without it (it may still finish)",
+            limit.as_secs()
+        ),
+    }
+}
+
 pub fn unmount_all(mounts: &[String]) {
     for m in mounts.iter().rev() {
-        match sys::umount(m) {
-            Ok(()) => initlog!("unmounted {m}"),
-            Err(e) => initwarn!("umount {m}: {e}"),
+        let t = m.clone();
+        match sys::run_bounded("umount", UMOUNT_LIMIT, move || sys::umount(&t)) {
+            Some(Ok(())) => initlog!("unmounted {m}"),
+            Some(Err(e)) => initwarn!("umount {m}: {e}"),
+            None => initwarn!(
+                "umount {m} did not finish within {} s; going on",
+                UMOUNT_LIMIT.as_secs()
+            ),
         }
     }
 }
@@ -275,6 +301,32 @@ mod tests {
         let get = |knob: &str| DATA_QUEUE.iter().find(|(k, _)| *k == knob).map(|(_, v)| *v);
         assert_eq!(get("read_ahead_kb"), Some("128"));
         assert_eq!(get("scheduler"), Some("mq-deadline"));
+    }
+
+    /// A disk that died after s3d asked for its unmount can hang the call in the kernel. PID 1's
+    /// loop must go on: the wait ends after its limit and the disk stays in the list of mounts,
+    /// so a later request or the shutdown tries again.
+    #[test]
+    fn an_unmount_that_hangs_is_given_up_and_the_disk_stays_listed() {
+        fn hangs(_: &str) -> std::io::Result<()> {
+            std::thread::sleep(Duration::from_secs(30));
+            Ok(())
+        }
+        fn works(_: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+        let target = "/data/azlin-data3-test".to_string();
+        let mut mounts = vec![target.clone()];
+        let start = Instant::now();
+        unmount_evacuated(&target, &mut mounts, hangs, Duration::from_millis(300));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "waited {:?} for an unmount that never returns",
+            start.elapsed()
+        );
+        assert_eq!(mounts, vec![target.clone()], "not unmounted: still listed");
+        unmount_evacuated(&target, &mut mounts, works, Duration::from_millis(300));
+        assert!(mounts.is_empty(), "unmounted: off the list");
     }
 
     #[test]

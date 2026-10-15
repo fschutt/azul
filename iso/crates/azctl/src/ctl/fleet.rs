@@ -2440,7 +2440,7 @@ mod move_tests {
 
     #[test]
     fn the_write_freeze_outlasts_two_control_polls() {
-        assert!(freeze_secs("dev") >= 2 * 2 + 1, "dev nodes poll every 2 s");
+        assert!(freeze_secs("dev") > 2 * 2, "dev nodes poll every 2 s");
         assert!(freeze_secs("live") >= 2 * 10 + 5, "a node polls every 10 s");
     }
 }

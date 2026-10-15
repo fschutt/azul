@@ -124,13 +124,14 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 16] = [
+pub const SCREENS: [&str; 17] = [
     "overview",
     "connections",
     "capacity",
     "logs",
     "disks",
     "servers",
+    "health",
     "network",
     "selftest",
     "keys",
@@ -814,7 +815,7 @@ fn fetch_page(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, page: Page, 
     }
     let now = format::now();
     for f in page.fetches(&s.filters) {
-        let due = force || s.slots.get(&f.key).map_or(true, |slot| slot.stale(now));
+        let due = force || s.slots.get(&f.key).is_none_or(|slot| slot.stale(now));
         if due {
             fetch(app, s, info, f, page, false);
         }
@@ -2601,7 +2602,7 @@ mod tests {
         assert_eq!(digit(VirtualKeyCode::Key1), Some(0));
         assert_eq!(digit(VirtualKeyCode::Key0), Some(9));
         assert_eq!(digit(VirtualKeyCode::A), None);
-        assert_eq!(Page::at(9), Page::Customers);
+        assert_eq!(Page::at(9), Page::Keys);
     }
 
     #[test]

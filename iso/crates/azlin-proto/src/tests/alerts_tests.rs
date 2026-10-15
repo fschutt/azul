@@ -703,7 +703,7 @@ fn repair_progress_is_when_the_missing_pieces_last_went_down() {
         at: NOW,
     };
     assert!(
-        advance_marks(&mut done, &[more.clone()]).contains(&more),
+        advance_marks(&mut done, std::slice::from_ref(&more)).contains(&more),
         "other marks pass through"
     );
 }
@@ -755,7 +755,7 @@ fn a_page_resolves_once_its_condition_was_gone_for_the_clear_time_and_a_return_c
     let a = Alert::of_node(Class::NodeDown, 3, 1);
     let open = row(1, &a, NOW);
     assert_eq!(
-        reconcile(&[open.clone()], &[], NOW + 60),
+        reconcile(std::slice::from_ref(&open), &[], NOW + 60),
         vec![Step::Clearing {
             id: 1,
             since: Some(NOW + 60)
@@ -766,11 +766,11 @@ fn a_page_resolves_once_its_condition_was_gone_for_the_clear_time_and_a_return_c
         ..open
     };
     assert!(
-        reconcile(&[clearing.clone()], &[], NOW + 200).is_empty(),
+        reconcile(std::slice::from_ref(&clearing), &[], NOW + 200).is_empty(),
         "gone for 140 s of the 5 minutes"
     );
     assert_eq!(
-        reconcile(&[clearing.clone()], &[], NOW + 60 + 5 * MIN),
+        reconcile(std::slice::from_ref(&clearing), &[], NOW + 60 + 5 * MIN),
         vec![Step::Resolve { id: 1 }]
     );
     assert_eq!(
@@ -809,7 +809,7 @@ fn a_page_from_before_the_alerts_resolves() {
 fn a_test_page_stays_open_until_its_notice_went_out() {
     let a = Alert::plain(Class::Test);
     let waiting = row(5, &a, NOW);
-    assert!(reconcile(&[waiting.clone()], &[], NOW + 60).is_empty());
+    assert!(reconcile(std::slice::from_ref(&waiting), &[], NOW + 60).is_empty());
     let sent = PageRow {
         delivered_at: Some(NOW + 30),
         ..waiting.clone()
@@ -830,11 +830,11 @@ fn a_test_page_stays_open_until_its_notice_went_out() {
 fn an_open_page_is_noticed_on_every_run_until_a_channel_took_it() {
     let a = Alert::of_node(Class::NodeDown, 3, 1);
     let open = row(1, &a, NOW);
-    let due = due_notices(&[open.clone()], &[], NOW, None);
+    let due = due_notices(std::slice::from_ref(&open), &[], NOW, None);
     assert_eq!(due.notices, vec![Notice::opening(Some(1), &a)]);
     assert_eq!(due.held, 0);
     assert_eq!(
-        due_notices(&[open.clone()], &[], NOW + 300, None)
+        due_notices(std::slice::from_ref(&open), &[], NOW + 300, None)
             .notices
             .len(),
         1,
@@ -915,11 +915,16 @@ fn a_muted_page_opens_but_sends_nothing_until_the_mute_ends() {
         block: None,
         until: NOW + HOUR,
     };
-    assert!(due_notices(&[open.clone()], &[all.clone()], NOW, None)
-        .notices
-        .is_empty());
+    assert!(due_notices(
+        std::slice::from_ref(&open),
+        std::slice::from_ref(&all),
+        NOW,
+        None
+    )
+    .notices
+    .is_empty());
     assert_eq!(
-        due_notices(&[open.clone()], &[all], NOW + HOUR, None)
+        due_notices(std::slice::from_ref(&open), &[all], NOW + HOUR, None)
             .notices
             .len(),
         1
@@ -931,7 +936,7 @@ fn a_muted_page_opens_but_sends_nothing_until_the_mute_ends() {
         until: NOW + HOUR,
     };
     assert_eq!(
-        due_notices(&[open.clone()], &[other_node], NOW, None)
+        due_notices(std::slice::from_ref(&open), &[other_node], NOW, None)
             .notices
             .len(),
         1
@@ -942,9 +947,11 @@ fn a_muted_page_opens_but_sends_nothing_until_the_mute_ends() {
         block: None,
         until: NOW + HOUR,
     };
-    assert!(due_notices(&[open.clone()], &[this_node], NOW, None)
-        .notices
-        .is_empty());
+    assert!(
+        due_notices(std::slice::from_ref(&open), &[this_node], NOW, None)
+            .notices
+            .is_empty()
+    );
     let other_class = Mute {
         class: Class::DiskFailed,
         node: None,

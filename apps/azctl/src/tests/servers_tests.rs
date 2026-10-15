@@ -106,7 +106,7 @@ fn the_page_fetches_the_map_the_plan_the_spread_and_the_wizards_server() {
         .into_iter()
         .map(|x| x.key)
         .collect();
-    assert_eq!(keys, [MAP_KEY, PLAN_KEY, PROGRESS_KEY]);
+    assert_eq!(keys, [MAP_KEY, PLAN_KEY, PROGRESS_KEY, LIFE_KEY]);
     f.servers_server = "4".into();
     let all = Page::Servers.fetches(&f);
     let status = all

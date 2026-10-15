@@ -312,9 +312,9 @@ fn read_needle(
     shard_dir: &Path,
     it: &Item,
 ) -> io::Result<Option<(ShardHeader, Vec<u8>, Vec<u8>)>> {
-    if !files.contains_key(&it.volume) {
+    if let std::collections::hash_map::Entry::Vacant(e) = files.entry(it.volume) {
         let f = open_read(&volume_path(shard_dir, it.volume))?;
-        files.insert(it.volume, f);
+        e.insert(f);
     }
     let Some(f) = files.get(&it.volume) else {
         return Ok(None);
@@ -532,7 +532,7 @@ impl PgEngine {
             return Err(format!("disk {d} is being compacted; one disk at a time"));
         }
         let entries = self.overlay.entries(map, me, store, now);
-        let out = liveness::out_set(entries.iter(), now);
+        let out = liveness::out_set(map, entries.iter(), now);
         let placements = Placer::with_out(map, &out)
             .all()
             .map_err(|e| e.to_string())?;
@@ -688,7 +688,7 @@ impl PgEngine {
                 cfg: store.config(),
                 job: job.clone(),
             };
-            let watcher = self.clone().watch(store.clone(), disk, job.clone());
+            let watcher = self.clone().watch(store.clone(), disk);
             let blocking = tokio::task::spawn_blocking(move || {
                 let r = compact(&work, &mut file);
                 (r, file)
@@ -761,12 +761,7 @@ impl PgEngine {
 
     /// While a job runs: renews the disk's maintenance flag and aborts the job when another
     /// of this server's disks fails or goes missing.
-    fn watch(
-        self: Arc<Self>,
-        store: Arc<ShardStore>,
-        disk: DiskId,
-        job: Arc<Job>,
-    ) -> tokio::task::JoinHandle<()> {
+    fn watch(self: Arc<Self>, store: Arc<ShardStore>, disk: DiskId) -> tokio::task::JoinHandle<()> {
         let open_at_start: BTreeSet<DiskId> = store.disk_ids().into_iter().collect();
         tokio::spawn(async move {
             let mut renewed = now();

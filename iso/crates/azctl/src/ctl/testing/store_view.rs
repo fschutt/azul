@@ -132,7 +132,9 @@ pub mod kind {
     pub const META_RESTORED: &str = "meta_restored";
     /// A checksum, a snapshot's verification or SQLite's integrity check found metadata damage.
     pub const META_CORRUPT: &str = "meta_corrupt";
-    /// A write was refused because the quota (stored bytes) would be exceeded.
+    /// A write was refused because the quota (stored bytes) would be exceeded. No scenario
+    /// checks it yet; it names the kind the contract fixes.
+    #[allow(dead_code)]
     pub const QUOTA_REFUSED: &str = "quota_refused";
 }
 

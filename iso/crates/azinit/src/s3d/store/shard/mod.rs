@@ -399,7 +399,7 @@ impl ShardDisk {
         f: impl FnOnce(&Index) -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
         let ix = self.lookup.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || f(&*ix))
+        tokio::task::spawn_blocking(move || f(&ix))
             .await
             .map_err(io::Error::other)?
     }

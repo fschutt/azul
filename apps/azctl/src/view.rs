@@ -789,7 +789,7 @@ fn log_rows(s: &AzCtl) -> Vec<LogEvent> {
         s.follow
             .events
             .iter()
-            .filter(|e| e.id.map_or(true, |id| id > newest))
+            .filter(|e| e.id.is_none_or(|id| id > newest))
             .cloned(),
     );
     rows

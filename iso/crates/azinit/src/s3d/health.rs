@@ -75,10 +75,9 @@ impl HealthRequest {
             (Some(TestKind::Short), l)
         } else if let Some(l) = rest.strip_prefix("long-") {
             (Some(TestKind::Long), l)
-        } else if let Some(l) = rest.strip_prefix("abort-") {
-            (None, l)
         } else {
-            return None;
+            let l = rest.strip_prefix("abort-")?;
+            (None, l)
         };
         Some(HealthRequest::SelfTest {
             label: label(l)?,

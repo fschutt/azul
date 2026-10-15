@@ -256,6 +256,10 @@ fn compute(
     value
 }
 
+/// The accounts behind a position (the Kontennachweis): the position's concept, the account
+/// and its balance.
+type Detail = Vec<(&'static str, String, Cents)>;
+
 /// Every position's value from the books: `all` the bookings (the closing included), `ye` the
 /// year-end, `previous_equity` the equity at the previous closing day.
 fn values(
@@ -264,13 +268,10 @@ fn values(
     previous_equity: Cents,
     info: &Info,
     findings: &mut Vec<String>,
-) -> (
-    BTreeMap<&'static str, Cents>,
-    Vec<(&'static str, String, Cents)>,
-) {
+) -> (BTreeMap<&'static str, Cents>, Detail) {
     let (from, to) = (info.fiscal_year_begin, info.fiscal_year_end);
     let mut direct: BTreeMap<&'static str, Cents> = BTreeMap::new();
-    let mut detail: Vec<(&'static str, String, Cents)> = Vec::new();
+    let mut detail: Detail = Vec::new();
     // the balance sheet, from every booking up to the closing day
     let bal = ledger::balances(all, Day(i64::MIN), to);
     let mut vat = 0;

@@ -766,7 +766,8 @@ impl S3 for AzlinS3 {
                 if_match_value(input.if_match.as_ref()),
                 none_match_any(input.if_none_match.as_ref()),
             );
-            self.crash_point(&cx, "before_commit", Some(&written)).await?;
+            self.crash_point(&cx, "before_commit", Some(&written))
+                .await?;
             let r = match self.propose(&cx, commit).await {
                 Ok(r) => r,
                 Err(e) => {
@@ -1370,7 +1371,8 @@ impl S3 for AzlinS3 {
                 at: now(),
             };
             let commit = written.part_request(input.bucket, input.upload_id, part);
-            self.crash_point(&cx, "before_commit", Some(&written)).await?;
+            self.crash_point(&cx, "before_commit", Some(&written))
+                .await?;
             let r = match self.propose(&cx, commit).await {
                 Ok(r) => r,
                 Err(e) => {

@@ -95,16 +95,12 @@ pub fn shares(map: &ClusterMap, placements: &[Placement]) -> Vec<Share> {
         .filter(|k| k.weight() > 0)
         .map(|k| {
             let shards = count.get(&k.id).copied().unwrap_or(0);
-            let expected = if total_w == 0 {
-                0
-            } else {
-                u32::try_from(total_shards * u128::from(k.weight()) / total_w).unwrap_or(u32::MAX)
-            };
-            let ratio_permille = if expected == 0 {
-                0
-            } else {
-                u32::try_from(u64::from(shards) * 1000 / u64::from(expected)).unwrap_or(u32::MAX)
-            };
+            let expected = (total_shards * u128::from(k.weight()))
+                .checked_div(total_w)
+                .map_or(0, |e| u32::try_from(e).unwrap_or(u32::MAX));
+            let ratio_permille = (u64::from(shards) * 1000)
+                .checked_div(u64::from(expected))
+                .map_or(0, |r| u32::try_from(r).unwrap_or(u32::MAX));
             Share {
                 disk: k.id,
                 shards,

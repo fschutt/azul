@@ -462,9 +462,9 @@ pub async fn life(ops: &Ops, env: &str, node: Option<&str>) -> anyhow::Result<Li
         }
         match verdict {
             Ok(r) => {
-                if !serials.contains_key(&r.node_id) {
+                if let std::collections::btree_map::Entry::Vacant(e) = serials.entry(r.node_id) {
                     let s = serials_of(ops, env, i64::try_from(r.node_id).unwrap_or(-1)).await;
-                    serials.insert(r.node_id, s);
+                    e.insert(s);
                 }
                 let s = serials.get(&r.node_id).cloned().unwrap_or_default();
                 disks.push(life_row(&name, &r, &s, t));

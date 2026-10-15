@@ -1505,7 +1505,7 @@ mod tests {
             !webhook_fresh(now + WEBHOOK_MAX_SKEW_SECS + 1, now),
             "from the future"
         );
-        assert!(
+        const _: () = assert!(
             WEBHOOK_IDS_KEPT_DAYS * 86_400 > WEBHOOK_MAX_AGE_SECS,
             "an id is kept for as long as its event can be replayed"
         );

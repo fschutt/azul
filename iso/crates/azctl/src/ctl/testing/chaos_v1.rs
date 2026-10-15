@@ -90,7 +90,9 @@ pub struct StoreScenario {
     pub name: &'static str,
     /// What the scenario does to the store.
     pub injects: &'static str,
-    /// What must hold afterwards, in words: the expected outcome.
+    /// What must hold afterwards, in words: the expected outcome. Read by people (the
+    /// catalogue is its own documentation), not by the code.
+    #[allow(dead_code)]
     pub expect: &'static str,
     /// The `node_events` kinds that must reach Turso ([`k`]).
     pub events: &'static [&'static str],
@@ -1207,7 +1209,7 @@ async fn wait_burnins(n: &DevNode, labels: &[String], timeout: Duration) -> Resu
             runs.iter()
                 .filter(|b| b["label"] == label)
                 .filter_map(|b| b["result"].as_str().map(String::from))
-                .last()
+                .next_back()
         };
         let mut waiting = Vec::new();
         for label in labels {
@@ -1779,8 +1781,7 @@ fn age_epoch(disk_dir: &Path) -> Result<String, String> {
 fn drop_last_shard(disk_dir: &Path) -> Result<String, String> {
     let (path, at, h) = needles(disk_dir)?
         .into_iter()
-        .filter(|(_, _, h)| !h.is_tombstone())
-        .last()
+        .rfind(|(_, _, h)| !h.is_tombstone())
         .ok_or("no shard on the disk")?;
     let size = usize::try_from(shard_needle_size(h.len)).map_err(|e| e.to_string())?;
     rewrite(&path, at, size, |b| b.fill(0))?;
@@ -3436,7 +3437,7 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                 .iter()
                 .filter(|d| d.shards > 0)
                 .filter_map(|d| d.id.map(|id| (d.label.clone(), id.to_string())))
-                .last()
+                .next_back()
                 .unwrap_or_default();
             suite
                 .run(
@@ -5651,7 +5652,6 @@ mod tests {
     /// written after the node started) still drains when its counters then climb: growth counts
     /// from the oldest sample that reported the counter.
     #[test]
-    #[ignore = "the monitor measures growth from the week's oldest sample and gives up when that one lacks the counter"]
     fn a_counter_that_starts_reporting_mid_week_still_drains() {
         use azlin_proto::disklife::monitor::{assess, Faults, Level, Limits, Sample};
         let history = [
@@ -5677,7 +5677,6 @@ mod tests {
     /// A process-mode disk with a fake reading must fail burn-in when its counters grow, or the
     /// burn-in gate cannot be shown to work before real hardware.
     #[test]
-    #[ignore = "the burn-in judge skips SMART for every process-mode disk, even one with a fake reading"]
     fn a_burn_in_whose_fake_counters_grow_fails_in_process_mode() {
         use azlin_proto::disklife::burnin::{judge, Facts};
         let facts = Facts {

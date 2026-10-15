@@ -307,7 +307,7 @@ impl Live {
             }
         }
         if let Some(m) = self.fault.misdirected.clone() {
-            if m.every > 0 && n % m.every == 0 {
+            if m.every > 0 && n.is_multiple_of(m.every) {
                 return WritePlan::Misdirect {
                     to: offset.saturating_add_signed(m.shift_bytes),
                 };
@@ -772,7 +772,7 @@ impl Faults {
     /// of the `corrupt_parity` count.
     pub fn take_corrupt_parity(&self) -> bool {
         self.corrupt_parity
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
             .is_ok()
     }
 }

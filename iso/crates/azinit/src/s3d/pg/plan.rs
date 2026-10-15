@@ -64,8 +64,8 @@ impl View {
         now: i64,
         earlier: &[Arc<ClusterMap>],
     ) -> View {
-        let out: OutSet = liveness::out_set(entries.iter(), now);
-        let skip: OutSet = liveness::skip_set(entries.iter(), now);
+        let out: OutSet = liveness::out_set(&map, entries.iter(), now);
+        let skip: OutSet = liveness::skip_set(&map, entries.iter(), now);
         let placer = Placer::with_out(&map, &out);
         let homes = layout(&placer);
         let mut layouts = Vec::new();

@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::map::{DcId, DiskId, ServerId};
+use super::map::{ClusterMap, DcId, DiskId, ServerId};
 
 /// An unreachable disk counts out after 10 minutes (Ceph's default).
 pub const DISK_OUT_SECS: i64 = 600;
@@ -108,25 +108,44 @@ impl OutSet {
     }
 }
 
-/// The overlay's out set at `now`: what [`is_out`] counts out.
-pub fn out_set<'a>(entries: impl IntoIterator<Item = &'a (Subject, Liveness)>, now: i64) -> OutSet {
+/// The subject whose rules `subject` follows in `map`. A server that is the only one of its
+/// datacenter (stage 1': three datacenters of one server each) is that datacenter: its outage
+/// takes the datacenter's whole share of every group, so writes wait [`DC_SUBSTITUTE_SECS`]
+/// before they use substitutes, and it is never counted out on its own.
+pub fn rules_of(map: &ClusterMap, subject: Subject) -> Subject {
+    let Subject::Server(id) = subject else {
+        return subject;
+    };
+    match map.server(id) {
+        Some(s) if map.servers.iter().filter(|o| o.dc == s.dc).count() == 1 => Subject::Dc(s.dc),
+        _ => subject,
+    }
+}
+
+/// The overlay's out set at `now` under `map`: what [`is_out`] counts out.
+pub fn out_set<'a>(
+    map: &ClusterMap,
+    entries: impl IntoIterator<Item = &'a (Subject, Liveness)>,
+    now: i64,
+) -> OutSet {
     let mut out = OutSet::default();
     for (s, l) in entries {
-        if is_out(*s, *l, now) {
+        if is_out(rules_of(map, *s), *l, now) {
             out.add(*s);
         }
     }
     out
 }
 
-/// What writers skip at `now` ([`writes_skip`]).
+/// What writers skip at `now` under `map` ([`writes_skip`]).
 pub fn skip_set<'a>(
+    map: &ClusterMap,
     entries: impl IntoIterator<Item = &'a (Subject, Liveness)>,
     now: i64,
 ) -> OutSet {
     let mut out = OutSet::default();
     for (s, l) in entries {
-        if writes_skip(*s, *l, now) {
+        if writes_skip(rules_of(map, *s), *l, now) {
             out.add(*s);
         }
     }

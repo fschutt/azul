@@ -31,7 +31,7 @@ use azlin_tax::returns::{self, ZmLine};
 use azlin_tax::skr04;
 use azlin_tax::yearend::{self, YearEnd};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::config;
 use super::control::Ctl;
@@ -1710,12 +1710,6 @@ pub async fn purchase_vat(
 #[must_use]
 pub fn company(cfg: &FinanceConfig) -> Company {
     cfg.company.details.clone()
-}
-
-/// The checks of a UStVA's dry run, as JSON values for the document.
-#[must_use]
-pub fn checks_json(checks: &[Check]) -> Vec<Value> {
-    checks.iter().map(|c| json!(c)).collect()
 }
 
 // ---- the submission ------------------------------------------------------------------------------

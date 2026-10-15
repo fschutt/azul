@@ -176,7 +176,9 @@ struct Shared {
     /// The open volume files and whether each was opened with `O_DIRECT`; at most
     /// [`FILES_PER_DISK`].
     files: Mutex<HashMap<u32, (Arc<File>, bool)>>,
-    /// Open new files with `O_DIRECT`. Cleared when the file system refuses it.
+    /// Open new files with `O_DIRECT`. Cleared when the file system refuses it. Read on Linux
+    /// only: other systems have no `O_DIRECT`.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     direct: AtomicBool,
     /// The most reads that may wait.
     queue_max: usize,
@@ -462,10 +464,7 @@ fn next_run(q: &mut Queue) -> Option<(u32, Vec<Pending>)> {
     let (volume, start) = (key.0, first.offset);
     let mut end = first.offset.saturating_add(first.len);
     let mut run = vec![first];
-    loop {
-        let Some((k, p)) = q.waiting.range((volume, start, 0)..).next() else {
-            break;
-        };
+    while let Some((k, p)) = q.waiting.range((volume, start, 0)..).next() {
         let p_end = p.offset.saturating_add(p.len);
         let joins = k.0 == volume
             && p.offset <= end.saturating_add(MERGE_GAP)

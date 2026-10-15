@@ -44,8 +44,10 @@ pub struct Document {
     pub findings: bool,
 }
 
-/// What a command's stdout was.
+/// What a command's stdout was. Short-lived (one per fetch, then stored in its slot), so the
+/// document is not boxed.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Parsed {
     Doc(Document),
     Error(Failure),
@@ -1818,7 +1820,9 @@ fn document_value(stdout: &str) -> Option<Value> {
 
 /// An error document's `error`, if `v` is one.
 fn failure_of(head: &Head, v: &Value) -> Option<Failure> {
-    let e = v.get("error")?;
+    // a failure's `error` is an object with its kind; some documents carry their own `error`
+    // field (null, or a string such as a plan's reason), and those stay documents
+    let e = v.get("error").filter(|e| e.is_object())?;
     Some(Failure {
         head: head.clone(),
         kind: e
@@ -1872,7 +1876,9 @@ fn drop_nulls(v: &mut Value) {
 
 /// The body of a document of `command`.
 fn body_of(command: &str, v: Value) -> Result<Body, String> {
-    if v.get("action").is_some() {
+    // an action's plan or result names its action; `audit` has an `action` of its own (the
+    // filter, null without one)
+    if command != "audit" && v.get("action").is_some_and(Value::is_string) {
         return read(v).map(Body::Action);
     }
     Ok(match command {
