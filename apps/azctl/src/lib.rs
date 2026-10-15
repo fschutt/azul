@@ -124,13 +124,14 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 16] = [
+pub const SCREENS: [&str; 17] = [
     "overview",
     "connections",
     "capacity",
     "logs",
     "disks",
     "servers",
+    "health",
     "network",
     "selftest",
     "keys",
