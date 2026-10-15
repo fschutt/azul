@@ -1346,7 +1346,17 @@ impl Run<'_> {
     async fn reads_back(&self, objs: &[(String, [u8; 32])]) -> Result<String, String> {
         let mut bad = Vec::new();
         for (key, hash) in objs {
-            match self.get(key).await {
+            // the balancer takes a restarted node back on its next health pass (2 s): until then
+            // it closes connections, which is no answer about the data
+            let mut got = self.get(key).await;
+            for _ in 0..10 {
+                if !matches!(got, Err(_) | Ok((503, _))) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                got = self.get(key).await;
+            }
+            match got {
                 Ok((200, body)) if blake3::hash(&body).as_bytes() == hash => {}
                 Ok((200, _)) => bad.push(format!("{key}: WRONG BYTES")),
                 Ok((st, _)) => bad.push(format!("{key}: {st}")),
