@@ -26,10 +26,33 @@ use crate::day::{Day, Quarter};
 use crate::journal::{Entry, Scheme};
 use crate::money::Cents;
 
-/// The table built into the crate: none yet. Once TAXWORLD23's `data/jurisdictions.toml` is in
-/// the tree this becomes `Some(include_str!("../data/jurisdictions.toml"))`; until then azctl reads
-/// the file `finance.toml` names.
-pub const EMBEDDED: Option<&str> = None;
+/// The table built into the crate (`data/jurisdictions.toml`); azctl can read a newer file instead.
+pub const EMBEDDED: Option<&str> = Some(include_str!("../data/jurisdictions.toml"));
+
+/// The built-in table, parsed once; `None` if it does not parse (a test keeps it parsing).
+#[must_use]
+pub fn embedded() -> Option<&'static Table> {
+    static TABLE: std::sync::OnceLock<Option<Table>> = std::sync::OnceLock::new();
+    TABLE
+        .get_or_init(|| EMBEDDED.and_then(|t| parse(t).ok()))
+        .as_ref()
+}
+
+/// The destinations under EU sanctions for our service, should the built-in table ever fail to
+/// parse: checkout must keep refusing them even then.
+const SANCTIONED_FALLBACK: [&str; 5] = ["RU", "BY", "KP", "UA-43", "UA-40"];
+
+/// Whether checkout must refuse `code` (`RU`, or a region such as `UA-43`, Crimea) because of
+/// sanctions. Embargoes of other states that the EU does not share are not followed (the EU
+/// Blocking Statute forbids it for some), so Iran, Syria and Cuba are sold to.
+#[must_use]
+pub fn sanctioned(code: &str) -> bool {
+    let code = code.trim().to_ascii_uppercase();
+    match embedded() {
+        Some(t) => t.blocked(&code),
+        None => SANCTIONED_FALLBACK.contains(&code.as_str()),
+    }
+}
 
 /// A share of a threshold from which the operator is warned.
 pub const WATCH_SHARE: f64 = 0.5;
@@ -212,14 +235,22 @@ fn windows(window: &str, today: Day) -> Vec<(Day, Day)> {
     }
 }
 
-/// Our sales to `country` between `from` and `to`: the amount the basis sums, and how many.
-fn count(entries: &[Entry], country: Country, from: Day, to: Day, basis: &str) -> (Cents, i64) {
-    let mine = entries
+/// Our sales outside the EU that `mine` picks, between `from` and `to`: the amount the basis sums,
+/// and how many (a reversal takes one away).
+fn count(
+    entries: &[Entry],
+    mine: impl Fn(&Entry) -> bool,
+    from: Day,
+    to: Day,
+    basis: &str,
+) -> (Cents, i64) {
+    let picked = entries
         .iter()
-        .filter(|e| e.country == country && from <= e.day && e.day <= to)
-        .filter(|e| matches!(e.scheme, Scheme::NonEu | Scheme::Registered));
+        .filter(|e| from <= e.day && e.day <= to)
+        .filter(|e| matches!(e.scheme, Scheme::NonEu | Scheme::Registered))
+        .filter(|e| mine(e));
     let (mut amount, mut n) = (0, 0);
-    for e in mine {
+    for e in picked {
         amount += if basis == "gross_sales" {
             e.gross
         } else {
@@ -241,7 +272,7 @@ fn share(counted: f64, threshold: f64) -> f64 {
 
 /// The status of every jurisdiction outside the EU: `entries` the sales journal, `worldwide` our
 /// whole net turnover in EUR cents over the last 12 months (for the worldwide thresholds), `fx`
-/// the exchange rates, `registered` the codes we are registered in.
+/// the exchange rates, `registered` the codes we are registered in. No sale's region is known.
 #[must_use]
 pub fn statuses(
     table: &Table,
@@ -251,22 +282,69 @@ pub fn statuses(
     today: Day,
     registered: &[String],
 ) -> Vec<Status> {
-    table
-        .jurisdictions
-        .iter()
-        .filter(|j| j.regime != "eu_oss" && j.code != "DE")
-        .map(|j| status(j, entries, worldwide, fx, today, registered))
-        .collect()
+    let none = BTreeMap::new();
+    statuses_with(table, entries, &none, worldwide, fx, today, registered)
 }
 
-fn status(
-    j: &Jurisdiction,
+/// [`statuses`] with the regions recorded for some sales: checkout id to the code of the US state,
+/// Canadian province or city it was sold into (`US-TX`, `US-IL-CHI`). Only where the operator
+/// decides to record them (see [`evidence_fields`]); a sale without one counts as "somewhere in
+/// the country", so a region's counter is an upper bound until every sale has its region.
+#[must_use]
+pub fn statuses_with(
+    table: &Table,
     entries: &[Entry],
+    regions: &BTreeMap<String, String>,
     worldwide: Cents,
     fx: &Fx,
     today: Day,
     registered: &[String],
-) -> Status {
+) -> Vec<Status> {
+    let ctx = Counting {
+        entries,
+        regions,
+        worldwide,
+        fx,
+        today,
+        registered,
+    };
+    table
+        .jurisdictions
+        .iter()
+        .filter(|j| j.regime != "eu_oss" && j.code != "DE")
+        .map(|j| status(j, &ctx))
+        .collect()
+}
+
+/// What every status is computed from.
+struct Counting<'a> {
+    entries: &'a [Entry],
+    regions: &'a BTreeMap<String, String>,
+    worldwide: Cents,
+    fx: &'a Fx,
+    today: Day,
+    registered: &'a [String],
+}
+
+/// Whether `region` (`US-IL-CHI`) lies in `code` (`US-IL`, or itself).
+fn within(region: &str, code: &str) -> bool {
+    region == code
+        || region
+            .strip_prefix(code)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// A jurisdiction's sales: those surely in it, and those of its country whose region nobody
+/// recorded (for a country itself, all of them are sure).
+struct Counted {
+    sure: (Cents, i64),
+    unknown: (Cents, i64),
+    from: Day,
+    to: Day,
+}
+
+fn status(j: &Jurisdiction, ctx: &Counting) -> Status {
+    let today = ctx.today;
     let wins = windows(&j.threshold_window, today);
     let (from, to) = wins.first().copied().unwrap_or((today, today));
     let mut s = Status {
@@ -294,38 +372,57 @@ fn status(
         s.note = "our service is not taxed there".into();
         return s;
     }
-    let country = if j.parent.is_empty() {
-        Country::parse(&j.code)
-    } else {
-        None
-    };
-    let Some(country) = country else {
+    // a subdivision belongs to the country of its code's first part
+    let Some(country) = j.code.get(..2).and_then(Country::parse) else {
         s.level = Level::Unknown;
-        s.note = format!(
-            "{} counts the sales into the state; the checkout records the buyer's country only, \
-             not the state yet",
-            j.name
-        );
+        s.note = format!("{} is not a country code", j.code);
         return s;
     };
+    let region = !j.parent.is_empty();
+    let regions = ctx.regions;
+    let recorded = |e: &Entry| regions.get(&e.checkout_id);
+    let in_country = |e: &Entry| e.country == country;
     // the window with the most counts (this or last year: either crossing counts)
-    let counts: Vec<(Cents, i64, Day, Day)> = wins
+    let counted = wins
         .iter()
-        .map(|(f, t)| {
-            let (a, n) = count(entries, country, *f, *t, &j.threshold_basis);
-            (a, n, *f, *t)
+        .map(|&(f, t)| {
+            let basis = j.threshold_basis.as_str();
+            if region {
+                let sure =
+                    |e: &Entry| in_country(e) && recorded(e).is_some_and(|r| within(r, &j.code));
+                let unknown = |e: &Entry| in_country(e) && recorded(e).is_none();
+                Counted {
+                    sure: count(ctx.entries, sure, f, t, basis),
+                    unknown: count(ctx.entries, unknown, f, t, basis),
+                    from: f,
+                    to: t,
+                }
+            } else {
+                Counted {
+                    sure: count(ctx.entries, in_country, f, t, basis),
+                    unknown: (0, 0),
+                    from: f,
+                    to: t,
+                }
+            }
         })
-        .collect();
-    let best = counts
-        .iter()
-        .copied()
-        .max_by_key(|c| c.0)
-        .unwrap_or((0, 0, from, to));
-    s.sales_cents = best.0;
-    s.transactions = best.1;
-    s.from = best.2;
-    s.to = best.3;
-    if registered.iter().any(|r| r == &j.code) {
+        .max_by_key(|c| (c.sure.0 + c.unknown.0, c.sure.1 + c.unknown.1));
+    let Some(c) = counted else {
+        return s;
+    };
+    s.sales_cents = c.sure.0;
+    s.transactions = c.sure.1;
+    s.from = c.from;
+    s.to = c.to;
+    let unknown_n = c.unknown.1;
+    let where_in = if j.parent.starts_with("CA") {
+        "province"
+    } else if j.parent.starts_with("US") {
+        "state"
+    } else {
+        "region"
+    };
+    if ctx.registered.iter().any(|r| r == &j.code) {
         s.level = Level::Registered;
         s.note = format!(
             "registered: charge {} at checkout and file {}",
@@ -341,6 +438,14 @@ fn status(
                 "the law wants registration from the first sale: {}",
                 j.registration
             );
+        } else if unknown_n > 0 {
+            s.level = Level::Unknown;
+            s.note = format!(
+                "{unknown_n} sale(s) into {} may be in {}, which wants registration from the \
+                 first sale: the checkout does not record the buyer's {where_in}",
+                country.as_str(),
+                j.name
+            );
         } else {
             s.note = "registration from the first sale: none sold yet".into();
         }
@@ -351,38 +456,26 @@ fn status(
     } else {
         j.threshold_currency.as_str()
     };
-    let local = fx.convert(s.sales_cents, currency);
-    let world = fx.convert(worldwide, currency);
-    let (Some(local), Some(world)) = (local, world) else {
+    let Some(world) = ctx.fx.convert(ctx.worldwide, currency) else {
         s.level = Level::Unknown;
         s.note = format!("no exchange rate for {currency}");
         return s;
     };
-    let by_turnover = |counted: f64| share(counted, j.threshold_amount as f64);
-    let by_count = share(s.transactions as f64, j.threshold_transactions as f64);
-    let (counted, sh) = match (j.threshold_scope.as_str(), j.threshold_measure.as_str()) {
-        ("worldwide_turnover", _) if s.transactions > 0 => (world, by_turnover(world)),
-        ("worldwide_turnover", _) => (world, 0.0),
-        ("worldwide_and_local", _) => {
-            let w = share(world, j.threshold_worldwide_amount as f64);
-            (local, by_turnover(local).min(w))
-        }
-        (_, "transactions") => (s.transactions as f64, by_count),
-        (_, "turnover_or_transactions") => (local, by_turnover(local).max(by_count)),
-        (_, "turnover_and_transactions") => (local, by_turnover(local).min(by_count)),
-        _ => (local, by_turnover(local)),
+    let measure = |cents: Cents, n: i64| -> Option<(f64, f64)> {
+        let local = ctx.fx.convert(cents, currency)?;
+        Some(threshold_share(j, local, n, world))
+    };
+    let upper = (c.sure.0 + c.unknown.0, c.sure.1 + unknown_n);
+    let (Some((counted, sh)), Some((_, upper_share))) =
+        (measure(c.sure.0, c.sure.1), measure(upper.0, upper.1))
+    else {
+        s.level = Level::Unknown;
+        s.note = format!("no exchange rate for {currency}");
+        return s;
     };
     s.counted = counted;
     s.share = sh;
-    s.level = if sh >= 1.0 {
-        Level::Over
-    } else if sh >= ACT_SHARE {
-        Level::Act
-    } else if sh >= WATCH_SHARE {
-        Level::Watch
-    } else {
-        Level::Ok
-    };
+    s.level = level_of(sh);
     s.note = format!(
         "{:.0} % of the threshold ({} {} {})",
         sh * 100.0,
@@ -390,7 +483,61 @@ fn status(
         currency,
         j.threshold_window.replace('_', " ")
     );
+    if unknown_n > 0 {
+        if level_of(upper_share) == Level::Ok {
+            // even if every sale without a region were here, it stays under half
+            s.share = upper_share;
+            s.note = format!(
+                "at most {:.0} % of the threshold: {unknown_n} sale(s) into {} without a recorded \
+                 {where_in} counted as if here",
+                upper_share * 100.0,
+                country.as_str()
+            );
+        } else {
+            s.level = Level::Unknown;
+            s.share = upper_share;
+            s.note = format!(
+                "up to {:.0} % of the threshold if the {unknown_n} sale(s) into {} without a \
+                 recorded {where_in} were here: the checkout records the buyer's country only, \
+                 not the {where_in}",
+                upper_share * 100.0,
+                country.as_str()
+            );
+        }
+    }
     s
+}
+
+/// The level of a share of a threshold.
+fn level_of(share: f64) -> Level {
+    if share >= 1.0 {
+        Level::Over
+    } else if share >= ACT_SHARE {
+        Level::Act
+    } else if share >= WATCH_SHARE {
+        Level::Watch
+    } else {
+        Level::Ok
+    }
+}
+
+/// What `j`'s threshold counts and the share of it reached, from our `local` sales there (in its
+/// currency), their number `n` and our `world`wide turnover (in its currency).
+fn threshold_share(j: &Jurisdiction, local: f64, n: i64, world: f64) -> (f64, f64) {
+    let by_turnover = |counted: f64| share(counted, j.threshold_amount as f64);
+    let by_count = share(n as f64, j.threshold_transactions as f64);
+    match (j.threshold_scope.as_str(), j.threshold_measure.as_str()) {
+        ("worldwide_turnover", _) if n > 0 => (world, by_turnover(world)),
+        ("worldwide_turnover", _) => (world, 0.0),
+        ("worldwide_and_local", _) => {
+            let w = share(world, j.threshold_worldwide_amount as f64);
+            (local, by_turnover(local).min(w))
+        }
+        (_, "transactions") => (n as f64, by_count),
+        (_, "turnover_or_transactions") => (local, by_turnover(local).max(by_count)),
+        (_, "turnover_and_transactions") => (local, by_turnover(local).min(by_count)),
+        _ => (local, by_turnover(local)),
+    }
 }
 
 /// What the operator must do now: register where the first sale or 80 % of a threshold says so.
@@ -475,6 +622,50 @@ pub fn checklist(j: &Jurisdiction) -> Vec<String> {
         out.push(format!("receipts: {}", j.invoice_rule));
     }
     out.extend(j.verify.iter().map(|v| format!("verify: {v}")));
+    out
+}
+
+/// A piece of checkout evidence beyond the buyer's country that a jurisdiction would need.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EvidenceField {
+    /// `region` (the US state, Canadian province or other region) | `postal_code`.
+    pub field: &'static str,
+    /// Why this jurisdiction needs it.
+    pub why: String,
+}
+
+/// What the checkout would have to ask or derive, beyond the country, to count and tax `j`
+/// exactly (or, for a sanctioned region, to refuse it). Every field is optional: the checkout
+/// collects none of them until the operator decides to (it touches the rule to keep no names or
+/// addresses); without them a region is counted as an upper bound ([`statuses_with`]).
+#[must_use]
+pub fn evidence_fields(j: &Jurisdiction) -> Vec<EvidenceField> {
+    let taxed = j.taxable != "no" && j.regime != "none";
+    if !j.blocked && !taxed {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if !j.parent.is_empty() {
+        let what = if j.blocked {
+            format!(
+                "{} can only be refused when the buyer's region is known",
+                j.name
+            )
+        } else {
+            format!("{} counts and taxes the sales into it", j.name)
+        };
+        out.push(EvidenceField {
+            field: "region",
+            why: what,
+        });
+    }
+    let city = j.code.split('-').count() > 2;
+    if taxed && (j.local_rates || city) {
+        out.push(EvidenceField {
+            field: "postal_code",
+            why: "the local (county, city) rates follow the buyer's postal code".into(),
+        });
+    }
     out
 }
 

@@ -124,12 +124,16 @@ pub fn rule(country: Country) -> Option<ForeignRule> {
     rules().into_iter().find(|r| r.country == country.as_str())
 }
 
-/// The checkout's default: sell everywhere (the user's ruling of 2026-10-15). Sanctioned
-/// destinations are blocked from the jurisdictions table (`crate::jurisdictions::Table::blocked`),
-/// single countries by the operator's setting (`finance settings --block`).
+/// The checkout's default: sell everywhere (the user's ruling of 2026-10-15) except to the
+/// destinations under sanctions (`crate::jurisdictions::sanctioned`); single countries more by the
+/// operator's setting (`finance settings --block`).
 #[must_use]
-pub fn default_policy(_country: Country) -> Policy {
-    Policy::Sell
+pub fn default_policy(country: Country) -> Policy {
+    if crate::jurisdictions::sanctioned(country.as_str()) {
+        Policy::Block
+    } else {
+        Policy::Sell
+    }
 }
 
 /// How close a country is to its threshold.

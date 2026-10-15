@@ -178,9 +178,12 @@ pub fn year_bounds(year: i64) -> (i64, i64) {
     (Day::from_ymd(year, 1, 1).0, Day::from_ymd(year + 1, 1, 1).0)
 }
 
-/// A country's checkout policy: the setting's value (`sell` | `block`), else the launch default
-/// (TAX-PLAN.md §8).
+/// A country's checkout policy: blocked under sanctions whatever the setting, else the setting's
+/// value (`sell` | `block`), else selling.
 pub fn policy_from(setting: Option<&str>, country: Country) -> Policy {
+    if azlin_tax::jurisdictions::sanctioned(country.as_str()) {
+        return Policy::Block;
+    }
     match setting.map(str::trim) {
         Some("sell") => Policy::Sell,
         Some("block") => Policy::Block,
@@ -301,7 +304,14 @@ pub async fn provisional<H: HttpPost>(
         let key = format!("{POLICY_PREFIX}{}", entry.country);
         let set = setting(db, &key).await.map_err(db_err)?;
         if policy_from(set.as_deref(), entry.country) == Policy::Block {
-            let why = format!("Azlin Storage is not sold to {} yet", entry.country);
+            let why = if azlin_tax::jurisdictions::sanctioned(entry.country.as_str()) {
+                format!(
+                    "Azlin Storage cannot be sold to {} (EU sanctions)",
+                    entry.country
+                )
+            } else {
+                format!("Azlin Storage is not sold to {} yet", entry.country)
+            };
             return Err(Response::error(403, "blocked_country", why));
         }
     }

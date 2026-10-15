@@ -135,8 +135,9 @@ fn a_us_state_needs_the_buyers_state_which_the_books_do_not_record_yet() {
         d("2026-10-15"),
         &[],
     );
+    // one sale cannot bring any state near its threshold, wherever it was
     let tx = status_of(&s, "US-TX");
-    assert_eq!(tx.level, Level::Unknown);
+    assert_eq!(tx.level, Level::Ok);
     assert!(tx.note.contains("state"), "{}", tx.note);
     // Texas taxes 80 % of the price at 6.25 %, local rates on top
     assert_eq!(checkout_rate_permille(t.get("US-TX").expect("Texas")), 50);
