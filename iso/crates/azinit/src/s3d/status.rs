@@ -1380,6 +1380,23 @@ fn iroh_id(node: &Node) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// With placed storage a disk fails in the shard store, which the block store never sees:
+    /// the heartbeat names it all the same, or the disk-failed page waits for the block store
+    /// to touch the disk.
+    #[test]
+    fn a_disk_either_store_marked_failed_is_a_failed_disk_in_the_heartbeat() {
+        let shard = [
+            ("azlin-data11".to_string(), true),
+            ("azlin-data2".to_string(), false),
+            ("azlin-data3".to_string(), true),
+        ];
+        assert_eq!(
+            failed_labels(vec!["azlin-data3".to_string()], shard),
+            "azlin-data11,azlin-data3"
+        );
+        assert_eq!(failed_labels(Vec::new(), []), "");
+    }
+
     #[test]
     fn the_conditions_go_into_a_column_the_control_schema_has() {
         let c = azlin_proto::alerts::NodeConditions {
