@@ -1175,3 +1175,62 @@ fn a_torn_tail_cleared_at_open_is_reported() {
     let note = recovery_note(false, &torn).expect("a note");
     assert!(note.contains("torn tail"), "{note}");
 }
+
+/// A disk that dies while nothing writes to it is found by the liveness probe instead of at its
+/// next write: the probe fails it (it takes no more shards, the PG engine takes it out at once)
+/// and reports it once. Disks that answer stay in.
+#[tokio::test]
+async fn an_idle_disk_that_dies_is_failed_by_the_liveness_probe_and_reported_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    put(&store, 1, chunk(40), 0, 1000).await;
+    let wait = Duration::from_secs(5);
+    assert!(store.probe(wait).await.is_empty(), "healthy disks pass");
+    let pulled = DiskFault {
+        removed: true,
+        ..Default::default()
+    };
+    store.faults().set("azlin-data2", pulled);
+    let failed: Vec<u32> = store.probe(wait).await.iter().map(|(d, _)| *d).collect();
+    assert_eq!(failed, vec![2]);
+    let stats = store.stats();
+    assert!(stats.iter().any(|s| s.disk == 2 && s.failed));
+    assert!(stats.iter().any(|s| s.disk == 1 && !s.failed));
+    assert!(store.probe(wait).await.is_empty(), "a failed disk is reported once");
+    let (_, got) = store.get(Some(1), &skey(chunk(40), 0), None).await.unwrap();
+    assert_eq!(got.len(), 1000, "the other disk still serves");
+}
+
+/// A disk that does not answer the probe's one-page read within its time is as good as dead to
+/// its users: it is failed too, and the probe itself returns on time.
+#[tokio::test]
+async fn a_disk_that_hangs_past_the_probe_time_is_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    let hung = DiskFault {
+        slow_io_ms: Some(5_000),
+        ..Default::default()
+    };
+    store.faults().set("azlin-data1", hung);
+    let started = std::time::Instant::now();
+    let failed: Vec<u32> = store
+        .probe(Duration::from_millis(300))
+        .await
+        .iter()
+        .map(|(d, _)| *d)
+        .collect();
+    assert_eq!(failed, vec![1]);
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+}
+
+/// Marking a disk failed, by a write that failed, a probe or a chaos test's hook, reports it
+/// exactly once, so `disk_failed` reaches node_events whichever way the disk went.
+#[tokio::test]
+async fn a_disk_marked_failed_reports_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    assert!(store.fail_disk(1, "a test"), "the first mark reports");
+    assert!(!store.fail_disk(1, "a test"), "the second does not");
+    assert!(!store.fail_disk(9, "a test"), "no such disk");
+    assert!(store.stats().iter().any(|s| s.disk == 1 && s.failed));
+}
