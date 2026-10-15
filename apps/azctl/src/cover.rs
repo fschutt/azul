@@ -148,13 +148,20 @@ pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         app,
         Toggle::NodeLogFollow,
     )];
+    // the button is there before a node is typed: typing does not redraw the page, so a button
+    // that appeared only with a node would show up only after some other redraw
+    let label = if node.is_empty() {
+        "Show the node's log".to_string()
+    } else {
+        format!("Show {node}'s log")
+    };
+    controls.push(button(&label, ids::NODE_LOG_SHOW, app, Act::Refresh));
     if node.is_empty() {
         controls.push(quiet("Type a node in the Node field above: its own log and its boots show here."));
         body.add_child(form_row(controls));
         col.add_child(card("A node's own log", body).with_id(ids::id(ids::NODE_LOG)));
         return;
     }
-    controls.push(button(&format!("Show {node}'s log"), ids::NODE_LOG_SHOW, app, Act::Refresh));
     body.add_child(form_row(controls));
     match slot(s, "node-logs", "the node's log", &mut body).map(|d| &d.body) {
         Some(Body::NodeLogs(n)) => {
