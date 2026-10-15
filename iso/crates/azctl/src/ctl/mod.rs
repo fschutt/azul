@@ -1321,6 +1321,29 @@ pub enum SiteCmd {
 pub enum DiskCmd {
     /// The node's disks: fill, failed, evacuating, evacuations and the last rebalance.
     Status { node: String },
+    /// Every data disk as its node sees it (signed rows in Turso): burn-in progress, SMART, the
+    /// monitoring verdict, drain progress, "safe to remove: <slot>, serial <serial>", and the
+    /// next command for each.
+    Life { node: Option<String> },
+    /// Burn a disk in: 3 to 4 days of writes, reads and self-tests before it may take data. It
+    /// overwrites the disk's free space: confirm by typing its serial (`--confirm`).
+    Burnin {
+        node: String,
+        /// The disk's label, tag, serial or kernel name.
+        disk: String,
+        /// The disk's serial (or tag), typed: the confirmation of the wipe.
+        #[arg(long)]
+        confirm: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Stop a disk's burn-in (it stays untested).
+    BurninAbort {
+        node: String,
+        disk: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Move every piece off a disk so it can be pulled (progress in `disk status`).
     Evacuate {
         node: String,
@@ -4528,6 +4551,28 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 DiskCmd::Status { node } => {
                     let d = sites::disk_status_doc(&ops, &node).await?;
                     out::emit(&d, sites::disk_status_text)?;
+                }
+                DiskCmd::Life { node } => {
+                    let d = disklife::life(&ops, &e, node.as_deref()).await?;
+                    out::emit(&d, disklife::life_text)?;
+                }
+                DiskCmd::Burnin {
+                    node,
+                    disk,
+                    confirm,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = disklife::burnin(&ops, &e, &node, &disk, confirm, dry_run).await?;
+                    out::emit(&a, |a| a.text())?;
+                }
+                DiskCmd::BurninAbort {
+                    node,
+                    disk,
+                    dry_run,
+                } => {
+                    let a = disklife::burnin_abort(&ops, &e, &node, &disk, yes, dry_run).await?;
+                    out::emit(&a, |a| a.text())?;
                 }
                 DiskCmd::Evacuate {
                     node,
