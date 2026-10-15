@@ -576,7 +576,6 @@ fn after_a_failed_partial_write_the_next_needle_takes_its_place() {
 /// it should have gone. Recovery may cut a torn tail, but it must never drop the intact needles
 /// that follow a damaged one in the middle of a volume: their receipts were signed.
 #[test]
-#[ignore = "needs the store v2 recovery (STOREP2): a bad header in the middle of a volume cuts off every later needle today"]
 fn a_misdirected_write_in_the_middle_of_a_volume_costs_only_the_needles_it_hit() {
     let dir = tempfile::tempdir().unwrap();
     let size = volume::needle_size(5000);
