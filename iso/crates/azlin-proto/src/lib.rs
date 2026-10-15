@@ -23,10 +23,12 @@
     clippy::large_enum_variant
 )]
 
+pub mod acme;
 pub mod alerts;
 pub mod claim;
 pub mod control;
 pub mod creds;
+pub mod der;
 pub mod disklife;
 pub mod errors;
 pub mod hrana;
@@ -60,6 +62,9 @@ pub mod watcher;
 
 pub use errors::AzlinError;
 
+#[cfg(test)]
+#[path = "tests/acme_tests.rs"]
+mod acme_tests;
 #[cfg(test)]
 #[path = "tests/ingest_tests.rs"]
 mod ingest_tests;

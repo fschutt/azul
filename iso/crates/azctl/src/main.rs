@@ -48,6 +48,9 @@ fn main() {
         Some("lb") => run(lb::main(args[2..].to_vec())),
         #[cfg(feature = "dev")]
         Some("proxy") => run(proxy::main(args[2..].to_vec())),
+        // the local stack's ACME CA (`azctl dev up` starts it)
+        #[cfg(feature = "dev")]
+        Some("acme-mock") => run(ctl::testing::acme_mock::main(args[2..].to_vec())),
         Some("version") | Some("--version") | Some("-V") => {
             println!("azctl {}{}", azlin_proto::version(), flavour());
             0
@@ -61,7 +64,7 @@ fn main() {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "dev") {
-                    "|lb|proxy"
+                    "|lb|proxy|acme-mock"
                 } else {
                     ""
                 }

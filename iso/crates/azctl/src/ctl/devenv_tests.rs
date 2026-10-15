@@ -598,3 +598,42 @@ fn one_node_with_a_larger_layout_is_stage_0_of_the_storage_design() {
         plan.steps
     );
 }
+
+#[test]
+fn the_dev_token_server_renews_the_nodes_certificates_against_the_mock_ca() {
+    let cmd = crate::ctl::dev::token_command(Path::new("/tmp/dev"), &env());
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().to_string())
+        .collect();
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    assert_eq!(
+        value("--acme-directory").as_deref(),
+        Some("http://127.0.0.1:8785/acme/directory")
+    );
+    assert_eq!(
+        value("--challenge-api").as_deref(),
+        Some("http://127.0.0.1:8785/client/v4")
+    );
+    assert_eq!(
+        value("--challenge-zone").as_deref(),
+        Some("acme.azlin.test")
+    );
+    assert_eq!(value("--challenge-zone-id").as_deref(), Some("local"));
+    assert!(value("--acme-account-key").is_some_and(|p| p.ends_with("acme-account")));
+    assert!(value("--challenge-token").is_some_and(|p| p.ends_with("acme-zone-token")));
+    assert!(
+        value("--acme-wait-secs").is_some(),
+        "the mock answers at once"
+    );
+    // the mock is one of the environment's services, at the directory's address
+    assert!(crate::ctl::dev::SERVICES.contains(&"acme"));
+    // the nodes' names sit under a test domain: no production name in a local log
+    let domain = crate::ctl::testing::acme_mock::LOCAL_DOMAIN;
+    assert!(domain.ends_with(".test"), "{domain}");
+}

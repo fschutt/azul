@@ -15,6 +15,13 @@
 //! Turso Platform API token scoped to the environment's group and `db:mint-token`), `TURSO_ORG`,
 //! `TURSO_DATABASE`: node Turso tokens are renewed before they end. Without them only the block
 //! secrets are sealed ahead.
+//!
+//! The nodes' certificates (`azlin_token::renew`, run by the cron, one ACME step per tick): the
+//! secrets `ACME_ACCOUNT_KEY` (the ACME account key, base64 PKCS#8, the one `azctl cert` keeps)
+//! and `CHALLENGE_ZONE_TOKEN` (a Cloudflare token with DNS edit on the challenge zone only), the
+//! vars `CHALLENGE_ZONE` and `CHALLENGE_ZONE_ID` (that zone), `ACME_DIRECTORY` and
+//! `CHALLENGE_DNS_API` (empty: Let's Encrypt and Cloudflare). The account key signs through
+//! WebCrypto and never leaves it. Without all four, no certificate is ordered.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -22,9 +29,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
+use azlin_proto::acme::{AcmeHttp, BoxFut, Es256, HttpRequest, Reply, MAX_REPLY_BYTES};
 use azlin_proto::hrana::{Client, HttpPost};
 use azlin_proto::master::MasterKey;
+use azlin_token::renew::Renewer;
 use azlin_token::{Config, Service};
+use wasm_bindgen::{JsCast, JsValue};
 use worker::{event, Context, Env, Fetch, Headers, Method, Request, RequestInit, Response, Result, ScheduleContext, ScheduledEvent};
 
 /// `fetch()` as the Hrana transport.
@@ -47,6 +57,175 @@ impl HttpPost for WorkerHttp {
             Ok((status, bytes))
         })
     }
+}
+
+/// `fetch()` as the ACME and DNS API transport: any method, the headers the protocol needs, an
+/// answer over `MAX_REPLY_BYTES` refused (by its declared length before it is read).
+struct WorkerFetch;
+
+impl AcmeHttp for WorkerFetch {
+    fn send<'a>(&'a self, req: HttpRequest<'a>) -> BoxFut<'a, std::result::Result<Reply, String>> {
+        Box::pin(async move {
+            let headers = Headers::new();
+            let set = |k: &str, v: &str| headers.set(k, v).map_err(|e| e.to_string());
+            set("user-agent", "azlin-token-acme")?;
+            if let Some(t) = req.content_type {
+                set("content-type", t)?;
+            }
+            if let Some(a) = req.accept {
+                set("accept", a)?;
+            }
+            if let Some(b) = req.bearer {
+                set("authorization", &format!("Bearer {b}"))?;
+            }
+            let mut init = RequestInit::new();
+            init.with_method(Method::from(req.method.to_string())).with_headers(headers);
+            if let Some(b) = &req.body {
+                init.with_body(Some(js_sys::Uint8Array::from(&b[..]).into()));
+            }
+            let r = Request::new_with_init(req.url, &init).map_err(|e| e.to_string())?;
+            let mut resp = Fetch::Request(r).send().await.map_err(|e| e.to_string())?;
+            let status = resp.status_code();
+            let declared = resp.headers().get("content-length").ok().flatten();
+            if declared.and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > MAX_REPLY_BYTES) {
+                return Err(format!("{}: an answer longer than {MAX_REPLY_BYTES} bytes", req.url));
+            }
+            let headers: Vec<(String, String)> = resp.headers().entries().collect();
+            let body = resp.bytes().await.map_err(|e| e.to_string())?;
+            if body.len() > MAX_REPLY_BYTES {
+                return Err(format!("{}: an answer longer than {MAX_REPLY_BYTES} bytes", req.url));
+            }
+            Ok(Reply { status, headers, body })
+        })
+    }
+}
+
+/// A JavaScript error as text.
+fn js_err(e: JsValue) -> String {
+    e.as_string()
+        .or_else(|| js_sys::JSON::stringify(&e).ok().and_then(|s| s.as_string()))
+        .unwrap_or_else(|| "a JavaScript error".into())
+}
+
+/// `crypto.subtle`.
+fn subtle() -> std::result::Result<JsValue, String> {
+    let crypto = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("crypto")).map_err(js_err)?;
+    js_sys::Reflect::get(&crypto, &JsValue::from_str("subtle")).map_err(js_err)
+}
+
+/// `subtle.<method>(...args)`, awaited.
+async fn subtle_call(method: &str, args: &js_sys::Array) -> std::result::Result<JsValue, String> {
+    let subtle = subtle()?;
+    let f: js_sys::Function = js_sys::Reflect::get(&subtle, &JsValue::from_str(method))
+        .map_err(js_err)?
+        .dyn_into()
+        .map_err(|_| format!("crypto.subtle.{method} is not a function"))?;
+    let promise: js_sys::Promise = f
+        .apply(&subtle, args)
+        .map_err(js_err)?
+        .dyn_into()
+        .map_err(|_| format!("crypto.subtle.{method} gave no promise"))?;
+    wasm_bindgen_futures::JsFuture::from(promise).await.map_err(js_err)
+}
+
+/// A WebCrypto algorithm object from its fields.
+fn algorithm(fields: &[(&str, &str)]) -> std::result::Result<JsValue, String> {
+    let o = js_sys::Object::new();
+    for (k, v) in fields {
+        js_sys::Reflect::set(&o, &JsValue::from_str(k), &JsValue::from_str(v)).map_err(js_err)?;
+    }
+    Ok(o.into())
+}
+
+/// The ACME account key in WebCrypto (ES256, raw `r || s` signatures as JWS wants them): imported
+/// once per isolate, not extractable. Its JWK comes from the PKCS#8's public key.
+struct WebCryptoKey {
+    pkcs8: Vec<u8>,
+    jwk: serde_json::Value,
+    /// The imported `CryptoKey`, after the first signature.
+    key: RefCell<Option<JsValue>>,
+}
+
+impl WebCryptoKey {
+    fn new(pkcs8: Vec<u8>) -> std::result::Result<WebCryptoKey, String> {
+        let point = azlin_proto::acme::pkcs8_p256_point(&pkcs8)
+            .ok_or("ACME_ACCOUNT_KEY is not a P-256 PKCS#8 key that carries its public key")?;
+        let jwk = azlin_proto::acme::jwk_of_point(&point).ok_or("ACME_ACCOUNT_KEY: not a P-256 point")?;
+        Ok(WebCryptoKey { pkcs8, jwk, key: RefCell::new(None) })
+    }
+
+    async fn key(&self) -> std::result::Result<JsValue, String> {
+        if let Some(k) = self.key.borrow().clone() {
+            return Ok(k);
+        }
+        let args = js_sys::Array::new();
+        args.push(&JsValue::from_str("pkcs8"));
+        args.push(&js_sys::Uint8Array::from(&self.pkcs8[..]).into());
+        args.push(&algorithm(&[("name", "ECDSA"), ("namedCurve", "P-256")])?);
+        args.push(&JsValue::FALSE);
+        args.push(&js_sys::Array::of1(&JsValue::from_str("sign")).into());
+        let k = subtle_call("importKey", &args).await?;
+        *self.key.borrow_mut() = Some(k.clone());
+        Ok(k)
+    }
+}
+
+impl Es256 for WebCryptoKey {
+    fn jwk(&self) -> serde_json::Value {
+        self.jwk.clone()
+    }
+
+    fn sign<'a>(&'a self, input: &'a [u8]) -> BoxFut<'a, std::result::Result<Vec<u8>, String>> {
+        Box::pin(async move {
+            let key = self.key().await?;
+            let args = js_sys::Array::new();
+            args.push(&algorithm(&[("name", "ECDSA"), ("hash", "SHA-256")])?);
+            args.push(&key);
+            args.push(&js_sys::Uint8Array::from(input).into());
+            let sig = subtle_call("sign", &args).await?;
+            Ok(js_sys::Uint8Array::new(&sig).to_vec())
+        })
+    }
+}
+
+/// The renewal of the nodes' certificates from the Worker's secrets and vars (module docs); none
+/// when it is not configured, said once per isolate when only part of it is.
+fn renewer(env: &Env) -> Option<Renewer> {
+    let set = |name: &str| var(env, name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let parts = [set("ACME_ACCOUNT_KEY"), set("CHALLENGE_ZONE_TOKEN"), set("CHALLENGE_ZONE"), set("CHALLENGE_ZONE_ID")];
+    let named = ["ACME_ACCOUNT_KEY", "CHALLENGE_ZONE_TOKEN", "CHALLENGE_ZONE", "CHALLENGE_ZONE_ID"];
+    let missing: Vec<&str> = parts.iter().zip(named).filter(|(p, _)| p.is_none()).map(|(_, n)| n).collect();
+    if missing.len() == named.len() {
+        return None;
+    }
+    if !missing.is_empty() {
+        azlin_token::log_err(&format!("the nodes' certificates are not renewed: {} not set", missing.join(", ")));
+        return None;
+    }
+    let [Some(key), Some(zone_token), Some(zone_name), Some(zone_id)] = parts else {
+        return None;
+    };
+    let Some(pkcs8) = azlin_proto::b64_decode(&key) else {
+        azlin_token::log_err("ACME_ACCOUNT_KEY is not base64: the nodes' certificates are not renewed");
+        return None;
+    };
+    let key = match WebCryptoKey::new(pkcs8) {
+        Ok(k) => k,
+        Err(e) => {
+            azlin_token::log_err(&format!("{e}: the nodes' certificates are not renewed"));
+            return None;
+        }
+    };
+    Some(Renewer {
+        http: Box::new(WorkerFetch),
+        key: Box::new(key),
+        directory: set("ACME_DIRECTORY").unwrap_or_else(|| azlin_proto::acme::LETS_ENCRYPT.to_string()),
+        dns_api: set("CHALLENGE_DNS_API").unwrap_or_else(|| azlin_proto::acme::CLOUDFLARE_API.to_string()),
+        zone_id,
+        zone_name,
+        zone_token,
+        timing: azlin_proto::acme::order::Timing::CRON,
+    })
 }
 
 thread_local! {
@@ -113,7 +292,7 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         map_keys: var(env, "MAP_KEYS").map(|v| v.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect()).unwrap_or_default(),
         cluster: var(env, "CLUSTER").unwrap_or_default(),
     };
-    let svc = Rc::new(Service::new(db, cfg).with_turso_platform(platform).with_prices(prices));
+    let svc = Rc::new(Service::new(db, cfg).with_turso_platform(platform).with_prices(prices).with_renewer(renewer(env)));
     SERVICE.with(|s| *s.borrow_mut() = Some(svc.clone()));
     Ok(svc)
 }

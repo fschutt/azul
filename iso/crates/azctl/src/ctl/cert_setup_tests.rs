@@ -1,0 +1,127 @@
+//! `azctl cert setup`: the records it prints and how it reads what DNS answers.
+
+use super::*;
+
+const ACCT: &str = "https://acme-v02.api.letsencrypt.org/acme/acct/123";
+const ZONE: &str = "acme.azlin-challenge.net";
+
+fn names() -> Vec<String> {
+    vec![
+        "n1.s3.azlin.io".to_string(),
+        "b1.s3.azlin.io".to_string(),
+        "n2.s3.azlin.io".to_string(),
+        "b1.s3.azlin.io".to_string(),
+    ]
+}
+
+#[test]
+fn every_domain_gets_caa_for_our_account_and_every_name_its_challenge_cname() {
+    let domains = vec![
+        "s3.azlin.io".to_string(),
+        "azlin-dns-failover.com".to_string(),
+    ];
+    let r = expected_records(&domains, &names(), ZONE, ACCT);
+    let caa: Vec<&Record> = r.iter().filter(|r| r.kind == RecordKind::Caa).collect();
+    assert_eq!(caa.len(), 4, "issue and issuewild on both domains");
+    assert!(caa.iter().any(|r| r.name == "s3.azlin.io"
+        && r.value == format!("0 issue \"letsencrypt.org; accounturi={ACCT}\"")));
+    assert!(caa.iter().any(|r| r.name == "azlin-dns-failover.com"
+        && r.value == format!("0 issuewild \"letsencrypt.org; accounturi={ACCT}\"")));
+    let cname: Vec<&Record> = r.iter().filter(|r| r.kind == RecordKind::Cname).collect();
+    assert_eq!(cname.len(), 3, "one per name, a name twice once");
+    assert!(cname
+        .iter()
+        .any(|r| r.name == "_acme-challenge.n1.s3.azlin.io"
+            && r.value == "n1.s3.azlin.io.acme.azlin-challenge.net"));
+    // the line an operator copies into the zone
+    let line = cname[0].zone_line();
+    assert!(line.contains("CNAME") && line.ends_with('.'), "{line}");
+}
+
+#[test]
+fn a_caa_answer_reads_in_presentation_form_and_in_rfc_3597_hex() {
+    assert_eq!(
+        caa_of("0 issue \"letsencrypt.org; accounturi=https://x/acct/1\""),
+        Some((
+            0,
+            "issue".into(),
+            "letsencrypt.org; accounturi=https://x/acct/1".into()
+        ))
+    );
+    // `\# <len> <hex>`: flags, the tag's length, the tag, the value
+    let value = "letsencrypt.org";
+    let mut hex = String::from("00 05 ");
+    for b in b"issue".iter().chain(value.as_bytes()) {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    let data = format!("\\# {} {hex}", 2 + 5 + value.len());
+    assert_eq!(caa_of(&data), Some((0, "issue".into(), value.to_string())));
+    assert_eq!(caa_of("\\# 3 0005"), None, "cut short");
+    assert_eq!(caa_of("nonsense"), None);
+}
+
+#[test]
+fn a_record_is_there_only_when_dns_answers_exactly_it() {
+    let r = expected_records(&["s3.azlin.io".to_string()], &names()[..1], ZONE, ACCT);
+    let cname = r.iter().find(|r| r.kind == RecordKind::Cname).unwrap();
+    assert!(present(
+        cname,
+        &["N1.s3.azlin.io.acme.azlin-challenge.net.".into()]
+    ));
+    assert!(!present(cname, &["n1.s3.azlin.io.elsewhere.net".into()]));
+    assert!(!present(cname, &[]));
+    let issue = r
+        .iter()
+        .find(|r| r.kind == RecordKind::Caa && r.value.contains(" issue "))
+        .unwrap();
+    assert!(present(
+        issue,
+        &[format!("0 issue \"letsencrypt.org; accounturi={ACCT}\"")]
+    ));
+    assert!(
+        !present(issue, &["0 issue \"letsencrypt.org\"".into()]),
+        "without accounturi any account of Let's Encrypt may issue"
+    );
+    assert!(!present(
+        issue,
+        &["0 issue \"letsencrypt.org; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/999\"".into()]
+    ));
+}
+
+#[test]
+fn the_checklist_says_what_is_missing_and_switches_nothing_on_until_all_is_there() {
+    let records = expected_records(&["s3.azlin.io".to_string()], &names()[..1], ZONE, ACCT);
+    let checks: Vec<Check> = records
+        .into_iter()
+        .map(|record| Check {
+            ok: record.kind == RecordKind::Caa,
+            seen: Vec::new(),
+            record,
+        })
+        .collect();
+    let doc = SetupDoc {
+        env: "trial".into(),
+        directory: "https://acme-v02.api.letsencrypt.org/directory".into(),
+        account_url: ACCT.into(),
+        zone: ZONE.into(),
+        resolver: DOH.into(),
+        domains: vec!["s3.azlin.io".into()],
+        secrets: vec![
+            ("acme_account_key".into(), true),
+            ("challenge_zone_token".into(), false),
+        ],
+        all_ok: false,
+        enabled: false,
+        checks,
+    };
+    let text = setup_text(&doc);
+    assert!(text.contains("MISSING"), "{text}");
+    assert!(text.contains("_acme-challenge.n1.s3.azlin.io"), "{text}");
+    assert!(text.contains("challenge_zone_token"), "{text}");
+    assert!(!text.contains("--enable`: done"), "{text}");
+    assert!(text.contains("azctl cert setup --enable"), "{text}");
+    assert_eq!(
+        enable_value(&["s3.azlin.io".into(), "azlin-dns-failover.com".into()]),
+        "s3.azlin.io,azlin-dns-failover.com"
+    );
+}

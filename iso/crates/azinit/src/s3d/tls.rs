@@ -1,6 +1,8 @@
-//! S3 over TLS. Each block has one certificate, issued centrally (`azctl cert issue`, ACME DNS-01)
-//! and stored in `tls_certs` with its key sealed to the block key. Each extra domain (the failover
-//! domain, `tls_domain_certs`) has one more, served by SNI. The node unseals and checks them on
+//! S3 over TLS. Each node has its own certificate for its own key, ordered by the token server's
+//! cron (`tls_node_certs`, [`super::tls_node`]): it serves the names that certificate covers. The
+//! shared certificate of before stays for the move: one per block, issued centrally (`azctl cert
+//! issue`, ACME DNS-01) and stored in `tls_certs` with its key sealed to the block key, and one per
+//! extra domain (the failover domain, `tls_domain_certs`), served by SNI. The node checks them on
 //! every control poll and swaps them into the TLS listener's resolver, so the next handshake serves
 //! the new certificate without a restart.
 //!
@@ -174,69 +176,10 @@ pub fn not_after(der: &[u8]) -> Option<i64> {
     validity(der).map(|(_, after)| after)
 }
 
-/// `notBefore` and `notAfter` of a DER certificate, unix seconds.
+/// `notBefore` and `notAfter` of a DER certificate, unix seconds (the token server reads them the
+/// same way).
 pub fn validity(der: &[u8]) -> Option<(i64, i64)> {
-    use super::cluster::tls::tlv;
-    if der.first() != Some(&0x30) {
-        return None;
-    }
-    let (_, cert) = tlv(der)?; // Certificate SEQUENCE
-    let (_, tbs) = tlv(cert)?; // tbsCertificate SEQUENCE
-    let mut rest = tbs;
-    if rest.first() == Some(&0xa0) {
-        // [0] version
-        let (len, _) = tlv(rest)?;
-        rest = &rest[len..];
-    }
-    for _ in 0..3 {
-        // serial, signature, issuer
-        let (len, _) = tlv(rest)?;
-        rest = &rest[len..];
-    }
-    let (_, validity) = tlv(rest)?;
-    let (before_len, _) = tlv(validity)?;
-    let time = |b: &[u8]| -> Option<i64> {
-        let tag = *b.first()?;
-        let (_, value) = tlv(b)?;
-        parse_time(tag, std::str::from_utf8(value).ok()?)
-    };
-    Some((
-        time(&validity[..before_len])?,
-        time(&validity[before_len..])?,
-    ))
-}
-
-/// An X.509 `Time`: UTCTime (`YYMMDDHHMMSSZ`, years 1950-2049) or GeneralizedTime
-/// (`YYYYMMDDHHMMSSZ`).
-fn parse_time(tag: u8, s: &str) -> Option<i64> {
-    let s = s.strip_suffix('Z')?;
-    if !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let (year, rest) = match (tag, s.len()) {
-        (0x17, 12) => {
-            let yy: i64 = s[..2].parse().ok()?;
-            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &s[2..])
-        }
-        (0x18, 14) => (s[..4].parse().ok()?, &s[4..]),
-        _ => return None,
-    };
-    let two = |i: usize| -> Option<i64> { rest.get(i..i + 2)?.parse().ok() };
-    let (month, day) = (two(0)?, two(2)?);
-    let (hour, minute, second) = (two(4)?, two(6)?, two(8)?);
-    let days = days_from_civil(year, month, day);
-    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
-/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's `days_from_civil`).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    azlin_proto::acme::x509::validity(der)
 }
 
 /// Whether the plain-HTTP port (`[tls] plain_port`) serves a connection now: always without TLS;
@@ -267,6 +210,13 @@ pub struct BlockCert {
     domains_seen: Mutex<BTreeMap<String, String>>,
     /// Per domain, why its last row was refused (for `/admin/status`).
     domains_refused: Mutex<BTreeMap<String, String>>,
+    /// The node's own certificate (`tls_node_certs`), for the key on its data disk. None until one
+    /// passed [`check`]; it serves the names it covers before any shared certificate.
+    own: RwLock<Option<Loaded>>,
+    /// The own chain, key and names judged last, so an unchanged row is not checked again.
+    own_seen: Mutex<Option<String>>,
+    /// Why the last own row was refused (for `/admin/status`).
+    own_refused: Mutex<Option<String>>,
 }
 
 impl BlockCert {
@@ -394,6 +344,61 @@ impl BlockCert {
             .retain(|d, _| !gone(d));
     }
 
+    /// The node's own certificate from `tls_node_certs` with the key from its data disk:
+    /// [`check`]ed and served from the next handshake on for the names it covers. A chain older
+    /// than the one served (a writer putting back an earlier certificate of the same key) is not
+    /// taken. `Ok(false)`: judged before.
+    pub fn install_own(
+        &self,
+        chain_pem: &str,
+        key_pem: &[u8],
+        names: &[String],
+        roots: &RootCertStore,
+        now: i64,
+    ) -> Result<bool, String> {
+        let judged = format!(
+            "{}:{}:{}",
+            fingerprint(chain_pem.as_bytes()),
+            fingerprint(key_pem),
+            names.join(",")
+        );
+        {
+            let mut seen = self.own_seen.lock().unwrap_or_else(|p| p.into_inner());
+            if seen.as_deref() == Some(judged.as_str()) {
+                return Ok(false);
+            }
+            *seen = Some(judged);
+        }
+        let checked = check(chain_pem, key_pem, names, roots, now).and_then(|loaded| {
+            let own = self.own.read().unwrap_or_else(|p| p.into_inner());
+            match own.as_ref() {
+                Some(o) if o.not_after > loaded.not_after && o.not_after > now => Err(format!(
+                    "the certificate ends before the one served ({} < {})",
+                    azlin_proto::time::rfc3339(loaded.not_after),
+                    azlin_proto::time::rfc3339(o.not_after)
+                )),
+                _ => Ok(loaded),
+            }
+        });
+        let mut refused = self.own_refused.lock().unwrap_or_else(|p| p.into_inner());
+        match checked {
+            Ok(loaded) => {
+                *self.own.write().unwrap_or_else(|p| p.into_inner()) = Some(loaded);
+                *refused = None;
+                Ok(true)
+            }
+            Err(e) => {
+                *refused = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// The node's own certificate served now.
+    pub fn own(&self) -> Option<Loaded> {
+        self.own.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     /// The extra domains' certificates served now.
     pub fn loaded_domains(&self) -> Vec<(String, Loaded)> {
         self.domains
@@ -404,11 +409,16 @@ impl BlockCert {
             .collect()
     }
 
-    /// The certificate for a handshake's SNI: the extra domain's (the longest that holds the name),
-    /// else the block's - also without SNI (a client dialling an address).
+    /// The certificate for a handshake's SNI: the node's own when it covers the name, else the
+    /// extra domain's (the longest that holds the name), else the block's - also without SNI (a
+    /// client dialling an address) - and the node's own when there is no shared one.
     pub fn pick(&self, sni: Option<&str>) -> Option<Arc<CertifiedKey>> {
+        let own = self.own();
         if let Some(name) = sni {
             let name = name.trim_end_matches('.').to_ascii_lowercase();
+            if let Some(o) = own.as_ref().filter(|o| o.names.contains(&name)) {
+                return Some(o.key.clone());
+            }
             let domains = self.domains.read().unwrap_or_else(|p| p.into_inner());
             let found = domains
                 .iter()
@@ -423,6 +433,7 @@ impl BlockCert {
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
             .map(|l| l.key.clone())
+            .or_else(|| own.map(|o| o.key))
     }
 
     /// The certificate served now.
@@ -466,6 +477,12 @@ impl BlockCert {
             domains.insert(d.clone(), one(l, refused.get(d).cloned()));
         }
         v["domains"] = serde_json::Value::Object(domains);
+        let own_refused = self
+            .own_refused
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        v["own"] = one(self.own().as_ref(), own_refused);
         v
     }
 }
@@ -645,6 +662,110 @@ mod tests {
             azlin_proto::hex(&azlin_proto::sha256(&second.der))
         );
         assert_eq!(certs.status(now())["loaded"], true);
+    }
+
+    #[tokio::test]
+    async fn a_node_serves_its_own_certificate_for_its_names_and_the_shared_one_for_others() {
+        let ca = ca("azlin test CA");
+        let roots = roots_of(&ca);
+        let block_key = BoxKey::generate();
+        let shared = leaf(&ca, &["*.s3.test", "s3.test"], later());
+        let own = leaf(&ca, &["n1.s3.test", "b1.s3.test"], later());
+        let certs = BlockCert::new();
+        let cfg = server_config(certs.clone());
+        let row = row(&block_key, &shared);
+        assert_eq!(
+            certs.install(&row, &block_key, &names(), &roots, now()),
+            Ok(true)
+        );
+        let installed = certs.install_own(
+            &own.cert_pem,
+            own.key_pem.as_bytes(),
+            &names(),
+            &roots,
+            now(),
+        );
+        assert_eq!(installed, Ok(true));
+        assert_eq!(handshake(cfg.clone(), &ca, "n1.s3.test").await, own.der);
+        assert_eq!(handshake(cfg.clone(), &ca, "b1.s3.test").await, own.der);
+        assert_eq!(
+            handshake(cfg.clone(), &ca, "n2.s3.test").await,
+            shared.der,
+            "a name its own does not cover: the shared one"
+        );
+        assert_eq!(certs.status(now())["own"]["loaded"], true);
+    }
+
+    #[tokio::test]
+    async fn without_the_shared_certificate_the_nodes_own_serves_every_handshake() {
+        let ca = ca("azlin test CA");
+        let roots = roots_of(&ca);
+        let own = leaf(&ca, &["n1.s3.test", "b1.s3.test"], later());
+        let certs = BlockCert::new();
+        let cfg = server_config(certs.clone());
+        let installed = certs.install_own(
+            &own.cert_pem,
+            own.key_pem.as_bytes(),
+            &names(),
+            &roots,
+            now(),
+        );
+        assert_eq!(installed, Ok(true));
+        assert!(certs.loaded().is_none(), "no shared certificate");
+        assert_eq!(handshake(cfg.clone(), &ca, "n1.s3.test").await, own.der);
+    }
+
+    #[test]
+    fn an_own_certificate_for_another_key_other_names_or_older_than_the_served_one_is_not_taken() {
+        let ca = ca("azlin test CA");
+        let roots = roots_of(&ca);
+        let certs = BlockCert::new();
+        let own = leaf(&ca, &["n1.s3.test", "b1.s3.test"], later());
+        let other = leaf(&ca, &["n1.s3.test", "b1.s3.test"], later());
+        // the chain of one key with the key of another: a writer cannot make the node serve it
+        let err = certs
+            .install_own(
+                &own.cert_pem,
+                other.key_pem.as_bytes(),
+                &names(),
+                &roots,
+                now(),
+            )
+            .unwrap_err();
+        assert!(err.contains("key"), "{err}");
+        let elsewhere = leaf(&ca, &["n2.s3.test"], later());
+        assert!(certs
+            .install_own(
+                &elsewhere.cert_pem,
+                elsewhere.key_pem.as_bytes(),
+                &names(),
+                &roots,
+                now()
+            )
+            .is_err());
+        assert_eq!(
+            certs.install_own(
+                &own.cert_pem,
+                own.key_pem.as_bytes(),
+                &names(),
+                &roots,
+                now()
+            ),
+            Ok(true)
+        );
+        // an older certificate of the same key put back: the newer one stays
+        let older = {
+            let key = rcgen::KeyPair::from_pem(&own.key_pem).unwrap();
+            let sans = names();
+            let mut p = rcgen::CertificateParams::new(sans).unwrap();
+            p.not_after = rcgen::date_time_ymd(2040, 1, 1);
+            p.signed_by(&key, &ca.issuer).unwrap().pem()
+        };
+        let served = certs.own().unwrap().not_after;
+        let put_back = certs.install_own(&older, own.key_pem.as_bytes(), &names(), &roots, now());
+        assert!(put_back.is_err(), "{put_back:?}");
+        assert_eq!(certs.own().unwrap().not_after, served);
+        assert!(certs.status(now())["own"]["refused"].is_string());
     }
 
     #[test]

@@ -208,7 +208,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
 pub const TEMPLATES: [(&str, &str, &str); 6] = [
     ("trial", "hetzner.yaml", "robot_user: \"\"\nrobot_password: \"\"\ncloud_token: \"\"\ndns_token: \"\"\nfailover_zone_id: \"\"   # D36: the failover domain's zone at Hetzner DNS\n"),
     ("trial", "cloudflare.yaml", "token: \"\"\naccount_id: \"\"\nzone_id: \"\"\n"),
-    ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\ncash_key: \"\"   # cash by post: the activation codes' MAC key (CONTRACT cash v1)\ncash_mail_to: ''   # cash by post: the operator's postal address, JSON in single quotes: {\"name\": .., \"lines\": [..]}, no hash sign\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\n"),
+    ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\ncash_key: \"\"   # cash by post: the activation codes' MAC key (CONTRACT cash v1)\ncash_mail_to: ''   # cash by post: the operator's postal address, JSON in single quotes: {\"name\": .., \"lines\": [..]}, no hash sign\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\nacme_account_key: \"\"   # the nodes' certificates: the ACME account key (azctl cert setup stores it)\nchallenge_zone_token: \"\"   # Cloudflare token with DNS edit on the challenge zone only\n"),
     ("trial", "discord.yaml", "webhook: \"\"\n"),
     ("trial", "watcher.yaml", "control_url: \"\"\ncontrol_token: \"\"   # azctl jwt --rw --expires 90d\ndiscord_webhook: \"\"\nalert_webhook: \"\"   # the second channel: a plain JSON webhook (ntfy, a Matrix hook, a mail relay)\nalert_second: \"fallback\"   # fallback: the second channels only when Discord did not take a notice; always\nalert_mail_from: \"\"\nalert_mail_to: \"\"   # e-mail through Cloudflare's send_email binding ALERT_MAIL (wrangler.toml)\nhealthchecks_ping: \"\"   # the dead-man switch; give healthchecks.io an e-mail integration too\n"),
     ("trial", "release.yaml", "r2_access_key: \"\"\nr2_secret_key: \"\"\nr2_endpoint: \"\"\nsigning_key: \"\"   # the CI key's copy for `release sign --offline` (D60)\n"),
@@ -466,6 +466,10 @@ pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[
     ("turso_api_token", "TURSO_API_TOKEN"),
     ("turso_org", "TURSO_ORG"),
     ("turso_database", "TURSO_DATABASE"),
+    // the nodes' certificates (azlin_token::renew): the ACME account key `azctl cert setup`
+    // stores here, and a Cloudflare token with DNS edit on the challenge zone only
+    ("acme_account_key", "ACME_ACCOUNT_KEY"),
+    ("challenge_zone_token", "CHALLENGE_ZONE_TOKEN"),
 ];
 
 /// The watcher Worker's secrets: `(key in <env>/watcher.yaml, Worker secret)`. Every one is a
@@ -1696,6 +1700,35 @@ mod tests {
                     assert!(!set.contains(*var), "{worker}: {var} is a [vars] entry");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_token_server_gets_the_acme_account_key_and_the_challenge_zone_token_as_secrets() {
+        for (key, var) in [
+            ("acme_account_key", "ACME_ACCOUNT_KEY"),
+            ("challenge_zone_token", "CHALLENGE_ZONE_TOKEN"),
+        ] {
+            assert!(
+                TOKEN_SERVER_SECRETS.contains(&(key, var)),
+                "{key} -> {var}: {TOKEN_SERVER_SECRETS:?}"
+            );
+            let template = TEMPLATES
+                .iter()
+                .find(|(_, f, _)| *f == "token-server.yaml")
+                .map(|(_, _, t)| *t)
+                .unwrap_or_default();
+            assert!(template.contains(&format!("{key}:")), "{template}");
+        }
+        // the zone's name and id are no secrets: vars, in every environment
+        let (top, _) = worker_vars("token");
+        for v in [
+            "CHALLENGE_ZONE",
+            "CHALLENGE_ZONE_ID",
+            "ACME_DIRECTORY",
+            "CHALLENGE_DNS_API",
+        ] {
+            assert!(top.contains(v), "{v}: {top:?}");
         }
     }
 

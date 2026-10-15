@@ -348,6 +348,30 @@ pub const CATALOGUE: &[Scenario] = &[
         needs_proxy: false,
         quick: true,
     },
+    Scenario {
+        name: "tls-renewal",
+        about: "every node asks for its own certificate with a signed CSR, the token server orders it from the mock CA, the node serves it; a certificate two thirds through its life is renewed",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "tls-ca-down",
+        about: "the ACME CA answers 503: twelve tries fail the order once and loudly, the node keeps its certificate, the next order renews",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "tls-bad-challenge",
+        about: "the challenge zone holds the wrong TXT value: the order fails with what the CA saw, no record is left, the next order renews",
+        needs_proxy: false,
+        quick: false,
+    },
+    Scenario {
+        name: "tls-bad-csr",
+        about: "a request row another key signed: refused before the CA hears of it, said once, the node's certificate untouched",
+        needs_proxy: false,
+        quick: false,
+    },
 ];
 
 pub fn list() {
@@ -3091,6 +3115,10 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             compaction(cx, &mut suite).await;
         }
         "datacenter-loss" => datacenter_loss(cx, &mut suite).await,
+        "tls-renewal" => super::chaos_tls::renewal(cx, &mut suite).await,
+        "tls-ca-down" => super::chaos_tls::ca_down(cx, &mut suite).await,
+        "tls-bad-challenge" => super::chaos_tls::bad_challenge(cx, &mut suite).await,
+        "tls-bad-csr" => super::chaos_tls::bad_csr(cx, &mut suite).await,
         "burnin-gate" => burnin_gate(cx, &mut suite, m).await,
         other => {
             suite

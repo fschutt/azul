@@ -12,6 +12,8 @@ npx wrangler secret put ISSUER_KEYS      # azctl token keys --file <keys.json> -
 npx wrangler secret put WEBHOOK_SECRET   # the payment provider's endpoint secret (token-webhook-secret)
 npx wrangler secret put CASH_KEY         # cash by post: the activation codes' MAC key (random, kept)
 npx wrangler secret put CASH_MAIL_TO     # cash by post: {"name": "...", "lines": ["...", "..."]}
+npx wrangler secret put ACME_ACCOUNT_KEY # the nodes' certificates: the ACME account key (azctl cert setup)
+npx wrangler secret put CHALLENGE_ZONE_TOKEN  # Cloudflare token, DNS edit on the challenge zone only
 npx wrangler deploy --env trial
 ```
 
@@ -30,3 +32,17 @@ it only seals the next block-secret epoch ahead.
 `iso-release.yml` deploys it with `CLOUDFLARE_API_TOKEN` from the `release` environment after the
 release is published; `azctl test e2e --processes` tests the identical code natively. The Worker
 build is checked on every push (`cargo check --target wasm32-unknown-unknown` in `iso.yml`).
+
+## The nodes' certificates
+
+The cron renews every node's certificate (`azlin_token::renew`): each node publishes a CSR in
+`tls_requests`, signed with its node key; the Worker checks it against the signed `nodes` row and
+the node's names (`n<id>.<d>`, `b<id>.<d>` for every domain of the signed `node_config`
+`tls_domains`), orders it from Let's Encrypt one ACME step per tick (`acme_orders`) and writes the
+chain into `tls_node_certs`. The DNS-01 TXT records go into the challenge zone, which every
+`_acme-challenge.<name>` points into with a CNAME; the token can edit nothing else. The account key
+signs through WebCrypto. Settings: the secrets `ACME_ACCOUNT_KEY` (base64 PKCS#8, the keychain's
+`<env>/acme-account`, which `azctl cert setup` stores in `<env>/token-server.acme_account_key`)
+and `CHALLENGE_ZONE_TOKEN`, the vars `CHALLENGE_ZONE` and `CHALLENGE_ZONE_ID` (wrangler.toml), and
+for tests `ACME_DIRECTORY` and `CHALLENGE_DNS_API` (the local stack's mock CA). `azctl cert setup`
+prints the DNS records and checks them before it switches the renewal on.

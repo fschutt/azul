@@ -1,7 +1,9 @@
 //! `azctl test ...` (§16.2): every suite is a list of named checks with evidence, printed as one screen,
 //! and the exit code is non-zero on any failure. CI and the Mac run the same commands.
 
+pub mod acme_mock;
 pub mod chaos;
+pub mod chaos_tls;
 pub mod chaos_v1;
 pub mod cli;
 pub mod cli_dev;

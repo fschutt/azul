@@ -40,6 +40,23 @@ pub struct Opts {
     pub map_keys: Vec<String>,
     /// `--cluster`: the cluster whose signed map sizes the capacity gate (the Worker's `CLUSTER`).
     pub cluster: String,
+    /// `--acme-account-key`: a file or the value, the ACME account key (base64 PKCS#8, the
+    /// keychain's `<env>/acme-account`, the Worker's `ACME_ACCOUNT_KEY`). With the challenge zone
+    /// below, the cron renews the nodes' certificates ([`renewer`]).
+    pub acme_account_key: Option<String>,
+    /// `--acme-directory`: the CA (default Let's Encrypt; the mock's in the local stack).
+    pub acme_directory: Option<String>,
+    /// `--challenge-api`: the DNS API the TXT records go through (default Cloudflare's).
+    pub challenge_api: Option<String>,
+    /// `--challenge-zone`, `--challenge-zone-id`: the zone the `_acme-challenge` CNAMEs point
+    /// into (the Worker's `CHALLENGE_ZONE`, `CHALLENGE_ZONE_ID`).
+    pub challenge_zone: Option<String>,
+    pub challenge_zone_id: Option<String>,
+    /// `--challenge-token`: a file or the value, a token with DNS edit on that zone only.
+    pub challenge_token: Option<String>,
+    /// `--acme-wait-secs`: the DNS wait and the poll interval of an order (default the cron's);
+    /// the local stack's mock CA answers at once.
+    pub acme_wait_secs: Option<i64>,
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Opts> {
@@ -58,6 +75,13 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         cash_mail_to: None,
         map_keys: Vec::new(),
         cluster: String::new(),
+        acme_account_key: None,
+        acme_directory: None,
+        challenge_api: None,
+        challenge_zone: None,
+        challenge_zone_id: None,
+        challenge_token: None,
+        acme_wait_secs: None,
     };
     let mut i = 0;
     let mut master_set = false;
@@ -140,6 +164,38 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 o.cluster = next()?;
                 i += 1;
             }
+            "--acme-account-key" => {
+                o.acme_account_key = Some(file_or_value(&next()?)).filter(|s| !s.is_empty());
+                i += 1;
+            }
+            "--acme-directory" => {
+                o.acme_directory = Some(next()?).filter(|s| !s.is_empty());
+                i += 1;
+            }
+            "--challenge-api" => {
+                o.challenge_api = Some(next()?).filter(|s| !s.is_empty());
+                i += 1;
+            }
+            "--challenge-zone" => {
+                o.challenge_zone = Some(next()?).filter(|s| !s.is_empty());
+                i += 1;
+            }
+            "--challenge-zone-id" => {
+                o.challenge_zone_id = Some(next()?).filter(|s| !s.is_empty());
+                i += 1;
+            }
+            "--challenge-token" => {
+                o.challenge_token = Some(file_or_value(&next()?)).filter(|s| !s.is_empty());
+                i += 1;
+            }
+            "--acme-wait-secs" => {
+                let v = next()?;
+                o.acme_wait_secs = Some(
+                    v.parse()
+                        .map_err(|_| anyhow::anyhow!("--acme-wait-secs: not a number: {v}"))?,
+                );
+                i += 1;
+            }
             "--dev" => o.dev = true,
             "--long-lived" => o.long_lived = true,
             other => anyhow::bail!("unknown argument {other}"),
@@ -156,6 +212,59 @@ fn file_or_value(v: &str) -> String {
     std::fs::read_to_string(v)
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| v.trim().to_string())
+}
+
+/// The renewal of the nodes' certificates (`azlin_token::renew`) from the switches: none when
+/// none of them is given, an error when only some are (a server that silently renews nothing is
+/// worse than one that does not start).
+fn renewer(o: &Opts) -> anyhow::Result<Option<azlin_token::renew::Renewer>> {
+    let parts = [
+        ("--acme-account-key", o.acme_account_key.as_ref()),
+        ("--challenge-zone", o.challenge_zone.as_ref()),
+        ("--challenge-zone-id", o.challenge_zone_id.as_ref()),
+        ("--challenge-token", o.challenge_token.as_ref()),
+    ];
+    let missing: Vec<&str> = parts
+        .iter()
+        .filter(|(_, v)| v.is_none())
+        .map(|(n, _)| *n)
+        .collect();
+    if missing.len() == parts.len() {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        missing.is_empty(),
+        "the certificate renewal needs {} too",
+        missing.join(", ")
+    );
+    let pkcs8 = azlin_proto::b64_decode(o.acme_account_key.as_deref().unwrap_or(""))
+        .ok_or_else(|| anyhow::anyhow!("--acme-account-key: not base64 PKCS#8"))?;
+    let key = crate::ctl::acme::AccountKey::from_pkcs8(&pkcs8)?;
+    Ok(Some(azlin_token::renew::Renewer {
+        http: Box::new(crate::ctl::acme::LiveHttp(
+            crate::ctl::testing::http_client(),
+        )),
+        key: Box::new(key),
+        directory: o
+            .acme_directory
+            .clone()
+            .unwrap_or_else(|| azlin_proto::acme::LETS_ENCRYPT.to_string()),
+        dns_api: o
+            .challenge_api
+            .clone()
+            .unwrap_or_else(|| azlin_proto::acme::CLOUDFLARE_API.to_string()),
+        zone_id: o.challenge_zone_id.clone().unwrap_or_default(),
+        zone_name: o.challenge_zone.clone().unwrap_or_default(),
+        zone_token: o.challenge_token.clone().unwrap_or_default(),
+        timing: match o.acme_wait_secs {
+            Some(secs) => azlin_proto::acme::order::Timing {
+                dns_wait: secs,
+                poll: secs,
+                ..azlin_proto::acme::order::Timing::CRON
+            },
+            None => azlin_proto::acme::order::Timing::CRON,
+        },
+    }))
 }
 
 /// The public base URL the server writes into `pay_url` and a drive's `account_url`: `--base-url`,
@@ -202,7 +311,15 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     if prices.map_keys.is_empty() && !o.dev {
         log::warn!("no --map-key: no price ladder counts, nothing is sold");
     }
-    let service = Arc::new(Service::new(db, config).with_prices(prices));
+    let renewal = renewer(&o)?;
+    if renewal.is_none() {
+        log::info!("no --acme-account-key and challenge zone: the nodes' certificates are not renewed here");
+    }
+    let service = Arc::new(
+        Service::new(db, config)
+            .with_prices(prices)
+            .with_renewer(renewal),
+    );
     service
         .ensure_schema()
         .await
@@ -440,6 +557,64 @@ mod tests {
         std::fs::write(&f, "whsec_file\n").expect("write");
         let o = parse(&args(&["--webhook-secret", f.to_str().expect("utf-8")])).expect("parses");
         assert_eq!(o.webhook_secret.as_deref(), Some("whsec_file"), "trimmed");
+    }
+
+    #[test]
+    fn the_certificate_renewal_needs_the_account_key_and_the_challenge_zone() {
+        let o = parse(&args(&[])).expect("parses");
+        assert!(
+            renewer(&o).expect("no error").is_none(),
+            "nothing given: off"
+        );
+        let key = super::super::ctl::acme::AccountKey::generate().expect("key");
+        let dir = tempfile::tempdir().expect("tmp");
+        let f = dir.path().join("acme-account");
+        std::fs::write(&f, azlin_proto::b64(key.pkcs8())).expect("write");
+        let full = args(&[
+            "--acme-account-key",
+            f.to_str().expect("utf-8"),
+            "--acme-directory",
+            "http://127.0.0.1:8785/acme/directory",
+            "--challenge-api",
+            "http://127.0.0.1:8785/client/v4",
+            "--challenge-zone",
+            "acme.azlin.test",
+            "--challenge-zone-id",
+            "local",
+            "--challenge-token",
+            "zone-token",
+        ]);
+        let o = parse(&full).expect("parses");
+        let r = renewer(&o).expect("no error").expect("on");
+        assert_eq!(r.directory, "http://127.0.0.1:8785/acme/directory");
+        assert_eq!(r.dns_api, "http://127.0.0.1:8785/client/v4");
+        assert_eq!(
+            (r.zone_name.as_str(), r.zone_id.as_str()),
+            ("acme.azlin.test", "local")
+        );
+        assert_eq!(r.zone_token, "zone-token");
+        assert_eq!(r.key.jwk(), azlin_proto::acme::Es256::jwk(&key));
+        assert_eq!(
+            r.timing,
+            azlin_proto::acme::order::Timing::CRON,
+            "the cron's patience unless told"
+        );
+        let mut quick = full.clone();
+        quick.extend(["--acme-wait-secs".to_string(), "2".to_string()]);
+        let r = renewer(&parse(&quick).expect("parses"))
+            .expect("no error")
+            .expect("on");
+        assert_eq!(
+            (r.timing.dns_wait, r.timing.poll),
+            (2, 2),
+            "the local stack's mock CA answers at once"
+        );
+        // a part missing is an error, not a server that silently renews nothing
+        let partial = args(&["--acme-account-key", f.to_str().expect("utf-8")]);
+        let err = renewer(&parse(&partial).expect("parses"))
+            .err()
+            .expect("refused");
+        assert!(err.to_string().contains("--challenge-zone"), "{err}");
     }
 
     #[test]

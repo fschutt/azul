@@ -444,14 +444,14 @@ pub(crate) async fn verified_block<H: HttpPost>(
     Ok(b)
 }
 
-/// The failover domain (D36, §7.12) the refresh names: node config `failover_domain`, signed by a
-/// master this server holds once generations exist (a Turso writer cannot send clients to a domain
-/// of its own); empty, missing or not a domain: off.
-pub async fn failover_domain<H: HttpPost>(
+/// A `node_config` value: none when the row is missing (or the table, before `schema apply`),
+/// and once generations exist none unless a generation that counts signed it, so a Turso writer
+/// cannot set a knob the server acts on.
+pub async fn signed_config<H: HttpPost>(
     svc: &Service<H>,
+    key: &str,
     signers: Option<&[MasterKey]>,
 ) -> Result<Option<String>, Response> {
-    let key = azlin_proto::control::FAILOVER_DOMAIN_KEY;
     let rows = match svc
         .db
         .query(
@@ -461,7 +461,6 @@ pub async fn failover_domain<H: HttpPost>(
         .await
     {
         Ok(rows) => rows,
-        // a database before `schema apply` made the table: off
         Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such") => {
             return Ok(None)
         }
@@ -470,24 +469,34 @@ pub async fn failover_domain<H: HttpPost>(
     let Some(r) = rows.first() else {
         return Ok(None);
     };
-    let value = r
-        .str("value")
-        .trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if value.is_empty() || !azlin_proto::control::valid_domain(&value) {
-        return Ok(None);
-    }
-    // once generations exist, only a row a generation that counts signed (RCONTROL17 RC3, RC22)
+    let value = r.str("value");
     if let Some(masters) = signers {
         let sig = rows::row_sig(r);
-        let msg = rowsig::config_msg(key, &r.str("value"), sig.version);
+        let msg = rowsig::config_msg(key, &value, sig.version);
         if !rowsig::signed_by_any(masters, &msg, sig.sig.as_deref()) {
             crate::log_err(&format!(
                 "node_config {key} is not signed by a master this server holds: ignored"
             ));
             return Ok(None);
         }
+    }
+    Ok(Some(value))
+}
+
+/// The failover domain (D36, §7.12) the refresh names: node config `failover_domain`, signed by a
+/// master this server holds once generations exist (a Turso writer cannot send clients to a domain
+/// of its own); empty, missing or not a domain: off.
+pub async fn failover_domain<H: HttpPost>(
+    svc: &Service<H>,
+    signers: Option<&[MasterKey]>,
+) -> Result<Option<String>, Response> {
+    let key = azlin_proto::control::FAILOVER_DOMAIN_KEY;
+    let Some(value) = signed_config(svc, key, signers).await? else {
+        return Ok(None);
+    };
+    let value = value.trim().trim_end_matches('.').to_ascii_lowercase();
+    if value.is_empty() || !azlin_proto::control::valid_domain(&value) {
+        return Ok(None);
     }
     Ok(Some(value))
 }
