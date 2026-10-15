@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use azlin_proto::acme::mock::MockCa;
 use azlin_proto::acme::node::TlsRequest;
-use azlin_proto::acme::order::Phase;
+use azlin_proto::acme::order::{Phase, Timing};
 use azlin_proto::acme::{AcmeHttp, BoxFut, Es256, HttpRequest, Reply};
 use azlin_proto::control::{Block, Node};
 use azlin_proto::keys::Seed;
@@ -285,6 +285,7 @@ fn renewer(ca: &Arc<MockCa>) -> Renewer {
         zone_id: "z1".into(),
         zone_name: ZONE.into(),
         zone_token: "zone-token".into(),
+        timing: Timing::CRON,
     }
 }
 

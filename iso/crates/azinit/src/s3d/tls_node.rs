@@ -122,6 +122,16 @@ pub fn needs_publish(
     }
 }
 
+/// Whether to look for the certificate now: at the first poll, at every poll while the node has
+/// no certificate of its own, else every [`FETCH_SECS`].
+pub fn fetch_due(fetched_at: Option<i64>, has_own: bool, now: i64) -> bool {
+    match fetched_at {
+        None => true,
+        Some(_) if !has_own => true,
+        Some(f) => now.saturating_sub(f) >= FETCH_SECS,
+    }
+}
+
 /// The node's request row, written.
 async fn publish(node: &Node, csr_pem: &str, names: &[String], at: i64) -> Result<(), String> {
     let req = TlsRequest::sign(&node.cfg.seed, node.control.node_id, csr_pem, names, at)?;
@@ -248,7 +258,7 @@ pub async fn run(node: Arc<Node>) {
                 Err(e) => say_once(&mut said, format!("tls_requests not written: {e}")),
             }
         }
-        if fetched_at.is_some_and(|f| t.saturating_sub(f) < FETCH_SECS) {
+        if !fetch_due(fetched_at, node.tls.own().is_some(), t) {
             continue;
         }
         fetched_at = Some(t);

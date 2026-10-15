@@ -54,6 +54,9 @@ pub struct Opts {
     pub challenge_zone_id: Option<String>,
     /// `--challenge-token`: a file or the value, a token with DNS edit on that zone only.
     pub challenge_token: Option<String>,
+    /// `--acme-wait-secs`: the DNS wait and the poll interval of an order (default the cron's);
+    /// the local stack's mock CA answers at once.
+    pub acme_wait_secs: Option<i64>,
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Opts> {
@@ -78,6 +81,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         challenge_zone: None,
         challenge_zone_id: None,
         challenge_token: None,
+        acme_wait_secs: None,
     };
     let mut i = 0;
     let mut master_set = false;
@@ -184,6 +188,14 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 o.challenge_token = Some(file_or_value(&next()?)).filter(|s| !s.is_empty());
                 i += 1;
             }
+            "--acme-wait-secs" => {
+                let v = next()?;
+                o.acme_wait_secs = Some(
+                    v.parse()
+                        .map_err(|_| anyhow::anyhow!("--acme-wait-secs: not a number: {v}"))?,
+                );
+                i += 1;
+            }
             "--dev" => o.dev = true,
             "--long-lived" => o.long_lived = true,
             other => anyhow::bail!("unknown argument {other}"),
@@ -244,6 +256,14 @@ fn renewer(o: &Opts) -> anyhow::Result<Option<azlin_token::renew::Renewer>> {
         zone_id: o.challenge_zone_id.clone().unwrap_or_default(),
         zone_name: o.challenge_zone.clone().unwrap_or_default(),
         zone_token: o.challenge_token.clone().unwrap_or_default(),
+        timing: match o.acme_wait_secs {
+            Some(secs) => azlin_proto::acme::order::Timing {
+                dns_wait: secs,
+                poll: secs,
+                ..azlin_proto::acme::order::Timing::CRON
+            },
+            None => azlin_proto::acme::order::Timing::CRON,
+        },
     }))
 }
 

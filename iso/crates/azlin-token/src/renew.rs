@@ -57,6 +57,9 @@ pub struct Renewer {
     pub zone_name: String,
     /// A token with DNS edit on the challenge zone only (`CHALLENGE_ZONE_TOKEN`).
     pub zone_token: String,
+    /// How long an order waits between its steps ([`Timing::CRON`]; shorter against the local
+    /// stack's mock CA).
+    pub timing: Timing,
 }
 
 /// A node's `tls_node_certs` row as the plan needs it.
@@ -448,7 +451,7 @@ async fn run<H: HttpPost>(
         key: r.key.as_ref(),
         dns: &dns,
         csr_der: &w.csr.der,
-        timing: Timing::CRON,
+        timing: r.timing,
     };
     let carried = order.and_then(|o| {
         serde_json::from_str::<OrderState>(&o.state)

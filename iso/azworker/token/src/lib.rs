@@ -224,6 +224,7 @@ fn renewer(env: &Env) -> Option<Renewer> {
         zone_id,
         zone_name,
         zone_token,
+        timing: azlin_proto::acme::order::Timing::CRON,
     })
 }
 
