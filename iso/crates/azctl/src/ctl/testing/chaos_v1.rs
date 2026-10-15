@@ -3699,6 +3699,44 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
             },
         )
         .await;
+    // the node only advises; the liveness overlay is to act on the advice by itself, and where
+    // it does not the scenario drains the disk as the operator would, to test the rest
+    let mut draining = false;
+    suite
+        .run(&format!("{label}'s drain starts by itself"), || async {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            loop {
+                let state = r.status().await.disk(&label).map(|d| d.state.clone());
+                if state.as_deref() == Some("draining") {
+                    draining = true;
+                    return Ok("draining".to_string());
+                }
+                if Instant::now() > deadline {
+                    return Err(format!(
+                        "still {state:?} after 120 s: nothing acts on the advice"
+                    ));
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        })
+        .await;
+    if !draining {
+        suite
+            .run(
+                &format!("the operator drains {label} as advised"),
+                || async {
+                    let id = r
+                        .status()
+                        .await
+                        .disk(&label)
+                        .and_then(|d| d.id)
+                        .ok_or_else(|| format!("{label} has no map id"))?;
+                    azctl(&["disk", "state", &id.to_string(), "draining"]).await?;
+                    apply().await.map(|_| "applied".to_string())
+                },
+            )
+            .await;
+    }
     suite
         .run(
             &format!("{label} is drained while it serves: its live shards count down to 0"),
