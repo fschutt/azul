@@ -172,6 +172,47 @@ fn ram_bytes() -> u64 {
         .unwrap_or(0)
 }
 
+/// The data disk mounted at `dir` (labelled `label`) as an inventory disk, and its serial. A
+/// process-mode directory stands in for a disk: its path is its serial. None when no block
+/// device is found behind the directory (logged).
+pub(crate) fn data_disk(
+    seed: &azlin_proto::keys::Seed,
+    dir: &Path,
+    label: &str,
+    process_mode: bool,
+) -> Option<(InvDisk, Option<String>)> {
+    if process_mode {
+        let serial = dir.display().to_string();
+        let tag = disk_tag(seed, &serial);
+        let (_, total) = super::store::fs_usage(dir);
+        let disk = InvDisk {
+            tag,
+            dev: label.to_string(),
+            model: "process-mode directory".into(),
+            firmware: String::new(),
+            size_bytes: total,
+            rotational: false,
+            zoned: "none".into(),
+            transport: "dir".into(),
+            raid_virtual: false,
+            trim: None,
+            smart: None,
+            role: DiskRole::Data,
+        };
+        return Some((disk, Some(serial)));
+    }
+    #[cfg(target_os = "linux")]
+    let dev = super::smart::device_for_mount(dir);
+    #[cfg(not(target_os = "linux"))]
+    let dev: Option<std::path::PathBuf> = None;
+    let Some(name) = dev.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+    else {
+        log::warn!(target: "azlin::inventory", "{}: no block device found behind it", dir.display());
+        return None;
+    };
+    Some(block_disk(seed, &name, DiskRole::Data, Some(dir)))
+}
+
 /// What the node finds now, and the serials by tag.
 pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     let seed = &node.cfg.seed;
@@ -180,42 +221,15 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     let mut serials = BTreeMap::new();
     let mut data_devs: Vec<String> = Vec::new();
     for d in node.store.disks() {
-        if process_mode {
-            // a directory stands in for a disk: its path is its serial
-            let serial = d.dir.display().to_string();
-            let tag = disk_tag(seed, &serial);
-            let (_, total) = d.usage();
-            serials.insert(tag.clone(), serial);
-            disks.push(InvDisk {
-                tag,
-                dev: d.label.clone(),
-                model: "process-mode directory".into(),
-                firmware: String::new(),
-                size_bytes: total,
-                rotational: false,
-                zoned: "none".into(),
-                transport: "dir".into(),
-                raid_virtual: false,
-                trim: None,
-                smart: None,
-                role: DiskRole::Data,
-            });
-            continue;
-        }
-        #[cfg(target_os = "linux")]
-        let dev = super::smart::device_for_mount(&d.dir);
-        #[cfg(not(target_os = "linux"))]
-        let dev: Option<std::path::PathBuf> = None;
-        let Some(name) = dev.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        else {
-            log::warn!(target: "azlin::inventory", "{}: no block device found behind it", d.dir.display());
+        let Some((disk, serial)) = data_disk(seed, &d.dir, &d.label, process_mode) else {
             continue;
         };
-        let (disk, serial) = block_disk(seed, &name, DiskRole::Data, Some(&d.dir));
         if let Some(s) = serial {
             serials.insert(disk.tag.clone(), s);
         }
-        data_devs.push(name);
+        if !process_mode {
+            data_devs.push(disk.dev.clone());
+        }
         disks.push(disk);
     }
     if !process_mode {

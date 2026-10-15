@@ -8,6 +8,7 @@ pub mod coldexport;
 pub mod compaction;
 pub mod control;
 pub mod datapath;
+pub mod disklife;
 pub mod disks;
 pub mod ec;
 pub mod health;
