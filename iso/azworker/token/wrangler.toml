@@ -18,6 +18,10 @@ command = "cargo install -q worker-build --version 0.8.7 --locked && worker-buil
 # MAP_KEYS: the operator's map key anchors (`azctl map key show`, comma-separated `g<N>:<base64>`),
 # public like node.toml's: only the price ladders and the cluster map that key signed count, and
 # with none set a production Worker sells nothing. CLUSTER: the map whose capacity it sells against.
+# The nodes' certificates (azlin_token::renew): CHALLENGE_ZONE and CHALLENGE_ZONE_ID name the
+# Cloudflare zone the _acme-challenge CNAMEs point into (`azctl cert setup` checks them);
+# ACME_DIRECTORY and CHALLENGE_DNS_API empty mean Let's Encrypt and Cloudflare. The two secrets
+# are ACME_ACCOUNT_KEY and CHALLENGE_ZONE_TOKEN; with any of the four missing nothing is ordered.
 [vars]
 BASE_URL = "https://token.azlin.io"
 DEV = "0"
@@ -25,6 +29,10 @@ LONG_LIVED = "0"
 ISSUER_YEAR = "0"
 MAP_KEYS = ""
 CLUSTER = "eu1"
+ACME_DIRECTORY = ""
+CHALLENGE_DNS_API = ""
+CHALLENGE_ZONE = ""
+CHALLENGE_ZONE_ID = ""
 
 [triggers]
 # the periodic work of `Service::tick` (delayed approvals, lockdowns past 48 h)
@@ -32,12 +40,12 @@ crons = ["*/5 * * * *"]
 
 [env.trial]
 name = "azlin-token-trial"
-vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1" }
+vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "" }
 routes = [{ pattern = "token-trial.azlin.io", custom_domain = true }]
 
 [env.live]
 name = "azlin-token"
-vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1" }
+vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "" }
 routes = [{ pattern = "token.azlin.io", custom_domain = true }]
 
 # The fully local stack (iso/docs/GETTING-STARTED.md): `npx wrangler dev --env local --port 8081`,
@@ -46,7 +54,9 @@ routes = [{ pattern = "token.azlin.io", custom_domain = true }]
 # CONTROL_URL=http://127.0.0.1:8080 (the dev sqld), CONTROL_TOKEN=<iso/dev/state/admin.jwt>,
 # TOKEN_MASTER=<iso/dev/state/token-master>, ISSUER_KEYS=<the JSON of `azctl token keys --file
 # <state>/issuer-keys.json --year <this year>`, one "<tier>/<year>" key per tier>,
-# WEBHOOK_SECRET=<iso/dev/state/token-webhook-secret>.
+# WEBHOOK_SECRET=<iso/dev/state/token-webhook-secret>, and for the nodes' certificates against the
+# mock CA (`azctl dev acme`): ACME_ACCOUNT_KEY=<iso/dev/state/acme-account>,
+# CHALLENGE_ZONE_TOKEN=<iso/dev/state/acme-zone-token>.
 [env.local]
 name = "azlin-token-local"
-vars = { BASE_URL = "http://127.0.0.1:8081", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1" }
+vars = { BASE_URL = "http://127.0.0.1:8081", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "http://127.0.0.1:8785/acme/directory", CHALLENGE_DNS_API = "http://127.0.0.1:8785/client/v4", CHALLENGE_ZONE = "acme.azlin.test", CHALLENGE_ZONE_ID = "local" }

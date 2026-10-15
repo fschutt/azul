@@ -17,6 +17,8 @@ worker-macros = "0.8"
 serde_json = "1"
 js-sys = "0.3"
 wasm-bindgen = "0.2"
+# awaiting WebCrypto's promises (the account key signs there); already in Cargo.lock through worker
+wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
 base64 = "0.22"
 
