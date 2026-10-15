@@ -2416,6 +2416,24 @@ enum MetaDamage {
 
 async fn meta_damage(r: &Run<'_>, suite: &mut Suite, how: MetaDamage) {
     let objs = seed_step(r, suite, 30, 64 * 1024).await;
+    if how == MetaDamage::Snapshot {
+        // the node snapshots its metadata once an hour; a fresh stack has none to damage yet
+        suite
+            .run("take a metadata snapshot now", || async {
+                r.admin("/admin/snapshot", json!({})).await?;
+                let deadline = Instant::now() + Duration::from_secs(60);
+                loop {
+                    if r.status().await.meta.snapshots.current.is_some() {
+                        return Ok("taken".to_string());
+                    }
+                    if Instant::now() > deadline {
+                        return Err("no snapshot 60 s after asking".to_string());
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            })
+            .await;
+    }
     let meta = r.status().await.meta;
     let started = Instant::now();
     if meta.primary.is_empty() {
