@@ -135,11 +135,12 @@ pub struct Fx {
 }
 
 impl Fx {
-    /// `eur_cents` in `currency`'s major units, if the rate is known (EUR always is).
+    /// `eur_cents` in `currency`'s major units, if the rate is known (EUR always is, and nothing
+    /// is nothing in every currency).
     #[must_use]
     pub fn convert(&self, eur_cents: Cents, currency: &str) -> Option<f64> {
         let eur = eur_cents as f64 / 100.0;
-        if currency.eq_ignore_ascii_case("EUR") {
+        if eur_cents == 0 || currency.eq_ignore_ascii_case("EUR") {
             return Some(eur);
         }
         self.per_eur.get(currency).map(|r| eur * r)
