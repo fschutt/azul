@@ -350,9 +350,149 @@ fn read_needle(
 /// The job's blocking part: window after window until every volume up to `stop_at` is
 /// rewritten or the job is aborted.
 pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
-        let _ = (w, f);
-    Ok(Status::Done)
+    let icfg = IndexConfig {
+        ram_cached: false,
+        ..w.cfg.index
+    };
+    let (mut ix, rebuilt) = Index::open(&w.index_path, icfg).map_err(|e| e.to_string())?;
+    if rebuilt {
+        return Err("the disk's index is missing; it is rebuilt when the disk is back".into());
     }
+    settle(w, &mut ix, f).map_err(|e| format!("finishing the last window: {e}"))?;
+    let mut next = volume_numbers(&w.shard_dir)
+        .map_err(|e| e.to_string())?
+        .last()
+        .map_or(1, |n| n.saturating_add(1));
+    loop {
+        if w.job.abort.load(Ordering::Relaxed) {
+            return Ok(Status::Aborted);
+        }
+        let old: Vec<VolumeRow> = ix
+            .volumes()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|v| v.sealed && v.id <= f.stop_at)
+            .collect();
+        let Some(first) = old.first() else {
+            return Ok(Status::Done);
+        };
+        // the oldest volumes whose live shards fit, at least one
+        let room = free_bytes(&w.shard_dir)
+            .saturating_sub(RESERVE_VOLUMES.saturating_mul(w.cfg.volume_bytes))
+            .min(WINDOW_BYTES);
+        if first.live > room {
+            return Err(format!(
+                "no room: volume {} holds {} live bytes, {room} are free",
+                first.id, first.live
+            ));
+        }
+        let mut items: Vec<Item> = Vec::new();
+        let mut bad: Vec<(ShardKey, [u8; 32])> = Vec::new();
+        let (mut lo, mut hi, mut bytes) = (first.id, first.id, 0u64);
+        for v in &old {
+            if v.id != first.id
+                && (bytes.saturating_add(v.live) > room || items.len() >= WINDOW_SHARDS)
+            {
+                break;
+            }
+            live_items(&ix, &w.shard_dir, v.id, &mut items, &mut bad).map_err(|e| e.to_string())?;
+            bytes = bytes.saturating_add(v.live);
+            lo = lo.min(v.id);
+            hi = v.id;
+        }
+        // live rows whose needles the scans could not reach are as good as missing
+        f.bad = f.bad.saturating_add(bad.len() as u64);
+        f.window = Some(Window {
+            lo,
+            hi,
+            fresh: Vec::new(),
+            relocated: false,
+        });
+        save(&w.shard_dir, f).map_err(|e| e.to_string())?;
+        // group order, and the old order within a group
+        items.sort_by_key(|it| (it.key.pg, it.volume, it.offset));
+        let mut files: HashMap<u32, File> = HashMap::new();
+        let mut cur: Option<Volume> = None;
+        let mut done: Vec<Volume> = Vec::new();
+        let mut moved: Vec<Moved> = Vec::new();
+        let mut live_in: HashMap<u32, u64> = HashMap::new();
+        for it in &items {
+            if w.job.abort.load(Ordering::Relaxed) {
+                drop(cur);
+                let fresh: Vec<u32> = f
+                    .window
+                    .as_ref()
+                    .map(|x| x.fresh.clone())
+                    .unwrap_or_default();
+                remove_volumes(&w.shard_dir, fresh).map_err(|e| e.to_string())?;
+                f.window = None;
+                save(&w.shard_dir, f).map_err(|e| e.to_string())?;
+                return Ok(Status::Aborted);
+            }
+            let read = read_needle(&mut files, &w.shard_dir, it).map_err(|e| e.to_string())?;
+            let Some((h, table, payload)) = read else {
+                bad.push((it.key, it.blake3));
+                f.bad = f.bad.saturating_add(1);
+                continue;
+            };
+            if !cur.as_ref().is_some_and(|v| v.fits(h.len)) {
+                if let Some(v) = cur.take() {
+                    done.push(v);
+                }
+                let n = next;
+                next = next.saturating_add(1);
+                if let Some(x) = f.window.as_mut() {
+                    x.fresh.push(n);
+                }
+                save(&w.shard_dir, f).map_err(|e| e.to_string())?;
+                let v = Volume::create(&w.shard_dir, n, w.cfg.volume_bytes, w.cfg.preallocate)
+                    .map_err(|e| format!("new volume {n}: {e}"))?;
+                cur = Some(v);
+            }
+            let Some(v) = cur.as_mut() else {
+                return Err("no volume to write to".into());
+            };
+            let offset = v
+                .append(&h, &table, &payload)
+                .map_err(|e| format!("v{:08x}: {e}", v.number))?;
+            moved.push(Moved {
+                key: it.key,
+                blake3: it.blake3,
+                volume: v.number,
+                offset,
+            });
+            let size = shard_needle_size(h.len);
+            *live_in.entry(v.number).or_default() += size;
+            f.verified = f.verified.saturating_add(1);
+            w.job.bytes_done.fetch_add(size, Ordering::Relaxed);
+        }
+        if let Some(v) = cur.take() {
+            done.push(v);
+        }
+        let mut fresh_rows = Vec::new();
+        for v in &done {
+            v.sync().map_err(|e| format!("v{:08x}: {e}", v.number))?;
+            fresh_rows.push(VolumeRow {
+                id: v.number,
+                bytes: v.end,
+                live: live_in.get(&v.number).copied().unwrap_or(0),
+                dead: 0,
+                sealed: true,
+            });
+        }
+        drop(done);
+        drop(files);
+        ix.relocate(&moved, &bad, &fresh_rows, lo, hi)
+            .map_err(|e| format!("the index commit of volumes {lo}..={hi}: {e}"))?;
+        if let Some(x) = f.window.as_mut() {
+            x.relocated = true;
+        }
+        save(&w.shard_dir, f).map_err(|e| e.to_string())?;
+        settle(w, &mut ix, f).map_err(|e| format!("removing volumes {lo}..={hi}: {e}"))?;
+        f.bytes_done = w.job.bytes_done.load(Ordering::Relaxed);
+        save(&w.shard_dir, f).map_err(|e| e.to_string())?;
+    }
+}
 
 impl PgEngine {
     /// The compaction of `disk` (running or the last one since start).
@@ -385,8 +525,26 @@ impl PgEngine {
         disk: DiskId,
         now: i64,
     ) -> Result<(), String> {
-        let _ = (store, map, me, disk, now);
-        Ok(())
+        if !store.has_disk(disk) {
+            return Err(format!("disk {disk} is not open on this server"));
+        }
+        if let Some(d) = self.compactions.running() {
+            return Err(format!("disk {d} is being compacted; one disk at a time"));
+        }
+        let entries = self.overlay.entries(map, me, store, now);
+        let out = liveness::out_set(entries.iter(), now);
+        let placements = Placer::with_out(map, &out)
+            .all()
+            .map_err(|e| e.to_string())?;
+        let mut away: BTreeSet<DiskId> = out.disks.clone();
+        for (s, l) in &entries {
+            if let (liveness::Subject::Disk(d), false) = (s, matches!(l, Liveness::Up)) {
+                away.insert(*d);
+            }
+        }
+        let h = self.health();
+        let age = h.survey_at.map(|t| now.saturating_sub(t));
+        may_start_maintenance(disk, &placements, &away, &h.histogram, age)
     }
 
     /// Starts the compaction of `disk` after [`PgEngine::may_compact`] allowed it.
