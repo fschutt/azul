@@ -1,8 +1,8 @@
 #![no_main]
-//! The shard RPC bodies and receipts (the repair's many-digest and peek requests too): any bytes
-//! split into a framed head and payload, decode into
-//! each request and answer, or fail, without a panic; a receipt that decodes re-encodes to the
-//! same bytes; a chunk range maps to data shards inside the chunk.
+//! The shard RPC bodies and receipts, the repair's many-digest and peek requests too: any bytes
+//! split into a framed head and payload, decode into each request and answer, or fail, without a
+//! panic; a receipt that decodes re-encodes to the same bytes; a chunk range maps to data shards
+//! inside the chunk.
 use azlin_proto::receipt::Receipt;
 use azlin_proto::rpc;
 use azlin_proto::shard::{
