@@ -178,6 +178,8 @@ pub struct NodeCert {
     pub cert_pem: String,
     /// The request's key hash: the node takes the row only for the key it holds.
     pub key_sha256: String,
+    /// The names it covers, as the request listed them: new names are a new certificate.
+    pub names: String,
     pub not_before: i64,
     pub not_after: i64,
     pub updated_at: i64,
@@ -188,12 +190,13 @@ pub fn node_cert_upsert(
     node_id: i64,
     cert_pem: &str,
     key_sha256: &str,
+    names: &str,
     not_before: i64,
     not_after: i64,
     updated_at: i64,
 ) -> Stmt {
     Stmt::new(
-        "insert into tls_node_certs(node_id, cert_pem, key_sha256, not_before, not_after, updated_at) values(?,?,?,?,?,?) on conflict(node_id) do update set cert_pem = excluded.cert_pem, key_sha256 = excluded.key_sha256, not_before = excluded.not_before, not_after = excluded.not_after, updated_at = excluded.updated_at",
-        args![node_id, cert_pem, key_sha256, not_before, not_after, updated_at],
+        "insert into tls_node_certs(node_id, cert_pem, key_sha256, names, not_before, not_after, updated_at) values(?,?,?,?,?,?,?) on conflict(node_id) do update set cert_pem = excluded.cert_pem, key_sha256 = excluded.key_sha256, names = excluded.names, not_before = excluded.not_before, not_after = excluded.not_after, updated_at = excluded.updated_at",
+        args![node_id, cert_pem, key_sha256, names, not_before, not_after, updated_at],
     )
 }

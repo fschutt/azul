@@ -56,6 +56,7 @@ fn order(key: &str, names: &str, phase: Phase, next_at: i64, updated_at: i64) ->
         attempts: 0,
         updated_at,
         error: None,
+        issued_until: None,
     }
 }
 
@@ -106,6 +107,15 @@ fn a_done_order_whose_chain_never_reached_tls_node_certs_is_written() {
         plan(KEY, NAMES, Some(&c), Some(&o), T + 61 * DAY),
         Plan::Start,
         "the certificate it wrote is due in turn"
+    );
+    // a renewal whose write was lost: the order holds a newer chain than the row
+    let renewed = OrderView {
+        issued_until: Some(T + 150 * DAY),
+        ..o.clone()
+    };
+    assert_eq!(
+        plan(KEY, NAMES, Some(&c), Some(&renewed), T + 61 * DAY),
+        Plan::Write
     );
 }
 

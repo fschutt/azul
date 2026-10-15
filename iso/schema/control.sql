@@ -99,6 +99,7 @@ create table if not exists tls_node_certs (   -- the chain the CA issued for a n
   node_id integer primary key,
   cert_pem text not null,               -- end entity first
   key_sha256 text not null,             -- the request's key the chain is for
+  names text not null,                  -- the names it covers, as the request listed them
   not_before integer not null, not_after integer not null,
   updated_at integer not null);
 create table if not exists acme_orders (      -- the token server's renewals: one order per node, one step per cron tick

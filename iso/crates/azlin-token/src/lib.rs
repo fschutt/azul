@@ -30,6 +30,7 @@ pub mod drives;
 pub mod payments;
 pub mod pool;
 pub mod recovery;
+pub mod renew;
 pub mod tax;
 pub mod tiers;
 pub mod upkeep;
@@ -550,6 +551,8 @@ pub struct Service<H: HttpPost> {
     /// The operator key's anchors and the cluster: what the price ladders and the map are
     /// verified with ([`tiers`]).
     pub prices: PriceConfig,
+    /// Where the nodes' certificates are ordered ([`renew`]); none: the cron renews none.
+    pub renewer: Option<renew::Renewer>,
 }
 
 /// The most client addresses the in-memory rate limit remembers (RCONTROL17 RC10); past it the
@@ -574,6 +577,7 @@ impl<H: HttpPost> Service<H> {
             state: Mutex::new(st),
             platform: None,
             prices: PriceConfig::default(),
+            renewer: None,
         }
     }
 
@@ -581,6 +585,12 @@ impl<H: HttpPost> Service<H> {
     /// signed them ([`tiers`]).
     pub fn with_prices(mut self, prices: PriceConfig) -> Self {
         self.prices = prices;
+        self
+    }
+
+    /// The nodes' certificates are renewed by the cron, ordered through `renewer` ([`renew`]).
+    pub fn with_renewer(mut self, renewer: Option<renew::Renewer>) -> Self {
+        self.renewer = renewer;
         self
     }
 
@@ -814,6 +824,8 @@ impl<H: HttpPost> Service<H> {
         // the price view, the capacity gate, the growth and fill alerts (capacity_status)
         problems.extend(tiers::report(self, now).await);
         problems.extend(self.upkeep(now).await);
+        // the nodes' certificates, one ACME step per order and tick
+        problems.extend(renew::renew(self, now).await);
         self.record(&problems, now).await;
         // the token server's own heartbeat: the watcher alerts when the upkeep stops and before
         // this server's Turso token ends
