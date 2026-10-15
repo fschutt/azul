@@ -239,9 +239,10 @@ impl OrderState {
         }
     }
 
-    fn session<'c, 'a>(&self, cx: &'c Ctx<'a>) -> Session<'c, 'a> {
+    fn session<'a>(&self, cx: &Ctx<'a>) -> Session<'a> {
         Session {
-            cx,
+            http: cx.http,
+            key: cx.key,
             new_nonce: self.new_nonce.clone(),
             kid: self.kid.clone(),
             nonce: None,
@@ -586,14 +587,66 @@ async fn send(http: &dyn AcmeHttp, req: HttpRequest<'_>) -> Result<Reply, Fault>
 }
 
 /// The account's requests within one step: the next nonce and the account URL.
-struct Session<'c, 'a> {
-    cx: &'c Ctx<'a>,
+struct Session<'a> {
+    http: &'a dyn AcmeHttp,
+    key: &'a dyn Es256,
     new_nonce: String,
     kid: String,
     nonce: Option<String>,
 }
 
-impl Session<'_, '_> {
+/// The URL of the account `key` holds at the CA of `directory`, made when there is none: what a
+/// CAA record's `accounturi` names (RFC 8657).
+pub async fn account_url(
+    http: &dyn AcmeHttp,
+    key: &dyn Es256,
+    directory: &str,
+) -> Result<String, String> {
+    let fault = |f: Fault| match f {
+        Fault::Transient(e) | Fault::Refused(e) => e,
+    };
+    let r = send(
+        http,
+        HttpRequest {
+            method: "GET",
+            url: directory,
+            body: None,
+            content_type: None,
+            accept: None,
+            bearer: None,
+        },
+    )
+    .await
+    .map_err(fault)?;
+    if r.status != 200 {
+        return Err(format!("{directory}: the directory answered {}", r.status));
+    }
+    let dir = r.json();
+    let url = |name: &str| {
+        dir[name]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| format!("the ACME directory has no {name}"))
+    };
+    let mut s = Session {
+        http,
+        key,
+        new_nonce: url("newNonce")?,
+        kid: String::new(),
+        nonce: None,
+    };
+    let new_account = url("newAccount")?;
+    let terms = json!({ "termsOfServiceAgreed": true });
+    let r = s
+        .post(&new_account, Some(&terms), true, None)
+        .await
+        .map_err(fault)?;
+    r.header("location")
+        .map(String::from)
+        .ok_or_else(|| format!("{new_account}: no account URL (Location)"))
+}
+
+impl Session<'_> {
     /// The nonce of the last answer, else a fresh one from `newNonce`.
     async fn nonce(&mut self) -> Result<String, Fault> {
         if let Some(n) = self.nonce.take() {
@@ -601,7 +654,7 @@ impl Session<'_, '_> {
         }
         let url = self.new_nonce.clone();
         let r = send(
-            self.cx.http,
+            self.http,
             HttpRequest {
                 method: "HEAD",
                 url: &url,
@@ -634,18 +687,17 @@ impl Session<'_, '_> {
             let nonce = self.nonce().await?;
             let mut protected = json!({ "alg": "ES256", "nonce": nonce, "url": url });
             if with_jwk {
-                protected["jwk"] = self.cx.key.jwk();
+                protected["jwk"] = self.key.jwk();
             } else if self.kid.is_empty() {
                 return Err(Fault::Refused("no ACME account yet".into()));
             } else {
                 protected["kid"] = json!(self.kid);
             }
-            let signed = jws(self.cx.key, &protected, &body)
+            let signed = jws(self.key, &protected, &body)
                 .await
                 .map_err(|e| Fault::Transient(format!("the account key: {e}")))?;
             let signed = serde_json::to_vec(&signed).map_err(|e| Fault::Refused(e.to_string()))?;
             let r = self
-                .cx
                 .http
                 .send(HttpRequest {
                     method: "POST",
