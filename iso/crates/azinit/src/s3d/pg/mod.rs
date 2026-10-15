@@ -650,10 +650,69 @@ pub async fn run(node: Arc<Node>) {
 
 /// How often the scrub takes its next step on each disk.
 const SCRUB_PACE: Duration = Duration::from_secs(10);
+/// The codeword audit checks this many sampled chunks an hour (node_config `pg_audit_per_hour`).
+const AUDIT_PER_HOUR: u32 = 32;
+
+/// One hour's codeword audit: the check of a sample of chunks, read whole where they lie;
+/// what it finds wrong it replaces, and a chunk that fails is an event.
+async fn audit(node: &Arc<Node>, svc: &crate::s3d::cluster::shards::ShardService) {
+    let Some(current) = node.control.map().and_then(|m| m.current()) else {
+        return;
+    };
+    let Some(me) = my_server(node) else {
+        return;
+    };
+    let sample = node
+        .control
+        .get()
+        .config("pg_audit_per_hour")
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(AUDIT_PER_HOUR)
+        .min(1000);
+    if sample == 0 {
+        return;
+    }
+    let map = node.pg.map_arc(&current.map);
+    let members = Members::new(svc.store.clone(), Some(node.cluster.clone()), &map, me);
+    let req = check::CheckRequest {
+        sample: Some(sample),
+        pg: None,
+        deep: false,
+    };
+    let (chunks, errors) = node.pg.check(&members, map, now(), &req, None).await;
+    let bad: Vec<String> = chunks
+        .iter()
+        .filter(|c| c.level() == azlin_proto::hwcheck::Level::Red)
+        .map(|c| format!("{} (group {})", c.chunk, c.pg))
+        .collect();
+    let fixed: usize = chunks.iter().map(|c| c.fixed.len()).sum();
+    if !bad.is_empty() {
+        crate::event!(
+            log::Level::Error,
+            "codeword_audit",
+            "the audit of {} chunks found {} that fail their codeword ({fixed} shards replaced): {}",
+            chunks.len(),
+            bad.len(),
+            bad.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+        );
+    } else if let Some(e) = errors.first() {
+        crate::event!(
+            log::Level::Warn,
+            "codeword_audit",
+            "the audit of {} chunks met {} problems, among them: {e}",
+            chunks.len(),
+            errors.len()
+        );
+    } else {
+        log::info!(target: "azlin::codeword_audit", "{} chunks verified", chunks.len());
+    }
+}
 
 /// The scrubs' loop on a node: one volume per disk per step, all disks side by side, each within
-/// its own disk's budget, and none while groups are short of shards (repair goes first).
+/// its own disk's budget, and none while groups are short of shards (repair goes first). Once an
+/// hour it also audits a sample of codewords (all 6 shards of a chunk against each other).
 pub async fn scrub_loop(node: Arc<Node>) {
+    let mut audited_at = now();
     loop {
         tokio::time::sleep(SCRUB_PACE).await;
         if node.draining.load(Ordering::Relaxed) {
@@ -671,6 +730,10 @@ pub async fn scrub_loop(node: Arc<Node>) {
             continue;
         }
         let t = now();
+        if t.saturating_sub(audited_at) >= 3600 {
+            audited_at = t;
+            audit(&node, svc).await;
+        }
         let steps = svc.store.disk_ids().into_iter().map(|disk| {
             let store = svc.store.clone();
             let engine = node.pg.clone();
