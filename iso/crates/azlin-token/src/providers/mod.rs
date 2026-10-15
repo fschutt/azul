@@ -23,6 +23,10 @@ pub mod stripe;
 #[path = "../tests/provider_routes_tests.rs"]
 mod routes_tests;
 
+#[cfg(test)]
+#[path = "../tests/fakes_tests.rs"]
+mod fakes_tests;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
