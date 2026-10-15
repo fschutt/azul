@@ -352,6 +352,7 @@ mod tests {
             firewall: Firewall::default(),
             vswitch: Some(vs(None)),
             map: Default::default(),
+            meta: Default::default(),
         }
     }
 

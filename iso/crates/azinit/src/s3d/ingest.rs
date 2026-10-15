@@ -1,0 +1,647 @@
+//! The write and read of placed storage, as an ingest server does them (mode b).
+//!
+//! A write cuts the body into 4 MiB chunks. Each chunk gets its id from the upload session's
+//! nonce, is coded 4+2, and each of its six shards goes to the disk the cluster map places that
+//! position on: this server's own disk directly, another server's over the shard RPCs. A disk
+//! that does not take its shard (refused, full, busy twice, unreachable) is counted dead for the
+//! chunk and the position goes to the placement's next substitute. A chunk is saved when five
+//! receipts pass the same check the metadata group runs at the commit; a sixth that is still on
+//! its way is waited for briefly and then left to finish on its own (the commit records the
+//! position as missing, and the repair first asks whether it arrived after all).
+//!
+//! A read asks for the four data shards and one parity shard at once and uses the first four
+//! that arrive; a shard is asked of the servers of its position's candidates in order, each
+//! looking on all of its disks, so a shard on a substitute is found too. The result is checked
+//! against the chunk's BLAKE3; a mismatch tries the other shards before it gives up. A small
+//! range is read from the data shards that hold it, without decoding.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use azlin_proto::ingest::{bucket_id, chunk_id, AckCheck, ACK_RECEIPTS};
+use azlin_proto::placement::liveness::OutSet;
+use azlin_proto::placement::map::{ClusterMap, ServerId};
+use azlin_proto::placement::{pg_of, Placement, DATA_SHARDS, PARITY_SHARDS, SHARDS};
+use azlin_proto::raft::{ChunkRef, CHUNK_SIZE};
+use azlin_proto::receipt::Receipt;
+use azlin_proto::shard::{data_ranges, GetReply, GetShard, PutReply, PutShard, ShardKey};
+use bytes::Bytes;
+use futures::stream::{FuturesUnordered, StreamExt};
+
+use super::cluster::shards::{get_reply, put_reply};
+use super::cluster::Client as ClusterClient;
+use super::ec::{self, Layout};
+use super::store::shard::ShardStore;
+use super::NodeError;
+
+/// Disks one position tries before the chunk counts it lost: its home and three substitutes.
+const TARGETS_PER_POSITION: usize = 4;
+/// Puts one disk gets before it counts as dead for the chunk (a busy disk gets a second one).
+const TRIES_PER_DISK: usize = 2;
+/// The pause before a busy disk's second try.
+const RETRY_PAUSE: Duration = Duration::from_millis(100);
+/// How long a write waits for the sixth shard once five are saved.
+const SIXTH_GRACE: Duration = Duration::from_millis(250);
+/// How long a straggling shard may go on after its chunk was saved.
+const STRAGGLER: Duration = Duration::from_secs(60);
+/// Servers asked for one shard on a read: those of the position's first candidates.
+const READ_CANDIDATES: usize = 4;
+
+/// Where shards go and come from. The node's [`StoreShards`] puts on its own disks directly and
+/// on other servers over the shard RPCs; tests wrap it to inject failures.
+pub trait Shards: Send + Sync + 'static {
+    /// Puts one shard on server `server`'s disk `req.disk`.
+    fn put(
+        &self,
+        server: ServerId,
+        req: PutShard,
+        payload: Bytes,
+    ) -> impl Future<Output = Result<PutReply, String>> + Send;
+    /// Reads one shard (or a range of it) from server `server`.
+    fn get(
+        &self,
+        server: ServerId,
+        req: GetShard,
+    ) -> impl Future<Output = Result<(GetReply, Bytes), String>> + Send;
+}
+
+/// The node's shards: its own store, and the cluster client for the other servers.
+pub struct StoreShards {
+    /// This server's id in the map.
+    pub me: ServerId,
+    /// This server's shard disks.
+    pub store: Arc<ShardStore>,
+    /// The shard RPCs to the other servers; none where there are none (stage 0, tests).
+    pub cluster: Option<Arc<ClusterClient>>,
+}
+
+impl Shards for StoreShards {
+    async fn put(
+        &self,
+        server: ServerId,
+        req: PutShard,
+        payload: Bytes,
+    ) -> Result<PutReply, String> {
+        if server == self.me {
+            return put_reply(self.store.put(&req, payload).await);
+        }
+        let c = self
+            .cluster
+            .as_ref()
+            .ok_or_else(|| format!("no cluster client for server {server}"))?;
+        c.put_shard(u64::from(server), req, &payload)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn get(&self, server: ServerId, req: GetShard) -> Result<(GetReply, Bytes), String> {
+        if server == self.me {
+            return get_reply(self.store.get(req.disk, &req.key, req.range).await);
+        }
+        let c = self
+            .cluster
+            .as_ref()
+            .ok_or_else(|| format!("no cluster client for server {server}"))?;
+        c.get_shard(u64::from(server), req)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// A map prepared for writing and reading: the placement and the receipt check, built once per
+/// epoch (and per change of the liveness overlay's out set).
+pub struct Placed {
+    /// The map's epoch: every put names it.
+    epoch: u64,
+    /// The receipt check, holding the placer writers and readers use.
+    pub check: AckCheck,
+}
+
+impl Placed {
+    pub fn new(map: ClusterMap, out: &OutSet) -> Placed {
+        Placed {
+            epoch: map.epoch,
+            check: AckCheck::new(&map, out),
+        }
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    fn server_of(&self, disk: u32) -> Option<ServerId> {
+        self.check.placer().location(disk).map(|(s, _)| s)
+    }
+
+    fn placement(&self, chunk: &[u8; 16]) -> Result<(u32, Placement), NodeError> {
+        let pg = pg_of(chunk);
+        let p =
+            self.check.placer().place(pg).map_err(|e| {
+                NodeError::Unavailable(format!("the map cannot place a chunk: {e}"))
+            })?;
+        Ok((pg, p))
+    }
+}
+
+/// A body written in placed storage, ready for its commit.
+#[derive(Debug)]
+pub struct Written {
+    /// The chunks in body order, placed (no locators).
+    pub chunks: Vec<ChunkRef>,
+    /// The receipts of their shards, for the commit's proof.
+    pub receipts: Vec<Receipt>,
+    /// MD5 of the body, hex (the ETag of a single PUT).
+    pub md5: String,
+    /// SHA-256 of the body, hex.
+    pub sha256: String,
+    /// Bytes in the body.
+    pub size: u64,
+}
+
+/// The chunk ids a session needs for a body of `declared` bytes: one per started 4 MiB, at least
+/// one. A body longer than declared runs out of ids and is refused.
+pub fn chunk_limit(declared: u64) -> u32 {
+    let n = declared.div_ceil(CHUNK_SIZE as u64).max(1);
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Writes a body under a session: chunk i gets `chunk_id(nonce, 0, i)`, at most `limit` of them.
+pub async fn write_body<T, S>(
+    t: Arc<T>,
+    view: Arc<Placed>,
+    bucket: &str,
+    nonce: [u8; 32],
+    limit: u32,
+    body: S,
+    max_size: u64,
+) -> Result<Written, NodeError>
+where
+    T: Shards,
+    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+{
+    let bucket = bucket_id(bucket);
+    let spawn = |i: usize, data: Bytes| {
+        let (t, view) = (t.clone(), view.clone());
+        tokio::spawn(async move {
+            let index = u32::try_from(i)
+                .ok()
+                .filter(|i| *i < limit)
+                .ok_or_else(|| {
+                    NodeError::Body("the body is longer than its declared length".into())
+                })?;
+            write_chunk(&t, &view, bucket, chunk_id(&nonce, 0, index), data).await
+        })
+    };
+    // the shards of a body that broke off are found again from the session's nonce: the
+    // session's abort hands them to the garbage collection
+    let done = super::datapath::chunked(body, max_size, spawn)
+        .await
+        .map_err(|(e, _)| e)?;
+    let mut chunks = Vec::with_capacity(done.chunks.len());
+    let mut receipts = Vec::new();
+    for (c, rs) in done.chunks {
+        chunks.push(c);
+        receipts.extend(rs);
+    }
+    Ok(Written {
+        chunks,
+        receipts,
+        md5: done.md5,
+        sha256: done.sha256,
+        size: done.size,
+    })
+}
+
+/// One position's outcome: its receipt, or why no disk took it.
+type PosResult = (u8, Result<Receipt, String>);
+
+/// Codes one chunk 4+2 and puts its shards; returns the chunk and the receipts saved by the time
+/// it counted as saved.
+pub async fn write_chunk<T: Shards>(
+    t: &Arc<T>,
+    view: &Arc<Placed>,
+    bucket: u64,
+    id: [u8; 16],
+    data: Bytes,
+) -> Result<(ChunkRef, Vec<Receipt>), NodeError> {
+    let len = u32::try_from(data.len())
+        .ok()
+        .filter(|l| *l as usize <= CHUNK_SIZE)
+        .ok_or_else(|| NodeError::Internal("a chunk longer than 4 MiB".into()))?;
+    // coding and hashing take milliseconds of CPU: off the async runtime
+    let (shards, hashes, chunk_hash) = tokio::task::spawn_blocking(move || {
+        let shards = ec::encode(Layout::new(DATA_SHARDS as u32, PARITY_SHARDS as u32), &data)
+            .map_err(|e| NodeError::Internal(e.to_string()))?;
+        let hashes: Vec<[u8; 32]> = shards.iter().map(|s| *blake3::hash(s).as_bytes()).collect();
+        Ok::<_, NodeError>((shards, hashes, *blake3::hash(&data).as_bytes()))
+    })
+    .await
+    .map_err(|e| NodeError::Internal(e.to_string()))??;
+    let chunk = ChunkRef::placed(id, len, chunk_hash, view.epoch());
+    let (pg, placement) = view.placement(&id)?;
+    let dead = Arc::new(Mutex::new(OutSet::default()));
+    let mut tasks = FuturesUnordered::new();
+    for (pos, (shard, hash)) in shards.into_iter().zip(hashes).enumerate() {
+        let pos = u8::try_from(pos).unwrap_or(u8::MAX);
+        let req = PutShard {
+            from: 0,
+            disk: 0,
+            key: ShardKey { pg, chunk: id, pos },
+            bucket,
+            epoch: view.epoch(),
+            k: DATA_SHARDS as u8,
+            m: PARITY_SHARDS as u8,
+            blake3: hash,
+            chunk_len: len,
+            chunk_blake3: chunk_hash,
+        };
+        let job = put_position(
+            t.clone(),
+            view.clone(),
+            placement,
+            req,
+            Bytes::from(shard),
+            dead.clone(),
+        );
+        tasks.push(tokio::spawn(async move {
+            match tokio::time::timeout(STRAGGLER, job).await {
+                Ok(r) => r,
+                Err(_) => (pos, Err("no disk answered in time".into())),
+            }
+        }));
+    }
+    let mut receipts: Vec<Receipt> = Vec::with_capacity(SHARDS);
+    let mut errors: Vec<String> = Vec::new();
+    let mut saved = false;
+    while let Some(joined) = next_position(&mut tasks, saved).await {
+        match joined {
+            Ok((_, Ok(r))) => receipts.push(r),
+            Ok((pos, Err(e))) => errors.push(format!("position {pos}: {e}")),
+            Err(e) => errors.push(e),
+        }
+        if !saved && receipts.len() >= ACK_RECEIPTS {
+            match view.check.chunk(bucket, &chunk, &receipts) {
+                Ok(_) => saved = true,
+                Err(e) if receipts.len() >= SHARDS => {
+                    return Err(NodeError::Unavailable(e.to_string()));
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    if !saved {
+        if let Err(e) = view.check.chunk(bucket, &chunk, &receipts) {
+            log::warn!(target: "azlin::ingest", "chunk {} not saved: {e} ({})", azlin_proto::hex(&id), errors.join("; "));
+            return Err(NodeError::Unavailable(format!(
+                "only {} of {SHARDS} shards saved: {}",
+                receipts.len(),
+                errors.join("; ")
+            )));
+        }
+    }
+    // whatever is still in flight goes on by itself (bounded by STRAGGLER) and is not waited for
+    Ok((chunk, receipts))
+}
+
+/// The next position to end; once the chunk is saved, only within [`SIXTH_GRACE`]. None when
+/// every position ended or the grace ran out (the rest go on detached).
+async fn next_position(
+    tasks: &mut FuturesUnordered<tokio::task::JoinHandle<PosResult>>,
+    saved: bool,
+) -> Option<Result<PosResult, String>> {
+    let next = async { tasks.next().await.map(|r| r.map_err(|e| e.to_string())) };
+    if saved {
+        tokio::time::timeout(SIXTH_GRACE, next).await.ok().flatten()
+    } else {
+        next.await
+    }
+}
+
+/// Puts one position: on its home disk, then on the placement's substitutes while disks fail.
+async fn put_position<T: Shards>(
+    t: Arc<T>,
+    view: Arc<Placed>,
+    placement: Placement,
+    mut req: PutShard,
+    payload: Bytes,
+    dead: Arc<Mutex<OutSet>>,
+) -> PosResult {
+    let pos = req.key.pos;
+    let mut why = Vec::new();
+    for round in 0..TARGETS_PER_POSITION {
+        let target = if round == 0 {
+            placement.disks.get(usize::from(pos)).copied()
+        } else {
+            let out = dead.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            view.check
+                .placer()
+                .substitutes(req.key.pg, &placement, &out)
+                .get(usize::from(pos))
+                .copied()
+                .flatten()
+        };
+        let Some(disk) = target else {
+            why.push("no disk left for the position".to_string());
+            break;
+        };
+        let Some(server) = view.server_of(disk) else {
+            why.push(format!("disk {disk} is not in the map"));
+            mark_dead(&dead, disk);
+            continue;
+        };
+        req.disk = disk;
+        let mut last = String::new();
+        for attempt in 0..TRIES_PER_DISK {
+            if attempt > 0 {
+                tokio::time::sleep(RETRY_PAUSE).await;
+            }
+            match t.put(server, req.clone(), payload.clone()).await {
+                Ok(PutReply::Stored(r))
+                    if r.disk == disk && r.pos == pos && r.chunk == req.key.chunk =>
+                {
+                    return (pos, Ok(r));
+                }
+                Ok(PutReply::Stored(_)) => {
+                    last = format!("disk {disk} answered with a receipt for another shard");
+                    break;
+                }
+                Ok(PutReply::Busy(b)) => last = format!("disk {disk} busy: {b}"),
+                Err(e) => last = format!("disk {disk}: {e}"),
+                Ok(other) => {
+                    last = format!("disk {disk} answered {other:?}");
+                    break;
+                }
+            }
+        }
+        why.push(last);
+        mark_dead(&dead, disk);
+    }
+    (pos, Err(why.join("; ")))
+}
+
+fn mark_dead(dead: &Mutex<OutSet>, disk: u32) {
+    dead.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .disks
+        .insert(disk);
+}
+
+/// One shard (or a range of it) from the first server of its position's candidates that has
+/// it intact.
+async fn get_position<T: Shards>(
+    t: &T,
+    view: &Placed,
+    pg: u32,
+    placement: &Placement,
+    chunk: &[u8; 16],
+    pos: u8,
+    range: Option<(u32, u32)>,
+) -> (u8, Result<Bytes, String>) {
+    let mut servers: Vec<ServerId> = Vec::new();
+    for d in view
+        .check
+        .placer()
+        .candidates(pg, placement, pos, READ_CANDIDATES)
+    {
+        if let Some(s) = view.server_of(d) {
+            if !servers.contains(&s) {
+                servers.push(s);
+            }
+        }
+    }
+    let req = GetShard {
+        from: 0,
+        disk: None,
+        key: ShardKey {
+            pg,
+            chunk: *chunk,
+            pos,
+        },
+        range,
+    };
+    let mut why = Vec::new();
+    for s in servers {
+        match t.get(s, req.clone()).await {
+            Ok((GetReply::Found(_), bytes)) => return (pos, Ok(bytes)),
+            Ok((GetReply::Missing, _)) => why.push(format!("server {s}: missing")),
+            Ok((GetReply::Corrupt, _)) => why.push(format!("server {s}: corrupt")),
+            Ok((GetReply::Busy(b), _)) => why.push(format!("server {s}: busy ({b})")),
+            Err(e) => why.push(format!("server {s}: {e}")),
+        }
+    }
+    (pos, Err(why.join("; ")))
+}
+
+/// Reads a whole chunk: the first four of five shards asked at once, the sixth when one fails,
+/// checked against the chunk's BLAKE3.
+pub async fn read_chunk<T: Shards>(
+    t: &Arc<T>,
+    view: &Placed,
+    chunk: &ChunkRef,
+) -> Result<Bytes, NodeError> {
+    let (pg, placement) = view.placement(&chunk.id)?;
+    let layout = Layout::new(DATA_SHARDS as u32, PARITY_SHARDS as u32);
+    let len = chunk.len as usize;
+    let mut have: Vec<(usize, Vec<u8>)> = Vec::with_capacity(SHARDS);
+    let mut failed: Vec<String> = Vec::new();
+    let mut asked = 0u8;
+    let mut inflight = FuturesUnordered::new();
+    while usize::from(asked) < DATA_SHARDS + 1 {
+        inflight.push(get_position(
+            &**t, view, pg, &placement, &chunk.id, asked, None,
+        ));
+        asked += 1;
+    }
+    while let Some((pos, res)) = inflight.next().await {
+        match res {
+            Ok(b) => have.push((usize::from(pos), b.to_vec())),
+            Err(e) => {
+                failed.push(format!("shard {pos}: {e}"));
+                if usize::from(asked) < SHARDS {
+                    inflight.push(get_position(
+                        &**t, view, pg, &placement, &chunk.id, asked, None,
+                    ));
+                    asked += 1;
+                }
+            }
+        }
+        if have.len() >= DATA_SHARDS {
+            break;
+        }
+    }
+    drop(inflight);
+    if have.len() < DATA_SHARDS {
+        return Err(NodeError::Unavailable(format!(
+            "chunk {}: {} of {SHARDS} shards readable ({})",
+            azlin_proto::hex(&chunk.id),
+            have.len(),
+            failed.join("; ")
+        )));
+    }
+    if let Some(data) = decode_checked(layout, len, chunk, &have)? {
+        return Ok(Bytes::from(data));
+    }
+    // the four did not give the chunk back: one of them is wrong although it matched its own
+    // hash (a bad writer's parity). Ask for every shard and try each four of them.
+    let mut all: Vec<(usize, Vec<u8>)> = Vec::with_capacity(SHARDS);
+    let mut rest = FuturesUnordered::new();
+    for pos in 0..SHARDS as u8 {
+        rest.push(get_position(
+            &**t, view, pg, &placement, &chunk.id, pos, None,
+        ));
+    }
+    while let Some((pos, res)) = rest.next().await {
+        if let Ok(b) = res {
+            all.push((usize::from(pos), b.to_vec()));
+        }
+    }
+    all.sort_by_key(|(p, _)| *p);
+    for skip in subsets(all.len()) {
+        let pick: Vec<(usize, Vec<u8>)> = all
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !skip.contains(i))
+            .map(|(_, s)| s.clone())
+            .collect();
+        if pick.len() < DATA_SHARDS {
+            continue;
+        }
+        if let Some(data) = decode_checked(layout, len, chunk, &pick)? {
+            crate::event!(
+                log::Level::Error,
+                "chunk_mismatch",
+                "chunk {}: a shard matched its own hash but not the chunk; read around it",
+                azlin_proto::hex(&chunk.id)
+            );
+            return Ok(Bytes::from(data));
+        }
+    }
+    crate::event!(
+        log::Level::Error,
+        "chunk_mismatch",
+        "chunk {}: no four shards give the chunk its BLAKE3 back",
+        azlin_proto::hex(&chunk.id)
+    );
+    Err(NodeError::Integrity)
+}
+
+/// The ways to leave out shards from `n` so that four or more remain: none, then each one, then
+/// each pair.
+fn subsets(n: usize) -> Vec<Vec<usize>> {
+    let mut out = vec![Vec::new()];
+    for a in 0..n {
+        out.push(vec![a]);
+    }
+    for a in 0..n {
+        for b in a + 1..n {
+            out.push(vec![a, b]);
+        }
+    }
+    out
+}
+
+/// Decodes `have` (data shards first) and checks the result against the chunk's BLAKE3; None
+/// when it does not match.
+fn decode_checked(
+    layout: Layout,
+    len: usize,
+    chunk: &ChunkRef,
+    have: &[(usize, Vec<u8>)],
+) -> Result<Option<Vec<u8>>, NodeError> {
+    let mut sorted = have.to_vec();
+    sorted.sort_by_key(|(p, _)| *p);
+    // the first four positions are enough: data shards first means no decoding when they are
+    // all there
+    sorted.truncate(DATA_SHARDS);
+    let data = match ec::decode(layout, len, &sorted) {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!(target: "azlin::ingest", "chunk {}: decode: {e}", azlin_proto::hex(&chunk.id));
+            return Ok(None);
+        }
+    };
+    if chunk.blake3 != [0; 32] && blake3::hash(&data).as_bytes() != &chunk.blake3 {
+        return Ok(None);
+    }
+    Ok(Some(data))
+}
+
+/// Bytes `from .. from + len` of a chunk. A range inside the data shards is read from them alone,
+/// each 64 KiB block checked by its disk; anything else, or a failure, reads the whole chunk.
+pub async fn read_part<T: Shards>(
+    t: &Arc<T>,
+    view: &Placed,
+    chunk: &ChunkRef,
+    from: usize,
+    len: usize,
+) -> Result<Bytes, NodeError> {
+    let whole = chunk.len as usize;
+    let end = from
+        .checked_add(len)
+        .filter(|e| *e <= whole)
+        .ok_or(NodeError::Integrity)?;
+    if from == 0 && end == whole {
+        return read_chunk(t, view, chunk).await;
+    }
+    let (Ok(off), Ok(n)) = (u32::try_from(from), u32::try_from(len)) else {
+        return Err(NodeError::Integrity);
+    };
+    let (pg, placement) = view.placement(&chunk.id)?;
+    let ranges = data_ranges(chunk.len, DATA_SHARDS as u8, off, n);
+    let mut parts = FuturesUnordered::new();
+    for (i, r) in ranges.iter().enumerate() {
+        let get = get_position(
+            &**t,
+            view,
+            pg,
+            &placement,
+            &chunk.id,
+            r.pos,
+            Some((r.offset, r.len)),
+        );
+        parts.push(async move { (i, get.await) });
+    }
+    let mut got: Vec<Option<Bytes>> = vec![None; ranges.len()];
+    let mut ok = true;
+    while let Some((i, (_, res))) = parts.next().await {
+        match (res, got.get_mut(i)) {
+            (Ok(b), Some(slot)) if Some(b.len()) == ranges.get(i).map(|r| r.len as usize) => {
+                *slot = Some(b)
+            }
+            _ => {
+                ok = false;
+                break;
+            }
+        }
+    }
+    drop(parts);
+    if ok && got.iter().all(Option::is_some) {
+        let mut out = Vec::with_capacity(len);
+        for b in got.into_iter().flatten() {
+            out.extend_from_slice(&b);
+        }
+        return Ok(Bytes::from(out));
+    }
+    let all = read_chunk(t, view, chunk).await?;
+    if end > all.len() {
+        return Err(NodeError::Integrity);
+    }
+    Ok(all.slice(from..end))
+}
+
+#[cfg(test)]
+#[path = "ingest_tests.rs"]
+mod tests;

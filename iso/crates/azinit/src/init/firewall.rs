@@ -812,6 +812,7 @@ mod tests {
             firewall: fw,
             vswitch: None,
             map: Default::default(),
+            meta: Default::default(),
         }
     }
 

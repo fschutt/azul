@@ -4,9 +4,18 @@
 //! Tables: `objects` (every version; a tombstone keeps `deleted_at`), `chunks` (shared by copies,
 //! refcounted), `uploads` / `parts`, `missing` (slot, chunk) for repair, `garbage` per slot and volume,
 //! `bucket_usage`, and `sm_meta` for openraft's applied state and membership.
+//!
+//! Placed writes add: `sessions` (an upload's nonce and the bytes it holds against the quota; a
+//! committed one keeps its answer until it expires, so a repeated commit gets the same answer),
+//! `orphans` (sessions that ended without a commit: the garbage collection derives their possible
+//! chunk ids from the nonce), `deletes` (placed chunks nobody references, per placement group, for
+//! the group's disks to drop), `degraded` (chunks saved with a position missing, for the repair)
+//! and `purges` (purged versions in order, for the off-site copy).
 
 use std::path::Path;
 
+use azlin_proto::ingest::chunk_id;
+use azlin_proto::placement::pg_of;
 use azlin_proto::raft::*;
 use azlin_proto::rpc::UploadMeta;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -48,7 +57,8 @@ create unique index if not exists objects_current on objects(bucket, key) where 
 create index if not exists objects_tomb on objects(deleted_at) where deleted_at is not null;
 create index if not exists objects_hist on objects(bucket, key, created_at);
 create table if not exists chunks(id blob primary key, len integer not null, piece_len integer not null,
-  rot integer not null, pieces blob not null, refs integer not null);
+  rot integer not null, pieces blob not null, refs integer not null, blake3 blob,
+  epoch integer not null default 0);
 create table if not exists uploads(bucket text not null, upload_id text not null, key text not null,
   content_type text, user_meta text not null default '[]', created_at integer not null,
   primary key(bucket, upload_id));
@@ -60,7 +70,39 @@ create table if not exists missing(slot integer not null, chunk_id blob not null
 create table if not exists garbage(slot integer not null, disk text not null, volume integer not null,
   bytes integer not null, primary key(slot, disk, volume));
 create table if not exists bucket_usage(bucket text primary key, bytes integer not null, objects integer not null);
+create table if not exists sessions(id blob primary key, bucket text not null, nonce blob not null,
+  reserved integer not null, chunk_limit integer not null, created_at integer not null,
+  expires_at integer not null, state integer not null default 0, result blob);
+create index if not exists sessions_open on sessions(bucket, expires_at) where state = 0;
+create index if not exists sessions_exp on sessions(expires_at);
+create table if not exists orphans(session blob primary key, bucket text not null, nonce blob not null,
+  chunk_limit integer not null, at integer not null);
+create index if not exists orphans_at on orphans(at, session);
+create table if not exists deletes(pg integer not null, chunk blob not null, bucket text not null,
+  at integer not null, primary key(pg, chunk));
+create table if not exists degraded(pg integer not null, chunk blob not null, missing integer not null,
+  at integer not null, primary key(pg, chunk));
+create table if not exists purges(bucket text not null, key text not null, version integer not null,
+  at integer not null);
+create index if not exists purges_at on purges(at);
 "#;
+
+/// The columns placed chunks added to `chunks`, for a meta.db made before them.
+const CHUNK_COLUMNS: [(&str, &str); 2] = [
+    ("blake3", "alter table chunks add column blake3 blob"),
+    (
+        "epoch",
+        "alter table chunks add column epoch integer not null default 0",
+    ),
+];
+
+/// A session's state: open (holds quota), committed (keeps its answer until it expires).
+const SESSION_OPEN: i64 = 0;
+const SESSION_COMMITTED: i64 = 1;
+
+/// The purge log keeps a purge this long: the off-site copy must have copied it by then (its lag
+/// alert fires after an hour).
+pub const PURGE_LOG_SECS: i64 = 30 * 86_400;
 
 #[derive(Debug, thiserror::Error)]
 pub enum MetaError {
@@ -106,6 +148,126 @@ pub fn after_prefix(p: &str) -> String {
     format!("{p}\u{10FFFF}")
 }
 
+/// Adds the columns a meta.db from before placed chunks lacks.
+fn migrate(conn: &Connection) -> Result<()> {
+    let have: Vec<String> = {
+        let mut st = conn.prepare("pragma table_info(chunks)")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for (col, add) in CHUNK_COLUMNS {
+        if !have.iter().any(|c| c == col) {
+            conn.execute_batch(add)?;
+        }
+    }
+    Ok(())
+}
+
+/// One upload session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRow {
+    /// The session id the commit names.
+    pub id: [u8; 16],
+    /// The bucket it writes to; a commit to another bucket does not find it.
+    pub bucket: String,
+    /// The nonce its chunk ids come from.
+    pub nonce: [u8; 32],
+    /// Bytes held against the quota while it is open.
+    pub reserved: u64,
+    /// The most chunk ids it may use.
+    pub chunk_limit: u32,
+    /// When it opened and when it ends, unix seconds (leader-stamped).
+    pub created_at: i64,
+    pub expires_at: i64,
+    /// The commit's answer once committed; none while open.
+    pub committed: Option<RaftResponse>,
+}
+
+/// A session that ended without a commit: the garbage collection lists its possible chunk ids
+/// (`chunk_id(nonce, object, i)` for i below the limit) and has their shards dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrphanRow {
+    pub session: [u8; 16],
+    pub bucket: String,
+    pub nonce: [u8; 32],
+    pub chunk_limit: u32,
+    /// When it ended.
+    pub at: i64,
+}
+
+/// A placed chunk nobody references any more: its placement group's disks drop its shards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteRow {
+    pub pg: u32,
+    pub chunk: [u8; 16],
+    pub bucket: String,
+    /// When its last reference went.
+    pub at: i64,
+}
+
+/// A chunk saved with a position missing (bit i = position i had no receipt at the ack).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DegradedRow {
+    pub pg: u32,
+    pub chunk: [u8; 16],
+    pub missing: u8,
+    pub at: i64,
+}
+
+/// Where the off-site copy stands in the object versions: the last one it copied. Versions are
+/// log indexes; a restore gives several keys the same one, so the key breaks ties.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct VersionCursor {
+    pub version: u64,
+    pub bucket: String,
+    pub key: String,
+}
+
+/// One object version, as the off-site copy lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionRow {
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    pub size: u64,
+    pub created_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+impl VersionRow {
+    /// The cursor just past this version.
+    pub fn cursor(&self) -> VersionCursor {
+        VersionCursor {
+            version: self.version,
+            bucket: self.bucket.clone(),
+            key: self.key.clone(),
+        }
+    }
+}
+
+/// One purged version, in purge order (`seq` is the row's place in the log).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurgeRow {
+    pub seq: i64,
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    pub at: i64,
+}
+
+fn id16(b: &[u8], what: &str) -> Result<[u8; 16]> {
+    <[u8; 16]>::try_from(b).map_err(|_| MetaError::Encoding(format!("{what}: not 16 bytes")))
+}
+
+fn id32(b: &[u8], what: &str) -> Result<[u8; 32]> {
+    <[u8; 32]>::try_from(b).map_err(|_| MetaError::Encoding(format!("{what}: not 32 bytes")))
+}
+
+/// A u64 as SQLite stores it; values past i64::MAX (never real sizes) are capped.
+fn sql_u64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
 impl MetaDb {
     pub fn open(path: &Path) -> Result<MetaDb> {
         if let Some(p) = path.parent() {
@@ -114,6 +276,7 @@ impl MetaDb {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(MetaDb { conn })
     }
 
@@ -174,17 +337,29 @@ impl MetaDb {
                 if_match,
                 if_none_match_any,
                 quota_bytes,
-            } => put(
-                tx,
-                index,
-                bucket,
-                key,
-                meta,
-                if_match.as_deref(),
-                *if_none_match_any,
-                *quota_bytes,
-                meta.created_at,
-            )?,
+            } => {
+                // a placed chunk enters meta.db only through a checked commit; a plain put may
+                // name one only when it is there already (a copy shares its source's chunks)
+                for c in meta.chunks.iter().filter(|c| c.is_placed()) {
+                    if !chunk_exists(tx, &c.id)? {
+                        return Ok(RaftResponse::Error(format!(
+                            "placed chunk {} was never committed",
+                            azlin_proto::hex(&c.id)
+                        )));
+                    }
+                }
+                put(
+                    tx,
+                    index,
+                    bucket,
+                    key,
+                    meta,
+                    if_match.as_deref(),
+                    *if_none_match_any,
+                    *quota_bytes,
+                    meta.created_at,
+                )?
+            }
             RaftRequest::Delete {
                 bucket,
                 key,
@@ -225,37 +400,15 @@ impl MetaDb {
                 upload_id,
                 part,
             } => {
-                let exists: Option<i64> = tx
-                    .query_row(
-                        "select 1 from uploads where bucket=?1 and upload_id=?2",
-                        params![bucket, upload_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if exists.is_none() {
-                    return Ok(RaftResponse::NoSuchUpload);
+                for c in part.chunks.iter().filter(|c| c.is_placed()) {
+                    if !chunk_exists(tx, &c.id)? {
+                        return Ok(RaftResponse::Error(format!(
+                            "placed chunk {} was never committed",
+                            azlin_proto::hex(&c.id)
+                        )));
+                    }
                 }
-                let old: Option<Vec<u8>> = tx
-                    .query_row(
-                        "select chunks from parts where bucket=?1 and upload_id=?2 and part=?3",
-                        params![bucket, upload_id, part.number],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(old) = old {
-                    release_chunks(tx, &dec::<Vec<[u8; 16]>>(&old)?)?;
-                }
-                let ids = insert_chunks(tx, &part.chunks)?;
-                tx.execute(
-                    "insert or replace into parts(bucket, upload_id, part, size, etag, chunks, at) values(?1,?2,?3,?4,?5,?6,?7)",
-                    params![bucket, upload_id, part.number, part.size as i64, part.etag, enc(&ids), part.at],
-                )?;
-                RaftResponse::Written {
-                    version: index,
-                    etag: part.etag.clone(),
-                    last_modified: part.at,
-                    size: part.size,
-                }
+                part_put(tx, index, bucket, upload_id, part)?
             }
             RaftRequest::MultipartComplete {
                 bucket,
@@ -329,7 +482,8 @@ impl MetaDb {
                 if matches!(resp, RaftResponse::Written { .. }) {
                     // The object now holds the chunks' references; drop the parts' ones and the upload.
                     for p in &up.parts {
-                        release_chunks(tx, &p.chunks.iter().map(|c| c.id).collect::<Vec<_>>())?;
+                        let ids: Vec<[u8; 16]> = p.chunks.iter().map(|c| c.id).collect();
+                        release_chunks(tx, &ids, bucket, *at)?;
                     }
                     tx.execute(
                         "delete from parts where bucket=?1 and upload_id=?2",
@@ -343,9 +497,11 @@ impl MetaDb {
                 resp
             }
             RaftRequest::MultipartAbort {
-                bucket, upload_id, ..
+                bucket,
+                upload_id,
+                at,
             } => {
-                if abort_upload(tx, bucket, upload_id)? {
+                if abort_upload(tx, bucket, upload_id, *at)? {
                     RaftResponse::Ok
                 } else {
                     RaftResponse::NoSuchUpload
@@ -394,11 +550,12 @@ impl MetaDb {
                 }
                 RaftResponse::Ok
             }
-            RaftRequest::BucketPurge { bucket, .. } => {
+            RaftRequest::BucketPurge { bucket, at } => {
                 let (objects, bytes) = purge_rows(
                     tx,
                     "select bucket, key, version, chunks, size from objects where bucket=?1",
                     params![bucket],
+                    *at,
                 )?;
                 let uploads: Vec<String> = {
                     let mut st = tx.prepare("select upload_id from uploads where bucket=?1")?;
@@ -406,7 +563,7 @@ impl MetaDb {
                     rows.collect::<std::result::Result<Vec<_>, _>>()?
                 };
                 for u in uploads {
-                    abort_upload(tx, bucket, &u)?;
+                    abort_upload(tx, bucket, &u, *at)?;
                 }
                 tx.execute("delete from bucket_usage where bucket=?1", params![bucket])?;
                 RaftResponse::Purged { objects, bytes }
@@ -462,15 +619,15 @@ impl MetaDb {
                 RaftResponse::Restored { objects: restored }
             }
             RaftRequest::Retention {
+                at,
                 uploads_before,
                 cold_before,
                 purge,
-                ..
             } => {
                 let mut objects = 0;
                 let mut bytes = 0;
                 for (bucket, before) in purge {
-                    let (o, b) = purge_rows(tx, "select bucket, key, version, chunks, size from objects where bucket=?1 and deleted_at is not null and deleted_at < ?2", params![bucket, before])?;
+                    let (o, b) = purge_rows(tx, "select bucket, key, version, chunks, size from objects where bucket=?1 and deleted_at is not null and deleted_at < ?2", params![bucket, before], *at)?;
                     objects += o;
                     bytes += b;
                 }
@@ -483,15 +640,93 @@ impl MetaDb {
                     rows.collect::<std::result::Result<Vec<_>, _>>()?
                 };
                 for (b, u) in expired {
-                    abort_upload(tx, &b, &u)?;
+                    abort_upload(tx, &b, &u, *at)?;
                 }
+                expire_sessions(tx, *at)?;
+                tx.execute(
+                    "delete from purges where at < ?1",
+                    params![at.saturating_sub(PURGE_LOG_SECS)],
+                )?;
                 RaftResponse::Purged { objects, bytes }
             }
-            RaftRequest::SessionOpen { .. }
-            | RaftRequest::SessionAbort { .. }
-            | RaftRequest::Commit { .. }
-            | RaftRequest::PartCommit { .. } => {
-                RaftResponse::Error("placed writes are not kept by this meta.db yet".into())
+            RaftRequest::SessionOpen {
+                bucket,
+                session,
+                nonce,
+                reserved,
+                chunk_limit,
+                ttl_secs,
+                at,
+                quota_bytes,
+            } => {
+                if *quota_bytes > 0 {
+                    let (used, _) = usage_tx(tx, bucket)?;
+                    let held = reserved_tx(tx, bucket, *at)?;
+                    if used.saturating_add(held).saturating_add(*reserved) > *quota_bytes {
+                        return Ok(RaftResponse::QuotaExceeded);
+                    }
+                }
+                let expires = at.saturating_add((*ttl_secs).max(0));
+                let n = tx.execute(
+                    "insert or ignore into sessions(id, bucket, nonce, reserved, chunk_limit, created_at, expires_at, state) values(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![&session[..], bucket, &nonce[..], sql_u64(*reserved), i64::from(*chunk_limit), at, expires, SESSION_OPEN],
+                )?;
+                if n == 0 {
+                    RaftResponse::Error("the session exists already".into())
+                } else {
+                    RaftResponse::Ok
+                }
+            }
+            RaftRequest::SessionAbort { session, at } => match session_row(tx, session)? {
+                None => RaftResponse::NoSuchSession,
+                // a late abort after the commit changes nothing
+                Some(s) if s.committed.is_some() => RaftResponse::Ok,
+                Some(s) => {
+                    orphan(tx, &s, *at)?;
+                    RaftResponse::Ok
+                }
+            },
+            RaftRequest::Commit {
+                bucket,
+                key,
+                meta,
+                if_match,
+                if_none_match_any,
+                quota_bytes,
+                proof,
+            } => {
+                let at = meta.created_at;
+                let s = match open_for_commit(tx, proof, bucket, &meta.chunks, at)? {
+                    Ok(s) => s,
+                    Err(answer) => return Ok(answer),
+                };
+                let resp = put(
+                    tx,
+                    index,
+                    bucket,
+                    key,
+                    meta,
+                    if_match.as_deref(),
+                    *if_none_match_any,
+                    *quota_bytes,
+                    at,
+                )?;
+                close_session(tx, &s, &resp, &proof.missing, at)?;
+                resp
+            }
+            RaftRequest::PartCommit {
+                bucket,
+                upload_id,
+                part,
+                proof,
+            } => {
+                let s = match open_for_commit(tx, proof, bucket, &part.chunks, part.at)? {
+                    Ok(s) => s,
+                    Err(answer) => return Ok(answer),
+                };
+                let resp = part_put(tx, index, bucket, upload_id, part)?;
+                close_session(tx, &s, &resp, &proof.missing, part.at)?;
+                resp
             }
             RaftRequest::ColdMoved { slot, moves } => {
                 for (id, loc) in moves {
@@ -678,26 +913,142 @@ impl MetaDb {
     }
 
     pub fn chunk(&self, id: &[u8; 16]) -> Result<Option<ChunkRef>> {
-        let row: Option<(i64, i64, i64, Vec<u8>)> = self
-            .conn
-            .query_row(
-                "select len, piece_len, rot, pieces from chunks where id=?1",
-                params![&id[..]],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        Ok(match row {
-            Some((len, piece_len, rot, pieces)) => Some(ChunkRef {
-                id: *id,
-                len: len as u32,
-                piece_len: piece_len as u32,
-                rot: rot as u8,
-                pieces: dec(&pieces)?,
-                blake3: [0; 32],
-                epoch: 0,
-            }),
-            None => None,
-        })
+        load_chunk(&self.conn, id)
+    }
+
+    // ---- placed writes ------------------------------------------------------------------------------
+
+    /// An upload session, open or committed.
+    pub fn session(&self, id: &[u8; 16]) -> Result<Option<SessionRow>> {
+        session_row(&self.conn, id)
+    }
+
+    /// Bytes the open sessions of `bucket` hold against its quota.
+    pub fn reserved(&self, bucket: &str) -> Result<u64> {
+        reserved_tx(&self.conn, bucket, i64::MIN)
+    }
+
+    /// The oldest sessions that ended without a commit, for the garbage collection.
+    pub fn orphans(&self, limit: usize) -> Result<Vec<OrphanRow>> {
+        let mut st = self.conn.prepare(
+            "select session, bucket, nonce, chunk_limit, at from orphans order by at, session limit ?1",
+        )?;
+        let rows: Vec<(Vec<u8>, String, Vec<u8>, i64, i64)> = st
+            .query_map(params![limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        rows.into_iter()
+            .map(|(session, bucket, nonce, limit, at)| {
+                Ok(OrphanRow {
+                    session: id16(&session, "orphan session")?,
+                    bucket,
+                    nonce: id32(&nonce, "orphan nonce")?,
+                    chunk_limit: u32::try_from(limit).unwrap_or(0),
+                    at,
+                })
+            })
+            .collect()
+    }
+
+    /// Placed chunks to drop, by (placement group, chunk) after `after`.
+    pub fn deletes(&self, after: Option<(u32, [u8; 16])>, limit: usize) -> Result<Vec<DeleteRow>> {
+        let (pg, chunk) = after.map_or((-1i64, Vec::new()), |(p, c)| (i64::from(p), c.to_vec()));
+        let mut st = self.conn.prepare(
+            "select pg, chunk, bucket, at from deletes where (pg, chunk) > (?1, ?2) order by pg, chunk limit ?3",
+        )?;
+        let rows: Vec<(i64, Vec<u8>, String, i64)> = st
+            .query_map(params![pg, chunk, limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        rows.into_iter()
+            .map(|(pg, chunk, bucket, at)| {
+                Ok(DeleteRow {
+                    pg: u32::try_from(pg).unwrap_or(0),
+                    chunk: id16(&chunk, "delete chunk")?,
+                    bucket,
+                    at,
+                })
+            })
+            .collect()
+    }
+
+    /// Chunks saved with a position missing, by (placement group, chunk) after `after`.
+    pub fn degraded(
+        &self,
+        after: Option<(u32, [u8; 16])>,
+        limit: usize,
+    ) -> Result<Vec<DegradedRow>> {
+        let (pg, chunk) = after.map_or((-1i64, Vec::new()), |(p, c)| (i64::from(p), c.to_vec()));
+        let mut st = self.conn.prepare(
+            "select pg, chunk, missing, at from degraded where (pg, chunk) > (?1, ?2) order by pg, chunk limit ?3",
+        )?;
+        let rows: Vec<(i64, Vec<u8>, i64, i64)> = st
+            .query_map(params![pg, chunk, limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        rows.into_iter()
+            .map(|(pg, chunk, missing, at)| {
+                Ok(DegradedRow {
+                    pg: u32::try_from(pg).unwrap_or(0),
+                    chunk: id16(&chunk, "degraded chunk")?,
+                    missing: u8::try_from(missing & 0x3f).unwrap_or(0),
+                    at,
+                })
+            })
+            .collect()
+    }
+
+    /// Object versions after `after` in (version, bucket, key) order, tombstoned ones included
+    /// (they stay restorable until purged): the off-site copy's work list.
+    pub fn versions_after(
+        &self,
+        after: Option<&VersionCursor>,
+        limit: usize,
+    ) -> Result<Vec<VersionRow>> {
+        let (v, b, k) = match after {
+            Some(c) => (sql_u64(c.version), c.bucket.as_str(), c.key.as_str()),
+            None => (-1, "", ""),
+        };
+        let mut st = self.conn.prepare(
+            "select bucket, key, version, size, created_at, deleted_at from objects where (version, bucket, key) > (?1, ?2, ?3) order by version, bucket, key limit ?4",
+        )?;
+        let rows = st.query_map(params![v, b, k, limit as i64], |r| {
+            Ok(VersionRow {
+                bucket: r.get(0)?,
+                key: r.get(1)?,
+                version: r.get::<_, i64>(2)?.max(0) as u64,
+                size: r.get::<_, i64>(3)?.max(0) as u64,
+                created_at: r.get(4)?,
+                deleted_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// One version's metadata, tombstoned or not (the off-site copy reads what it copies).
+    pub fn version(&self, bucket: &str, key: &str, version: u64) -> Result<Option<ObjectMeta>> {
+        let tx = self.conn.unchecked_transaction()?;
+        load_version(&tx, bucket, key, version)
+    }
+
+    /// Purged versions after the purge log position `after`, oldest first.
+    pub fn purges_after(&self, after: i64, limit: usize) -> Result<Vec<PurgeRow>> {
+        let mut st = self.conn.prepare(
+            "select rowid, bucket, key, version, at from purges where rowid > ?1 order by rowid limit ?2",
+        )?;
+        let rows = st.query_map(params![after, limit as i64], |r| {
+            Ok(PurgeRow {
+                seq: r.get(0)?,
+                bucket: r.get(1)?,
+                key: r.get(2)?,
+                version: r.get::<_, i64>(3)?.max(0) as u64,
+                at: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     /// Pieces of `slot` (on `disk` only, when given), in chunk id order after `after`: the slot
@@ -1009,7 +1360,7 @@ impl MetaDb {
     #[cfg(feature = "dev")]
     pub fn all_chunks(&self, limit: usize, after: Option<&[u8; 16]>) -> Result<Vec<ChunkRef>> {
         let after = after.map(|a| a.to_vec()).unwrap_or_default();
-        let mut st = self.conn.prepare("select id, len, piece_len, rot, pieces from chunks where id > ?1 and refs > 0 order by id limit ?2")?;
+        let mut st = self.conn.prepare("select id, len, piece_len, rot, pieces from chunks where id > ?1 and refs > 0 and epoch = 0 order by id limit ?2")?;
         let rows = st.query_map(params![after, limit as i64], |r| {
             let id: Vec<u8> = r.get(0)?;
             Ok((
@@ -1040,6 +1391,248 @@ impl MetaDb {
 }
 
 // ---- helpers ----------------------------------------------------------------------------------------
+
+/// A chunk row, block or placed.
+fn load_chunk(conn: &Connection, id: &[u8; 16]) -> Result<Option<ChunkRef>> {
+    let row: Option<(i64, i64, i64, Vec<u8>, Option<Vec<u8>>, i64)> = conn
+        .query_row(
+            "select len, piece_len, rot, pieces, blake3, epoch from chunks where id=?1",
+            params![&id[..]],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((len, piece_len, rot, pieces, blake3, epoch)) = row else {
+        return Ok(None);
+    };
+    let blake3 = match blake3 {
+        Some(b) => id32(&b, "chunk blake3")?,
+        None => [0; 32],
+    };
+    Ok(Some(ChunkRef {
+        id: *id,
+        len: len as u32,
+        piece_len: piece_len as u32,
+        rot: rot as u8,
+        pieces: dec(&pieces)?,
+        blake3,
+        epoch: epoch.max(0) as u64,
+    }))
+}
+
+/// A chunk an object or part names: its row must be there.
+fn must_chunk(conn: &Connection, id: &[u8; 16]) -> Result<ChunkRef> {
+    load_chunk(conn, id)?.ok_or(MetaError::Sql(rusqlite::Error::QueryReturnedNoRows))
+}
+
+fn chunk_exists(conn: &Connection, id: &[u8; 16]) -> Result<bool> {
+    Ok(conn
+        .query_row("select 1 from chunks where id=?1", params![&id[..]], |r| {
+            r.get::<_, i64>(0)
+        })
+        .optional()?
+        .is_some())
+}
+
+fn session_row(conn: &Connection, id: &[u8; 16]) -> Result<Option<SessionRow>> {
+    type Row = (String, Vec<u8>, i64, i64, i64, i64, i64, Option<Vec<u8>>);
+    let row: Option<Row> = conn
+        .query_row(
+            "select bucket, nonce, reserved, chunk_limit, created_at, expires_at, state, result from sessions where id=?1",
+            params![&id[..]],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((bucket, nonce, reserved, limit, created_at, expires_at, state, result)) = row else {
+        return Ok(None);
+    };
+    let committed = match (state, result) {
+        (SESSION_COMMITTED, Some(b)) => Some(dec::<RaftResponse>(&b)?),
+        _ => None,
+    };
+    Ok(Some(SessionRow {
+        id: *id,
+        bucket,
+        nonce: id32(&nonce, "session nonce")?,
+        reserved: reserved.max(0) as u64,
+        chunk_limit: u32::try_from(limit).unwrap_or(0),
+        created_at,
+        expires_at,
+        committed,
+    }))
+}
+
+/// Bytes the sessions of `bucket` still open at `at` hold.
+fn reserved_tx(conn: &Connection, bucket: &str, at: i64) -> Result<u64> {
+    let n: i64 = conn.query_row(
+        "select coalesce(sum(reserved), 0) from sessions where bucket=?1 and state=?2 and expires_at >= ?3",
+        params![bucket, SESSION_OPEN, at],
+        |r| r.get(0),
+    )?;
+    Ok(n.max(0) as u64)
+}
+
+/// Ends a session without a commit: its nonce goes to `orphans`, its hold ends.
+fn orphan(tx: &Transaction<'_>, s: &SessionRow, at: i64) -> Result<()> {
+    tx.execute(
+        "insert or ignore into orphans(session, bucket, nonce, chunk_limit, at) values(?1,?2,?3,?4,?5)",
+        params![&s.id[..], s.bucket, &s.nonce[..], i64::from(s.chunk_limit), at],
+    )?;
+    tx.execute("delete from sessions where id=?1", params![&s.id[..]])?;
+    Ok(())
+}
+
+/// The open session a placed commit names, or the answer the commit gets instead: an unchecked
+/// proof or chunk ids that do not come from the session are refused (the session ends, so its
+/// shards are cleaned up), a session committed before answers with its first answer, a missing,
+/// expired or foreign one with `NoSuchSession`.
+fn open_for_commit(
+    tx: &Transaction<'_>,
+    proof: &Proof,
+    bucket: &str,
+    chunks: &[ChunkRef],
+    at: i64,
+) -> Result<std::result::Result<SessionRow, RaftResponse>> {
+    if !proof.checked {
+        return Ok(Err(RaftResponse::Error(
+            "a placed commit whose receipts the leader did not check".into(),
+        )));
+    }
+    let Some(s) = session_row(tx, &proof.session)? else {
+        return Ok(Err(RaftResponse::NoSuchSession));
+    };
+    if s.bucket != bucket {
+        return Ok(Err(RaftResponse::NoSuchSession));
+    }
+    if let Some(answer) = s.committed {
+        return Ok(Err(answer));
+    }
+    if s.expires_at < at {
+        return Ok(Err(RaftResponse::NoSuchSession));
+    }
+    let from_session = chunks.len() <= s.chunk_limit as usize
+        && chunks.iter().enumerate().all(|(i, c)| {
+            c.is_placed()
+                && u32::try_from(i).is_ok_and(|i| c.id == chunk_id(&s.nonce, proof.object, i))
+        });
+    if !from_session {
+        orphan(tx, &s, at)?;
+        return Ok(Err(RaftResponse::Error(
+            "the chunk ids do not come from the session".into(),
+        )));
+    }
+    Ok(Ok(s))
+}
+
+/// Ends a session after its commit: a written object keeps the answer for repeats and records its
+/// chunks with a missing position; any other answer ends the session like an abort.
+fn close_session(
+    tx: &Transaction<'_>,
+    s: &SessionRow,
+    resp: &RaftResponse,
+    missing: &[([u8; 16], u8)],
+    at: i64,
+) -> Result<()> {
+    if !matches!(resp, RaftResponse::Written { .. }) {
+        return orphan(tx, s, at);
+    }
+    tx.execute(
+        "update sessions set state=?1, result=?2 where id=?3",
+        params![SESSION_COMMITTED, enc(resp), &s.id[..]],
+    )?;
+    for (chunk, bits) in missing {
+        let bits = i64::from(*bits & 0x3f);
+        if bits == 0 {
+            continue;
+        }
+        tx.execute(
+            "insert or replace into degraded(pg, chunk, missing, at) values(?1,?2,?3,?4)",
+            params![pg_of(chunk), &chunk[..], bits, at],
+        )?;
+    }
+    Ok(())
+}
+
+/// The retention tick's end of sessions: an open one past its time becomes an orphan, a committed
+/// one forgets its answer.
+fn expire_sessions(tx: &Transaction<'_>, at: i64) -> Result<()> {
+    let ids: Vec<Vec<u8>> = {
+        let mut st = tx.prepare("select id from sessions where expires_at < ?1 order by id")?;
+        let rows = st.query_map(params![at], |r| r.get::<_, Vec<u8>>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()?
+    };
+    for id in ids {
+        let id = id16(&id, "session id")?;
+        match session_row(tx, &id)? {
+            Some(s) if s.committed.is_none() => orphan(tx, &s, at)?,
+            Some(_) => {
+                tx.execute("delete from sessions where id=?1", params![&id[..]])?;
+            }
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+/// Stores one part of a multipart upload (a part sent again replaces the earlier one).
+fn part_put(
+    tx: &Transaction<'_>,
+    index: u64,
+    bucket: &str,
+    upload_id: &str,
+    part: &PartMeta,
+) -> Result<RaftResponse> {
+    let exists: Option<i64> = tx
+        .query_row(
+            "select 1 from uploads where bucket=?1 and upload_id=?2",
+            params![bucket, upload_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Ok(RaftResponse::NoSuchUpload);
+    }
+    let old: Option<Vec<u8>> = tx
+        .query_row(
+            "select chunks from parts where bucket=?1 and upload_id=?2 and part=?3",
+            params![bucket, upload_id, part.number],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(old) = old {
+        release_chunks(tx, &dec::<Vec<[u8; 16]>>(&old)?, bucket, part.at)?;
+    }
+    let ids = insert_chunks(tx, &part.chunks)?;
+    tx.execute(
+        "insert or replace into parts(bucket, upload_id, part, size, etag, chunks, at) values(?1,?2,?3,?4,?5,?6,?7)",
+        params![bucket, upload_id, part.number, part.size as i64, part.etag, enc(&ids), part.at],
+    )?;
+    Ok(RaftResponse::Written {
+        version: index,
+        etag: part.etag.clone(),
+        last_modified: part.at,
+        size: part.size,
+    })
+}
 
 fn etag_matches(cond: &str, etag: &str) -> bool {
     let c = cond.trim().trim_matches('"');
@@ -1083,20 +1676,7 @@ fn load_version(
     let ids: Vec<[u8; 16]> = dec(&chunks)?;
     let mut refs = Vec::with_capacity(ids.len());
     for id in ids {
-        let (len, piece_len, rot, pieces): (i64, i64, i64, Vec<u8>) = tx.query_row(
-            "select len, piece_len, rot, pieces from chunks where id=?1",
-            params![&id[..]],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
-        refs.push(ChunkRef {
-            id,
-            len: len as u32,
-            piece_len: piece_len as u32,
-            rot: rot as u8,
-            pieces: dec(&pieces)?,
-            blake3: [0; 32],
-            epoch: 0,
-        });
+        refs.push(must_chunk(tx, &id)?);
     }
     Ok(Some(ObjectMeta {
         version,
@@ -1121,9 +1701,10 @@ fn insert_chunks(tx: &Transaction<'_>, chunks: &[ChunkRef]) -> Result<Vec<[u8; 1
             params![&c.id[..]],
         )?;
         if n == 0 {
+            let blake3: Option<&[u8]> = c.is_placed().then_some(&c.blake3[..]);
             tx.execute(
-                "insert into chunks(id, len, piece_len, rot, pieces, refs) values(?1,?2,?3,?4,?5,1)",
-                params![&c.id[..], c.len as i64, c.piece_len as i64, c.rot as i64, enc(&c.pieces)],
+                "insert into chunks(id, len, piece_len, rot, pieces, refs, blake3, epoch) values(?1,?2,?3,?4,?5,1,?6,?7)",
+                params![&c.id[..], c.len as i64, c.piece_len as i64, c.rot as i64, enc(&c.pieces), blake3, sql_u64(c.epoch)],
             )?;
             for slot in c.missing_slots() {
                 tx.execute(
@@ -1137,23 +1718,41 @@ fn insert_chunks(tx: &Transaction<'_>, chunks: &[ChunkRef]) -> Result<Vec<[u8; 1
     Ok(ids)
 }
 
-fn release_chunks(tx: &Transaction<'_>, ids: &[[u8; 16]]) -> Result<u64> {
+/// Drops one reference of each chunk. A chunk whose last reference goes leaves meta.db: a block
+/// chunk's pieces become garbage on their slots, a placed chunk is queued in `deletes` for its
+/// placement group's disks.
+fn release_chunks(tx: &Transaction<'_>, ids: &[[u8; 16]], bucket: &str, at: i64) -> Result<u64> {
     let mut bytes = 0u64;
     for id in ids {
-        let row: Option<(i64, Vec<u8>)> = tx
+        let row: Option<(i64, Vec<u8>, i64, i64)> = tx
             .query_row(
-                "select refs, pieces from chunks where id=?1",
+                "select refs, pieces, epoch, len from chunks where id=?1",
                 params![&id[..]],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((refs, pieces)) = row else { continue };
+        let Some((refs, pieces, epoch, len)) = row else {
+            continue;
+        };
         if refs <= 1 {
-            let pieces: Vec<Option<Locator>> = dec(&pieces)?;
-            for (slot, p) in pieces.iter().enumerate() {
-                if let Some(l) = p {
-                    add_garbage(tx, slot as u32, l)?;
-                    bytes += l.len as u64;
+            if epoch > 0 {
+                let pg = pg_of(id);
+                tx.execute(
+                    "insert or replace into deletes(pg, chunk, bucket, at) values(?1,?2,?3,?4)",
+                    params![pg, &id[..], bucket, at],
+                )?;
+                tx.execute(
+                    "delete from degraded where pg=?1 and chunk=?2",
+                    params![pg, &id[..]],
+                )?;
+                bytes = bytes.saturating_add(len.max(0) as u64);
+            } else {
+                let pieces: Vec<Option<Locator>> = dec(&pieces)?;
+                for (slot, p) in pieces.iter().enumerate() {
+                    if let Some(l) = p {
+                        add_garbage(tx, slot as u32, l)?;
+                        bytes += l.len as u64;
+                    }
                 }
             }
             tx.execute("delete from chunks where id=?1", params![&id[..]])?;
@@ -1298,22 +1897,9 @@ fn load_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str) -> Result<Op
     let mut parts = Vec::new();
     for (number, size, etag, chunks, at) in rows {
         let ids: Vec<[u8; 16]> = dec(&chunks)?;
-        let mut refs = Vec::new();
+        let mut refs = Vec::with_capacity(ids.len());
         for id in ids {
-            let (len, piece_len, rot, pieces): (i64, i64, i64, Vec<u8>) = tx.query_row(
-                "select len, piece_len, rot, pieces from chunks where id=?1",
-                params![&id[..]],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )?;
-            refs.push(ChunkRef {
-                id,
-                len: len as u32,
-                piece_len: piece_len as u32,
-                rot: rot as u8,
-                pieces: dec(&pieces)?,
-                blake3: [0; 32],
-                epoch: 0,
-            });
+            refs.push(must_chunk(tx, &id)?);
         }
         parts.push(PartMeta {
             number: number as u32,
@@ -1332,7 +1918,7 @@ fn load_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str) -> Result<Op
     }))
 }
 
-fn abort_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str) -> Result<bool> {
+fn abort_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str, at: i64) -> Result<bool> {
     let exists: Option<i64> = tx
         .query_row(
             "select 1 from uploads where bucket=?1 and upload_id=?2",
@@ -1351,7 +1937,7 @@ fn abort_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str) -> Result<b
         rows
     };
     for b in blobs {
-        release_chunks(tx, &dec::<Vec<[u8; 16]>>(&b)?)?;
+        release_chunks(tx, &dec::<Vec<[u8; 16]>>(&b)?, bucket, at)?;
     }
     tx.execute(
         "delete from parts where bucket=?1 and upload_id=?2",
@@ -1364,8 +1950,14 @@ fn abort_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str) -> Result<b
     Ok(true)
 }
 
-/// Deletes the selected object rows and releases their chunks. Returns `(rows, bytes)`.
-fn purge_rows(tx: &Transaction<'_>, select: &str, p: impl rusqlite::Params) -> Result<(u64, u64)> {
+/// Deletes the selected object rows and releases their chunks; each purge is logged for the
+/// off-site copy. Returns `(rows, bytes)`.
+fn purge_rows(
+    tx: &Transaction<'_>,
+    select: &str,
+    p: impl rusqlite::Params,
+    at: i64,
+) -> Result<(u64, u64)> {
     let rows: Vec<(String, String, i64, Vec<u8>, i64)> = {
         let mut st = tx.prepare(select)?;
         let rows: Vec<(String, String, i64, Vec<u8>, i64)> = st
@@ -1378,10 +1970,14 @@ fn purge_rows(tx: &Transaction<'_>, select: &str, p: impl rusqlite::Params) -> R
     let mut bytes = 0u64;
     let n = rows.len() as u64;
     for (bucket, key, version, chunks, size) in rows {
-        release_chunks(tx, &dec::<Vec<[u8; 16]>>(&chunks)?)?;
+        release_chunks(tx, &dec::<Vec<[u8; 16]>>(&chunks)?, &bucket, at)?;
         tx.execute(
             "delete from objects where bucket=?1 and key=?2 and version=?3",
             params![bucket, key, version],
+        )?;
+        tx.execute(
+            "insert into purges(bucket, key, version, at) values(?1,?2,?3,?4)",
+            params![bucket, key, version, at],
         )?;
         bytes += size as u64;
     }

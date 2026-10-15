@@ -18,7 +18,7 @@ use azlin_proto::receipt::Receipt;
 use azlin_proto::rpc;
 use azlin_proto::shard::{
     self, DigestMany, DigestPg, DigestsReply, GetReply, GetShard, HasShard, ListPg, ListReply,
-    Peek, PeekReply, PgDigest, PutReply, PutShard, MAX_DIGESTS, MAX_PEEK,
+    Peek, PeekReply, PgDigest, PutReply, PutShard, ShardInfo, MAX_DIGESTS, MAX_PEEK,
 };
 use bytes::Bytes;
 use http::StatusCode;
@@ -93,13 +93,8 @@ pub async fn handle(
         shard::GET => {
             let req: GetShard = rpc::decode(&body).map_err(bad)?;
             admit(refusals, "shard get", caller, Some(req.from))?;
-            let (head, payload) = match svc.store.get(req.disk, &req.key, req.range).await {
-                Ok((info, bytes)) => (GetReply::Found(info), bytes),
-                Err(GetError::Missing) => (GetReply::Missing, Bytes::new()),
-                Err(GetError::Corrupt) => (GetReply::Corrupt, Bytes::new()),
-                Err(GetError::Busy(why)) => (GetReply::Busy(why), Bytes::new()),
-                Err(GetError::Bad(why)) => return Err(bad(why)),
-            };
+            let (head, payload) =
+                get_reply(svc.store.get(req.disk, &req.key, req.range).await).map_err(bad)?;
             Ok(Bytes::from(shard::frame(&head, &payload)))
         }
         shard::HAS => {
@@ -205,7 +200,14 @@ async fn place(
     if !svc.store.has_disk(req.disk) || !svc.map.may_hold(req.disk, req.key.pg, req.key.pos) {
         return Ok(PutReply::NotCandidate);
     }
-    Ok(match svc.store.put(req, payload).await {
+    put_reply(svc.store.put(req, payload).await).map_err(bad)
+}
+
+/// The store's answer to a put as the RPC gives it: the same for a put that arrives over the
+/// network and for an ingest server's put on its own disks. A request that does not hold together
+/// is an error.
+pub fn put_reply(res: Result<Receipt, PutError>) -> Result<PutReply, String> {
+    Ok(match res {
         Ok(receipt) => PutReply::Stored(receipt),
         Err(PutError::UnknownDisk) => PutReply::NotCandidate,
         // a disk this node never burned in is no candidate, whatever the caller's map says
@@ -216,7 +218,18 @@ async fn place(
         Err(PutError::Full) => PutReply::Full,
         Err(PutError::Busy(why)) => PutReply::Busy(why),
         Err(PutError::Conflict(blake3)) => PutReply::Conflict { blake3 },
-        Err(PutError::Bad(why)) => return Err(bad(why)),
+        Err(PutError::Bad(why)) => return Err(why),
+    })
+}
+
+/// The store's answer to a get as the RPC gives it, with the shard's bytes when found.
+pub fn get_reply(res: Result<(ShardInfo, Bytes), GetError>) -> Result<(GetReply, Bytes), String> {
+    Ok(match res {
+        Ok((info, bytes)) => (GetReply::Found(info), bytes),
+        Err(GetError::Missing) => (GetReply::Missing, Bytes::new()),
+        Err(GetError::Corrupt) => (GetReply::Corrupt, Bytes::new()),
+        Err(GetError::Busy(why)) => (GetReply::Busy(why), Bytes::new()),
+        Err(GetError::Bad(why)) => return Err(why),
     })
 }
 

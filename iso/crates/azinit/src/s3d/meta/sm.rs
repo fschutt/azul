@@ -1,6 +1,12 @@
 //! openraft's `RaftStateMachine` over `MetaDb`. Entries are applied in log order; snapshots are
 //! made with `VACUUM INTO` and streamed as files. A node that lost its `meta.db` rejoins by
 //! installing one.
+//!
+//! Every snapshot file is kept with its BLAKE3, the newest two of them, so a snapshot is only
+//! used (served to a follower, copied off-site, restored from) when its bytes still match. When
+//! meta.db does not open, fails SQLite's quick check, or was marked for recovery, it is put
+//! aside and the newest verified snapshot takes its place; Raft then replays the log entries
+//! after the snapshot, from whichever log copy still holds them.
 #![cfg_attr(
     not(test),
     deny(
@@ -75,6 +81,141 @@ struct SnapInfo {
     meta: SnapshotMeta<u64, openraft::BasicNode>,
     /// Its file name in `snap_dir` ([`snapshot_file`]).
     file: String,
+    /// Hex BLAKE3 of the file when it was made; none for snapshots from before hashes (they are
+    /// never counted as verified).
+    #[serde(default)]
+    blake3: Option<String>,
+}
+
+/// The newest snapshot's info in `snap_dir`.
+const CURRENT: &str = "current.json";
+/// The one before it, kept as a second copy.
+const PREVIOUS: &str = "previous.json";
+/// A file in meta.db's directory that asks the next start to restore meta.db from the newest
+/// verified snapshot (`/admin/meta/recover` writes it; it is removed when used).
+pub const RECOVER_FILE: &str = "RECOVER";
+
+/// How meta.db came up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaOpened {
+    /// It opened and passed the quick check.
+    Kept,
+    /// It was broken or marked, and this verified snapshot took its place.
+    Restored {
+        snapshot: String,
+        index: Option<u64>,
+    },
+    /// It was broken and no verified snapshot was there: it starts empty, and the broken file is
+    /// kept aside. Raft replays the whole log if it still holds it; otherwise restore meta from
+    /// the off-site copy.
+    Fresh { kept_aside: Option<PathBuf> },
+}
+
+/// A snapshot whose bytes still match their hash: what the off-site copy uploads and a restore
+/// starts from.
+#[derive(Debug, Clone)]
+pub struct VerifiedSnapshot {
+    /// The file.
+    pub path: PathBuf,
+    /// The last log index it holds.
+    pub index: Option<u64>,
+    /// Hex BLAKE3 of the file.
+    pub blake3: String,
+}
+
+/// Hex BLAKE3 of a file, read in 1 MiB pieces.
+pub fn file_blake3(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = blake3::Hasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(buf.get(..n).unwrap_or_default());
+    }
+    Ok(azlin_proto::hex(h.finalize().as_bytes()))
+}
+
+/// What SQLite's quick check says about a database file: empty when it is sound, the problems
+/// otherwise (a file that does not open is one problem).
+pub fn quick_check_file(path: &Path) -> Vec<String> {
+    let run = || -> rusqlite::Result<Vec<String>> {
+        // a plain open: a read-only one cannot read a WAL database whose -shm file is missing
+        let c = rusqlite::Connection::open(path)?;
+        let mut st = c.prepare("pragma quick_check")?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect()
+    };
+    match run() {
+        Ok(rows) => rows.into_iter().filter(|r| r != "ok").collect(),
+        Err(e) => vec![e.to_string()],
+    }
+}
+
+fn read_info(p: &Path) -> Option<SnapInfo> {
+    let bytes = std::fs::read(p).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Records a new snapshot as current; the current one becomes the previous, and snapshot files
+/// neither names are removed.
+fn rotate_snapshots(snap_dir: &Path, info: &SnapInfo) -> std::io::Result<()> {
+    if let Some(old) = read_info(&snap_dir.join(CURRENT)) {
+        if old.file != info.file {
+            crate::util::safe_fs::write_atomic(
+                &snap_dir.join(PREVIOUS),
+                &serde_json::to_vec(&old).map_err(io_err)?,
+            )?;
+        }
+    }
+    crate::util::safe_fs::write_atomic(
+        &snap_dir.join(CURRENT),
+        &serde_json::to_vec(info).map_err(io_err)?,
+    )?;
+    let keep: Vec<String> = [CURRENT, PREVIOUS]
+        .iter()
+        .filter_map(|f| read_info(&snap_dir.join(f)))
+        .map(|i| i.file)
+        .collect();
+    for e in std::fs::read_dir(snap_dir)?.flatten() {
+        let n = e.file_name().to_string_lossy().to_string();
+        if n.starts_with("snap-") && !keep.contains(&n) {
+            if let Err(err) = std::fs::remove_file(e.path()) {
+                log::warn!(target: "azlin::raft_snapshot", "an old snapshot {n} stays: {err}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The snapshot `info_file` names, if its file is there and matches its hash.
+fn verify_info(snap_dir: &Path, info_file: &str) -> Option<(SnapInfo, VerifiedSnapshot)> {
+    let info = read_info(&snap_dir.join(info_file))?;
+    let want = info.blake3.clone()?;
+    let path = snap_dir.join(&info.file);
+    match file_blake3(&path) {
+        Ok(got) if got == want => Some((
+            info.clone(),
+            VerifiedSnapshot {
+                path,
+                index: info.meta.last_log_id.map(|l| l.index),
+                blake3: got,
+            },
+        )),
+        Ok(_) => {
+            crate::event!(
+                log::Level::Error,
+                "meta_corrupt",
+                "snapshot {} no longer matches its hash; it is not used",
+                path.display()
+            );
+            None
+        }
+        Err(_) => None,
+    }
 }
 
 impl StateMachine {
@@ -126,16 +267,118 @@ impl StateMachine {
         Ok((applied, membership))
     }
 
+    /// The current snapshot when its file still matches its hash.
     fn snapshot_info(&self) -> std::io::Result<Option<SnapInfo>> {
-        let p = self.snap_dir.join("current.json");
-        if !p.exists() {
-            return Ok(None);
+        Ok(verify_info(&self.snap_dir, CURRENT).map(|(info, _)| info))
+    }
+
+    /// The newest snapshot whose bytes still match their hash: the current one, else the
+    /// previous one.
+    pub fn verified_snapshot(&self) -> Option<VerifiedSnapshot> {
+        verify_info(&self.snap_dir, CURRENT)
+            .or_else(|| verify_info(&self.snap_dir, PREVIOUS))
+            .map(|(_, v)| v)
+    }
+
+    /// The snapshots as their info files record them (no hashing: `/admin/status` reads it).
+    pub fn snapshots_json(&self) -> serde_json::Value {
+        let one = |f: &str| {
+            read_info(&self.snap_dir.join(f)).map(|i| {
+                serde_json::json!({
+                    "file": i.file,
+                    "index": i.meta.last_log_id.map(|l| l.index),
+                    "blake3": i.blake3,
+                })
+            })
+        };
+        serde_json::json!({ "current": one(CURRENT), "previous": one(PREVIOUS) })
+    }
+
+    /// SQLite's quick check of meta.db through a reader of its own (the state machine keeps
+    /// applying meanwhile): empty when sound.
+    pub fn quick_check(&self) -> std::io::Result<Vec<String>> {
+        Ok(quick_check_file(&self.db_path))
+    }
+
+    /// Opens meta.db and checks it first. One that does not open, fails the quick check, or was
+    /// marked with [`RECOVER_FILE`] is put aside (`meta.db.broken-<time>`) and replaced by the
+    /// newest verified snapshot.
+    pub fn open_checked(
+        db_path: &Path,
+        snap_dir: &Path,
+    ) -> std::io::Result<(StateMachine, MetaOpened)> {
+        std::fs::create_dir_all(snap_dir)?;
+        let dir = db_path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let marker = dir.join(RECOVER_FILE);
+        let marked = marker.exists();
+        let problems = if db_path.exists() {
+            quick_check_file(db_path)
+        } else {
+            Vec::new()
+        };
+        if !marked && problems.is_empty() {
+            return Ok((StateMachine::open(db_path, snap_dir)?, MetaOpened::Kept));
         }
-        let info: SnapInfo = serde_json::from_slice(&std::fs::read(p)?).map_err(io_err)?;
-        if !self.snap_dir.join(&info.file).exists() {
-            return Ok(None);
+        let why = if marked {
+            "marked for recovery".to_string()
+        } else {
+            format!("it fails its check: {}", problems.join("; "))
+        };
+        // put the broken file and its WAL aside: never replayed onto the restored file
+        let kept_aside = if db_path.exists() {
+            let aside = dir.join(format!("meta.db.broken-{}", crate::util::now()));
+            std::fs::rename(db_path, &aside)?;
+            for suffix in ["-wal", "-shm"] {
+                let from = PathBuf::from(format!("{}{suffix}", db_path.display()));
+                if from.exists() {
+                    let to = PathBuf::from(format!("{}{suffix}", aside.display()));
+                    std::fs::rename(&from, &to)?;
+                }
+            }
+            Some(aside)
+        } else {
+            None
+        };
+        let found = verify_info(snap_dir, CURRENT)
+            .filter(|(_, v)| quick_check_file(&v.path).is_empty())
+            .or_else(|| {
+                verify_info(snap_dir, PREVIOUS)
+                    .filter(|(_, v)| quick_check_file(&v.path).is_empty())
+            });
+        let opened = match found {
+            Some((info, v)) => {
+                let tmp = dir.join("meta.db.restoring");
+                std::fs::copy(&v.path, &tmp)?;
+                std::fs::File::open(&tmp)?.sync_all()?;
+                std::fs::rename(&tmp, db_path)?;
+                crate::event!(
+                    log::Level::Warn,
+                    "meta_restored",
+                    "meta.db was {why}; restored from snapshot {} (log index {:?}), Raft replays the entries after it",
+                    info.file,
+                    v.index
+                );
+                MetaOpened::Restored {
+                    snapshot: info.file,
+                    index: v.index,
+                }
+            }
+            None => {
+                crate::event!(
+                    log::Level::Error,
+                    "meta_corrupt",
+                    "meta.db was {why} and no verified snapshot is here: it starts empty (the broken file is kept as {:?}); restore meta from the off-site copy if the log no longer holds every entry",
+                    kept_aside
+                );
+                MetaOpened::Fresh {
+                    kept_aside: kept_aside.clone(),
+                }
+            }
+        };
+        if marked {
+            std::fs::remove_file(&marker)?;
         }
-        Ok(Some(info))
+        Ok((StateMachine::open(db_path, snap_dir)?, opened))
     }
 }
 
@@ -165,21 +408,24 @@ impl RaftSnapshotBuilder<TypeConfig> for StateMachine {
             };
             let file = snapshot_file(&meta);
             std::fs::File::open(&building)?.sync_all()?;
-            std::fs::rename(&building, me.snap_dir.join(&file))?;
-            let info = SnapInfo { meta, file };
-            crate::util::safe_fs::write_atomic(
-                &me.snap_dir.join("current.json"),
-                &serde_json::to_vec(&info).map_err(io_err)?,
-            )?;
-            // keep only the current snapshot file
-            for e in std::fs::read_dir(&me.snap_dir)?.flatten() {
-                let n = e.file_name().to_string_lossy().to_string();
-                if n.starts_with("snap-") && n != info.file {
-                    if let Err(err) = std::fs::remove_file(e.path()) {
-                        log::warn!(target: "azlin::raft_snapshot", "an old snapshot {n} stays: {err}");
-                    }
-                }
+            let problems = quick_check_file(&building);
+            if !problems.is_empty() {
+                crate::event!(
+                    log::Level::Error,
+                    "meta_corrupt",
+                    "a new snapshot fails its quick check ({}); meta.db itself may be damaged",
+                    problems.join("; ")
+                );
+                return Err(io_err("the snapshot fails its quick check"));
             }
+            let target = me.snap_dir.join(&file);
+            std::fs::rename(&building, &target)?;
+            let info = SnapInfo {
+                meta,
+                file,
+                blake3: Some(file_blake3(&target)?),
+            };
+            rotate_snapshots(&me.snap_dir, &info)?;
             Ok(info)
         })
         .await
@@ -292,9 +538,20 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             // the received bytes on disk before the rename below, or a power cut can leave an
             // empty meta.db under the new name
             std::fs::File::open(&incoming)?.sync_all()?;
+            let problems = quick_check_file(&incoming);
+            if !problems.is_empty() {
+                crate::event!(
+                    log::Level::Error,
+                    "meta_corrupt",
+                    "a received snapshot fails its quick check ({}); refused",
+                    problems.join("; ")
+                );
+                return Err(io_err("the received snapshot fails its quick check"));
+            }
             let file = snapshot_file(&meta);
             let kept = me.snap_dir.join(&file);
             std::fs::copy(&incoming, &kept)?;
+            let kept_hash = file_blake3(&kept)?;
             // Replace the state machine under the lock: close it, drop the old WAL (it must never
             // be replayed onto the new file), then one rename over meta.db, so a crash leaves the
             // old database or the new one, never none. Then reopen.
@@ -320,11 +577,9 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             let info = SnapInfo {
                 meta: meta.clone(),
                 file,
+                blake3: Some(kept_hash),
             };
-            crate::util::safe_fs::write_atomic(
-                &me.snap_dir.join("current.json"),
-                &serde_json::to_vec(&info).map_err(io_err)?,
-            )?;
+            rotate_snapshots(&me.snap_dir, &info)?;
             log::info!(
                 "installed snapshot {} ({})",
                 meta.snapshot_id,
@@ -458,6 +713,132 @@ mod tests {
             !dir.path().join("fs").join("incoming.db").exists(),
             "renamed, not copied"
         );
+    }
+
+    fn open(dir: &std::path::Path) -> StateMachine {
+        StateMachine::open(&dir.join("meta/meta.db"), &dir.join("meta/snapshots")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_built_snapshot_records_its_blake3_and_checks_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sm = open(dir.path());
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        sm.build_snapshot().await.unwrap();
+        let v = sm.verified_snapshot().expect("a verified snapshot");
+        assert_eq!(v.index, Some(2));
+        let bytes = std::fs::read(&v.path).unwrap();
+        assert_eq!(v.blake3, azlin_proto::hex(blake3::hash(&bytes).as_bytes()));
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_whose_bytes_changed_is_not_verified_and_the_previous_one_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sm = open(dir.path());
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        sm.build_snapshot().await.unwrap();
+        sm.apply(vec![entry(3, "k3")]).await.unwrap();
+        sm.build_snapshot().await.unwrap();
+        let newest = sm.verified_snapshot().unwrap();
+        assert_eq!(newest.index, Some(3));
+        let mut bytes = std::fs::read(&newest.path).unwrap();
+        let mid = bytes.len() / 2;
+        bytes[mid] ^= 0xff;
+        std::fs::write(&newest.path, &bytes).unwrap();
+        let v = sm.verified_snapshot().expect("the previous snapshot");
+        assert_eq!(v.index, Some(2), "the second copy is kept for this");
+    }
+
+    fn corrupt(db: &std::path::Path) {
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+        }
+        let mut bytes = std::fs::read(db).unwrap();
+        for b in bytes.iter_mut().take(100) {
+            *b = 0;
+        }
+        std::fs::write(db, &bytes).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_meta_db_is_restored_from_the_newest_verified_snapshot_when_it_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        {
+            let mut sm = open(dir.path());
+            sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+                .await
+                .unwrap();
+            sm.build_snapshot().await.unwrap();
+            sm.apply(vec![entry(3, "k3")]).await.unwrap();
+        }
+        corrupt(&db);
+        let (mut sm, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        assert!(
+            matches!(opened, MetaOpened::Restored { index: Some(2), .. }),
+            "{opened:?}"
+        );
+        let (applied, _) = sm.applied_state().await.unwrap();
+        assert_eq!(
+            applied.map(|l| l.index),
+            Some(2),
+            "Raft replays entry 3 from the log"
+        );
+        let d = sm.lock();
+        assert!(d.object("b", "k2", false).unwrap().is_some());
+        assert!(d.object("b", "k3", false).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_meta_db_marked_for_recovery_is_restored_even_when_it_reads_fine() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        {
+            let mut sm = open(dir.path());
+            sm.apply(vec![entry(1, "k1")]).await.unwrap();
+            sm.build_snapshot().await.unwrap();
+        }
+        std::fs::write(dir.path().join("meta").join(RECOVER_FILE), b"").unwrap();
+        let (_, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        assert!(matches!(opened, MetaOpened::Restored { .. }), "{opened:?}");
+        assert!(
+            !dir.path().join("meta").join(RECOVER_FILE).exists(),
+            "the mark is used once"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_verified_snapshot_a_corrupt_meta_db_starts_empty_and_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("meta/meta.db");
+        let snaps = dir.path().join("meta/snapshots");
+        {
+            let mut sm = open(dir.path());
+            sm.apply(vec![entry(1, "k1")]).await.unwrap();
+        }
+        corrupt(&db);
+        let (sm, opened) = StateMachine::open_checked(&db, &snaps).unwrap();
+        match opened {
+            MetaOpened::Fresh {
+                kept_aside: Some(p),
+            } => assert!(p.exists()),
+            other => panic!("{other:?}"),
+        }
+        assert!(sm.lock().object("b", "k1", false).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_quick_check_of_a_sound_meta_db_finds_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sm = open(dir.path());
+        sm.apply(vec![entry(1, "k1")]).await.unwrap();
+        assert_eq!(sm.quick_check().unwrap(), Vec::<String>::new());
     }
 
     #[test]

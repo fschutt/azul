@@ -22,7 +22,7 @@ use ed25519_dalek::VerifyingKey;
 
 use crate::placement::liveness::OutSet;
 use crate::placement::map::{ClusterMap, Rule, ServerId};
-use crate::placement::{pg_of, Placer, DATA_SHARDS, SHARDS};
+use crate::placement::{pg_of, Placement, Placer, DATA_SHARDS, SHARDS};
 use crate::raft::ChunkRef;
 use crate::receipt::Receipt;
 
@@ -159,6 +159,27 @@ impl AckCheck {
         &self.placer
     }
 
+    /// Whether `disk` may hold shard `pos` of group `pg`: it is the position's home, or a
+    /// substitute further down the position's candidate order (which never includes another
+    /// position's home). The shard RPCs refuse a put anywhere else.
+    pub fn may_hold(&self, pg: u32, pos: u8, disk: u32) -> bool {
+        if usize::from(pos) >= SHARDS {
+            return false;
+        }
+        match self.placer.place(pg) {
+            Ok(p) => self.holds(pg, &p, pos, disk),
+            Err(_) => false,
+        }
+    }
+
+    fn holds(&self, pg: u32, placement: &Placement, pos: u8, disk: u32) -> bool {
+        placement.disks.get(usize::from(pos)) == Some(&disk)
+            || self
+                .placer
+                .candidates(pg, placement, pos, ALL_CANDIDATES)
+                .contains(&disk)
+    }
+
     /// Checks the receipts of one chunk (receipts of other chunks are ignored) and returns the
     /// positions with a valid receipt as a bitmap (bit i = position i).
     pub fn chunk(
@@ -227,13 +248,7 @@ impl AckCheck {
                 dropped.push(why("the signature is not its server's"));
                 continue;
             }
-            let home = placement.disks.get(usize::from(r.pos)) == Some(&r.disk);
-            if !home
-                && !self
-                    .placer
-                    .candidates(pg, &placement, r.pos, ALL_CANDIDATES)
-                    .contains(&r.disk)
-            {
+            if !self.holds(pg, &placement, r.pos, r.disk) {
                 dropped.push(why("no candidate for the position"));
                 continue;
             }

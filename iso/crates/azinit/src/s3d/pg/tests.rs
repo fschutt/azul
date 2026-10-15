@@ -9,7 +9,7 @@ use crate::s3d::ec::{self, Layout};
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
-use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore};
+use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
 use azlin_proto::pghealth::DiskSpeed;
 use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::{pg_of, Placement, Placer, PG_COUNT};
@@ -64,12 +64,15 @@ pub(crate) fn store12(dir: &Path, volume_bytes: u64) -> Arc<ShardStore> {
             cache_kib: 512,
             ram_cached: false,
         },
+        // the gate has tests of its own
+        burnin: BurnInGate::Off,
     };
     let specs = (1..=12)
         .map(|id| DiskSpec {
             id,
             dir: dir.join(format!("azlin-data{id}")),
             index: None,
+            tag: String::new(),
         })
         .collect();
     let key = ed25519_dalek::SigningKey::from_bytes(&[5; 32]);
