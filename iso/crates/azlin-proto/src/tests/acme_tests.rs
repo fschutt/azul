@@ -801,3 +801,132 @@ fn an_order_whose_authorizations_stay_pending_fails_after_its_polls() {
         assert!(dns.alive(&challenge_name(&n)).is_empty(), "{n}");
     }
 }
+
+mod node_rows {
+    //! A node's own certificate: the names it covers and the signed request row the token
+    //! server orders for.
+
+    use super::{names, CSR_P256, CSR_RSA, FIXTURE_KEY_SHA256};
+    use crate::acme::node::{
+        node_cert_upsert, node_names, parse_domains, TlsRequest, MAX_TLS_DOMAINS, TLS_DOMAINS_KEY,
+    };
+    use crate::keys::Seed;
+
+    fn domains() -> Vec<String> {
+        vec!["s3-trial.azlin.io".into(), "azlin-dns-failover.com".into()]
+    }
+
+    #[test]
+    fn a_nodes_names_are_its_own_and_its_blocks_in_every_tls_domain() {
+        assert_eq!(TLS_DOMAINS_KEY, "tls_domains");
+        assert_eq!(
+            node_names("n1", Some("b1"), &domains()),
+            vec![
+                "n1.s3-trial.azlin.io",
+                "b1.s3-trial.azlin.io",
+                "n1.azlin-dns-failover.com",
+                "b1.azlin-dns-failover.com"
+            ]
+        );
+        assert_eq!(
+            node_names("N1", None, &domains()[..1]),
+            vec!["n1.s3-trial.azlin.io"],
+            "no block (the cluster map has none): the node's own name"
+        );
+        assert!(
+            node_names("n1", Some("b1"), &[]).is_empty(),
+            "no domain: no certificate"
+        );
+        assert!(
+            node_names("n1/../x", Some("b1"), &domains()[..1]) == vec!["b1.s3-trial.azlin.io"],
+            "a label that is no DNS label is left out"
+        );
+    }
+
+    #[test]
+    fn the_tls_domains_value_is_a_short_list_of_domains() {
+        assert_eq!(
+            parse_domains(" S3-Trial.azlin.io., azlin-dns-failover.com,,not a domain, io "),
+            domains()
+        );
+        assert_eq!(
+            parse_domains("a.example, a.example, b.example"),
+            vec!["a.example", "b.example"]
+        );
+        let many: Vec<String> = (0..10).map(|i| format!("d{i}.example")).collect();
+        assert_eq!(parse_domains(&many.join(",")).len(), MAX_TLS_DOMAINS);
+        assert!(parse_domains("").is_empty());
+    }
+
+    #[test]
+    fn a_tls_request_verifies_under_the_node_key_and_brings_its_csr() {
+        let seed = Seed([7; 32]);
+        let (sign_pubkey, _) = seed.public_keys();
+        let req = TlsRequest::sign(&seed, 1, CSR_P256, &names(), 1_790_000_000).unwrap();
+        assert_eq!(req.key_sha256, FIXTURE_KEY_SHA256);
+        assert_eq!(req.names, "n1.s3-trial.azlin.io,b1.s3-trial.azlin.io");
+        let csr = req.verify(&sign_pubkey).unwrap();
+        assert_eq!(csr.names, names());
+        // another node's key, a changed CSR, a changed name list, a changed key hash: refused
+        let (other, _) = Seed([8; 32]).public_keys();
+        assert!(req.verify(&other).is_err());
+        let mut changed = req.clone();
+        changed.csr_pem = CSR_RSA.to_string();
+        assert!(changed.verify(&sign_pubkey).is_err());
+        let mut renamed = req.clone();
+        renamed.names = "n2.s3-trial.azlin.io".into();
+        assert!(renamed.verify(&sign_pubkey).is_err());
+        let mut rekeyed = req.clone();
+        rekeyed.key_sha256 = "00".repeat(32);
+        assert!(rekeyed.verify(&sign_pubkey).is_err());
+        let mut older = req.clone();
+        older.created_at -= 1;
+        assert!(older.verify(&sign_pubkey).is_err());
+    }
+
+    #[test]
+    fn a_node_cannot_sign_a_request_for_names_its_csr_does_not_carry() {
+        let seed = Seed([7; 32]);
+        let err = TlsRequest::sign(
+            &seed,
+            1,
+            CSR_P256,
+            &["n1.s3-trial.azlin.io".to_string()],
+            1_790_000_000,
+        )
+        .unwrap_err();
+        assert!(err.contains("b1.s3-trial.azlin.io"), "{err}");
+        let (pk, _) = seed.public_keys();
+        let huge = TlsRequest {
+            csr_pem: "x".repeat(64 * 1024),
+            ..TlsRequest::sign(&seed, 1, CSR_P256, &names(), 1).unwrap()
+        };
+        assert!(huge.verify(&pk).is_err(), "bounded before it is parsed");
+    }
+
+    #[test]
+    fn the_request_and_certificate_rows_are_one_per_node() {
+        let seed = Seed([7; 32]);
+        let req = TlsRequest::sign(&seed, 3, CSR_P256, &names(), 1_790_000_000).unwrap();
+        let st = req.upsert();
+        assert!(st.sql.starts_with("insert into tls_requests"), "{}", st.sql);
+        assert!(
+            st.sql.contains("on conflict(node_id) do update"),
+            "{}",
+            st.sql
+        );
+        assert_eq!(st.args.len(), 6);
+        let st = node_cert_upsert(3, "PEM", FIXTURE_KEY_SHA256, 1, 2, 3);
+        assert!(
+            st.sql.starts_with("insert into tls_node_certs"),
+            "{}",
+            st.sql
+        );
+        assert!(
+            st.sql.contains("on conflict(node_id) do update"),
+            "{}",
+            st.sql
+        );
+        assert_eq!(st.args.len(), 6);
+    }
+}
