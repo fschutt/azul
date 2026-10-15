@@ -174,69 +174,10 @@ pub fn not_after(der: &[u8]) -> Option<i64> {
     validity(der).map(|(_, after)| after)
 }
 
-/// `notBefore` and `notAfter` of a DER certificate, unix seconds.
+/// `notBefore` and `notAfter` of a DER certificate, unix seconds (the token server reads them the
+/// same way).
 pub fn validity(der: &[u8]) -> Option<(i64, i64)> {
-    use super::cluster::tls::tlv;
-    if der.first() != Some(&0x30) {
-        return None;
-    }
-    let (_, cert) = tlv(der)?; // Certificate SEQUENCE
-    let (_, tbs) = tlv(cert)?; // tbsCertificate SEQUENCE
-    let mut rest = tbs;
-    if rest.first() == Some(&0xa0) {
-        // [0] version
-        let (len, _) = tlv(rest)?;
-        rest = &rest[len..];
-    }
-    for _ in 0..3 {
-        // serial, signature, issuer
-        let (len, _) = tlv(rest)?;
-        rest = &rest[len..];
-    }
-    let (_, validity) = tlv(rest)?;
-    let (before_len, _) = tlv(validity)?;
-    let time = |b: &[u8]| -> Option<i64> {
-        let tag = *b.first()?;
-        let (_, value) = tlv(b)?;
-        parse_time(tag, std::str::from_utf8(value).ok()?)
-    };
-    Some((
-        time(&validity[..before_len])?,
-        time(&validity[before_len..])?,
-    ))
-}
-
-/// An X.509 `Time`: UTCTime (`YYMMDDHHMMSSZ`, years 1950-2049) or GeneralizedTime
-/// (`YYYYMMDDHHMMSSZ`).
-fn parse_time(tag: u8, s: &str) -> Option<i64> {
-    let s = s.strip_suffix('Z')?;
-    if !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let (year, rest) = match (tag, s.len()) {
-        (0x17, 12) => {
-            let yy: i64 = s[..2].parse().ok()?;
-            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &s[2..])
-        }
-        (0x18, 14) => (s[..4].parse().ok()?, &s[4..]),
-        _ => return None,
-    };
-    let two = |i: usize| -> Option<i64> { rest.get(i..i + 2)?.parse().ok() };
-    let (month, day) = (two(0)?, two(2)?);
-    let (hour, minute, second) = (two(4)?, two(6)?, two(8)?);
-    let days = days_from_civil(year, month, day);
-    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
-}
-
-/// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's `days_from_civil`).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    azlin_proto::acme::x509::validity(der)
 }
 
 /// Whether the plain-HTTP port (`[tls] plain_port`) serves a connection now: always without TLS;

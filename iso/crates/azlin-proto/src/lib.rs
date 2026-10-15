@@ -23,10 +23,12 @@
     clippy::large_enum_variant
 )]
 
+pub mod acme;
 pub mod alerts;
 pub mod claim;
 pub mod control;
 pub mod creds;
+pub mod der;
 pub mod disklife;
 pub mod errors;
 pub mod hrana;
