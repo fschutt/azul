@@ -931,12 +931,17 @@ fn progress_card(col: &mut Dom, p: &ProgressDoc, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let total = p.nodes.len().max(1);
     match p.epoch {
-        Some(e) => body.add_child(crate::ui::meter(
-            p.current as f64 / total as f64,
-            &[],
-            Tone::Ok,
-            &format!("{} of {} nodes hold epoch {e}", p.current, p.nodes.len()),
-        )),
+        Some(e) => {
+            // the meter's label is only its accessible name: the words are shown above it
+            let label = format!("{} of {} nodes hold epoch {e}", p.current, p.nodes.len());
+            body.add_child(text(label.clone()));
+            body.add_child(crate::ui::meter(
+                p.current as f64 / total as f64,
+                &[],
+                Tone::Ok,
+                &label,
+            ));
+        }
         None => body.add_child(quiet("No map published yet.")),
     }
     let rows = p
