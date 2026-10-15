@@ -664,3 +664,19 @@ fn a_pass_heals_one_priority_at_a_time() {
     );
     assert!(by_priority(&[]).is_empty());
 }
+
+/// A chunk written moments ago whose missing shard sat on a disk that has failed is not in
+/// flight: its writer cannot deliver to that disk, so the chunk counts as short at once and is
+/// rebuilt on the position's new home without waiting for it to age.
+#[tokio::test]
+async fn a_young_chunk_that_lost_a_shard_with_a_failed_disk_counts_and_is_rebuilt_at_once() {
+    let s = Stage0::new();
+    let c = chunk(70);
+    write(&s, &c, &[]).await;
+    let dead = s.placement(c.pg).disks[2];
+    assert!(s.store.fail_disk(dead, "a test"));
+    let r = s.pass(crate::util::now()).await;
+    assert_eq!(r.histogram.pgs[5], 1, "{:?}", r.histogram);
+    assert_eq!(s.engine.health().in_flight, 0);
+    assert_eq!(healed(&r, c.pg).rebuilt, 1);
+}
