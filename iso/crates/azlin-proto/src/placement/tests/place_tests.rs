@@ -14,10 +14,12 @@ fn every_rules_limits_hold_for_all_16384_groups() {
     for (name, map) in maps() {
         let placer = Placer::new(&map);
         let relax = placer.relax().expect("placeable");
-        let (dl, sl) = map.rule.limits(relax);
         for pg in 0..PG_COUNT {
             let p = placer.place(pg).expect("placeable");
-            assert_eq!(p.relax, relax, "{name}");
+            // a group whose disks left loosens further than the map needs (their substitutes),
+            // never less; its limits are the ones of its own loosening
+            assert!(p.relax >= relax, "{name}, group {pg}");
+            let (dl, sl) = map.rule.limits(p.relax);
             let distinct: BTreeSet<u32> = p.disks.iter().copied().collect();
             assert_eq!(
                 distinct.len(),
@@ -37,7 +39,7 @@ fn every_rules_limits_hold_for_all_16384_groups() {
                     "{name}, group {pg}: disk {d} takes no shards"
                 );
             }
-            if relax == 0 {
+            if p.relax == 0 {
                 assert!(placer.keeps_rule(&p), "{name}, group {pg}");
             }
         }

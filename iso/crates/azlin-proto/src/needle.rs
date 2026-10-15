@@ -441,7 +441,7 @@ mod tests {
             (
                 "an unknown flag",
                 ShardHeader {
-                    flags: 2,
+                    flags: 4,
                     ..sample()
                 },
             ),

@@ -238,16 +238,15 @@ fn the_evidence_document_lists_what_needs_review_the_conflicts_and_blocked_sales
     let review: Vec<&str> = doc.review.iter().map(|e| e.evidence.as_str()).collect();
     assert_eq!(review, vec!["FR,DE,LT"]);
     assert_eq!(doc.conflicts.len(), 2);
-    let blocked: Vec<&str> = doc.blocked.iter().map(|e| e.country.as_str()).collect();
-    assert_eq!(
-        blocked,
-        vec!["GB"],
-        "the UK is blocked at launch, Switzerland is sold"
+    assert!(
+        doc.blocked.is_empty(),
+        "every country is sold unless the operator blocks it"
     );
     assert_eq!(doc.rules.get("two_items"), Some(&3));
-    let selling = settings(&[("policy:GB", "sell")]);
-    let doc = evidence_doc(&entries, d("2026-10-10"), 90, &selling);
-    assert!(doc.blocked.is_empty());
+    let blocking = settings(&[("policy:GB", "block")]);
+    let doc = evidence_doc(&entries, d("2026-10-10"), 90, &blocking);
+    let blocked: Vec<&str> = doc.blocked.iter().map(|e| e.country.as_str()).collect();
+    assert_eq!(blocked, vec!["GB"], "the UK blocked by the operator");
 }
 
 #[test]
@@ -450,7 +449,7 @@ fn the_country_mixs_vat_comes_from_the_last_years_sales() {
 fn the_settings_file_has_defaults_for_everything_and_reads_back() {
     let cfg = FinanceConfig::default();
     assert!(cfg.filing.ustva_monthly);
-    assert_eq!(cfg.datev.skr, "03");
+    assert_eq!(cfg.datev.skr, "04");
     assert_eq!(cfg.project.mix.len(), 8, "the storage design's user mix");
     let text = toml::to_string_pretty(&cfg).expect("toml");
     let back: FinanceConfig = toml::from_str(&text).expect("reads back");

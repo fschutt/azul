@@ -91,6 +91,8 @@ fn later(f: &Facts, secs: i64) -> Facts {
     s.token_server_tick_at = shift(s.token_server_tick_at);
     s.token_server_token_until = shift(s.token_server_token_until);
     s.watcher_token_until = shift(s.watcher_token_until);
+    // a healthy canary keeps finishing rounds while the clock moves
+    s.canary_at = shift(s.canary_at);
     g
 }
 
