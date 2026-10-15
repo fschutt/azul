@@ -345,15 +345,34 @@ pub fn read_stream(
     rx
 }
 
-/// Accumulates a streamed body into 4 MiB chunks, writing each as it completes; computes MD5 and SHA-256
-/// of the whole body. At most two chunks are in flight. Returns `(chunks, md5 hex, sha256 hex, size)`.
-pub async fn write_body<S>(
-    node: &Node,
+/// A body cut into chunks and written: what each chunk's writer gave back, in order, and the
+/// body's digests and size.
+pub struct Chunked<T> {
+    /// One result per chunk, in body order.
+    pub chunks: Vec<T>,
+    /// MD5 of the whole body, hex: the S3 ETag of a single PUT.
+    pub md5: String,
+    /// SHA-256 of the whole body, hex: checked against `x-amz-content-sha256`.
+    pub sha256: String,
+    /// Bytes in the body.
+    pub size: u64,
+}
+
+/// Cuts a streamed body into 4 MiB chunks and starts `spawn(index, bytes)` for each as it is
+/// complete, at most [`CHUNKS_IN_FLIGHT`] at once, which bounds the memory one request holds.
+/// Computes MD5 and SHA-256 of the whole body on the way. On any error (the body broke off or
+/// grew past `max_size`, a chunk failed) the chunks written so far, those in flight included once
+/// they end, come back with the error so the caller can clean them up. Both write paths use it:
+/// the block write and the placed (mode b) write.
+pub async fn chunked<S, T, F>(
     mut body: S,
     max_size: u64,
-) -> Result<(Vec<ChunkRef>, String, String, u64), NodeError>
+    mut spawn: F,
+) -> Result<Chunked<T>, (NodeError, Vec<T>)>
 where
     S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+    T: Send + 'static,
+    F: FnMut(usize, Bytes) -> tokio::task::JoinHandle<Result<T, NodeError>>,
 {
     use sha2::Digest;
     let mut md5 = crate::util::Md5::default();
@@ -361,27 +380,15 @@ where
     let mut buf = BytesMut::with_capacity(CHUNK_SIZE);
     let mut size = 0u64;
     let mut index = 0usize;
-    let mut inflight: std::collections::VecDeque<
-        tokio::task::JoinHandle<Result<ChunkRef, NodeError>>,
-    > = Default::default();
-    let mut chunks: Vec<ChunkRef> = Vec::new();
-    let me: Arc<Node> = node.self_arc();
-    let flush =
-        |buf: &mut BytesMut, index: &mut usize, inflight: &mut std::collections::VecDeque<_>| {
-            let data = buf.split().freeze();
-            let n = me.clone();
-            let i = *index;
-            *index += 1;
-            inflight.push_back(tokio::spawn(async move { write_chunk(&n, i, data).await }));
-        };
+    let mut inflight: std::collections::VecDeque<tokio::task::JoinHandle<Result<T, NodeError>>> =
+        Default::default();
+    let mut chunks: Vec<T> = Vec::new();
     loop {
-        let item = body.next().await;
-        match item {
+        match body.next().await {
             Some(Ok(bytes)) => {
                 size += bytes.len() as u64;
                 if size > max_size {
-                    abort_chunks(node, &chunks, inflight).await;
-                    return Err(NodeError::TooLarge);
+                    return Err(failed(NodeError::TooLarge, chunks, inflight).await);
                 }
                 md5.update(&bytes);
                 sha.update(&bytes);
@@ -392,53 +399,82 @@ where
                     buf.extend_from_slice(rest.get(..take).unwrap_or_default());
                     rest = rest.slice(take..);
                     if buf.len() == CHUNK_SIZE {
-                        flush(&mut buf, &mut index, &mut inflight);
+                        inflight.push_back(spawn(index, buf.split().freeze()));
+                        index += 1;
                         while inflight.len() >= CHUNKS_IN_FLIGHT {
                             let Some(h) = inflight.pop_front() else {
                                 break;
                             };
                             match join_chunk(h).await {
                                 Ok(c) => chunks.push(c),
-                                Err(e) => {
-                                    abort_chunks(node, &chunks, inflight).await;
-                                    return Err(e);
-                                }
+                                Err(e) => return Err(failed(e, chunks, inflight).await),
                             }
                         }
                     }
                 }
             }
-            Some(Err(e)) => {
-                // The client closed mid-stream: nothing is committed, and the written pieces are
-                // garbage.
-                abort_chunks(node, &chunks, inflight).await;
-                return Err(e);
-            }
+            // the client closed mid-stream: nothing is committed, and what was written is garbage
+            Some(Err(e)) => return Err(failed(e, chunks, inflight).await),
             None => break,
         }
     }
-    if (!buf.is_empty() || (size == 0 && chunks.is_empty() && inflight.is_empty()))
-        && !buf.is_empty()
-    {
-        flush(&mut buf, &mut index, &mut inflight);
+    if !buf.is_empty() {
+        inflight.push_back(spawn(index, buf.split().freeze()));
     }
     while let Some(h) = inflight.pop_front() {
         match join_chunk(h).await {
             Ok(c) => chunks.push(c),
-            Err(e) => {
-                abort_chunks(node, &chunks, inflight).await;
-                return Err(e);
-            }
+            Err(e) => return Err(failed(e, chunks, inflight).await),
         }
     }
-    let md5_hex = azlin_proto::hex(&md5.finish());
-    let sha_hex = azlin_proto::hex(&sha.finalize());
-    Ok((chunks, md5_hex, sha_hex, size))
+    Ok(Chunked {
+        chunks,
+        md5: azlin_proto::hex(&md5.finish()),
+        sha256: azlin_proto::hex(&sha.finalize()),
+        size,
+    })
 }
 
-async fn join_chunk(
-    h: tokio::task::JoinHandle<Result<ChunkRef, NodeError>>,
-) -> Result<ChunkRef, NodeError> {
+/// The error of a cut-short body, with every chunk that was written: the ones done, and those in
+/// flight once they end.
+async fn failed<T>(
+    e: NodeError,
+    mut chunks: Vec<T>,
+    inflight: std::collections::VecDeque<tokio::task::JoinHandle<Result<T, NodeError>>>,
+) -> (NodeError, Vec<T>) {
+    for h in inflight {
+        if let Ok(Ok(c)) = h.await {
+            chunks.push(c);
+        }
+    }
+    (e, chunks)
+}
+
+/// Accumulates a streamed body into 4 MiB chunks, writing each as it completes ([`chunked`]);
+/// returns `(chunks, md5 hex, sha256 hex, size)`. A failed write marks what it wrote as garbage.
+pub async fn write_body<S>(
+    node: &Node,
+    body: S,
+    max_size: u64,
+) -> Result<(Vec<ChunkRef>, String, String, u64), NodeError>
+where
+    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+{
+    let me: Arc<Node> = node.self_arc();
+    let spawn = |i: usize, data: Bytes| {
+        let n = me.clone();
+        tokio::spawn(async move { write_chunk(&n, i, data).await })
+    };
+    match chunked(body, max_size, spawn).await {
+        Ok(c) => Ok((c.chunks, c.md5, c.sha256, c.size)),
+        Err((e, written)) => {
+            abort_chunks(node, &written, Default::default()).await;
+            Err(e)
+        }
+    }
+}
+
+async fn join_chunk<T>(h: tokio::task::JoinHandle<Result<T, NodeError>>) -> Result<T, NodeError> {
     h.await
         .unwrap_or_else(|e| Err(NodeError::Internal(e.to_string())))
 }
