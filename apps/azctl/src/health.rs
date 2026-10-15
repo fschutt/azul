@@ -199,9 +199,8 @@ pub enum HealthDoc {
 /// The commands this page reads.
 #[must_use]
 pub fn handles(command: &str) -> bool {
-        let _ = command;
-    false
-    }
+    matches!(command, "check" | "repair status")
+}
 
 /// A document of one of [`handles`]' commands.
 ///
@@ -231,9 +230,19 @@ pub const PRIORITIES: [&str; 7] = [
 /// right after "Is everything OK?" (it reads from every disk).
 #[must_use]
 pub fn fetches(f: &Filters) -> Vec<Fetch> {
-        let _ = f;
-    Vec::new()
+    let mut v = vec![
+        Fetch::new(REPAIR_KEY, &["repair", "status"]),
+        Fetch::new(SMART_KEY, &["disks"]),
+    ];
+    if f.health_check {
+        if f.health_deep {
+            v.push(Fetch::new(CHECK_KEY, &["check", "--deep"]));
+        } else {
+            v.push(Fetch::new(CHECK_KEY, &["check"]));
+        }
     }
+    v
+}
 
 /// `disk compact <disk>`, planned then confirmed.
 #[must_use]
@@ -247,37 +256,75 @@ pub fn compact_request(disk: u32) -> ActionRequest {
 /// `disk compact <disk> --abort`: at once, it only brings the disk back.
 #[must_use]
 pub fn abort_args(disk: u32) -> Vec<String> {
-        let _ = disk;
-    Vec::new()
-    }
+    vec![
+        "disk".into(),
+        "compact".into(),
+        disk.to_string(),
+        "--abort".into(),
+    ]
+}
 
 /// `scrub start --disk <disk> --deep`.
 #[must_use]
 pub fn scrub_args(disk: u32) -> Vec<String> {
-        let _ = disk;
-    Vec::new()
-    }
+    vec![
+        "scrub".into(),
+        "start".into(),
+        "--disk".into(),
+        disk.to_string(),
+        "--deep".into(),
+    ]
+}
 
 /// `repair now`, `repair pause --for 4h`, `repair resume`.
 #[must_use]
 pub fn repair_args(action: &str) -> Vec<String> {
-        let _ = action;
-    Vec::new()
+    let mut v = vec!["repair".to_string(), action.to_string()];
+    if action == "pause" {
+        v.push("--for".into());
+        v.push("4h".into());
     }
+    v
+}
 
 /// How suspect a disk is: failed, missing, compacting, findings, SMART flags, rebuilding.
 #[must_use]
 pub fn suspicion(d: &DiskLine, smart: Option<&SmartRow>) -> u32 {
-        let _ = (d, smart);
-    0
+    let mut n = match d.condition.as_str() {
+        "failed" => 1000,
+        "missing" => 900,
+        "compacting" => 500,
+        _ => 0,
+    };
+    if let Some(s) = smart {
+        if s.state != "ok" {
+            n += 800;
+        }
+        if s.pending > 0 || s.reallocated > 0 || s.io_errors > 0 {
+            n += 300;
+        }
     }
+    if d.findings > 0 {
+        n += 200;
+    }
+    if d.rebuilding_pgs > 0 {
+        n += 100;
+    }
+    n
+}
 
 /// The words of a compacting disk: "Compacting: 42 % - temporarily read via parity".
 #[must_use]
 pub fn compacting_words(c: &CompactBody) -> String {
-        let _ = c;
-    String::new()
+    if c.status.starts_with("running") || c.status.starts_with("aborting") {
+        format!(
+            "Compacting: {} % - temporarily read via parity",
+            c.permille / 10
+        )
+    } else {
+        format!("Last compaction: {}", c.status)
     }
+}
 
 fn ago(now: i64, at: Option<i64>) -> String {
     match at {
