@@ -5677,7 +5677,6 @@ mod tests {
     /// A process-mode disk with a fake reading must fail burn-in when its counters grow, or the
     /// burn-in gate cannot be shown to work before real hardware.
     #[test]
-    #[ignore = "the burn-in judge skips SMART for every process-mode disk, even one with a fake reading"]
     fn a_burn_in_whose_fake_counters_grow_fails_in_process_mode() {
         use azlin_proto::disklife::burnin::{judge, Facts};
         let facts = Facts {
