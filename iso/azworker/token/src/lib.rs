@@ -59,8 +59,9 @@ impl HttpPost for WorkerHttp {
     }
 }
 
-/// `fetch()` as the ACME and DNS API transport: any method, the headers the protocol needs, an
-/// answer over `MAX_REPLY_BYTES` refused (by its declared length before it is read).
+/// `fetch()` as the ACME, DNS API and payment provider transport: any method, the headers the
+/// protocol needs, an answer over `MAX_REPLY_BYTES` refused (by its declared length before it is
+/// read).
 struct WorkerFetch;
 
 impl AcmeHttp for WorkerFetch {
@@ -77,6 +78,10 @@ impl AcmeHttp for WorkerFetch {
             }
             if let Some(b) = req.bearer {
                 set("authorization", &format!("Bearer {b}"))?;
+            }
+            // a payment provider's idempotency key, API version and user agent
+            for (k, v) in &req.headers {
+                set(k, v)?;
             }
             let mut init = RequestInit::new();
             init.with_method(Method::from(req.method.to_string())).with_headers(headers);
