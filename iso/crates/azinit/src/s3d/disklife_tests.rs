@@ -301,6 +301,37 @@ fn every_change_of_a_disk_is_an_event_and_what_needs_the_operator_is_a_warning()
     assert!(gap.iter().all(|(l, _)| *l == log::Level::Info));
 }
 
+/// A disk the map has in that stops taking shards because its burn-in marker went missing (or
+/// is another node's) needs the operator: an error, not a quiet "untested".
+#[test]
+fn a_serving_disk_that_loses_its_burn_in_marker_is_an_error() {
+    let lost = transitions(
+        "azlin-data4",
+        "5555eeee6666ffff",
+        "",
+        Some(&seen(Lifecycle::Serving, Level::Ok)),
+        &seen(Lifecycle::Untested, Level::Ok),
+        &[],
+    );
+    assert!(
+        lost.iter()
+            .any(|(l, m)| *l == log::Level::Error && m.contains("burn-in")),
+        "{lost:?}"
+    );
+    let new_disk = transitions(
+        "azlin-data4",
+        "5555eeee6666ffff",
+        "",
+        None,
+        &seen(Lifecycle::Untested, Level::Ok),
+        &[],
+    );
+    assert!(
+        new_disk.iter().all(|(l, _)| *l == log::Level::Info),
+        "a new disk is just untested: {new_disk:?}"
+    );
+}
+
 #[test]
 fn the_rows_for_turso_are_the_tables_columns() {
     let seed = azlin_proto::keys::Seed([7; 32]);
