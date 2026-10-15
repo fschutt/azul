@@ -18,6 +18,10 @@ pub mod fake;
 pub mod gocardless;
 pub mod stripe;
 
+#[cfg(test)]
+#[path = "../tests/provider_routes_tests.rs"]
+mod routes_tests;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
