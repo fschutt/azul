@@ -1006,3 +1006,16 @@ fn the_bodies_carry_the_text_and_the_ids_and_mention_nobody() {
     assert_eq!(subject, n.text);
     assert!(body.contains("azctl firewall status"), "{body}");
 }
+
+#[test]
+fn a_node_that_refused_a_forged_older_or_forked_map_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[2].map_refused_at = Some(NOW - 2 * HOUR);
+    assert_eq!(keys(&f), strings(&["map-refused:n3"]));
+    f.nodes[2].map_refused_at = Some(NOW - 25 * HOUR);
+    assert!(
+        keys(&f).is_empty(),
+        "an event: it closes quietly after its window"
+    );
+    assert_eq!(Class::MapRefused.rule().severity, Severity::Critical);
+}

@@ -69,6 +69,7 @@ pub fn local_heal(fill_permille: u32) -> u8 {
 /// One disk's share of the placement against its share of the weight.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Share {
+    /// The disk.
     pub disk: DiskId,
     /// Shard positions it holds over all groups.
     pub shards: u32,

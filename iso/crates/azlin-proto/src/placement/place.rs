@@ -35,7 +35,10 @@ use super::{PG_COUNT, SHARDS};
 /// to place it (0: the rule holds as written).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Placement {
+    /// The disk of each shard position: position i holds shard i (0-3 data, 4-5 parity).
     pub disks: [DiskId; SHARDS],
+    /// The loosening steps of [`Rule::limits`] the placement needed; above 0 it breaks the rule
+    /// as written and is reported.
     pub relax: u8,
 }
 
@@ -51,18 +54,23 @@ pub enum PlaceError {
 
 #[derive(Debug, Clone)]
 struct DcIx {
+    /// The datacenter's map id (draws and tie-breaks use it).
     id: DcId,
 }
 
 #[derive(Debug, Clone)]
 struct ServerIx {
+    /// The server's map id.
     id: ServerId,
+    /// Its datacenter's index in [`Placer`]'s list.
     dc: usize,
 }
 
 #[derive(Debug, Clone)]
 struct DiskIx {
+    /// The disk's map id.
     id: DiskId,
+    /// Its server's and datacenter's indexes in [`Placer`]'s lists.
     server: usize,
     dc: usize,
     /// Its seat's weight in the first pass ([`crate::placement::Disk::nominal_weight`]).
@@ -74,7 +82,9 @@ struct DiskIx {
 /// One thing a greedy pass can hand positions to: a datacenter, a server or a disk.
 #[derive(Debug, Clone, Copy)]
 struct Item {
+    /// The map id: the draws hash it.
     id: u32,
+    /// The draw's weight (1 on a level used whole).
     weight: u64,
     /// How many positions it may take.
     cap: u8,
@@ -88,7 +98,9 @@ struct Item {
 /// limits and capacities, which do not depend on the group.
 #[derive(Debug, Clone)]
 pub struct Placer {
+    /// The map's rule.
     rule: Rule,
+    /// The datacenters, servers and disks, each sorted by id.
     dcs: Vec<DcIx>,
     servers: Vec<ServerIx>,
     disks: Vec<DiskIx>,
