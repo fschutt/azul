@@ -1093,6 +1093,11 @@ impl ShardStore {
             ));
         }
         let d = ShardDisk::open(spec, &self.cfg, self.faults.clone())?;
+        // judged by its marker as when the store opened, or it would refuse every shard
+        let sign_pubkey = azlin_proto::b64(self.key.verifying_key().as_bytes());
+        if let Some(why) = d.check_burnin(self.cfg.burnin, &sign_pubkey) {
+            log::warn!(target: "azlin::shard_disk", "map disk {} ({}) takes no shards: {why}", spec.id, d.label);
+        }
         let mut disks = self.disks.write().unwrap_or_else(|p| p.into_inner());
         if disks.contains_key(&spec.id) {
             return Err(io::Error::new(
