@@ -3,6 +3,7 @@
 
 pub mod acme_mock;
 pub mod chaos;
+pub mod chaos_tls;
 pub mod chaos_v1;
 pub mod cli;
 pub mod cli_dev;

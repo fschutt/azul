@@ -280,7 +280,12 @@ pub async fn setup(
         .unwrap_or_else(|| azlin_proto::acme::LETS_ENCRYPT.to_string());
     let resolver = o.resolver.clone().unwrap_or_else(|| DOH.to_string());
     // the domains: the environment's, and the failover domain once it is on
-    let mut domains = vec![cfg.domain(env)];
+    // the local stack's nodes sit under a test domain (no production name in a local log)
+    let mut domains = vec![if env == super::dev::DEV_ENV {
+        super::testing::acme_mock::LOCAL_DOMAIN.to_string()
+    } else {
+        cfg.domain(env)
+    }];
     let failover = ctl
         .client
         .query(
