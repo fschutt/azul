@@ -6038,6 +6038,15 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         .as_deref()
         .is_some_and(|n| testing::chaos_v1::find(n).is_some());
     let v1 = o.store || v1_scenario;
+    if started_here && v1 {
+        // stage 0 as it runs: the metadata group on an SSD of its own and the off-site copy to
+        // the WebDAV stand-in, whose faults the off-site scenarios set on 127.0.0.1:8798
+        std::env::set_var(dev::DEV_META_SSD_ENV, "1");
+        match dev::start_dav(8797, 8798) {
+            Ok(url) => std::env::set_var(dev::DEV_OFFSITE_ENV, url),
+            Err(e) => say!("no off-site target ({e}): the off-site scenarios stay pending"),
+        }
+    }
     if started_here {
         dev::up(dev::UpOpts {
             processes: o.processes,

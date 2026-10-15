@@ -152,7 +152,7 @@ azctl test chaos --store --fault-proxy               # with the proxy, for the l
 | `offsite-lag` | the WebDAV target answers every request 3 s late | writes are not slowed (the copy is not in the ack rule); the lag grows past the test threshold and the offsite-lag alert opens; when the target is fast again the lag returns to near 0 | offsite_lag | offsite-lag | ingest, offsite (P3) | 0 |  |
 | `offsite-target-down` | the WebDAV target answers 503 to everything | writes go on; the copier logs and retries with backoff; it catches up after the target returns, with nothing skipped | offsite_error | - | ingest, offsite (P3) | 0 | yes |
 | `offsite-target-full` | the WebDAV target answers 507 Insufficient Storage | writes go on; the copier reports the full target as an error event and an alert; nothing counts as copied that was not | offsite_error | offsite-lag | ingest, offsite (P3) | 0 |  |
-| `offsite-restore-drill` | the server is lost: its disks and metadata are wiped; `azctl offsite restore` rebuilds it from the copy | every object committed before the copy's lag reads back with its bytes; objects committed within the lag are the only ones that may be missing, and the drill names them | offsite_repair | - | ingest, offsite (P3) | 0 |  |
+| `offsite-restore-drill` | the server is lost: its disks and metadata are wiped; the off-site restore rebuilds it from the copy | every object committed before the copy's lag reads back with its bytes; objects committed within the lag are the only ones that may be missing, and the drill names them | offsite_repair | - | ingest, offsite (P3) | 0 |  |
 | `offsite-single-chunk-repair` | one chunk loses 3 of its 6 shards (beyond parity) while the node serves | reads of that chunk fail closed until the copier fetches its 4 MiB range from the copy and writes 6 new shards; then it reads back; other objects are served throughout | chunk_lost / piece_lost, offsite_repair | chunks-lost | ingest, offsite, repair (P3, P4) | 0 |  |
 | `quota-exact-boundary` | a bucket with a quota of stored bytes is filled to exactly the quota, then one byte more is written | the write that reaches the quota exactly succeeds; the next byte is refused with quota_exceeded; the open sessions' reserved bytes count; reads and deletes go on | - | - | ingest, sessions (P3) | 0 | yes |
 | `expired-sessions` | upload sessions are opened and never committed; the clock passes their expiry | their reserved bytes return to the quota and their chunk ids are queued for deletion; the space comes back after GC | - | - | ingest, sessions, gc (P3, P6) | 0 |  |
@@ -331,14 +331,21 @@ Alerts the scenarios expect: `disk-failed`, `chunks-lost`, `dc-loss`, `map-refus
   epoch its group has moved on from to show as a stale state, `stale_epoch`, which the check does
   not have yet). Still a contract: `/admin/gc-now`; `mark_disk_failed` keeps a disk out of
   placement across fault clears.
-- `azctl offsite repair | restore --node <n>`; `azctl disk burnin <serial> --confirm <serial>`
-  (a process-mode disk's serial is its directory) -> `passed` or `result`, or an error naming why; `azctl turso export --out <f>` / `restore --from <f>`; `azctl test client --mode-a
-  <scenario>`; `azctl dev add-server --dc <name>`; `map apply` refuses a third unsettled epoch with
-  an error naming "unsettled".
-- The ingest path calls `Faults::take_corrupt_parity` after coding a chunk and the crash points
-  `after_receipt`, `before_commit`, `after_commit`; the commit check judges the datacenter limit
-  with the writers' skip set (a datacenter down 5 minutes).
-- In dev, the off-site target is `local/mockdav.py` (admin `127.0.0.1:8798`, `AZLIN_DEV_DAV_ADMIN`).
+- The node's own endpoints the scenarios call, as they are: `POST /admin/offsite/repair {"bucket",
+  "key"}` (a lost chunk back from the copy; answers `chunks_repaired`), `POST /admin/offsite/restore`
+  (every live object of the copy written anew; `store_v1.offsite.restore.state` = `done`), `POST
+  /admin/disks/burnin {"disk", "confirm": serial, "wipe": true}` and `GET /admin/disks/life`
+  (the run's `result` and `reason`; the monitor's rows). Still contracts: `azctl turso export --out
+  <f>` / `restore --from <f>`; `azctl test client --mode-a <scenario>`; `azctl dev add-server --dc
+  <name>`; `map apply` refuses a third unsettled epoch with an error naming "unsettled".
+- The ingest codes a wrong parity shard when `Faults::take_corrupt_parity` says so, and PutObject
+  and UploadPart pass the crash points `before_commit` and `after_commit` (the shard store passes
+  `after_receipt`). Still a contract: the commit check judges the datacenter limit with the
+  writers' skip set (a datacenter down 5 minutes).
+- `azctl test chaos --store`, when it starts the stack itself, gives each node a directory as its
+  SSD (`AZLIN_DEV_META_SSD=1`: node.toml `[meta] dir`, the log mirrored onto the first data disk)
+  and starts `local/mockdav.py` as the dev stack's `dav` process (WebDAV on 127.0.0.1:8797, faults
+  on 127.0.0.1:8798, `AZLIN_DEV_OFFSITE` = node.toml `[offsite] url`); `azctl dev down` stops it.
 
 ## 9. Proof: the commands and what they must show
 

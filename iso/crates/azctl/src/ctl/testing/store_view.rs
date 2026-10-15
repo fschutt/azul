@@ -240,11 +240,17 @@ pub struct RepairStatus {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct OffsiteStatus {
-    /// Seconds between the newest commit and the newest copied one.
-    pub lag_secs: i64,
+    /// The age of the oldest version not copied yet; none before the copier's first round.
+    pub lag_secs: Option<i64>,
     pub last_error: Option<String>,
-    pub copied_objects: u64,
-    pub target: String,
+    pub copied_objects: Option<u64>,
+    pub copied_bytes: Option<u64>,
+    /// The newest Raft snapshot in the copy.
+    pub snapshot_index: Option<u64>,
+    /// The copy's base URL; none when no copy is configured.
+    pub target: Option<String>,
+    /// A restore from the copy: running, or how it ended.
+    pub restore: Option<Value>,
 }
 
 impl StoreStatus {
@@ -339,6 +345,9 @@ pub fn from_store_v1(v: &Value) -> StoreStatus {
     }
     if !st.meta.copies.is_empty() || st.meta.snapshots.current.is_some() {
         add_feature(&mut st, feature::META_PROTECT);
+    }
+    if st.offsite.as_ref().is_some_and(|o| o.target.is_some()) {
+        add_feature(&mut st, feature::OFFSITE);
     }
     st
 }
@@ -682,7 +691,9 @@ mod tests {
                 "mirror": "/d1/meta",
                 "copies": [{"name": "ssd", "path": "/m/raft.db", "failed": false, "writes": 3, "entries": 10}],
                 "snapshots": {"current": {"file": "snap-1", "index": 7, "blake3": "ab"}, "previous": null}
-            }
+            },
+            "offsite": {"target": "http://127.0.0.1:8797/", "lag_secs": null, "last_error": null,
+                        "copied_objects": null, "restore": null}
         });
         let mut st = from_store_v1(&v1);
         assert_eq!(st.map_epoch, 4);
@@ -700,9 +711,11 @@ mod tests {
             feature::SESSIONS,
             feature::META_SSD,
             feature::META_PROTECT,
+            feature::OFFSITE,
         ] {
             assert!(st.has(f), "{f}");
         }
+        assert_eq!(st.offsite.as_ref().and_then(|o| o.lag_secs), None);
         assert!(!st.has(feature::LIFECYCLE));
         let rows: Vec<DiskRow> = serde_json::from_value(json!([
             {"node_id": 1, "tag": "t1", "label": "azlin-data1", "dev": "/x", "lifecycle": "serving",

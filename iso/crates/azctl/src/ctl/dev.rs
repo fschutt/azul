@@ -89,6 +89,13 @@ pub fn dev_generation_overlap() -> i64 {
         .unwrap_or(30)
 }
 
+/// node.toml's `[offsite] url` for the dev nodes: the WebDAV stand-in the v1 tests start
+/// ([`start_dav`]); unset, the nodes keep no off-site copy.
+pub const DEV_OFFSITE_ENV: &str = "AZLIN_DEV_OFFSITE";
+/// `1`: each dev node gets a directory standing in for the metadata group's SSD (node.toml
+/// `[meta] dir`), so its Raft log is mirrored onto its first data disk as at stage 0.
+pub const DEV_META_SSD_ENV: &str = "AZLIN_DEV_META_SSD";
+
 pub const PROXY_ADMIN_PORT: u16 = 9095;
 pub const PROXY_BASE_PORT: u16 = 18001;
 
@@ -245,6 +252,26 @@ pub fn stop(dir: &Path, what: &str) {
         }
         let _ = std::fs::remove_file(pid_path(dir, what));
     }
+}
+
+/// Starts the WebDAV stand-in for the off-site copy (`local/mockdav.py`) as the dev stack's `dav`
+/// process, keeping the copy under the state directory, with its fault admin on `admin`. Its
+/// base URL.
+pub fn start_dav(port: u16, admin: u16) -> anyhow::Result<String> {
+    let script = workspace_root()
+        .map(|w| w.join("local").join("mockdav.py"))
+        .filter(|p| p.is_file())
+        .ok_or_else(|| anyhow::anyhow!("local/mockdav.py is not found from here"))?;
+    let dir = state_dir();
+    let root = dir.join("offsite");
+    std::fs::create_dir_all(&root)?;
+    stop(&dir, "dav");
+    let mut cmd = Command::new("python3");
+    cmd.arg(&script)
+        .args(["--port", &port.to_string(), "--admin", &admin.to_string(), "--root"])
+        .arg(&root);
+    spawn(&dir, "dav", cmd)?;
+    Ok(format!("http://127.0.0.1:{port}/"))
 }
 
 /// The dev environment's release signing key (created on first use), as the nodes' trusted key.
@@ -780,6 +807,16 @@ pub async fn register_node(
     if !spec.vm {
         toml.iroh.port = Some(0);
     }
+    // the v1 store's stage 0 when a test asks for it: the off-site copy to the WebDAV stand-in, a
+    // directory as the metadata group's SSD
+    if let Some(url) = std::env::var(DEV_OFFSITE_ENV).ok().filter(|u| !u.is_empty()) {
+        toml.offsite.url = Some(url);
+    }
+    if !spec.vm && std::env::var(DEV_META_SSD_ENV).is_ok_and(|v| v == "1") {
+        let ssd = ndir.join("ssd");
+        std::fs::create_dir_all(&ssd)?;
+        toml.meta.dir = Some(ssd.display().to_string());
+    }
     std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
     Ok(DevNode {
         id: node.id,
@@ -1128,7 +1165,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
             stop(&e.path(), "s3d");
         }
     }
-    for what in ["lb", "token", "proxy", "sqld"] {
+    for what in ["lb", "token", "proxy", "sqld", "dav"] {
         if read_pid(&dir, what).is_some() {
             say!("{what}: stopping");
         }
