@@ -772,6 +772,11 @@ async fn admin_get(nd: &DevNode, path: &str) -> Result<serde_json::Value, String
     r.json().await.map_err(|e| e.to_string())
 }
 
+/// The size the stage-0 map gives each directory disk: the 16 TB disks of the first server, so
+/// the price ladder's capacity gate sells in dev what it would sell on that server. The bytes
+/// land on this computer's disk; the number only feeds placement weights and the gate.
+const STAGE0_DISK_GB: u32 = 16_000;
+
 /// Stage 0: every directory disk of the node is burned in (a directory takes seconds), then a
 /// one-server map with them `In` and the node as the metadata group's only voter is signed with
 /// the dev map key and published. The node takes it on its next poll, opens the disks, and its
@@ -846,7 +851,7 @@ async fn stage0_map(ctl: &Ctl, nd: &DevNode) -> anyhow::Result<()> {
             id: disk,
             server: id,
             tag: azlin_proto::inventory::disk_tag(&toml.seed, dir),
-            capacity_gb: 100,
+            capacity_gb: STAGE0_DISK_GB,
             state: DiskState::In,
             weight_milli: 1000,
         });
