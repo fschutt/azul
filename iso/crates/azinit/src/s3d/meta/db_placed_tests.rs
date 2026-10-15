@@ -523,3 +523,34 @@ fn the_catalog_keeps_each_saved_chunks_shard_hashes_until_the_chunk_goes() {
     );
     assert_eq!(db.chunk_shards(&id).unwrap(), None);
 }
+
+/// The PG engine names a lost chunk by its id; the off-site repair finds the object versions
+/// that hold it with a bounded scan of the objects, a page at a time, and then fetches the
+/// chunk's range of that version from the copy.
+#[test]
+fn the_versions_holding_a_chunk_are_found_a_page_at_a_time() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let mut index = 0;
+    for sid in 1..=3u8 {
+        index += 1;
+        apply(&mut db, index, open_session(sid, 100, 10, 0));
+        index += 1;
+        apply(&mut db, index, commit(sid, &format!("k{sid}"), 100, 11));
+    }
+    let wanted = [chunks(2, 1, 100)[0].id, [9u8; 16]];
+    let (mut found, mut after, mut pages) = (Vec::new(), 0i64, 0);
+    loop {
+        let (hits, next) = db.versions_holding(&wanted, after, 1).unwrap();
+        found.extend(hits);
+        pages += 1;
+        match next {
+            Some(n) => after = n,
+            None => break,
+        }
+    }
+    assert!(pages >= 3, "one row a page: {pages}");
+    assert_eq!(found.len(), 1, "{found:?}");
+    let u = &found[0];
+    assert_eq!((u.bucket.as_str(), u.key.as_str(), u.offset), (B, "k2", 0));
+    assert_eq!(u.chunk.id, wanted[0]);
+}

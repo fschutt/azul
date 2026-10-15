@@ -692,3 +692,19 @@ async fn a_young_chunk_that_lost_a_shard_with_a_failed_disk_counts_and_is_rebuil
     assert_eq!(s.engine.health().in_flight, 0);
     assert_eq!(healed(&r, c.pg).rebuilt, 1);
 }
+
+/// A chunk below 4 of 6 that is neither in flight nor being deleted is named in the pass's
+/// report, so the engine's run can bring it back from the off-site copy; it is named while
+/// repair is paused too.
+#[tokio::test]
+async fn a_chunk_below_four_of_six_is_named_for_the_off_site_repair() {
+    let s = Stage0::new();
+    let c = chunk(80);
+    write(&s, &c, &[0, 1, 2]).await;
+    let whole = chunk(81);
+    write(&s, &whole, &[]).await;
+    let r = s.pass(NOW).await;
+    assert_eq!(r.lost, vec![(c.pg, c.id)]);
+    s.engine.pause(NOW + 3600);
+    assert_eq!(s.pass(NOW).await.lost, vec![(c.pg, c.id)]);
+}
