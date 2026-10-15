@@ -445,8 +445,8 @@ pub(crate) async fn verified_block<H: HttpPost>(
 }
 
 /// A `node_config` value: none when the row is missing (or the table, before `schema apply`),
-/// and once generations exist none unless a generation that counts signed it (RCONTROL17 RC3,
-/// RC22), so a Turso writer cannot set a knob the server acts on.
+/// and once generations exist none unless a generation that counts signed it, so a Turso writer
+/// cannot set a knob the server acts on.
 pub async fn signed_config<H: HttpPost>(
     svc: &Service<H>,
     key: &str,
