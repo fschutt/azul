@@ -722,7 +722,7 @@ mod node_rows {
             st.sql
         );
         assert_eq!(st.args.len(), 6);
-        let st = node_cert_upsert(3, "PEM", FIXTURE_KEY_SHA256, 1, 2, 3);
+        let st = node_cert_upsert(3, "PEM", FIXTURE_KEY_SHA256, &req.names, 1, 2, 3);
         assert!(
             st.sql.starts_with("insert into tls_node_certs"),
             "{}",
@@ -733,6 +733,10 @@ mod node_rows {
             "{}",
             st.sql
         );
-        assert_eq!(st.args.len(), 6);
+        assert_eq!(
+            st.args.len(),
+            7,
+            "the names too: new names are a new certificate"
+        );
     }
 }

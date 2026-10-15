@@ -1032,6 +1032,9 @@ mod claim_tests;
 mod control_tests;
 
 #[cfg(test)]
+#[path = "tests/renew_tests.rs"]
+mod renew_tests;
+#[cfg(test)]
 #[path = "tests/schema_tests.rs"]
 mod schema_tests;
 
