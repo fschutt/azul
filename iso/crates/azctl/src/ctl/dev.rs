@@ -214,15 +214,27 @@ pub fn kill_pid(pid: u32, _hard: bool) {
         .status();
 }
 
+/// Whether `pid` runs. `kill -0` answers for a zombie too (a child of this process that ended and
+/// was not reaped, as the nodes `test chaos` starts are), so its state must not be `Z`.
 #[cfg(unix)]
 pub fn pid_alive(pid: u32) -> bool {
-    Command::new("kill")
+    let exists = Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .map(|s| s.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if !exists {
+        return false;
+    }
+    let state = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    !state.starts_with('Z')
 }
 
 #[cfg(not(unix))]
