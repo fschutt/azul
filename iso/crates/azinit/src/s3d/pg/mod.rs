@@ -81,6 +81,8 @@ const PAGE_AGAIN_SECS: i64 = 86_400;
 const SHARD_BYTES: u64 = 1 << 20;
 /// Errors one pass's event lists.
 const ERRORS_SHOWN: usize = 5;
+/// Lost chunks one pass names for the off-site repair.
+const LOST_PER_PASS: usize = 64;
 
 /// Work the operator asked for first (`azctl repair now --disk D` or `--pg P`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +113,9 @@ pub struct PassReport {
     pub histogram: Histogram,
     /// Work is left (or was cut short): the next pass comes soon.
     pub busy: bool,
+    /// Chunks below 4 of 6, neither in flight nor being deleted, by group (at most
+    /// [`LOST_PER_PASS`]): only the off-site copy can bring them back.
+    pub lost: Vec<(u32, [u8; 16])>,
 }
 
 /// What counting the short groups found, over all of them.
@@ -120,6 +125,8 @@ struct Counted {
     in_flight: u64,
     /// Chunks with fewer than 4 shards that are neither in flight nor being deleted.
     lost: u64,
+    /// The first of them by group, for the off-site repair.
+    lost_chunks: Vec<(u32, [u8; 16])>,
 }
 
 pub struct PgEngine {
@@ -420,6 +427,8 @@ impl PgEngine {
             };
             out.in_flight = out.in_flight.saturating_add(h.in_flight);
             out.lost = out.lost.saturating_add(h.lost);
+            out.lost_chunks
+                .extend(h.lost_chunks.iter().map(|c| (g.pg, *c)));
             if h.listed {
                 g.estimate = h.worst;
                 g.priority = Priority::of_shards(h.worst);
@@ -438,6 +447,7 @@ impl PgEngine {
         let acting = view.acting_pgs();
         let (mut groups, survey_errors) = survey(members, &view, &acting).await;
         let counted = self.count_short(members, &view, now, &mut groups).await;
+        let mut lost_named = counted.lost_chunks.clone();
         let mut histogram = Histogram::default();
         for g in &groups {
             histogram.add(g.estimate);
@@ -524,6 +534,7 @@ impl PgEngine {
                     self.repaired.fetch_add(h.rebuilt, Ordering::Relaxed);
                     self.count_bytes(now, h.bytes);
                     lost = lost.saturating_add(h.lost);
+                    lost_named.extend(h.lost_chunks.iter().map(|c| (pg, *c)));
                     errors.extend(h.errors.iter().take(ERRORS_SHOWN).cloned());
                     report.healed.push((pg, h));
                 }
@@ -553,6 +564,10 @@ impl PgEngine {
         }
         let lost = lost.max(counted.lost);
         self.lost.store(lost, Ordering::Relaxed);
+        lost_named.sort_unstable();
+        lost_named.dedup();
+        lost_named.truncate(LOST_PER_PASS);
+        report.lost = lost_named;
         if lost > 0 {
             crate::event!(
                 log::Level::Error,
@@ -765,6 +780,13 @@ pub async fn run(node: Arc<Node>) {
         let report = node.pg.pass(&members, map, t).await;
         if report.busy {
             wait = Duration::from_secs(5);
+        }
+        // chunks below 4 of 6 come back from the off-site copy; the next pass sees them whole
+        if !report.lost.is_empty() && !node.pg.paused(t) {
+            let back = super::offsite::repair_lost(&node, &report.lost).await;
+            if back > 0 {
+                wait = Duration::from_secs(5);
+            }
         }
     }
 }

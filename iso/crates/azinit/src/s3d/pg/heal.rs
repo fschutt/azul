@@ -33,6 +33,8 @@ use crate::s3d::ec::{self, Layout};
 pub const YOUNG_SECS: i64 = 120;
 /// Chunks whose homes are asked about at once.
 const BATCH: usize = 64;
+/// Lost chunks one group names for the off-site repair; the next pass names the rest.
+const LOST_NAMED: usize = 16;
 
 /// What healing (or counting) one group did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -55,6 +57,8 @@ pub struct Healed {
     pub bytes: u64,
     /// Chunks with fewer than 4 shards.
     pub lost: u64,
+    /// The first [`LOST_NAMED`] of them, for the off-site repair.
+    pub lost_chunks: Vec<[u8; 16]>,
     /// Shards left for later: their copy is on another disk (it goes home from there), their
     /// chunk is still being written, or their home cannot be written now.
     pub waiting: u64,
@@ -334,6 +338,9 @@ async fn run_batch(
         out.worst = out.worst.min(n.have);
         if n.short {
             out.lost = out.lost.saturating_add(1);
+            if out.lost_chunks.len() < LOST_NAMED {
+                out.lost_chunks.push(n.chunk);
+            }
             continue;
         }
         if !cx.repair {

@@ -46,7 +46,7 @@ use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::meta::db::{PurgeRow, VersionCursor, VersionRow};
+use super::meta::db::{ChunkUse, PurgeRow, VersionCursor, VersionRow};
 use super::meta::sm::VerifiedSnapshot;
 use super::{Node, NodeError};
 use crate::util::now;
@@ -67,6 +67,16 @@ const SMALL_SECS: u64 = 30;
 const MIN_RATE: u64 = 5_000_000;
 /// The largest sidecar, listing or cursor read back.
 const SMALL_MAX: usize = 4 << 20;
+/// Lost chunks one call of [`repair_lost`] brings back at most; the PG engine names the rest
+/// again at its next pass.
+const REPAIR_PER_CALL: usize = 16;
+/// A lost chunk the copy could not give back is asked for again after this long.
+pub const REPAIR_AGAIN_SECS: i64 = 600;
+/// Entries [`Offsite::tried`] keeps at most.
+const REPAIR_TRIED_MAX: usize = 4096;
+/// Rows of `objects` one page of the search for a lost chunk's object reads under the metadata
+/// lock; the search yields between pages.
+const SCAN_PAGE: usize = 2000;
 /// The longest one round copies before it publishes where it stands and goes on in the next, so
 /// the lag and the cursor stay current while a slow target works off a backlog.
 const ROUND_TIME: Duration = Duration::from_secs(20);
@@ -762,6 +772,10 @@ pub struct Offsite {
     pub copy: Mutex<Option<CopyState>>,
     /// The running or last restore.
     pub restore: Mutex<Option<serde_json::Value>>,
+    /// Lost chunks the PG engine's repair asked the copy for, and when: each is asked again only
+    /// after [`REPAIR_AGAIN_SECS`], so a chunk the copy lacks is not fetched every pass. At most
+    /// [`REPAIR_TRIED_MAX`] entries.
+    pub tried: Mutex<std::collections::HashMap<[u8; 16], i64>>,
 }
 
 /// The node's client for `[offsite]`, when one is configured.
@@ -940,7 +954,6 @@ pub async fn repair_object(
         .object(bucket, key, true)
         .map_err(|e| e.to_string())?
         .ok_or("no such object")?;
-    let path = object_path(bucket, key, meta.version);
     let (mut fine, mut repaired) = (0u64, 0u64);
     let mut offset = 0u64;
     for c in &meta.chunks {
@@ -950,27 +963,14 @@ pub async fn repair_object(
                 .await
                 .is_err()
         {
-            let end = offset.saturating_add(len).saturating_sub(1);
-            let bytes = dav
-                .get(&path, Some((offset, end)), c.len as usize)
-                .await
-                .map_err(dav_err)?
-                .ok_or_else(|| format!("{path} is not in the copy"))?;
-            if blake3::hash(&bytes).as_bytes() != &c.blake3 {
-                return Err(format!(
-                    "chunk {} from the copy does not match its BLAKE3",
-                    azlin_proto::hex(&c.id)
-                ));
-            }
-            super::ingest::write_chunk(&ctx.shards, &view, bucket_id(bucket), c.id, bytes)
-                .await
-                .map_err(|e| e.to_string())?;
-            crate::event!(
-                log::Level::Warn,
-                "offsite_repair",
-                "chunk {} of {bucket}/{key} came back from the off-site copy",
-                azlin_proto::hex(&c.id)
-            );
+            let at = ChunkUse {
+                bucket: bucket.to_string(),
+                key: key.to_string(),
+                version: meta.version,
+                offset,
+                chunk: c.clone(),
+            };
+            repair_chunk(&dav, ctx, &view, &at).await?;
             repaired += 1;
         } else {
             fine += 1;
@@ -978,6 +978,130 @@ pub async fn repair_object(
         offset = offset.saturating_add(len);
     }
     Ok(json!({ "version": meta.version, "chunks_fine": fine, "chunks_repaired": repaired }))
+}
+
+/// Brings one chunk back from the copy: its range of the version that holds it, checked against
+/// the chunk's BLAKE3, written as six new shards (a home that still holds its shard keeps it).
+async fn repair_chunk(
+    dav: &DavClient,
+    ctx: &super::placed::PlacedCtx,
+    view: &Arc<super::ingest::Placed>,
+    at: &ChunkUse,
+) -> Result<(), String> {
+    let path = object_path(&at.bucket, &at.key, at.version);
+    let c = &at.chunk;
+    let end = at.offset.saturating_add(u64::from(c.len)).saturating_sub(1);
+    let bytes = dav
+        .get(&path, Some((at.offset, end)), c.len as usize)
+        .await
+        .map_err(dav_err)?
+        .ok_or_else(|| format!("{path} is not in the copy"))?;
+    if blake3::hash(&bytes).as_bytes() != &c.blake3 {
+        return Err(format!(
+            "chunk {} from the copy does not match its BLAKE3",
+            azlin_proto::hex(&c.id)
+        ));
+    }
+    super::ingest::write_chunk(&ctx.shards, view, bucket_id(&at.bucket), c.id, bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    crate::event!(
+        log::Level::Warn,
+        "offsite_repair",
+        "chunk {} of {}/{} came back from the off-site copy",
+        azlin_proto::hex(&c.id),
+        at.bucket,
+        at.key
+    );
+    Ok(())
+}
+
+/// The PG engine's lost chunks (below 4 of 6, by group) brought back from the copy: the object
+/// versions that hold them are found in the metadata, each chunk's range is fetched from the
+/// copy and written as six new shards. At most [`REPAIR_PER_CALL`] chunks a call, each asked for
+/// at most once in [`REPAIR_AGAIN_SECS`]. Returns how many came back. Without an off-site copy
+/// there is nothing to ask; the `piece_lost` event has told the operator already.
+pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
+    let (Some(dav), Some(ctx), Some(view)) = (client(node), node.placed.get(), node.maps.view())
+    else {
+        return 0;
+    };
+    let t = now();
+    let wanted: Vec<[u8; 16]> = {
+        let mut tried = node.offsite.tried.lock().unwrap_or_else(|p| p.into_inner());
+        tried.retain(|_, at| t.saturating_sub(*at) < REPAIR_AGAIN_SECS);
+        let wanted: Vec<[u8; 16]> = lost
+            .iter()
+            .map(|(_, c)| *c)
+            .filter(|c| !tried.contains_key(c))
+            .take(REPAIR_PER_CALL)
+            .collect();
+        for c in &wanted {
+            if tried.len() < REPAIR_TRIED_MAX {
+                tried.insert(*c, t);
+            }
+        }
+        wanted
+    };
+    if wanted.is_empty() {
+        return 0;
+    }
+    let mut uses: Vec<ChunkUse> = Vec::new();
+    let mut after = 0i64;
+    loop {
+        let page = node.sm.lock().versions_holding(&wanted, after, SCAN_PAGE);
+        match page {
+            Ok((hits, next)) => {
+                uses.extend(hits);
+                match next {
+                    Some(n) => after = n,
+                    None => break,
+                }
+            }
+            Err(e) => {
+                crate::event!(
+                    log::Level::Error,
+                    "offsite_error",
+                    "the search for the objects of {} lost chunks: {e}",
+                    wanted.len()
+                );
+                return 0;
+            }
+        }
+        if wanted.iter().all(|c| uses.iter().any(|u| u.chunk.id == *c)) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let mut back = 0u64;
+    for c in &wanted {
+        let mut errors = Vec::new();
+        let mut done = false;
+        // newest versions first: the copy may still lack an old version purged since
+        for u in uses.iter().rev().filter(|u| u.chunk.id == *c) {
+            match repair_chunk(&dav, ctx, &view, u).await {
+                Ok(()) => {
+                    done = true;
+                    break;
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        if done {
+            back = back.saturating_add(1);
+        } else if errors.is_empty() {
+            log::info!(target: "azlin::offsite", "lost chunk {}: no object version holds it (deleted, or a write that never committed): nothing to bring back", azlin_proto::hex(c));
+        } else {
+            crate::event!(
+                log::Level::Error,
+                "offsite_error",
+                "lost chunk {}: the off-site copy could not give it back: {}",
+                azlin_proto::hex(c),
+                errors.join("; ")
+            );
+        }
+    }
+    back
 }
 
 /// The tombstones of the newest snapshot in the copy: versions deleted (or purged: absent) as of
