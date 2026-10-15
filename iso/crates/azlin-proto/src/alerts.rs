@@ -1108,11 +1108,7 @@ impl Facts {
                         heartbeat_age: n.heartbeat_age(now),
                         ready: n.ready,
                         missing_pieces: n.missing_pieces,
-                        failed_disks: if n.placed_storage {
-                            0
-                        } else {
-                            n.failed_disks
-                        },
+                        failed_disks: if n.placed_storage { 0 } else { n.failed_disks },
                         smart_warning_disks: n.smart_warning_disks,
                         cert_expired: n
                             .tls_expired_at
