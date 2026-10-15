@@ -581,6 +581,21 @@ fn a_csr_for_other_names_than_the_order_is_refused_by_the_ca() {
 }
 
 #[test]
+fn the_account_url_is_the_one_the_ca_keeps_for_the_key() {
+    let ca = mock();
+    let dir = format!("{BASE}/acme/directory");
+    let first = ready(crate::acme::order::account_url(&ca, &FakeKey, &dir)).unwrap();
+    assert!(
+        first.starts_with(&format!("{BASE}/acme/account/")),
+        "{first}"
+    );
+    let again = ready(crate::acme::order::account_url(&ca, &FakeKey, &dir)).unwrap();
+    assert_eq!(again, first, "the same key finds the same account");
+    ca.set_faults(|f| f.down = true);
+    assert!(ready(crate::acme::order::account_url(&ca, &FakeKey, &dir)).is_err());
+}
+
+#[test]
 fn the_mock_dns_answers_over_https_for_txt_cname_and_caa() {
     let ca = mock();
     let get = |q: &str| -> Value {
