@@ -725,8 +725,8 @@ impl Sim {
         let entries: Vec<(Subject, Liveness)> =
             self.meta.overlay.iter().map(|(s, l)| (*s, *l)).collect();
         (
-            liveness::out_set(entries.iter(), lnow),
-            liveness::skip_set(entries.iter(), lnow),
+            liveness::out_set(self.current(), entries.iter(), lnow),
+            liveness::skip_set(self.current(), entries.iter(), lnow),
         )
     }
 
@@ -1377,8 +1377,9 @@ impl Sim {
     /// At stage 1' a datacenter is one server, so a server's outage follows this rule too.
     fn check_dc_rule(&mut self, obj: u64, current: &ClusterMap, chunks: &[CommittedChunk]) {
         let lnow = self.leader().map(|l| self.clock(l)).unwrap_or(T0);
+        // a datacenter's only server down is the datacenter down
         let dc_down = self.meta.overlay.iter().any(|(s, l)| {
-            matches!(s, Subject::Dc(_))
+            matches!(liveness::rules_of(current, *s), Subject::Dc(_))
                 && matches!(l, Liveness::Down { since, .. } if lnow - since >= liveness::DC_SUBSTITUTE_SECS)
         });
         if dc_down {

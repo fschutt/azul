@@ -532,7 +532,7 @@ impl PgEngine {
             return Err(format!("disk {d} is being compacted; one disk at a time"));
         }
         let entries = self.overlay.entries(map, me, store, now);
-        let out = liveness::out_set(entries.iter(), now);
+        let out = liveness::out_set(map, entries.iter(), now);
         let placements = Placer::with_out(map, &out)
             .all()
             .map_err(|e| e.to_string())?;
