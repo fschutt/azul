@@ -1263,4 +1263,63 @@ mod tests {
         let late = states(&blocks, &[(1, pem)], nb + 61 * day);
         assert!(late[0].due, "60 of 90 days are over");
     }
+
+    fn node_row(id: i64, name: &str) -> azlin_proto::control::Node {
+        azlin_proto::control::Node {
+            id,
+            block_id: 1,
+            slot: 0,
+            name: name.into(),
+            sign_pubkey: String::new(),
+            box_pubkey: String::new(),
+            cluster_addr: String::new(),
+            public_url: String::new(),
+            desired_release: None,
+            created_at: 0,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            target: None,
+            datacenter: None,
+        }
+    }
+
+    #[test]
+    fn every_nodes_own_certificate_and_its_renewal_show_in_cert_status() {
+        let day = 86_400;
+        let now = 1_790_000_000;
+        let nodes = vec![node_row(1, "n1"), node_row(2, "n2"), node_row(3, "n3")];
+        let certs = vec![(1, now + 60 * day), (2, now + 5 * day)];
+        let orders = vec![
+            (
+                2,
+                "failed".to_string(),
+                0,
+                Some("Incorrect TXT record".to_string()),
+            ),
+            (3, "validate".to_string(), 7, None),
+        ];
+        let st = node_states(&nodes, &certs, &orders, now);
+        assert_eq!(st.len(), 3);
+        assert_eq!(st[0].days_left, Some(60));
+        assert!(!st[0].failing);
+        assert!(st[1].failing, "a failed order");
+        assert_eq!(st[1].error.as_deref(), Some("Incorrect TXT record"));
+        assert!(st[2].failing, "seven ticks without the CA");
+        assert_eq!(st[2].not_after, None);
+        let text = node_lines(&st);
+        assert!(text.contains("n1") && text.contains("60 days"), "{text}");
+        assert!(text.contains("Incorrect TXT record"), "{text}");
+        // the shared certificate goes only once every node has its own for two weeks more
+        let blockers = retire_blockers(&st, now);
+        assert_eq!(blockers.len(), 2, "{blockers:?}");
+        assert!(blockers.iter().any(|b| b.contains("n2")));
+        assert!(blockers.iter().any(|b| b.contains("n3")));
+        let ready = node_states(&nodes[..1], &certs, &[], now);
+        assert!(retire_blockers(&ready, now).is_empty());
+        assert!(
+            !retire_blockers(&[], now).is_empty(),
+            "no node: nothing proves anything"
+        );
+    }
 }
