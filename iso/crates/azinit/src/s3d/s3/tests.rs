@@ -298,3 +298,32 @@ fn a_quota_check_never_overflows() {
     assert!(!over_quota(10, 10, 100));
     assert!(!over_quota(u64::MAX, u64::MAX, 0), "0: no quota");
 }
+
+/// An expired session and a device removed from the drive are told apart in `x-azlin-error`:
+/// the first only needs a refresh, the second a new sign-in. Each code keeps the S3 code an S3
+/// client knows for it.
+#[test]
+fn an_expired_session_and_a_removed_device_are_named_apart() {
+    use azlin_proto::creds::CredError;
+    assert_eq!(
+        auth::cred_refusal(&CredError::Expired),
+        Some(AzlinError::SessionExpired)
+    );
+    assert_eq!(
+        auth::cred_refusal(&CredError::Epoch),
+        Some(AzlinError::SessionExpired)
+    );
+    assert_eq!(
+        auth::cred_refusal(&CredError::Revoked),
+        Some(AzlinError::CredentialsRevoked)
+    );
+    assert_eq!(auth::cred_refusal(&CredError::Signature), None);
+    for (code, name, s3) in [
+        (AzlinError::SessionExpired, "session_expired", (403, "ExpiredToken")),
+        (AzlinError::ClockSkew, "clock_skew", (403, "RequestTimeTooSkewed")),
+    ] {
+        assert_eq!(code.as_str(), name);
+        assert_eq!(AzlinError::parse(name), Some(code));
+        assert_eq!(code.s3(), s3);
+    }
+}
