@@ -3833,7 +3833,8 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
                 loop {
                     worst = worst.min(worst_now(r).await);
                     let row = sv::disk_life(&r.node, &label).await;
-                    match row.as_ref().and_then(|d| d.live) {
+                    // the node reports the live bytes; a shard count where it has one
+                    match row.as_ref().and_then(|d| d.live.or(d.live_bytes)) {
                         Some(0) => {
                             let life = row.map(|d| d.lifecycle.as_str()).unwrap_or("?");
                             return Ok(format!("empty, {life}"));
