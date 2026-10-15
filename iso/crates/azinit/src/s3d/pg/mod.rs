@@ -748,8 +748,24 @@ pub async fn scrub_loop(node: Arc<Node>) {
         });
         for (disk, r) in futures::future::join_all(steps).await {
             match r {
-                Ok(s) if s.forgotten > 0 => node.pg.repair_now(None),
-                Ok(_) => {}
+                Ok(s) => {
+                    // bad needles count toward the disk's health (its drain advice)
+                    if !s.findings.is_empty() {
+                        let label = svc
+                            .store
+                            .stats()
+                            .into_iter()
+                            .find(|d| d.disk == disk)
+                            .map(|d| d.label);
+                        if let Some(label) = label {
+                            let n = u64::try_from(s.findings.len()).unwrap_or(u64::MAX);
+                            node.disklife.note_scrub_bad(&label, n);
+                        }
+                    }
+                    if s.forgotten > 0 {
+                        node.pg.repair_now(None);
+                    }
+                }
                 // a disk taken out meanwhile (a compaction) has nothing to scrub
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => crate::event!(
