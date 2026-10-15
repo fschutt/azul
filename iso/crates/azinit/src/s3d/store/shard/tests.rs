@@ -1011,6 +1011,36 @@ async fn a_marker_removed_by_a_new_burn_in_closes_the_disk_again() {
     ));
 }
 
+/// A disk taken out of service (a compaction) and attached again is judged by its marker as when
+/// the store opened: a burned-in disk takes shards again at once, and one whose marker went away
+/// meanwhile takes none.
+#[tokio::test]
+async fn a_disk_attached_again_after_a_detach_is_judged_by_its_marker_again() {
+    use azlin_proto::disklife::burnin::MARKER_FILE;
+    let dir = tempfile::tempdir().unwrap();
+    let tag = "aaaabbbbccccdddd";
+    mark(
+        dir.path(),
+        1,
+        NODE,
+        tag,
+        azlin_proto::inventory::BurnInResult::Passed,
+        &key(),
+    );
+    let store = gated(dir.path(), 1, tag);
+    try_put(&store, 1, 1).await.unwrap();
+    let spec = store.spec(1).unwrap();
+    drop(store.detach(1).unwrap());
+    store.attach(&spec).unwrap();
+    assert_eq!(store.burnin_refusal(1), None);
+    try_put(&store, 1, 2).await.unwrap();
+    drop(store.detach(1).unwrap());
+    std::fs::remove_file(dir.path().join("azlin-data1").join(MARKER_FILE)).unwrap();
+    store.attach(&spec).unwrap();
+    let r = try_put(&store, 1, 3).await;
+    assert!(matches!(r, Err(PutError::NotBurnedIn(_))), "{r:?}");
+}
+
 #[tokio::test]
 async fn a_store_that_does_not_know_its_nodes_id_takes_no_shards() {
     let dir = tempfile::tempdir().unwrap();
