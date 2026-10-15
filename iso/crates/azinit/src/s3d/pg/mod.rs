@@ -743,6 +743,9 @@ pub async fn scrub_loop(node: Arc<Node>) {
             }
         });
         for (disk, r) in futures::future::join_all(steps).await {
+            if let Ok(s) = &r {
+                note_findings(&node, &svc.store, disk, s);
+            }
             match r {
                 Ok(s) if s.forgotten > 0 => node.pg.repair_now(None),
                 Ok(_) => {}
@@ -755,6 +758,28 @@ pub async fn scrub_loop(node: Arc<Node>) {
                 ),
             }
         }
+    }
+}
+
+/// Hands the deep scrub's bad shards of a disk to the disk monitor, where they count toward a
+/// drain like the disk's own error counters.
+fn note_findings(
+    node: &Node,
+    store: &crate::s3d::store::shard::ShardStore,
+    disk: DiskId,
+    step: &scrub::Step,
+) {
+    if !step.deep || step.findings.is_empty() {
+        return;
+    }
+    let label = store
+        .stats()
+        .into_iter()
+        .find(|d| d.disk == disk)
+        .map(|d| d.label);
+    if let Some(label) = label {
+        let n = u64::try_from(step.findings.len()).unwrap_or(u64::MAX);
+        node.disklife.note_scrub_bad(&label, n);
     }
 }
 
