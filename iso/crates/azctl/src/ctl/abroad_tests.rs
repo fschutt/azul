@@ -84,3 +84,28 @@ fn the_worldwide_turnover_counts_the_last_twelve_months() {
     let entries = vec![uk_sale("2025-10-01"), uk_sale("2026-10-02")];
     assert_eq!(worldwide(&entries, d("2026-10-15")), 1_199);
 }
+
+#[test]
+fn a_us_states_page_names_the_optional_evidence_it_would_need() {
+    let table = jurisdictions::parse(STUB).expect("the stub");
+    let fx = Fx::default();
+    let doc = jurisdictions_doc(
+        &table,
+        "stub",
+        &[],
+        &BTreeMap::new(),
+        (&fx, "finance.toml"),
+        d("2026-10-15"),
+        Some("us-tx"),
+    );
+    let fields: Vec<&str> = doc.evidence_fields.iter().map(|f| f.field).collect();
+    assert_eq!(fields, vec!["region", "postal_code"]);
+    assert!(doc.notes.iter().any(|n| n.contains("upper bound")));
+}
+
+#[test]
+fn without_a_table_file_the_built_in_one_is_read() {
+    let (table, source) = load_table(&JurisdictionsConfig::default()).expect("the built-in table");
+    assert_eq!(source, "built into azlin-tax");
+    assert!(table.blocked("RU"));
+}
