@@ -1,8 +1,13 @@
-//! `azctl cert issue|renew|status|import` (D13, §7.1, §4.9 "Public TLS cert"): the environment's
-//! wildcard certificate (`*.<domain>` and `<domain>`), from Let's Encrypt over ACME DNS-01 at
-//! Cloudflare ([`super::acme`]), or brought along (`import`, e.g. from certbot). It goes into
-//! `tls_certs` once per block, its key sealed to that block (§4.7); the nodes serve it from their
-//! next poll on. Renewal is due after two thirds of the certificate's life.
+//! `azctl cert issue|renew|status|import|retire-shared` (D13, §7.1, §4.9 "Public TLS cert"): the
+//! environment's shared wildcard certificate (`*.<domain>` and `<domain>`), from Let's Encrypt
+//! over ACME DNS-01 at Cloudflare ([`super::acme`]), or brought along (`import`, e.g. from
+//! certbot). It goes into `tls_certs` once per block, its key sealed to that block (§4.7); the
+//! nodes serve it from their next poll on. Renewal is due after two thirds of the certificate's
+//! life.
+//!
+//! Every node also gets its own certificate for its own key, renewed by the token server's cron
+//! (`azctl cert setup` switches that on). `cert status` shows both; once every node has its own,
+//! `cert retire-shared` deletes the shared rows, and with them the last TLS private key in Turso.
 
 use std::path::Path;
 
@@ -372,6 +377,184 @@ pub struct StatusDoc {
     pub failover: Option<DomainStatus>,
     /// The daily renewal job of this computer (`cert schedule`); none without a HOME.
     pub schedule: Option<ScheduleState>,
+    /// Every node's own certificate and its renewal by the token server.
+    pub nodes: Vec<NodeCertState>,
+}
+
+/// One node's own certificate in `cert status`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct NodeCertState {
+    pub node: String,
+    /// None: the node has no certificate of its own yet (the shared one serves).
+    pub not_after: Option<i64>,
+    pub days_left: Option<i64>,
+    /// Its renewal order's phase (`acme_orders`); none without one.
+    pub phase: Option<String>,
+    /// The order failed, or the CA or the DNS API has not answered for half an hour.
+    pub failing: bool,
+    /// Why the order failed, in the CA's words.
+    pub error: Option<String>,
+}
+
+/// Each node's own certificate (`certs`: node id and `not_after`) and its renewal (`orders`:
+/// node id, phase, transient attempts, error) at `now`.
+pub fn node_states(
+    nodes: &[azlin_proto::control::Node],
+    certs: &[(i64, i64)],
+    orders: &[(i64, String, i64, Option<String>)],
+    now: i64,
+) -> Vec<NodeCertState> {
+    nodes
+        .iter()
+        .map(|n| {
+            let not_after = certs.iter().find(|(id, _)| *id == n.id).map(|(_, na)| *na);
+            let order = orders.iter().find(|(id, ..)| *id == n.id);
+            NodeCertState {
+                node: n.name.clone(),
+                not_after,
+                days_left: not_after.map(|na| na.saturating_sub(now).div_euclid(86_400)),
+                phase: order.map(|o| o.1.clone()),
+                failing: order.is_some_and(|o| {
+                    o.1 == "failed" || o.2 >= azlin_proto::alerts::RENEWAL_FAILING_ATTEMPTS
+                }),
+                error: order.and_then(|o| o.3.clone()),
+            }
+        })
+        .collect()
+}
+
+/// `cert status`'s lines for the nodes' own certificates.
+pub fn node_lines(nodes: &[NodeCertState]) -> String {
+    let mut out = String::new();
+    for n in nodes {
+        let cert = match (n.not_after, n.days_left) {
+            (Some(na), Some(days)) => format!(
+                "own certificate until {} ({days} days)",
+                azlin_proto::time::rfc3339(na)
+            ),
+            _ => "no own certificate yet (the shared one serves)".to_string(),
+        };
+        let renewal = match (&n.phase, n.failing) {
+            (_, true) => format!(
+                ", renewal failing: {}",
+                n.error
+                    .as_deref()
+                    .unwrap_or("the CA or the DNS API does not answer")
+            ),
+            (Some(p), false) if p != "done" => format!(", renewal at {p}"),
+            _ => String::new(),
+        };
+        out.push_str(&format!("  {:<8} {cert}{renewal}\n", n.node));
+    }
+    out
+}
+
+/// Why the shared certificate cannot go yet: per node without its own for two more weeks, or
+/// whose renewal fails. Empty: every node serves its own.
+pub fn retire_blockers(nodes: &[NodeCertState], now: i64) -> Vec<String> {
+    if nodes.is_empty() {
+        return vec!["no node in Turso: nothing shows the own certificates work".to_string()];
+    }
+    let mut out = Vec::new();
+    for n in nodes {
+        let mut why = Vec::new();
+        match n.not_after {
+            None => why.push("no own certificate".to_string()),
+            Some(na) if na.saturating_sub(now) < azlin_proto::alerts::CERT_WARN_SECS => {
+                why.push("its own certificate ends within 14 days".to_string())
+            }
+            Some(_) => {}
+        }
+        if n.failing {
+            why.push("its renewal fails".to_string());
+        }
+        if !why.is_empty() {
+            out.push(format!("{}: {}", n.node, why.join(", ")));
+        }
+    }
+    out
+}
+
+/// The nodes' own certificates and orders as Turso holds them now.
+async fn current_nodes(ctl: &Ctl) -> anyhow::Result<Vec<NodeCertState>> {
+    let nodes = ctl.nodes(None).await?;
+    let missing = |e: &azlin_proto::hrana::HranaError| e.to_string().contains("no such");
+    let certs: Vec<(i64, i64)> = match ctl
+        .client
+        .query("select node_id, not_after from tls_node_certs", vec![])
+        .await
+    {
+        Ok(rows) => rows
+            .iter()
+            .map(|r| (r.i64("node_id"), r.i64("not_after")))
+            .collect(),
+        Err(e) if missing(&e) => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let orders: Vec<(i64, String, i64, Option<String>)> = match ctl
+        .client
+        .query(
+            "select node_id, phase, attempts, error from acme_orders",
+            vec![],
+        )
+        .await
+    {
+        Ok(rows) => rows
+            .iter()
+            .map(|r| {
+                (
+                    r.i64("node_id"),
+                    r.str("phase"),
+                    r.i64("attempts"),
+                    r.opt_str("error"),
+                )
+            })
+            .collect(),
+        Err(e) if missing(&e) => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(node_states(&nodes, &certs, &orders, now()))
+}
+
+/// `azctl cert retire-shared`: the last step of the move to per-node certificates. Once every
+/// node has its own (two more weeks of it, its renewal not failing), the shared rows go
+/// (`tls_certs`, `tls_domain_certs`) and with them the sealed private keys. Nodes serve their own
+/// certificate for every name they have; the next shared one would come only from `cert issue`.
+pub async fn retire_shared(ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
+    let nodes = current_nodes(ctl).await?;
+    let blockers = retire_blockers(&nodes, now());
+    let mut a = Action::new(
+        "cert retire-shared",
+        dry_run,
+        "Delete the shared certificate rows: every node serves its own",
+    );
+    a.steps.push(format!(
+        "check every node's own certificate ({} node(s)): valid for 14 more days, its renewal not failing",
+        nodes.len()
+    ));
+    a.steps.push(
+        "delete every tls_certs and tls_domain_certs row in one transaction: no TLS private key is left in Turso"
+            .into(),
+    );
+    a.details = json!({ "nodes": nodes, "blockers": blockers });
+    anyhow::ensure!(
+        blockers.is_empty(),
+        "the shared certificate is still needed: {}",
+        blockers.join("; ")
+    );
+    if dry_run {
+        return Ok(a);
+    }
+    let stmts = [
+        Stmt::new("delete from tls_certs", vec![]),
+        Stmt::new("delete from tls_domain_certs", vec![]),
+    ];
+    ctl.client.transaction(&stmts).await?;
+    if let Some(w) = ctl.log_done("ctl", "cert-retire-shared", None).await {
+        a.warnings.push(w);
+    }
+    a.finish(json!({ "retired": true }));
+    Ok(a)
 }
 
 /// One extra domain's certificate in `cert status`.
@@ -406,6 +589,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result
         blocks: states(&blocks, &rows, now()),
         failover,
         schedule,
+        nodes: current_nodes(ctl).await?,
     })
 }
 
@@ -413,7 +597,9 @@ impl StatusDoc {
     /// Whether nothing is due: the main certificate and the failover domain's.
     pub fn all_fresh(&self) -> bool {
         let fresh = |b: &[CertState]| b.iter().all(|s| !s.due);
-        fresh(&self.blocks) && self.failover.as_ref().is_none_or(|f| fresh(&f.blocks))
+        fresh(&self.blocks)
+            && self.failover.as_ref().is_none_or(|f| fresh(&f.blocks))
+            && self.nodes.iter().all(|n| !n.failing)
     }
 }
 
@@ -426,6 +612,10 @@ pub fn status_text(d: &StatusDoc) -> String {
             f.names.join(", ")
         ));
         block_lines(&mut out, &f.blocks, "`azctl cert issue --failover`");
+    }
+    if !d.nodes.is_empty() {
+        out.push_str("the nodes' own certificates (the token server renews them)\n");
+        out.push_str(&node_lines(&d.nodes));
     }
     if let Some(s) = &d.schedule {
         if s.installed {
@@ -489,7 +679,7 @@ fn zone(cfg: &CtlConfig, env: &str) -> Option<String> {
 }
 
 /// The keychain's ACME account key (`<env>/acme-account`), made on the first issue.
-fn account(env: &str) -> anyhow::Result<acme::AccountKey> {
+pub(super) fn account(env: &str) -> anyhow::Result<acme::AccountKey> {
     let name = secret_name(env, "acme-account");
     if let Some(b64) = keychain::get(&name) {
         let pkcs8 =

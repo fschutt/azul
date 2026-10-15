@@ -849,6 +849,30 @@ pub enum CertCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The nodes' own certificates, renewed by the token server: the ACME account and its key for
+    /// the Worker, then the CAA and `_acme-challenge` CNAME records, printed and checked over DNS.
+    /// Nothing in DNS is changed; `--enable` switches the renewal on once every check passed.
+    Setup {
+        /// The challenge zone the CNAMEs point into (default: the token Worker's CHALLENGE_ZONE).
+        #[arg(long)]
+        challenge_zone: Option<String>,
+        /// The DNS-over-HTTPS resolver the records are checked at (JSON).
+        #[arg(long)]
+        resolver: Option<String>,
+        /// Another ACME directory URL (default Let's Encrypt's).
+        #[arg(long)]
+        directory: Option<String>,
+        /// Set the signed node_config `tls_domains` once every check passed.
+        #[arg(long)]
+        enable: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete the shared certificate rows (and their sealed keys) once every node has its own.
+    RetireShared {
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4706,6 +4730,38 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     CertRun::Issue(o)
                 }
                 CertCmd::Import { cert, key, dry_run } => CertRun::Import(cert, key, dry_run),
+                CertCmd::Setup {
+                    challenge_zone,
+                    resolver,
+                    directory,
+                    enable,
+                    dry_run,
+                } => {
+                    if enable {
+                        live_guard_unless(dry_run, &e, yes)?;
+                    }
+                    let o = cert_setup::SetupOpts {
+                        resolver,
+                        directory,
+                        zone: challenge_zone,
+                        enable,
+                        dry_run,
+                    };
+                    let d = cert_setup::setup(&cfg, &e, &ctl, o).await?;
+                    out::emit(&d, cert_setup::setup_text)?;
+                    return Ok(finding(d.all_ok));
+                }
+                CertCmd::RetireShared { dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = cert::retire_shared(&ctl, dry_run).await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |_| {
+                            "the shared certificate rows are gone: every node serves its own\n"
+                                .to_string()
+                        })
+                    })?;
+                    return Ok(0);
+                }
             };
             let a = match run {
                 CertRun::Issue(o) => {
