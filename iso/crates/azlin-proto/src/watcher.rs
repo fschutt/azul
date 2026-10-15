@@ -314,6 +314,7 @@ pub fn facts_from(
                     .iter()
                     .filter(|((nid, _), v)| *nid == n.id && v.2)
                     .count() as u32,
+                placed_storage: raw.and_then(|r| r.opt_str("pg_health")).is_some(),
                 conditions: raw
                     .and_then(|r| r.opt_str("conditions"))
                     .map(|c| alerts::NodeConditions::parse(&c))

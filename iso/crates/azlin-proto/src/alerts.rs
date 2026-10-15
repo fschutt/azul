@@ -978,6 +978,10 @@ pub struct NodeFacts {
     pub missing_pieces: i64,
     /// Disks the node reports as failed (`disk-failed`, and a second fault for its block).
     pub failed_disks: u32,
+    /// The node runs placed storage (it reports `pg_health`): each chunk's shards are spread
+    /// over its disks, so a failed disk is judged by the placement-group rules, not counted as
+    /// a failed piece of its block's stripe.
+    pub placed_storage: bool,
     /// Disks with SMART pending or reallocated sectors growing (the block's second-fault rule).
     pub smart_warning_disks: u32,
     /// What the node reports about itself (DNS, firewall, clock, control copy); read only while
@@ -1104,7 +1108,11 @@ impl Facts {
                         heartbeat_age: n.heartbeat_age(now),
                         ready: n.ready,
                         missing_pieces: n.missing_pieces,
-                        failed_disks: n.failed_disks,
+                        failed_disks: if n.placed_storage {
+                            0
+                        } else {
+                            n.failed_disks
+                        },
                         smart_warning_disks: n.smart_warning_disks,
                         cert_expired: n
                             .tls_expired_at
