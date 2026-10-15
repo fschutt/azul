@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::vectors::{even, grid, maps};
 use crate::placement::liveness::{self, Liveness, OutSet, Subject};
-use crate::placement::map::{DiskState, Rule};
+use crate::placement::map::{ClusterMap, DiskState, Rule};
 use crate::placement::place::{PlaceError, Placer};
 use crate::placement::{pg_of, PG_COUNT, SHARDS};
 
@@ -328,6 +328,31 @@ fn liveness_counts_a_disk_out_after_ten_minutes_and_a_server_after_an_hour() {
     assert!(!liveness::writes_skip(Subject::Dc(1), down, t + 299));
     assert!(liveness::writes_skip(Subject::Dc(1), down, t + 300));
     let entries = [(Subject::Disk(3), down), (Subject::Server(2), down)];
-    let out = liveness::out_set(&entries, t + 700);
+    let pairs = grid(3, 2, 12, Rule::THREE_DCS_TWO_SERVERS, even);
+    let out = liveness::out_set(&pairs, &entries, t + 700);
     assert!(out.disks.contains(&3) && out.servers.is_empty());
+}
+
+/// At stage 1' each datacenter is one server, so that server's outage is the datacenter's:
+/// writes wait 5 minutes before they use substitutes, and it is never counted out by itself
+/// (rebuilding a third of everything is the operator's call). Beside a second server of its
+/// datacenter a server is a server again: skipped at once, out after an hour.
+#[test]
+fn a_datacenters_only_server_follows_the_datacenter_rule() {
+    let t = 1_000_000;
+    let down = Liveness::Down {
+        since: t,
+        io_errors: false,
+    };
+    let entries = [(Subject::Server(1), down)];
+    let lone = grid(3, 1, 12, Rule::THREE_DCS_ONE_SERVER, even);
+    let skip = |m: &ClusterMap, at: i64| liveness::skip_set(m, &entries, at).servers.contains(&1);
+    let out = |m: &ClusterMap, at: i64| liveness::out_set(m, &entries, at).servers.contains(&1);
+    assert!(!skip(&lone, t + 299), "writes wait and retry");
+    assert!(skip(&lone, t + 300));
+    assert!(!out(&lone, t + 30 * 86_400), "never automatically");
+    let pairs = grid(3, 2, 12, Rule::THREE_DCS_TWO_SERVERS, even);
+    assert!(skip(&pairs, t), "at once");
+    assert!(!out(&pairs, t + 3599));
+    assert!(out(&pairs, t + 3600));
 }
