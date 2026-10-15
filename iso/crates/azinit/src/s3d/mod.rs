@@ -1229,8 +1229,14 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let fresh_log =
         !meta_dir.join("raft.db").exists() && !mirror_log.as_ref().is_some_and(|m| m.exists());
     let log = meta::LogStore::open_mirrored(&meta_dir.join("raft.db"), mirror_log.as_deref())?;
-    let (sm, opened) =
-        meta::StateMachine::open_checked(&meta_dir.join("meta.db"), &meta_dir.join("snapshots"))?;
+    // the snapshots go to the mirror device too, so a lost SSD comes back from there
+    let snap_mirror = meta_paths.mirror.as_ref().map(|m| m.join("snapshots"));
+    let (sm, opened) = meta::StateMachine::open_checked(
+        &meta_dir.join("meta.db"),
+        &meta_dir.join("snapshots"),
+        snap_mirror.as_deref(),
+        log.purged_index(),
+    )?;
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
     }

@@ -667,6 +667,12 @@ impl LogStore {
         self.lock().kv(key)
     }
 
+    /// The last log index the log was purged up to (entries up to it are only in snapshots).
+    pub fn purged_index(&self) -> Option<u64> {
+        let b = self.get_kv("purged").ok().flatten()?;
+        dec::<LogId<u64>>(&b).ok().map(|l| l.index)
+    }
+
     /// The copies for `/admin/status`: where each is, whether it was left out, its write count.
     pub fn status(&self) -> serde_json::Value {
         self.lock().status()
