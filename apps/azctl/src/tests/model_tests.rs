@@ -561,7 +561,7 @@ fn output_that_is_no_document_says_so() {
 
 #[test]
 fn a_document_of_a_command_without_a_page_is_kept_as_it_came() {
-    let text = "{\"contract\":1,\"command\":\"voucher list\",\"env\":\"dev\",\"at\":1,\"vouchers\":[]}";
+    let text = "{\"contract\":1,\"command\":\"pool list\",\"env\":\"dev\",\"at\":1,\"vouchers\":[]}";
     match parse(text, Some(0)) {
         Parsed::Doc(Document {
             body: Body::Other(v),

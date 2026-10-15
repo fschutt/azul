@@ -2602,7 +2602,7 @@ mod tests {
         assert_eq!(digit(VirtualKeyCode::Key1), Some(0));
         assert_eq!(digit(VirtualKeyCode::Key0), Some(9));
         assert_eq!(digit(VirtualKeyCode::A), None);
-        assert_eq!(Page::at(9), Page::Customers);
+        assert_eq!(Page::at(9), Page::Keys);
     }
 
     #[test]
