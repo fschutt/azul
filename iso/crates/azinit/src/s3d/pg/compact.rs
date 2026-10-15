@@ -668,7 +668,11 @@ impl PgEngine {
             file.bytes_total = total;
             job.bytes_total.store(total, Ordering::Relaxed);
         }
-        drop(store.detach(disk));
+        // dropping the disk joins its writer thread: off the async threads
+        let held = store.detach(disk);
+        if let Err(e) = tokio::task::spawn_blocking(move || drop(held)).await {
+            log::warn!(target: "azlin::compaction", "disk {disk}: closing: {e}");
+        }
         let mut waited = Duration::ZERO;
         while store.closing(disk) && waited < CLOSE_WAIT {
             tokio::time::sleep(Duration::from_millis(100)).await;
