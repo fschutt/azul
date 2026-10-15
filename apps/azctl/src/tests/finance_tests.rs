@@ -256,28 +256,29 @@ fn a_books_year_and_a_jurisdiction_code_are_checked() {
 fn the_filings_are_written_into_the_finance_folder() {
     let dir = Path::new("/Users/me/Documents/Azlin/finance");
     let joined = |r: Result<Vec<String>, String>| r.expect("valid").join(" ");
+    let at = |name: &str| dir.join(name).display().to_string();
     assert_eq!(
         joined(books_args("export", "2026", dir)),
-        "finance export --year 2026 --out /Users/me/Documents/Azlin/finance/books-2026"
+        format!("finance export --year 2026 --out {}", at("books-2026"))
     );
     assert_eq!(
         joined(books_args("ebilanz", "2026", dir)),
-        "finance ebilanz --year 2026 --out /Users/me/Documents/Azlin/finance/ebilanz-2026.xml"
+        format!("finance ebilanz --year 2026 --out {}", at("ebilanz-2026.xml"))
     );
     assert_eq!(
         joined(books_args("deposit", "2026", dir)),
-        "finance deposit --year 2026 --out /Users/me/Documents/Azlin/finance/deposit-2026.html"
+        format!("finance deposit --year 2026 --out {}", at("deposit-2026.html"))
     );
     assert!(books_args("bilanz", "2026", dir).is_err());
     assert!(books_args("export", "next year", dir).is_err());
     assert_eq!(
         joined(ustva_xml_args_in("2026-09", dir)),
-        "finance ustva 2026-09 --xml /Users/me/Documents/Azlin/finance/ustva-2026-09.xml"
+        format!("finance ustva 2026-09 --xml {}", at("ustva-2026-09.xml"))
     );
     assert!(ustva_xml_args_in("2026-Q3", dir).is_err(), "a month");
     assert_eq!(
         joined(zm_args_in("2026-Q3", dir)),
-        "finance zm 2026-Q3 --csv /Users/me/Documents/Azlin/finance/zm-2026-Q3.csv"
+        format!("finance zm 2026-Q3 --csv {}", at("zm-2026-Q3.csv"))
     );
     assert!(zm_args_in("2026-09", dir).is_err(), "a quarter");
 }
