@@ -572,7 +572,14 @@ impl PgEngine {
             .unwrap_or_else(|p| p.into_inner())
             .1
             .clone();
-        let view = View::build(map, members.me, &entries, now, &earlier, &self.drain_advised());
+        let view = View::build(
+            map,
+            members.me,
+            &entries,
+            now,
+            &earlier,
+            &self.drain_advised(),
+        );
         check::check(members, &view, catalog, req).await
     }
 

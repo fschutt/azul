@@ -744,7 +744,10 @@ mod tests {
     fn an_empty_start_on_a_log_never_purged_is_a_restore_from_the_log() {
         let fresh = MetaOpened::Fresh { kept_aside: None };
         assert!(replay_restores(&fresh, None).is_some());
-        assert!(replay_restores(&fresh, Some(120)).is_none(), "entries were purged");
+        assert!(
+            replay_restores(&fresh, Some(120)).is_none(),
+            "entries were purged"
+        );
         assert!(replay_restores(&MetaOpened::Kept, None).is_none());
     }
     use std::time::Duration;

@@ -1084,7 +1084,11 @@ mod tests {
         let kept = std::fs::read_dir(p.parent().unwrap())
             .unwrap()
             .flatten()
-            .any(|e| e.file_name().to_string_lossy().starts_with("raft.db.broken-"));
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("raft.db.broken-")
+            });
         assert!(kept, "the broken file is kept aside");
     }
 

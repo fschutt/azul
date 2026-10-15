@@ -381,7 +381,13 @@ async fn a_disk_the_monitor_advises_draining_is_emptied_by_the_engine() {
     let disk = 3u32;
     let held: usize = cs
         .iter()
-        .map(|c| s.placement(c.pg).disks.iter().filter(|d| **d == disk).count())
+        .map(|c| {
+            s.placement(c.pg)
+                .disks
+                .iter()
+                .filter(|d| **d == disk)
+                .count()
+        })
         .sum();
     assert!(held > 0, "the disk holds shards to drain");
     s.engine.set_drain_advised([disk].into_iter().collect());
