@@ -334,8 +334,8 @@ or is let in by the map without this node's burn-in), `canary-failed`, `canary-s
   missing / corrupt / mismatch / unreachable, `parity_ok`, `chunk_hash_ok`; the scenarios read them
   as wrong_parity, bad_hash, missing_shard, header_mismatch, and expect a shard placed under an
   epoch its group has moved on from to show as a stale state, `stale_epoch`, which the check does
-  not have yet). Still a contract: `/admin/gc-now`; `mark_disk_failed` keeps a disk out of
-  placement across fault clears.
+  not have yet). Still a contract: `/admin/gc-now`. `mark_disk_failed` marks the disk of both
+  stores failed, as a failed write does, until the operator acts.
 - The node's own endpoints the scenarios call, as they are: `POST /admin/offsite/repair {"bucket",
   "key"}` (a lost chunk back from the copy; answers `chunks_repaired`), `POST /admin/offsite/restore`
   (every live object of the copy written anew; `store_v1.offsite.restore.state` = `done`), `POST
