@@ -720,6 +720,18 @@ fn short(req: &RaftRequest) -> String {
     }
 }
 
+/// What a meta.db that started empty comes back as: with a log never purged (`purged` none),
+/// Raft replays every entry into it, a restore worth its `meta_restored` event; after a purge
+/// the entries before it are gone (None: the empty start stays the loss already reported).
+pub fn replay_restores(opened: &MetaOpened, purged: Option<u64>) -> Option<&'static str> {
+    match (opened, purged) {
+        (MetaOpened::Fresh { .. }, None) => Some(
+            "meta.db started empty and Raft replays the whole log into it (the log was never purged)",
+        ),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

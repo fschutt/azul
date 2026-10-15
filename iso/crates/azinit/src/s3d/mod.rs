@@ -1241,6 +1241,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
     }
+    if let Some(note) = meta::sm::replay_restores(&opened, log.purged_index()) {
+        crate::event!(log::Level::Warn, "meta_restored", "{note}");
+    }
     let raft = RaftNode::start(
         node_id,
         RaftNode::config(a.fast_raft),
