@@ -150,6 +150,8 @@ async fn dav_server() -> (String, Shared) {
 }
 
 fn client(url: &str) -> DavClient {
+    // reqwest's TLS stack needs the process's crypto provider, even for plain http
+    crate::util::install_crypto_provider();
     let cfg = azlin_proto::node_toml::OffsiteToml {
         url: Some(url.into()),
         user: Some("u1".into()),
@@ -488,7 +490,7 @@ async fn a_target_that_refuses_everything_shows_a_lag_from_the_last_success() {
     assert_eq!(st.lag_secs, 1_800);
     assert!(st.last_error.is_some());
     let mut fresh = CopyState::default();
-    assert!(step(&src, &c, &mut fresh, 1_500, 2_000).await.is_err());
+    assert!(step(&Mem::new(), &c, &mut fresh, 1_500, 2_000).await.is_err());
     assert_eq!(fresh.lag_secs, 500, "never copied: the age of the copier's start");
     dav.lock().unwrap().refuse = None;
     step(&src, &c, &mut st, 50, 2_100).await.unwrap();

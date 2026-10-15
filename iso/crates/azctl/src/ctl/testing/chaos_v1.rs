@@ -3974,6 +3974,17 @@ async fn offsite_target(r: &Run<'_>, suite: &mut Suite) {
         _ => json!({"status": 507}),
     };
     let load = r.cx.load(r.sc.name);
+    // the node pages at a lag of 30 s instead of an hour, so the alert shows within the run
+    suite
+        .run("the off-site lag alert at 30 s", || async {
+            r.dev()
+                .ctl()
+                .node_config_set(azinit::s3d::offsite::LAG_ALERT_KEY, "30")
+                .await
+                .map(|_| "set".to_string())
+                .map_err(|e| e.to_string())
+        })
+        .await;
     suite
         .run(&format!("the WebDAV target: {fault}"), || {
             dav_fault(fault.clone())

@@ -67,6 +67,12 @@ const SMALL_SECS: u64 = 30;
 const MIN_RATE: u64 = 5_000_000;
 /// The largest sidecar, listing or cursor read back.
 const SMALL_MAX: usize = 4 << 20;
+/// The longest one round copies before it publishes where it stands and goes on in the next, so
+/// the lag and the cursor stay current while a slow target works off a backlog.
+const ROUND_TIME: Duration = Duration::from_secs(20);
+/// node_config's key for the lag that raises `offsite_lag` (seconds; [`LAG_ALERT_SECS`] when
+/// unset). Tests set it low to see the alert within minutes.
+pub const LAG_ALERT_KEY: &str = "offsite_lag_alert_secs";
 /// The pause between rounds when the copy is caught up, and after an error.
 const IDLE: Duration = Duration::from_secs(30);
 const AFTER_ERROR: Duration = Duration::from_secs(60);
@@ -570,6 +576,41 @@ fn dav_err(e: DavError) -> String {
     e.to_string()
 }
 
+/// One round of the copier and the lag it reports. A failed round keeps its cursor (what it
+/// copied before the failure stays copied) and its error; its lag counts at least from the last
+/// round that succeeded, or from `since` (when this copier started) if none did, so a target
+/// that refuses everything shows a growing lag even when nothing new is written.
+pub async fn step<S: Source + ?Sized>(
+    src: &S,
+    dav: &DavClient,
+    st: &mut CopyState,
+    since: i64,
+    now: i64,
+) -> Result<RoundDone, String> {
+    let res = round(src, dav, st, now).await;
+    if let Err(e) = &res {
+        let pending = match src.versions_after(&st.cursor, 1) {
+            Ok(rows) => lag_secs(rows.first().map(|r| r.created_at), now),
+            // the metadata cannot say what waits: the age of the last success stands alone
+            Err(_) => 0,
+        };
+        st.lag_secs = pending.max(failing_for(st, since, now));
+        st.last_error = Some(e.clone());
+    }
+    res
+}
+
+/// How long the copier has gone without a round that succeeded: since the last one, or since
+/// `since` when there was none.
+fn failing_for(st: &CopyState, since: i64, now: i64) -> i64 {
+    let last_ok = if st.updated_at > 0 {
+        st.updated_at
+    } else {
+        since
+    };
+    now.saturating_sub(last_ok).max(0)
+}
+
 /// One round: copy the next versions, drop purged ones, upload a new snapshot, write the
 /// cursor into the copy.
 pub async fn round<S: Source + ?Sized>(
@@ -578,10 +619,29 @@ pub async fn round<S: Source + ?Sized>(
     st: &mut CopyState,
     now: i64,
 ) -> Result<RoundDone, String> {
+    round_within(src, dav, st, now, ROUND_TIME).await
+}
+
+/// A round that stops copying versions once `limit` has passed and says there is more; the
+/// purges and the snapshot wait for a round with time left.
+pub async fn round_within<S: Source + ?Sized>(
+    src: &S,
+    dav: &DavClient,
+    st: &mut CopyState,
+    now: i64,
+    limit: Duration,
+) -> Result<RoundDone, String> {
+    let started = std::time::Instant::now();
     let mut done = RoundDone::default();
     let rows = src.versions_after(&st.cursor, BATCH)?;
     done.more = rows.len() >= BATCH;
+    let mut cut = false;
     for row in rows {
+        if started.elapsed() >= limit {
+            cut = true;
+            done.more = true;
+            break;
+        }
         // a version purged since it was listed is gone: nothing to copy
         if let Some(meta) = src.version(&row)? {
             let path = object_path(&row.bucket, &row.key, row.version);
@@ -599,7 +659,12 @@ pub async fn round<S: Source + ?Sized>(
         }
         st.cursor = row.cursor();
     }
-    for p in src.purges_after(st.purge_seq, BATCH)? {
+    let purges = if cut {
+        Vec::new()
+    } else {
+        src.purges_after(st.purge_seq, BATCH)?
+    };
+    for p in purges {
         let path = object_path(&p.bucket, &p.key, p.version);
         dav.delete(&path).await.map_err(dav_err)?;
         dav.delete(&sidecar_path(&path)).await.map_err(dav_err)?;
@@ -607,7 +672,7 @@ pub async fn round<S: Source + ?Sized>(
         done.purged += 1;
     }
     let index = src.snapshot_index();
-    if index.is_some() && index != st.snapshot_index {
+    if !cut && index.is_some() && index != st.snapshot_index {
         if let Some(s) = src.snapshot() {
             upload_snapshot(dav, &s, now).await?;
             st.snapshot_index = s.index;
@@ -615,12 +680,17 @@ pub async fn round<S: Source + ?Sized>(
     }
     let pending = src.versions_after(&st.cursor, 1)?;
     st.lag_secs = lag_secs(pending.first().map(|r| r.created_at), now);
-    st.updated_at = now;
-    st.last_error = None;
-    let cursor = serde_json::to_vec(st).map_err(|e| e.to_string())?;
+    // the round counts as a success only once its cursor is in the copy
+    let ok = CopyState {
+        updated_at: now,
+        last_error: None,
+        ..st.clone()
+    };
+    let cursor = serde_json::to_vec(&ok).map_err(|e| e.to_string())?;
     dav.put_bytes(CURSOR, Bytes::from(cursor))
         .await
         .map_err(dav_err)?;
+    *st = ok;
     Ok(done)
 }
 
@@ -729,13 +799,17 @@ fn save_local(node: &Node, st: &CopyState) {
 }
 
 /// The leader copies; the others wait. A failed round is an `offsite_error` event (each error
-/// once until the copier recovers) and is tried again after a pause; a lag above an hour is an
-/// `offsite_lag` event, at most once an hour.
+/// once until the copier recovers) and is tried again after a pause; a lag above node_config's
+/// [`LAG_ALERT_KEY`] (an hour by default) is an `offsite_lag` event, at most once an hour. The
+/// state is published after every attempt, a failed one too, so the status always shows the lag.
 pub async fn copier_loop(node: Arc<Node>) {
     let Some(dav) = client(&node) else {
         return;
     };
     let mut st: Option<CopyState> = None;
+    // when this server's copier started copying (it leads); the lag of a copier that never
+    // succeeded counts from here
+    let mut since = now();
     let mut said = String::new();
     let mut lag_said = 0i64;
     let mut pause = IDLE;
@@ -748,24 +822,35 @@ pub async fn copier_loop(node: Arc<Node>) {
             st = None;
             continue;
         }
-        let mut state = match st.take() {
-            Some(s) => s,
-            None => match load_local(&node) {
-                Some(s) => s,
-                None => match load_remote_state(&dav).await {
-                    Ok(s) => s.unwrap_or_default(),
-                    Err(e) => {
-                        crate::event!(log::Level::Error, "offsite_error", "the copy's cursor: {e}");
-                        pause = AFTER_ERROR;
-                        continue;
-                    }
-                },
-            },
-        };
         let t = now();
-        match round(&*node, &dav, &mut state, t).await {
-            Ok(done) => {
-                if done.more {
+        let loaded = match st.take() {
+            Some(s) => Ok(s),
+            None => {
+                since = t;
+                match load_local(&node) {
+                    Some(s) => Ok(s),
+                    None => load_remote_state(&dav).await.map(Option::unwrap_or_default),
+                }
+            }
+        };
+        // `keep`: the state holds a real cursor, so the next round goes on from it
+        let (state, outcome, keep) = match loaded {
+            Ok(mut state) => {
+                let r = step(&*node, &dav, &mut state, since, t).await;
+                (state, r.map(|done| done.more), true)
+            }
+            Err(e) => {
+                // not even the cursor: nothing is copied, and the lag counts from the start
+                let mut state = CopyState::default();
+                let e = format!("the copy's cursor: {e}");
+                state.lag_secs = failing_for(&state, since, t);
+                state.last_error = Some(e.clone());
+                (state, Err(e), false)
+            }
+        };
+        match outcome {
+            Ok(more) => {
+                if more {
                     pause = Duration::from_millis(10);
                 }
                 said.clear();
@@ -773,24 +858,39 @@ pub async fn copier_loop(node: Arc<Node>) {
             Err(e) => {
                 if e != said {
                     crate::event!(log::Level::Error, "offsite_error", "the off-site copy: {e}");
-                    said = e.clone();
+                    said = e;
                 }
-                state.last_error = Some(e);
                 pause = AFTER_ERROR;
             }
         }
-        if state.lag_secs > LAG_ALERT_SECS && t.saturating_sub(lag_said) >= 3600 {
+        let alert_secs = node
+            .control
+            .get()
+            .config(LAG_ALERT_KEY)
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|s| *s > 0)
+            .unwrap_or(LAG_ALERT_SECS);
+        if state.lag_secs > alert_secs && t.saturating_sub(lag_said) >= 3600 {
             crate::event!(
                 log::Level::Error,
                 "offsite_lag",
-                "the off-site copy is {} s behind (more than {LAG_ALERT_SECS} s)",
-                state.lag_secs
+                "the off-site copy is {} s behind (more than {alert_secs} s){}",
+                state.lag_secs,
+                state
+                    .last_error
+                    .as_deref()
+                    .map(|e| format!("; the last round failed: {e}"))
+                    .unwrap_or_default()
             );
             lag_said = t;
         }
-        save_local(&node, &state);
+        if keep {
+            save_local(&node, &state);
+        }
         *node.offsite.copy.lock().unwrap_or_else(|p| p.into_inner()) = Some(state.clone());
-        st = Some(state);
+        if keep {
+            st = Some(state);
+        }
     }
 }
 
