@@ -288,13 +288,6 @@ async fn a_corrupt_needle_is_found_on_read_and_the_other_shards_still_read() {
         let at = offset + azlin_proto::needle::shard_payload_at(200_000) + 70_000;
         f.seek(SeekFrom::Start(at)).unwrap();
         f.write_all(b"rot").unwrap();
-        let bad = store.get(Some(1), &skey(a, 0), None).await;
-        assert!(matches!(bad, Err(GetError::Corrupt)), "{bad:?}");
-        let block = store.get(Some(1), &skey(a, 0), Some((65_536, 100))).await;
-        assert!(
-            matches!(block, Err(GetError::Corrupt)),
-            "block 1: {block:?}"
-        );
         let (_, fine) = store
             .get(Some(1), &skey(a, 0), Some((10, 100)))
             .await
@@ -303,6 +296,11 @@ async fn a_corrupt_needle_is_found_on_read_and_the_other_shards_still_read() {
             &fine[..],
             &payload(&a, 0, 200_000)[10..110],
             "block 0 is intact"
+        );
+        let block = store.get(Some(1), &skey(a, 0), Some((65_536, 100))).await;
+        assert!(
+            matches!(block, Err(GetError::Corrupt)),
+            "block 1: {block:?}"
         );
         let (_, other) = store.get(Some(1), &skey(b, 0), None).await.unwrap();
         assert_eq!(other.len(), 1000);
@@ -1240,4 +1238,33 @@ async fn a_disk_marked_failed_reports_it_once() {
     assert!(!store.fail_disk(1, "a test"), "the second does not");
     assert!(!store.fail_disk(9, "a test"), "no such disk");
     assert!(store.stats().iter().any(|s| s.disk == 1 && s.failed));
+}
+
+/// A shard whose bytes fail their check on a read, and again when read once more, is bad on the
+/// disk: the store takes it out (its needle void, its row gone) so it reads as missing, its
+/// group's digest drops it, and the PG engine is told to come and rebuild it, from the other
+/// shards or, below 4, from the off-site copy. Before, a rotten shard kept its row and every
+/// read met it again until a scrub reached it.
+#[tokio::test]
+async fn a_shard_that_reads_corrupt_twice_is_taken_out_and_the_repair_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let a = chunk(50);
+    put(&store, 1, a, 0, 1000).await;
+    let pg = skey(a, 0).pg;
+    assert_eq!(store.digest(1, pg).await.unwrap().shards, 1);
+    let (path, offset, _) = store.locate(1, &skey(a, 0)).await.unwrap();
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.seek(SeekFrom::Start(offset)).unwrap();
+        f.write_all(&[0u8; 64]).unwrap();
+    }
+    let bad = store.get(Some(1), &skey(a, 0), None).await;
+    assert!(matches!(bad, Err(GetError::Corrupt)), "{bad:?}");
+    let told = tokio::time::timeout(Duration::from_secs(1), store.damaged.notified()).await;
+    assert!(told.is_ok(), "the repair is told");
+    let gone = store.get(Some(1), &skey(a, 0), None).await;
+    assert!(matches!(gone, Err(GetError::Missing)), "{gone:?}");
+    assert_eq!(store.digest(1, pg).await.unwrap().shards, 0);
 }
