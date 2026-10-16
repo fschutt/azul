@@ -642,7 +642,7 @@ name = "WeChat Pay"
 family = "wallet"
 flow = "qr"
 handoff = "phone_qr"
-countries = ["CN"]
+countries = ["CN", "HK"]
 currencies = ["CNY", "EUR", "USD", "GBP", "HKD", "JPY", "SGD", "AUD", "CAD", "DKK", "NOK", "SEK", "CHF"]
 
 [[method]]
