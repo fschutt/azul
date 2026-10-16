@@ -1419,6 +1419,30 @@ pub fn spawn_proxy(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
     spawn(dir, "proxy", cmd).map(|_| ())
 }
 
+/// Copies every `*.log` under `dir` into `to`, named by its path below `root` (`nodes_n1_s3d.log`).
+/// A copy that fails is said and skipped: the logs are for reading after a failed test.
+fn keep_logs(root: &Path, dir: &Path, to: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            keep_logs(root, &p, to);
+        } else if p.extension().is_some_and(|x| x == "log") {
+            let name = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('/', "_");
+            let copied = std::fs::create_dir_all(to).and_then(|_| std::fs::copy(&p, to.join(name)));
+            if let Err(e) = copied {
+                say!("keeping {}: {e}", p.display());
+            }
+        }
+    }
+}
+
 pub async fn down(wipe: bool) -> anyhow::Result<()> {
     let dir = state_dir();
     if !dir.exists() {
@@ -1444,6 +1468,10 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     let _ = std::fs::remove_file(dev_json_path());
     super::devenv::clear_marker();
     if wipe {
+        // a test harness keeps the env's logs past the wipe (`AZLIN_KEEP_LOGS=<dir>`)
+        if let Ok(keep) = std::env::var("AZLIN_KEEP_LOGS") {
+            keep_logs(&dir, &dir, Path::new(&keep));
+        }
         std::fs::remove_dir_all(&dir)?;
         say!("stopped and wiped {}", dir.display());
     } else {

@@ -3988,10 +3988,27 @@ async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite
         .run("the server is lost: disks and metadata wiped", || async {
+            // the replacement server's disks come burned in, as its install leaves them: their
+            // burn-in markers and identities stay, everything the stores wrote goes
+            let keep = [
+                azlin_proto::disklife::burnin::MARKER_FILE,
+                azinit::s3d::health::FAKE_FILE,
+            ];
             for label in &r.disks {
                 let d = r.disk_dir(label);
-                std::fs::remove_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-                std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+                let entries = std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if keep.iter().any(|k| e.file_name() == *k) {
+                        continue;
+                    }
+                    let gone = if p.is_dir() {
+                        std::fs::remove_dir_all(&p)
+                    } else {
+                        std::fs::remove_file(&p)
+                    };
+                    gone.map_err(|e| format!("{}: {e}", p.display()))?;
+                }
             }
             for m in std::iter::once(&meta.primary)
                 .chain(meta.mirror.as_ref())
