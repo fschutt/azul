@@ -925,3 +925,57 @@ fn a_local_method_is_refused_where_stripe_refuses_it() {
     let (status, v) = local_session(&mut c, "wechat_pay", "eur", "payment", &[]);
     assert_eq!(status, 400, "WeChat Pay needs its client: {v}");
 }
+
+/// Pays a session of `route` with its documented success, the way its flow is paid (the test
+/// bank's Authorize, the code and the phone's approval, the phone number, the documented email);
+/// the types of the signed events it brought.
+fn pay_with_its_documented_success(c: &mut Core, route: &azul_pay_methods::Route, flow: azul_pay_methods::Flow) -> Vec<String> {
+    use azul_pay_methods::Flow;
+    let currency = if route.takes_currency("eur") { "eur".to_string() } else { route.currencies[0].to_ascii_lowercase() };
+    let extra: &[(&str, &str)] = if route.provider_type == "wechat_pay" { &[("payment_method_options[wechat_pay][client]", "web")] } else { &[] };
+    let s = local(c, &route.provider_type, &currency, extra);
+    let path = page_path(&s);
+    let success = route
+        .test_inputs
+        .iter()
+        .filter(|t| t.outcome == azul_pay_methods::Outcome::Succeeded)
+        .min_by_key(|t| t.after_minutes)
+        .expect("a documented success");
+    let (field, value) = (success.field.as_str(), success.value.as_str());
+    match (field, flow) {
+        ("action", Flow::Redirect) => {
+            let (status, _) = submit(c, &path, &[("bank", "a"), ("action", value)], T);
+            assert_eq!(status, 303, "{}", route.method);
+        }
+        ("action", _) => {
+            let html = get_page(c, &path);
+            let (status, _) = submit(c, &phone_path(&html), &[("action", value)], T);
+            assert_eq!(status, 200, "{}", route.method);
+        }
+        ("code", _) => {
+            let (status, phone) = submit(c, &path, &[("code", value)], T);
+            assert_eq!(status, 303, "{}", route.method);
+            let phone = phone.strip_prefix(BASE).unwrap_or(&phone).to_string();
+            submit(c, &phone, &[("action", "authorize")], T);
+        }
+        (f, _) => {
+            let (status, page) = submit(c, &path, &[(f, value)], T);
+            assert!(status == 200 || status == 303, "{}: {page}", route.method);
+        }
+    }
+    types(&stripe_events(&c.tick(T + 600)))
+}
+
+#[test]
+fn every_local_method_the_registry_documents_is_paid_by_its_documented_success() {
+    let registry = azul_pay_methods::Registry::builtin().expect("the registry");
+    let mut c = core();
+    for route in registry.routes.iter().filter(|r| r.provider == "stripe" && r.faked()) {
+        if ["card", "sepa_debit", "paypal"].contains(&route.provider_type.as_str()) {
+            continue;
+        }
+        let flow = registry.method(&route.method).expect("its method").flow;
+        let events = pay_with_its_documented_success(&mut c, route, flow);
+        assert!(events.contains(&"payment_intent.succeeded".to_string()), "{} ({flow:?}): {events:?}", route.method);
+    }
+}

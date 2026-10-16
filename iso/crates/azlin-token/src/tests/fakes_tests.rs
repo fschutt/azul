@@ -471,3 +471,72 @@ fn the_dev_switches_drop_repeat_and_delay_webhooks() {
     unique.dedup();
     assert_eq!(ids.len(), unique.len() + 1, "one event sent twice: {ids:?}");
 }
+
+// ---- the local methods through the adapter ----
+
+/// A one-off session of a local method as the token server asks for it: the route's own type,
+/// converted by the provider when the payer's currency is not the euro price's.
+fn local_request(method: &'static str, provider_type: &'static str, convert: bool) -> SessionRequest<'static> {
+    SessionRequest {
+        provider_type,
+        convert,
+        ..request(method, SurfaceKind::Page, false)
+    }
+}
+
+/// The fake phone a page leads to: the redirect's target, or the QR box's loopback URL.
+fn phone_of(local: &Local, page_url: &str) -> String {
+    let path = page_url.strip_prefix(BASE).unwrap_or(page_url).to_string();
+    let (_, html) = local.call("GET", &path, "", b"");
+    let at = html.find("/stripe/phone/").expect("a fake phone");
+    let rest = &html[at..];
+    let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+#[test]
+fn a_one_off_blik_of_a_euro_price_is_converted_approved_on_the_phone_and_paid() {
+    let local = Local::new();
+    let s = ready(stripe().create_session(&local, &stripe_keys(), &local_request("blik", "blik", true))).expect("the sandbox takes the adapter's session");
+    let (status, phone) = local.submit(&hosted(&s), &[("code", "123456")]);
+    assert_eq!(status, 303, "{phone}");
+    let first = received(&stripe(), &stripe_keys(), &local.due(), T);
+    assert!(first.iter().any(|(k, o)| k == "payment_intent.processing" && *o == Some(OutcomeKind::Pending)), "{first:?}");
+    let (status, _) = local.submit(&phone, &[("action", "authorize")]);
+    assert_eq!(status, 200);
+    let paid = received(&stripe(), &stripe_keys(), &local.due(), T);
+    assert!(paid.iter().any(|(_, o)| matches!(o, Some(OutcomeKind::Paid { .. }))), "{paid:?}");
+    assert!(paid.iter().any(|(k, o)| k == "checkout.session.completed" && *o == Some(OutcomeKind::Authorized)), "paid at once: {paid:?}");
+}
+
+#[test]
+fn a_multibanco_voucher_is_pending_until_the_timeline_pays_it() {
+    let local = Local::new();
+    let s = ready(stripe().create_session(&local, &stripe_keys(), &local_request("multibanco", "multibanco", false))).expect("a session");
+    let (status, page) = local.submit(&hosted(&s), &[("email", "succeed_immediately@example.com")]);
+    assert_eq!(status, 200, "{page}");
+    let issued = received(&stripe(), &stripe_keys(), &local.due(), T);
+    assert!(issued.iter().any(|(k, o)| k == "checkout.session.completed" && *o == Some(OutcomeKind::Pending)), "a voucher is no payment yet: {issued:?}");
+    assert!(!issued.iter().any(|(_, o)| *o == Some(OutcomeKind::Authorized)), "{issued:?}");
+    local.at(T + 30);
+    let later = received(&stripe(), &stripe_keys(), &local.due(), T + 30);
+    assert!(later.iter().any(|(k, o)| k == "checkout.session.async_payment_succeeded" && matches!(o, Some(OutcomeKind::Paid { .. }))), "{later:?}");
+}
+
+#[test]
+fn a_twint_qr_is_approved_on_the_fake_phone() {
+    let local = Local::new();
+    let s = ready(stripe().create_session(&local, &stripe_keys(), &local_request("twint", "twint", true))).expect("a session");
+    let phone = phone_of(&local, &hosted(&s));
+    let (status, _) = local.submit(&phone, &[("action", "authorize")]);
+    assert_eq!(status, 200);
+    let events = received(&stripe(), &stripe_keys(), &local.due(), T);
+    assert!(events.iter().any(|(_, o)| matches!(o, Some(OutcomeKind::Paid { .. }))), "{events:?}");
+}
+
+#[test]
+fn wechat_pay_through_the_adapter_names_its_web_client() {
+    let local = Local::new();
+    let s = ready(stripe().create_session(&local, &stripe_keys(), &local_request("wechat_pay", "wechat_pay", false)));
+    assert!(s.is_ok(), "the sandbox refuses WeChat Pay without its client, as Stripe does: {s:?}");
+}
