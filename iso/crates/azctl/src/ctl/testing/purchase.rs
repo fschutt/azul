@@ -3,13 +3,17 @@
 //! ladder; a card declined then paid in the sandbox's fields; the signed webhook approving the
 //! checkout; the sealed signup opened with the claim key; the period tokens issued and one
 //! redeemed; a file in and out of the new drive; a renewal at the locked price; a monthly plan's
-//! next month; a returned SEPA debit, a chargeback and a refund, each a reversal on its checkout;
-//! the sales and reversals in the tax journal, whose chain verifies.
+//! next month; every local method the token server offers (iDEAL, BLIK, TWINT, Pix, Multibanco,
+//! ...) paid in the sandbox with its documented test data, each a drive; a returned SEPA debit, a
+//! chargeback and a refund, each a reversal on its checkout; the sales and reversals in the tax
+//! journal, whose chain verifies.
 
 use std::time::{Duration, Instant};
 
 use azlin_proto::s3req::S3Client;
 use serde_json::{json, Value};
+
+use azul_pay_methods::{Flow, Outcome, Registry, TestInput};
 
 use super::dev_helpers::DevView;
 use super::{send, Suite};
@@ -137,6 +141,49 @@ impl Stack {
         }
     }
 
+    /// A sandbox page's HTML.
+    async fn page(&self, url: &str) -> Result<String, String> {
+        let r = self.http.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
+        r.text().await.map_err(|e| e.to_string())
+    }
+
+    /// Pays a local method's sandbox page with `input`, its documented success, the way its flow
+    /// is paid: the test bank's Authorize, the code and the fake phone's approval, the phone
+    /// number, the documented email (the sandbox's timeline then pays the voucher or the code).
+    async fn pay_local_page(&self, p: &Purchase, flow: Flow, input: &TestInput) -> Result<(), String> {
+        let url = p.answer["surface"]["url"].as_str().ok_or_else(|| format!("no page: {}", p.answer))?;
+        let value = input.value.as_str();
+        match (input.field.as_str(), flow) {
+            ("action", Flow::Redirect) => {
+                let (status, back) = self.submit(url, &[("bank", "a"), ("action", value)]).await?;
+                expect(status == 303, format!("the test bank answered {status}: {back}"))
+            }
+            ("action", _) => {
+                let phone = self.phone_of(&self.page(url).await?)?;
+                let (status, page) = self.submit(&phone, &[("action", value)]).await?;
+                expect(status == 200, format!("the fake phone answered {status}: {page}"))
+            }
+            ("code", _) => {
+                let (status, phone) = self.submit(url, &[("code", value)]).await?;
+                expect(status == 303, format!("the code answered {status}: {phone}"))?;
+                let (status, page) = self.submit(&phone, &[("action", "authorize")]).await?;
+                expect(status == 200, format!("the fake phone answered {status}: {page}"))
+            }
+            (field, _) => {
+                let (status, page) = self.submit(url, &[(field, value)]).await?;
+                expect(status == 200 || status == 303, format!("the page answered {status}: {page}"))
+            }
+        }
+    }
+
+    /// The fake phone a page leads to (a QR's loopback URL, or the approval link).
+    fn phone_of(&self, html: &str) -> Result<String, String> {
+        let at = html.find("/stripe/phone/").ok_or("no fake phone on the page")?;
+        let rest = html.get(at..).unwrap_or("");
+        let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
+        Ok(format!("{}{}", self.sandbox, rest.get(..end).unwrap_or("")))
+    }
+
     /// Pays a hosted Stripe-shaped page with a test card: the redirect back.
     async fn pay_card_page(&self, p: &Purchase, card: &str) -> Result<String, String> {
         let url = p.answer["surface"]["url"].as_str().ok_or_else(|| format!("no page: {}", p.answer))?;
@@ -235,6 +282,13 @@ fn drive_client(signup: &Value) -> S3Client {
 async fn tick(s: &Stack) -> Result<(), String> {
     let (status, v) = s.post("/v1/dev/tick", json!({})).await?;
     expect(status == 200, format!("tick {status}: {v}"))
+}
+
+/// The first surface the options offer `method` on through `provider`, if they offer it.
+fn offered_surface(options: &Value, provider: &str, method: &str) -> Option<String> {
+    let offer = options["offers"].as_array()?.iter().find(|o| o["provider"] == provider)?;
+    let m = offer["methods"].as_array()?.iter().find(|m| m["method"] == method)?;
+    m["surfaces"].as_array()?.first()?.as_str().map(String::from)
 }
 
 /// The payment events of `checkout` of `kind` in `payments list --all`.
@@ -418,6 +472,48 @@ pub async fn run(view: &DevView) -> Suite {
         expect(status == 200, format!("refund {status}: {refund}"))?;
         st.poll(&p.id, |v| v["status"] == "reversed").await?;
         Ok(format!("refund {} on {}", refund["id"], p.id))
+    })
+    .await;
+
+    // 6b. every local method the token server offers, each paid in the sandbox the way its
+    // flow is paid (with its documented test data, as the registry has it), each a drive
+    s.run("every local method the token server offers is paid in the sandbox and its drive appears", || async {
+        let registry = Registry::builtin().map_err(|e| e.to_string())?;
+        let (mut paid, mut elsewhere) = (Vec::new(), Vec::new());
+        for route in registry.routes.iter().filter(|r| r.provider == "stripe" && r.faked()) {
+            // the card, SEPA and PayPal steps above pay those
+            if ["card", "sepa_debit", "paypal"].contains(&route.provider_type.as_str()) {
+                continue;
+            }
+            let Some(method) = registry.method(&route.method) else { continue };
+            let success = route.test_inputs.iter().filter(|t| t.outcome == Outcome::Succeeded).min_by_key(|t| t.after_minutes);
+            let Some(success) = success else { continue };
+            let mut done = false;
+            for country in method.countries.iter().filter(|c| *c != "*") {
+                let (status, o) = st.get(&format!("/v1/checkout/options?tier={TIER}&months={MONTHS}&country={country}")).await?;
+                let surface = if status == 200 { offered_surface(&o, "fake-stripe", &route.method) } else { None };
+                let Some(surface) = surface else { continue };
+                let extra = json!({"vat_country": country, "country": country});
+                let p = match st.checkout("fake-stripe", &route.method, &surface, extra).await {
+                    Ok(p) => p,
+                    // the operator's sales policy, not the payment method: try the next country
+                    Err(e) if e.contains("blocked_country") => continue,
+                    Err(e) => return Err(format!("{} in {country}: {e}", route.method)),
+                };
+                st.pay_local_page(&p, method.flow, success).await.map_err(|e| format!("{} in {country}: {e}", route.method))?;
+                let poll = st.poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string()).await?;
+                let su = signup(&p, &poll)?;
+                expect(su["drive"]["id"].is_string(), format!("{}: no drive in the signup", route.method))?;
+                paid.push(format!("{} ({country})", route.method));
+                done = true;
+                break;
+            }
+            if !done {
+                elsewhere.push(route.method.clone());
+            }
+        }
+        expect(!paid.is_empty(), format!("no local method was offered; not offered or not sold here: {elsewhere:?}"))?;
+        Ok(format!("paid: {}; not offered to a German business or not sold here: {}", paid.join(", "), elsewhere.join(", ")))
     })
     .await;
 
