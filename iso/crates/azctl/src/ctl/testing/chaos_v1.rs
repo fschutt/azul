@@ -3979,7 +3979,8 @@ async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 30, 3 * 1024 * 1024 + 3).await;
     suite
         .run("the copy has them all", || {
-            wait_lag(r, |lag| (0..5).contains(&lag), Duration::from_secs(300))
+            // the lag is live: 0 means no version waits for the copier
+            wait_lag(r, |lag| lag == 0, Duration::from_secs(300))
         })
         .await;
     let meta = r.status().await.meta;
@@ -4065,7 +4066,8 @@ async fn offsite_chunk(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 10, 4 * 1024 * 1024).await;
     suite
         .run("the copy has them all", || {
-            wait_lag(r, |lag| (0..5).contains(&lag), Duration::from_secs(300))
+            // the lag is live: 0 means no version waits for the copier
+            wait_lag(r, |lag| lag == 0, Duration::from_secs(300))
         })
         .await;
     // repair waits (the pause outlives the restart), so the read below sees the chunk lost

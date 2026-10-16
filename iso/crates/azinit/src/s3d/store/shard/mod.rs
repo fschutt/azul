@@ -599,6 +599,10 @@ pub struct ShardStore {
     detached: Mutex<BTreeMap<u32, Weak<ShardDisk>>>,
     /// One [`ShardStore::attach`] at a time, so two never open the same disk at once.
     attaching: Mutex<()>,
+    /// Notified when a read took out a shard it found bad: the PG engine's run waits on it, so
+    /// the group is rebuilt (or its chunk fetched from the off-site copy) at once instead of at
+    /// the next pass.
+    pub damaged: tokio::sync::Notify,
 }
 
 impl ShardStore {
@@ -647,6 +651,7 @@ impl ShardStore {
             cfg,
             detached: Mutex::new(BTreeMap::new()),
             attaching: Mutex::new(()),
+            damaged: tokio::sync::Notify::new(),
         })
     }
 
@@ -792,7 +797,7 @@ impl ShardStore {
                     continue;
                 }
             };
-            let read = match range {
+            let (at, len, check) = match range {
                 None => {
                     let len = shard_payload_at(entry.len) + u64::from(entry.len);
                     let check = Check::Whole {
@@ -801,25 +806,33 @@ impl ShardStore {
                         len: entry.len,
                         blake3: entry.blake3,
                     };
-                    d.reader
-                        .read_full(entry.volume, entry.offset, len, check)
-                        .await
+                    (entry.offset, len, check)
                 }
                 Some((off, 0)) if off <= entry.len => {
                     return Ok((info(d.id, &entry, None), Bytes::new()));
                 }
                 Some((off, n)) => {
-                    let Some((at, len, check)) =
-                        range_plan(entry.offset, entry.len, &entry.blocks, off, n)
+                    let Some(plan) = range_plan(entry.offset, entry.len, &entry.blocks, off, n)
                     else {
                         return Err(GetError::Bad(format!(
                             "{n} bytes at {off} of a shard of {}",
                             entry.len
                         )));
                     };
-                    d.reader.read_full(entry.volume, at, len, check).await
+                    plan
                 }
             };
+            let mut read = d
+                .reader
+                .read_full(entry.volume, at, len, check.clone())
+                .await;
+            if matches!(read, Err(ReadError::Corrupt(_))) {
+                // once more: bytes that fail their check twice are bad on the disk, not in passing
+                read = d.reader.read_full(entry.volume, at, len, check).await;
+                if matches!(read, Err(ReadError::Corrupt(_))) {
+                    self.take_out(&d, key, &entry).await;
+                }
+            }
             match read {
                 Ok(r) => return Ok((info(d.id, &entry, r.header.as_ref()), r.bytes)),
                 Err(ReadError::Corrupt(_)) => corrupt = true,
@@ -832,6 +845,25 @@ impl ShardStore {
             Err(GetError::Busy(why))
         } else {
             Err(GetError::Missing)
+        }
+    }
+
+    /// Takes out a shard a read found bad twice ([`ShardStore::forget`]: its needle void, its
+    /// row gone), so it reads as missing and its group's digest drops it, and wakes the PG
+    /// engine ([`ShardStore::damaged`]) to rebuild it.
+    async fn take_out(&self, d: &ShardDisk, key: &ShardKey, entry: &Entry) {
+        match self.forget(d.id, key, Some(entry.blake3)).await {
+            Ok(true) => self.damaged.notify_one(),
+            Ok(false) => {}
+            Err(e) => crate::event!(
+                log::Level::Error,
+                "shard_corrupt",
+                "{}: shard {} of chunk {} in group {} fails its check and could not be taken out:                  {e}",
+                d.label,
+                key.pos,
+                azlin_proto::hex(&key.chunk),
+                key.pg
+            ),
         }
     }
 
