@@ -63,6 +63,15 @@ charged back (`chargeback_next`), the next webhook be dropped (`drop_next_webhoo
 provider's API address and test keys (what a backend is configured with). A webhook the backend does
 not answer with 2xx is sent again, at most five times.
 
+### The pages in a browser
+
+`node browser_test.mjs` (Node 22 or later, Chrome or Chromium; no packages) runs the pages in
+headless Chrome with a fresh temporary profile: a test card paid, declined, stopped by the page's
+own check, refused as a real number, through 3-D Secure; the fields page over its bridge; a SEPA
+mandate through the Direct Debit flow; the test look of every page. It starts the sandbox it
+finds in `target/debug` (or the command after `--`) on a free port and receives and verifies the
+webhooks itself. One PASS / FAIL line per flow; the exit code is the number of failures.
+
 ## The rules (each one has a test)
 
 1. **Loopback only.** It listens on 127.0.0.1 only; there is no setting for another address. A
