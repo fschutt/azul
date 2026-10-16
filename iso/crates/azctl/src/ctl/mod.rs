@@ -4986,6 +4986,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Backup { cmd } => {
             let e = env_of(&cfg, &env);
+            // the local environment encrypts and opens its exports with its own throwaway repo
+            // and test identity, never the operator's
+            if dev::is_dev(&e) {
+                dev::dev_secret_env_public();
+            }
             match cmd {
                 BackupCmd::Export {
                     out: file,

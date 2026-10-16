@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use age::secrecy::ExposeSecret;
 use azlin_proto::creds::Perms;
 use azlin_proto::node_toml::{Dev, Ports};
 use serde::{Deserialize, Serialize};
@@ -364,6 +365,45 @@ pub const WEBHOOK_SECRET_FILE: &str = "token-webhook-secret";
 /// activation codes' MAC key, which `payments cash show` checks codes with.
 pub const CASH_KEY_FILE: &str = "token-cash-key";
 
+/// The local environment's own secrets repo in the state dir: a git repo encrypted to
+/// [`AGE_IDENTITY_FILE`], made by [`throwaway_vault`]; `secrets::REPO_ENV` points every secrets
+/// command of the environment at it.
+pub const SECRETS_REPO_DIR: &str = "secrets";
+
+/// The local environment's age test identity (0600): made for this environment, never an
+/// operator's key, given to the secrets commands as the keychain's `secrets/age-identity`.
+pub const AGE_IDENTITY_FILE: &str = "age-test-identity";
+
+/// The local environment's secrets repo and age test identity in `dir`, made once: the backup
+/// export is encrypted to the repo's recipients and its drill and restore open it with the
+/// identity, all without the operator's repo or keychain.
+pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
+    let id_path = dir.join(AGE_IDENTITY_FILE);
+    if !id_path.exists() {
+        let id = age::x25519::Identity::generate();
+        super::config::write_private(&id_path, id.to_string().expose_secret().as_bytes())?;
+    }
+    let identity = std::fs::read_to_string(&id_path)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", id_path.display()))?
+        .trim()
+        .to_string();
+    let id: age::x25519::Identity = identity
+        .parse()
+        .map_err(|e| anyhow::anyhow!("{}: {e}", id_path.display()))?;
+    let repo = dir.join(SECRETS_REPO_DIR);
+    std::fs::create_dir_all(&repo)?;
+    if !repo.join(".git").exists() {
+        let st = Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo)
+            .status()?;
+        anyhow::ensure!(st.success(), "git init {}", repo.display());
+    }
+    super::secrets::lay_out(&repo, &id.to_public().to_string())?;
+    super::secrets::commit(&repo, "secrets: the local environment's throwaway repo")?;
+    Ok((repo, identity))
+}
+
 /// The postal address the dev token server gives for cash by post (`--cash-mail-to`, the Worker's
 /// `CASH_MAIL_TO`): a placeholder, never anybody's real address.
 pub const CASH_MAIL_TO_FILE: &str = "cash-mail-to.json";
@@ -453,6 +493,12 @@ fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
     made_once(&zone_token_path, &|| {
         format!("zone_{}", azlin_proto::b64url(&azlin_proto::random_vec(24)))
     })?;
+    let (repo, identity) = throwaway_vault(dir)?;
+    std::env::set_var(super::secrets::REPO_ENV, &repo);
+    std::env::set_var(
+        super::keychain::env_name(super::secrets::IDENTITY_SECRET),
+        identity,
+    );
     let secrets = [
         ("jwt-seed", seed_path),
         ("token-master", master_path),
