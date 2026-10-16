@@ -81,6 +81,7 @@ impl ProviderAdapter for Fake {
                 amount_cents: b.amount_cents,
                 reason: None,
                 country: None,
+                unpaid: false,
             }],
         })
     }

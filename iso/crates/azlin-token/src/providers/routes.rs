@@ -287,10 +287,12 @@ fn description(tier: &str, months: i64, recurring: bool) -> String {
 }
 
 /// The session request of a stored checkout on `surface`.
-fn session_request<'a>(c: &'a Stored, method: &'a str, provider_ref: &'a str, desc: &'a str, surface: SurfaceKind, success: &'a str, cancel: &'a str, now: i64) -> SessionRequest<'a> {
+fn session_request<'a>(c: &'a Stored, offer: &'a MethodOffer, provider_ref: &'a str, desc: &'a str, surface: SurfaceKind, success: &'a str, cancel: &'a str, now: i64) -> SessionRequest<'a> {
     SessionRequest {
         provider_ref,
-        method,
+        method: &offer.method,
+        provider_type: &offer.provider_type,
+        convert: offer.presented_in.is_some(),
         surface,
         amount_cents: c.amount_cents,
         currency: &c.currency,
@@ -371,6 +373,8 @@ pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice
     let req = SessionRequest {
         provider_ref,
         method: &choice.method,
+        provider_type: &choice.provider_type,
+        convert: choice.convert,
         surface: choice.surface,
         amount_cents: priced.amount_cents,
         currency: priced.currency,
@@ -440,14 +444,16 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
         months: c.months,
         ..OfferCtx::default()
     };
+    let unavailable_here = || Response::error(409, "surface_unavailable", format!("no {name} for this checkout"));
+    let offer = offered(svc, p, &method, &ctx).ok_or_else(unavailable_here)?;
     let kind = SurfaceKind::parse(&name)
-        .filter(|k| offered(svc, p, &method, &ctx).is_some_and(|m| m.surfaces.contains(k)))
-        .ok_or_else(|| Response::error(409, "surface_unavailable", format!("no {name} for this checkout")))?;
+        .filter(|k| offer.surfaces.contains(k))
+        .ok_or_else(unavailable_here)?;
     let provider_ref = c.provider_ref.clone().unwrap_or_default();
     let (success, cancel, _) = svc.providers.returns();
     let desc = description(&c.tier, c.months, c.recurring);
     let view = adapter_view(&c, objects_of(svc, id).await?);
-    let sreq = session_request(&c, &method, &provider_ref, &desc, kind, &success, &cancel, now);
+    let sreq = session_request(&c, &offer, &provider_ref, &desc, kind, &success, &cancel, now);
     let http = http_of(svc)?;
     let s = match p.adapter.switch_surface(http, &p.keys, &view, &sreq).await {
         Ok(s) => s,
@@ -696,6 +702,10 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
     let amount = o.amount_cents.unwrap_or(c.amount_cents);
     match &o.kind {
         OutcomeKind::Authorized => authorize(svc, &c, now).await,
+        // a submitted debit is approved in good faith (D37); a voucher, a transfer or a code
+        // waits for its money, which arrives as Paid
+        OutcomeKind::Pending if pays_by_debit(svc, &c) => authorize(svc, &c, now).await,
+        OutcomeKind::Pending => Ok("pending"),
         OutcomeKind::Paid { period } => {
             if c.status == "pending" {
                 authorize(svc, &c, now).await?;
@@ -748,6 +758,13 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
         }
         OutcomeKind::Linked => Ok("linked"),
     }
+}
+
+/// Whether the checkout's method is a direct debit (the registry's family): the only kind a
+/// pending payment approves.
+fn pays_by_debit<H: HttpPost>(svc: &Service<H>, c: &Stored) -> bool {
+    let method = c.provider_method.as_deref().and_then(|m| svc.providers.registry.method(m));
+    method.is_some_and(|m| m.family == azul_pay_methods::Family::BankDebit)
 }
 
 /// Approves `c` (idempotent): a prepaid checkout books its sale, a recurring one starts with its

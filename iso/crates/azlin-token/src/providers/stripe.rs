@@ -249,7 +249,29 @@ fn event_of(id: &str, created: i64, kind: &str, o: &Object) -> ProviderEvent {
         amount_cents: amount,
         reason,
         country,
+        unpaid: object == "checkout.session" && o.payment_status.as_deref() == Some("unpaid"),
     }
+}
+
+/// The options a payment method type needs in a Checkout Session, by Stripe's guides: WeChat Pay
+/// names the client it is paid from (https://docs.stripe.com/payments/wechat-pay/accept-a-payment),
+/// a bank transfer the kind of virtual account the payer sends to, a German IBAN here
+/// (https://docs.stripe.com/payments/bank-transfers/accept-a-payment).
+fn method_options(method: &str) -> Vec<(&'static str, &'static str)> {
+    match method {
+        "wechat_pay" => vec![("payment_method_options[wechat_pay][client]", "web")],
+        "customer_balance" => vec![
+            ("payment_method_options[customer_balance][funding_type]", "bank_transfer"),
+            ("payment_method_options[customer_balance][bank_transfer][type]", "eu_bank_transfer"),
+            ("payment_method_options[customer_balance][bank_transfer][eu_bank_transfer][country]", "DE"),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// A Checkout Session with a bank transfer is only made for an existing customer.
+fn needs_customer(method: &str) -> bool {
+    method == "customer_balance"
 }
 
 /// The Stripe adapter; `id` is `stripe`, or `fake-stripe` against the local stand-in.
@@ -305,10 +327,11 @@ impl Stripe {
 
     /// The session's form (one line item at the checkout's price).
     fn session_form(&self, req: &SessionRequest<'_>, customer: Option<&str>) -> Result<Vec<(String, String)>, AdapterError> {
-        let method = match req.method {
-            "card" | "sepa_debit" | "paypal" => req.method,
-            _ => return Err(AdapterError::Unsupported("Stripe takes card, sepa_debit and paypal")),
-        };
+        // the registry gives the type; it goes into a form, so it must look like one of Stripe's
+        let method = req.provider_type;
+        if method.is_empty() || !method.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            return Err(AdapterError::Unsupported("not a Stripe payment method type"));
+        }
         let ui_mode = match req.surface {
             SurfaceKind::Fields => "elements",
             SurfaceKind::Page | SurfaceKind::Browser => "hosted_page",
@@ -329,6 +352,12 @@ impl Stripe {
         let name: String = req.description.chars().take(200).collect();
         push("line_items[0][price_data][product_data][name]", name);
         push("payment_method_types[0]", method.into());
+        for (k, v) in method_options(method) {
+            push(k, v.into());
+        }
+        if req.convert {
+            push("adaptive_pricing[enabled]", "true".into());
+        }
         if req.recurring {
             push("line_items[0][price_data][recurring][interval]", "month".into());
             push("subscription_data[metadata][provider_ref]", r);
@@ -367,12 +396,17 @@ impl Stripe {
             .await?;
         let clock = clean_id(clock.get("id").and_then(Value::as_str))
             .ok_or_else(|| AdapterError::Answer("a test clock without an id".into()))?;
-        let customer = self
-            .send(http, s, "POST", "/v1/customers", Some(vec![
-                ("test_clock".into(), clock),
-                ("metadata[provider_ref]".into(), r.to_string()),
-            ]), Some(format!("{r}/customer")))
-            .await?;
+        self.customer(http, s, req, Some(clock)).await
+    }
+
+    /// A customer that holds nothing of the payer (no name, no email): only our reference, and
+    /// the test clock when there is one. Stripe needs one for a bank transfer, whose virtual
+    /// account belongs to a customer, and for a plan on a test clock.
+    async fn customer(&self, http: &dyn Http, s: &Secrets, req: &SessionRequest<'_>, clock: Option<String>) -> Result<String, AdapterError> {
+        let r = req.provider_ref;
+        let mut form: Vec<(String, String)> = clock.into_iter().map(|c| ("test_clock".to_string(), c)).collect();
+        form.push(("metadata[provider_ref]".into(), r.to_string()));
+        let customer = self.send(http, s, "POST", "/v1/customers", Some(form), Some(format!("{r}/customer"))).await?;
         clean_id(customer.get("id").and_then(Value::as_str))
             .ok_or_else(|| AdapterError::Answer("a customer without an id".into()))
     }
@@ -383,6 +417,8 @@ impl Stripe {
         }
         let customer = if s.test_clocks && s.mode == super::Mode::Test && req.recurring {
             Some(self.clock_customer(http, s, req).await?)
+        } else if needs_customer(req.provider_type) {
+            Some(self.customer(http, s, req, None).await?)
         } else {
             None
         };
@@ -546,11 +582,13 @@ impl ProviderAdapter for Stripe {
     fn map(&self, ev: &ProviderEvent) -> Option<Outcome> {
         let failed = || ev.reason.clone().unwrap_or_else(|| "payment_failed".into());
         let (kind, key) = match ev.kind.as_str() {
+            // a session completes before the money is there for a debit, a voucher, a transfer
+            "checkout.session.completed" if ev.unpaid => (OutcomeKind::Pending, None),
             "checkout.session.completed" => (OutcomeKind::Authorized, None),
             "checkout.session.async_payment_succeeded" => (OutcomeKind::Paid { period: None }, None),
             "checkout.session.async_payment_failed" => (OutcomeKind::Failed { reason: failed() }, ev.payment.clone()),
             "checkout.session.expired" => (OutcomeKind::Expired, None),
-            "payment_intent.processing" => (OutcomeKind::Authorized, None),
+            "payment_intent.processing" => (OutcomeKind::Pending, None),
             "payment_intent.succeeded" => (OutcomeKind::Paid { period: None }, None),
             "payment_intent.payment_failed" => (OutcomeKind::Failed { reason: failed() }, ev.payment.clone()),
             "charge.succeeded" => (OutcomeKind::Linked, None),

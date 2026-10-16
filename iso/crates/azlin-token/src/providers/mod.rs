@@ -392,8 +392,14 @@ pub struct SessionRequest<'a> {
     /// The checkout's opaque reference (`pr_<base32>`): the provider's metadata and the root of
     /// every idempotency key, so a retried POST never makes two sessions.
     pub provider_ref: &'a str,
-    /// `card`, `sepa_debit` or `paypal`.
+    /// The registry's method id (`card`, `sepa_debit`, `blik`, ...).
     pub method: &'a str,
+    /// The provider's own id for the method, which the session names (Stripe's
+    /// `payment_method_types`: Apple Pay is a `card`, a bank transfer `customer_balance`).
+    pub provider_type: &'a str,
+    /// The provider converts the charge into the payer's currency (Stripe's Adaptive Pricing):
+    /// a one-off BLIK of a euro price is paid in zloty.
+    pub convert: bool,
     pub surface: SurfaceKind,
     /// What the session charges: the whole prepaid amount, or one month of a recurring plan.
     pub amount_cents: i64,
@@ -556,6 +562,9 @@ pub struct ProviderEvent {
     pub reason: Option<String>,
     /// The payment instrument's country: VAT evidence, nothing more.
     pub country: Option<[u8; 2]>,
+    /// The provider says the money is not there yet (Stripe's `payment_status: unpaid` on a
+    /// completed session).
+    pub unpaid: bool,
 }
 
 /// What a recorded payment was reversed by (`payment_events.kind`).
@@ -579,9 +588,12 @@ impl Reversal {
 /// What the payment side does with an event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutcomeKind {
-    /// Approve the checkout, in good faith: a card paid, a mandate accepted and the debit
-    /// submitted).
+    /// Approve the checkout: a card paid, a mandate accepted for a plan's free month.
     Authorized,
+    /// The payer committed but the money is not there yet: a debit submitted, a voucher or a
+    /// transfer waiting to be paid, a BLIK code waiting for its approval. The token server
+    /// approves a debit in good faith (D37) and waits for the money for everything else.
+    Pending,
     /// Money arrived: for a recurring plan one more month, counted once per `period` (the
     /// provider's invoice or payment); for a prepaid one the settlement of what was approved.
     Paid { period: Option<String> },

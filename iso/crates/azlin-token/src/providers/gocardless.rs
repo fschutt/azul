@@ -155,6 +155,7 @@ fn event_of(id: &str, created_at: i64, resource: &str, action: &str, l: &Links, 
         amount_cents: amount,
         reason,
         country: None,
+        unpaid: false,
     }
 }
 
