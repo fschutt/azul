@@ -65,7 +65,7 @@ refund_days = 180
 disputes = "chargeback"
 payer_data = []
 test_inputs = [
-  { field = "card_number", value = "4242424242424242", outcome = "succeeded", note = "Visa" },
+  { field = "card_number", value = "4242424242424242", outcome = "succeeded", note = "Visa", after_minutes = 0 },
 ]
 sources = ["https://pay.example/docs"]
 read_on = "2026-10-17"
@@ -420,4 +420,16 @@ fn no_login_is_ever_offered_in_the_webview() {
 fn the_surface_names_are_the_token_server_s() {
     let names: Vec<&str> = Surface::ALL.iter().map(|s| s.name()).collect();
     assert_eq!(names, ["sheet", "iban", "fields", "page", "browser"]);
+}
+
+#[test]
+fn a_test_input_says_how_long_the_provider_takes() {
+    let r = builtin();
+    let mb_way = route(&r, "mb_way", "stripe");
+    let slow = mb_way.test_inputs.iter().find(|t| t.value == "+351911111112").expect("the slow number");
+    assert!(slow.after_minutes > 0, "about 30 seconds");
+    let pix = route(&r, "pix", "stripe");
+    let now = pix.test_inputs.iter().find(|t| t.value.starts_with("succeed_immediately@")).expect("at once");
+    assert_eq!(now.after_minutes, 0);
+    refused(&tiny_with("after_minutes = 0", "after_minutes = -1"), "after_minutes");
 }

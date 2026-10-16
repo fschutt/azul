@@ -673,3 +673,255 @@ fn the_sandbox_tells_a_backend_its_test_keys_and_api_addresses() {
     let keys: Value = serde_json::from_slice(&r.body).unwrap();
     assert!(keys["providers"].get("fake-stripe").is_none(), "{keys}");
 }
+
+// ---- the local payment methods (the registry's routes with documented test data) ----
+
+/// A hosted-page session for `method` in `currency`, with `extra` parameters; `(status, json)`.
+fn local_session(c: &mut Core, method: &str, currency: &str, mode: &str, extra: &[(&str, &str)]) -> (u16, Value) {
+    let made = c.state()["stripe"]["sessions"].as_array().map_or(0, Vec::len);
+    let key = format!("{REF}/local/{made}");
+    let expires = (T + 3600).to_string();
+    let mut form = vec![
+        ("mode", mode),
+        ("ui_mode", "hosted_page"),
+        ("client_reference_id", REF),
+        ("metadata[provider_ref]", REF),
+        ("line_items[0][quantity]", "1"),
+        ("line_items[0][price_data][currency]", currency),
+        ("line_items[0][price_data][unit_amount]", "5999"),
+        ("line_items[0][price_data][product_data][name]", "Storage 1TB, 12 months"),
+        ("payment_method_types[0]", method),
+        ("expires_at", &expires),
+        ("success_url", "http://127.0.0.1:8081/return/ok"),
+        ("cancel_url", "http://127.0.0.1:8081/return/cancel"),
+    ];
+    if mode == "subscription" {
+        form.push(("line_items[0][price_data][recurring][interval]", "month"));
+    } else {
+        form.push(("payment_intent_data[metadata][provider_ref]", REF));
+    }
+    form.extend_from_slice(extra);
+    stripe_api(c, "POST", "/v1/checkout/sessions", &form, Some(&key), T)
+}
+
+/// [`local_session`] that must be made: its JSON.
+fn local(c: &mut Core, method: &str, currency: &str, extra: &[(&str, &str)]) -> Value {
+    let (status, v) = local_session(c, method, currency, "payment", extra);
+    assert_eq!(status, 200, "{method} in {currency}: {v}");
+    v
+}
+
+fn get_page(c: &mut Core, path: &str) -> String {
+    let r = call(c, "GET", path, &[], b"", T);
+    assert_eq!(r.status, 200, "{path}");
+    String::from_utf8_lossy(&r.body).into_owned()
+}
+
+/// The fake phone's path a page links to (the QR's loopback URL, or the approval step).
+fn phone_path(html: &str) -> String {
+    let at = html.find("/stripe/phone/").expect("a link to the fake phone");
+    let rest = &html[at..];
+    let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+fn has(events: &[String], kind: &str) -> bool {
+    events.iter().any(|e| e == kind)
+}
+
+#[test]
+fn every_local_method_page_says_test_and_shows_no_brand_and_no_real_bank() {
+    let registry = azul_pay_methods::Registry::builtin().expect("the registry");
+    let mut c = core();
+    let mut seen = 0;
+    for route in registry.routes.iter().filter(|r| r.provider == "stripe" && r.faked()) {
+        if ["card", "sepa_debit", "paypal"].contains(&route.provider_type.as_str()) {
+            continue;
+        }
+        let currency = route.currencies.first().cloned().unwrap_or_default().to_ascii_lowercase();
+        let extra: &[(&str, &str)] = if route.provider_type == "wechat_pay" { &[("payment_method_options[wechat_pay][client]", "web")] } else { &[] };
+        let s = local(&mut c, &route.provider_type, &currency, extra);
+        let html = get_page(&mut c, &page_path(&s));
+        let title = html.split("<title>").nth(1).and_then(|t| t.split("</title>").next()).unwrap_or("");
+        assert!(title.starts_with("[TEST]"), "{}: {title}", route.method);
+        assert!(html.contains("TEST - local fake") && html.contains("TEST - NOT A REAL PAYMENT PAGE"), "{}", route.method);
+        assert!(!html.contains("<img") && !html.contains("<svg") && !html.contains("https://"), "{}: no logo, nothing from elsewhere", route.method);
+        for real in ["ING", "Rabobank", "ABN AMRO", "PKO", "mBank", "Erste", "Raiffeisen", "KBC", "Belfius", "stripe.com"] {
+            assert!(!html.contains(real), "{}: {real} is a real bank or brand", route.method);
+        }
+        seen += 1;
+    }
+    assert!(seen >= 25, "the local methods with documented test data: {seen}");
+}
+
+#[test]
+fn a_bank_redirect_lists_test_banks_and_is_authorized_or_failed_there() {
+    let mut c = core();
+    let s = local(&mut c, "ideal", "eur", &[]);
+    let path = page_path(&s);
+    let html = get_page(&mut c, &path);
+    assert!(html.contains("Test Bank A") && html.contains("Test Bank B"), "{html}");
+    let (status, page) = submit(&mut c, &path, &[("bank", "a"), ("action", "fail")], T);
+    assert_eq!(status, 200, "a failure stays on the page: {page}");
+    let (status, back) = submit(&mut c, &path, &[("bank", "a"), ("action", "authorize")], T);
+    assert_eq!((status, back.as_str()), (303, "http://127.0.0.1:8081/return/ok"));
+    let events = types(&stripe_events(&c.tick(T)));
+    assert!(has(&events, "payment_intent.payment_failed") && has(&events, "payment_intent.succeeded"), "{events:?}");
+    assert!(has(&events, "checkout.session.completed"), "{events:?}");
+}
+
+#[test]
+fn a_blik_code_is_approved_on_the_fake_phone_and_signed_webhooks_follow() {
+    let mut c = core();
+    let s = local(&mut c, "blik", "pln", &[]);
+    let path = page_path(&s);
+    let (status, phone) = submit(&mut c, &path, &[("code", "123456")], T);
+    assert_eq!(status, 303, "{phone}");
+    let phone = phone.strip_prefix(BASE).unwrap_or(&phone).to_string();
+    assert!(phone.starts_with("/stripe/phone/"), "{phone}");
+    let html = get_page(&mut c, &phone);
+    assert!(html.contains("[TEST]") && html.contains("Approve"), "{html}");
+    let first = types(&stripe_events(&c.tick(T)));
+    assert!(has(&first, "payment_intent.processing"), "waiting for the bank app: {first:?}");
+    let (status, _) = submit(&mut c, &phone, &[("action", "authorize")], T + 5);
+    assert_eq!(status, 200);
+    let later = types(&stripe_events(&c.tick(T + 5)));
+    assert!(has(&later, "payment_intent.succeeded") && has(&later, "checkout.session.completed"), "{later:?}");
+    let r = call(&mut c, "GET", &format!("{path}/status"), &[], b"", T + 5);
+    let status: Value = serde_json::from_slice(&r.body).expect("json");
+    assert_eq!(status["status"], "complete");
+}
+
+#[test]
+fn blik_fails_by_its_documented_email_or_times_out_on_the_phone() {
+    let mut c = core();
+    let s = local(&mut c, "blik", "pln", &[]);
+    let (status, page) = submit(&mut c, &page_path(&s), &[("code", "123456"), ("email", "customer_declined@example.com")], T);
+    assert_eq!(status, 200, "declined at once: {page}");
+    assert!(types(&stripe_events(&c.tick(T))).contains(&"payment_intent.payment_failed".to_string()));
+    let s = local(&mut c, "blik", "pln", &[]);
+    let (_, phone) = submit(&mut c, &page_path(&s), &[("code", "123456")], T);
+    let phone = phone.strip_prefix(BASE).unwrap_or(&phone).to_string();
+    submit(&mut c, &phone, &[("action", "timeout")], T + 61);
+    let events = stripe_events(&c.tick(T + 61));
+    let failed = events.iter().find(|e| e["type"] == "payment_intent.payment_failed").expect("timed out");
+    assert_eq!(failed["data"]["object"]["last_payment_error"]["code"], "payment_method_provider_timeout");
+}
+
+#[test]
+fn input_that_is_not_documented_test_data_is_refused_and_not_kept() {
+    let mut c = core();
+    let s = local(&mut c, "blik", "pln", &[]);
+    let (status, page) = submit(&mut c, &page_path(&s), &[("code", "654321")], T);
+    assert_eq!(status, 200);
+    assert!(page.contains("only accepts the documented test data"), "{page}");
+    assert!(!page.contains("654321"), "not echoed");
+    let s = local(&mut c, "mb_way", "eur", &[]);
+    let (status, page) = submit(&mut c, &page_path(&s), &[("phone", "+351912345678")], T);
+    assert_eq!(status, 200);
+    assert!(page.contains("only accepts the documented test data"), "{page}");
+    let all = everything(&c, &c.tick(T));
+    for secret in ["654321", "+351912345678", "912345678"] {
+        assert!(!all.contains(secret), "{secret} was kept or sent");
+    }
+}
+
+#[test]
+fn a_qr_code_is_a_loopback_test_url_and_never_a_real_payment_payload() {
+    let mut c = core();
+    for (method, currency) in [("twint", "chf"), ("swish", "sek"), ("upi", "inr"), ("wero", "eur")] {
+        let s = local(&mut c, method, currency, &[]);
+        let html = get_page(&mut c, &page_path(&s));
+        assert!(html.contains("http://127.0.0.1:8784/stripe/phone/"), "{method}: {html}");
+        for payload in ["upi://", "twint:", "swish:", "000201", "br.gov.bcb.pix", "EPC069"] {
+            assert!(!html.contains(payload), "{method}: a real payment payload {payload}");
+        }
+        let phone = phone_path(&html);
+        let (status, _) = submit(&mut c, &phone, &[("action", "authorize")], T);
+        assert_eq!(status, 200, "{method}");
+        let events = types(&stripe_events(&c.tick(T)));
+        assert!(has(&events, "payment_intent.succeeded"), "{method}: {events:?}");
+    }
+}
+
+#[test]
+fn a_pix_code_is_paid_or_expires_on_the_timeline_its_documented_email_names() {
+    let mut c = core();
+    let s = local(&mut c, "pix", "brl", &[]);
+    let (status, html) = submit(&mut c, &page_path(&s), &[("email", "succeed_immediately@example.com")], T);
+    assert_eq!(status, 200, "the code is shown: {html}");
+    assert!(html.contains("/stripe/phone/"), "{html}");
+    let first = types(&stripe_events(&c.tick(T)));
+    assert!(has(&first, "payment_intent.requires_action") && has(&first, "checkout.session.completed"), "{first:?}");
+    let paid = types(&stripe_events(&c.tick(T + 30)));
+    assert!(has(&paid, "payment_intent.succeeded") && has(&paid, "checkout.session.async_payment_succeeded"), "{paid:?}");
+    let s = local(&mut c, "pix", "brl", &[]);
+    submit(&mut c, &page_path(&s), &[("email", "fill_never@example.com")], T + 40);
+    c.tick(T + 40);
+    let never = types(&stripe_events(&c.tick(T + 400)));
+    assert!(has(&never, "payment_intent.payment_failed") && has(&never, "checkout.session.async_payment_failed"), "{never:?}");
+}
+
+#[test]
+fn a_multibanco_voucher_shows_a_test_reference_and_is_paid_by_the_timeline() {
+    let mut c = core();
+    let s = local(&mut c, "multibanco", "eur", &[]);
+    let (status, html) = submit(&mut c, &page_path(&s), &[("email", "succeed_immediately@example.com")], T);
+    assert_eq!(status, 200);
+    assert!(html.contains("[TEST]") && html.contains("Reference"), "{html}");
+    let events = types(&stripe_events(&c.tick(T + 30)));
+    assert!(has(&events, "payment_intent.requires_action") && has(&events, "checkout.session.async_payment_succeeded"), "{events:?}");
+    let s = local(&mut c, "multibanco", "eur", &[]);
+    submit(&mut c, &page_path(&s), &[("email", "expire_immediately@example.com")], T + 40);
+    let expired = types(&stripe_events(&c.tick(T + 70)));
+    assert!(has(&expired, "payment_intent.payment_failed"), "{expired:?}");
+}
+
+#[test]
+fn an_mb_way_test_number_decides_what_the_app_does() {
+    let mut c = core();
+    let s = local(&mut c, "mb_way", "eur", &[]);
+    let (status, html) = submit(&mut c, &page_path(&s), &[("phone", "+351911111112")], T);
+    assert!(status == 200 || status == 303, "{html}");
+    assert!(!types(&stripe_events(&c.tick(T))).contains(&"payment_intent.succeeded".to_string()), "about 30 seconds later");
+    let later = types(&stripe_events(&c.tick(T + 60)));
+    assert!(has(&later, "payment_intent.succeeded"), "{later:?}");
+    let s = local(&mut c, "mb_way", "eur", &[]);
+    submit(&mut c, &page_path(&s), &[("phone", "+351911111116")], T + 70);
+    let events = stripe_events(&c.tick(T + 70));
+    let failed = events.iter().find(|e| e["type"] == "payment_intent.payment_failed").expect("declined in the app");
+    assert_eq!(failed["data"]["object"]["last_payment_error"]["code"], "payment_method_customer_decline");
+}
+
+#[test]
+fn a_method_without_documented_test_data_is_refused_when_the_session_is_made() {
+    let mut c = core();
+    let (status, v) = local_session(&mut c, "customer_balance", "eur", "payment", &[]);
+    assert_eq!(status, 400, "{v}");
+    assert!(v["error"]["message"].as_str().unwrap_or("").contains("documented test data"), "{v}");
+    let (status, v) = local_session(&mut c, "telepathy", "eur", "payment", &[]);
+    assert_eq!(status, 400, "{v}");
+}
+
+#[test]
+fn a_method_paid_in_another_currency_needs_adaptive_pricing() {
+    let mut c = core();
+    let (status, v) = local_session(&mut c, "blik", "eur", "payment", &[]);
+    assert_eq!(status, 400, "BLIK is paid in zloty: {v}");
+    let s = local(&mut c, "blik", "eur", &[("adaptive_pricing[enabled]", "true")]);
+    assert_eq!(s["presentment_details"]["presentment_currency"], "pln", "{s}");
+    assert!(s["presentment_details"]["presentment_amount"].as_i64().unwrap_or(0) > 5999, "{s}");
+    let html = get_page(&mut c, &page_path(&s));
+    assert!(html.contains("PLN") && html.contains("fake rate"), "the converted price is marked as a test rate: {html}");
+}
+
+#[test]
+fn a_local_method_is_refused_where_stripe_refuses_it() {
+    let mut c = core();
+    let (status, v) = local_session(&mut c, "wero", "eur", "subscription", &[]);
+    assert_eq!(status, 400, "Wero has no recurring payments: {v}");
+    let (status, _) = local_session(&mut c, "twint", "chf", "subscription", &[]);
+    assert_eq!(status, 200, "TWINT recurs");
+    let (status, v) = local_session(&mut c, "wechat_pay", "eur", "payment", &[]);
+    assert_eq!(status, 400, "WeChat Pay needs its client: {v}");
+}
