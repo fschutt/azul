@@ -1302,6 +1302,20 @@ Options:
   -h, --help       Print help
 ```
 
+#### `azctl test purchase`
+
+The whole purchase on the running environment through its payment sandbox: a signed ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the new drive, a renewal, a monthly plan, a returned debit, a chargeback, a refund, the books
+
+```
+azctl test purchase [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
 #### `azctl test client`
 
 The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`)

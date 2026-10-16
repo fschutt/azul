@@ -2633,6 +2633,10 @@ pub enum DevCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum TestCmd {
+    /// The whole purchase on the running environment through its payment sandbox: a signed
+    /// ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the
+    /// new drive, a renewal, a monthly plan, a returned debit, a chargeback, a refund, the books.
+    Purchase,
     /// up, AzDrive profile, metadata-repo profile, multipart, token server, aws s3api, rclone, down.
     E2e {
         #[arg(long)]
@@ -4153,6 +4157,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let st = cmd.status()?;
                 let code = if st.success() { 0 } else { 1 };
                 record_suite("test-client", if iroh { "iroh" } else { "http" }, code).await;
+                return Ok(code);
+            }
+            TestCmd::Purchase => {
+                let view = testing::dev_helpers::DevView::load().map_err(|_| {
+                    anyhow::anyhow!(
+                        "no running environment: `azctl dev up --processes` (or local/up.sh) first"
+                    )
+                })?;
+                let suite = testing::purchase::run(&view).await;
+                let code = testing::summary(&[suite]);
+                record_suite("test-purchase", "dev", code).await;
                 return Ok(code);
             }
             TestCmd::Cli { no_up } => {
