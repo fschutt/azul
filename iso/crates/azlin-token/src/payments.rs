@@ -383,7 +383,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
             "prepay 1, 3, 6, 12 or 24 months",
         ));
     }
-    if method == "bank_transfer" && months < 12 {
+    if !crate::providers::offer::months_allowed(&method, months) {
         return Err(Response::error(
             400,
             "bad_method",
@@ -444,7 +444,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     let provider_ref = choice.as_ref().map(|_| azlin_proto::random_id("pr_"));
     let insert = Stmt::new(
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method), recurring],
+        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring],
     );
     match svc.db.execute(&insert.sql, insert.args.clone()).await {
         Ok(_) => {}

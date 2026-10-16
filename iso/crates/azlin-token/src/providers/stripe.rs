@@ -20,9 +20,8 @@ use serde_json::Value;
 
 use super::{
     call, clean_country, clean_id, clean_ref, form_encode, ids, AdapterError, BoxFut, Call,
-    Checkout, Http, MethodOffer, OfferCtx, Outcome, OutcomeKind, ProviderAdapter, ProviderEvent,
-    ProviderOffer, RefMeta, Reversal, Secrets, Session, SessionRequest, Surface, SurfaceKind,
-    Verified, WebhookError,
+    Checkout, Http, Outcome, OutcomeKind, ProviderAdapter, ProviderEvent, RefMeta, Reversal,
+    Secrets, Session, SessionRequest, Surface, SurfaceKind, Verified, WebhookError,
 };
 use crate::Request;
 
@@ -36,8 +35,6 @@ pub const TOLERANCE_SECS: i64 = 300;
 /// The most `v1` signatures a header is read for (one per active secret in practice).
 const MAX_SIGNATURES: usize = 8;
 /// Where the hosted pages and the Payment Element live (the app's registry has its own list).
-const ORIGINS: [&str; 3] = ["checkout.stripe.com", "js.stripe.com", "hooks.stripe.com"];
-
 /// The signature header Stripe would send for `body` at `t` under `secret` (the fakes sign with it).
 pub fn sign(secret: &str, t: i64, body: &[u8]) -> String {
     let mac = azlin_proto::hmac_sha256(secret.as_bytes(), &signed_payload(t, body));
@@ -441,52 +438,28 @@ impl ProviderAdapter for Stripe {
         self.id
     }
 
-    fn offer(&self, ctx: &OfferCtx<'_>) -> Option<ProviderOffer> {
-        // the fields only where a page shows them
-        let all: &[SurfaceKind] = if self.fields_page.is_some() {
-            &[SurfaceKind::Fields, SurfaceKind::Page, SurfaceKind::Browser]
-        } else {
-            &[SurfaceKind::Page, SurfaceKind::Browser]
-        };
-        let mut methods = vec![MethodOffer {
-            method: "card",
-            surfaces: ctx.narrow(all),
-            settles: "instant",
-            recurring: true,
-        }];
-        if ctx.sepa() {
-            methods.push(MethodOffer {
-                method: "sepa_debit",
-                surfaces: ctx.narrow(all),
-                settles: "days",
-                recurring: true,
-            });
+    fn routes_of(&self) -> Option<&'static str> {
+        Some("stripe")
+    }
+
+    fn local_origin(&self) -> Option<String> {
+        // a local stand-in's pages are on its own loopback host (the port is the app's to match)
+        self.id
+            .starts_with("fake-")
+            .then(|| super::host_of(&self.api).split(':').next().unwrap_or("").to_string())
+    }
+
+    fn fields_page(&self) -> Option<&str> {
+        self.fields_page.as_deref()
+    }
+
+    fn can_show(&self, surface: SurfaceKind) -> bool {
+        match surface {
+            // the Payment Element on a Checkout Session needs a page to live in
+            SurfaceKind::Fields => self.fields_page.is_some(),
+            SurfaceKind::Page | SurfaceKind::Browser => true,
+            SurfaceKind::Iban | SurfaceKind::Sheet => false,
         }
-        // PayPal never in a webview (its own rule): the system browser, prepaid periods first
-        if ctx.currency.eq_ignore_ascii_case("EUR") && !ctx.recurring {
-            methods.push(MethodOffer {
-                method: "paypal",
-                surfaces: ctx.narrow(&[SurfaceKind::Browser]),
-                settles: "instant",
-                recurring: false,
-            });
-        }
-        methods.retain(|m| !m.surfaces.is_empty() && (m.recurring || !ctx.recurring));
-        if methods.is_empty() {
-            return None;
-        }
-        let origins = if self.id.starts_with("fake-") {
-            vec![super::host_of(&self.api).split(':').next().unwrap_or("").to_string()]
-        } else {
-            ORIGINS.iter().map(|o| o.to_string()).collect()
-        };
-        Some(ProviderOffer {
-            provider: self.id,
-            kind: "processor",
-            origins,
-            fields_page: self.fields_page.clone(),
-            methods,
-        })
     }
 
     fn create_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {

@@ -16,6 +16,7 @@
 
 pub mod fake;
 pub mod gocardless;
+pub mod offer;
 pub mod routes;
 pub mod stripe;
 
@@ -44,21 +45,8 @@ pub const USER_AGENT: &str = "azlin-token";
 /// The longest provider reference, error code or object id an adapter keeps from a body.
 pub const MAX_ID_LEN: usize = 64;
 
-/// The countries SEPA Direct Debit reaches (the SEPA scheme's members), where the debit is offered.
-pub const SEPA_COUNTRIES: [&str; 36] = [
-    "AT", "BE", "BG", "CY", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GR", "HR", "HU", "IE", "IT",
-    "LT", "LU", "LV", "MT", "NL", "PL", "PT", "RO", "SE", "SI", "SK", "IS", "LI", "NO", "CH", "GB",
-    "MC", "SM", "VA", "AD",
-];
-
-/// The provider methods (the app registry's names), and the ladder method each one is sold as.
-pub const METHODS: [(&str, &str); 3] = [("card", "card"), ("sepa_debit", "sepa"), ("paypal", "card")];
-
-/// The price ladder's method for a provider `method` (`sepa_debit` is the ladder's `sepa`); none
-/// for a method no adapter takes.
-pub fn ladder_method(method: &str) -> Option<&'static str> {
-    METHODS.iter().find(|(m, _)| *m == method).map(|(_, l)| *l)
-}
+pub use azul_pay_methods::{Amount, Registry};
+pub use offer::{ladder_method, offers};
 
 /// What the adapters need to be shared: across the native server's tasks, not in the Worker.
 #[cfg(not(target_family = "wasm"))]
@@ -108,6 +96,10 @@ pub struct Secrets {
     pub fields_page: Option<String>,
     /// Stripe test mode: each recurring checkout gets a test clock, so renewals can be run ahead.
     pub test_clocks: bool,
+    /// The registry methods the operator activated at this provider (`PROVIDER_<ID>_METHODS`, a
+    /// comma list); empty: every generally available route the registry has for it. A provider
+    /// takes only the methods switched on in its dashboard, so a live account lists them.
+    pub methods: Vec<String>,
 }
 
 impl std::fmt::Debug for Secrets {
@@ -121,6 +113,7 @@ impl std::fmt::Debug for Secrets {
             .field("api_base", &self.api_base)
             .field("fields_page", &self.fields_page)
             .field("test_clocks", &self.test_clocks)
+            .field("methods", &self.methods)
             .finish()
     }
 }
@@ -177,6 +170,9 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
         let fields_page = set(&name("FIELDS_PAGE"));
         let clocks = set(&name("TEST_CLOCKS"));
         let test_clocks = clocks.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let methods = set(&name("METHODS"))
+            .map(|v| v.split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect())
+            .unwrap_or_default();
         out.push(Secrets {
             id,
             mode,
@@ -186,6 +182,7 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             api_base,
             fields_page,
             test_clocks,
+            methods,
         });
     }
     Ok(out)
@@ -303,6 +300,19 @@ impl SurfaceKind {
 
     pub fn parse(name: &str) -> Option<SurfaceKind> {
         SurfaceKind::ALL.into_iter().find(|k| k.name() == name)
+    }
+}
+
+impl From<azul_pay_methods::Surface> for SurfaceKind {
+    fn from(s: azul_pay_methods::Surface) -> SurfaceKind {
+        use azul_pay_methods::Surface as S;
+        match s {
+            S::Sheet => SurfaceKind::Sheet,
+            S::Iban => SurfaceKind::Iban,
+            S::Fields => SurfaceKind::Fields,
+            S::Page => SurfaceKind::Page,
+            S::Browser => SurfaceKind::Browser,
+        }
     }
 }
 
@@ -427,13 +437,37 @@ pub struct ProviderOffer {
     pub methods: Vec<MethodOffer>,
 }
 
+/// One method of a provider's offer: a route of the registry the server can sell now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MethodOffer {
-    pub method: &'static str,
+    /// The registry's method id (the pill).
+    pub method: String,
+    /// The provider's own id for it, which its session names (`payment_method_types`).
+    pub provider_type: String,
+    /// Where the app may show it, best first, already narrowed to the app and the adapter.
     pub surfaces: Vec<SurfaceKind>,
-    /// `instant` or `days` (a SEPA debit settles in days).
+    /// `instant` or `days`: whether the app waits for the outcome or checks back later.
     pub settles: &'static str,
+    /// Whether it charges later periods without the payer.
     pub recurring: bool,
+    /// What the payer does (`fields`, `redirect`, `qr`, `code`, `push`, `voucher`, `debit`,
+    /// `transfer`): the popover's waiting text follows it.
+    pub flow: &'static str,
+    /// Where the payer finishes (`phone_qr`, `bank_login`, ...).
+    pub handoff: &'static str,
+    /// Its place in the payer country's order of use (0 = most used): the pill order.
+    pub rank: usize,
+    /// What the session charges; none when the request named no tier.
+    pub charge: Option<Amount>,
+    /// The currency the payer sees when the provider converts the charge (a one-off BLIK of a
+    /// euro price is paid in zloty); none when the charge is paid as it is.
+    pub presented_in: Option<String>,
+    /// How long its code, QR or voucher lives (0 = not applicable): the popover counts it down.
+    pub expires_minutes: i64,
+    /// `low`, `medium`, `high` or `unknown`: the fee's share of the price.
+    pub fee_level: &'static str,
+    /// The cheapest route of this method among all the offers (the "via ..." default).
+    pub preferred: bool,
 }
 
 impl ProviderOffer {
@@ -443,8 +477,19 @@ impl ProviderOffer {
             .iter()
             .map(|m| {
                 let surfaces: Vec<&str> = m.surfaces.iter().map(|s| s.name()).collect();
-                json!({"method": m.method, "surfaces": surfaces, "settles": m.settles,
-                       "recurring": m.recurring})
+                let mut j = json!({"method": m.method, "provider_type": m.provider_type,
+                                   "surfaces": surfaces, "settles": m.settles, "recurring": m.recurring,
+                                   "flow": m.flow, "handoff": m.handoff, "rank": m.rank,
+                                   "expires_minutes": m.expires_minutes, "fee_level": m.fee_level,
+                                   "preferred": m.preferred});
+                if let Some(c) = &m.charge {
+                    j["amount_cents"] = json!(c.minor);
+                    j["currency"] = json!(c.currency);
+                }
+                if let Some(p) = &m.presented_in {
+                    j["presented_in"] = json!(p);
+                }
+                j
             })
             .collect();
         let mut v = json!({"provider": self.provider, "kind": self.kind, "origins": self.origins,
@@ -457,12 +502,21 @@ impl ProviderOffer {
 }
 
 /// What an offer is asked for.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OfferCtx<'a> {
-    /// The VAT country (two letters).
+    /// The payer's (VAT) country, two letters.
     pub country: &'a str,
+    /// The currency the checkout charges in: the price ladder's.
     pub currency: &'a str,
+    /// A monthly plan the provider charges until it is cancelled.
     pub recurring: bool,
+    /// The months paid at once (1 for a monthly plan).
+    pub months: i64,
+    /// What the checkout costs, in `currency`; none when the request named no tier, and then
+    /// neither fees nor amount limits are checked.
+    pub price: Option<Amount>,
+    /// The price ladder's methods the tier is sold with (`sepa`, `card`, ...); empty: every one.
+    pub ladder_methods: &'a [String],
     /// The surfaces the app can show; empty: every one.
     pub surfaces: &'a [SurfaceKind],
 }
@@ -475,10 +529,6 @@ impl OfferCtx<'_> {
             .copied()
             .filter(|s| self.surfaces.is_empty() || self.surfaces.contains(s))
             .collect()
-    }
-
-    pub fn sepa(&self) -> bool {
-        self.currency.eq_ignore_ascii_case("EUR") && SEPA_COUNTRIES.contains(&self.country)
     }
 }
 
@@ -634,8 +684,25 @@ impl AdapterError {
 pub trait ProviderAdapter: Shared {
     /// The app registry's id of this provider.
     fn id(&self) -> &'static str;
-    /// What this provider offers for this country, currency and kind of plan (the pills).
-    fn offer(&self, ctx: &OfferCtx<'_>) -> Option<ProviderOffer>;
+    /// Whose routes in the payment methods registry this adapter sells: the real provider's id
+    /// (a local stand-in sells the routes of the provider it stands in for); none for an adapter
+    /// that is not offered as a pill (the dev provider of the v1 page).
+    fn routes_of(&self) -> Option<&'static str> {
+        None
+    }
+    /// The host its pages are on when that is not the registry's (a local stand-in on loopback).
+    fn local_origin(&self) -> Option<String> {
+        None
+    }
+    /// The page the popover's webview loads to show this provider's fields, if it has one.
+    fn fields_page(&self) -> Option<&str> {
+        None
+    }
+    /// Whether the adapter can make a session for `surface`: the registry says where a method
+    /// may be shown, the adapter what it can build.
+    fn can_show(&self, surface: SurfaceKind) -> bool {
+        matches!(surface, SurfaceKind::Page | SurfaceKind::Browser)
+    }
     /// One provider session for one checkout, created once per `provider_ref` (the provider's
     /// idempotency key).
     fn create_session<'a>(
@@ -704,6 +771,8 @@ pub struct Provider {
 #[derive(Default)]
 pub struct Providers {
     pub list: Vec<Provider>,
+    /// The payment methods registry the offers are read from, checked when the server starts.
+    pub registry: Registry,
     /// Where the return pages and the fields pages live (`https://pay.azlin.io`; the token
     /// server's own address in the local stack). No trailing slash.
     pub pay_base: String,
@@ -723,13 +792,19 @@ impl Providers {
     /// The adapters for `keys`, after [`check_keys`]; `dev`: the server is at a loopback address.
     pub fn build(keys: Vec<Secrets>, dev: bool, pay_base: &str) -> Result<Providers, String> {
         check_keys(&keys, dev)?;
+        let registry = Registry::builtin().map_err(|e| e.to_string())?;
         let pay_base = pay_base.trim().trim_end_matches('/').to_string();
         let mut list = Vec::new();
         for k in keys {
             let adapter = adapter_for(&k)?;
+            activated_ok(&registry, &k, adapter.routes_of())?;
             list.push(Provider { keys: k, adapter });
         }
-        Ok(Providers { list, pay_base })
+        Ok(Providers {
+            list,
+            registry,
+            pay_base,
+        })
     }
 
     pub fn get(&self, id: &str) -> Option<&Provider> {
@@ -750,6 +825,19 @@ impl Providers {
             format!("{base}/return/pending"),
         )
     }
+}
+
+/// Every method an operator activated must be one the registry has for the provider: a typo
+/// would otherwise switch a method off without a word.
+fn activated_ok(registry: &Registry, k: &Secrets, routes_of: Option<&str>) -> Result<(), String> {
+    for m in &k.methods {
+        let carried = routes_of.is_some_and(|p| registry.routes_of(m).any(|r| r.provider == p));
+        if !carried {
+            let var = format!("PROVIDER_{}_METHODS", env_name(&k.id));
+            return Err(format!("{}: {var} names {m}, a method the payment methods registry has no route of for it", k.id));
+        }
+    }
+    Ok(())
 }
 
 /// `scheme://host[:port]` of `url`.

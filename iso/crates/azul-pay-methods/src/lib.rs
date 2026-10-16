@@ -28,8 +28,8 @@ pub const DATA: &str = include_str!("../data/methods.toml");
 /// The format this parser reads; the table's `format` must match it.
 pub const FORMAT: i64 = 1;
 
-/// The whole registry, checked.
-#[derive(Debug, Clone, Deserialize)]
+/// The whole registry, checked. The default is an empty registry, which offers nothing.
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Registry {
     /// Must be [`FORMAT`]: a table in a newer format is refused rather than half understood.
     pub format: i64,
@@ -252,6 +252,22 @@ pub enum Flow {
     Transfer,
 }
 
+impl Flow {
+    /// The table's name for it, which apps and the token server's answers use too.
+    pub fn name(self) -> &'static str {
+        match self {
+            Flow::Fields => "fields",
+            Flow::Redirect => "redirect",
+            Flow::Qr => "qr",
+            Flow::Code => "code",
+            Flow::Push => "push",
+            Flow::Voucher => "voucher",
+            Flow::Debit => "debit",
+            Flow::Transfer => "transfer",
+        }
+    }
+}
+
 /// Where the payer finishes the payment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,6 +282,22 @@ pub enum Handoff {
     ProviderLogin,
     StoreCash,
     BankTransfer,
+}
+
+impl Handoff {
+    /// The table's name for it, which apps and the token server's answers use too.
+    pub fn name(self) -> &'static str {
+        match self {
+            Handoff::OnPage => "none",
+            Handoff::PhoneQr => "phone_qr",
+            Handoff::PhonePush => "phone_push",
+            Handoff::BankApp => "bank_app",
+            Handoff::BankLogin => "bank_login",
+            Handoff::ProviderLogin => "provider_login",
+            Handoff::StoreCash => "store_cash",
+            Handoff::BankTransfer => "bank_transfer",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

@@ -6,9 +6,8 @@
 use serde::Deserialize;
 
 use super::{
-    clean_id, AdapterError, BoxFut, Checkout, Http, OfferCtx, Outcome, OutcomeKind,
-    ProviderAdapter, ProviderEvent, ProviderOffer, Reversal, Secrets, Session, SessionRequest,
-    Verified, WebhookError,
+    clean_id, AdapterError, BoxFut, Checkout, Http, Outcome, OutcomeKind, ProviderAdapter,
+    ProviderEvent, Reversal, Secrets, Session, SessionRequest, Verified, WebhookError,
 };
 use crate::payments::{webhook_event_time, webhook_signature_ok, SIGNATURE_HEADER};
 use crate::Request;
@@ -43,9 +42,6 @@ impl ProviderAdapter for Fake {
     }
 
     /// Not among the offers: the apps pay it on the v1 page.
-    fn offer(&self, _ctx: &OfferCtx<'_>) -> Option<ProviderOffer> {
-        None
-    }
 
     fn create_session<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async { Err(AdapterError::Unsupported("the dev provider's page is the checkout's pay_url")) })

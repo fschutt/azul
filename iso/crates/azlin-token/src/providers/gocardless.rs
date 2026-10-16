@@ -18,9 +18,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    call, clean_id, clean_ref, ids, AdapterError, BoxFut, Call, Checkout, Http, MethodOffer,
-    OfferCtx, Outcome, OutcomeKind, ProviderAdapter, ProviderEvent, ProviderOffer, RefMeta,
-    Reversal, Secrets, Session, SessionRequest, Surface, SurfaceKind, Verified, WebhookError,
+    call, clean_id, clean_ref, ids, AdapterError, BoxFut, Call, Checkout, Http, Outcome,
+    OutcomeKind, ProviderAdapter, ProviderEvent, RefMeta, Reversal, Secrets, Session,
+    SessionRequest, Surface, SurfaceKind, Verified, WebhookError,
 };
 use crate::Request;
 
@@ -323,33 +323,15 @@ impl ProviderAdapter for GoCardless {
         498
     }
 
-    fn offer(&self, ctx: &OfferCtx<'_>) -> Option<ProviderOffer> {
-        if !ctx.sepa() {
-            return None;
-        }
-        let surfaces = ctx.narrow(&[SurfaceKind::Page, SurfaceKind::Browser]);
-        if surfaces.is_empty() {
-            return None;
-        }
-        let origins = if self.id.starts_with("fake-") {
-            vec![super::host_of(&self.api).split(':').next().unwrap_or("").to_string()]
-        } else if self.api == SANDBOX_API {
-            vec!["pay-sandbox.gocardless.com".to_string()]
-        } else {
-            vec!["pay.gocardless.com".to_string()]
-        };
-        Some(ProviderOffer {
-            provider: self.id,
-            kind: "processor",
-            origins,
-            fields_page: None,
-            methods: vec![MethodOffer {
-                method: "sepa_debit",
-                surfaces,
-                settles: "days",
-                recurring: true,
-            }],
-        })
+    fn routes_of(&self) -> Option<&'static str> {
+        Some("gocardless")
+    }
+
+    fn local_origin(&self) -> Option<String> {
+        // a local stand-in's flow pages are on its own loopback host
+        self.id
+            .starts_with("fake-")
+            .then(|| super::host_of(&self.api).split(':').next().unwrap_or("").to_string())
     }
 
     fn create_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {

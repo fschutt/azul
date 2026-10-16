@@ -15,8 +15,8 @@ use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt};
 use serde_json::{json, Value};
 
 use super::{
-    AdapterError, Checkout, OfferCtx, Outcome, OutcomeKind, Provider, SessionRequest, SurfaceKind,
-    WebhookError,
+    offers, AdapterError, Amount, Checkout, MethodOffer, OfferCtx, Outcome, OutcomeKind, Provider,
+    SessionRequest, SurfaceKind, WebhookError,
 };
 use crate::{db_err, log_err, payments, ApiResult, Request, Response, Service};
 
@@ -140,46 +140,53 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         .query_param("recurring")
         .is_some_and(|v| v == "1" || v == "true");
     let surfaces = surfaces_of(req.query_param("surfaces"));
+    // the price first: each method's amount limits and fee are checked against it
+    let mut priced: Option<(Amount, Vec<String>)> = None;
+    if !tier.is_empty() {
+        let view = crate::tiers::view(svc, now).await;
+        priced = view.active(now).and_then(|l| {
+            let t = l.tier(&tier)?;
+            Some((Amount::new(&l.currency, t.amount_cents(&l.currency, months)?), t.methods.clone()))
+        });
+    }
+    let ladder_methods = priced.as_ref().map(|(_, m)| m.clone()).unwrap_or_default();
+    let price = priced.map(|(a, _)| a);
+    // a checkout charges the ladder's currency; without a tier the app's guess stands in
+    let charged = price.as_ref().map_or(currency, |a| a.currency.clone());
     let ctx = OfferCtx {
         country: &country,
-        currency: &currency,
+        currency: &charged,
         recurring,
+        months,
+        price: price.clone(),
+        ladder_methods: &ladder_methods,
         surfaces: &surfaces,
     };
-    let mut offers: Vec<Value> = Vec::new();
-    for p in &svc.providers.list {
-        if let Some(o) = p.adapter.offer(&ctx) {
-            let mut j = o.to_json();
-            // SEPA Direct Debit is the default way to pay
-            j["default"] = json!(p.keys.id.ends_with("gocardless"));
-            j["return"] = returns_json(svc);
-            offers.push(j);
-        }
+    let mut list: Vec<Value> = Vec::new();
+    for o in offers(&svc.providers, &ctx) {
+        let mut j = o.to_json();
+        // SEPA Direct Debit is the default way to pay
+        j["default"] = json!(o.provider.ends_with("gocardless"));
+        j["return"] = returns_json(svc);
+        list.push(j);
     }
     // cash by post where this server takes it (CONTRACT cash v1): a slip on paper, no pages
     if svc.config().cash.is_some() {
-        offers.push(json!({"provider": crate::cash::METHOD, "kind": "processor", "default": false,
-                           "methods": [{"method": crate::cash::METHOD, "surfaces": ["paper"],
-                                        "settles": "post", "recurring": false}]}));
+        list.push(json!({"provider": crate::cash::METHOD, "kind": "processor", "default": false,
+                         "methods": [{"method": crate::cash::METHOD, "surfaces": ["paper"],
+                                      "settles": "post", "recurring": false}]}));
     }
-    if !offers.iter().any(|o| o["default"] == true) {
-        if let Some(first) = offers.first_mut() {
+    if !list.iter().any(|o| o["default"] == true) {
+        if let Some(first) = list.first_mut() {
             first["default"] = json!(true);
         }
     }
-    let mut out = json!({"offers": offers, "legal": crate::tiers::legal()});
-    if !tier.is_empty() {
-        let view = crate::tiers::view(svc, now).await;
-        let amount = view.active(now).and_then(|l| {
-            let t = l.tier(&tier)?;
-            Some((t.amount_cents(&l.currency, months)?, l.currency.clone()))
-        });
-        if let Some((amount, currency)) = amount {
-            let rate = payments::vat_rate(Some(country.as_str()));
-            let vat = (amount * rate + (1000 + rate) / 2) / (1000 + rate);
-            out["price"] = json!({"amount_cents": amount, "currency": currency,
-                                  "vat_rate_permille": rate, "vat_cents": vat, "vat_included": true});
-        }
+    let mut out = json!({"offers": list, "legal": crate::tiers::legal()});
+    if let Some(amount) = price {
+        let rate = payments::vat_rate(Some(country.as_str()));
+        let vat = (amount.minor * rate + (1000 + rate) / 2) / (1000 + rate);
+        out["price"] = json!({"amount_cents": amount.minor, "currency": amount.currency,
+                              "vat_rate_permille": rate, "vat_cents": vat, "vat_included": true});
     }
     Ok(Response::json(200, out))
 }
@@ -188,9 +195,13 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
 #[derive(Debug, Clone)]
 pub(crate) struct Choice {
     pub provider: String,
-    /// The provider method (`card`, `sepa_debit`, `paypal`).
-    pub method: &'static str,
-    /// The price ladder's method it is sold as (`sepa_debit` is `sepa`).
+    /// The registry's method id (`card`, `sepa_debit`, `blik`, ...).
+    pub method: String,
+    /// The provider's own id for it, which the session names.
+    pub provider_type: String,
+    /// The provider converts the euro charge into the payer's currency (a one-off BLIK).
+    pub convert: bool,
+    /// The price ladder's method it is sold as (a debit is `sepa`).
     pub ladder_method: &'static str,
     pub surface: SurfaceKind,
     pub recurring: bool,
@@ -211,12 +222,8 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value) -> Result<Opti
         .get(provider)
         .ok_or_else(|| Response::error(400, "bad_provider", "this token server offers no such provider"))?;
     let wanted = body.get("method").and_then(Value::as_str).unwrap_or("");
-    let (method, ladder_method) = super::METHODS
-        .iter()
-        .find(|(m, _)| *m == wanted)
-        .copied()
-        .ok_or_else(|| Response::error(400, "bad_method", "unknown payment method"))?;
     let recurring = body.get("recurring").and_then(Value::as_bool).unwrap_or(false);
+    let months = body.get("months").and_then(Value::as_i64).unwrap_or(1);
     let country = body
         .get("vat_country")
         .or_else(|| body.get("country"))
@@ -224,21 +231,22 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value) -> Result<Opti
         .map(|c| c.trim().to_ascii_uppercase())
         .filter(|c| c.len() == 2)
         .unwrap_or_else(|| "DE".into());
+    // the ladders are signed in euros (PRICES23); the price itself is checked by the checkout
     let ctx = OfferCtx {
         country: &country,
         currency: "EUR",
         recurring,
-        surfaces: &[],
+        months,
+        ..OfferCtx::default()
     };
-    let offered = p
-        .adapter
-        .offer(&ctx)
-        .and_then(|o| o.methods.into_iter().find(|m| m.method == method))
-        .ok_or_else(|| Response::error(400, "bad_method", format!("{provider} takes no {method} here")))?;
+    let offered = offered(svc, p, wanted, &ctx)
+        .ok_or_else(|| Response::error(400, "bad_method", format!("{provider} takes no {wanted} here")))?;
+    let ladder_method = super::ladder_method(&svc.providers.registry, &offered.method)
+        .ok_or_else(|| Response::error(400, "bad_method", "unknown payment method"))?;
     let surface = match body.get("surface").and_then(Value::as_str) {
         Some(name) => SurfaceKind::parse(name)
             .filter(|s| offered.surfaces.contains(s))
-            .ok_or_else(|| Response::error(400, "surface_unavailable", format!("{provider} cannot show {name} for {method}")))?,
+            .ok_or_else(|| Response::error(400, "surface_unavailable", format!("{provider} cannot show {name} for {wanted}")))?,
         None => *offered
             .surfaces
             .first()
@@ -250,11 +258,21 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value) -> Result<Opti
     }
     Ok(Some(Choice {
         provider: p.keys.id.clone(),
-        method,
+        convert: offered.presented_in.is_some(),
+        method: offered.method,
+        provider_type: offered.provider_type,
         ladder_method,
         surface,
         recurring,
     }))
+}
+
+/// Provider `p`'s offer of `method` for `ctx`, the same one the options route shows.
+fn offered<H: HttpPost>(svc: &Service<H>, p: &Provider, method: &str, ctx: &OfferCtx<'_>) -> Option<MethodOffer> {
+    offers(&svc.providers, ctx)
+        .into_iter()
+        .find(|o| o.provider == p.keys.id)
+        .and_then(|o| o.methods.into_iter().find(|m| m.method == method))
 }
 
 /// What the payer sees on the provider's page: the tier and the period, nothing of the checkout.
@@ -352,7 +370,7 @@ pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice
     let desc = description(priced.tier, priced.months, choice.recurring);
     let req = SessionRequest {
         provider_ref,
-        method: choice.method,
+        method: &choice.method,
         surface: choice.surface,
         amount_cents: priced.amount_cents,
         currency: priced.currency,
@@ -419,15 +437,11 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
         country: &country,
         currency: &c.currency,
         recurring: c.recurring,
-        surfaces: &[],
+        months: c.months,
+        ..OfferCtx::default()
     };
     let kind = SurfaceKind::parse(&name)
-        .filter(|k| {
-            p.adapter
-                .offer(&ctx)
-                .and_then(|o| o.methods.into_iter().find(|m| m.method == method))
-                .is_some_and(|m| m.surfaces.contains(k))
-        })
+        .filter(|k| offered(svc, p, &method, &ctx).is_some_and(|m| m.surfaces.contains(k)))
         .ok_or_else(|| Response::error(409, "surface_unavailable", format!("no {name} for this checkout")))?;
     let provider_ref = c.provider_ref.clone().unwrap_or_default();
     let (success, cancel, _) = svc.providers.returns();
