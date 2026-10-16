@@ -742,7 +742,7 @@ fn a_gocardless_session_is_a_billing_request_with_its_flow() {
             "authorisation_url": "https://pay-sandbox.gocardless.com/billing/static/flow?id=BRF1",
             "expires_at": azlin_proto::time::rfc3339(T + 7 * 86_400)}})),
     ]);
-    let req = session_request("sepa_debit", SurfaceKind::Page, false);
+    let req = gc_request(SurfaceKind::Page, false);
     let s = ready(gc().create_session(&http, &gocardless_keys(), &req)).expect("a session");
     assert_eq!(s.session_id, "BRQ1");
     assert_eq!(
@@ -778,7 +778,7 @@ fn a_recurring_gocardless_subscription_starts_after_the_free_month() {
         (201, json!({"billing_requests": {"id": "BRQ2"}})),
         (201, json!({"billing_request_flows": {"id": "BRF2", "authorisation_url": "https://pay-sandbox.gocardless.com/f"}})),
     ]);
-    let req = session_request("sepa_debit", SurfaceKind::Browser, true);
+    let req = gc_request(SurfaceKind::Browser, true);
     ready(gc().create_session(&http, &gocardless_keys(), &req)).expect("a session");
     let br = &http.seen()[0].json()["billing_requests"];
     assert_eq!(br["subscription_request"]["interval_unit"], "monthly");
@@ -796,7 +796,7 @@ fn a_repeated_gocardless_create_reads_the_billing_request_the_first_one_made() {
         (200, json!({"billing_requests": {"id": "BRQ1", "status": "pending"}})),
         (201, json!({"billing_request_flows": {"id": "BRF1", "authorisation_url": "https://pay-sandbox.gocardless.com/f"}})),
     ]);
-    let req = session_request("sepa_debit", SurfaceKind::Page, false);
+    let req = gc_request(SurfaceKind::Page, false);
     let s = ready(gc().create_session(&http, &gocardless_keys(), &req)).expect("a session");
     assert_eq!(s.session_id, "BRQ1");
     let sent = http.seen();
@@ -926,4 +926,31 @@ fn a_method_type_that_is_no_stripe_id_is_refused_before_a_request() {
     let err = ready(stripe().create_session(&http, &stripe_keys(), &local_request("card", "card&mode=setup", false))).expect_err("refused");
     assert!(matches!(err, crate::providers::AdapterError::Unsupported(_)), "{err}");
     assert!(http.seen().is_empty());
+}
+
+/// A GoCardless session request: SEPA Direct Debit is the `sepa_core` scheme at GoCardless.
+fn gc_request(surface: SurfaceKind, recurring: bool) -> SessionRequest<'static> {
+    SessionRequest {
+        provider_type: "sepa_core",
+        ..session_request("sepa_debit", surface, recurring)
+    }
+}
+
+#[test]
+fn a_gocardless_billing_request_names_the_route_s_scheme_and_currency() {
+    let http = Recorder::answering(vec![
+        (201, json!({"billing_requests": {"id": "BRQ1", "status": "pending"}})),
+        (201, json!({"billing_request_flows": {"id": "BRF1", "authorisation_url": "https://pay-sandbox.gocardless.com/billing/static/flow?id=BRF1"}})),
+    ]);
+    let req = SessionRequest {
+        method: "bacs_debit",
+        provider_type: "bacs",
+        currency: "GBP",
+        ..session_request("bacs_debit", SurfaceKind::Page, false)
+    };
+    ready(gc().create_session(&http, &gocardless_keys(), &req)).expect("a session");
+    let body = http.seen()[0].json();
+    assert_eq!(body["billing_requests"]["mandate_request"]["scheme"], "bacs");
+    assert_eq!(body["billing_requests"]["mandate_request"]["currency"], "GBP");
+    assert_eq!(body["billing_requests"]["subscription_request"]["currency"], "GBP");
 }

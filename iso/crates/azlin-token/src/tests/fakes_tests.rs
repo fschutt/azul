@@ -376,7 +376,7 @@ fn through_flow(local: &Local, url: &str, iban: &str) {
 #[test]
 fn the_sandbox_gocardless_flow_mandates_and_debits_on_the_timeline() {
     let local = Local::new();
-    let s = ready(gc().create_session(&local, &gc_keys(), &request("sepa_debit", SurfaceKind::Page, false))).expect("a session");
+    let s = ready(gc().create_session(&local, &gc_keys(), &gc_request(SurfaceKind::Page, false))).expect("a session");
     assert!(s.session_id.starts_with("BRQ"), "{}", s.session_id);
     let url = hosted(&s);
     let (status, page) = local.call("GET", url.strip_prefix(BASE).expect("on the sandbox"), "", b"");
@@ -406,8 +406,8 @@ fn the_sandbox_gocardless_flow_mandates_and_debits_on_the_timeline() {
 #[test]
 fn a_repeated_gocardless_create_gets_the_conflict_and_the_adapter_reads_the_first() {
     let local = Local::new();
-    let a = ready(gc().create_session(&local, &gc_keys(), &request("sepa_debit", SurfaceKind::Page, false))).expect("made");
-    let b = ready(gc().create_session(&local, &gc_keys(), &request("sepa_debit", SurfaceKind::Browser, false))).expect("read back");
+    let a = ready(gc().create_session(&local, &gc_keys(), &gc_request(SurfaceKind::Page, false))).expect("made");
+    let b = ready(gc().create_session(&local, &gc_keys(), &gc_request(SurfaceKind::Browser, false))).expect("read back");
     assert_eq!(a.session_id, b.session_id);
 }
 
@@ -415,14 +415,14 @@ fn a_repeated_gocardless_create_gets_the_conflict_and_the_adapter_reads_the_firs
 fn a_returned_gocardless_debit_fails_and_a_recurring_plan_debits_each_month() {
     let local = Local::new();
     local.switch("return_next_debit");
-    let s = ready(gc().create_session(&local, &gc_keys(), &request("sepa_debit", SurfaceKind::Page, false))).expect("a session");
+    let s = ready(gc().create_session(&local, &gc_keys(), &gc_request(SurfaceKind::Page, false))).expect("a session");
     through_flow(&local, &hosted(&s), "DE89370400440532013000");
     local.at(T + 30);
     let events = received(&gc(), &gc_keys(), &local.due(), T + 30);
     assert!(events.iter().any(|(_, o)| matches!(o, Some(OutcomeKind::Failed { .. }))), "{events:?}");
     let r = SessionRequest {
         provider_ref: "pr_recurringrecurringrecurr",
-        ..request("sepa_debit", SurfaceKind::Page, true)
+        ..gc_request(SurfaceKind::Page, true)
     };
     let s = ready(gc().create_session(&local, &gc_keys(), &r)).expect("a session");
     through_flow(&local, &hosted(&s), "DE89370400440532013000");
@@ -539,4 +539,32 @@ fn wechat_pay_through_the_adapter_names_its_web_client() {
     let local = Local::new();
     let s = ready(stripe().create_session(&local, &stripe_keys(), &local_request("wechat_pay", "wechat_pay", false)));
     assert!(s.is_ok(), "the sandbox refuses WeChat Pay without its client, as Stripe does: {s:?}");
+}
+
+/// A GoCardless session request: SEPA Direct Debit is the `sepa_core` scheme at GoCardless.
+fn gc_request(surface: SurfaceKind, recurring: bool) -> SessionRequest<'static> {
+    SessionRequest {
+        provider_type: "sepa_core",
+        ..request("sepa_debit", surface, recurring)
+    }
+}
+
+#[test]
+fn a_bacs_mandate_in_the_sandbox_takes_gocardless_s_documented_test_account() {
+    let local = Local::new();
+    let req = SessionRequest {
+        method: "bacs_debit",
+        provider_type: "bacs",
+        currency: "GBP",
+        ..request("bacs_debit", SurfaceKind::Page, false)
+    };
+    let s = ready(gc().create_session(&local, &gc_keys(), &req)).expect("a session");
+    let url = hosted(&s);
+    let (status, mandate) = local.submit(&url, &[("sort_code_account", "200000 55779911")]);
+    assert_eq!(status, 200, "{mandate}");
+    local.submit(&format!("{url}/mandate"), &[]);
+    let (status, _) = local.submit(&format!("{url}/bank"), &[("decision", "confirm")]);
+    assert_eq!(status, 303);
+    let events = received(&gc(), &gc_keys(), &local.due(), T);
+    assert!(events.iter().any(|(_, o)| *o == Some(OutcomeKind::Authorized)), "{events:?}");
 }

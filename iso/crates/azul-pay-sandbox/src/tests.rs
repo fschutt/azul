@@ -543,18 +543,26 @@ fn an_open_session_expires_and_a_paid_one_does_not() {
 
 /// A Billing Request with its flow, as an app's backend makes it: the flow page's path.
 fn gocardless_flow(c: &mut Core) -> String {
+    gocardless_scheme_flow(c, "sepa_core", "EUR").expect("a SEPA billing request")
+}
+
+/// A Billing Request with a mandate request of `scheme` in `currency` and its flow: the flow
+/// page's path, or the refusal's status and body.
+fn gocardless_scheme_flow(c: &mut Core, scheme: &str, currency: &str) -> Result<String, (u16, String)> {
     let token = format!("Bearer {}", Config::default().gocardless.secret_key);
     let headers = [("Authorization", token.as_str()), ("GoCardless-Version", "2015-07-06"), ("Content-Type", "application/json")];
     let br = json!({"billing_requests": {
-        "mandate_request": {"scheme": "sepa_core", "currency": "EUR", "metadata": {"provider_ref": REF}},
-        "subscription_request": {"amount": 5999, "currency": "EUR", "interval_unit": "monthly", "interval": 1,
+        "mandate_request": {"scheme": scheme, "currency": currency, "metadata": {"provider_ref": REF}},
+        "subscription_request": {"amount": 5999, "currency": currency, "interval_unit": "monthly", "interval": 1,
                                  "count": 1, "name": "Storage 1TB, 12 months", "metadata": {"provider_ref": REF}},
         "metadata": {"provider_ref": REF}}});
     let mut h: Vec<(&str, &str)> = headers.to_vec();
     let key = format!("{REF}/{}", c.state()["gocardless"]["billing_requests"].as_array().map_or(0, Vec::len));
     h.push(("Idempotency-Key", key.as_str()));
     let r = call(c, "POST", "/gocardless/billing_requests", &h, br.to_string().as_bytes(), T);
-    assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+    if r.status != 201 {
+        return Err((r.status, String::from_utf8_lossy(&r.body).into_owned()));
+    }
     let id = serde_json::from_slice::<Value>(&r.body).unwrap()["billing_requests"]["id"].as_str().unwrap().to_string();
     let flow = json!({"billing_request_flows": {"redirect_uri": "http://127.0.0.1:8081/return/ok",
                                                 "exit_uri": "http://127.0.0.1:8081/return/cancel",
@@ -562,7 +570,7 @@ fn gocardless_flow(c: &mut Core) -> String {
     let r = call(c, "POST", "/gocardless/billing_request_flows", &headers, flow.to_string().as_bytes(), T);
     assert_eq!(r.status, 201);
     let url = serde_json::from_slice::<Value>(&r.body).unwrap()["billing_request_flows"]["authorisation_url"].as_str().unwrap().to_string();
-    url.strip_prefix(BASE).expect("on the sandbox").to_string()
+    Ok(url.strip_prefix(BASE).expect("on the sandbox").to_string())
 }
 
 fn gocardless_events(deliveries: &[Delivery]) -> Vec<Value> {
@@ -978,4 +986,41 @@ fn every_local_method_the_registry_documents_is_paid_by_its_documented_success()
         let events = pay_with_its_documented_success(&mut c, route, flow);
         assert!(events.contains(&"payment_intent.succeeded".to_string()), "{} ({flow:?}): {events:?}", route.method);
     }
+}
+
+#[test]
+fn the_gocardless_flow_takes_each_scheme_s_documented_test_account() {
+    let registry = azul_pay_methods::Registry::builtin().expect("the registry");
+    let mut c = core();
+    let mut seen = 0;
+    for route in registry.routes.iter().filter(|r| r.provider == "gocardless" && r.faked() && r.provider_type != "sepa_core") {
+        let currency = route.currencies[0].clone();
+        let flow = gocardless_scheme_flow(&mut c, &route.provider_type, &currency).unwrap_or_else(|e| panic!("{}: {e:?}", route.provider_type));
+        let page = String::from_utf8_lossy(&call(&mut c, "GET", &flow, &[], b"", T).body).into_owned();
+        let input = &route.test_inputs[0];
+        assert!(page.contains(&format!("name=\"{}\"", input.field)), "{}: {page}", route.provider_type);
+        assert!(!page.contains("name=\"iban\""), "{}: no IBAN outside SEPA", route.provider_type);
+        let (status, refused) = submit(&mut c, &flow, &[(input.field.as_str(), "000000 00000000")], T);
+        assert!(status == 200 && refused.contains("only accepts the documented test data"), "{}: {refused}", route.provider_type);
+        let (status, mandate) = submit(&mut c, &flow, &[(input.field.as_str(), input.value.as_str())], T);
+        assert_eq!(status, 200, "{}: {mandate}", route.provider_type);
+        assert!(mandate.contains("mandate"), "{}: {mandate}", route.provider_type);
+        submit(&mut c, &format!("{flow}/mandate"), &[], T);
+        let (status, back) = submit(&mut c, &format!("{flow}/bank"), &[("decision", "confirm")], T);
+        assert_eq!((status, back.as_str()), (303, "http://127.0.0.1:8081/return/ok"), "{}", route.provider_type);
+        let events = gocardless_events(&c.tick(T));
+        let fulfilled = events.iter().find(|e| e["resource_type"] == "billing_requests" && e["action"] == "fulfilled").expect("fulfilled");
+        assert_eq!(fulfilled["details"]["scheme"], route.provider_type.as_str(), "{fulfilled}");
+        seen += 1;
+    }
+    assert!(seen >= 6, "Bacs, Autogiro, Betalingsservice, BECS, BECS NZ, PAD, ACH: {seen}");
+}
+
+#[test]
+fn a_scheme_in_another_currency_or_without_test_data_is_refused() {
+    let mut c = core();
+    let (status, body) = gocardless_scheme_flow(&mut c, "bacs", "EUR").expect_err("Bacs is in pounds");
+    assert_eq!(status, 422, "{body}");
+    let (status, body) = gocardless_scheme_flow(&mut c, "faster_payments", "GBP").expect_err("no mandate scheme");
+    assert_eq!(status, 422, "{body}");
 }
