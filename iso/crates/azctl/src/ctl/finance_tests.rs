@@ -350,9 +350,10 @@ fn the_hetzner_servers_cost_their_products_price() {
     assert_eq!(lines[3].source, "hetzner-cloud");
     let mut cfg = FinanceConfig::default();
     cfg.costs.items[0].monthly_cents = 500;
+    cfg.costs.compliance_yearly_cents = 150_000;
     let doc = costs_doc(&cfg, Ok(lines));
     assert_eq!(doc.monthly_cents, 10_400 * 2 + 399 + 500);
-    assert_eq!(doc.compliance_yearly_cents, 200_000);
+    assert_eq!(doc.compliance_yearly_cents, 150_000);
     let offline = costs_doc(&cfg, Err("no Robot credentials".into()));
     assert_eq!(offline.monthly_cents, 500);
     assert_eq!(
@@ -395,7 +396,8 @@ fn legacy_ladder() -> azlin_proto::prices::Ladder {
 
 #[test]
 fn the_projection_takes_the_tier_mix_the_overrides_and_the_costs() {
-    let cfg = FinanceConfig::default();
+    let mut cfg = FinanceConfig::default();
+    cfg.costs.compliance_yearly_cents = 150_000;
     let ladder = legacy_ladder();
     let o = ProjectOverrides {
         months: Some(12),
@@ -409,7 +411,7 @@ fn the_projection_takes_the_tier_mix_the_overrides_and_the_costs() {
     assert_eq!(doc.assumptions.tiers.len(), 6);
     assert_eq!(doc.assumptions.route_monthly, Route::GocardlessSepa);
     assert_eq!(doc.costs.fixed_monthly_cents, 60_000);
-    assert_eq!(doc.costs.compliance_yearly_cents, 200_000);
+    assert_eq!(doc.costs.compliance_yearly_cents, 150_000);
     assert_eq!(doc.projection.rows.len(), 12);
     assert_eq!(doc.projection.mor.len(), 4);
     // a break-even per tier and period against every merchant of record
@@ -424,8 +426,8 @@ fn the_projection_takes_the_tier_mix_the_overrides_and_the_costs() {
             (t.as_str(), p.as_str(), m.as_str()) == KEY
         })
         .expect("1 TB monthly against Paddle");
-    // SEPA at GoCardless: 0.25 against Paddle's 0.75 on 4.99, EUR 2,000 a year
-    let want = money::div_round(200_000 * 499, 12 * 50) as Cents;
+    // SEPA at GoCardless: 0.25 against Paddle's 0.75 on 4.99, EUR 1,500 a year
+    let want = money::div_round(150_000 * 499, 12 * 50) as Cents;
     assert_eq!(paddle_1tb.monthly_cents, Some(want));
     let vat_default = project_doc(&cfg, &ProjectOverrides::default(), &ladder, 0, None);
     assert_eq!(vat_default.assumptions.vat_permille, 200);
@@ -526,4 +528,21 @@ fn periods_days_and_amounts_parse_as_the_commands_take_them() {
         euros_arg("7,50").is_err(),
         "a point, as azctl's other amounts"
     );
+}
+
+/// No tax advisor: AzCtl keeps the books and files every return itself, so the default costs
+/// list no advisor and doing the VAT ourselves costs nothing beyond them. An operator who buys a
+/// service enters it in finance.toml.
+#[test]
+fn the_default_costs_hold_no_tax_advisor() {
+    let c = CostConfig::default();
+    for item in &c.items {
+        let name = item.name.to_lowercase();
+        assert!(
+            !name.contains("advisor") && !name.contains("steuerberater"),
+            "{}",
+            item.name
+        );
+    }
+    assert_eq!(c.compliance_yearly_cents, 0);
 }
