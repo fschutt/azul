@@ -153,3 +153,15 @@ fn the_hourly_row_takes_its_values_from_the_reading() {
     assert!(none.healthy);
     assert_eq!(none.pending, None);
 }
+
+/// A local VM's data disks are a hypervisor's virtual disks: no firmware answers SMART, and no
+/// model is on the enterprise list. node.toml's `[dev] virtual_disks` has s3d judge them the way
+/// it judges process mode's directories (admitted as they are, burned in without self-tests, a
+/// fake reading where a test leaves one), though it runs under init. A server's disks are read
+/// from init's readings.
+#[test]
+fn a_local_vm_s_virtual_disks_are_judged_as_process_mode_directories() {
+    assert!(HealthFiles::choose(true, true).process_mode());
+    assert!(!HealthFiles::choose(true, false).process_mode());
+    assert!(HealthFiles::choose(false, false).process_mode());
+}
