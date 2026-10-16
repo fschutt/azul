@@ -646,3 +646,30 @@ fn form_encoding_round_trips() {
     let back = form_decode(&form_encode(&pairs));
     assert_eq!(back, vec![("metadata[provider_ref]".to_string(), "pr_x".to_string()), ("name".to_string(), "a b&c=ä".to_string())]);
 }
+
+#[test]
+fn the_sandbox_tells_a_backend_its_test_keys_and_api_addresses() {
+    let mut c = core();
+    let r = call(&mut c, "GET", "/_dev/keys", &[], b"", T);
+    assert_eq!(r.status, 200);
+    let keys: Value = serde_json::from_slice(&r.body).unwrap();
+    let stripe = &keys["providers"]["fake-stripe"];
+    assert_eq!(stripe["api"], format!("{BASE}/stripe"));
+    assert_eq!(stripe["secret_key"], Config::default().stripe.secret_key.as_str());
+    assert_eq!(stripe["webhook_secret"], Config::default().stripe.webhook_secret.as_str());
+    assert_eq!(stripe["publishable_key"], Config::default().stripe.publishable_key.as_str());
+    assert_eq!(stripe["fields_page"], format!("{BASE}/fields/fake-stripe/v1"));
+    let gc = &keys["providers"]["fake-gocardless"];
+    assert_eq!(gc["api"], format!("{BASE}/gocardless"));
+    assert_eq!(gc["secret_key"], Config::default().gocardless.secret_key.as_str());
+    assert_eq!(keys["webhook_url"], Config::default().webhook_url.as_str());
+    // a sandbox for one provider names that one only
+    let only = Config {
+        providers: vec![Kind::GoCardless],
+        ..Config::default()
+    };
+    let mut c = Core::new(&only, BASE).unwrap();
+    let r = call(&mut c, "GET", "/_dev/keys", &[], b"", T);
+    let keys: Value = serde_json::from_slice(&r.body).unwrap();
+    assert!(keys["providers"].get("fake-stripe").is_none(), "{keys}");
+}
