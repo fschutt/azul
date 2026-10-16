@@ -51,8 +51,15 @@ fn stripe_api(c: &mut Core, method: &str, path: &str, form: &[(&str, &str)], key
     (r.status, serde_json::from_slice(&r.body).unwrap_or(Value::Null))
 }
 
-/// A Checkout Session of `ui_mode` for `method`, as an app's backend makes it; its JSON.
+/// A new Checkout Session of `ui_mode` for `method`, as an app's backend makes it (each under an
+/// idempotency key of its own); its JSON.
 fn session(c: &mut Core, method: &str, ui_mode: &str, mode: &str) -> Value {
+    let made = c.state()["stripe"]["sessions"].as_array().map_or(0, Vec::len);
+    session_keyed(c, method, ui_mode, mode, &format!("{REF}/{made}"))
+}
+
+/// [`session`] under the idempotency key `key`.
+fn session_keyed(c: &mut Core, method: &str, ui_mode: &str, mode: &str, key: &str) -> Value {
     let expires = (T + 3600).to_string();
     let mut form = vec![
         ("mode", mode),
@@ -79,8 +86,7 @@ fn session(c: &mut Core, method: &str, ui_mode: &str, mode: &str) -> Value {
         form.push(("success_url", "http://127.0.0.1:8081/return/ok"));
         form.push(("cancel_url", "http://127.0.0.1:8081/return/cancel"));
     }
-    let key = format!("{REF}/{method}/{ui_mode}/{mode}");
-    let (status, v) = stripe_api(c, "POST", "/v1/checkout/sessions", &form, Some(&key), T);
+    let (status, v) = stripe_api(c, "POST", "/v1/checkout/sessions", &form, Some(key), T);
     assert_eq!(status, 200, "{v}");
     v
 }
@@ -125,6 +131,26 @@ fn everything(c: &Core, deliveries: &[Delivery]) -> String {
         all.push_str(&String::from_utf8_lossy(&d.body));
     }
     all
+}
+
+/// Every single value (string or number) the sandbox kept or sent, as text: a short secret
+/// such as a CVC is looked for as a whole value, since random ids may contain any three digits.
+fn values(c: &Core, deliveries: &[Delivery]) -> Vec<String> {
+    fn walk(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => out.push(s.clone()),
+            Value::Number(n) => out.push(n.to_string()),
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            Value::Object(o) => o.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(&c.state(), &mut out);
+    for d in deliveries {
+        walk(&serde_json::from_slice(&d.body).unwrap_or(Value::Null), &mut out);
+    }
+    out
 }
 
 // ---- 1. loopback only ----
@@ -244,8 +270,12 @@ fn only_documented_test_cards_are_taken_and_nothing_of_a_card_or_its_holder_is_k
     assert_eq!((status, back.as_str()), (303, "http://127.0.0.1:8081/return/ok"));
     let sent = c.tick(T);
     let all = everything(&c, &sent);
-    for secret in ["4242424242424242", "4242 4242", "4111111111111111", "12/34", "987", "Erika", "Muster"] {
+    for secret in ["4242424242424242", "4242 4242", "4111111111111111", "Erika", "Muster"] {
         assert!(!all.contains(secret), "{secret} was kept or sent: {all}");
+    }
+    let kept = values(&c, &sent);
+    for short in ["987", "12/34", "1234"] {
+        assert!(!kept.iter().any(|v| v == short), "{short} was kept or sent: {kept:?}");
     }
     assert!(types(&stripe_events(&sent)).contains(&"checkout.session.completed".to_string()));
 }
@@ -323,10 +353,10 @@ fn the_stripe_api_wants_its_test_key_and_keeps_an_idempotency_key_to_its_paramet
     let form = [("mode", "payment")];
     let r = call(&mut c, "POST", "/stripe/v1/checkout/sessions", &[("Authorization", "Bearer sk_test_other")], form_encode(&form).as_bytes(), T);
     assert_eq!(r.status, 401);
-    let a = session(&mut c, "card", "hosted_page", "payment");
-    let b = session(&mut c, "card", "hosted_page", "payment");
+    let key = format!("{REF}/once");
+    let a = session_keyed(&mut c, "card", "hosted_page", "payment", &key);
+    let b = session_keyed(&mut c, "card", "hosted_page", "payment", &key);
     assert_eq!(a["id"], b["id"], "a retried create makes no second session");
-    let key = format!("{REF}/card/hosted_page/payment");
     let (status, err) = stripe_api(&mut c, "POST", "/v1/checkout/sessions", &[("mode", "payment")], Some(&key), T);
     assert_eq!(status, 400);
     assert_eq!(err["error"]["type"], "idempotency_error", "{err}");

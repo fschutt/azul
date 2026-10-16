@@ -1,0 +1,86 @@
+# azul-pay-sandbox
+
+A **local test tool** for an app's purchase flow: payment-provider-shaped test APIs, small test
+pages and signed webhooks, so a purchase can be tested end to end on one computer without an
+account at any provider. It **does not reproduce any provider's real UI or branding**, and it
+**refuses real payment data**: only the providers' documented test cards and test IBANs work.
+
+What it stands in for:
+
+| Provider shape | API base URL to replace | Pages | Webhooks |
+|---|---|---|---|
+| Stripe | `https://api.stripe.com` -> `http://127.0.0.1:8784/stripe` | split-screen checkout (`ui_mode=hosted_page`), the card fields page for a payment popover (`ui_mode=elements`, `/fields/fake-stripe/v1`), a 3-D Secure step | `Stripe-Signature: t=..,v1=..` (HMAC-SHA256 of `"<t>.<body>"`) |
+| GoCardless | `https://api-sandbox.gocardless.com` -> `http://127.0.0.1:8784/gocardless` | the Billing Request Flow: account holder and IBAN, the mandate, the bank's confirmation | `Webhook-Signature` (HMAC-SHA256 of the body), events batched as `{"events": [...]}` |
+
+## How any app tests a purchase
+
+1. Run the sandbox:
+
+   ```sh
+   azul-pay-sandbox --port 8784 --webhook-url 'http://127.0.0.1:8081/v1/webhook/{provider}'
+   ```
+
+   It prints each provider's API address and the test keys (defaults: Stripe `sk_test_sandbox`,
+   `whsec_sandbox`, `pk_test_sandbox`; GoCardless `sandbox_token`, `sandbox_webhook_secret`;
+   each can be set with a flag, `@file` reads it from a file). `{provider}` in the webhook URL
+   becomes `fake-stripe` or `fake-gocardless`. From Rust, `azul_pay_sandbox::start(Config { .. })`
+   does the same in process and gives the base URL; `azul_pay_sandbox::Core` is the same thing
+   without a socket, for tests.
+2. Point the backend's provider base URLs at the sandbox and give it the test keys. Nothing else
+   changes: the backend creates a Checkout Session or a Billing Request exactly as it would at
+   the provider.
+3. Open the session's page (its `url`, or the fields page with `#pk=..&cs=<client secret>`) in the
+   app's payment popover or a browser, and pay with a test card (`4242 4242 4242 4242`, any
+   future expiry, any CVC) or a test IBAN (`DE89 3704 0044 0532 0130 00`).
+4. The sandbox posts the signed webhook to the backend, which approves the order.
+
+The fields page talks to the app the way a hosted-fields page in a payment popover does: it
+navigates its main frame to `/_bridge/<message>?...` (`ready`, `height`, `brand`, `complete`,
+`last4`, `error`, `result`; the app cancels these navigations, a browser gets a 204 and stays)
+and hears the app through new fragments (`#...&cmd=confirm&name=..&n=<seq>`, `cmd=reset`).
+
+### Test data
+
+Cards (Stripe's documented test cards, https://docs.stripe.com/testing, read 2026-10-17):
+`4242 4242 4242 4242`, `5555 5555 5555 4444`, `3782 822463 10005` and the country cards pay;
+`4000 0000 0000 0002` (declined), `...9995` (insufficient funds), `...0069` (expired), `...0127`
+(wrong CVC), `...0119` (processing error), `4242 4242 4242 4241` (incorrect number) are declined
+with Stripe's messages; `4000 0025 0000 3155`, `4000 0027 6000 3184` ask for 3-D Secure;
+`4000 0000 0000 0259` is paid and then disputed.
+
+IBANs: `DE89 3704 0044 0532 0130 00`, `AT61 1904 3002 3457 3201` are collected;
+`AT86 1904 3002 3547 3202`, `DE91 1000 0000 0123 4567 89` are returned; `AT59 1904 3002 3547 3203`
+is collected and then disputed (the full list is in `src/testdata.rs`).
+
+### Dev switches
+
+`POST /_dev/switch {"name": ...}` makes the next card decline (`decline_next`), ask for 3-D
+Secure (`three_ds_next`), the next debit come back (`return_next_debit`), the next payment be
+charged back (`chargeback_next`), the next webhook be dropped (`drop_next_webhook`) or sent twice
+(`duplicate_next_webhook`). `POST /_dev/delay {"secs": N}` holds webhooks back,
+`POST /_dev/advance {"months": N}` charges the next months of every recurring plan,
+`GET /_dev/state` shows the objects' outcomes and the webhook log. A webhook the backend does
+not answer with 2xx is sent again, at most five times.
+
+## The rules (each one has a test)
+
+1. **Loopback only.** It listens on 127.0.0.1 only; there is no setting for another address. A
+   request whose `Host` is not a loopback name or address is refused, which also defeats DNS
+   rebinding. It refuses to start with a webhook URL off this computer.
+2. **Unmistakably fake look.** A fixed ribbon on top and a diagonal "TEST - NOT A REAL PAYMENT
+   PAGE" watermark across every form, a hazard yellow-and-black frame in a palette no provider
+   uses, every title starts with "[TEST]". Provider names appear only as descriptive text
+   ("Stripe-shaped test provider"), never as a logo or wordmark; no images, fonts or anything
+   from another origin. The layout and flow follow the real ones; the look does not.
+3. **Test data only.** Only the documented test card numbers and test IBANs are taken; any other
+   number, even a valid one, is refused ("This sandbox only accepts test card numbers") and is
+   neither stored nor logged. No card number, CVC, expiry, IBAN or name is ever kept or put into
+   a webhook: only outcomes are kept.
+4. **No embedding elsewhere.** Every answer carries `Content-Security-Policy: frame-ancestors
+   'self' http://127.0.0.1:* http://localhost:* http://[::1]:*`, `X-Frame-Options: SAMEORIGIN`,
+   `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`.
+5. **Never in release.** A release build refuses to start the sandbox. An app that links it
+   behind a feature makes that feature fail to compile in a release build, and its payment
+   registry takes the sandbox's origins only in builds with its development registry.
+6. **It says so.** This README, the ribbon and the index page (`GET /`) state that it is a local
+   test tool.

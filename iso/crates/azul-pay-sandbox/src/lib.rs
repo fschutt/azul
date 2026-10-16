@@ -1,2 +1,162 @@
+//! A local test stand-in for payment providers, so an app's purchase flow can be tested end to
+//! end without a provider account: Stripe- and GoCardless-shaped APIs (Checkout Sessions and
+//! PaymentIntents, Billing Requests and their flows), small test pages for the payer (the split
+//! screen with a few inputs, a 3-D Secure step, a bank confirmation), and webhooks signed with
+//! each provider's documented scheme, posted to the app's backend.
+//!
+//! The backend talks to it exactly as it would to the real provider, with only the API base URL
+//! changed (`https://api.stripe.com` -> `http://127.0.0.1:8784/stripe`); the app opens the
+//! session's page in its payment popover; the sandbox posts the webhook. Dev switches make the
+//! next card decline or ask for 3-D Secure, the next debit come back, the next payment be
+//! charged back, the next webhook be dropped or sent twice, and recurring plans renew.
+//!
+//! It is a test tool that cannot be mistaken for, or used as, a payment page: it listens on
+//! loopback only and answers loopback names only, posts webhooks only to this computer, every
+//! page says TEST in its title, ribbon and watermark in a hazard palette no provider uses, only
+//! the providers' documented test cards and test IBANs are taken (nothing of them is kept), no
+//! page may be framed from elsewhere, and a release build refuses to start it. See README.md.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+mod engine;
+mod gocardless;
+pub mod guard;
+pub mod kit;
+mod server;
+mod stripe;
+mod testdata;
+mod util;
+
+pub use engine::{Core, Cx, Delivery, FakeProvider, Request, Response, Switches};
+pub use server::{start, Running};
+pub use util::{form_decode, form_encode, gocardless_signature, stripe_signature};
+
+/// Where the sandbox listens unless told otherwise.
+pub const DEFAULT_PORT: u16 = 8784;
+
+/// A provider the sandbox stands in for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Stripe,
+    GoCardless,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 2] = [Kind::Stripe, Kind::GoCardless];
+
+    /// The id a backend names it by: its webhooks go to the URL template's `{provider}`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Kind::Stripe => "fake-stripe",
+            Kind::GoCardless => "fake-gocardless",
+        }
+    }
+
+    /// Its API and pages: `<base><prefix>` replaces the provider's API base URL.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Kind::Stripe => "/stripe",
+            Kind::GoCardless => "/gocardless",
+        }
+    }
+
+    /// Its short name (`stripe`), as `--providers` and `/_dev/state` write it.
+    pub fn short(self) -> &'static str {
+        match self {
+            Kind::Stripe => "stripe",
+            Kind::GoCardless => "gocardless",
+        }
+    }
+
+    /// `stripe` or `fake-stripe`, ...
+    pub fn parse(name: &str) -> Option<Kind> {
+        let name = name.trim().to_ascii_lowercase();
+        let name = name.strip_prefix("fake-").unwrap_or(&name);
+        Kind::ALL.into_iter().find(|k| k.short() == name)
+    }
+}
+
+/// One provider's keys, as the backend is configured with them. The defaults are fixed,
+/// documented test values: the sandbox is on this computer only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keys {
+    /// The API key requests carry as their bearer token (Stripe `sk_test_...`, GoCardless
+    /// `sandbox_...`).
+    pub secret_key: String,
+    /// What the webhooks are signed with (Stripe `whsec_...`).
+    pub webhook_secret: String,
+    /// Stripe's publishable key for the fields page; empty for GoCardless.
+    pub publishable_key: String,
+}
+
+impl Keys {
+    pub fn stripe_default() -> Keys {
+        Keys {
+            secret_key: "sk_test_sandbox".into(),
+            webhook_secret: "whsec_sandbox".into(),
+            publishable_key: "pk_test_sandbox".into(),
+        }
+    }
+
+    pub fn gocardless_default() -> Keys {
+        Keys {
+            secret_key: "sandbox_token".into(),
+            webhook_secret: "sandbox_webhook_secret".into(),
+            publishable_key: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The loopback port (0: any free one). There is no host setting: it is always 127.0.0.1.
+    pub port: u16,
+    /// Where webhooks go, on this computer only; `{provider}` becomes the provider's id
+    /// (`http://127.0.0.1:8081/v1/webhook/{provider}`).
+    pub webhook_url: String,
+    /// The providers it stands in for.
+    pub providers: Vec<Kind>,
+    pub stripe: Keys,
+    pub gocardless: Keys,
+    /// One step of a SEPA debit's compressed timeline in seconds (business days for real).
+    pub step_secs: i64,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            port: DEFAULT_PORT,
+            webhook_url: "http://127.0.0.1:8081/v1/webhook/{provider}".into(),
+            providers: Kind::ALL.to_vec(),
+            stripe: Keys::stripe_default(),
+            gocardless: Keys::gocardless_default(),
+            step_secs: 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// A webhook URL (or another address) off this computer.
+    NotLoopback(String),
+    /// A release build: the sandbox never runs there.
+    Release,
+    /// The port could not be taken.
+    Bind(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::NotLoopback(why) => write!(f, "{why}"),
+            Error::Release => write!(f, "the payment sandbox is a test tool and does not run in a release build"),
+            Error::Bind(why) => write!(f, "the sandbox's port: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 #[cfg(test)]
 mod tests;
