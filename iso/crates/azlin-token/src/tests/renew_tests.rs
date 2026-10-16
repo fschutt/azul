@@ -44,6 +44,7 @@ fn cert(key: &str, names: &str, nb: i64, na: i64) -> CertView {
         names: names.into(),
         not_before: nb,
         not_after: na,
+        cert_sha256: "c1".into(),
     }
 }
 
@@ -57,6 +58,7 @@ fn order(key: &str, names: &str, phase: Phase, next_at: i64, updated_at: i64) ->
         updated_at,
         error: None,
         issued_until: None,
+        issued_sha256: None,
     }
 }
 
@@ -111,12 +113,27 @@ fn a_done_order_whose_chain_never_reached_tls_node_certs_is_written() {
     // a renewal whose write was lost: the order holds a newer chain than the row
     let renewed = OrderView {
         issued_until: Some(T + 150 * DAY),
+        issued_sha256: Some("c2".into()),
         ..o.clone()
     };
     assert_eq!(
         plan(KEY, NAMES, Some(&c), Some(&renewed), T + 61 * DAY),
         Plan::Write
     );
+}
+
+/// The row holds the very certificate the done order issued: its write was not lost, whatever
+/// the row's dates say. Two thirds through the row's life it is renewed with a new order, not
+/// written over with the same chain (tls-renewal ages the row and got "the same certificate").
+#[test]
+fn a_row_holding_the_done_order_s_certificate_is_renewed_when_due() {
+    let issued = OrderView {
+        issued_until: Some(T + 90 * DAY),
+        issued_sha256: Some("c1".into()),
+        ..order(KEY, NAMES, Phase::Done, 0, T)
+    };
+    let aged = cert(KEY, NAMES, T - 80 * DAY, T + 10 * DAY);
+    assert_eq!(plan(KEY, NAMES, Some(&aged), Some(&issued), T), Plan::Start);
 }
 
 #[test]
