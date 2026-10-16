@@ -228,13 +228,53 @@ fn from_sql(v: rusqlite::types::ValueRef<'_>) -> Value {
     }
 }
 
-/// Loads an export into a SQLite connection: the tables, their rows, then the indexes and the
-/// rest of the schema.
+/// The export's tables in the order they load: every table after the tables its foreign keys
+/// name (the export lists them by name, which puts `drive_claims` before `drives`). The
+/// references are read from the export's own schema, created in a scratch database. A table
+/// that refers to itself keeps its rows' order; tables in a cycle of references keep the
+/// export's order after the rest (their load then fails on the first dangling row, which is
+/// what the drill is for).
+pub fn load_order(e: &Export) -> anyhow::Result<Vec<&TableDump>> {
+    let scratch = rusqlite::Connection::open_in_memory()?;
+    for s in e.schema.iter().filter(|s| s.kind == "table") {
+        scratch.execute_batch(&s.sql)?;
+    }
+    let mut needs: Vec<(usize, Vec<String>)> = Vec::with_capacity(e.tables.len());
+    for (i, t) in e.tables.iter().enumerate() {
+        let mut st = scratch.prepare("select \"table\" from pragma_foreign_key_list(?1)")?;
+        let parents = st
+            .query_map([&t.name], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|p| *p != t.name && e.tables.iter().any(|o| o.name == *p))
+            .collect();
+        needs.push((i, parents));
+    }
+    let mut out: Vec<&TableDump> = Vec::with_capacity(e.tables.len());
+    let mut loaded: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    while !needs.is_empty() {
+        let ready = needs
+            .iter()
+            .position(|(_, ps)| ps.iter().all(|p| loaded.contains(p.as_str())));
+        // nothing is ready: the rest refer to each other; they keep the export's order
+        let at = ready.unwrap_or(0);
+        let (i, _) = needs.remove(at);
+        let Some(t) = e.tables.get(i) else {
+            continue;
+        };
+        loaded.insert(t.name.as_str());
+        out.push(t);
+    }
+    Ok(out)
+}
+
+/// Loads an export into a SQLite connection: the tables, their rows (parents first, see
+/// [`load_order`]), then the indexes and the rest of the schema.
 pub fn load_sqlite(conn: &rusqlite::Connection, e: &Export) -> anyhow::Result<()> {
     for s in e.schema.iter().filter(|s| s.kind == "table") {
         conn.execute_batch(&s.sql)?;
     }
-    for t in &e.tables {
+    for t in load_order(e)? {
         let cols: Vec<String> = t.cols.iter().map(|c| quote_ident(c)).collect();
         let marks = vec!["?"; cols.len()].join(",");
         let sql = format!(
@@ -342,7 +382,7 @@ pub async fn restore(ctl: &Ctl, e: &Export, force: bool) -> anyhow::Result<u64> 
         ctl.client.execute(&sql, vec![]).await?;
     }
     let mut written = 0u64;
-    for t in &e.tables {
+    for t in load_order(e)? {
         let cols: Vec<String> = t.cols.iter().map(|c| quote_ident(c)).collect();
         let marks = vec!["?"; cols.len()].join(",");
         let sql = format!(
