@@ -81,6 +81,8 @@ const PAGE_AGAIN_SECS: i64 = 86_400;
 const SHARD_BYTES: u64 = 1 << 20;
 /// Errors one pass's event lists.
 const ERRORS_SHOWN: usize = 5;
+/// Lost chunks one pass names for the off-site repair.
+const LOST_PER_PASS: usize = 64;
 
 /// Work the operator asked for first (`azctl repair now --disk D` or `--pg P`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +113,20 @@ pub struct PassReport {
     pub histogram: Histogram,
     /// Work is left (or was cut short): the next pass comes soon.
     pub busy: bool,
+    /// Chunks below 4 of 6, neither in flight nor being deleted, by group (at most
+    /// [`LOST_PER_PASS`]): only the off-site copy can bring them back.
+    pub lost: Vec<(u32, [u8; 16])>,
+}
+
+/// What counting the short groups found, over all of them.
+#[derive(Debug, Default)]
+struct Counted {
+    /// Chunks still being written.
+    in_flight: u64,
+    /// Chunks with fewer than 4 shards that are neither in flight nor being deleted.
+    lost: u64,
+    /// The first of them by group, for the off-site repair.
+    lost_chunks: Vec<(u32, [u8; 16])>,
 }
 
 pub struct PgEngine {
@@ -373,6 +389,54 @@ impl PgEngine {
         risk.values().min().copied()
     }
 
+    /// Counts the groups the survey found short, chunk by chunk over every holder, and puts the
+    /// count in their state. The survey's digests only bound a group from below: a chunk its
+    /// writer is still sending, or shards split between a draining disk and its new home, make a
+    /// whole group look like 4 of 6 or "lost". The health, the paging and the order of repair
+    /// follow the count. A group that could not be listed whole keeps the survey's estimate.
+    async fn count_short(
+        &self,
+        members: &Members,
+        view: &View,
+        now: i64,
+        groups: &mut [GroupState],
+    ) -> Counted {
+        let cx = Ctx {
+            members,
+            view,
+            budgets: &self.budgets,
+            now,
+            stop: &self.stop,
+            repair: false,
+        };
+        let cx = &cx;
+        let short: Vec<u32> = groups
+            .iter()
+            .filter(|g| usize::from(g.estimate) < azlin_proto::placement::SHARDS)
+            .map(|g| g.pg)
+            .collect();
+        let counts: HashMap<u32, Healed> = futures::stream::iter(short)
+            .map(|pg| async move { (pg, heal_pg(cx, pg).await) })
+            .buffer_unordered(PARALLEL)
+            .collect()
+            .await;
+        let mut out = Counted::default();
+        for g in groups.iter_mut() {
+            let Some(h) = counts.get(&g.pg) else {
+                continue;
+            };
+            out.in_flight = out.in_flight.saturating_add(h.in_flight);
+            out.lost = out.lost.saturating_add(h.lost);
+            out.lost_chunks
+                .extend(h.lost_chunks.iter().map(|c| (g.pg, *c)));
+            if h.listed {
+                g.estimate = h.worst;
+                g.priority = Priority::of_shards(h.worst);
+            }
+        }
+        out
+    }
+
     /// One pass over the groups this server acts for, under `map` at `now`.
     pub async fn pass(&self, members: &Members, map: Arc<ClusterMap>, now: i64) -> PassReport {
         self.stop.store(false, Ordering::Relaxed);
@@ -381,7 +445,9 @@ impl PgEngine {
         let earlier = self.maps_for(map.clone());
         let view = View::build(map, me, &entries, now, &earlier, &self.drain_advised());
         let acting = view.acting_pgs();
-        let (groups, survey_errors) = survey(members, &view, &acting).await;
+        let (mut groups, survey_errors) = survey(members, &view, &acting).await;
+        let counted = self.count_short(members, &view, now, &mut groups).await;
+        let mut lost_named = counted.lost_chunks.clone();
         let mut histogram = Histogram::default();
         for g in &groups {
             histogram.add(g.estimate);
@@ -447,25 +513,32 @@ impl PgEngine {
                 budgets: &self.budgets,
                 now,
                 stop: &self.stop,
+                repair: true,
             };
-            // the groups go in by value: a closure over `&Task` makes the spawned future's Send
-            // proof ask for every lifetime, which rustc cannot show
-            let pgs: Vec<_> = tasks.iter().map(|t| t.pg).collect();
             let cx = &cx;
-            let mut runs = futures::stream::iter(pgs)
-                .map(|pg| async move { (pg, heal_pg(cx, pg).await) })
-                .buffered(PARALLEL);
-            while let Some((pg, h)) = runs.next().await {
-                if disks_now() != disks_at_start {
-                    self.stop.store(true, Ordering::Relaxed);
+            // one priority at a time: a group at 5 of 6 starts only once every group at 4 of 6
+            // is done, so the critical rebuilds have the disks' background time to themselves
+            for class in by_priority(&tasks) {
+                if self.stop.load(Ordering::Relaxed) {
+                    break;
                 }
-                self.repaired.fetch_add(h.rebuilt, Ordering::Relaxed);
-                self.count_bytes(now, h.bytes);
-                lost = lost.saturating_add(h.lost);
-                errors.extend(h.errors.iter().take(ERRORS_SHOWN).cloned());
-                report.healed.push((pg, h));
+                // the groups go in by value: a closure over `&Task` makes the spawned future's
+                // Send proof ask for every lifetime, which rustc cannot show
+                let mut runs = futures::stream::iter(class)
+                    .map(|pg| async move { (pg, heal_pg(cx, pg).await) })
+                    .buffered(PARALLEL);
+                while let Some((pg, h)) = runs.next().await {
+                    if disks_now() != disks_at_start {
+                        self.stop.store(true, Ordering::Relaxed);
+                    }
+                    self.repaired.fetch_add(h.rebuilt, Ordering::Relaxed);
+                    self.count_bytes(now, h.bytes);
+                    lost = lost.saturating_add(h.lost);
+                    lost_named.extend(h.lost_chunks.iter().map(|c| (pg, *c)));
+                    errors.extend(h.errors.iter().take(ERRORS_SHOWN).cloned());
+                    report.healed.push((pg, h));
+                }
             }
-            drop(runs);
             for disk in members.store.disk_ids() {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
@@ -489,7 +562,12 @@ impl PgEngine {
                 report.pushed.push((disk, p));
             }
         }
+        let lost = lost.max(counted.lost);
         self.lost.store(lost, Ordering::Relaxed);
+        lost_named.sort_unstable();
+        lost_named.dedup();
+        lost_named.truncate(LOST_PER_PASS);
+        report.lost = lost_named;
         if lost > 0 {
             crate::event!(
                 log::Level::Error,
@@ -550,6 +628,7 @@ impl PgEngine {
             survey_at: Some(now),
             settled,
             disks,
+            in_flight: counted.in_flight,
         };
         report.groups = groups;
         report
@@ -640,6 +719,19 @@ impl PgEngine {
     }
 }
 
+/// The groups of a pass's ordered tasks, split where the priority changes: the pass heals each
+/// class to the end before it starts the next.
+pub fn by_priority(tasks: &[Task]) -> Vec<Vec<u32>> {
+    let mut out: Vec<(Priority, Vec<u32>)> = Vec::new();
+    for t in tasks {
+        match out.last_mut() {
+            Some((p, pgs)) if *p == t.priority => pgs.push(t.pg),
+            _ => out.push((t.priority, vec![t.pg])),
+        }
+    }
+    out.into_iter().map(|(_, pgs)| pgs).collect()
+}
+
 /// This server's id in the map: its node id.
 pub fn my_server(node: &Node) -> Option<ServerId> {
     u32::try_from(node.node_id).ok()
@@ -689,6 +781,50 @@ pub async fn run(node: Arc<Node>) {
         if report.busy {
             wait = Duration::from_secs(5);
         }
+        // chunks below 4 of 6 come back from the off-site copy; the next pass sees them whole
+        if !report.lost.is_empty() && !node.pg.paused(t) {
+            let back = super::offsite::repair_lost(&node, &report.lost).await;
+            if back > 0 {
+                wait = Duration::from_secs(5);
+            }
+        }
+    }
+}
+
+/// How often every shard disk is probed.
+const PROBE_EVERY: Duration = Duration::from_secs(15);
+/// How long one probe of a disk may take before the disk counts as not answering. Far above any
+/// read a working disk makes under load, far below what a user waits for.
+const PROBE_WAIT: Duration = Duration::from_secs(20);
+
+/// The disks' liveness probe: every 15 seconds each shard disk reads one page from the device
+/// ([`ShardStore::probe`](crate::s3d::store::shard::ShardStore::probe)). A disk that fails it is
+/// failed like one whose write failed, so a disk that dies while idle is out within seconds
+/// instead of at its next write: the overlay takes it out at once and its groups heal elsewhere.
+/// Whenever the set of failed disks grows (by a probe or a write), the running pass stops, so the
+/// groups the new failure leaves at 4 of 6 come first.
+pub async fn probe_loop(node: Arc<Node>) {
+    let mut failed_before: BTreeSet<DiskId> = BTreeSet::new();
+    loop {
+        tokio::time::sleep(PROBE_EVERY).await;
+        if node.draining.load(Ordering::Relaxed) {
+            continue;
+        }
+        let Some(svc) = node.shards.get() else {
+            continue;
+        };
+        svc.store.probe(PROBE_WAIT).await;
+        let failed: BTreeSet<DiskId> = svc
+            .store
+            .stats()
+            .into_iter()
+            .filter(|s| s.failed)
+            .map(|s| s.disk)
+            .collect();
+        if !failed.is_subset(&failed_before) {
+            node.pg.interrupt();
+        }
+        failed_before = failed;
     }
 }
 

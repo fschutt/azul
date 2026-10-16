@@ -46,7 +46,7 @@ use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::meta::db::{PurgeRow, VersionCursor, VersionRow};
+use super::meta::db::{ChunkUse, PurgeRow, VersionCursor, VersionRow};
 use super::meta::sm::VerifiedSnapshot;
 use super::{Node, NodeError};
 use crate::util::now;
@@ -67,6 +67,22 @@ const SMALL_SECS: u64 = 30;
 const MIN_RATE: u64 = 5_000_000;
 /// The largest sidecar, listing or cursor read back.
 const SMALL_MAX: usize = 4 << 20;
+/// Lost chunks one call of [`repair_lost`] brings back at most; the PG engine names the rest
+/// again at its next pass.
+const REPAIR_PER_CALL: usize = 16;
+/// A lost chunk the copy could not give back is asked for again after this long.
+pub const REPAIR_AGAIN_SECS: i64 = 600;
+/// Entries [`Offsite::tried`] keeps at most.
+const REPAIR_TRIED_MAX: usize = 4096;
+/// Rows of `objects` one page of the search for a lost chunk's object reads under the metadata
+/// lock; the search yields between pages.
+const SCAN_PAGE: usize = 2000;
+/// The longest one round copies before it publishes where it stands and goes on in the next, so
+/// the lag and the cursor stay current while a slow target works off a backlog.
+const ROUND_TIME: Duration = Duration::from_secs(20);
+/// node_config's key for the lag that raises `offsite_lag` (seconds; [`LAG_ALERT_SECS`] when
+/// unset). Tests set it low to see the alert within minutes.
+pub const LAG_ALERT_KEY: &str = "offsite_lag_alert_secs";
 /// The pause between rounds when the copy is caught up, and after an error.
 const IDLE: Duration = Duration::from_secs(30);
 const AFTER_ERROR: Duration = Duration::from_secs(60);
@@ -483,12 +499,17 @@ pub struct CopyState {
     /// Totals since the copy began.
     pub copied_objects: u64,
     pub copied_bytes: u64,
-    /// The age of the oldest version not copied yet, at the last round.
+    /// The copy's lag at the end of the last attempt ([`live_lag`] reads it at any moment).
     #[serde(default)]
     pub lag_secs: i64,
     /// The last round's error, if it failed.
     #[serde(default)]
     pub last_error: Option<String>,
+    /// While rounds fail: when the copier last succeeded, or started if it never did. The lag
+    /// counts from here too, so a target that refuses everything shows a growing lag even when
+    /// nothing new is written. None while rounds succeed.
+    #[serde(default)]
+    pub failing_since: Option<i64>,
     /// When the last round ended.
     #[serde(default)]
     pub updated_at: i64,
@@ -570,6 +591,45 @@ fn dav_err(e: DavError) -> String {
     e.to_string()
 }
 
+/// One round of the copier and the lag it reports. A failed round keeps its cursor (what it
+/// copied before the failure stays copied) and its error, and the failure counts from the last
+/// round that succeeded, or from `since` (when this copier started) if none did.
+pub async fn step<S: Source + ?Sized>(
+    src: &S,
+    dav: &DavClient,
+    st: &mut CopyState,
+    since: i64,
+    now: i64,
+) -> Result<RoundDone, String> {
+    let res = round(src, dav, st, now).await;
+    if let Err(e) = &res {
+        st.last_error = Some(e.clone());
+        st.failing_since = Some(if st.updated_at > 0 {
+            st.updated_at
+        } else {
+            since
+        });
+    }
+    st.lag_secs = live_lag(src, st, now);
+    res
+}
+
+/// The copy's lag at `now`, read from the copier's cursor: the age of the oldest version not
+/// copied yet, and while rounds fail at least the time since the last success. Versions written
+/// since the copier's last round count at once.
+pub fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> i64 {
+    let pending = match src.versions_after(&st.cursor, 1) {
+        Ok(rows) => lag_secs(rows.first().map(|r| r.created_at), now),
+        Err(e) => {
+            // the metadata cannot say what waits: the lag of the last attempt stands
+            log::warn!(target: "azlin::offsite", "the lag's pending versions: {e}");
+            st.lag_secs
+        }
+    };
+    let failing = st.failing_since.map_or(0, |t| now.saturating_sub(t).max(0));
+    pending.max(failing)
+}
+
 /// One round: copy the next versions, drop purged ones, upload a new snapshot, write the
 /// cursor into the copy.
 pub async fn round<S: Source + ?Sized>(
@@ -578,10 +638,29 @@ pub async fn round<S: Source + ?Sized>(
     st: &mut CopyState,
     now: i64,
 ) -> Result<RoundDone, String> {
+    round_within(src, dav, st, now, ROUND_TIME).await
+}
+
+/// A round that stops copying versions once `limit` has passed and says there is more; the
+/// purges and the snapshot wait for a round with time left.
+pub async fn round_within<S: Source + ?Sized>(
+    src: &S,
+    dav: &DavClient,
+    st: &mut CopyState,
+    now: i64,
+    limit: Duration,
+) -> Result<RoundDone, String> {
+    let started = std::time::Instant::now();
     let mut done = RoundDone::default();
     let rows = src.versions_after(&st.cursor, BATCH)?;
     done.more = rows.len() >= BATCH;
+    let mut cut = false;
     for row in rows {
+        if started.elapsed() >= limit {
+            cut = true;
+            done.more = true;
+            break;
+        }
         // a version purged since it was listed is gone: nothing to copy
         if let Some(meta) = src.version(&row)? {
             let path = object_path(&row.bucket, &row.key, row.version);
@@ -599,7 +678,12 @@ pub async fn round<S: Source + ?Sized>(
         }
         st.cursor = row.cursor();
     }
-    for p in src.purges_after(st.purge_seq, BATCH)? {
+    let purges = if cut {
+        Vec::new()
+    } else {
+        src.purges_after(st.purge_seq, BATCH)?
+    };
+    for p in purges {
         let path = object_path(&p.bucket, &p.key, p.version);
         dav.delete(&path).await.map_err(dav_err)?;
         dav.delete(&sidecar_path(&path)).await.map_err(dav_err)?;
@@ -607,7 +691,7 @@ pub async fn round<S: Source + ?Sized>(
         done.purged += 1;
     }
     let index = src.snapshot_index();
-    if index.is_some() && index != st.snapshot_index {
+    if !cut && index.is_some() && index != st.snapshot_index {
         if let Some(s) = src.snapshot() {
             upload_snapshot(dav, &s, now).await?;
             st.snapshot_index = s.index;
@@ -615,12 +699,18 @@ pub async fn round<S: Source + ?Sized>(
     }
     let pending = src.versions_after(&st.cursor, 1)?;
     st.lag_secs = lag_secs(pending.first().map(|r| r.created_at), now);
-    st.updated_at = now;
-    st.last_error = None;
-    let cursor = serde_json::to_vec(st).map_err(|e| e.to_string())?;
+    // the round counts as a success only once its cursor is in the copy
+    let ok = CopyState {
+        updated_at: now,
+        last_error: None,
+        failing_since: None,
+        ..st.clone()
+    };
+    let cursor = serde_json::to_vec(&ok).map_err(|e| e.to_string())?;
     dav.put_bytes(CURSOR, Bytes::from(cursor))
         .await
         .map_err(dav_err)?;
+    *st = ok;
     Ok(done)
 }
 
@@ -692,6 +782,10 @@ pub struct Offsite {
     pub copy: Mutex<Option<CopyState>>,
     /// The running or last restore.
     pub restore: Mutex<Option<serde_json::Value>>,
+    /// Lost chunks the PG engine's repair asked the copy for, and when: each is asked again only
+    /// after [`REPAIR_AGAIN_SECS`], so a chunk the copy lacks is not fetched every pass. At most
+    /// [`REPAIR_TRIED_MAX`] entries.
+    pub tried: Mutex<std::collections::HashMap<[u8; 16], i64>>,
 }
 
 /// The node's client for `[offsite]`, when one is configured.
@@ -729,13 +823,17 @@ fn save_local(node: &Node, st: &CopyState) {
 }
 
 /// The leader copies; the others wait. A failed round is an `offsite_error` event (each error
-/// once until the copier recovers) and is tried again after a pause; a lag above an hour is an
-/// `offsite_lag` event, at most once an hour.
+/// once until the copier recovers) and is tried again after a pause; a lag above node_config's
+/// [`LAG_ALERT_KEY`] (an hour by default) is an `offsite_lag` event, at most once an hour. The
+/// state is published after every attempt, a failed one too, so the status always shows the lag.
 pub async fn copier_loop(node: Arc<Node>) {
     let Some(dav) = client(&node) else {
         return;
     };
     let mut st: Option<CopyState> = None;
+    // when this server's copier started copying (it leads); the lag of a copier that never
+    // succeeded counts from here
+    let mut since = now();
     let mut said = String::new();
     let mut lag_said = 0i64;
     let mut pause = IDLE;
@@ -748,24 +846,39 @@ pub async fn copier_loop(node: Arc<Node>) {
             st = None;
             continue;
         }
-        let mut state = match st.take() {
-            Some(s) => s,
-            None => match load_local(&node) {
-                Some(s) => s,
-                None => match load_remote_state(&dav).await {
-                    Ok(s) => s.unwrap_or_default(),
-                    Err(e) => {
-                        crate::event!(log::Level::Error, "offsite_error", "the copy's cursor: {e}");
-                        pause = AFTER_ERROR;
-                        continue;
-                    }
-                },
-            },
-        };
         let t = now();
-        match round(&*node, &dav, &mut state, t).await {
-            Ok(done) => {
-                if done.more {
+        let loaded = match st.take() {
+            Some(s) => Ok(s),
+            None => {
+                since = t;
+                match load_local(&node) {
+                    Some(s) => Ok(s),
+                    None => load_remote_state(&dav).await.map(Option::unwrap_or_default),
+                }
+            }
+        };
+        // `keep`: the state holds a real cursor, so the next round goes on from it
+        let (state, outcome, keep) = match loaded {
+            Ok(mut state) => {
+                let r = step(&*node, &dav, &mut state, since, t).await;
+                (state, r.map(|done| done.more), true)
+            }
+            Err(e) => {
+                // not even the cursor: what the copy has is not known, so every version counts
+                // as pending, and the failure from the copier's start
+                let e = format!("the copy's cursor: {e}");
+                let mut state = CopyState {
+                    last_error: Some(e.clone()),
+                    failing_since: Some(since),
+                    ..CopyState::default()
+                };
+                state.lag_secs = live_lag(&*node, &state, t);
+                (state, Err(e), false)
+            }
+        };
+        match outcome {
+            Ok(more) => {
+                if more {
                     pause = Duration::from_millis(10);
                 }
                 said.clear();
@@ -773,24 +886,39 @@ pub async fn copier_loop(node: Arc<Node>) {
             Err(e) => {
                 if e != said {
                     crate::event!(log::Level::Error, "offsite_error", "the off-site copy: {e}");
-                    said = e.clone();
+                    said = e;
                 }
-                state.last_error = Some(e);
                 pause = AFTER_ERROR;
             }
         }
-        if state.lag_secs > LAG_ALERT_SECS && t.saturating_sub(lag_said) >= 3600 {
+        let alert_secs = node
+            .control
+            .get()
+            .config(LAG_ALERT_KEY)
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|s| *s > 0)
+            .unwrap_or(LAG_ALERT_SECS);
+        if state.lag_secs > alert_secs && t.saturating_sub(lag_said) >= 3600 {
             crate::event!(
                 log::Level::Error,
                 "offsite_lag",
-                "the off-site copy is {} s behind (more than {LAG_ALERT_SECS} s)",
-                state.lag_secs
+                "the off-site copy is {} s behind (more than {alert_secs} s){}",
+                state.lag_secs,
+                state
+                    .last_error
+                    .as_deref()
+                    .map(|e| format!("; the last round failed: {e}"))
+                    .unwrap_or_default()
             );
             lag_said = t;
         }
-        save_local(&node, &state);
+        if keep {
+            save_local(&node, &state);
+        }
         *node.offsite.copy.lock().unwrap_or_else(|p| p.into_inner()) = Some(state.clone());
-        st = Some(state);
+        if keep {
+            st = Some(state);
+        }
     }
 }
 
@@ -810,7 +938,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         .clone();
     json!({
         "target": node.cfg.offsite.url,
-        "lag_secs": copy.as_ref().map(|c| c.lag_secs),
+        "lag_secs": copy.as_ref().map(|c| live_lag(node, c, now())),
         "last_error": copy.as_ref().and_then(|c| c.last_error.clone()),
         "copied_objects": copy.as_ref().map(|c| c.copied_objects),
         "copied_bytes": copy.as_ref().map(|c| c.copied_bytes),
@@ -840,7 +968,6 @@ pub async fn repair_object(
         .object(bucket, key, true)
         .map_err(|e| e.to_string())?
         .ok_or("no such object")?;
-    let path = object_path(bucket, key, meta.version);
     let (mut fine, mut repaired) = (0u64, 0u64);
     let mut offset = 0u64;
     for c in &meta.chunks {
@@ -850,27 +977,14 @@ pub async fn repair_object(
                 .await
                 .is_err()
         {
-            let end = offset.saturating_add(len).saturating_sub(1);
-            let bytes = dav
-                .get(&path, Some((offset, end)), c.len as usize)
-                .await
-                .map_err(dav_err)?
-                .ok_or_else(|| format!("{path} is not in the copy"))?;
-            if blake3::hash(&bytes).as_bytes() != &c.blake3 {
-                return Err(format!(
-                    "chunk {} from the copy does not match its BLAKE3",
-                    azlin_proto::hex(&c.id)
-                ));
-            }
-            super::ingest::write_chunk(&ctx.shards, &view, bucket_id(bucket), c.id, bytes)
-                .await
-                .map_err(|e| e.to_string())?;
-            crate::event!(
-                log::Level::Warn,
-                "offsite_repair",
-                "chunk {} of {bucket}/{key} came back from the off-site copy",
-                azlin_proto::hex(&c.id)
-            );
+            let at = ChunkUse {
+                bucket: bucket.to_string(),
+                key: key.to_string(),
+                version: meta.version,
+                offset,
+                chunk: c.clone(),
+            };
+            repair_chunk(&dav, ctx, &view, &at).await?;
             repaired += 1;
         } else {
             fine += 1;
@@ -878,6 +992,130 @@ pub async fn repair_object(
         offset = offset.saturating_add(len);
     }
     Ok(json!({ "version": meta.version, "chunks_fine": fine, "chunks_repaired": repaired }))
+}
+
+/// Brings one chunk back from the copy: its range of the version that holds it, checked against
+/// the chunk's BLAKE3, written as six new shards (a home that still holds its shard keeps it).
+async fn repair_chunk(
+    dav: &DavClient,
+    ctx: &super::placed::PlacedCtx,
+    view: &Arc<super::ingest::Placed>,
+    at: &ChunkUse,
+) -> Result<(), String> {
+    let path = object_path(&at.bucket, &at.key, at.version);
+    let c = &at.chunk;
+    let end = at.offset.saturating_add(u64::from(c.len)).saturating_sub(1);
+    let bytes = dav
+        .get(&path, Some((at.offset, end)), c.len as usize)
+        .await
+        .map_err(dav_err)?
+        .ok_or_else(|| format!("{path} is not in the copy"))?;
+    if blake3::hash(&bytes).as_bytes() != &c.blake3 {
+        return Err(format!(
+            "chunk {} from the copy does not match its BLAKE3",
+            azlin_proto::hex(&c.id)
+        ));
+    }
+    super::ingest::write_chunk(&ctx.shards, view, bucket_id(&at.bucket), c.id, bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    crate::event!(
+        log::Level::Warn,
+        "offsite_repair",
+        "chunk {} of {}/{} came back from the off-site copy",
+        azlin_proto::hex(&c.id),
+        at.bucket,
+        at.key
+    );
+    Ok(())
+}
+
+/// The PG engine's lost chunks (below 4 of 6, by group) brought back from the copy: the object
+/// versions that hold them are found in the metadata, each chunk's range is fetched from the
+/// copy and written as six new shards. At most [`REPAIR_PER_CALL`] chunks a call, each asked for
+/// at most once in [`REPAIR_AGAIN_SECS`]. Returns how many came back. Without an off-site copy
+/// there is nothing to ask; the `piece_lost` event has told the operator already.
+pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
+    let (Some(dav), Some(ctx), Some(view)) = (client(node), node.placed.get(), node.maps.view())
+    else {
+        return 0;
+    };
+    let t = now();
+    let wanted: Vec<[u8; 16]> = {
+        let mut tried = node.offsite.tried.lock().unwrap_or_else(|p| p.into_inner());
+        tried.retain(|_, at| t.saturating_sub(*at) < REPAIR_AGAIN_SECS);
+        let wanted: Vec<[u8; 16]> = lost
+            .iter()
+            .map(|(_, c)| *c)
+            .filter(|c| !tried.contains_key(c))
+            .take(REPAIR_PER_CALL)
+            .collect();
+        for c in &wanted {
+            if tried.len() < REPAIR_TRIED_MAX {
+                tried.insert(*c, t);
+            }
+        }
+        wanted
+    };
+    if wanted.is_empty() {
+        return 0;
+    }
+    let mut uses: Vec<ChunkUse> = Vec::new();
+    let mut after = 0i64;
+    loop {
+        let page = node.sm.lock().versions_holding(&wanted, after, SCAN_PAGE);
+        match page {
+            Ok((hits, next)) => {
+                uses.extend(hits);
+                match next {
+                    Some(n) => after = n,
+                    None => break,
+                }
+            }
+            Err(e) => {
+                crate::event!(
+                    log::Level::Error,
+                    "offsite_error",
+                    "the search for the objects of {} lost chunks: {e}",
+                    wanted.len()
+                );
+                return 0;
+            }
+        }
+        if wanted.iter().all(|c| uses.iter().any(|u| u.chunk.id == *c)) {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let mut back = 0u64;
+    for c in &wanted {
+        let mut errors = Vec::new();
+        let mut done = false;
+        // newest versions first: the copy may still lack an old version purged since
+        for u in uses.iter().rev().filter(|u| u.chunk.id == *c) {
+            match repair_chunk(&dav, ctx, &view, u).await {
+                Ok(()) => {
+                    done = true;
+                    break;
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        if done {
+            back = back.saturating_add(1);
+        } else if errors.is_empty() {
+            log::info!(target: "azlin::offsite", "lost chunk {}: no object version holds it (deleted, or a write that never committed): nothing to bring back", azlin_proto::hex(c));
+        } else {
+            crate::event!(
+                log::Level::Error,
+                "offsite_error",
+                "lost chunk {}: the off-site copy could not give it back: {}",
+                azlin_proto::hex(c),
+                errors.join("; ")
+            );
+        }
+    }
+    back
 }
 
 /// The tombstones of the newest snapshot in the copy: versions deleted (or purged: absent) as of
@@ -1015,6 +1253,20 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
     let report =
         json!({ "state": "done", "done": done, "total": total, "bytes": bytes, "failed": failed });
     progress(report.clone());
+    // a restore is what a disaster ends with: it reaches node_events either way
+    if failed.is_empty() {
+        super::status::status_event(
+            "offsite_repair",
+            format!("the off-site restore put back {done} objects ({bytes} bytes) from the copy"),
+        );
+    } else {
+        crate::event!(
+            log::Level::Error,
+            "offsite_error",
+            "the off-site restore put back {done} of {total} objects; {} failed (each logged)",
+            failed.len()
+        );
+    }
     Ok(report)
 }
 

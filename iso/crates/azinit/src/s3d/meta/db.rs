@@ -252,6 +252,18 @@ pub struct VersionCursor {
     pub key: String,
 }
 
+/// One object version that holds a chunk, and where in the object the chunk's bytes are. The
+/// off-site copy keeps every version whole, so this is the range the repair fetches from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkUse {
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    /// The chunk's first byte in the object.
+    pub offset: u64,
+    pub chunk: ChunkRef,
+}
+
 /// One object version, as the off-site copy lists them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionRow {
@@ -1075,6 +1087,56 @@ impl MetaDb {
             })
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// The object versions among at most `limit` rows of `objects` after rowid `after` whose
+    /// chunk lists hold any of `wanted`, and the last rowid read (none once the scan reached the
+    /// end). The off-site repair walks the table with it a page at a time to find the object of a
+    /// lost chunk: meta.db keeps no index from a chunk to its objects.
+    pub fn versions_holding(
+        &self,
+        wanted: &[[u8; 16]],
+        after: i64,
+        limit: usize,
+    ) -> Result<(Vec<ChunkUse>, Option<i64>)> {
+        let tx = self.conn.unchecked_transaction()?;
+        let rows: Vec<(i64, String, String, i64, Vec<u8>)> = {
+            let mut st = tx.prepare(
+                "select rowid, bucket, key, version, chunks from objects where rowid > ?1 order by rowid limit ?2",
+            )?;
+            let rows = st.query_map(params![after, limit as i64], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut out = Vec::new();
+        for (_, bucket, key, version, blob) in &rows {
+            let ids: Vec<[u8; 16]> = dec(blob)?;
+            if !ids.iter().any(|id| wanted.contains(id)) {
+                continue;
+            }
+            let mut offset = 0u64;
+            for id in &ids {
+                let c = must_chunk(&tx, id)?;
+                let len = u64::from(c.len);
+                if wanted.contains(id) {
+                    out.push(ChunkUse {
+                        bucket: bucket.clone(),
+                        key: key.clone(),
+                        version: (*version).max(0) as u64,
+                        offset,
+                        chunk: c,
+                    });
+                }
+                offset = offset.saturating_add(len);
+            }
+        }
+        let next = if rows.len() < limit {
+            None
+        } else {
+            rows.last().map(|r| r.0)
+        };
+        Ok((out, next))
     }
 
     /// One version's metadata, tombstoned or not (the off-site copy reads what it copies).

@@ -24,6 +24,12 @@ pub enum AzlinError {
     Internal,
     /// A banned drive (CONTRACT ban v1): no writes and no presigned links, nothing after its grace.
     DriveBanned,
+    /// The session's credentials ran out (or were minted under a signing epoch that ended): the
+    /// client refreshes them with its drive token and goes on; nothing for the user to do.
+    SessionExpired,
+    /// The request was signed with a clock too far from the node's: nothing works until the
+    /// device's clock is set.
+    ClockSkew,
 }
 
 impl AzlinError {
@@ -42,6 +48,8 @@ impl AzlinError {
             AzlinError::WrongBlock => "wrong_block",
             AzlinError::Internal => "internal",
             AzlinError::DriveBanned => "drive_banned",
+            AzlinError::SessionExpired => "session_expired",
+            AzlinError::ClockSkew => "clock_skew",
         }
     }
 
@@ -60,6 +68,8 @@ impl AzlinError {
             AzlinError::WrongBlock,
             AzlinError::Internal,
             AzlinError::DriveBanned,
+            AzlinError::SessionExpired,
+            AzlinError::ClockSkew,
         ]
         .into_iter()
         .find(|e| e.as_str() == s)
@@ -81,6 +91,8 @@ impl AzlinError {
             AzlinError::WrongBlock => (301, "PermanentRedirect"),
             AzlinError::Internal => (500, "InternalError"),
             AzlinError::DriveBanned => (403, "AccessDenied"),
+            AzlinError::SessionExpired => (403, "ExpiredToken"),
+            AzlinError::ClockSkew => (403, "RequestTimeTooSkewed"),
         }
     }
 

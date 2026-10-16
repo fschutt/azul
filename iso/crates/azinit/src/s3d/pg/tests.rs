@@ -549,3 +549,162 @@ async fn the_pause_survives_a_restart() {
     again.resume();
     assert!(!PgEngine::new(Some(dir.path())).paused(NOW));
 }
+
+/// A chunk of the same group as `of`: the store and the engine take the group they are given.
+fn sibling(of: &Chunk, n: u32) -> Chunk {
+    Chunk {
+        pg: of.pg,
+        ..chunk(n)
+    }
+}
+
+/// A chunk its writer is still sending (written a moment ago, some shards not there yet) is in
+/// flight, not missing: its group counts by its settled chunks, so a cluster under load shows no
+/// false 4 of 6 or "lost". Once it stops being young it counts for what it has.
+#[tokio::test]
+async fn a_chunk_still_being_written_does_not_count_its_group_down() {
+    let s = Stage0::new();
+    let a = chunk(30);
+    write(&s, &a, &[]).await;
+    let b = sibling(&a, 31);
+    write(&s, &b, &[0, 2, 3]).await;
+    let t = crate::util::now();
+    let r = s.pass(t).await;
+    assert_eq!(r.histogram.below(6), 0, "{:?}", r.histogram);
+    let h = s.engine.health();
+    assert_eq!((h.lost_chunks, h.at_risk_since, h.in_flight), (0, None, 1));
+    let later = s.pass(t + heal::YOUNG_SECS + 10).await;
+    assert_eq!(later.histogram.pgs[3], 1, "{:?}", later.histogram);
+    assert_eq!(s.engine.health().in_flight, 0);
+}
+
+/// Every holder of a shard counts, not only the homes: while a disk drains, its group's old
+/// chunks are still on it and the new ones already on its new home, so every chunk has its 6
+/// shards and the group is at 6 of 6, though no single disk holds the group's whole set.
+#[tokio::test]
+async fn a_group_split_between_a_draining_disk_and_its_new_home_is_whole() {
+    let s = Stage0::new();
+    let a = chunk(40);
+    write(&s, &a, &[]).await;
+    let disk = s.placement(a.pg).disks[2];
+    s.engine.set_drain_advised([disk].into_iter().collect());
+    let mut drained = map12();
+    if let Some(d) = drained.disk_mut(disk) {
+        d.state = DiskState::Draining;
+    }
+    let moved = Placer::new(&drained).place(a.pg).unwrap();
+    let b = sibling(&a, 41);
+    for pos in 0..6u8 {
+        put_on(
+            &s,
+            &b,
+            pos,
+            moved.disks[pos as usize],
+            &b.shards[pos as usize],
+        )
+        .await;
+    }
+    // the count alone: nothing moves while repair is paused
+    s.engine.pause(NOW + 3600);
+    let r = s.pass(NOW).await;
+    assert_eq!(r.histogram.below(6), 0, "{:?}", r.histogram);
+    assert_eq!(s.engine.health().histogram.worst(), Some(6));
+}
+
+/// The survey's digests only bound a group's state from below; the order of work follows the
+/// count of every chunk's shards. A group that only looks short (two of its disks drain, its
+/// chunks are split between them and their new homes) does not go before a group that really
+/// lacks a shard.
+#[tokio::test]
+async fn a_group_that_only_looks_short_does_not_go_before_a_real_five_of_six() {
+    let s = Stage0::new();
+    let looks = chunk(60);
+    write(&s, &looks, &[]).await;
+    let old = s.placement(looks.pg);
+    let draining = [old.disks[1], old.disks[4]];
+    s.engine.set_drain_advised(draining.into_iter().collect());
+    let mut drained = map12();
+    for d in draining {
+        if let Some(d) = drained.disk_mut(d) {
+            d.state = DiskState::Draining;
+        }
+    }
+    let moved = Placer::new(&drained).place(looks.pg).unwrap();
+    let b = sibling(&looks, 61);
+    for pos in 0..6u8 {
+        put_on(
+            &s,
+            &b,
+            pos,
+            moved.disks[pos as usize],
+            &b.shards[pos as usize],
+        )
+        .await;
+    }
+    let real = (100..)
+        .map(chunk)
+        .find(|c| c.pg != looks.pg && !s.placement(c.pg).disks.iter().any(|d| draining.contains(d)))
+        .unwrap();
+    write(&s, &real, &[0]).await;
+    s.engine.pause(NOW + 3600);
+    let r = s.pass(NOW).await;
+    let first = r.tasks.first().map(|t| (t.pg, t.priority));
+    assert_eq!(first, Some((real.pg, Priority::Degraded)), "{:?}", r.tasks);
+}
+
+/// A pass heals one priority at a time: no group at 5 of 6 starts while a group at 4 of 6 is
+/// still being healed, so the critical rebuilds never share the disks' background time with
+/// lesser ones. Within a priority the groups keep their order (most bytes at risk first).
+#[test]
+fn a_pass_heals_one_priority_at_a_time() {
+    let t = |pg: u32, priority: Priority| Task {
+        pg,
+        priority,
+        bytes_at_risk: 1,
+    };
+    let tasks = vec![
+        t(1, Priority::Lost),
+        t(2, Priority::Critical),
+        t(3, Priority::Critical),
+        t(4, Priority::Degraded),
+        t(5, Priority::Backfill),
+        t(6, Priority::Backfill),
+    ];
+    assert_eq!(
+        by_priority(&tasks),
+        vec![vec![1], vec![2, 3], vec![4], vec![5, 6]]
+    );
+    assert!(by_priority(&[]).is_empty());
+}
+
+/// A chunk written moments ago whose missing shard sat on a disk that has failed is not in
+/// flight: its writer cannot deliver to that disk, so the chunk counts as short at once and is
+/// rebuilt on the position's new home without waiting for it to age.
+#[tokio::test]
+async fn a_young_chunk_that_lost_a_shard_with_a_failed_disk_counts_and_is_rebuilt_at_once() {
+    let s = Stage0::new();
+    let c = chunk(70);
+    write(&s, &c, &[]).await;
+    let dead = s.placement(c.pg).disks[2];
+    assert!(s.store.fail_disk(dead, "a test"));
+    let r = s.pass(crate::util::now()).await;
+    assert_eq!(r.histogram.pgs[5], 1, "{:?}", r.histogram);
+    assert_eq!(s.engine.health().in_flight, 0);
+    assert_eq!(healed(&r, c.pg).rebuilt, 1);
+}
+
+/// A chunk below 4 of 6 that is neither in flight nor being deleted is named in the pass's
+/// report, so the engine's run can bring it back from the off-site copy; it is named while
+/// repair is paused too.
+#[tokio::test]
+async fn a_chunk_below_four_of_six_is_named_for_the_off_site_repair() {
+    let s = Stage0::new();
+    let c = chunk(80);
+    write(&s, &c, &[0, 1, 2]).await;
+    let whole = chunk(81);
+    write(&s, &whole, &[]).await;
+    let r = s.pass(NOW).await;
+    assert_eq!(r.lost, vec![(c.pg, c.id)]);
+    s.engine.pause(NOW + 3600);
+    assert_eq!(s.pass(NOW).await.lost, vec![(c.pg, c.id)]);
+}

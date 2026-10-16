@@ -471,6 +471,11 @@ pub struct PgHealth {
     /// Every acting group is whole and in place under the current epoch.
     pub settled: bool,
     pub disks: Vec<DiskHealth>,
+    /// Chunks still being written (some shards missing, the newest moments old): their writer is
+    /// still sending, so they are counted here and not against their group in the histogram.
+    /// Absent from older nodes' reports.
+    #[serde(default)]
+    pub in_flight: u64,
 }
 
 /// One node's answer to `azctl check`.

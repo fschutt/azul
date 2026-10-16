@@ -815,7 +815,9 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 }
                 // the same directory as a shard disk of placed storage
                 if let Some(svc) = node.shards.get() {
-                    svc.store.mark_failed(d);
+                    if svc.store.mark_failed(d) {
+                        node.pg.interrupt();
+                    }
                 }
             }
             if let Some(how) = v.get("power_cut") {

@@ -22,7 +22,7 @@ mod writer;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::thread::JoinHandle;
@@ -62,6 +62,11 @@ pub enum Opened {
 }
 /// A put's share of the write budget is counted in 4 KiB pages, the unit needles are made of.
 const BUDGET_UNIT: u64 = ALIGN;
+/// Reads of a disk's id file one liveness probe makes before it fails the disk: a single error
+/// may pass, a second one right after it is a disk that stopped answering.
+const PROBE_TRIES: u32 = 2;
+/// The pause between those reads.
+const PROBE_PAUSE: Duration = Duration::from_millis(500);
 /// Jobs that may wait for a disk's writer. The byte budget is what bounds a disk's queue; this
 /// bounds the count of tiny ones, and past it a put is answered busy.
 const JOB_QUEUE: usize = 1024;
@@ -240,6 +245,9 @@ pub struct ShardDisk {
     /// What the disk was opened from, so a disk taken out of service (a compaction) can be
     /// opened again the same way.
     spec: DiskSpec,
+    /// A liveness probe's read is still running on the blocking pool. A read that hangs on a
+    /// dead disk outlives its probe; this keeps the next probes from piling more threads on it.
+    probing: Arc<AtomicBool>,
 }
 
 impl ShardDisk {
@@ -336,7 +344,45 @@ impl ShardDisk {
             tag: spec.tag.clone(),
             burnin: RwLock::new(Some("the burn-in marker was not checked yet".into())),
             spec: spec.clone(),
+            probing: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// One liveness check: the disk's id file read from the device, [`PROBE_TRIES`] times at
+    /// most, within `wait` for all of them. The chaos faults act on it as on every other read.
+    async fn probe(&self, faults: Arc<Faults>, wait: Duration) -> Result<(), String> {
+        if self.probing.swap(true, Ordering::Relaxed) {
+            return Err("an earlier probe still waits for the disk".into());
+        }
+        let probing = self.probing.clone();
+        let path = self.shard_dir.join(DISK_ID_FILE);
+        let label = self.label.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            let mut last = String::new();
+            for i in 0..PROBE_TRIES {
+                if i > 0 {
+                    std::thread::sleep(PROBE_PAUSE);
+                }
+                match probe_read(&faults, &label, &path) {
+                    Ok(()) => {
+                        last.clear();
+                        break;
+                    }
+                    Err(e) => last = format!("{}: {e}", path.display()),
+                }
+            }
+            probing.store(false, Ordering::Relaxed);
+            last
+        });
+        match tokio::time::timeout(wait, task).await {
+            Ok(Ok(last)) if last.is_empty() => Ok(()),
+            Ok(Ok(last)) => Err(last),
+            Ok(Err(e)) => Err(format!("the probe's thread: {e}")),
+            Err(_) => Err(format!(
+                "no answer to a one-page read in {} ms",
+                wait.as_millis()
+            )),
+        }
     }
 
     fn burnin_refusal(&self) -> Option<String> {
@@ -499,6 +545,20 @@ fn from_copy(
          volumes written since"
     );
     Ok((ix, true))
+}
+
+/// One read of the probe: what the chaos faults say about the disk, then the file itself.
+fn probe_read(faults: &Faults, label: &str, path: &Path) -> io::Result<()> {
+    if let Some(e) = faults.read_error(label) {
+        return Err(e);
+    }
+    if let Some(wait) = faults.io_delay(label) {
+        std::thread::sleep(wait);
+    }
+    if let Some(e) = faults.read_fault(label, path, 0, ALIGN) {
+        return Err(e);
+    }
+    volume::read_uncached(path).map(|_| ())
 }
 
 /// Checks that the disk in `shard_dir` is map disk `id`, or makes it so on first use.
@@ -934,14 +994,51 @@ impl ShardStore {
     /// shards, still serves what it holds, and the PG engine's overlay takes it out. A chaos
     /// test's `mark_disk_failed` comes here. False when no open disk has that label.
     pub fn mark_failed(&self, label: &str) -> bool {
-        let disks = self.disks.read().unwrap_or_else(|p| p.into_inner());
-        match disks.values().find(|d| d.label == label) {
+        let found = self
+            .disks
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .find(|d| d.label == label)
+            .cloned();
+        match found {
             Some(d) => {
-                d.status.failed.store(true, Ordering::Relaxed);
+                d.status.fail(&d.label, "marked failed by a test");
                 true
             }
             None => false,
         }
+    }
+
+    /// Fails disk `id` for `why` and reports it ([`DiskStatus::fail`]); true when this call
+    /// failed it, false when it had failed already or is not open.
+    pub fn fail_disk(&self, id: u32, why: &str) -> bool {
+        self.disk(id).is_some_and(|d| d.status.fail(&d.label, why))
+    }
+
+    /// Probes every open disk that has not failed, in parallel, each within `wait`, and fails
+    /// the ones that cannot be read or do not answer in time. Returns the disks this probe failed,
+    /// with why. A disk that dies while nothing writes to it is noticed here; the writer notices
+    /// one only at its next write.
+    pub async fn probe(&self, wait: Duration) -> Vec<(u32, String)> {
+        let disks: Vec<Arc<ShardDisk>> = self
+            .disks_for(None)
+            .into_iter()
+            .filter(|d| !d.status.failed.load(Ordering::Relaxed))
+            .collect();
+        let probes = disks.iter().map(|d| d.probe(self.faults.clone(), wait));
+        let results = futures::future::join_all(probes).await;
+        let mut out = Vec::new();
+        for (d, res) in disks.iter().zip(results) {
+            if let Err(why) = res {
+                if d.status
+                    .fail(&d.label, &format!("the liveness probe failed: {why}"))
+                {
+                    out.push((d.id, why));
+                }
+            }
+        }
+        out
     }
 
     /// Reads disk `id`'s burn-in marker again (a burn-in passed, or a new one removed it) and

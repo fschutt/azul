@@ -441,6 +441,59 @@ pub fn open_read(path: &Path) -> io::Result<File> {
     open_with(path, OpenOptions::new().read(true))
 }
 
+/// Reads the first page of the file at `path` from the device, not from the page cache, and
+/// returns how many bytes came (a file shorter than a page gives what it has). The liveness
+/// probe uses it: a cached page would answer for a disk that is gone. On Linux the read is
+/// `O_DIRECT` into an aligned buffer; where the file system refuses that, the file's cached pages
+/// are dropped first. Other systems read through the cache: they are developers' machines, where
+/// the chaos faults stand in for a dying disk.
+#[cfg(target_os = "linux")]
+pub fn read_uncached(path: &Path) -> io::Result<usize> {
+    use rustix::fs::{Advice, OFlags};
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let page = ALIGN as usize;
+    let mut o = OpenOptions::new();
+    o.read(true).custom_flags(crate::util::safe_fs::open_flags(
+        OFlags::NOFOLLOW | OFlags::DIRECT,
+    ));
+    let file = match o.open(path) {
+        Ok(f) => Some(f),
+        // the file system has no O_DIRECT (tmpfs): read through the cache, emptied first
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error()) => None,
+        Err(e) => return Err(e),
+    };
+    let mut buf = vec![0u8; 2 * page];
+    let skew = (page - (buf.as_ptr() as usize % page)) % page;
+    let dst = buf
+        .get_mut(skew..skew + page)
+        .ok_or_else(|| io::Error::other("probe buffer"))?;
+    match file {
+        Some(f) => f.read_at(dst, 0),
+        None => {
+            let f = open_read(path)?;
+            if let Err(e) = rustix::fs::fadvise(&f, 0, None, Advice::DontNeed) {
+                // the read below may then come from the cache: the probe is weaker, not wrong
+                log::debug!(target: "azlin::disk", "{}: fadvise DONTNEED: {e}", path.display());
+            }
+            f.read_at(dst, 0)
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn read_uncached(path: &Path) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    let mut buf = vec![0u8; ALIGN as usize];
+    open_read(path)?.read_at(&mut buf, 0)
+}
+
+#[cfg(not(unix))]
+pub fn read_uncached(path: &Path) -> io::Result<usize> {
+    use std::io::Read;
+    let mut buf = vec![0u8; ALIGN as usize];
+    open_read(path)?.read(&mut buf)
+}
+
 /// Reads exactly `buf.len()` bytes at `offset` without moving a file position (`pread`), so the
 /// readers of a disk can share one open file.
 #[cfg(unix)]

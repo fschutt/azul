@@ -1939,33 +1939,19 @@ async fn dav_fault(v: Value) -> Result<String, String> {
     }
 }
 
-/// Asks the node to put back, from the off-site copy, the lost chunks of each object under
-/// `keys` in the test bucket; the chunks it repaired.
-async fn offsite_repair(r: &Run<'_>, keys: &[String]) -> Result<String, String> {
-    let bucket = &r.cx.target.bucket;
-    let (mut repaired, mut errors) = (0u64, Vec::new());
-    for key in keys {
-        match r
-            .admin(
-                "/admin/offsite/repair",
-                json!({"bucket": bucket, "key": key}),
-            )
-            .await
-        {
-            Ok(text) => {
-                let v: Value = serde_json::from_str(&text).unwrap_or_default();
-                repaired += v["chunks_repaired"].as_u64().unwrap_or(0);
-            }
-            Err(e) => errors.push(format!("{key}: {e}")),
+/// Waits until the node reports no group below 4 of 6: its PG engine rebuilt what it could and
+/// brought the rest back from the off-site copy.
+async fn no_lost_groups(r: &Run<'_>, timeout: Duration) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let st = r.status().await;
+        if st.pgs_at("lost") == 0 && !st.pgs.is_empty() {
+            return Ok(format!("no group below 4 of 6: {:?}", st.pgs));
         }
-    }
-    match (repaired, errors.is_empty()) {
-        (0, _) => Err(format!(
-            "no chunk repaired over {} objects; {errors:?}",
-            keys.len()
-        )),
-        (n, true) => Ok(format!("{n} chunks repaired over {} objects", keys.len())),
-        (n, false) => Err(format!("{n} chunks repaired, but: {errors:?}")),
+        if Instant::now() > deadline {
+            return Err(format!("after {} s still {:?}", timeout.as_secs(), st.pgs));
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
     }
 }
 
@@ -2189,26 +2175,8 @@ async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
     suite.run("resume repair", || r.pause_repair(false)).await;
     suite
         .run(
-            "the off-site repair restores the lost chunks from the copy",
-            || async {
-                // the objects the load wrote and did not delete since
-                let deleted = load
-                    .ledger
-                    .deleted
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone();
-                let keys: Vec<String> = load
-                    .ledger
-                    .writes
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .keys()
-                    .filter(|k| !deleted.contains(*k))
-                    .cloned()
-                    .collect();
-                offsite_repair(r, &keys).await
-            },
+            "the PG engine brings the lost chunks back from the off-site copy",
+            || no_lost_groups(r, Duration::from_secs(600)),
         )
         .await;
     let exp = Expect {
@@ -3974,6 +3942,17 @@ async fn offsite_target(r: &Run<'_>, suite: &mut Suite) {
         _ => json!({"status": 507}),
     };
     let load = r.cx.load(r.sc.name);
+    // the node pages at a lag of 30 s instead of an hour, so the alert shows within the run
+    suite
+        .run("the off-site lag alert at 30 s", || async {
+            r.dev()
+                .ctl()
+                .node_config_set(azinit::s3d::offsite::LAG_ALERT_KEY, "30")
+                .await
+                .map(|_| "set".to_string())
+                .map_err(|e| e.to_string())
+        })
+        .await;
     suite
         .run(&format!("the WebDAV target: {fault}"), || {
             dav_fault(fault.clone())
@@ -4009,10 +3988,27 @@ async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite
         .run("the server is lost: disks and metadata wiped", || async {
+            // the replacement server's disks come burned in, as its install leaves them: their
+            // burn-in markers and identities stay, everything the stores wrote goes
+            let keep = [
+                azlin_proto::disklife::burnin::MARKER_FILE,
+                azinit::s3d::health::FAKE_FILE,
+            ];
             for label in &r.disks {
                 let d = r.disk_dir(label);
-                std::fs::remove_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-                std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+                let entries = std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if keep.iter().any(|k| e.file_name() == *k) {
+                        continue;
+                    }
+                    let gone = if p.is_dir() {
+                        std::fs::remove_dir_all(&p)
+                    } else {
+                        std::fs::remove_file(&p)
+                    };
+                    gone.map_err(|e| format!("{}: {e}", p.display()))?;
+                }
             }
             for m in std::iter::once(&meta.primary)
                 .chain(meta.mirror.as_ref())
@@ -4072,6 +4068,8 @@ async fn offsite_chunk(r: &Run<'_>, suite: &mut Suite) {
             wait_lag(r, |lag| (0..5).contains(&lag), Duration::from_secs(300))
         })
         .await;
+    // repair waits (the pause outlives the restart), so the read below sees the chunk lost
+    suite.run("pause repair", || r.pause_repair(true)).await;
     suite
         .run(&format!("stop {}", r.node.name), || r.stop())
         .await;
@@ -4126,13 +4124,11 @@ async fn offsite_chunk(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     worst_moment(r, suite).await;
+    suite.run("resume repair", || r.pause_repair(false)).await;
     suite
         .run(
-            "the copier restores the chunk from a 4 MiB range of the copy",
-            || async {
-                let keys: Vec<String> = objs.iter().map(|(k, _)| k.clone()).collect();
-                offsite_repair(r, &keys).await
-            },
+            "the PG engine restores the chunk from a 4 MiB range of the copy",
+            || no_lost_groups(r, Duration::from_secs(300)),
         )
         .await;
     suite

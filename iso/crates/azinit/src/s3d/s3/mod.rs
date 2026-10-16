@@ -824,8 +824,21 @@ impl S3 for AzlinS3 {
             let body = if len == 0 {
                 StreamingBlob::from_bytes(Bytes::new())
             } else {
-                let rx = datapath::read_stream(self.node.clone(), meta.chunks.clone(), start, end);
-                StreamingBlob::wrap(RecvStream(rx, slot))
+                let mut rx =
+                    datapath::read_stream(self.node.clone(), meta.chunks.clone(), start, end);
+                // the first piece is read before the headers go out: an object whose start
+                // cannot be read is answered with an error status, never a 200 that breaks off
+                // (a later chunk that fails can only break the body off)
+                let first = match rx.recv().await {
+                    Some(Ok(b)) => Some(b),
+                    Some(Err(e)) => return Err(self.node_err(&cx, e)),
+                    None => None,
+                };
+                StreamingBlob::wrap(RecvStream {
+                    first,
+                    rx,
+                    _slot: slot,
+                })
             };
             let mut out = GetObjectOutput {
                 body: Some(body),
@@ -1590,10 +1603,71 @@ impl S3 for AzlinS3 {
 
 /// An object body: the data path's channel as a `Stream` (`Send + Sync`, as s3s wants). The second
 /// field is never read; it keeps the key's request slot taken until the body is sent.
-struct RecvStream(
-    tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>,
-    #[allow(dead_code)] Option<limits::KeySlot>,
-);
+/// The S3 front as the listeners serve it: s3s, and after it the refusals s3s answers by itself
+/// named in `x-azlin-error` too. A HEAD's answer has no body to carry the S3 code, so without the
+/// header a client cannot tell a clock that is off from any other 403.
+#[derive(Clone)]
+pub struct Front(pub s3s::service::S3Service);
+
+impl Front {
+    pub async fn call(
+        &self,
+        req: http::Request<s3s::Body>,
+    ) -> Result<s3s::HttpResponse, s3s::HttpError> {
+        let skewed = signed_at(&req).is_some_and(|at| skewed(at, now()));
+        let mut resp = self.0.call(req).await?;
+        let refused = matches!(resp.status().as_u16(), 401 | 403);
+        if refused && skewed && !resp.headers().contains_key("x-azlin-error") {
+            resp.headers_mut().insert(
+                "x-azlin-error",
+                http::HeaderValue::from_static(AzlinError::ClockSkew.as_str()),
+            );
+        }
+        Ok(resp)
+    }
+}
+
+impl hyper::service::Service<http::Request<hyper::body::Incoming>> for Front {
+    type Response = s3s::HttpResponse;
+    type Error = s3s::HttpError;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn call(&self, req: http::Request<hyper::body::Incoming>) -> Self::Future {
+        let front = self.clone();
+        Box::pin(async move { front.call(req.map(s3s::Body::from)).await })
+    }
+}
+
+/// When a SigV4 request says it was signed: its `x-amz-date` header, or a presigned URL's
+/// `X-Amz-Date`.
+fn signed_at<B>(req: &http::Request<B>) -> Option<i64> {
+    if let Some(v) = req.headers().get("x-amz-date") {
+        return v.to_str().ok().and_then(azlin_proto::time::parse_iso);
+    }
+    req.uri()
+        .query()?
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("X-Amz-Date="))
+        .and_then(azlin_proto::time::parse_iso)
+}
+
+/// Whether a request signed at `at` is past the skew the front allows at `now`, the check s3s
+/// refuses it with (`RequestTimeTooSkewed`).
+fn skewed(at: i64, now: i64) -> bool {
+    let allowed = i64::from(s3_config().presigned_url_max_skew_time_secs);
+    now.saturating_sub(at).abs() > allowed
+}
+
+struct RecvStream {
+    /// The first piece, read before the response's headers were sent.
+    first: Option<Bytes>,
+    /// The pieces after it, in order.
+    rx: tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>>,
+    /// The key's request slot: held until the body is sent, never read.
+    _slot: Option<limits::KeySlot>,
+}
 
 impl futures::Stream for RecvStream {
     type Item = Result<Bytes, NodeError>;
@@ -1601,6 +1675,9 @@ impl futures::Stream for RecvStream {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
-        self.0.poll_recv(cx)
+        if let Some(b) = self.first.take() {
+            return std::task::Poll::Ready(Some(Ok(b)));
+        }
+        self.rx.poll_recv(cx)
     }
 }
