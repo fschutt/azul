@@ -25,6 +25,15 @@ pub fn with_azlin(mut e: S3Error, code: AzlinError, alt: &[String], request_id: 
     e
 }
 
+/// `e` with `code` in `x-azlin-error` and nothing else added: for a refusal s3s answers before a
+/// request has an ID.
+pub fn named(mut e: S3Error, code: AzlinError) -> S3Error {
+    let mut h = e.headers().cloned().unwrap_or_default();
+    insert(&mut h, "x-azlin-error", code.as_str());
+    e.set_headers(h);
+    e
+}
+
 fn insert(h: &mut HeaderMap, name: &'static str, value: &str) {
     if let Ok(v) = http::HeaderValue::from_str(value) {
         h.insert(name, v);

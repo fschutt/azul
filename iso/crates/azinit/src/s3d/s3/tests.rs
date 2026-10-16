@@ -319,8 +319,16 @@ fn an_expired_session_and_a_removed_device_are_named_apart() {
     );
     assert_eq!(auth::cred_refusal(&CredError::Signature), None);
     for (code, name, s3) in [
-        (AzlinError::SessionExpired, "session_expired", (403, "ExpiredToken")),
-        (AzlinError::ClockSkew, "clock_skew", (403, "RequestTimeTooSkewed")),
+        (
+            AzlinError::SessionExpired,
+            "session_expired",
+            (403, "ExpiredToken"),
+        ),
+        (
+            AzlinError::ClockSkew,
+            "clock_skew",
+            (403, "RequestTimeTooSkewed"),
+        ),
     ] {
         assert_eq!(code.as_str(), name);
         assert_eq!(AzlinError::parse(name), Some(code));

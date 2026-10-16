@@ -1707,14 +1707,14 @@ impl s3s::route::S3Route for HealthRoute {
     }
 }
 
-fn s3_service(node: &Arc<Node>) -> s3s::service::S3Service {
+fn s3_service(node: &Arc<Node>) -> s3::Front {
     let mut b = s3s::service::S3ServiceBuilder::new(s3::AzlinS3 { node: node.clone() });
     let config = s3s::config::StaticConfigProvider::new(Arc::new(s3::s3_config()));
     b.set_config(Arc::new(config));
     b.set_auth(s3::auth::Auth { node: node.clone() });
     b.set_access(s3::auth::Auth { node: node.clone() });
     b.set_route(HealthRoute { node: node.clone() });
-    b.build()
+    s3::Front(b.build())
 }
 
 /// "S3 over iroh": the node's Ed25519 identity is its iroh endpoint id;

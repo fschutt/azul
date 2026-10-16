@@ -135,7 +135,13 @@ impl S3Auth for Auth {
             let (_, epoch, _) = creds::parse_access_key_id(access_key)
                 .map_err(|_| S3Error::new(S3ErrorCode::InvalidAccessKeyId))?;
             let secret = epoch_secret_for(&self.node, epoch).await.ok_or_else(|| {
-                S3Error::with_message(S3ErrorCode::InvalidAccessKeyId, "unknown or expired epoch")
+                errors::named(
+                    S3Error::with_message(
+                        S3ErrorCode::InvalidAccessKeyId,
+                        "unknown or expired epoch",
+                    ),
+                    AzlinError::SessionExpired,
+                )
             })?;
             return Ok(SecretKey::from(creds::secret_for(&secret, access_key)));
         }
@@ -146,6 +152,17 @@ impl S3Auth for Auth {
             }
         }
         Err(S3Error::new(S3ErrorCode::InvalidAccessKeyId))
+    }
+}
+
+/// The code a refused session credential is named with in `x-azlin-error`: one that ran out
+/// (or whose signing epoch ended) only needs a refresh, a revoked one a new sign-in. Other
+/// refusals (a malformed or forged token) name nothing: they are no client's normal state.
+pub fn cred_refusal(e: &creds::CredError) -> Option<AzlinError> {
+    match e {
+        creds::CredError::Expired | creds::CredError::Epoch => Some(AzlinError::SessionExpired),
+        creds::CredError::Revoked => Some(AzlinError::CredentialsRevoked),
+        _ => None,
     }
 }
 
@@ -313,7 +330,7 @@ impl S3Access for Auth {
                 errors::plain(S3ErrorCode::InvalidAccessKeyId, "malformed key", &rid)
             })?;
             let secret = st.epoch_secret(epoch, t).ok_or_else(|| {
-                errors::azlin(AzlinError::CredentialsRevoked, "expired epoch", &alt, &rid)
+                errors::azlin(AzlinError::SessionExpired, "expired epoch", &alt, &rid)
             })?;
             let token = session_token(cx).ok_or_else(|| {
                 errors::plain(
@@ -322,21 +339,17 @@ impl S3Access for Auth {
                     &rid,
                 )
             })?;
-            let principal = creds::verify(&secret.secret, &creds.access_key, &token, t).map_err(
-                |e| match e {
-                    creds::CredError::Expired => errors::azlin(
-                        AzlinError::CredentialsRevoked,
-                        "credentials expired",
-                        &alt,
-                        &rid,
-                    ),
-                    _ => errors::plain(
-                        S3ErrorCode::AccessDenied,
-                        format!("invalid session token: {e}"),
-                        &rid,
-                    ),
-                },
-            )?;
+            let principal =
+                creds::verify(&secret.secret, &creds.access_key, &token, t).map_err(|e| {
+                    match cred_refusal(&e) {
+                        Some(code) => errors::azlin(code, format!("{e}"), &alt, &rid),
+                        None => errors::plain(
+                            S3ErrorCode::AccessDenied,
+                            format!("invalid session token: {e}"),
+                            &rid,
+                        ),
+                    }
+                })?;
             if creds::is_revoked(&principal, &st.snap.revocations) {
                 return Err(errors::azlin(
                     AzlinError::CredentialsRevoked,
