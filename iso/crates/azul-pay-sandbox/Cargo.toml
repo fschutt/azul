@@ -1,0 +1,21 @@
+[package]
+name = "azul-pay-sandbox"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "A local, loopback-only test stand-in for payment providers: Stripe- and GoCardless-shaped APIs, small test pages and signed webhooks, so an app's purchase flow can be tested without a provider account. Refuses real payment data; never part of a release."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "azul-pay-sandbox"
+path = "src/main.rs"
+
+# Only std and crates azul's and azul-apps' lockfiles already have, so the crate can move between
+# the two repositories unchanged.
+[dependencies]
+serde_json = "1"
+hmac = "0.13"
+sha2 = "0.11"
