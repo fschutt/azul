@@ -1916,4 +1916,24 @@ mod tests {
         drop(child);
         assert!(pid_alive(std::process::id()), "this test runs");
     }
+
+    /// The local environment has a secrets repo of its own: a git repo in its state dir whose
+    /// files are encrypted to an age test identity made for this environment, so `backup
+    /// export|drill|restore` run there without the operator's repo or keychain. It is made once:
+    /// a second call finds the same identity.
+    #[test]
+    fn the_local_environment_has_a_throwaway_secrets_repo_and_test_identity() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (repo, identity) = throwaway_vault(dir.path()).expect("made");
+        assert!(repo.starts_with(dir.path()), "{}", repo.display());
+        assert!(repo.join(".git").exists(), "a git repo");
+        let id: age::x25519::Identity = identity.parse().expect("an age identity");
+        let recipients = std::fs::read_to_string(repo.join(".age-recipients")).expect("recipients");
+        assert!(recipients.contains(&id.to_public().to_string()));
+        let sealed = super::super::secrets::encrypt(&repo, b"rows").expect("sealed");
+        let open = super::super::secrets::decrypt_with(&id, &sealed).expect("opens");
+        assert_eq!(open, b"rows");
+        let (_, again) = throwaway_vault(dir.path()).expect("found");
+        assert_eq!(again, identity, "made once");
+    }
 }
