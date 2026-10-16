@@ -390,6 +390,84 @@ await check('looks-like-test', async () => {
   return 'titles, ribbon, watermark, Host refused';
 });
 
+// ---- the local methods: one page per flow, documented test data only ----
+const localSession = async (method, currency, extra = {}) => {
+  const ref = `browser-local-${++made}`;
+  const body = {
+    mode: 'payment', ui_mode: 'hosted_page', client_reference_id: ref, 'metadata[provider_ref]': ref,
+    'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': currency,
+    'line_items[0][price_data][unit_amount]': '5999', 'line_items[0][price_data][product_data][name]': 'Test product',
+    'payment_method_types[0]': method, 'payment_intent_data[metadata][provider_ref]': ref,
+    expires_at: String(Math.floor(Date.now() / 1000) + 3600),
+    success_url: `${APP}/return/ok`, cancel_url: `${APP}/return/cancel`, ...extra,
+  };
+  const r = await fetch(`${STRIPE.api}/v1/checkout/sessions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${STRIPE.secret_key}`, 'content-type': 'application/x-www-form-urlencoded', 'idempotency-key': ref },
+    body: form(body),
+  });
+  if (r.status !== 200) throw new Error(`session: ${r.status} ${await r.text()}`);
+  return r.json();
+};
+
+await check('ideal-test-bank', async () => {
+  const s = await localSession('ideal', 'eur');
+  const before = received.length;
+  await goto(s.url);
+  const body = await text();
+  if (!body.includes('Test Bank A')) throw new Error('no test bank list');
+  await click('button[value=authorize]');
+  await waitForUrl(`${APP}/return/ok`);
+  const types = await until('the signed webhooks', () => { const t = stripeEvents(before); return t.includes('payment_intent.succeeded') && t; });
+  return types.join(', ');
+});
+
+await check('blik-code-then-phone', async () => {
+  const s = await localSession('blik', 'eur', { 'adaptive_pricing[enabled]': 'true' });
+  const before = received.length;
+  await goto(s.url);
+  if (!(await text()).includes('fake rate')) throw new Error('the converted price is not marked as a fake rate');
+  await type('input[name=code]', '123456');
+  await click('form button');
+  await waitForUrl(`${BASE}/stripe/phone/`);
+  await click('button[value=authorize]');
+  const types = await until('the signed webhooks', () => { const t = stripeEvents(before); return t.includes('payment_intent.succeeded') && t; });
+  return types.join(', ');
+});
+
+await check('twint-qr-is-loopback-and-the-page-follows-the-phone', async () => {
+  const s = await localSession('twint', 'chf');
+  await goto(s.url);
+  const code = await evaluate("(document.querySelector('.qr code') || {}).textContent || ''");
+  if (!code.startsWith(`${BASE}/stripe/phone/`)) throw new Error(`the QR names ${code}`);
+  // the payer's phone, standing in: the desktop page polls and goes on by itself
+  const r = await fetch(code, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form({ action: 'authorize' }) });
+  if (r.status !== 200) throw new Error(`the fake phone answered ${r.status}`);
+  await waitForUrl(`${APP}/return/ok`);
+  return 'approved on the phone, the page followed';
+});
+
+await check('multibanco-voucher', async () => {
+  const s = await localSession('multibanco', 'eur');
+  const before = received.length;
+  await goto(s.url);
+  await type('input[name=email]', 'succeed_immediately@example.com');
+  await click('form button');
+  await until('the voucher', async () => (await text()).includes('Reference'));
+  const types = await until('the timeline', () => { const t = stripeEvents(before); return t.includes('checkout.session.async_payment_succeeded') && t; }, 20000);
+  return types.join(', ');
+});
+
+await check('undocumented-test-data-refused', async () => {
+  const s = await localSession('blik', 'pln');
+  await goto(s.url);
+  await type('input[name=code]', '654321');
+  await click('form button');
+  await until('the refusal', async () => (await text()).includes('only accepts the documented test data'));
+  if ((await text()).includes('654321')) throw new Error('the typed code is echoed');
+  return 'refused, not echoed';
+});
+
 // ---- done ----
 cdp.ws.close();
 receiver.close();
