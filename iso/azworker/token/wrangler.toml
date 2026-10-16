@@ -22,6 +22,12 @@ command = "cargo install -q worker-build --version 0.8.7 --locked && worker-buil
 # Cloudflare zone the _acme-challenge CNAMEs point into (`azctl cert setup` checks them);
 # ACME_DIRECTORY and CHALLENGE_DNS_API empty mean Let's Encrypt and Cloudflare. The two secrets
 # are ACME_ACCOUNT_KEY and CHALLENGE_ZONE_TOKEN; with any of the four missing nothing is ordered.
+# The payment providers (azlin_token::providers, iso/docs/PAYMENTS-SETUP.md): PROVIDERS names
+# them with their mode ("stripe:test,gocardless:test" in trial, ":live" in live; empty: the v1
+# checkout only); their secret keys and webhook secrets are the secrets PROVIDER_<ID>_SECRET_KEY
+# and PROVIDER_<ID>_WEBHOOK_SECRET. PROVIDER_STRIPE_PUBLIC is Stripe's publishable key, and
+# PROVIDER_STRIPE_FIELDS_PAGE the page the app's popover shows Stripe's card fields on (empty:
+# Stripe's hosted page only). PAY_BASE_URL is where the return pages are (empty: this Worker).
 [vars]
 BASE_URL = "https://token.azlin.io"
 DEV = "0"
@@ -33,6 +39,10 @@ ACME_DIRECTORY = ""
 CHALLENGE_DNS_API = ""
 CHALLENGE_ZONE = ""
 CHALLENGE_ZONE_ID = ""
+PROVIDERS = ""
+PAY_BASE_URL = ""
+PROVIDER_STRIPE_PUBLIC = ""
+PROVIDER_STRIPE_FIELDS_PAGE = ""
 
 [triggers]
 # the periodic work of `Service::tick` (delayed approvals, lockdowns past 48 h)
@@ -40,12 +50,12 @@ crons = ["*/5 * * * *"]
 
 [env.trial]
 name = "azlin-token-trial"
-vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "" }
+vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "" }
 routes = [{ pattern = "token-trial.azlin.io", custom_domain = true }]
 
 [env.live]
 name = "azlin-token"
-vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "" }
+vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "" }
 routes = [{ pattern = "token.azlin.io", custom_domain = true }]
 
 # The fully local stack (iso/docs/GETTING-STARTED.md): `npx wrangler dev --env local --port 8081`,
@@ -56,7 +66,9 @@ routes = [{ pattern = "token.azlin.io", custom_domain = true }]
 # <state>/issuer-keys.json --year <this year>`, one "<tier>/<year>" key per tier>,
 # WEBHOOK_SECRET=<iso/dev/state/token-webhook-secret>, and for the nodes' certificates against the
 # mock CA (`azctl acme-mock`, which `azctl dev up` starts): ACME_ACCOUNT_KEY=<iso/dev/state/acme-account>,
-# CHALLENGE_ZONE_TOKEN=<iso/dev/state/acme-zone-token>.
+# CHALLENGE_ZONE_TOKEN=<iso/dev/state/acme-zone-token>. The payment sandbox (`azctl dev up` starts
+# it on :8784) stands in for the providers: local/workers.sh passes PROVIDERS and the stand-ins'
+# PROVIDER_FAKE_*_API addresses with --var and their test keys in .dev.vars.
 [env.local]
 name = "azlin-token-local"
-vars = { BASE_URL = "http://127.0.0.1:8081", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "http://127.0.0.1:8785/acme/directory", CHALLENGE_DNS_API = "http://127.0.0.1:8785/client/v4", CHALLENGE_ZONE = "acme.azlin.test", CHALLENGE_ZONE_ID = "local" }
+vars = { BASE_URL = "http://127.0.0.1:8081", DEV = "1", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "http://127.0.0.1:8785/acme/directory", CHALLENGE_DNS_API = "http://127.0.0.1:8785/client/v4", CHALLENGE_ZONE = "acme.azlin.test", CHALLENGE_ZONE_ID = "local", PROVIDERS = "", PAY_BASE_URL = "", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "" }
