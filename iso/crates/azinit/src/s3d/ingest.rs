@@ -56,8 +56,9 @@ const TRIES_PER_DISK: usize = 2;
 const RETRY_PAUSE: Duration = Duration::from_millis(100);
 /// How long a write waits for the sixth shard once five are saved.
 const SIXTH_GRACE: Duration = Duration::from_millis(250);
-/// How long a straggling shard may go on after its chunk was saved.
-const STRAGGLER: Duration = Duration::from_secs(60);
+/// How long a straggling shard may go on after its chunk was saved. The PG engine relies on it:
+/// a shard whose seat failed later than this after its chunk's write was on that disk.
+pub const STRAGGLER: Duration = Duration::from_secs(60);
 /// Servers asked for one shard on a read: those of the position's first candidates.
 const READ_CANDIDATES: usize = 4;
 
