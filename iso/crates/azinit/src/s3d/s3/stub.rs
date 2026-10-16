@@ -179,11 +179,27 @@ pub struct Answer {
     pub code: String,
     /// The whole response body.
     pub body: String,
+    /// The `x-azlin-error` header.
+    pub azlin: Option<String>,
 }
 
 pub async fn send(svc: &s3s::service::S3Service, req: http::Request<s3s::Body>) -> Answer {
-    match svc.call(req).await {
+    answer(svc.call(req).await).await
+}
+
+/// [`send`] through the front the listeners serve ([`super::Front`]).
+pub async fn send_via(front: &super::Front, req: http::Request<s3s::Body>) -> Answer {
+    answer(front.call(req).await).await
+}
+
+async fn answer(r: Result<s3s::HttpResponse, s3s::HttpError>) -> Answer {
+    match r {
         Ok(resp) => {
+            let azlin = resp
+                .headers()
+                .get("x-azlin-error")
+                .and_then(|v| v.to_str().ok())
+                .map(String::from);
             let status = resp.status().as_u16();
             let bytes = match BodyExt::collect(resp.into_body()).await {
                 Ok(c) => c.to_bytes(),
@@ -193,12 +209,18 @@ pub async fn send(svc: &s3s::service::S3Service, req: http::Request<s3s::Body>) 
             let code = azlin_proto::s3req::xml_text(&body, "Code")
                 .unwrap_or_default()
                 .to_string();
-            Answer { status, code, body }
+            Answer {
+                status,
+                code,
+                body,
+                azlin,
+            }
         }
         Err(e) => Answer {
             status: 0,
             code: "HttpError".into(),
             body: format!("{e:?}"),
+            azlin: None,
         },
     }
 }

@@ -193,3 +193,23 @@ async fn header_values_are_folded_and_repeated_headers_joined_as_aws_signs_them(
     assert_eq!(a.status, 200, "{a:?}");
     assert!(seen.stored(), "{:?}", seen.all());
 }
+
+/// A refusal names its reason in `x-azlin-error`, for a HEAD (whose answer has no body to carry
+/// the S3 code) as for a GET: a request signed with a clock far off is `clock_skew`, so a client
+/// tells it from expired credentials and other 403s. A refusal for another reason names no skew.
+#[tokio::test]
+async fn a_refusal_names_its_reason_in_a_header_for_a_head_as_for_a_get() {
+    let (svc, _seen) = front(super::s3_config());
+    let front = super::Front(svc);
+    let old = azlin_proto::time::amz_date(crate::util::now() - 16 * 60);
+    for method in ["HEAD", "GET"] {
+        let a = send_via(&front, signed(method, "/drive-a/k", &[], &[], b"", &old)).await;
+        assert_eq!(a.status, 403, "{method}: {a:?}");
+        assert_eq!(a.azlin.as_deref(), Some("clock_skew"), "{method}: {a:?}");
+    }
+    let mut r = signed("HEAD", "/drive-a/k", &[], &[], b"", &now_amz());
+    *r.uri_mut() = "/drive-a/other".parse().expect("uri");
+    let a = send_via(&front, r).await;
+    assert_eq!(a.status, 403, "{a:?}");
+    assert_eq!(a.azlin, None, "a bad signature is no skew: {a:?}");
+}

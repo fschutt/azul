@@ -7,6 +7,7 @@ members = [
     "crates/azinit",
     "crates/azctl",
     "crates/azlin-client",
+    "crates/azul-pay-sandbox",
 ]
 # The Workers are built with `worker-build` from their own directories (wasm32); they are excluded so a
 # plain `cargo build` here never needs the wasm target.
@@ -24,6 +25,7 @@ azlin-proto = { path = "crates/azlin-proto" }
 azlin-token = { path = "crates/azlin-token" }
 azlin-tax = { path = "crates/azlin-tax" }
 azinit = { path = "crates/azinit" }
+azul-pay-sandbox = { path = "crates/azul-pay-sandbox" }
 
 # async + http
 tokio = { version = "=1.53.2", features = ["rt-multi-thread", "net", "fs", "io-util", "sync", "time", "macros", "signal", "process"] }

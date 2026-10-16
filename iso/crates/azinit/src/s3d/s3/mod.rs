@@ -1603,6 +1603,63 @@ impl S3 for AzlinS3 {
 
 /// An object body: the data path's channel as a `Stream` (`Send + Sync`, as s3s wants). The second
 /// field is never read; it keeps the key's request slot taken until the body is sent.
+/// The S3 front as the listeners serve it: s3s, and after it the refusals s3s answers by itself
+/// named in `x-azlin-error` too. A HEAD's answer has no body to carry the S3 code, so without the
+/// header a client cannot tell a clock that is off from any other 403.
+#[derive(Clone)]
+pub struct Front(pub s3s::service::S3Service);
+
+impl Front {
+    pub async fn call(
+        &self,
+        req: http::Request<s3s::Body>,
+    ) -> Result<s3s::HttpResponse, s3s::HttpError> {
+        let skewed = signed_at(&req).is_some_and(|at| skewed(at, now()));
+        let mut resp = self.0.call(req).await?;
+        let refused = matches!(resp.status().as_u16(), 401 | 403);
+        if refused && skewed && !resp.headers().contains_key("x-azlin-error") {
+            resp.headers_mut().insert(
+                "x-azlin-error",
+                http::HeaderValue::from_static(AzlinError::ClockSkew.as_str()),
+            );
+        }
+        Ok(resp)
+    }
+}
+
+impl hyper::service::Service<http::Request<hyper::body::Incoming>> for Front {
+    type Response = s3s::HttpResponse;
+    type Error = s3s::HttpError;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn call(&self, req: http::Request<hyper::body::Incoming>) -> Self::Future {
+        let front = self.clone();
+        Box::pin(async move { front.call(req.map(s3s::Body::from)).await })
+    }
+}
+
+/// When a SigV4 request says it was signed: its `x-amz-date` header, or a presigned URL's
+/// `X-Amz-Date`.
+fn signed_at<B>(req: &http::Request<B>) -> Option<i64> {
+    if let Some(v) = req.headers().get("x-amz-date") {
+        return v.to_str().ok().and_then(azlin_proto::time::parse_iso);
+    }
+    req.uri()
+        .query()?
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("X-Amz-Date="))
+        .and_then(azlin_proto::time::parse_iso)
+}
+
+/// Whether a request signed at `at` is past the skew the front allows at `now`, the check s3s
+/// refuses it with (`RequestTimeTooSkewed`).
+fn skewed(at: i64, now: i64) -> bool {
+    let allowed = i64::from(s3_config().presigned_url_max_skew_time_secs);
+    now.saturating_sub(at).abs() > allowed
+}
+
 struct RecvStream {
     /// The first piece, read before the response's headers were sent.
     first: Option<Bytes>,

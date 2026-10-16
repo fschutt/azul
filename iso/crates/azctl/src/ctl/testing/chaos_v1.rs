@@ -3979,7 +3979,8 @@ async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 30, 3 * 1024 * 1024 + 3).await;
     suite
         .run("the copy has them all", || {
-            wait_lag(r, |lag| (0..5).contains(&lag), Duration::from_secs(300))
+            // the lag is live: 0 means no version waits for the copier
+            wait_lag(r, |lag| lag == 0, Duration::from_secs(300))
         })
         .await;
     let meta = r.status().await.meta;
@@ -3988,10 +3989,27 @@ async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite
         .run("the server is lost: disks and metadata wiped", || async {
+            // the replacement server's disks come burned in, as its install leaves them: their
+            // burn-in markers and identities stay, everything the stores wrote goes
+            let keep = [
+                azlin_proto::disklife::burnin::MARKER_FILE,
+                azinit::s3d::health::FAKE_FILE,
+            ];
             for label in &r.disks {
                 let d = r.disk_dir(label);
-                std::fs::remove_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-                std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+                let entries = std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if keep.iter().any(|k| e.file_name() == *k) {
+                        continue;
+                    }
+                    let gone = if p.is_dir() {
+                        std::fs::remove_dir_all(&p)
+                    } else {
+                        std::fs::remove_file(&p)
+                    };
+                    gone.map_err(|e| format!("{}: {e}", p.display()))?;
+                }
             }
             for m in std::iter::once(&meta.primary)
                 .chain(meta.mirror.as_ref())
@@ -4048,7 +4066,8 @@ async fn offsite_chunk(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 10, 4 * 1024 * 1024).await;
     suite
         .run("the copy has them all", || {
-            wait_lag(r, |lag| (0..5).contains(&lag), Duration::from_secs(300))
+            // the lag is live: 0 means no version waits for the copier
+            wait_lag(r, |lag| lag == 0, Duration::from_secs(300))
         })
         .await;
     // repair waits (the pause outlives the restart), so the read below sees the chunk lost

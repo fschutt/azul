@@ -530,3 +530,22 @@ async fn a_round_over_a_slow_target_stops_after_its_time() {
     assert!(done.objects < 6, "{done:?}");
     assert!(st.lag_secs > 0, "the versions left are pending");
 }
+
+/// The lag is read live: versions written since the copier's last round count at once, so "the
+/// copy has everything" is never said of a copy a round behind. While rounds fail, the age of the
+/// last success counts too, and keeps growing between attempts.
+#[tokio::test]
+async fn the_lag_counts_versions_written_since_the_last_round() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a", b"one", 100);
+    let mut st = CopyState::default();
+    step(&src, &c, &mut st, 50, 200).await.unwrap();
+    assert_eq!(live_lag(&src, &st, 250), 0);
+    src.put("b", b"two", 300);
+    assert_eq!(live_lag(&src, &st, 400), 100, "b waits since 300");
+    dav.lock().unwrap().refuse = Some(503);
+    assert!(step(&src, &c, &mut st, 50, 500).await.is_err());
+    assert_eq!(live_lag(&src, &st, 900), 700, "no success since 200");
+}

@@ -528,6 +528,15 @@ fn scheduled_json(view: &PriceView, now: i64) -> Value {
     Value::Array(out)
 }
 
+/// The legal texts the order screen shows (`GET /v1/tiers`, `GET /v1/checkout/options`).
+pub fn legal() -> serde_json::Value {
+    json!({
+        "withdrawal_consent": "I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).",
+        "sepa_prenotification": "The amount will be debited from your account on the 1st of each month; the first debit follows the free month.",
+        "small_amount_invoice": true
+    })
+}
+
 /// `GET /v1/tiers`: the active ladder's open tiers, the closed ones (`unavailable`, with a
 /// waitlist), the announced changes, the methods (`cash` only where the server takes cash by
 /// post, CONTRACT cash v1), the retention add-ons and the legal texts.
@@ -540,11 +549,7 @@ pub async fn answer<H: HttpPost>(svc: &Service<H>, now: i64) -> Response {
             {"id": "90d", "days": 90, "cents_per_tb_month": 99},
             {"id": "1y", "days": 365, "cents_per_tb_month": 199}
         ],
-        "legal": {
-            "withdrawal_consent": "I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).",
-            "sepa_prenotification": "The amount will be debited from your account on the 1st of each month; the first debit follows the free month.",
-            "small_amount_invoice": true
-        },
+        "legal": legal(),
         "scheduled_changes": scheduled_json(&view, now),
     });
     let Some(ladder) = view.active(now) else {

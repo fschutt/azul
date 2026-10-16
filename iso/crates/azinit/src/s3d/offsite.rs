@@ -499,12 +499,17 @@ pub struct CopyState {
     /// Totals since the copy began.
     pub copied_objects: u64,
     pub copied_bytes: u64,
-    /// The age of the oldest version not copied yet, at the last round.
+    /// The copy's lag at the end of the last attempt ([`live_lag`] reads it at any moment).
     #[serde(default)]
     pub lag_secs: i64,
     /// The last round's error, if it failed.
     #[serde(default)]
     pub last_error: Option<String>,
+    /// While rounds fail: when the copier last succeeded, or started if it never did. The lag
+    /// counts from here too, so a target that refuses everything shows a growing lag even when
+    /// nothing new is written. None while rounds succeed.
+    #[serde(default)]
+    pub failing_since: Option<i64>,
     /// When the last round ended.
     #[serde(default)]
     pub updated_at: i64,
@@ -587,9 +592,8 @@ fn dav_err(e: DavError) -> String {
 }
 
 /// One round of the copier and the lag it reports. A failed round keeps its cursor (what it
-/// copied before the failure stays copied) and its error; its lag counts at least from the last
-/// round that succeeded, or from `since` (when this copier started) if none did, so a target
-/// that refuses everything shows a growing lag even when nothing new is written.
+/// copied before the failure stays copied) and its error, and the failure counts from the last
+/// round that succeeded, or from `since` (when this copier started) if none did.
 pub async fn step<S: Source + ?Sized>(
     src: &S,
     dav: &DavClient,
@@ -599,26 +603,31 @@ pub async fn step<S: Source + ?Sized>(
 ) -> Result<RoundDone, String> {
     let res = round(src, dav, st, now).await;
     if let Err(e) = &res {
-        let pending = match src.versions_after(&st.cursor, 1) {
-            Ok(rows) => lag_secs(rows.first().map(|r| r.created_at), now),
-            // the metadata cannot say what waits: the age of the last success stands alone
-            Err(_) => 0,
-        };
-        st.lag_secs = pending.max(failing_for(st, since, now));
         st.last_error = Some(e.clone());
+        st.failing_since = Some(if st.updated_at > 0 {
+            st.updated_at
+        } else {
+            since
+        });
     }
+    st.lag_secs = live_lag(src, st, now);
     res
 }
 
-/// How long the copier has gone without a round that succeeded: since the last one, or since
-/// `since` when there was none.
-fn failing_for(st: &CopyState, since: i64, now: i64) -> i64 {
-    let last_ok = if st.updated_at > 0 {
-        st.updated_at
-    } else {
-        since
+/// The copy's lag at `now`, read from the copier's cursor: the age of the oldest version not
+/// copied yet, and while rounds fail at least the time since the last success. Versions written
+/// since the copier's last round count at once.
+pub fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> i64 {
+    let pending = match src.versions_after(&st.cursor, 1) {
+        Ok(rows) => lag_secs(rows.first().map(|r| r.created_at), now),
+        Err(e) => {
+            // the metadata cannot say what waits: the lag of the last attempt stands
+            log::warn!(target: "azlin::offsite", "the lag's pending versions: {e}");
+            st.lag_secs
+        }
     };
-    now.saturating_sub(last_ok).max(0)
+    let failing = st.failing_since.map_or(0, |t| now.saturating_sub(t).max(0));
+    pending.max(failing)
 }
 
 /// One round: copy the next versions, drop purged ones, upload a new snapshot, write the
@@ -694,6 +703,7 @@ pub async fn round_within<S: Source + ?Sized>(
     let ok = CopyState {
         updated_at: now,
         last_error: None,
+        failing_since: None,
         ..st.clone()
     };
     let cursor = serde_json::to_vec(&ok).map_err(|e| e.to_string())?;
@@ -854,11 +864,15 @@ pub async fn copier_loop(node: Arc<Node>) {
                 (state, r.map(|done| done.more), true)
             }
             Err(e) => {
-                // not even the cursor: nothing is copied, and the lag counts from the start
-                let mut state = CopyState::default();
+                // not even the cursor: what the copy has is not known, so every version counts
+                // as pending, and the failure from the copier's start
                 let e = format!("the copy's cursor: {e}");
-                state.lag_secs = failing_for(&state, since, t);
-                state.last_error = Some(e.clone());
+                let mut state = CopyState {
+                    last_error: Some(e.clone()),
+                    failing_since: Some(since),
+                    ..CopyState::default()
+                };
+                state.lag_secs = live_lag(&*node, &state, t);
                 (state, Err(e), false)
             }
         };
@@ -924,7 +938,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         .clone();
     json!({
         "target": node.cfg.offsite.url,
-        "lag_secs": copy.as_ref().map(|c| c.lag_secs),
+        "lag_secs": copy.as_ref().map(|c| live_lag(node, c, now())),
         "last_error": copy.as_ref().and_then(|c| c.last_error.clone()),
         "copied_objects": copy.as_ref().map(|c| c.copied_objects),
         "copied_bytes": copy.as_ref().map(|c| c.copied_bytes),
@@ -1239,6 +1253,20 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
     let report =
         json!({ "state": "done", "done": done, "total": total, "bytes": bytes, "failed": failed });
     progress(report.clone());
+    // a restore is what a disaster ends with: it reaches node_events either way
+    if failed.is_empty() {
+        super::status::status_event(
+            "offsite_repair",
+            format!("the off-site restore put back {done} objects ({bytes} bytes) from the copy"),
+        );
+    } else {
+        crate::event!(
+            log::Level::Error,
+            "offsite_error",
+            "the off-site restore put back {done} of {total} objects; {} failed (each logged)",
+            failed.len()
+        );
+    }
     Ok(report)
 }
 
