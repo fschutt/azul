@@ -366,7 +366,7 @@ pub const WEBHOOK_SECRET_FILE: &str = "token-webhook-secret";
 pub const CASH_KEY_FILE: &str = "token-cash-key";
 
 /// What a burn-in writes per data disk of a local VM (node.toml `[dev] burnin_max_bytes`).
-const VM_BURNIN_BYTES: u64 = 256 << 20;
+const VM_BURNIN_BYTES: u64 = 128 << 20;
 
 /// The local environment's own secrets repo in the state dir: a git repo encrypted to
 /// [`AGE_IDENTITY_FILE`], made by [`throwaway_vault`]; `secrets::REPO_ENV` points every secrets
