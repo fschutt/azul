@@ -744,8 +744,16 @@ pub async fn run(node: Arc<Node>) {
     let mut last_active_at = 0i64;
     let mut wait = Duration::from_secs(30);
     loop {
+        // a read that took out a bad shard wakes the engine too
+        let damaged = async {
+            match node.shards.get() {
+                Some(svc) => svc.store.damaged.notified().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             _ = node.pg.kick.notified() => {}
+            _ = damaged => {}
             _ = tokio::time::sleep(wait) => {}
         }
         wait = Duration::from_secs(30);
