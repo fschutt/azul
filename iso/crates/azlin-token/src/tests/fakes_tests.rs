@@ -124,6 +124,7 @@ fn stripe_keys() -> Secrets {
         api_base: Some(format!("{BASE}/stripe")),
         fields_page: None,
         test_clocks: false,
+        methods: vec![],
     }
 }
 
@@ -138,6 +139,7 @@ fn gc_keys() -> Secrets {
         api_base: Some(format!("{BASE}/gocardless")),
         fields_page: None,
         test_clocks: false,
+        methods: vec![],
     }
 }
 

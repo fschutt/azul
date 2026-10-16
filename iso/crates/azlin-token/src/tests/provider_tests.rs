@@ -105,6 +105,7 @@ fn stripe_keys() -> Secrets {
         api_base: None,
         fields_page: None,
         test_clocks: false,
+        methods: vec![],
     }
 }
 
@@ -118,6 +119,7 @@ fn gocardless_keys() -> Secrets {
         api_base: None,
         fields_page: None,
         test_clocks: false,
+        methods: vec![],
     }
 }
 
@@ -841,25 +843,14 @@ fn a_provider_error_is_a_code_never_the_provider_s_text() {
 }
 
 #[test]
-fn stripe_offers_its_fields_only_where_a_fields_page_exists() {
-    let ctx = crate::providers::OfferCtx {
-        country: "DE",
-        currency: "EUR",
-        recurring: false,
-        surfaces: &[],
-    };
+fn stripe_makes_no_fields_session_without_a_fields_page() {
     let without = Stripe::new("stripe", stripe::API, None);
-    let offer = without.offer(&ctx).expect("cards");
-    assert_eq!(offer.fields_page, None);
-    for m in &offer.methods {
-        assert!(!m.surfaces.contains(&SurfaceKind::Fields), "{m:?}");
-    }
+    assert!(!without.can_show(SurfaceKind::Fields));
+    assert!(without.can_show(SurfaceKind::Page) && without.can_show(SurfaceKind::Browser));
     let http = Recorder::answering(vec![(200, json!({"id": "cs_test_x", "client_secret": "cs_test_x_secret_y"}))]);
     let req = session_request("card", SurfaceKind::Fields, false);
     let err = ready(without.create_session(&http, &stripe_keys(), &req)).expect_err("no page to show the fields on");
     assert!(matches!(err, crate::providers::AdapterError::Unsupported(_)), "{err}");
     assert!(http.seen().is_empty(), "no session made for a surface that cannot be shown");
-    let with = stripe();
-    let offer = with.offer(&ctx).expect("cards");
-    assert!(offer.methods[0].surfaces.contains(&SurfaceKind::Fields));
+    assert!(stripe().can_show(SurfaceKind::Fields));
 }

@@ -60,6 +60,7 @@ fn keys() -> Vec<Secrets> {
             api_base: None,
             fields_page: Some(format!("{BASE}/fields/stripe/v1")),
             test_clocks: false,
+            methods: vec![],
         },
         Secrets {
             id: "gocardless".into(),
@@ -70,6 +71,7 @@ fn keys() -> Vec<Secrets> {
             api_base: None,
             fields_page: None,
             test_clocks: false,
+            methods: vec![],
         },
     ]
 }
@@ -194,8 +196,8 @@ fn the_options_are_404_without_providers_and_list_each_provider_s_methods_with_t
         .iter()
         .filter_map(|m| m["method"].as_str())
         .collect();
-    assert_eq!(methods, ["card", "sepa_debit", "paypal"]);
-    assert_eq!(offers[0]["methods"][2]["surfaces"], json!(["browser"]), "PayPal never in a webview");
+    assert_eq!(methods[..3], ["paypal", "sepa_debit", "card"], "Germany's own order, from the registry");
+    assert_eq!(offers[0]["methods"][0]["surfaces"], json!(["browser"]), "PayPal never in a webview");
     assert_eq!(offers[1]["methods"][0]["settles"], "days");
     assert_eq!(body["price"]["amount_cents"], 5999, "{body}");
     assert_eq!(body["price"]["vat_rate_permille"], 190);

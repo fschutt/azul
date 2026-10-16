@@ -27,6 +27,10 @@ mod routes_tests;
 #[path = "../tests/fakes_tests.rs"]
 mod fakes_tests;
 
+#[cfg(test)]
+#[path = "../tests/offer_tests.rs"]
+mod offer_tests;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
