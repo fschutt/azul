@@ -81,6 +81,17 @@ Stripe's refusals are mirrored: a method paid in another currency needs
 a method that cannot recur is refused in subscription mode, WeChat Pay needs
 `payment_method_options[wechat_pay][client]=web`.
 
+### GoCardless's other schemes
+
+Besides SEPA (`sepa_core`, the test IBANs above), the GoCardless shape takes every scheme the
+registry has GoCardless's documented sandbox account for, in its own currency
+(https://docs.gocardless.com/docs/developer-resources/test-bank-details): Bacs (GBP, sort code
+and account `200000 55779911`), Autogiro (SEK, `5491 0000003 198112289874`), Betalingsservice (DKK,
+`345 3179681 0101701234`), BECS (AUD, `082-082 012345678`), BECS NZ (NZD, `12 3113 0003869-00`),
+PAD (CAD, `0003 00006 1234567`) and ACH (USD, `026073150 2715500356`). The flow asks for that
+scheme's account fields and takes only the documented account; a scheme in another currency is
+refused as GoCardless refuses it.
+
 ### Dev switches
 
 `POST /_dev/switch {"name": ...}` makes the next card decline (`decline_next`), ask for 3-D

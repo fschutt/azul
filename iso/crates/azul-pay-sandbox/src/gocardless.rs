@@ -1,24 +1,31 @@
 //! The GoCardless-shaped test provider: the API an app's backend calls (Billing Requests with a
-//! `sepa_core` mandate request and a subscription request, Billing Request Flows, payments,
+//! mandate request - `sepa_core`, or another scheme the payment methods registry has GoCardless's
+//! documented sandbox account for - and a subscription request, Billing Request Flows, payments,
 //! refunds, subscription cancellation, the sandbox's scenario simulators; `GoCardless-Version:
 //! 2015-07-06`), the payer's flow pages (the account holder and IBAN, the mandate to confirm, the
 //! bank's confirmation), and batched webhooks signed with `Webhook-Signature`.
 //!
 //! A debit runs the SEPA timeline compressed into steps of `step_secs`: created, submitted,
 //! confirmed, paid out, or failed / charged back. The account holder's name is shown back once
-//! on the mandate page and never kept; of the IBAN only its outcome is kept.
+//! on the mandate page and never kept; of the IBAN, or another scheme's test account, only its
+//! outcome is kept.
 
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
+use azul_pay_methods::{Outcome, Registry};
+
 use crate::engine::{bound, due_steps, take, Cx, FakeProvider, Request, Response};
+use crate::local::{self, Answer};
 use crate::testdata::{debit_of, iban_problem, Debit};
-use crate::{kit, util, Config, Kind};
+use crate::{kit, util, Config, Error, Kind};
 
 const VERSION: &str = "2015-07-06";
 const SHAPE: &str = "GoCardless-shaped test provider";
 const FLOW_SECS: i64 = 7 * 86_400;
+/// The scheme of a SEPA Direct Debit mandate, the one this fake has always taken.
+const SEPA: &str = "sepa_core";
 
 #[derive(Debug, Clone)]
 struct SubRequest {
@@ -34,6 +41,8 @@ struct SubRequest {
 struct BillingRequest {
     id: String,
     status: String,
+    /// The mandate request's scheme (`sepa_core`, `bacs`, ...).
+    scheme: String,
     currency: String,
     metadata_ref: Option<String>,
     mandate_ref: Option<String>,
@@ -57,6 +66,8 @@ struct Flow {
 #[derive(Debug, Clone)]
 struct Subscription {
     id: String,
+    /// Its mandate's scheme, which its payments' events name.
+    scheme: String,
     mandate: String,
     status: String,
     amount: i64,
@@ -71,6 +82,8 @@ struct Subscription {
 #[derive(Debug, Clone)]
 struct Payment {
     id: String,
+    /// Its mandate's scheme.
+    scheme: String,
     subscription: String,
     mandate: String,
     status: String,
@@ -88,6 +101,8 @@ struct Step {
 
 #[derive(Default)]
 pub(crate) struct FakeGoCardless {
+    /// Which schemes besides SEPA it takes, and their documented test accounts.
+    registry: Registry,
     requests: BTreeMap<String, BillingRequest>,
     flows: BTreeMap<String, Flow>,
     subscriptions: BTreeMap<String, Subscription>,
@@ -131,8 +146,8 @@ fn event(resource: &str, action: &str, links: Value, details: Value, resource_me
     })
 }
 
-fn details(origin: &str, cause: &str, description: &str) -> Value {
-    json!({"origin": origin, "cause": cause, "description": description, "scheme": "sepa_core"})
+fn details(origin: &str, cause: &str, description: &str, scheme: &str) -> Value {
+    json!({"origin": origin, "cause": cause, "description": description, "scheme": scheme})
 }
 
 /// The bank's reason code of a returned debit (SEPA's codes, as GoCardless passes them on).
@@ -145,6 +160,19 @@ fn reason_code(decline: &str) -> &'static str {
 }
 
 impl FakeGoCardless {
+    pub(crate) fn new() -> Result<FakeGoCardless, Error> {
+        let registry = Registry::builtin().map_err(|e| Error::Registry(e.to_string()))?;
+        Ok(FakeGoCardless {
+            registry,
+            ..FakeGoCardless::default()
+        })
+    }
+
+    /// The registry's GoCardless route of a scheme other than SEPA, if it has documented test data.
+    fn scheme_route(&self, scheme: &str) -> Option<local::Local<'_>> {
+        (scheme != SEPA).then(|| local::find(&self.registry, "gocardless", scheme)).flatten()
+    }
+
     fn br_json(b: &BillingRequest) -> Value {
         let mut links = json!({});
         if let Some(m) = &b.mandate {
@@ -163,7 +191,7 @@ impl FakeGoCardless {
         }
         json!({"billing_requests": {
             "id": b.id, "status": b.status, "created_at": util::rfc3339(b.created),
-            "mandate_request": {"scheme": "sepa_core", "currency": b.currency, "metadata": util::ref_meta(&b.mandate_ref)},
+            "mandate_request": {"scheme": b.scheme, "currency": b.currency, "metadata": util::ref_meta(&b.mandate_ref)},
             "subscription_request": sub, "metadata": util::ref_meta(&b.metadata_ref), "links": links,
         }})
     }
@@ -182,10 +210,19 @@ impl FakeGoCardless {
         let body = req.json();
         let b = &body["billing_requests"];
         let mandate = &b["mandate_request"];
-        if mandate["scheme"].as_str() != Some("sepa_core") {
-            return gc_error(422, "validation_failed", "invalid_scheme", "This sandbox takes sepa_core mandate requests");
-        }
+        let scheme = mandate["scheme"].as_str().unwrap_or("").to_string();
         let currency = mandate["currency"].as_str().unwrap_or("EUR").to_ascii_uppercase();
+        // the scheme's currency, as GoCardless checks it: SEPA in euros, Bacs in pounds, ...
+        let takes = if scheme == SEPA {
+            Some(currency == "EUR")
+        } else {
+            self.scheme_route(&scheme).map(|l| l.route.takes_currency(&currency))
+        };
+        match takes {
+            None => return gc_error(422, "validation_failed", "invalid_scheme", "This sandbox takes sepa_core and the schemes it has documented test accounts for"),
+            Some(false) => return gc_error(422, "validation_failed", "invalid_currency", "The currency is not the scheme's"),
+            Some(true) => {}
+        }
         let s = &b["subscription_request"];
         let Some(amount) = s["amount"].as_i64().filter(|a| *a > 0) else {
             return gc_error(422, "validation_failed", "invalid_amount", "subscription_request.amount is required");
@@ -197,6 +234,7 @@ impl FakeGoCardless {
         let r = BillingRequest {
             id: id.clone(),
             status: "pending".into(),
+            scheme: scheme.clone(),
             currency: currency.clone(),
             metadata_ref: b["metadata"]["provider_ref"].as_str().map(String::from),
             mandate_ref: mandate["metadata"]["provider_ref"].as_str().map(String::from),
@@ -213,7 +251,7 @@ impl FakeGoCardless {
             created: cx.now,
         };
         let j = Self::br_json(&r);
-        cx.emit(event("billing_requests", "created", json!({"billing_request": id}), details("api", "billing_request_created", "Billing request created"), util::ref_meta(&r.metadata_ref), cx.now));
+        cx.emit(event("billing_requests", "created", json!({"billing_request": id}), details("api", "billing_request_created", "Billing request created", &scheme), util::ref_meta(&r.metadata_ref), cx.now));
         if let Some(k) = key {
             self.keys.insert(k, id.clone());
             bound(&mut self.keys);
@@ -231,9 +269,9 @@ impl FakeGoCardless {
         let body = req.json();
         let f = &body["billing_request_flows"];
         let br = f["links"]["billing_request"].as_str().unwrap_or("").to_string();
-        if !self.requests.get(&br).is_some_and(|b| b.status == "pending") {
+        let Some(scheme) = self.requests.get(&br).filter(|b| b.status == "pending").map(|b| b.scheme.clone()) else {
             return gc_error(422, "invalid_state", "billing_request_not_pending", "The billing request is not pending");
-        }
+        };
         let (Some(redirect), Some(exit)) = (f["redirect_uri"].as_str(), f["exit_uri"].as_str()) else {
             return gc_error(422, "validation_failed", "missing_uri", "redirect_uri and exit_uri are required");
         };
@@ -250,7 +288,7 @@ impl FakeGoCardless {
             "id": id, "authorisation_url": format!("{}/gocardless/flow/{id}", cx.base),
             "expires_at": util::rfc3339(flow.expires_at), "redirect_uri": redirect, "exit_uri": exit,
             "links": {"billing_request": br}}});
-        cx.emit(event("billing_requests", "flow_created", json!({"billing_request": br}), details("api", "billing_request_flow_created", "Flow created"), json!({}), cx.now));
+        cx.emit(event("billing_requests", "flow_created", json!({"billing_request": br}), details("api", "billing_request_flow_created", "Flow created", &scheme), json!({}), cx.now));
         if let Some(k) = key {
             self.keys.insert(k, id.clone());
             bound(&mut self.keys);
@@ -276,13 +314,14 @@ impl FakeGoCardless {
         let b = b.clone();
         let links = json!({"billing_request": b.id, "mandate_request_mandate": md,
                            "subscription_request_subscription": sb, "customer": cu});
-        cx.emit(event("billing_requests", "fulfilled", links, details("payer", "billing_request_fulfilled", "The payer confirmed the mandate"), util::ref_meta(&b.metadata_ref), cx.now));
-        cx.emit(event("mandates", "created", json!({"mandate": md}), details("api", "mandate_created", "Mandate created"), util::ref_meta(&b.mandate_ref), cx.now));
-        cx.emit(event("subscriptions", "created", json!({"subscription": sb, "mandate": md}), details("api", "subscription_created", "Subscription created"), util::ref_meta(&b.sub.metadata_ref), cx.now));
+        cx.emit(event("billing_requests", "fulfilled", links, details("payer", "billing_request_fulfilled", "The payer confirmed the mandate", &b.scheme), util::ref_meta(&b.metadata_ref), cx.now));
+        cx.emit(event("mandates", "created", json!({"mandate": md}), details("api", "mandate_created", "Mandate created", &b.scheme), util::ref_meta(&b.mandate_ref), cx.now));
+        cx.emit(event("subscriptions", "created", json!({"subscription": sb, "mandate": md}), details("api", "subscription_created", "Subscription created", &b.scheme), util::ref_meta(&b.sub.metadata_ref), cx.now));
         self.subscriptions.insert(
             sb.clone(),
             Subscription {
                 id: sb.clone(),
+                scheme: b.scheme.clone(),
                 mandate: md,
                 status: "active".into(),
                 amount: b.sub.amount,
@@ -313,6 +352,7 @@ impl FakeGoCardless {
         let pm = util::upper_id("PM");
         let payment = Payment {
             id: pm.clone(),
+            scheme: s.scheme.clone(),
             subscription: s.id.clone(),
             mandate: s.mandate.clone(),
             status: "pending_submission".into(),
@@ -324,12 +364,13 @@ impl FakeGoCardless {
         let finished = s.count.is_some_and(|c| s.made >= c);
         let debit = if take(&mut cx.switches.return_next_debit) { Debit::Fail("generic_decline") } else { s.debit };
         let sub_meta = util::ref_meta(&s.metadata_ref);
+        let scheme = s.scheme.clone();
         if finished {
             s.status = "finished".into();
         }
-        cx.emit(event("payments", "created", json!({"payment": pm, "subscription": sb}), details("gocardless", "payment_created", "Payment created by a subscription"), json!({}), cx.now));
+        cx.emit(event("payments", "created", json!({"payment": pm, "subscription": sb}), details("gocardless", "payment_created", "Payment created by a subscription", &scheme), json!({}), cx.now));
         if finished {
-            cx.emit(event("subscriptions", "finished", json!({"subscription": sb}), details("gocardless", "plan_finished", "The subscription took its last payment"), sub_meta, cx.now));
+            cx.emit(event("subscriptions", "finished", json!({"subscription": sb}), details("gocardless", "plan_finished", "The subscription took its last payment", &scheme), sub_meta, cx.now));
         }
         self.payments.insert(pm.clone(), payment);
         bound(&mut self.payments);
@@ -357,17 +398,18 @@ impl FakeGoCardless {
         let Some(p) = self.payments.get_mut(pm) else {
             return false;
         };
+        let scheme = p.scheme.clone();
         let (action, detail) = match to {
-            "submitted" => ("submitted", details("gocardless", "payment_submitted", "Payment submitted to the banks")),
-            "confirmed" => ("confirmed", details("gocardless", "payment_confirmed", "Payment collected")),
-            "paid_out" => ("paid_out", details("gocardless", "payment_paid_out", "Payment paid out")),
+            "submitted" => ("submitted", details("gocardless", "payment_submitted", "Payment submitted to the banks", &scheme)),
+            "confirmed" => ("confirmed", details("gocardless", "payment_confirmed", "Payment collected", &scheme)),
+            "paid_out" => ("paid_out", details("gocardless", "payment_paid_out", "Payment paid out", &scheme)),
             "charged_back" => {
-                let mut d = details("bank", "payment_charged_back", "The payer's bank charged the payment back");
+                let mut d = details("bank", "payment_charged_back", "The payer's bank charged the payment back", &scheme);
                 d["reason_code"] = json!("MD06");
                 ("charged_back", d)
             }
             code @ ("AM04" | "MD01" | "MS03") => {
-                let mut d = details("bank", "payment_failed", "The payer's bank returned the debit");
+                let mut d = details("bank", "payment_failed", "The payer's bank returned the debit", &scheme);
                 d["reason_code"] = json!(code);
                 ("failed", d)
             }
@@ -399,7 +441,7 @@ impl FakeGoCardless {
         let id = util::upper_id("RF");
         let refund = json!({"id": id, "amount": amount, "currency": p.currency, "created_at": util::rfc3339(cx.now),
                             "links": {"payment": pm}, "metadata": r["metadata"].clone()});
-        cx.emit(event("refunds", "created", json!({"refund": id, "payment": pm}), details("api", "payment_refunded", "Refund created"), json!({}), cx.now));
+        cx.emit(event("refunds", "created", json!({"refund": id, "payment": pm}), details("api", "payment_refunded", "Refund created", &p.scheme), json!({}), cx.now));
         self.refunds.insert(id, refund.clone());
         bound(&mut self.refunds);
         Response::json(201, json!({ "refunds": refund }))
@@ -425,7 +467,7 @@ impl FakeGoCardless {
                 }
                 b.status = "cancelled".into();
                 let b = b.clone();
-                cx.emit(event("billing_requests", "cancelled", json!({"billing_request": b.id}), details("api", "billing_request_cancelled", "Cancelled"), util::ref_meta(&b.metadata_ref), cx.now));
+                cx.emit(event("billing_requests", "cancelled", json!({"billing_request": b.id}), details("api", "billing_request_cancelled", "Cancelled", &b.scheme), util::ref_meta(&b.metadata_ref), cx.now));
                 Response::json(200, Self::br_json(&b))
             }
             ("POST", ["billing_request_flows"]) => self.create_flow(cx, req),
@@ -446,7 +488,8 @@ impl FakeGoCardless {
                 }
                 s.status = "cancelled".into();
                 let m = util::ref_meta(&s.metadata_ref);
-                cx.emit(event("subscriptions", "cancelled", json!({"subscription": id}), details("api", "subscription_cancelled", "Cancelled"), m, cx.now));
+                let scheme = s.scheme.clone();
+                cx.emit(event("subscriptions", "cancelled", json!({"subscription": id}), details("api", "subscription_cancelled", "Cancelled", &scheme), m, cx.now));
                 Response::json(200, json!({"subscriptions": {"id": id, "status": "cancelled"}}))
             }
             ("POST", ["scenario_simulators", name, "actions", "run"]) => {
@@ -480,43 +523,58 @@ impl FakeGoCardless {
         Response::html(409, kit::single("Flow closed", SHAPE, body, ""))
     }
 
-    fn order(b: &BillingRequest) -> String {
-        let amount = kit::money(b.sub.amount, &b.sub.currency);
+    /// The debit's name for the payer: SEPA Direct Debit, or the scheme's (Bacs Direct Debit, ...).
+    fn debit_name(&self, b: &BillingRequest) -> String {
+        self.scheme_route(&b.scheme)
+            .map(|l| l.method.name.clone())
+            .unwrap_or_else(|| "SEPA Direct Debit".to_string())
+    }
+
+    fn order(&self, b: &BillingRequest) -> String {
+        let amount = local::money(b.sub.amount, &b.sub.currency);
+        let by = self.debit_name(b);
         let note = match b.sub.count {
-            Some(1) => "One debit by SEPA Direct Debit".to_string(),
-            _ => format!("{amount} every month by SEPA Direct Debit"),
+            Some(1) => format!("One debit by {by}"),
+            _ => format!("{amount} every month by {by}"),
         };
         kit::order(&b.sub.name, &amount, &note)
     }
 
-    /// Step one: the account holder and the IBAN.
-    fn details_page(f: &Flow, b: &BillingRequest, message: &str) -> Response {
+    /// Step one: the account holder and the IBAN, or another scheme's test account.
+    fn details_page(&self, f: &Flow, b: &BillingRequest, message: &str) -> Response {
+        let (class, inputs) = match self.scheme_route(&b.scheme) {
+            Some(l) => ("account", local::account_inputs(&l)),
+            None => (
+                "iban",
+                "<label>Account holder<input name=\"holder\" autocomplete=\"off\"></label>\
+                 <label>IBAN<input name=\"iban\" placeholder=\"DE89 3704 0044 0532 0130 00\" autocomplete=\"off\"></label>"
+                    .to_string(),
+            ),
+        };
         let right = format!(
-            "<h2>Set up a Direct Debit (test)</h2><form class=\"iban\" method=\"post\" action=\"/gocardless/flow/{}\" autocomplete=\"off\">\
-             <label>Account holder<input name=\"holder\" autocomplete=\"off\"></label>\
-             <label>IBAN<input name=\"iban\" placeholder=\"DE89 3704 0044 0532 0130 00\" autocomplete=\"off\"></label>\
-             <div class=\"error\">{}</div><button>Continue</button></form>\
+            "<h2>Set up a Direct Debit (test)</h2><form class=\"{class}\" method=\"post\" action=\"/gocardless/flow/{}\" autocomplete=\"off\">\
+             {inputs}<div class=\"error\">{}</div><button>Continue</button></form>\
              <p class=\"muted\"><a href=\"{}\">Cancel and go back</a></p>",
             kit::esc(&f.id),
             kit::esc(message),
             kit::esc(&f.exit_uri)
         );
-        Response::html(200, kit::split("Direct Debit", SHAPE, &Self::order(b), &right, kit::IBAN_SCRIPT))
+        Response::html(200, kit::split("Direct Debit", SHAPE, &self.order(b), &right, kit::IBAN_SCRIPT))
     }
 
-    /// Step two: the mandate, with the holder and the masked IBAN shown back once.
-    fn mandate_page(f: &Flow, b: &BillingRequest, holder: &str, iban: &str) -> Response {
+    /// Step two: the mandate, with the holder and the masked account shown back once.
+    fn mandate_page(&self, f: &Flow, b: &BillingRequest, holder: &str, account: &str) -> Response {
         let left = format!(
             "{}<h3>The mandate (test)</h3><p class=\"muted\">By confirming you would authorise the test merchant to send \
              instructions to your bank to debit your account, and your bank to debit it accordingly. This is a test: \
              no bank is asked and nothing is debited.</p>",
-            Self::order(b)
+            self.order(b)
         );
         let right = format!(
-            "<h2>Confirm your details</h2><p>Account holder: <b>{}</b></p><p>IBAN: <b>{}</b></p>\
+            "<h2>Confirm your details</h2><p>Account holder: <b>{}</b></p><p>Account: <b>{}</b></p>\
              <form method=\"post\" action=\"/gocardless/flow/{}/mandate\"><button>Set up the mandate</button></form>",
             kit::esc(holder),
-            kit::esc(&util::masked(iban)),
+            kit::esc(account),
             kit::esc(&f.id)
         );
         Response::html(200, kit::split("Confirm the mandate", SHAPE, &left, &right, ""))
@@ -542,26 +600,41 @@ impl FakeGoCardless {
         };
         let form = req.form();
         match (req.method, rest.get(1).copied()) {
-            ("GET", None) => Self::details_page(&flow, &b, ""),
+            ("GET", None) => self.details_page(&flow, &b, ""),
+            ("POST", None) if b.scheme != SEPA => {
+                // another scheme: only its documented test account, whose outcome is all that is kept
+                let Some(l) = self.scheme_route(&b.scheme) else {
+                    return Self::closed();
+                };
+                let debit = match l.answer(&form) {
+                    Answer::Matched(t) if t.outcome == Outcome::Succeeded => Debit::Ok,
+                    Answer::Matched(_) => Debit::Fail("generic_decline"),
+                    Answer::Refused(message) => return self.details_page(&flow, &b, &message),
+                };
+                if let Some(f) = self.flows.get_mut(*id) {
+                    f.debit = Some(debit);
+                }
+                self.mandate_page(&flow, &b, "", "the documented test account")
+            }
             ("POST", None) => {
                 let iban = util::compact_iban(form.get("iban").map(String::as_str).unwrap_or(""));
                 if let Some(problem) = iban_problem(&iban) {
-                    return Self::details_page(&flow, &b, problem);
+                    return self.details_page(&flow, &b, problem);
                 }
                 let Some(debit) = debit_of(&iban) else {
-                    return Self::details_page(&flow, &b, crate::testdata::TEST_IBANS_ONLY);
+                    return self.details_page(&flow, &b, crate::testdata::TEST_IBANS_ONLY);
                 };
                 if let Some(f) = self.flows.get_mut(*id) {
                     f.debit = Some(debit);
                 }
                 let holder = form.get("holder").map(String::as_str).unwrap_or("").trim().to_string();
                 let holder: String = holder.chars().take(70).collect();
-                Self::mandate_page(&flow, &b, &holder, &iban)
+                self.mandate_page(&flow, &b, &holder, &util::masked(&iban))
             }
             ("POST", Some("mandate")) if flow.debit.is_some() => Self::bank_page(&flow),
             ("POST", Some("bank")) => {
                 let Some(debit) = flow.debit else {
-                    return Self::details_page(&flow, &b, "Enter the account first.");
+                    return self.details_page(&flow, &b, "Enter the account first.");
                 };
                 if form.get("decision").map(String::as_str) != Some("confirm") {
                     return Response::redirect(&flow.exit_uri);
@@ -569,7 +642,7 @@ impl FakeGoCardless {
                 self.fulfil(cx, &flow, debit);
                 Response::redirect(&flow.redirect_uri)
             }
-            (_, Some("mandate")) => Self::details_page(&flow, &b, "Enter the account first."),
+            (_, Some("mandate")) => self.details_page(&flow, &b, "Enter the account first."),
             _ => Response::not_found(),
         }
     }

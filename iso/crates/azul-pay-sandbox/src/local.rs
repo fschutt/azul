@@ -47,12 +47,19 @@ pub enum Answer {
 const FIELD_ORDER: [&str; 4] = ["code", "phone", "email", "action"];
 
 impl<'a> Local<'a> {
-    /// The fields its documented test data uses, in the order a form shows them.
-    pub fn fields(&self) -> Vec<&'static str> {
-        FIELD_ORDER
-            .into_iter()
-            .filter(|f| self.route.test_inputs.iter().any(|t| t.field == *f))
-            .collect()
+    /// The fields its documented test data uses, in the order a form shows them: a code, a phone
+    /// number, an email, an action, then any other (a debit scheme's account fields) as the data
+    /// lists them.
+    pub fn fields(&self) -> Vec<&'a str> {
+        let mut out: Vec<&'a str> = Vec::new();
+        let known = FIELD_ORDER.iter().filter_map(|f| self.route.test_inputs.iter().find(|t| t.field == *f));
+        let others = self.route.test_inputs.iter().filter(|t| !FIELD_ORDER.contains(&t.field.as_str()));
+        for t in known.chain(others) {
+            if !out.contains(&t.field.as_str()) {
+                out.push(t.field.as_str());
+            }
+        }
+        out
     }
 
     fn documented(&self, field: &str) -> Vec<&'a str> {
@@ -86,14 +93,15 @@ impl<'a> Local<'a> {
     pub fn answer(&self, form: &BTreeMap<String, String>) -> Answer {
         let fields = self.fields();
         let given = |f: &str| form.get(f).map(|v| v.trim()).filter(|v| !v.is_empty());
-        for f in &fields {
+        for f in fields.iter().copied() {
             match given(f) {
                 Some(v) if !self.documented(f).contains(&v) => return Answer::Refused(self.only_documented()),
-                None if *f != "email" || fields.len() == 1 => return Answer::Refused(self.only_documented()),
+                None if f != "email" || fields.len() == 1 => return Answer::Refused(self.only_documented()),
                 _ => {}
             }
         }
-        for f in ["email", "code", "phone", "action"] {
+        let deciding = std::iter::once("email").chain(fields.iter().copied().filter(|f| *f != "email"));
+        for f in deciding {
             let hit = given(f).and_then(|v| self.route.test_inputs.iter().find(|t| t.field == f && t.value == v));
             if let Some(t) = hit {
                 return Answer::Matched(t.clone());
@@ -183,6 +191,36 @@ impl<'a> Local<'a> {
             kit::esc(note)
         );
         kit::single("Approve on your phone", shape, &body, "")
+    }
+}
+
+/// A debit scheme's account inputs (Bacs's sort code and account number, Autogiro's clearing
+/// number, account number and personal number, ...), one per field of its documented test data.
+pub fn account_inputs(l: &Local<'_>) -> String {
+    let mut out = String::new();
+    for f in l.fields() {
+        let hint = l.documented(f).first().map(|v| v.to_string()).unwrap_or_default();
+        out.push_str(&format!(
+            "<label>{} (documented test account only)<input name=\"{}\" placeholder=\"{}\" autocomplete=\"off\"></label>",
+            kit::esc(label(f)),
+            kit::esc(f),
+            kit::esc(&hint)
+        ));
+    }
+    out
+}
+
+/// What a form calls a field of the test data.
+fn label(field: &str) -> &str {
+    match field {
+        "sort_code_account" => "Sort code and account number",
+        "clearing_account_personnummer" => "Clearing number, account number and personal identity number",
+        "reg_account_cpr" => "Registration number, account number and CPR number",
+        "bsb_account" => "BSB and account number",
+        "bank_branch_account" => "Bank, branch and account number",
+        "institution_transit_account" => "Institution, transit and account number",
+        "routing_account" => "Routing number and account number",
+        other => other,
     }
 }
 

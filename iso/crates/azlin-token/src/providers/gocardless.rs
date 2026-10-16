@@ -2,7 +2,8 @@
 //! read 2026-10-15): SEPA Direct Debit for the monthly plans and the prepaid periods.
 //!
 //! A checkout is one Billing Request (https://docs.gocardless.com/docs/api-reference/billing-request)
-//! with a `sepa_core` mandate request and a subscription request, shown through a Billing Request
+//! with a mandate request of the route's scheme (`sepa_core`, or Bacs, Autogiro, Betalingsservice,
+//! BECS, PAD, ACH in their currencies) and a subscription request, shown through a Billing Request
 //! Flow (its hosted `authorisation_url`, valid 7 days). GoCardless collects every debit itself and
 //! sends the SEPA pre-notifications, so we never need the payer's email. A recurring plan is a
 //! monthly subscription starting after the free month; a prepaid period is one debit of the whole
@@ -216,8 +217,14 @@ impl GoCardless {
         } else {
             sub["count"] = json!(1);
         }
+        // the route's scheme (`sepa_core`, `bacs`, `autogiro`, ...); it goes into the body, so it
+        // must look like one of GoCardless's
+        let scheme = req.provider_type;
+        if scheme.is_empty() || !scheme.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+            return Err(AdapterError::Unsupported("not a GoCardless scheme"));
+        }
         let body = json!({"billing_requests": {
-            "mandate_request": {"scheme": "sepa_core", "currency": req.currency.to_ascii_uppercase(),
+            "mandate_request": {"scheme": scheme, "currency": req.currency.to_ascii_uppercase(),
                                 "metadata": {"provider_ref": r}},
             "subscription_request": sub,
             "metadata": {"provider_ref": r},
