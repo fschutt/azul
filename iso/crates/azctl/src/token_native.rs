@@ -618,6 +618,39 @@ mod tests {
     }
 
     #[test]
+    fn the_provider_switches_become_the_providers_and_their_secrets() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let hook = dir.path().join("stripe-webhook-secret");
+        std::fs::write(&hook, "whsec_from_file\n").expect("write");
+        let o = parse(&args(&[
+            "--provider", "fake-stripe:test",
+            "--provider", "fake-gocardless:test",
+            "--provider-secret", "fake-stripe=sk_test_sandbox",
+            "--provider-webhook-secret", &format!("fake-stripe={}", hook.display()),
+            "--provider-public", "fake-stripe=pk_test_sandbox",
+            "--provider-api", "fake-stripe=http://127.0.0.1:8784/stripe",
+            "--provider-secret", "fake-gocardless=sandbox_token",
+            "--provider-webhook-secret", "fake-gocardless=sandbox_webhook_secret",
+            "--provider-api", "fake-gocardless=http://127.0.0.1:8784/gocardless",
+            "--pay-base-url", "http://127.0.0.1:8081",
+        ]))
+        .expect("parses");
+        let keys = provider_keys(&o).expect("the providers");
+        let ids: Vec<&str> = keys.iter().map(|k| k.id.as_str()).collect();
+        assert_eq!(ids, ["fake-stripe", "fake-gocardless"]);
+        assert_eq!(keys[0].webhook_secrets, vec!["whsec_from_file"], "a file's value, trimmed");
+        assert_eq!(keys[0].api_base.as_deref(), Some("http://127.0.0.1:8784/stripe"));
+        assert_eq!(o.pay_base_url.as_deref(), Some("http://127.0.0.1:8081"));
+        let dev = providers(&o, "http://127.0.0.1:8081", true).expect("a dev server takes the stand-ins");
+        assert_eq!(dev.list.len(), 2);
+        assert!(providers(&o, "http://127.0.0.1:8081", false).is_err(), "not without --dev");
+        assert!(providers(&o, "https://token-trial.azlin.io", true).is_err(), "never on a public address");
+        assert!(parse(&args(&["--provider-secret", "no-equals-sign"])).is_err());
+        let none = parse(&args(&[])).expect("parses");
+        assert!(provider_keys(&none).expect("none").is_empty(), "no provider: the v1 checkout only");
+    }
+
+    #[test]
     fn the_issuer_year_switch_sets_the_year_of_new_issuer_keys() {
         let o = parse(&args(&["--issuer-year", "2027"])).expect("parses");
         assert_eq!(o.issuer_year, Some(2027));
