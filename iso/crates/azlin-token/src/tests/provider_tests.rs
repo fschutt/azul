@@ -150,6 +150,8 @@ fn session_request(method: &'static str, surface: SurfaceKind, recurring: bool) 
     SessionRequest {
         provider_ref: REF,
         method,
+        provider_type: method,
+        convert: false,
         surface,
         amount_cents: 4990,
         currency: "EUR",
@@ -368,11 +370,12 @@ fn a_completed_stripe_checkout_authorizes_its_provider_reference_and_keeps_no_pa
     assert_eq!(o.created_at, T - 5);
     assert_eq!(o.amount_cents, Some(4990));
     assert!(o.objects.contains(&"cs_test_a1".to_string()) && o.objects.contains(&"pi_3Q1".to_string()));
-    // a SEPA debit's session completes unpaid: the mandate is accepted and the debit submitted
+    // a session that completes unpaid waits for the money (a SEPA debit submitted, a voucher
+    // issued, a BLIK code not yet approved): the token server decides by the method
     let mut sepa = completed_session();
     sepa["payment_status"] = json!("unpaid");
     let o = stripe_outcome("checkout.session.completed", sepa).expect("an outcome");
-    assert_eq!(o.kind, OutcomeKind::Authorized);
+    assert_eq!(o.kind, OutcomeKind::Pending);
     // a subscription's session names its subscription as the mandate
     let mut sub = completed_session();
     sub["mode"] = json!("subscription");
@@ -395,7 +398,7 @@ fn stripe_payment_intents_authorize_settle_and_fail_by_their_metadata() {
                                       "payment_method": {"billing_details": {"email": "payer@example.com"}}}})
     };
     let o = stripe_outcome("payment_intent.processing", pi("processing")).expect("processing");
-    assert_eq!(o.kind, OutcomeKind::Authorized);
+    assert_eq!(o.kind, OutcomeKind::Pending, "processing is not paid yet");
     assert_eq!(o.provider_ref.as_deref(), Some(REF));
     let o = stripe_outcome("payment_intent.succeeded", pi("succeeded")).expect("succeeded");
     assert_eq!(o.kind, OutcomeKind::Paid { period: None });
@@ -853,4 +856,74 @@ fn stripe_makes_no_fields_session_without_a_fields_page() {
     assert!(matches!(err, crate::providers::AdapterError::Unsupported(_)), "{err}");
     assert!(http.seen().is_empty(), "no session made for a surface that cannot be shown");
     assert!(stripe().can_show(SurfaceKind::Fields));
+}
+
+// ---- Stripe's local methods ----
+
+fn local_request(method: &'static str, provider_type: &'static str, convert: bool) -> SessionRequest<'static> {
+    SessionRequest {
+        provider_type,
+        convert,
+        ..session_request(method, SurfaceKind::Page, false)
+    }
+}
+
+fn session_answer() -> (u16, Value) {
+    (200, json!({"id": "cs_test_local", "url": "https://checkout.stripe.com/c/pay/cs_test_local"}))
+}
+
+#[test]
+fn a_stripe_session_names_the_route_s_own_method_type() {
+    let http = Recorder::answering(vec![session_answer()]);
+    ready(stripe().create_session(&http, &stripe_keys(), &local_request("blik", "blik", false))).expect("a session");
+    let form = http.seen()[0].form();
+    assert_eq!(form["payment_method_types[0]"], "blik");
+    assert_eq!(form["ui_mode"], "hosted_page");
+    assert!(!form.contains_key("adaptive_pricing[enabled]"), "a euro method is charged as it is");
+    let http = Recorder::answering(vec![session_answer()]);
+    ready(stripe().create_session(&http, &stripe_keys(), &local_request("apple_pay", "card", false))).expect("a session");
+    assert_eq!(http.seen()[0].form()["payment_method_types[0]"], "card", "Apple Pay is a card at Stripe");
+}
+
+#[test]
+fn a_payment_the_provider_converts_asks_for_adaptive_pricing() {
+    let http = Recorder::answering(vec![session_answer()]);
+    ready(stripe().create_session(&http, &stripe_keys(), &local_request("twint", "twint", true))).expect("a session");
+    let form = http.seen()[0].form();
+    assert_eq!(form["adaptive_pricing[enabled]"], "true");
+    assert_eq!(form["line_items[0][price_data][currency]"], "eur", "the price stays the ladder's");
+}
+
+#[test]
+fn wechat_pay_is_asked_for_its_web_client() {
+    let http = Recorder::answering(vec![session_answer()]);
+    ready(stripe().create_session(&http, &stripe_keys(), &local_request("wechat_pay", "wechat_pay", false))).expect("a session");
+    assert_eq!(http.seen()[0].form()["payment_method_options[wechat_pay][client]"], "web");
+}
+
+#[test]
+fn a_bank_transfer_gets_a_customer_without_payer_data_and_a_euro_account() {
+    let http = Recorder::answering(vec![(200, json!({"id": "cus_bt"})), session_answer()]);
+    ready(stripe().create_session(&http, &stripe_keys(), &local_request("bank_transfer", "customer_balance", false))).expect("a session");
+    let seen = http.seen();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[0].url.ends_with("/v1/customers"));
+    let customer = seen[0].form();
+    assert_eq!(customer["metadata[provider_ref]"], REF);
+    assert!(customer.keys().all(|k| !k.starts_with("email") && !k.starts_with("name")), "{customer:?}");
+    assert_eq!(seen[0].header("Idempotency-Key"), Some(format!("{REF}/customer").as_str()));
+    let form = seen[1].form();
+    assert_eq!(form["customer"], "cus_bt");
+    assert_eq!(form["payment_method_types[0]"], "customer_balance");
+    assert_eq!(form["payment_method_options[customer_balance][funding_type]"], "bank_transfer");
+    assert_eq!(form["payment_method_options[customer_balance][bank_transfer][type]"], "eu_bank_transfer");
+    assert_eq!(form["payment_method_options[customer_balance][bank_transfer][eu_bank_transfer][country]"], "DE");
+}
+
+#[test]
+fn a_method_type_that_is_no_stripe_id_is_refused_before_a_request() {
+    let http = Recorder::answering(vec![session_answer()]);
+    let err = ready(stripe().create_session(&http, &stripe_keys(), &local_request("card", "card&mode=setup", false))).expect_err("refused");
+    assert!(matches!(err, crate::providers::AdapterError::Unsupported(_)), "{err}");
+    assert!(http.seen().is_empty());
 }

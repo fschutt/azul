@@ -304,6 +304,56 @@ fn a_signed_stripe_event_approves_the_checkout_its_reference_names_once() {
     assert!(!shown.contains("payer@example.com"), "nothing of the payer is stored");
 }
 
+/// A session that completed before the money is there (Stripe's `payment_status: unpaid`).
+fn completed_unpaid() -> Value {
+    let mut c = completed();
+    c["payment_status"] = json!("unpaid");
+    c
+}
+
+#[test]
+fn a_debit_s_unpaid_session_is_approved_in_good_faith() {
+    let pending = row("pending", "stripe", "sepa_debit", false);
+    let (svc, sent, _) = server(
+        vec![
+            ("where provider = ? and provider_ref", vec![pending.clone()]),
+            ("select * from checkouts where id", vec![pending]),
+        ],
+        vec![],
+    );
+    let r = ready(svc.handle(stripe_hook("checkout.session.completed", completed_unpaid()), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let all = sqls(&sent);
+    assert!(all.iter().any(|s| s.starts_with("update checkouts set status = 'approved'")), "{all:#?}");
+}
+
+#[test]
+fn a_voucher_s_unpaid_session_waits_for_the_money() {
+    let pending = row("pending", "stripe", "multibanco", false);
+    let (svc, sent, _) = server(
+        vec![
+            ("where provider = ? and provider_ref", vec![pending.clone()]),
+            ("select * from checkouts where id", vec![pending]),
+        ],
+        vec![],
+    );
+    let r = ready(svc.handle(stripe_hook("checkout.session.completed", completed_unpaid()), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let all = sqls(&sent);
+    assert!(!all.iter().any(|s| s.starts_with("update checkouts set status = 'approved'")), "a voucher is no payment: {all:#?}");
+    let linked = args_of(&sent, "insert or ignore into provider_objects");
+    assert!(linked.iter().any(|a| a == "cs_a" || a == "pi_w1"), "its objects still name the checkout: {linked:?}");
+    let mut paid = completed();
+    paid["payment_status"] = json!("paid");
+    let mut hook = stripe_hook("checkout.session.async_payment_succeeded", paid);
+    let body = String::from_utf8_lossy(&hook.body).replace("evt_w1", "evt_w2").into_bytes();
+    hook.headers = vec![("Stripe-Signature".into(), stripe::sign("whsec_routes", T0, &body))];
+    hook.body = body;
+    let r = ready(svc.handle(hook, T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(sqls(&sent).iter().any(|s| s.starts_with("update checkouts set status = 'approved'")), "paid at the ATM");
+}
+
 #[test]
 fn a_webhook_that_does_not_verify_records_nothing_and_gets_the_provider_s_status() {
     let (svc, sent, _) = server(vec![], vec![]);

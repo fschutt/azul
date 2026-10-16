@@ -155,6 +155,8 @@ fn request(method: &'static str, surface: SurfaceKind, recurring: bool) -> Sessi
     SessionRequest {
         provider_ref: REF,
         method,
+        provider_type: method,
+        convert: false,
         surface,
         amount_cents: 5999,
         currency: "EUR",
@@ -274,7 +276,8 @@ fn a_sepa_debit_settles_on_the_compressed_timeline_and_a_returned_one_fails() {
     pay("DE89 3704 0044 0532 0130 00", "pr_sepaonesepaonesepaonesepao");
     let first = received(&stripe(), &stripe_keys(), &local.due(), T);
     assert!(kinds(&first).contains(&"payment_intent.processing"), "{first:?}");
-    assert!(first.iter().any(|(_, o)| *o == Some(OutcomeKind::Authorized)), "approved in good faith");
+    // pending: the token server approves a submitted debit in good faith (its method is a debit)
+    assert!(first.iter().any(|(_, o)| *o == Some(OutcomeKind::Pending)), "{first:?}");
     assert!(!kinds(&first).contains(&"payment_intent.succeeded"), "not settled yet");
     local.at(T + 10);
     let later = received(&stripe(), &stripe_keys(), &local.due(), T + 10);
