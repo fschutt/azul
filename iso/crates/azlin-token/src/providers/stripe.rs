@@ -260,16 +260,17 @@ pub struct Stripe {
     id: &'static str,
     /// The API's base (`https://api.stripe.com`, or the fake's), no trailing slash.
     api: String,
-    /// The pay site's fields page for this provider (the popover's webview loads it).
-    fields_page: String,
+    /// The fields page the popover's webview loads for this provider (the pay site's, or the
+    /// sandbox's); none: the fields surface is not offered.
+    fields_page: Option<String>,
 }
 
 impl Stripe {
-    pub fn new(id: &'static str, api: &str, fields_page: &str) -> Stripe {
+    pub fn new(id: &'static str, api: &str, fields_page: Option<&str>) -> Stripe {
         Stripe {
             id,
             api: api.trim_end_matches('/').to_string(),
-            fields_page: fields_page.to_string(),
+            fields_page: fields_page.map(String::from),
         }
     }
 
@@ -380,6 +381,9 @@ impl Stripe {
     }
 
     async fn create(&self, http: &dyn Http, s: &Secrets, req: &SessionRequest<'_>, key: String) -> Result<Session, AdapterError> {
+        if req.surface == SurfaceKind::Fields && self.fields_page.is_none() {
+            return Err(AdapterError::Unsupported("no fields page for this provider"));
+        }
         let customer = if s.test_clocks && s.mode == super::Mode::Test && req.recurring {
             Some(self.clock_customer(http, s, req).await?)
         } else {
@@ -391,7 +395,7 @@ impl Stripe {
         let id = clean_id(o.id.as_deref()).ok_or_else(|| AdapterError::Answer("a session without an id".into()))?;
         let surface = match req.surface {
             SurfaceKind::Fields => Surface::Fields {
-                page: self.fields_page.clone(),
+                page: self.fields_page.clone().ok_or(AdapterError::Unsupported("no fields page for this provider"))?,
                 publishable_key: s.public.clone().ok_or(AdapterError::Unsupported("no publishable key"))?,
                 client_secret: o.client_secret.ok_or_else(|| AdapterError::Answer("no client secret".into()))?,
             },
@@ -438,17 +442,22 @@ impl ProviderAdapter for Stripe {
     }
 
     fn offer(&self, ctx: &OfferCtx<'_>) -> Option<ProviderOffer> {
-        let all = [SurfaceKind::Fields, SurfaceKind::Page, SurfaceKind::Browser];
+        // the fields only where a page shows them
+        let all: &[SurfaceKind] = if self.fields_page.is_some() {
+            &[SurfaceKind::Fields, SurfaceKind::Page, SurfaceKind::Browser]
+        } else {
+            &[SurfaceKind::Page, SurfaceKind::Browser]
+        };
         let mut methods = vec![MethodOffer {
             method: "card",
-            surfaces: ctx.narrow(&all),
+            surfaces: ctx.narrow(all),
             settles: "instant",
             recurring: true,
         }];
         if ctx.sepa() {
             methods.push(MethodOffer {
                 method: "sepa_debit",
-                surfaces: ctx.narrow(&all),
+                surfaces: ctx.narrow(all),
                 settles: "days",
                 recurring: true,
             });
@@ -475,7 +484,7 @@ impl ProviderAdapter for Stripe {
             provider: self.id,
             kind: "processor",
             origins,
-            fields_page: Some(self.fields_page.clone()),
+            fields_page: self.fields_page.clone(),
             methods,
         })
     }

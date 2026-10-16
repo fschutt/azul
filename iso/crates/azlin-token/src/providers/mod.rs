@@ -722,7 +722,7 @@ impl Providers {
         let pay_base = pay_base.trim().trim_end_matches('/').to_string();
         let mut list = Vec::new();
         for k in keys {
-            let adapter = adapter_for(&k, &pay_base)?;
+            let adapter = adapter_for(&k)?;
             list.push(Provider { keys: k, adapter });
         }
         Ok(Providers { list, pay_base })
@@ -756,18 +756,21 @@ fn origin_of(url: &str) -> String {
     }
 }
 
-fn adapter_for(k: &Secrets, pay_base: &str) -> Result<Box<dyn ProviderAdapter>, String> {
+fn adapter_for(k: &Secrets) -> Result<Box<dyn ProviderAdapter>, String> {
     let api = k.api_base.as_deref();
-    let fields = |own: String| k.fields_page.clone().unwrap_or(own);
     match k.id.as_str() {
+        // the pay site's fields page is named per environment (PROVIDER_STRIPE_FIELDS_PAGE)
+        // until it exists; without one Stripe is offered on its hosted page
         "stripe" => {
-            let page = fields(format!("{pay_base}/fields/stripe/v1"));
-            Ok(Box::new(stripe::Stripe::new("stripe", api.unwrap_or(stripe::API), &page)))
+            let page = k.fields_page.as_deref();
+            Ok(Box::new(stripe::Stripe::new("stripe", api.unwrap_or(stripe::API), page)))
         }
+        // the sandbox serves its own fields page beside its API
         "fake-stripe" => {
             let api = api.ok_or("fake-stripe: no API address")?;
-            let page = fields(format!("{}/fields/fake-stripe/v1", origin_of(api)));
-            Ok(Box::new(stripe::Stripe::new("fake-stripe", api, &page)))
+            let own = format!("{}/fields/fake-stripe/v1", origin_of(api));
+            let page = k.fields_page.clone().unwrap_or(own);
+            Ok(Box::new(stripe::Stripe::new("fake-stripe", api, Some(&page))))
         }
         "gocardless" => {
             let own = match k.mode {
