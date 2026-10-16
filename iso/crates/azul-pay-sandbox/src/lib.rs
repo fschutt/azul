@@ -23,6 +23,7 @@ mod engine;
 mod gocardless;
 pub mod guard;
 pub mod kit;
+mod local;
 mod server;
 mod stripe;
 mod testdata;
@@ -144,6 +145,8 @@ pub enum Error {
     Release,
     /// The port could not be taken.
     Bind(String),
+    /// The payment methods registry did not check out (a broken build of the data).
+    Registry(String),
 }
 
 impl std::fmt::Display for Error {
@@ -152,6 +155,7 @@ impl std::fmt::Display for Error {
             Error::NotLoopback(why) => write!(f, "{why}"),
             Error::Release => write!(f, "the payment sandbox is a test tool and does not run in a release build"),
             Error::Bind(why) => write!(f, "the sandbox's port: {why}"),
+            Error::Registry(why) => write!(f, "the payment methods registry: {why}"),
         }
     }
 }

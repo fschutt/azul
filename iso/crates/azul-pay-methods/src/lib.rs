@@ -167,6 +167,9 @@ pub struct TestInput {
     pub outcome: Outcome,
     /// The provider's code or a short description.
     pub note: String,
+    /// How long the provider takes to decide, in minutes (0 = at once): a test fake's
+    /// timeline follows it, compressed.
+    pub after_minutes: i64,
 }
 
 /// What people pay with in one country.
@@ -653,6 +656,9 @@ impl Registry {
             }
             if !r.test_inputs.is_empty() && !r.faked() {
                 p.push(format!("{at} has test inputs but none that succeeded"));
+            }
+            if r.test_inputs.iter().any(|t| t.after_minutes < 0) {
+                p.push(format!("{at}: a test input's after_minutes is below 0"));
             }
         }
     }

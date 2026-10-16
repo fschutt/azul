@@ -16,6 +16,9 @@ path = "src/main.rs"
 # Only std and crates azul's and azul-apps' lockfiles already have, so the crate can move between
 # the two repositories unchanged.
 [dependencies]
+# which local payment methods exist, their flows and the providers' documented test data: the
+# sandbox fakes exactly what the registry documents (a sibling crate that moves with it)
+azul-pay-methods = { path = "../azul-pay-methods" }
 serde_json = "1"
 hmac = "0.13"
 sha2 = "0.11"

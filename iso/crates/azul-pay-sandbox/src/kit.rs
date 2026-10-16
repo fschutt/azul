@@ -4,7 +4,7 @@
 //! frame in a palette no provider uses. Plain CSS, no images, no fonts, nothing from elsewhere.
 
 /// The ribbon at the top of every page.
-pub const RIBBON: &str = "TEST - local fake, not a real payment provider. Nothing is charged; only test cards and test IBANs work.";
+pub const RIBBON: &str = "TEST - local fake, not a real payment provider. Nothing is charged; only documented test data works.";
 /// The watermark across every form.
 pub const WATERMARK: &str = "TEST - NOT A REAL PAYMENT PAGE";
 
@@ -47,6 +47,7 @@ button.plain{background:#fff}\
 button[disabled]{opacity:.5}\
 .error{color:#b00020;min-height:1.4em;margin-top:10px}\
 .muted{color:#6a6a60;font-size:13px}\
+.qr{border:4px dashed #151515;padding:16px;margin:12px 0;text-align:center;word-break:break-all;background:#fff}\
 a{color:#151515}";
 
 /// HTML-escaped text.

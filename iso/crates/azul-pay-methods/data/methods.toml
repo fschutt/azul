@@ -66,8 +66,9 @@
 #   disputes            string  none | chargeback | claims | bank | unknown
 #   payer_data          list    what the provider's page asks the payer: name | email | phone | tax_id | national_id |
 #                               address
-#   test_inputs         list    the provider's documented test data, as { field, value, outcome, note }; outcome is
-#                               succeeded | failed | requires_action | disputed. Test fakes accept these inputs only, and
+#   test_inputs         list    the provider's documented test data, as { field, value, outcome, note, after_minutes };
+#                               outcome is succeeded | failed | requires_action | disputed; after_minutes is how long
+#                               the provider takes to decide (0 = at once). Test fakes accept these inputs only, and
 #                               fake exactly the routes that have a succeeded row.
 #   sources             list    URLs
 #   read_on             string  date the sources were read
@@ -1051,9 +1052,9 @@ refund_days = 180
 disputes = "chargeback"
 payer_data = []
 test_inputs = [
-  { field = "card_number", value = "4242424242424242", outcome = "succeeded", note = "Visa" },
-  { field = "card_number", value = "4000000000000002", outcome = "failed", note = "generic_decline" },
-  { field = "card_number", value = "4000002500003155", outcome = "requires_action", note = "3-D Secure required" },
+  { field = "card_number", value = "4242424242424242", outcome = "succeeded", note = "Visa", after_minutes = 0 },
+  { field = "card_number", value = "4000000000000002", outcome = "failed", note = "generic_decline", after_minutes = 0 },
+  { field = "card_number", value = "4000002500003155", outcome = "requires_action", note = "3-D Secure required", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/cards/overview", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1175,8 +1176,8 @@ refund_days = 180
 disputes = "claims"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/paypal", "https://www.paypal.com/de/business/paypal-business-fees", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1208,8 +1209,8 @@ refund_days = 90
 disputes = "chargeback"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/amazon-pay", "https://docs.stripe.com/elements/express-checkout-element", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1271,9 +1272,9 @@ refund_days = 180
 disputes = "bank"
 payer_data = ["name", "email"]
 test_inputs = [
-  { field = "iban", value = "AT611904300234573201", outcome = "succeeded", note = "processing then succeeded" },
-  { field = "iban", value = "AT861904300235473202", outcome = "failed", note = "processing then failed" },
-  { field = "iban", value = "AT591904300235473203", outcome = "disputed", note = "succeeded then disputed" },
+  { field = "iban", value = "AT611904300234573201", outcome = "succeeded", note = "processing then succeeded", after_minutes = 0 },
+  { field = "iban", value = "AT861904300235473202", outcome = "failed", note = "processing then failed", after_minutes = 0 },
+  { field = "iban", value = "AT591904300235473203", outcome = "disputed", note = "succeeded then disputed", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/sepa-debit", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1365,8 +1366,8 @@ refund_days = 180
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/ideal", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1398,8 +1399,8 @@ refund_days = 730
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/wero", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1431,8 +1432,8 @@ refund_days = 730
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/bancontact", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1464,8 +1465,8 @@ refund_days = 180
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/eps", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1497,8 +1498,8 @@ refund_days = 180
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/p24", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1530,10 +1531,10 @@ refund_days = 395
 disputes = "claims"
 payer_data = []
 test_inputs = [
-  { field = "code", value = "123456", outcome = "succeeded", note = "any 6 digits" },
-  { field = "email", value = "expired_code@example.com", outcome = "failed", note = "code_expired" },
-  { field = "email", value = "customer_declined@example.com", outcome = "failed", note = "customer_declined" },
-  { field = "email", value = "customer_timeout@example.com", outcome = "failed", note = "payment_method_provider_timeout" },
+  { field = "code", value = "123456", outcome = "succeeded", note = "any 6 digits", after_minutes = 0 },
+  { field = "email", value = "expired_code@example.com", outcome = "failed", note = "code_expired", after_minutes = 0 },
+  { field = "email", value = "customer_declined@example.com", outcome = "failed", note = "customer_declined", after_minutes = 0 },
+  { field = "email", value = "customer_timeout@example.com", outcome = "failed", note = "payment_method_provider_timeout", after_minutes = 1 },
 ]
 sources = ["https://docs.stripe.com/payments/blik", "https://docs.stripe.com/payments/blik/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1565,8 +1566,8 @@ refund_days = 180
 disputes = "bank"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/twint", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1598,8 +1599,8 @@ refund_days = 365
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/swish", "https://docs.stripe.com/payments/swish/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1631,8 +1632,8 @@ refund_days = -1
 disputes = "chargeback"
 payer_data = ["phone"]
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/mobilepay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1664,8 +1665,8 @@ refund_days = -1
 disputes = "chargeback"
 payer_data = ["phone"]
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/vipps", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1697,11 +1698,11 @@ refund_days = -1
 disputes = "claims"
 payer_data = ["phone"]
 test_inputs = [
-  { field = "phone", value = "+351911111112", outcome = "succeeded", note = "after about 30 seconds" },
-  { field = "phone", value = "+351911111113", outcome = "failed", note = "payment_method_not_available" },
-  { field = "phone", value = "+351911111114", outcome = "failed", note = "payment_method_provider_decline" },
-  { field = "phone", value = "+351911111115", outcome = "failed", note = "payment_intent_payment_attempt_expired" },
-  { field = "phone", value = "+351911111116", outcome = "failed", note = "payment_method_customer_decline" },
+  { field = "phone", value = "+351911111112", outcome = "succeeded", note = "after about 30 seconds", after_minutes = 1 },
+  { field = "phone", value = "+351911111113", outcome = "failed", note = "payment_method_not_available", after_minutes = 0 },
+  { field = "phone", value = "+351911111114", outcome = "failed", note = "payment_method_provider_decline", after_minutes = 0 },
+  { field = "phone", value = "+351911111115", outcome = "failed", note = "payment_intent_payment_attempt_expired", after_minutes = 0 },
+  { field = "phone", value = "+351911111116", outcome = "failed", note = "payment_method_customer_decline", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/mb-way", "https://docs.stripe.com/payments/mb-way/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1733,11 +1734,11 @@ refund_days = 365
 disputes = "none"
 payer_data = ["email"]
 test_inputs = [
-  { field = "email", value = "succeed_immediately@example.com", outcome = "succeeded", note = "paid at once" },
-  { field = "email", value = "customer@example.com", outcome = "succeeded", note = "paid after about 3 minutes" },
-  { field = "email", value = "expire_immediately@example.com", outcome = "failed", note = "expires at once" },
-  { field = "email", value = "expire_with_delay@example.com", outcome = "failed", note = "expires before it is paid" },
-  { field = "email", value = "fill_never@example.com", outcome = "failed", note = "never paid" },
+  { field = "email", value = "succeed_immediately@example.com", outcome = "succeeded", note = "paid at once", after_minutes = 0 },
+  { field = "email", value = "customer@example.com", outcome = "succeeded", note = "paid after about 3 minutes", after_minutes = 3 },
+  { field = "email", value = "expire_immediately@example.com", outcome = "failed", note = "expires at once", after_minutes = 0 },
+  { field = "email", value = "expire_with_delay@example.com", outcome = "failed", note = "expires before it is paid", after_minutes = 3 },
+  { field = "email", value = "fill_never@example.com", outcome = "failed", note = "never paid", after_minutes = 3 },
 ]
 sources = ["https://docs.stripe.com/payments/multibanco", "https://docs.stripe.com/payments/multibanco/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1769,8 +1770,8 @@ refund_days = -1
 disputes = "claims"
 payer_data = ["phone"]
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/bizum", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1802,8 +1803,8 @@ refund_days = -1
 disputes = "claims"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/satispay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1835,8 +1836,8 @@ refund_days = 180
 disputes = "claims"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/revolut-pay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1868,8 +1869,8 @@ refund_days = -1
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/pay-by-bank", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1901,8 +1902,8 @@ refund_days = 60
 disputes = "bank"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/upi", "https://docs.stripe.com/payments/upi/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -1934,11 +1935,11 @@ refund_days = 90
 disputes = "claims"
 payer_data = ["email"]
 test_inputs = [
-  { field = "email", value = "succeed_immediately@example.com", outcome = "succeeded", note = "paid at once" },
-  { field = "email", value = "customer@example.com", outcome = "succeeded", note = "paid after about 3 minutes" },
-  { field = "email", value = "expire_immediately@example.com", outcome = "failed", note = "expires at once" },
-  { field = "email", value = "expire_with_delay@example.com", outcome = "failed", note = "expires before it is paid" },
-  { field = "email", value = "fill_never@example.com", outcome = "failed", note = "never paid" },
+  { field = "email", value = "succeed_immediately@example.com", outcome = "succeeded", note = "paid at once", after_minutes = 0 },
+  { field = "email", value = "customer@example.com", outcome = "succeeded", note = "paid after about 3 minutes", after_minutes = 3 },
+  { field = "email", value = "expire_immediately@example.com", outcome = "failed", note = "expires at once", after_minutes = 0 },
+  { field = "email", value = "expire_with_delay@example.com", outcome = "failed", note = "expires before it is paid", after_minutes = 3 },
+  { field = "email", value = "fill_never@example.com", outcome = "failed", note = "never paid", after_minutes = 3 },
 ]
 sources = ["https://docs.stripe.com/payments/pix", "https://docs.stripe.com/payments/pix/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2000,8 +2001,8 @@ refund_days = 90
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/alipay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2033,8 +2034,8 @@ refund_days = 180
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/wechat-pay", "https://docs.stripe.com/payments/wechat-pay/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2066,8 +2067,8 @@ refund_days = -1
 disputes = "unknown"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/kakao-pay", "https://docs.stripe.com/payments/kr-card", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2099,8 +2100,8 @@ refund_days = -1
 disputes = "unknown"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/kakao-pay", "https://docs.stripe.com/payments/kr-card", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2132,8 +2133,8 @@ refund_days = -1
 disputes = "unknown"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/kakao-pay", "https://docs.stripe.com/payments/kr-card", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2165,8 +2166,8 @@ refund_days = -1
 disputes = "unknown"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/kakao-pay", "https://docs.stripe.com/payments/kr-card", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2198,8 +2199,8 @@ refund_days = -1
 disputes = "unknown"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/kakao-pay", "https://docs.stripe.com/payments/kr-card", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2231,11 +2232,11 @@ refund_days = -1
 disputes = "none"
 payer_data = ["email"]
 test_inputs = [
-  { field = "email", value = "succeed_immediately@test.com", outcome = "succeeded", note = "paid at once" },
-  { field = "email", value = "customer@test.com", outcome = "succeeded", note = "paid after about 3 minutes" },
-  { field = "email", value = "expire_immediately@test.com", outcome = "failed", note = "expires at once" },
-  { field = "email", value = "expire_with_delay@test.com", outcome = "failed", note = "expires before it is paid" },
-  { field = "email", value = "fill_never@test.com", outcome = "failed", note = "never paid" },
+  { field = "email", value = "succeed_immediately@test.com", outcome = "succeeded", note = "paid at once", after_minutes = 0 },
+  { field = "email", value = "customer@test.com", outcome = "succeeded", note = "paid after about 3 minutes", after_minutes = 3 },
+  { field = "email", value = "expire_immediately@test.com", outcome = "failed", note = "expires at once", after_minutes = 0 },
+  { field = "email", value = "expire_with_delay@test.com", outcome = "failed", note = "expires before it is paid", after_minutes = 3 },
+  { field = "email", value = "fill_never@test.com", outcome = "failed", note = "never paid", after_minutes = 3 },
 ]
 sources = ["https://docs.stripe.com/payments/konbini", "https://docs.stripe.com/payments/konbini/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2267,8 +2268,8 @@ refund_days = 365
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/paypay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2300,11 +2301,11 @@ refund_days = 0
 disputes = "none"
 payer_data = ["name", "email"]
 test_inputs = [
-  { field = "email", value = "succeed_immediately@test.com", outcome = "succeeded", note = "paid at once" },
-  { field = "email", value = "customer@test.com", outcome = "succeeded", note = "paid after about 3 minutes" },
-  { field = "email", value = "expire_immediately@test.com", outcome = "failed", note = "expires at once" },
-  { field = "email", value = "expire_with_delay@test.com", outcome = "failed", note = "expires before it is paid" },
-  { field = "email", value = "fill_never@test.com", outcome = "failed", note = "never paid" },
+  { field = "email", value = "succeed_immediately@test.com", outcome = "succeeded", note = "paid at once", after_minutes = 0 },
+  { field = "email", value = "customer@test.com", outcome = "succeeded", note = "paid after about 3 minutes", after_minutes = 3 },
+  { field = "email", value = "expire_immediately@test.com", outcome = "failed", note = "expires at once", after_minutes = 0 },
+  { field = "email", value = "expire_with_delay@test.com", outcome = "failed", note = "expires before it is paid", after_minutes = 3 },
+  { field = "email", value = "fill_never@test.com", outcome = "failed", note = "never paid", after_minutes = 3 },
 ]
 sources = ["https://docs.stripe.com/payments/oxxo", "https://docs.stripe.com/payments/oxxo/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2336,8 +2337,8 @@ refund_days = 90
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/paynow", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2369,8 +2370,8 @@ refund_days = -1
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/promptpay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2402,8 +2403,8 @@ refund_days = 60
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/fpx", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2435,8 +2436,8 @@ refund_days = 90
 disputes = "none"
 payer_data = []
 test_inputs = [
-  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page" },
-  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page" },
+  { field = "action", value = "authorize", outcome = "succeeded", note = "the provider's test payment page", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "the provider's test payment page", after_minutes = 0 },
 ]
 sources = ["https://docs.stripe.com/payments/grabpay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
@@ -2468,8 +2469,8 @@ refund_days = -1
 disputes = "bank"
 payer_data = ["name", "email", "address"]
 test_inputs = [
-  { field = "iban", value = "DE89370400440532013000", outcome = "succeeded", note = "German test IBAN" },
-  { field = "iban", value = "FR1420041010050500013M02606", outcome = "succeeded", note = "French test IBAN" },
+  { field = "iban", value = "DE89370400440532013000", outcome = "succeeded", note = "German test IBAN", after_minutes = 0 },
+  { field = "iban", value = "FR1420041010050500013M02606", outcome = "succeeded", note = "French test IBAN", after_minutes = 0 },
 ]
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details"]
 read_on = "2026-10-17"
@@ -2501,7 +2502,7 @@ refund_days = -1
 disputes = "bank"
 payer_data = ["name", "email", "address"]
 test_inputs = [
-  { field = "sort_code_account", value = "200000 55779911", outcome = "succeeded", note = "Bacs / Faster Payments" },
+  { field = "sort_code_account", value = "200000 55779911", outcome = "succeeded", note = "Bacs / Faster Payments", after_minutes = 0 },
 ]
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
@@ -2533,7 +2534,7 @@ refund_days = -1
 disputes = "bank"
 payer_data = ["name", "email", "address"]
 test_inputs = [
-  { field = "clearing_account_personnummer", value = "5491 0000003 198112289874", outcome = "succeeded", note = "Autogiro" },
+  { field = "clearing_account_personnummer", value = "5491 0000003 198112289874", outcome = "succeeded", note = "Autogiro", after_minutes = 0 },
 ]
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
@@ -2565,7 +2566,7 @@ refund_days = -1
 disputes = "bank"
 payer_data = ["name", "email", "address"]
 test_inputs = [
-  { field = "reg_account_cpr", value = "345 3179681 0101701234", outcome = "succeeded", note = "Betalingsservice" },
+  { field = "reg_account_cpr", value = "345 3179681 0101701234", outcome = "succeeded", note = "Betalingsservice", after_minutes = 0 },
 ]
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
@@ -2597,7 +2598,7 @@ refund_days = -1
 disputes = "bank"
 payer_data = ["name", "email", "address"]
 test_inputs = [
-  { field = "bsb_account", value = "082-082 012345678", outcome = "succeeded", note = "BECS / PayTo" },
+  { field = "bsb_account", value = "082-082 012345678", outcome = "succeeded", note = "BECS / PayTo", after_minutes = 0 },
 ]
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
@@ -2629,7 +2630,7 @@ refund_days = -1
 disputes = "bank"
 payer_data = ["name", "email", "address"]
 test_inputs = [
-  { field = "bank_branch_account", value = "12 3113 0003869-00", outcome = "succeeded", note = "BECS NZ" },
+  { field = "bank_branch_account", value = "12 3113 0003869-00", outcome = "succeeded", note = "BECS NZ", after_minutes = 0 },
 ]
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
@@ -2661,7 +2662,7 @@ refund_days = -1
 disputes = "bank"
 payer_data = ["name", "email", "address"]
 test_inputs = [
-  { field = "institution_transit_account", value = "0003 00006 1234567", outcome = "succeeded", note = "PAD" },
+  { field = "institution_transit_account", value = "0003 00006 1234567", outcome = "succeeded", note = "PAD", after_minutes = 0 },
 ]
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
@@ -2693,7 +2694,7 @@ refund_days = -1
 disputes = "bank"
 payer_data = ["name", "email", "address"]
 test_inputs = [
-  { field = "routing_account", value = "026073150 2715500356", outcome = "succeeded", note = "ACH checking" },
+  { field = "routing_account", value = "026073150 2715500356", outcome = "succeeded", note = "ACH checking", after_minutes = 0 },
 ]
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"

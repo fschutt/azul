@@ -3,7 +3,9 @@
 A **local test tool** for an app's purchase flow: payment-provider-shaped test APIs, small test
 pages and signed webhooks, so a purchase can be tested end to end on one computer without an
 account at any provider. It **does not reproduce any provider's real UI or branding**, and it
-**refuses real payment data**: only the providers' documented test cards and test IBANs work.
+**refuses real payment data**: only the providers' documented test data works (test cards, test
+IBANs, and for the local methods the codes, phone numbers and email patterns the providers
+document).
 
 What it stands in for:
 
@@ -51,6 +53,33 @@ with Stripe's messages; `4000 0025 0000 3155`, `4000 0027 6000 3184` ask for 3-D
 IBANs: `DE89 3704 0044 0532 0130 00`, `AT61 1904 3002 3457 3201` are collected;
 `AT86 1904 3002 3547 3202`, `DE91 1000 0000 0123 4567 89` are returned; `AT59 1904 3002 3547 3203`
 is collected and then disputed (the full list is in `src/testdata.rs`).
+
+### Local payment methods
+
+The Stripe shape also takes the local methods the payment methods registry
+(`azul-pay-methods`, `data/methods.toml`) has Stripe's documented test data for: iDEAL | Wero,
+Wero, Bancontact, EPS, Przelewy24, BLIK, TWINT, Swish, MobilePay, Vipps, MB WAY, Multibanco,
+Bizum, Satispay, Revolut Pay, Amazon Pay, Pay by Bank, UPI, Pix, Alipay, WeChat Pay, the Korean
+methods, Konbini, PayPay, OXXO, PayNow, PromptPay, FPX and GrabPay. Name one in
+`payment_method_types[0]`; a type without documented test data is refused when the session is
+made. Each flow has one small page:
+
+- a bank redirect: a list of "Test Bank A / B / C" (never a real bank) and Authorize / Fail;
+- a code (BLIK): the documented code `123456`, then Approve / Decline / Let it time out on the
+  fake phone; a documented email (`customer_declined@example.com`, ...) fails it;
+- a QR (TWINT, Swish, UPI, WeChat Pay, Wero, ...): a box whose "code" is the loopback URL of the
+  fake phone, where the payment is approved or declined - never a real payment payload;
+- a phone number (MB WAY): only the documented numbers (`+351911111112` pays after a while,
+  `+351911111113`-`116` fail with their documented codes); the other apps (MobilePay, Vipps,
+  Bizum) are approved on the fake phone;
+- Pix and the vouchers (Multibanco, OXXO, Konbini): a documented email
+  (`succeed_immediately@example.com`, `fill_never@example.com`, ...) decides whether the timeline
+  pays the code or voucher or lets it expire.
+
+Stripe's refusals are mirrored: a method paid in another currency needs
+`adaptive_pricing[enabled]=true` (the page then shows the converted price at a marked fake rate),
+a method that cannot recur is refused in subscription mode, WeChat Pay needs
+`payment_method_options[wechat_pay][client]=web`.
 
 ### Dev switches
 

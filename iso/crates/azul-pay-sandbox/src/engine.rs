@@ -237,7 +237,7 @@ impl Core {
                 continue;
             }
             let fake: Box<dyn FakeProvider> = match kind {
-                Kind::Stripe => Box::new(crate::stripe::FakeStripe::default()),
+                Kind::Stripe => Box::new(crate::stripe::FakeStripe::new()?),
                 Kind::GoCardless => Box::new(crate::gocardless::FakeGoCardless::default()),
             };
             providers.push(fake);

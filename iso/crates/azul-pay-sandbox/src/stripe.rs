@@ -9,14 +9,22 @@
 //! test IBANs of [`crate::testdata`] are taken; any other number, even a valid one, is refused
 //! before anything happens. No number, expiry, CVC, IBAN or name is kept: a session keeps its
 //! outcome only.
+//!
+//! The local methods (iDEAL, BLIK, TWINT, Pix, Multibanco, MB WAY and the rest) are the payment
+//! methods registry's Stripe routes that carry Stripe's documented test data; their pages and
+//! outcomes come from [`crate::local`], and a type without documented test data is refused when
+//! the session is made.
 
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
+use azul_pay_methods::{Flow, Outcome, Registry};
+
 use crate::engine::{bound, due_steps, take, Cx, FakeProvider, Request, Response};
+use crate::local::{self, Answer};
 use crate::testdata::{debit_of, iban_problem, Debit, TEST_IBANS_ONLY};
-use crate::{kit, util, Config, Kind};
+use crate::{kit, util, Config, Error, Kind};
 
 const API_VERSION: &str = "2026-09-30.endive";
 const SHAPE: &str = "Stripe-shaped test provider";
@@ -100,6 +108,9 @@ struct Session {
     payment_intent: Option<String>,
     subscription: Option<String>,
     customer: Option<String>,
+    /// What the payer sees when Stripe converts the price (Adaptive Pricing): the amount in the
+    /// minor unit and the currency, lower case.
+    presented: Option<(i64, String)>,
 }
 
 /// A PaymentIntent: its outcome, never its card.
@@ -141,6 +152,10 @@ struct Subscription {
 enum Step {
     Settle { pi: String, decline: Option<&'static str> },
     Dispute { pi: String },
+    /// The app approved a payment it was waiting for (MB WAY's test number).
+    Approve { pi: String },
+    /// A voucher or a code that was never paid: it fails with `code`.
+    Expire { pi: String, code: String },
 }
 
 /// What a payment attempt came to.
@@ -156,6 +171,8 @@ enum Pay {
 
 #[derive(Default)]
 pub(crate) struct FakeStripe {
+    /// Which local methods exist and their documented test data.
+    registry: Registry,
     sessions: BTreeMap<String, Session>,
     /// client secret -> session id (the fields page names its session by it).
     secrets: BTreeMap<String, String>,
@@ -207,6 +224,14 @@ fn expiry(text: &str) -> Option<(i64, i64)> {
 }
 
 impl FakeStripe {
+    pub(crate) fn new() -> Result<FakeStripe, Error> {
+        let registry = Registry::builtin().map_err(|e| Error::Registry(e.to_string()))?;
+        Ok(FakeStripe {
+            registry,
+            ..FakeStripe::default()
+        })
+    }
+
     fn session_json(&self, s: &Session, base: &str) -> Value {
         let hosted = s.ui_mode == "hosted_page";
         let details = if s.status == "complete" {
@@ -226,6 +251,8 @@ impl FakeStripe {
             "success_url": s.success_url, "cancel_url": s.cancel_url, "return_url": s.return_url,
             "expires_at": s.expires_at, "created": s.created, "livemode": false,
             "customer_details": details,
+            "presentment_details": s.presented.as_ref().map(|(amount, currency)| json!({
+                "presentment_amount": amount, "presentment_currency": currency})),
         })
     }
 
@@ -614,9 +641,15 @@ impl FakeStripe {
             return bad("line_items[0][price_data][product_data][name]");
         };
         let method = get("payment_method_types[0]").unwrap_or_else(|| "card".into());
-        if !["card", "sepa_debit", "paypal"].contains(&method.as_str()) {
-            return bad("payment_method_types (card, sepa_debit, paypal)");
-        }
+        let presented = if ["card", "sepa_debit", "paypal"].contains(&method.as_str()) {
+            None
+        } else {
+            let converts = get("adaptive_pricing[enabled]").as_deref() == Some("true");
+            match self.local_rules(&method, &mode, &ui_mode, &currency, amount, converts, &get) {
+                Ok(p) => p,
+                Err(e) => return e,
+            }
+        };
         if mode == "subscription" {
             if get("line_items[0][price_data][recurring][interval]").as_deref() != Some("month") {
                 return bad("line_items[0][price_data][recurring][interval] (month)");
@@ -674,6 +707,7 @@ impl FakeStripe {
             payment_intent: None,
             subscription: None,
             customer,
+            presented,
         };
         let j = self.session_json(&s, cx.base);
         if let Some(cs) = client_secret {
@@ -822,14 +856,18 @@ impl FakeStripe {
 
     // ---- the payer's pages ----
 
-    fn checkout_page(&self, s: &Session, message: &str) -> Response {
-        let amount = kit::money(s.amount, &s.currency);
+    fn checkout_page(&self, s: &Session, base: &str, message: &str) -> Response {
+        let amount = local::money(s.amount, &s.currency);
         let note = if s.mode == "subscription" {
             format!("{amount} per month, after a {}-day trial", s.trial_days)
         } else {
             "One payment".to_string()
         };
-        let left = kit::order(&s.product, &amount, &note);
+        let mut left = kit::order(&s.product, &amount, &note);
+        if let Some((shown, currency)) = &s.presented {
+            let converted = local::money(*shown, currency);
+            left.push_str(&format!("<p class=\"muted\">You pay {} at a [TEST] fake rate.</p>", kit::esc(&converted)));
+        }
         let error = format!("<div class=\"error\">{}</div>", kit::esc(message));
         let cancel = s
             .cancel_url
@@ -837,6 +875,13 @@ impl FakeStripe {
             .map(|u| format!("<p class=\"muted\"><a href=\"{}\">Cancel and go back</a></p>", kit::esc(u)))
             .unwrap_or_default();
         let pay = if s.mode == "subscription" { "Start the plan".to_string() } else { format!("Pay {amount}") };
+        if let Some(l) = local::find(&self.registry, "stripe", &s.method) {
+            let phone = format!("{base}/stripe/phone/{}", s.id);
+            let status = format!("{base}/stripe/c/pay/{}/status", s.id);
+            let done = s.success_url.clone().or(s.return_url.clone()).unwrap_or_else(|| base.to_string());
+            let right = format!("{}{cancel}", l.form(&pay, &phone, &status, &done, message));
+            return Response::html(200, kit::split("Checkout", SHAPE, &left, &right, local::POLL_SCRIPT));
+        }
         let right = match s.method.as_str() {
             "sepa_debit" => format!(
                 "<h2>SEPA Direct Debit (test)</h2><form class=\"iban\" method=\"post\" autocomplete=\"off\">\
@@ -874,6 +919,9 @@ impl FakeStripe {
             return Self::closed_page(404);
         };
         let f = req.form();
+        if local::find(&self.registry, "stripe", &s.method).is_some() {
+            return self.pay_local(cx, &s.id, &f);
+        }
         let field = |k: &str| f.get(k).cloned().unwrap_or_default();
         let pay = match s.method.as_str() {
             "sepa_debit" => self.pay_iban(cx, id, &field("iban")),
@@ -884,7 +932,7 @@ impl FakeStripe {
         match pay {
             Pay::Paid { .. } | Pay::Processing => Response::redirect(&back),
             Pay::Challenge(pi) => Response::redirect(&format!("{}/stripe/3ds/{pi}", cx.base)),
-            Pay::Declined { message, .. } | Pay::Refused { message, .. } => self.checkout_page(&s, &message),
+            Pay::Declined { message, .. } | Pay::Refused { message, .. } => self.checkout_page(&s, cx.base, &message),
             Pay::Closed => Self::closed_page(409),
         }
     }
@@ -941,6 +989,226 @@ impl FakeStripe {
             Pay::Paid { .. } => Response::redirect(&s.success_url.or(s.return_url).unwrap_or_else(|| cx.base.to_string())),
             _ => Response::redirect(&format!("{}/stripe/c/pay/{}", cx.base, s.id)),
         }
+    }
+
+    // ---- the local methods ----
+
+    /// Stripe's refusals for a local method, mirrored: a type without documented test data, a
+    /// method that cannot recur in subscription mode, the Payment Element (this sandbox shows
+    /// local methods on its hosted page), WeChat Pay without its client, another currency without
+    /// Adaptive Pricing. Otherwise the converted price the payer sees, if Stripe converts.
+    #[allow(clippy::too_many_arguments)]
+    fn local_rules(
+        &self,
+        method: &str,
+        mode: &str,
+        ui_mode: &str,
+        currency: &str,
+        amount: i64,
+        converts: bool,
+        get: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Option<(i64, String)>, (u16, Value)> {
+        let refuse = |code: &str, message: String| error(400, "invalid_request_error", Some(code), &message);
+        let Some(l) = local::find(&self.registry, "stripe", method) else {
+            let why = format!("This sandbox has no documented test data for payment_method_types {method}.");
+            return Err(refuse("payment_method_unavailable", why));
+        };
+        let r = l.route;
+        if mode == "subscription" && !r.recurs() {
+            return Err(refuse("parameter_invalid", format!("{method} cannot be used in subscription mode.")));
+        }
+        if ui_mode != "hosted_page" {
+            return Err(refuse("parameter_invalid", format!("This sandbox shows {method} on its hosted page only.")));
+        }
+        if method == "wechat_pay" && get("payment_method_options[wechat_pay][client]").as_deref() != Some("web") {
+            let why = "payment_method_options[wechat_pay][client] is required for wechat_pay in Checkout.".to_string();
+            return Err(refuse("parameter_missing", why));
+        }
+        if r.takes_currency(currency) {
+            return Ok(None);
+        }
+        let allowed = converts && if mode == "subscription" { r.adaptive_recurring } else { r.adaptive };
+        match (allowed, r.currencies.iter().find(|c| *c != "*")) {
+            (true, Some(to)) => {
+                let shown = local::convert(amount, currency, to)
+                    .ok_or_else(|| refuse("parameter_invalid", format!("This sandbox has no test rate for {to}.")))?;
+                Ok(Some((shown, to.to_ascii_lowercase())))
+            }
+            _ => Err(refuse("payment_method_invalid_parameter", format!("payment_method_types {method} is invalid for currency {currency}."))),
+        }
+    }
+
+    /// The session's state for a page that waits for the payer's phone.
+    fn status(&self, id: &str) -> Response {
+        match self.sessions.get(id) {
+            Some(s) => Response::json(200, json!({"status": s.status, "payment_status": s.payment_status})),
+            None => Response::json(404, json!({"error": "resource_missing"})),
+        }
+    }
+
+    /// The PaymentIntent waits: for the bank app (`processing`) or for the payer (`requires_action`).
+    fn waiting(&mut self, cx: &mut Cx<'_>, pi: &str, status: &str) {
+        if let Some(i) = self.intents.get_mut(pi) {
+            i.status = status.into();
+            let j = Self::intent_json(i);
+            cx.emit(event(&format!("payment_intent.{status}"), j, cx.now));
+        }
+    }
+
+    /// A voucher or a code issued: the session completes unpaid and the payment waits.
+    fn awaiting_payer(&mut self, cx: &mut Cx<'_>, id: &str, pi: &str) {
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.status = "complete".into();
+            session.payment_status = "unpaid".into();
+        }
+        if let Some(session) = self.sessions.get(id).cloned() {
+            let j = self.session_json(&session, cx.base);
+            cx.emit(event("checkout.session.completed", j, cx.now));
+        }
+        self.waiting(cx, pi, "requires_action");
+    }
+
+    /// A local payment went through: a plan starts, a payment succeeds.
+    fn paid_local(&mut self, cx: &mut Cx<'_>, s: &Session, pi: &str) {
+        if s.mode == "subscription" {
+            self.subscribed(cx, s);
+        } else {
+            self.succeeded(cx, pi);
+        }
+    }
+
+    /// A local method's checkout form: the documented input it names decides what happens.
+    fn pay_local(&mut self, cx: &mut Cx<'_>, id: &str, form: &BTreeMap<String, String>) -> Response {
+        let Some(s) = self.open_session(cx, id) else {
+            return Self::closed_page(409);
+        };
+        let Some(l) = local::find(&self.registry, "stripe", &s.method) else {
+            return Self::closed_page(404);
+        };
+        let (flow, name) = (l.method.flow, l.method.name.clone());
+        let input = match l.answer(form) {
+            Answer::Matched(t) => t,
+            Answer::Refused(message) => return self.checkout_page(&s, cx.base, &message),
+        };
+        let back = s.success_url.clone().or(s.return_url.clone()).unwrap_or_else(|| cx.base.to_string());
+        let phone = format!("{}/stripe/phone/{}", cx.base, s.id);
+        let pi = self.intent_for(cx, &s);
+        let failed = input.outcome != Outcome::Succeeded;
+        if failed && input.after_minutes == 0 && matches!(flow, Flow::Redirect | Flow::Code | Flow::Push) {
+            // declined at once: the payer stays on the page and may try again
+            let code = local::decline_code(&input);
+            self.declined(cx, &pi, &code, "", "The test payment failed.");
+            return self.checkout_page(&s, cx.base, &format!("The test payment failed ({code})."));
+        }
+        let later = cx.now + cx.cfg.step_secs * input.after_minutes.max(1);
+        let ends = if failed {
+            Step::Expire { pi: pi.clone(), code: local::decline_code(&input) }
+        } else {
+            Step::Settle { pi: pi.clone(), decline: None }
+        };
+        match flow {
+            Flow::Redirect => {
+                self.paid_local(cx, &s, &pi);
+                Response::redirect(&back)
+            }
+            Flow::Code => {
+                // the code is right: the bank app asks the payer, or the documented failure comes
+                self.waiting(cx, &pi, "processing");
+                if failed {
+                    self.steps.push((later, ends));
+                }
+                Response::redirect(&phone)
+            }
+            Flow::Push => {
+                // a documented number: the app answers by itself after its time
+                self.waiting(cx, &pi, "requires_action");
+                let step = if failed { ends } else { Step::Approve { pi } };
+                self.steps.push((later, step));
+                Response::redirect(&phone)
+            }
+            Flow::Qr | Flow::Voucher => {
+                self.awaiting_payer(cx, &s.id, &pi);
+                self.steps.push((later, ends));
+                let amount = local::money(s.amount, &s.currency);
+                if flow == Flow::Qr {
+                    let status = format!("{}/stripe/c/pay/{}/status", cx.base, s.id);
+                    let body = format!("{}{}", local::qr_box(&phone), local::waiting(&status, &back));
+                    Response::html(200, kit::single("Scan the test code", SHAPE, &body, local::POLL_SCRIPT))
+                } else {
+                    Response::html(200, local::voucher(SHAPE, &name, &amount, &local::reference(&s.id), &back))
+                }
+            }
+            Flow::Fields | Flow::Debit | Flow::Transfer => Self::closed_page(404),
+        }
+    }
+
+    /// The fake phone: the method's app, standing in for the payer's approval.
+    fn phone_page(&self, id: &str) -> Response {
+        let Some(s) = self.sessions.get(id) else {
+            return Self::closed_page(404);
+        };
+        let Some(l) = local::find(&self.registry, "stripe", &s.method) else {
+            return Self::closed_page(404);
+        };
+        let processing = s
+            .payment_intent
+            .as_ref()
+            .and_then(|p| self.intents.get(p))
+            .is_some_and(|i| i.status == "processing");
+        let actions: Vec<(&str, &str)> = if s.status != "open" {
+            Vec::new()
+        } else if l.method.flow == Flow::Code && processing {
+            vec![("authorize", "Approve (test)"), ("fail", "Decline (test)"), ("timeout", "Let it time out (test)")]
+        } else if l.decided_on_phone() {
+            vec![("authorize", "Approve (test)"), ("fail", "Decline (test)")]
+        } else {
+            Vec::new()
+        };
+        let note = if actions.is_empty() {
+            "Nothing to do here: the sandbox decides this test payment from its documented test data."
+        } else {
+            "Only this sandbox listens to these buttons."
+        };
+        let amount = local::money(s.amount, &s.currency);
+        Response::html(200, l.phone(SHAPE, &amount, &actions, note))
+    }
+
+    /// An answer on the fake phone: approved, declined, or (a BLIK code) left to time out.
+    fn phone_submit(&mut self, cx: &mut Cx<'_>, id: &str, req: &Request<'_>) -> Response {
+        let f = req.form();
+        let action = f.get("action").cloned().unwrap_or_default();
+        let Some(s) = self.open_session(cx, id) else {
+            return Self::closed_page(409);
+        };
+        let Some(l) = local::find(&self.registry, "stripe", &s.method) else {
+            return Self::closed_page(404);
+        };
+        let (flow, on_phone) = (l.method.flow, l.decided_on_phone());
+        let answered = on_phone.then(|| l.answer(&f));
+        let pi = self.intent_for(cx, &s);
+        let processing = self.intents.get(&pi).is_some_and(|i| i.status == "processing");
+        let decision = if flow == Flow::Code && processing {
+            match action.as_str() {
+                "authorize" => Some(None),
+                "fail" => Some(Some("payment_method_provider_decline".to_string())),
+                "timeout" => Some(Some("payment_method_provider_timeout".to_string())),
+                _ => None,
+            }
+        } else {
+            match answered {
+                Some(Answer::Matched(t)) if t.outcome == Outcome::Succeeded => Some(None),
+                Some(Answer::Matched(t)) => Some(Some(local::decline_code(&t))),
+                _ => None,
+            }
+        };
+        match decision {
+            Some(None) => self.paid_local(cx, &s, &pi),
+            Some(Some(code)) => {
+                self.declined(cx, &pi, &code, "", "The test payment was not approved.");
+            }
+            None => return Response::html(400, kit::single("Not here", SHAPE, "<h2>Nothing to answer here (test)</h2>", "")),
+        }
+        self.phone_page(id)
     }
 
     /// What the fields page learns from its client secret (Stripe.js gets the same).
@@ -1037,11 +1305,14 @@ impl FakeProvider for FakeStripe {
         let segs: Vec<&str> = req.path.trim_start_matches('/').split('/').collect();
         match (req.method, segs.as_slice()) {
             ("GET", ["c", "pay", id]) => match self.open_session(cx, id) {
-                Some(s) if s.ui_mode == "hosted_page" => self.checkout_page(&s, ""),
+                Some(s) if s.ui_mode == "hosted_page" => self.checkout_page(&s, cx.base, ""),
                 Some(_) => Self::closed_page(404),
                 None => Self::closed_page(if self.sessions.contains_key(*id) { 409 } else { 404 }),
             },
             ("POST", ["c", "pay", id]) => self.checkout_submit(cx, id, req),
+            ("GET", ["c", "pay", id, "status"]) => self.status(id),
+            ("GET", ["phone", id]) => self.phone_page(id),
+            ("POST", ["phone", id]) => self.phone_submit(cx, id, req),
             ("GET", ["3ds", pi]) => self.challenge_page(pi),
             ("POST", ["3ds", pi]) => self.challenge_submit(cx, pi, req),
             ("GET", ["elements"]) => self.elements_info(req),
@@ -1076,6 +1347,19 @@ impl FakeProvider for FakeStripe {
                     let (intent, sid) = (Self::intent_json(i), i.session.clone());
                     cx.emit(event("payment_intent.payment_failed", intent, cx.now));
                     if let Some(s) = self.sessions.get(&sid).cloned() {
+                        let j = self.session_json(&s, cx.base);
+                        cx.emit(event("checkout.session.async_payment_failed", j, cx.now));
+                    }
+                }
+                Step::Approve { pi } => self.succeeded(cx, &pi),
+                Step::Expire { pi, code } => {
+                    let Some(i) = self.intents.get_mut(&pi) else { continue };
+                    i.status = "requires_payment_method".into();
+                    i.error = Some((code, String::new(), "The test payment expired before it was paid.".into()));
+                    let (intent, sid) = (Self::intent_json(i), i.session.clone());
+                    cx.emit(event("payment_intent.payment_failed", intent, cx.now));
+                    // a voucher's session completed when it was issued: its payment failed later
+                    if let Some(s) = self.sessions.get(&sid).cloned().filter(|s| s.status == "complete") {
                         let j = self.session_json(&s, cx.base);
                         cx.emit(event("checkout.session.async_payment_failed", j, cx.now));
                     }
