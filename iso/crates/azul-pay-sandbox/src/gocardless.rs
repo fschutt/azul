@@ -616,6 +616,11 @@ impl FakeProvider for FakeGoCardless {
         true
     }
 
+    fn keys(&self, cfg: &Config, base: &str) -> Value {
+        json!({"api": format!("{base}{}", Kind::GoCardless.prefix()), "secret_key": cfg.gocardless.secret_key,
+               "webhook_secret": cfg.gocardless.webhook_secret, "api_version": VERSION})
+    }
+
     fn summary(&self) -> Value {
         let requests: Vec<Value> = self.requests.values().map(|b| json!({"id": b.id, "status": b.status})).collect();
         let payments: Vec<Value> = self

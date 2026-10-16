@@ -59,7 +59,8 @@ Secure (`three_ds_next`), the next debit come back (`return_next_debit`), the ne
 charged back (`chargeback_next`), the next webhook be dropped (`drop_next_webhook`) or sent twice
 (`duplicate_next_webhook`). `POST /_dev/delay {"secs": N}` holds webhooks back,
 `POST /_dev/advance {"months": N}` charges the next months of every recurring plan,
-`GET /_dev/state` shows the objects' outcomes and the webhook log. A webhook the backend does
+`GET /_dev/state` shows the objects' outcomes and the webhook log, `GET /_dev/keys` each
+provider's API address and test keys (what a backend is configured with). A webhook the backend does
 not answer with 2xx is sent again, at most five times.
 
 ## The rules (each one has a test)

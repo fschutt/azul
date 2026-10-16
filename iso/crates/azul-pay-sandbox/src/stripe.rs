@@ -1120,6 +1120,12 @@ impl FakeProvider for FakeStripe {
         ("Stripe-Signature", util::stripe_signature(&cfg.stripe.webhook_secret, now, body))
     }
 
+    fn keys(&self, cfg: &Config, base: &str) -> Value {
+        json!({"api": format!("{base}{}", Kind::Stripe.prefix()), "secret_key": cfg.stripe.secret_key,
+               "webhook_secret": cfg.stripe.webhook_secret, "publishable_key": cfg.stripe.publishable_key,
+               "fields_page": format!("{base}{FIELDS_PAGE}"), "api_version": API_VERSION})
+    }
+
     fn summary(&self) -> Value {
         let sessions: Vec<Value> = self
             .sessions

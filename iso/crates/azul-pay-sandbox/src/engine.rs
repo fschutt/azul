@@ -165,6 +165,9 @@ pub trait FakeProvider: Send {
     }
     /// What `/_dev/state` shows of it: outcomes only, never payment data.
     fn summary(&self) -> Value;
+    /// What a backend is configured with to use it (`/_dev/keys`): its API address and its
+    /// test keys.
+    fn keys(&self, cfg: &Config, base: &str) -> Value;
 }
 
 /// The dev switches; each `*_next` one acts once.
@@ -330,6 +333,7 @@ impl Core {
                 Response::html(200, kit::index(&list))
             }
             ("GET", "/_dev/state") => Response::json(200, self.state()),
+            ("GET", "/_dev/keys") => Response::json(200, self.keys()),
             ("POST", "/_dev/switch") => self.switch(req.body),
             ("POST", "/_dev/delay") => self.delay(req.body),
             ("POST", "/_dev/advance") => self.advance(req.body, now),
@@ -490,6 +494,16 @@ impl Core {
             self.log.pop_front();
         }
         self.log.push_back(json!({"provider": d.provider, "events": events, "attempt": d.attempt, "outcome": outcome}));
+    }
+
+    /// What a backend is configured with (`/_dev/keys`): each provider's API address and test
+    /// keys, and where the webhooks go.
+    pub fn keys(&self) -> Value {
+        let mut providers = serde_json::Map::new();
+        for p in &self.providers {
+            providers.insert(p.kind().id().to_string(), p.keys(&self.cfg, &self.base));
+        }
+        json!({"test_only": true, "providers": providers, "webhook_url": self.cfg.webhook_url})
     }
 
     /// What `/_dev/state` shows: each provider's objects and outcomes (never payment data), the
