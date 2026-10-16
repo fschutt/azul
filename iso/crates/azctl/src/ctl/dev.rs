@@ -55,6 +55,10 @@ pub struct DevJson {
     /// The iroh relay the nodes home on (`AZLIN_DEV_IROH_RELAY` at `up`), as the host reaches it.
     #[serde(default)]
     pub iroh_relay: Option<String>,
+    /// The payment sandbox (`azctl pay-sandbox`) the dev token server sells through; none: the
+    /// v1 checkout only.
+    #[serde(default)]
+    pub pay_sandbox: Option<String>,
 }
 
 fn two() -> u32 {
@@ -652,6 +656,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         vm_memory_mb: env_u32("AZLIN_VM_MEMORY_MB"),
         vm_cpus: env_u32("AZLIN_VM_CPUS"),
         iroh_relay: dev_iroh_relay(),
+        pay_sandbox: Some(sandbox_url()),
     };
 
     // 3. the fault proxy, then the nodes
@@ -697,6 +702,17 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         say!(
             "mock ACME CA did not come up (the nodes keep plain HTTP); see {}",
             dir.join("acme.log").display()
+        );
+    }
+    // the payment sandbox the token server sells through (fake-stripe, fake-gocardless)
+    spawn_sandbox(&dir, &dev)?;
+    let sandbox = sandbox_url();
+    if wait_http(&format!("{sandbox}/health"), Duration::from_secs(15)).await {
+        say!("payment sandbox: {sandbox} (test cards and test IBANs only)");
+    } else {
+        say!(
+            "payment sandbox did not come up (provider checkouts fail); see {}",
+            dir.join("sandbox.log").display()
         );
     }
     if !opts.no_token {
@@ -1343,6 +1359,64 @@ pub fn spawn_acme(dir: &Path) -> anyhow::Result<()> {
     spawn(dir, "acme", cmd).map(|_| ())
 }
 
+/// The payment sandbox's port: `AZLIN_PAY_SANDBOX_PORT`, else the sandbox's default (8784).
+pub fn sandbox_port() -> u16 {
+    std::env::var("AZLIN_PAY_SANDBOX_PORT")
+        .ok()
+        .and_then(|p| p.trim().parse().ok())
+        .unwrap_or(azul_pay_sandbox::DEFAULT_PORT)
+}
+
+/// Where the payment sandbox answers.
+pub fn sandbox_url() -> String {
+    format!("http://127.0.0.1:{}", sandbox_port())
+}
+
+/// `azctl pay-sandbox` for `dev`: its webhooks go to the token server's provider routes.
+pub fn sandbox_command(dev: &DevJson) -> Command {
+    let mut cmd = Command::new(self_exe());
+    cmd.arg("pay-sandbox")
+        .arg("--port")
+        .arg(sandbox_port().to_string())
+        .arg("--webhook-url")
+        .arg(format!(
+            "{}/v1/webhook/{{provider}}",
+            dev.token_url.trim_end_matches('/')
+        ));
+    cmd
+}
+
+pub fn spawn_sandbox(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
+    stop(dir, "sandbox");
+    spawn(dir, "sandbox", sandbox_command(dev)).map(|_| ())
+}
+
+/// The token server's switches for the sandbox at `sandbox`: both stand-ins with the sandbox's
+/// test keys, their APIs on it, the return pages on the token server itself.
+fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
+    let base = sandbox.trim_end_matches('/');
+    let fakes = [
+        ("fake-stripe", "stripe", azul_pay_sandbox::Keys::stripe_default()),
+        ("fake-gocardless", "gocardless", azul_pay_sandbox::Keys::gocardless_default()),
+    ];
+    for (id, _, _) in &fakes {
+        cmd.arg("--provider").arg(format!("{id}:test"));
+    }
+    for (id, prefix, keys) in &fakes {
+        cmd.arg("--provider-secret")
+            .arg(format!("{id}={}", keys.secret_key))
+            .arg("--provider-webhook-secret")
+            .arg(format!("{id}={}", keys.webhook_secret))
+            .arg("--provider-api")
+            .arg(format!("{id}={base}/{prefix}"));
+        if !keys.publishable_key.is_empty() {
+            cmd.arg("--provider-public")
+                .arg(format!("{id}={}", keys.publishable_key));
+        }
+    }
+    cmd.arg("--pay-base-url").arg(token_url);
+}
+
 pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
     spawn(dir, "token", token_command(dir, dev)).map(|_| ())
 }
@@ -1387,6 +1461,9 @@ pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
         .arg("--acme-wait-secs")
         .arg("2")
         .arg("--dev");
+    if let Some(sandbox) = &dev.pay_sandbox {
+        sandbox_provider_args(&mut cmd, sandbox, &dev.token_url);
+    }
     cmd
 }
 
@@ -1435,7 +1512,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
             stop(&e.path(), "s3d");
         }
     }
-    for what in ["lb", "token", "acme", "proxy", "sqld", "dav"] {
+    for what in ["lb", "token", "acme", "sandbox", "proxy", "sqld", "dav"] {
         if read_pid(&dir, what).is_some() {
             say!("{what}: stopping");
         }
@@ -1456,7 +1533,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
 }
 
 /// The services of an environment besides its nodes, in the order the documents list them.
-pub const SERVICES: [&str; 5] = ["sqld", "lb", "token", "acme", "proxy"];
+pub const SERVICES: [&str; 6] = ["sqld", "lb", "token", "acme", "sandbox", "proxy"];
 
 /// Where a service of `dev` answers (`proxy`: its admin address).
 fn service_url(dev: &DevJson, what: &str) -> Option<String> {
@@ -1465,6 +1542,7 @@ fn service_url(dev: &DevJson, what: &str) -> Option<String> {
         "lb" => Some(dev.endpoint.clone()),
         "token" => Some(dev.token_url.clone()),
         "acme" => Some(acme_directory()),
+        "sandbox" => dev.pay_sandbox.clone(),
         "proxy" => dev.proxy_admin.as_ref().map(|a| format!("http://{a}")),
         _ => None,
     }

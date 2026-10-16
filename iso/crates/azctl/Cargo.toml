@@ -25,6 +25,9 @@ azlin-proto = { workspace = true }
 azinit = { workspace = true }
 azlin-token = { workspace = true, optional = true }
 azlin-tax = { workspace = true, optional = true }
+# the local stack's payment sandbox (`azctl pay-sandbox`, dev builds only) and its test keys,
+# which the dev token server is configured with; it refuses to start in a release build
+azul-pay-sandbox = { workspace = true }
 tokio = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
