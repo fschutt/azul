@@ -79,11 +79,13 @@ impl Default for FilingConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CostConfig {
-    /// Monthly costs: Cloudflare, Turso, B2, the domains, the tax advisor's bookkeeping, ...
+    /// Monthly costs: Cloudflare, Turso, B2, the domains, ... There is no tax advisor: AzCtl
+    /// keeps the books and files the returns itself.
     pub items: Vec<CostItem>,
     /// What a stored TB costs beyond the current fleet (0: the fleet is the cost).
     pub per_tb_month_cents: Cents,
-    /// Doing the VAT ourselves, a year (TAX-PLAN.md §14's F: EUR 1,000-3,000).
+    /// What doing the VAT ourselves costs a year beyond AzCtl's own filings: 0 by default, a
+    /// service the operator buys goes here (it is what the merchants of record are compared with).
     pub compliance_yearly_cents: Cents,
     /// Read the Hetzner servers and their prices from the APIs.
     pub hetzner: bool,
@@ -103,10 +105,9 @@ impl Default for CostConfig {
                 item("Turso"),
                 item("Backblaze B2"),
                 item("Domains"),
-                item("Tax advisor (bookkeeping, UStVA)"),
             ],
             per_tb_month_cents: 0,
-            compliance_yearly_cents: 200_000,
+            compliance_yearly_cents: 0,
             hetzner: true,
             cloud_types: BTreeMap::new(),
         }
