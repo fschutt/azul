@@ -3039,20 +3039,32 @@ fn planned_share(plan: &Value) -> f64 {
 }
 
 async fn add_bays(r: &Run<'_>, suite: &mut Suite) {
-    small_disks(r, suite, 64 * 1024 * 1024).await;
+    const DISK: u64 = 64 * 1024 * 1024;
+    const OBJECT: u64 = 4 * 1024 * 1024;
+    small_disks(r, suite, DISK).await;
     suite
         .run("fill the 12 disks to 75 %", || async {
-            let mut i = 0usize;
+            // the disks hold 12 x 64 MiB and every object takes 1.5 times its size: writing past
+            // twice that means the node does not see its disks fill, and in process mode the bytes
+            // land on this machine's own disk, so the fill stops there
+            let cap = (2 * 12 * DISK) / (OBJECT * 3 / 2);
+            let mut i = 0u64;
             while fill(r).await < 0.75 {
+                if i >= cap {
+                    let st = r.status().await;
+                    let total: u64 = st.disks.iter().map(|d| d.total).sum();
+                    return Err(format!(
+                        "{i} objects did not fill the disks to 75 % ({:.0} %, {} reported in all): the node does not see its disks' size",
+                        fill(r).await * 100.0,
+                        azinit::util::human_bytes(total)
+                    ));
+                }
                 let key = format!("chaos-store/{}/fill/{i:06}", r.sc.name);
-                let (st, _) = r.put(&key, pattern(&key, 4 * 1024 * 1024)).await?;
+                let (st, _) = r.put(&key, pattern(&key, OBJECT as usize)).await?;
                 if st != 200 {
                     return Err(format!("PUT {key}: {st} at {:.0} %", fill(r).await * 100.0));
                 }
                 i += 1;
-                if i > 4000 {
-                    return Err("4,000 objects did not fill the disks".into());
-                }
             }
             Ok(format!("{i} objects, {:.0} %", fill(r).await * 100.0))
         })

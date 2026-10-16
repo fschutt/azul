@@ -31,6 +31,8 @@ use crate::s3d::ec::{self, Layout};
 /// A chunk whose newest shard is younger than this is left to its writer, which keeps sending
 /// the last shard for up to a minute after the ack.
 pub const YOUNG_SECS: i64 = 120;
+/// How long a writer stays at one position of a chunk ([`crate::s3d::ingest::STRAGGLER`]).
+const STRAGGLER_SECS: i64 = crate::s3d::ingest::STRAGGLER.as_secs() as i64;
 /// Chunks whose homes are asked about at once.
 const BATCH: usize = 64;
 /// Lost chunks one group names for the off-site repair; the next pass names the rest.
@@ -315,21 +317,27 @@ async fn run_batch(
             out.deleted = out.deleted.saturating_add(1);
             continue;
         }
-        // a shard whose seat is a disk that is out cannot come from the writer any more
-        let seat_lost = n.missing.iter().any(|p| {
-            seats
-                .get(usize::from(*p))
-                .copied()
-                .flatten()
-                .is_some_and(|d| cx.view.away.contains(&d))
+        let newest =
+            n.present
+                .first()
+                .and_then(|(d, p)| match held.get(&(*d, key(pg, n.chunk, *p))) {
+                    Some(Held::Live { written_at, .. }) => Some(*written_at),
+                    _ => None,
+                });
+        // a writer stays at a position for its straggler bound and tries the next candidate when
+        // the seat fails: a seat that failed later than that had the shard, and it is gone
+        let seat_lost = newest.is_some_and(|w| {
+            let bound = w.saturating_add(STRAGGLER_SECS);
+            n.missing.iter().any(|p| {
+                seats
+                    .get(usize::from(*p))
+                    .copied()
+                    .flatten()
+                    .and_then(|d| cx.view.down_since(d))
+                    .is_some_and(|f| f > bound)
+            })
         });
-        let young = !seat_lost
-            && n.present.first().is_some_and(|(d, p)| {
-                matches!(
-                    held.get(&(*d, key(pg, n.chunk, *p))),
-                    Some(Held::Live { written_at, .. }) if *written_at > cx.now.saturating_sub(YOUNG_SECS)
-                )
-            });
+        let young = !seat_lost && newest.is_some_and(|w| w > cx.now.saturating_sub(YOUNG_SECS));
         if young {
             out.waiting = out.waiting.saturating_add(n.missing.len() as u64);
             out.in_flight = out.in_flight.saturating_add(1);

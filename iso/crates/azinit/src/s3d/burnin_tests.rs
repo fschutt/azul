@@ -10,6 +10,7 @@ use azlin_proto::disklife::burnin::{Phase, MARKER_FILE};
 use azlin_proto::disklife::health::{DiskHealth, Protocol, SelfTests, TestEntry, TestOutcome};
 use azlin_proto::inventory::{BurnInResult, SmartSummary};
 use azlin_proto::keys::Seed;
+use azlin_proto::node_toml::Dev;
 
 use super::*;
 use crate::s3d::health::{HealthFiles, HealthRequest};
@@ -439,4 +440,19 @@ fn a_disk_init_never_reads_fails_before_anything_is_written() {
     assert_eq!(p.result, Some(BurnInResult::Failed));
     assert!(p.reason.contains("SMART"), "{}", p.reason);
     assert_eq!(p.written, 0, "a disk nobody can read is not written");
+}
+
+/// A burn-in fills a real disk's free space. A local VM's disks are sparse files on a
+/// developer's machine, where twelve full passes would fill the host: its node.toml's `[dev]
+/// burnin_max_bytes` caps each pass. A node without the knob fills the whole disk; process mode
+/// keeps its own small pass.
+#[test]
+fn a_local_vm_s_burn_in_writes_at_most_its_node_toml_limit() {
+    let capped = Dev {
+        burnin_max_bytes: Some(256 << 20),
+        ..Dev::default()
+    };
+    assert_eq!(config_for(false, &capped).max_bytes, Some(256 << 20));
+    assert_eq!(config_for(false, &Dev::default()).max_bytes, None);
+    assert_eq!(config_for(true, &Dev::default()), Config::process());
 }

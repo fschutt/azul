@@ -69,11 +69,15 @@ pub fn encrypt(repo: &Path, plain: &[u8]) -> anyhow::Result<Vec<u8>> {
 }
 
 pub fn decrypt(data: &[u8]) -> anyhow::Result<Vec<u8>> {
-    let id = identity()?;
+    decrypt_with(&identity()?, data)
+}
+
+/// [`decrypt`] with the identity `id` instead of the keychain's.
+pub fn decrypt_with(id: &age::x25519::Identity, data: &[u8]) -> anyhow::Result<Vec<u8>> {
     let armored = age::armor::ArmoredReader::new(data);
     let dec = age::Decryptor::new(armored).map_err(|e| anyhow::anyhow!("age: {e}"))?;
     let mut r = dec
-        .decrypt(std::iter::once(&id as &dyn age::Identity))
+        .decrypt(std::iter::once(id as &dyn age::Identity))
         .map_err(|e| anyhow::anyhow!("age: {e} (is this file encrypted to your identity?)"))?;
     let mut out = Vec::new();
     r.read_to_end(&mut out)?;
@@ -91,8 +95,21 @@ fn git(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// Names a secrets repo (a local path) that takes the place of the configured one: the local
+/// environment points it at its own throwaway repo, so nothing it does reaches the operator's.
+pub const REPO_ENV: &str = "AZLIN_SECRETS_REPO";
+
 /// The local clone, cloning or pulling first when a remote is configured (failures are tolerated: D60).
 pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
+    if let Some(dir) = std::env::var_os(REPO_ENV) {
+        let dir = PathBuf::from(dir);
+        anyhow::ensure!(
+            dir.is_dir(),
+            "{REPO_ENV}: {} is no directory",
+            dir.display()
+        );
+        return Ok(dir);
+    }
     let dir = clone_dir(cfg);
     if !dir.join(".git").exists() {
         match cfg.secrets.repo.as_deref() {
@@ -115,11 +132,12 @@ pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
     Ok(dir)
 }
 
-fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()> {
+/// Commits every change in the repo, if there is any; true when it made a commit.
+pub fn commit(repo: &Path, msg: &str) -> anyhow::Result<bool> {
     git(repo, &["add", "-A"])?;
     let status = git(repo, &["status", "--porcelain"])?;
     if status.trim().is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     git(
         repo,
@@ -134,6 +152,13 @@ fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()
             msg,
         ],
     )?;
+    Ok(true)
+}
+
+fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()> {
+    if !commit(repo, msg)? {
+        return Ok(());
+    }
     if cfg.secrets.repo.is_some()
         && git(repo, &["remote"])
             .map(|r| !r.trim().is_empty())
@@ -181,11 +206,20 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
         }
     }
     let repo = repo(cfg, false)?;
+    let pubkey = id.to_public().to_string();
+    lay_out(&repo, &pubkey)?;
+    commit_and_push(cfg, &repo, "secrets: init")?;
+    say!("secrets repo at {} (recipient {pubkey})", repo.display());
+    Ok(())
+}
+
+/// The layout of a secrets repo: the environments' folders, `pubkey` among the recipients, the
+/// README and the empty files of [`TEMPLATES`]. What is there already stays.
+pub fn lay_out(repo: &Path, pubkey: &str) -> anyhow::Result<()> {
     for sub in ["trial", "live"] {
         std::fs::create_dir_all(repo.join(sub))?;
     }
     let rec = repo.join(".age-recipients");
-    let pubkey = id.to_public().to_string();
     let existing = std::fs::read_to_string(&rec).unwrap_or_default();
     if !existing.lines().any(|l| l.trim() == pubkey) {
         std::fs::write(&rec, format!("{existing}{pubkey}\n"))?;
@@ -196,11 +230,9 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
     for (sub, name, template) in TEMPLATES {
         let p = repo.join(sub).join(format!("{name}.age"));
         if !p.exists() {
-            std::fs::write(&p, encrypt(&repo, template.as_bytes())?)?;
+            std::fs::write(&p, encrypt(repo, template.as_bytes())?)?;
         }
     }
-    commit_and_push(cfg, &repo, "secrets: init")?;
-    say!("secrets repo at {} (recipient {pubkey})", repo.display());
     Ok(())
 }
 

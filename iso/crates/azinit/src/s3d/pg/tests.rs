@@ -677,20 +677,40 @@ fn a_pass_heals_one_priority_at_a_time() {
     assert!(by_priority(&[]).is_empty());
 }
 
-/// A chunk written moments ago whose missing shard sat on a disk that has failed is not in
-/// flight: its writer cannot deliver to that disk, so the chunk counts as short at once and is
-/// rebuilt on the position's new home without waiting for it to age.
+/// A writer delivers a chunk's shards within its straggler bound of the write, trying the next
+/// candidate when the seat's disk fails. So a young chunk whose missing shard's seat failed more
+/// than that bound after the write is not in flight: the shard was on that disk and is lost,
+/// and the chunk counts as short and is rebuilt at once. A seat that failed while the writer may
+/// still have been at work leaves the chunk in flight.
 #[tokio::test]
-async fn a_young_chunk_that_lost_a_shard_with_a_failed_disk_counts_and_is_rebuilt_at_once() {
+async fn a_shard_lost_with_a_disk_that_failed_after_its_write_is_rebuilt_at_once() {
     let s = Stage0::new();
     let c = chunk(70);
     write(&s, &c, &[]).await;
+    let t = crate::util::now();
     let dead = s.placement(c.pg).disks[2];
     assert!(s.store.fail_disk(dead, "a test"));
-    let r = s.pass(crate::util::now()).await;
+    let late = t + crate::s3d::ingest::STRAGGLER.as_secs() as i64 + 30;
+    let r = s.pass(late).await;
     assert_eq!(r.histogram.pgs[5], 1, "{:?}", r.histogram);
     assert_eq!(s.engine.health().in_flight, 0);
     assert_eq!(healed(&r, c.pg).rebuilt, 1);
+}
+
+/// A seat that failed right after the write may still get its shard from the writer, on the
+/// next candidate: the chunk stays in flight and its group whole until its writer's time is up.
+#[tokio::test]
+async fn a_shard_whose_seat_failed_right_after_the_write_is_still_in_flight() {
+    let s = Stage0::new();
+    let c = chunk(71);
+    write(&s, &c, &[]).await;
+    let t = crate::util::now();
+    let dead = s.placement(c.pg).disks[2];
+    assert!(s.store.fail_disk(dead, "a test"));
+    let r = s.pass(t + 5).await;
+    assert_eq!(r.histogram.below(6), 0, "{:?}", r.histogram);
+    assert_eq!(s.engine.health().in_flight, 1);
+    assert_eq!(healed(&r, c.pg).rebuilt, 0);
 }
 
 /// A chunk below 4 of 6 that is neither in flight nor being deleted is named in the pass's

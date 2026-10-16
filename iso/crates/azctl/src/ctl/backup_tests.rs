@@ -116,3 +116,34 @@ fn a_file_that_is_not_an_export_is_refused() {
     let bytes = encode(&e).unwrap();
     assert!(decode(&bytes).is_err(), "another format");
 }
+
+/// The export lists tables by name, so a child (`drive_claims`) comes before the table its
+/// foreign key names (`drives`). A drill and a restore load the parents first, so the rows
+/// load with the foreign keys checked.
+#[test]
+fn a_child_table_loads_after_the_table_its_foreign_key_names() {
+    let mut e = export();
+    e.schema.insert(
+        0,
+        SchemaRow {
+            kind: "table".into(),
+            name: "drive_claims".into(),
+            sql: "create table drive_claims(drive integer not null references drives(id), claims integer)"
+                .into(),
+        },
+    );
+    let claims = TableDump::new(
+        "drive_claims",
+        vec!["drive".to_string(), "claims".to_string()],
+        &[vec![Value::Integer(2), Value::Integer(5)]],
+    );
+    e.tables.insert(0, claims);
+    let order: Vec<&str> = load_order(&e)
+        .unwrap()
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(order, vec!["drives", "drive_claims"]);
+    let d = drill(&e).unwrap();
+    assert!(d.ok, "{d:?}");
+}

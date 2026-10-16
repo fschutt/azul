@@ -56,7 +56,8 @@ fn which(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn env_name(name: &str) -> String {
+/// The environment variable that overrides the keychain's `name` (`AZLIN_SECRET_<NAME>`).
+pub fn env_name(name: &str) -> String {
     format!(
         "AZLIN_SECRET_{}",
         name.to_ascii_uppercase().replace(['/', '-', '.'], "_")

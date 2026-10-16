@@ -42,6 +42,9 @@ pub struct View {
     pub earlier: Vec<Vec<Option<Placement>>>,
     /// Disks that cannot be read or written now: out, down or in maintenance.
     pub away: BTreeSet<DiskId>,
+    /// Since when each disk that is down has been down (its own entry, else its server's or its
+    /// datacenter's): the heal tells a lost shard from one its writer may still send by it.
+    down_since: HashMap<DiskId, i64>,
     /// Which server each disk is on.
     owner: HashMap<DiskId, ServerId>,
     /// A fingerprint of the epoch, the placements and the away set: when it changes, the work
@@ -89,6 +92,22 @@ impl View {
             layouts.push(layout(&Placer::with_out(&seats, &out)));
         }
         let owner: HashMap<DiskId, ServerId> = map.disks.iter().map(|d| (d.id, d.server)).collect();
+        let since_of = |s: Subject| {
+            entries.iter().find_map(|(x, l)| match l {
+                Liveness::Down { since, .. } if *x == s => Some(*since),
+                _ => None,
+            })
+        };
+        let mut down_since = HashMap::new();
+        for d in &map.disks {
+            let dc = map.server(d.server).map(|s| s.dc);
+            let since = since_of(Subject::Disk(d.id))
+                .or_else(|| since_of(Subject::Server(d.server)))
+                .or_else(|| dc.and_then(|dc| since_of(Subject::Dc(dc))));
+            if let Some(t) = since {
+                down_since.insert(d.id, t);
+            }
+        }
         let mut away = BTreeSet::new();
         for d in &map.disks {
             let server_dc = map.server(d.server).map(|s| s.dc);
@@ -125,9 +144,15 @@ impl View {
             homes,
             earlier: layouts,
             away,
+            down_since,
             owner,
             key: *h.finalize().as_bytes(),
         }
+    }
+
+    /// Since when disk `disk` has been down; none for a disk that is up or in maintenance.
+    pub fn down_since(&self, disk: DiskId) -> Option<i64> {
+        self.down_since.get(&disk).copied()
     }
 
     pub fn epoch(&self) -> u64 {
