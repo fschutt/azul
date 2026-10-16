@@ -58,7 +58,7 @@ fn keys() -> Vec<Secrets> {
             webhook_secrets: vec!["whsec_routes".into()],
             public: Some("pk_test_public".into()),
             api_base: None,
-            fields_page: None,
+            fields_page: Some(format!("{BASE}/fields/stripe/v1")),
             test_clocks: false,
         },
         Secrets {

@@ -142,7 +142,7 @@ fn gc_keys() -> Secrets {
 }
 
 fn stripe() -> Stripe {
-    Stripe::new("fake-stripe", &format!("{BASE}/stripe"), &format!("{BASE}/fields/fake-stripe/v1"))
+    Stripe::new("fake-stripe", &format!("{BASE}/stripe"), Some(&format!("{BASE}/fields/fake-stripe/v1")))
 }
 
 fn gc() -> GoCardless {

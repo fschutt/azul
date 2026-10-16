@@ -125,7 +125,7 @@ fn stripe() -> Stripe {
     Stripe::new(
         "stripe",
         stripe::API,
-        "https://pay.azlin.io/fields/stripe/v1",
+        Some("https://pay.azlin.io/fields/stripe/v1"),
     )
 }
 
@@ -838,4 +838,28 @@ fn a_provider_error_is_a_code_never_the_provider_s_text() {
     let down = Recorder::answering(vec![(503, json!({}))]);
     let err = ready(stripe().create_session(&down, &stripe_keys(), &req)).expect_err("down");
     assert!(err.retryable(), "{err}");
+}
+
+#[test]
+fn stripe_offers_its_fields_only_where_a_fields_page_exists() {
+    let ctx = crate::providers::OfferCtx {
+        country: "DE",
+        currency: "EUR",
+        recurring: false,
+        surfaces: &[],
+    };
+    let without = Stripe::new("stripe", stripe::API, None);
+    let offer = without.offer(&ctx).expect("cards");
+    assert_eq!(offer.fields_page, None);
+    for m in &offer.methods {
+        assert!(!m.surfaces.contains(&SurfaceKind::Fields), "{m:?}");
+    }
+    let http = Recorder::answering(vec![(200, json!({"id": "cs_test_x", "client_secret": "cs_test_x_secret_y"}))]);
+    let req = session_request("card", SurfaceKind::Fields, false);
+    let err = ready(without.create_session(&http, &stripe_keys(), &req)).expect_err("no page to show the fields on");
+    assert!(matches!(err, crate::providers::AdapterError::Unsupported(_)), "{err}");
+    assert!(http.seen().is_empty(), "no session made for a surface that cannot be shown");
+    let with = stripe();
+    let offer = with.offer(&ctx).expect("cards");
+    assert!(offer.methods[0].surfaces.contains(&SurfaceKind::Fields));
 }
