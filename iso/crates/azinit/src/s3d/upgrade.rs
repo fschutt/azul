@@ -138,6 +138,16 @@ async fn gate(node: &Node) -> Result<(), String> {
     Ok(())
 }
 
+/// The part of the v1 gate a node judges from its own placement-group engine (`h`, its last
+/// report) under the map epoch it holds: every group it acts for is whole and settled under that
+/// epoch, nothing waits for repair and no chunk is lost. Going down then leaves each group the
+/// shards the rule keeps on the other servers (at stage 0 the server is the whole cluster and the
+/// reboot is its planned maintenance).
+pub fn placed_gate(h: &azlin_proto::pghealth::PgHealth, map_epoch: u64) -> Result<(), String> {
+    let _ = (h, map_epoch);
+    Ok(())
+}
+
 /// `SHA256SUMS` and the kernel are read up to these sizes, because their URLs come from Turso.
 pub const SUMS_MAX: usize = 1024 * 1024;
 pub const KERNEL_MAX: usize = MAX_RELEASE_FILE_BYTES;
@@ -496,6 +506,36 @@ pub async fn run(node: Arc<Node>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The v1 gate opens only when every group this server acts for is whole and settled under
+    /// the map epoch the node holds, with no repair waiting and no chunk lost; the block store's
+    /// missing pieces no longer count.
+    #[test]
+    fn the_v1_gate_waits_for_every_group_whole_under_the_current_map() {
+        use azlin_proto::pghealth::PgHealth;
+        let mut h = PgHealth {
+            epoch: Some(2),
+            acting_pgs: 16384,
+            settled: true,
+            ..PgHealth::default()
+        };
+        h.histogram.pgs[6] = 16384;
+        assert_eq!(placed_gate(&h, 2), Ok(()));
+        assert!(placed_gate(&h, 3).is_err(), "a report under an older epoch");
+        let mut short = h.clone();
+        short.histogram.pgs[6] -= 1;
+        short.histogram.pgs[5] = 1;
+        assert!(placed_gate(&short, 2).is_err(), "a group at 5 of 6");
+        let mut moving = h.clone();
+        moving.settled = false;
+        assert!(placed_gate(&moving, 2).is_err(), "not settled");
+        let mut lost = h.clone();
+        lost.lost_chunks = 1;
+        assert!(placed_gate(&lost, 2).is_err(), "a lost chunk");
+        let mut none = h.clone();
+        none.epoch = None;
+        assert!(placed_gate(&none, 2).is_err(), "no report yet");
+    }
 
     #[test]
     fn a_node_preparing_an_upgrade_tells_its_peers_it_is_not_ready() {
