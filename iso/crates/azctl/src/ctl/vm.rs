@@ -19,6 +19,14 @@ pub enum Target {
 }
 
 impl Target {
+    /// Every image target. Not complete yet.
+    pub const ALL: [Target; 3] = [Target::QemuArm64, Target::CloudX86, Target::Sx65];
+
+    /// The arch of the `azinit` the target's kernel embeds. Not built yet.
+    pub fn arch(&self) -> &'static str {
+        "x86_64"
+    }
+
     pub fn parse(s: &str) -> anyhow::Result<Target> {
         Ok(match s {
             "cloud-x86" => Target::CloudX86,
@@ -289,6 +297,22 @@ pub fn qemu_available(t: &Target) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Dell T640 (stage 0's server) is an image target of its own: an x86_64 kernel
+    /// `t640.bzImage`, its console on iDRAC's serial-over-LAN (COM2) last, and every list of
+    /// targets (build, CVE files, `test kernel`) knows it from this one table.
+    #[test]
+    fn the_t640_is_an_image_target_of_its_own() {
+        let t = Target::parse("t640").expect("a target");
+        assert_eq!(t.name(), "t640");
+        assert_eq!(t.qemu(), "qemu-system-x86_64");
+        assert!(t.cmdline().contains("azlin.target=t640"));
+        assert!(t.cmdline().ends_with("console=ttyS1,115200 azlin.slot=a"));
+        let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
+        assert_eq!(names, ["qemu-arm64", "cloud-x86", "sx65", "t640"]);
+        assert_eq!(Target::parse("t640").unwrap().arch(), "x86_64");
+        assert_eq!(Target::parse("qemu-arm64").unwrap().arch(), "aarch64");
+    }
 
     /// A VM's console log goes on over a restart (a crash, a drill's restart) instead of
     /// starting empty, so what led up to it is still there to read.

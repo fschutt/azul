@@ -22,6 +22,21 @@ fn expect(cond: bool, msg: String) -> Result<String, String> {
     }
 }
 
+/// The options of the target's kernel as build.sh merges its fragments: the common one, then the
+/// target's. Not merged yet: every line of both, in order.
+pub fn merged_options(common: &str, target: &str) -> Vec<(String, String)> {
+    common
+        .lines()
+        .chain(target.lines())
+        .filter_map(|l| {
+            let l = l.trim();
+            let (k, v) = l.split_once('=')?;
+            l.starts_with("CONFIG_")
+                .then(|| (k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
 /// Every `CONFIG_X=y` of the fragments must be in the built config (`out/<target>.config`).
 pub fn check_config(target: &Target) -> Result<String, String> {
     let iso = iso_dir().map_err(|e| e.to_string())?;
@@ -323,4 +338,29 @@ pub async fn boot_test(target: Target, keep: bool) -> Suite {
         let _ = std::fs::remove_dir_all(&dir);
     }
     suite
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// build.sh hands the kernel the common fragment and then the target's, and the later value
+    /// of an option wins: the T640 turns on the USB that the common fragment leaves out. The
+    /// check of a built kernel judges it by the merged options, not by each fragment alone.
+    #[test]
+    fn a_target_s_fragment_overrides_the_common_one() {
+        let common = "# x\nCONFIG_USB_SUPPORT=n\nCONFIG_SMP=y\n";
+        let target = "CONFIG_USB_SUPPORT=y\nCONFIG_TIGON3=y\n";
+        let merged = merged_options(common, target);
+        let get = |k: &str| {
+            merged
+                .iter()
+                .filter(|(key, _)| key == k)
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(get("CONFIG_USB_SUPPORT"), ["y"], "once, the target's value");
+        assert_eq!(get("CONFIG_SMP"), ["y"]);
+        assert_eq!(get("CONFIG_TIGON3"), ["y"]);
+    }
 }

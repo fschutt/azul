@@ -827,6 +827,8 @@ mod tests {
         assert_eq!(image_target_arch("qemu-arm64"), Some("aarch64"));
         assert_eq!(image_target_arch("cloud-x86"), Some("x86_64"));
         assert_eq!(image_target_arch("sx65"), Some("x86_64"));
+        assert_eq!(image_target_arch("t640"), Some("x86_64"));
         assert_eq!(image_target_arch("aarch64"), None);
+        assert_eq!(target_of("t640.bzImage"), "t640");
     }
 }
