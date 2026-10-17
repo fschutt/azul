@@ -15,6 +15,7 @@
 //! public address ([`check_keys`]).
 
 pub mod dlocal;
+pub mod ebanx;
 pub mod fake;
 pub mod gocardless;
 pub mod offer;
@@ -215,6 +216,7 @@ enum Kind {
     Stripe,
     GoCardless,
     DLocal,
+    Ebanx,
 }
 
 fn kind_of(id: &str) -> Option<Kind> {
@@ -222,19 +224,20 @@ fn kind_of(id: &str) -> Option<Kind> {
         "stripe" | "fake-stripe" => Some(Kind::Stripe),
         "gocardless" | "fake-gocardless" => Some(Kind::GoCardless),
         "dlocal" | "fake-dlocal" => Some(Kind::DLocal),
+        "ebanx" | "fake-ebanx" => Some(Kind::Ebanx),
         _ => None,
     }
 }
 
 /// Whether `key` is a key of `mode` for a provider of `kind`, by its documented prefix. dLocal's
-/// keys have none: its mode is the API it talks to (the sandbox's or the live one).
+/// and EBANX's keys have none: their mode is the API they talk to (the sandbox's or the live one).
 fn key_in_mode(kind: Kind, mode: Mode, key: &str) -> bool {
     let prefixes: &[&str] = match (kind, mode) {
         (Kind::Stripe, Mode::Test) => &["sk_test_", "rk_test_"],
         (Kind::Stripe, Mode::Live) => &["sk_live_", "rk_live_"],
         (Kind::GoCardless, Mode::Test) => &["sandbox_"],
         (Kind::GoCardless, Mode::Live) => &["live_"],
-        (Kind::DLocal, _) => return !key.is_empty(),
+        (Kind::DLocal | Kind::Ebanx, _) => return !key.is_empty(),
     };
     prefixes.iter().any(|p| key.starts_with(p))
 }
@@ -285,6 +288,9 @@ pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
         if kind == Kind::DLocal && (k.login.is_none() || k.trans_key.is_none()) {
             let name = env_name(id);
             return Err(format!("{id}: dLocal signs with its login and trans key (PROVIDER_{name}_LOGIN, PROVIDER_{name}_TRANS_KEY)"));
+        }
+        if kind == Kind::Ebanx && k.webhook_secrets.iter().any(|t| t.len() < 16 || !t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')) {
+            return Err(format!("{id}: the notification URL's token is 16 or more letters, digits, - or _"));
         }
         if k.webhook_secrets.len() > 2 {
             return Err(format!("{id}: at most two webhook secrets (the old and the new one)"));
@@ -836,6 +842,9 @@ impl Outcome {
 #[derive(Debug, Clone, Default)]
 pub struct Verified {
     pub events: Vec<ProviderEvent>,
+    /// Objects a notification only names (EBANX's payment hashes): each is read back from the
+    /// provider ([`ProviderAdapter::read_hint`]) and its answer is the event.
+    pub hints: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -944,6 +953,17 @@ pub trait ProviderAdapter: Shared {
         object_id: &'a str,
         now: i64,
     ) -> BoxFut<'a, Result<ProviderEvent, AdapterError>>;
+    /// The events behind a webhook's hint ([`Verified::hints`]), read back from the provider:
+    /// by default the object as [`ProviderAdapter::fetch`] reads it.
+    fn read_hint<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        hint: &'a str,
+        now: i64,
+    ) -> BoxFut<'a, Result<Vec<ProviderEvent>, AdapterError>> {
+        Box::pin(async move { self.fetch(http, s, hint, now).await.map(|ev| vec![ev]) })
+    }
     /// A provider event's meaning; none for an event that changes nothing.
     fn map(&self, ev: &ProviderEvent) -> Option<Outcome>;
     /// Ends a recurring plan at the provider (§ 312k BGB's cancel button).
@@ -1091,6 +1111,17 @@ fn adapter_for(k: &Secrets) -> Result<Box<dyn ProviderAdapter>, String> {
             let api = api.ok_or("fake-dlocal: no API address")?;
             Ok(Box::new(dlocal::DLocal::new("fake-dlocal", api)))
         }
+        "ebanx" => {
+            let own = match k.mode {
+                Mode::Test => ebanx::SANDBOX_API,
+                Mode::Live => ebanx::LIVE_API,
+            };
+            Ok(Box::new(ebanx::Ebanx::new("ebanx", api.unwrap_or(own))))
+        }
+        "fake-ebanx" => {
+            let api = api.ok_or("fake-ebanx: no API address")?;
+            Ok(Box::new(ebanx::Ebanx::new("fake-ebanx", api)))
+        }
         other => Err(format!("{other}: no adapter for this provider")),
     }
 }
@@ -1209,6 +1240,18 @@ impl JsonObject {
     pub fn str(self, key: &str, value: &str) -> JsonObject {
         let v = serde_json::to_string(value).unwrap_or_default();
         self.raw(key, &v)
+    }
+
+    /// `other`'s fields after this one's.
+    pub fn merge(mut self, other: JsonObject) -> JsonObject {
+        let fields = other.0.get(1..).unwrap_or("");
+        if !fields.is_empty() {
+            if self.0.len() > 1 {
+                self.0.push(',');
+            }
+            self.0.push_str(fields);
+        }
+        self
     }
 
     pub fn end(mut self) -> String {

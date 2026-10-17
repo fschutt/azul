@@ -227,6 +227,11 @@ pub enum Webhook {
     MollieFetch,
     PaypalVerify,
     KomojuSecret,
+    /// dLocal signs a notification as its API requests are signed: HMAC-SHA256 under the secret
+    /// key over our login, the notification's date and its body.
+    DlocalSignature,
+    /// EBANX's notification names payment hashes only; each is read back through its query API.
+    EbanxQuery,
     Unknown,
 }
 

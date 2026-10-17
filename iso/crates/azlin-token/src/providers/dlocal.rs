@@ -286,6 +286,7 @@ impl ProviderAdapter for DLocal {
         let o: Object = serde_json::from_slice(&req.body).map_err(|e| WebhookError::Malformed(e.to_string()))?;
         Ok(Verified {
             events: vec![event_of(&o, created, "")?],
+            hints: Vec::new(),
         })
     }
 

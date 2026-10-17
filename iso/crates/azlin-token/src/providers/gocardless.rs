@@ -427,7 +427,7 @@ impl ProviderAdapter for GoCardless {
             let action = clean_id(Some(&e.action)).unwrap_or_default();
             events.push(event_of(&id, created, &resource, &action, &e.links, provider_ref, reason, Money::default()));
         }
-        Ok(Verified { events })
+        Ok(Verified { events, hints: Vec::new() })
     }
 
     fn fetch<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, object_id: &'a str, _now: i64) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {

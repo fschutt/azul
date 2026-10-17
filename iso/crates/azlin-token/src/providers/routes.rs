@@ -653,32 +653,61 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, provider: &str, req: &Reques
             return Err(Response::error(400, "bad_request", "the webhook body is not understood"));
         }
     };
+    let mut events = verified.events;
+    // a hint only names an object: the provider's own answer to our read is the event, so a
+    // forged notification makes us read and nothing more
+    if !verified.hints.is_empty() {
+        let http = http_of(svc)?;
+        for hint in &verified.hints {
+            match p.adapter.read_hint(http, &p.keys, hint, now).await {
+                Ok(read) => events.extend(read),
+                Err(e) if e.retryable() => return Err(unavailable(p, "a notification was not read back", &e)),
+                Err(e) => log_err(&format!("{provider}: a notification was not read back: {e}")),
+            }
+        }
+    }
     let (mut applied, mut duplicates, mut ignored, mut stale) = (0, 0, 0, 0);
-    for ev in &verified.events {
-        if !payments::webhook_fresh(ev.created_at, now) {
-            stale += 1;
-            continue;
+    for ev in &events {
+        match take(svc, p, ev, now).await? {
+            Taken::Applied => applied += 1,
+            Taken::Duplicate => duplicates += 1,
+            Taken::Ignored => ignored += 1,
+            Taken::Stale => stale += 1,
         }
-        let key = format!("{provider}:{}", ev.id);
-        if !first_time(svc, &key, now).await? {
-            duplicates += 1;
-            continue;
-        }
-        let Some(o) = p.adapter.map(ev) else {
-            ignored += 1;
-            continue;
-        };
-        if let Err(e) = apply(svc, p, &o, now).await {
-            forget(svc, &key).await;
-            return Err(e);
-        }
-        applied += 1;
     }
     if stale > 0 {
         log_err(&format!("{provider}: {stale} event(s) outside the replay window were refused"));
     }
-    Ok(Response::json(200, json!({"received": verified.events.len(), "applied": applied,
+    Ok(Response::json(200, json!({"received": events.len(), "applied": applied,
                                   "duplicates": duplicates, "ignored": ignored, "stale": stale})))
+}
+
+/// What became of one verified event.
+enum Taken {
+    Applied,
+    Duplicate,
+    Ignored,
+    Stale,
+}
+
+/// One verified event, once: outside the replay window it is refused, a repeat changes nothing,
+/// and one the payment side could not record is forgotten so the provider's retry is taken.
+async fn take<H: HttpPost>(svc: &Service<H>, p: &Provider, ev: &super::ProviderEvent, now: i64) -> Result<Taken, Response> {
+    if !payments::webhook_fresh(ev.created_at, now) {
+        return Ok(Taken::Stale);
+    }
+    let key = format!("{}:{}", p.keys.id, ev.id);
+    if !first_time(svc, &key, now).await? {
+        return Ok(Taken::Duplicate);
+    }
+    let Some(o) = p.adapter.map(ev) else {
+        return Ok(Taken::Ignored);
+    };
+    if let Err(e) = apply(svc, p, &o, now).await {
+        forget(svc, &key).await;
+        return Err(e);
+    }
+    Ok(Taken::Applied)
 }
 
 /// Notes an event id; `false` when it was seen in the last [`payments::WEBHOOK_IDS_KEPT_DAYS`].

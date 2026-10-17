@@ -631,6 +631,7 @@ impl ProviderAdapter for Stripe {
         let id = clean_id(Some(&ev.id)).ok_or_else(|| WebhookError::Malformed("an event id".into()))?;
         Ok(Verified {
             events: vec![event_of(&id, ev.created, &ev.kind, &ev.data.object)],
+            hints: Vec::new(),
         })
     }
 

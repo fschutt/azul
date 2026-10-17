@@ -85,6 +85,7 @@ impl ProviderAdapter for Fake {
                 country: None,
                 unpaid: false,
             }],
+            hints: Vec::new(),
         })
     }
 
