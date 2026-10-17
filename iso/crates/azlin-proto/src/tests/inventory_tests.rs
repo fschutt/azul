@@ -374,3 +374,22 @@ fn the_plan_refuses_a_failed_burn_in() {
     ));
     assert!(stopped[0].refusal.to_string().contains("312 reads"));
 }
+
+/// A blank disk is judged by what it is before it is formatted: an SMR, desktop or RAID-volume
+/// model is refused as at admission, but it has no SMART reading yet (init reads data disks), so
+/// that part waits for the burn-in. A blank disk reports its role as blank.
+#[test]
+fn a_blank_disk_is_judged_by_its_model_before_it_is_formatted() {
+    let seed = Seed::generate();
+    let mut good = hdd(&seed, 0, "WDC WUH721816ALE6L4");
+    good.smart = None;
+    good.role = DiskRole::Blank;
+    assert!(matches!(admit_model(&good), Verdict::Admit { .. }));
+    assert!(matches!(admit(&good, false), Verdict::Refuse { .. }), "admission wants SMART");
+    let smr = InvDisk {
+        model: "ST8000DM004".into(),
+        ..good.clone()
+    };
+    assert!(matches!(admit_model(&smr), Verdict::Refuse { .. }));
+    assert_eq!(serde_json::to_string(&DiskRole::Blank).unwrap(), "\"blank\"");
+}
