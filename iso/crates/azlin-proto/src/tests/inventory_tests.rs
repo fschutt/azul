@@ -394,3 +394,24 @@ fn a_blank_disk_is_judged_by_its_model_before_it_is_formatted() {
     assert!(matches!(admit_model(&smr), Verdict::Refuse { .. }));
     assert_eq!(serde_json::to_string(&DiskRole::Blank).unwrap(), "\"blank\"");
 }
+
+/// The RAM rule sizes memory by the data disks it serves (16 TB disks' indexes and caches). A
+/// local VM's disks are a few GB of virtual disk each, so its 2 GB judged against twelve real
+/// disks is no finding: `azctl check` on the stage 0 VM failed on it alone. The same report from
+/// a server is Red.
+#[test]
+fn a_vm_s_ram_is_not_judged_by_the_disks_it_does_not_have() {
+    let seed = Seed([3; 32]);
+    let mut inv = t640(&seed);
+    inv.ram_bytes = 2 * 1_000_000_000;
+    inv.ecc = None;
+    let ram = |inv: &Inventory| {
+        hwcheck::check(inv, &Context::default())
+            .into_iter()
+            .find(|r| r.id == "ram")
+            .map(|r| r.level)
+    };
+    assert_eq!(ram(&inv), Some(Level::Red), "a server with 2 GB for 12 disks");
+    inv.virtual_disks = true;
+    assert_eq!(ram(&inv), Some(Level::Green), "a local VM");
+}
