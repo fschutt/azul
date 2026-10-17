@@ -145,6 +145,9 @@ pub struct Node {
     /// Between the upgrade gate and the handover: peers see this node not ready, so no two nodes of
     /// a block prepare and drain at once.
     pub preparing: AtomicBool,
+    /// This server's maintenance flag (unix seconds it ends; 0 for none): the v1 upgrade gate
+    /// sets it before the reboot, the liveness loop reports it, and a restart clears it.
+    pub maintenance_until: std::sync::atomic::AtomicI64,
     /// Unix seconds when s3d started, for the uptime and `node_status`.
     pub started_at: i64,
     /// The sequence number of the next request id.
@@ -1318,6 +1321,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         pins: pins.clone(),
         draining: AtomicBool::new(false),
         preparing: AtomicBool::new(false),
+        maintenance_until: std::sync::atomic::AtomicI64::new(0),
         started_at: now(),
         req_seq: AtomicU64::new(1),
         stats: status::Stats::default(),

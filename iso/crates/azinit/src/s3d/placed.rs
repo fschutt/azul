@@ -140,26 +140,43 @@ pub fn map_pins(map: &ClusterMap) -> Vec<(u64, String, [u8; 32])> {
         .collect()
 }
 
-/// Whether a liveness report speaks only of the reporter's own disks: what a server that does not
-/// lead may report. Other servers and the datacenters are the leader's judgement alone, so a
-/// server cut off from the others cannot declare them down.
+/// Whether a liveness report speaks only of the reporter's own disks, and of its own server only
+/// to put it into maintenance: what a server that does not lead may report. Other servers and
+/// the datacenters are the leader's judgement alone, so a server cut off from the others cannot
+/// declare them down.
 pub fn own_report_ok(map: &ClusterMap, server: u32, entries: &[(Subject, Liveness)]) -> bool {
-    entries.iter().all(|(s, _)| match s {
+    entries.iter().all(|(s, l)| match s {
         Subject::Disk(d) => map.disk(*d).is_some_and(|k| k.server == server),
-        Subject::Server(_) | Subject::Dc(_) => false,
+        Subject::Server(id) => *id == server && matches!(l, Liveness::Maintenance { .. }),
+        Subject::Dc(_) => false,
     })
 }
 
-/// This server's own maintenance fact while its flag holds. Not built yet: none.
+/// This server's own maintenance fact while its flag holds (`until`, unix seconds; 0 for none):
+/// its report carries it, and once the flag ended or the server restarted (the flag lives in
+/// memory) its next report no longer does, which clears it in the group's table.
 pub fn own_server(me: u32, until: i64, now: i64) -> Option<(Subject, Liveness)> {
-    let _ = (me, until, now);
-    None
+    (until > now).then_some((Subject::Server(me), Liveness::Maintenance { until }))
+}
+
+/// The maintenance flags the group's table holds for servers, by server, with their ends.
+pub fn maintenance_flags(committed: &[(Subject, Liveness)]) -> BTreeMap<u32, i64> {
+    committed
+        .iter()
+        .filter_map(|(s, l)| match (s, l) {
+            (Subject::Server(id), Liveness::Maintenance { until }) => Some((*id, *until)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The leader's judgement of the other servers from whether they answered its pings: up, or down
 /// since they first did not answer (`down_since`); a datacenter whose servers are all down is
-/// down since the last of them went. The leader never judges itself or its own datacenter: it
-/// answers, and Raft keeps a leader only with a majority behind it.
+/// down since the last of them went. A server whose maintenance flag holds (`maintenance`, from
+/// the group's table) stays in maintenance, answering or not, until the flag ends: it is going
+/// down on purpose (an upgrade), so nothing is rebuilt for it meanwhile. The leader never judges
+/// itself or its own datacenter: it answers, and Raft keeps a leader only with a majority behind
+/// it.
 pub fn judge_servers(
     map: &ClusterMap,
     leader: u32,
@@ -168,7 +185,6 @@ pub fn judge_servers(
     maintenance: &BTreeMap<u32, i64>,
     now: i64,
 ) -> Vec<(Subject, Liveness)> {
-    let _ = maintenance;
     let mut out = Vec::new();
     let mut dc_down: BTreeMap<u32, (usize, usize, i64)> = BTreeMap::new();
     let leader_dc = map.server(leader).map(|s| s.dc);
@@ -179,6 +195,10 @@ pub fn judge_servers(
             .is_none_or(|(_, ok)| *ok);
         let e = dc_down.entry(s.dc).or_insert((0, 0, 0));
         e.0 += 1;
+        if let Some(until) = maintenance.get(&s.id).copied().filter(|u| *u > now) {
+            out.push((Subject::Server(s.id), Liveness::Maintenance { until }));
+            continue;
+        }
         if answered {
             out.push((Subject::Server(s.id), Liveness::Up));
         } else {
@@ -909,12 +929,18 @@ pub async fn liveness_loop(node: Arc<Node>) {
             continue;
         };
         let t = now();
-        let own: Vec<(Subject, Liveness)> = match node.shards.get() {
+        let mut own: Vec<(Subject, Liveness)> = match node.shards.get() {
             Some(svc) => node.pg.overlay.entries(&cur.map, me, &svc.store, t),
             None => Vec::new(),
         };
+        own.extend(own_server(
+            me,
+            node.maintenance_until.load(Ordering::Relaxed),
+            t,
+        ));
         let mut report = own.clone();
         if node.raft.is_leader().await {
+            let flags = maintenance_flags(&node.sm.lock().liveness().unwrap_or_default());
             let others: Vec<u32> = cur
                 .map
                 .servers
@@ -938,14 +964,7 @@ pub async fn liveness_loop(node: Arc<Node>) {
                     down_since.entry(*id).or_insert(t);
                 }
             }
-            report.extend(judge_servers(
-                &cur.map,
-                me,
-                &reach,
-                &down_since,
-                &BTreeMap::new(),
-                t,
-            ));
+            report.extend(judge_servers(&cur.map, me, &reach, &down_since, &flags, t));
         } else {
             down_since.clear();
         }
