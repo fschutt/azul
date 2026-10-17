@@ -1362,3 +1362,32 @@ async fn an_empty_mount_point_or_another_disk_is_never_taken_back_for_a_failed_d
     assert!(refused.contains('7'), "{refused}");
     assert!(store.is_failed(2));
 }
+
+/// Each disk's live shards are in the status (`disks[].shards`): the drain and growth drills
+/// and the Health page follow a drain or a backfill by them. A count is exact (deleted and
+/// taken-out shards do not count) and a failed disk keeps its last one.
+#[tokio::test]
+async fn the_live_shards_of_each_disk_are_counted_for_the_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    for n in 0..3 {
+        put(&store, 1, chunk(90 + n), 0, 1000).await;
+    }
+    put(&store, 2, chunk(95), 1, 1000).await;
+    assert!(store.delete(1, &skey(chunk(91), 0)).await.unwrap());
+    store.count_shards().await;
+    let shards = |store: &ShardStore, id: u32| {
+        store
+            .stats()
+            .into_iter()
+            .find(|s| s.disk == id)
+            .and_then(|s| s.shards)
+    };
+    assert_eq!(shards(&store, 1), Some(2));
+    assert_eq!(shards(&store, 2), Some(1));
+    assert!(store.fail_disk(2, "a test"));
+    store.count_shards().await;
+    assert_eq!(shards(&store, 2), Some(1), "the last count stays");
+    let json = serde_json::to_value(store.stats()).unwrap();
+    assert_eq!(json[0]["shards"], 2);
+}

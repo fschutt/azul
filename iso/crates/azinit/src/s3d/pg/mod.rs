@@ -669,6 +669,7 @@ impl PgEngine {
             rate,
             eta_secs: eta_secs(bytes_left, rate),
             repaired: self.repaired.load(Ordering::Relaxed),
+            bytes_moved: 0,
             paused,
             survey_at: Some(now),
             settled,

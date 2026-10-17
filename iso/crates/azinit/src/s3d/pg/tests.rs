@@ -787,3 +787,16 @@ async fn a_disk_that_failed_and_came_back_counts_again_and_the_copies_made_meanw
     let serving = s.engine.serving_disks(&s.store);
     assert_eq!(serving.disks.len(), 12);
 }
+
+/// The engine reports the bytes it moved since start (`bytes_moved`): the growth drill compares
+/// them with `map plan`'s estimate, the Health page shows a backfill's progress by them.
+#[tokio::test]
+async fn the_engine_reports_the_bytes_it_moved() {
+    let s = Stage0::new();
+    let c = chunk(96);
+    write(&s, &c, &[1]).await;
+    assert_eq!(s.engine.health().bytes_moved, 0);
+    let r = s.pass(NOW).await;
+    assert_eq!(healed(&r, c.pg).rebuilt, 1);
+    assert_eq!(s.engine.health().bytes_moved, c.shards[1].len() as u64);
+}

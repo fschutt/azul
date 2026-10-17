@@ -464,6 +464,11 @@ pub struct PgHealth {
     pub eta_secs: Option<u64>,
     /// Shards copied or rebuilt since the node started.
     pub repaired: u64,
+    /// Bytes of those shards: what the growth and drain drills compare with `map plan`'s
+    /// estimate, and the Health page's progress. Absent from older nodes' reports. Not counted
+    /// yet.
+    #[serde(default)]
+    pub bytes_moved: u64,
     /// The operator paused repair (`azctl repair pause`).
     pub paused: bool,
     /// When the last survey of every acting group finished.

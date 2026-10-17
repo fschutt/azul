@@ -205,6 +205,10 @@ pub struct DiskStats {
     pub read: ReadStats,
     /// Why the disk takes no shards (no valid burn-in marker of this node); None when it may.
     pub burnin: Option<String>,
+    /// Live shards on the disk as last counted ([`ShardStore::count_shards`]); left out before
+    /// the first count. Not counted yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shards: Option<u64>,
 }
 
 /// One open shard disk.
@@ -478,6 +482,7 @@ impl ShardDisk {
             opened: self.opened,
             read: self.reader.stats(),
             burnin: self.burnin_refusal(),
+            shards: None,
         }
     }
 }
@@ -1126,6 +1131,10 @@ impl ShardStore {
         let sign_pubkey = azlin_proto::b64(self.key.verifying_key().as_bytes());
         d.check_burnin(self.cfg.burnin, &sign_pubkey)
     }
+
+    /// Counts the live shards of every disk that serves, for the status (`disks[].shards`).
+    /// Not built yet.
+    pub async fn count_shards(&self) {}
 
     /// Bytes of live shards on disk `id`: what a drain must still move before the disk is empty.
     pub async fn live_bytes(&self, id: u32) -> io::Result<u64> {
