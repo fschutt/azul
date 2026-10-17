@@ -1137,10 +1137,10 @@ pub async fn bootstrap_stage0(dev: &DevView) -> Result<String, String> {
         // `dev up` with a stage-0 layout publishes the map itself and the node opens its disks
         // on its next poll; burning them in again would be refused (the map has them in)
         let soon = Instant::now() + Duration::from_secs(60);
-        let mut placed = placed_on(n).await;
+        let mut placed = dh::placed(n).await;
         while !placed && Instant::now() < soon && map_has_disks().await {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            placed = placed_on(n).await;
+            placed = dh::placed(n).await;
         }
         if placed {
             done.push(format!("{}: placed storage on already", n.name));
@@ -1176,7 +1176,7 @@ pub async fn bootstrap_stage0(dev: &DevView) -> Result<String, String> {
     }
     let deadline = Instant::now() + Duration::from_secs(180);
     for n in &dev.nodes {
-        while !placed_on(n).await {
+        while !dh::placed(n).await {
             if Instant::now() > deadline {
                 return Err(format!("{}: no placed storage 180 s after the map", n.name));
             }
@@ -1205,11 +1205,6 @@ async fn map_has_disks() -> bool {
 }
 
 /// The node runs placed storage: its map named its disks and the shard store opened them.
-async fn placed_on(n: &DevNode) -> bool {
-    let v = dh::admin_json(n, "/admin/status").await;
-    v["store_v1"]["placed"].as_bool().unwrap_or(false)
-}
-
 /// The (label, tag) of the data disks the node's disk monitor reports, once it reports them
 /// all.
 async fn wait_disk_rows(n: &DevNode, timeout: Duration) -> Result<Vec<(String, String)>, String> {

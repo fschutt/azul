@@ -70,6 +70,13 @@ impl DevView {
     }
 }
 
+/// Whether the node serves S3 from placed storage (it holds a published map naming its disks).
+pub async fn placed(n: &DevNode) -> bool {
+    admin_json(n, "/admin/status").await["store_v1"]["placed"]
+        .as_bool()
+        .unwrap_or(false)
+}
+
 pub async fn admin_json(n: &DevNode, path: &str) -> Value {
     match crate::ctl::http::shared()
         .get(format!("http://127.0.0.1:{}{path}", n.admin))

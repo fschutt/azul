@@ -1004,6 +1004,18 @@ async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()>
         m.epoch,
         m.disks.len()
     );
+    // the node opens placed storage on its next look at the map; until then it has no store
+    // to serve S3 from, so `up` is done once it has
+    let deadline = std::time::Instant::now() + Duration::from_secs(180);
+    while !super::testing::dev_helpers::placed(nd).await {
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "{}: no placed storage 180 s after the map",
+            nd.name
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    say!("{}: placed storage on", nd.name);
     Ok(())
 }
 
