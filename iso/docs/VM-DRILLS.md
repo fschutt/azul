@@ -16,7 +16,10 @@ the exit code is their number. Send back `summary.txt` and the logs of the faile
 
 ## Prerequisites
 
-The first drill (`prereqs`) checks them and says what is missing.
+The first drill (`prereqs`) checks them and says what is missing. The host side is the Linux
+setup's: `sudo local/linux-sudo-setup.sh` installs the packages and the groups, and
+`local/linux-preflight.sh` (which `prereqs` runs first) names what is still missing; the table
+lists what the drills need beyond it.
 
 | What | Why | Install (Debian, Ubuntu, Mint) |
 |---|---|---|
