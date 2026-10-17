@@ -303,3 +303,53 @@ fn the_liveness_a_server_reports_is_its_own_disks_and_the_leader_judges_the_serv
         "the leader does not judge itself"
     );
 }
+
+/// The map gives a server disks after its placed storage opened (the free bays filled, a
+/// replacement): they are opened then, matched to the local data disks by their tag, so they
+/// take shards. Before, the store opened its disks once and a new disk stayed out until a
+/// restart, so filling the bays moved nothing. Disks open already or taken out on purpose (a
+/// compaction, a returning disk being opened) and disks the map does not place (in burn-in,
+/// out) are left alone; a placed disk not mounted here is named.
+#[test]
+fn disks_the_map_adds_later_are_opened_and_the_rest_left_alone() {
+    let mut m = map(1);
+    for d in m.disks.iter_mut() {
+        d.state = match d.id {
+            11 => DiskState::Draining,
+            12 => DiskState::BurnIn,
+            _ => DiskState::In,
+        };
+    }
+    m.disks.push(Disk {
+        id: 13,
+        server: 1,
+        tag: "t13".into(),
+        capacity_gb: 16_000,
+        state: DiskState::In,
+        weight_milli: 1000,
+    });
+    m.disks.push(Disk {
+        id: 14,
+        server: 1,
+        tag: "t14".into(),
+        capacity_gb: 16_000,
+        state: DiskState::Out,
+        weight_milli: 1000,
+    });
+    let local: Vec<(String, PathBuf)> = [1, 2, 9, 10, 11, 12, 14]
+        .iter()
+        .map(|i| {
+            (
+                format!("t{i}"),
+                PathBuf::from(format!("/data/azlin-data{i}")),
+            )
+        })
+        .collect();
+    let known = |id: DiskId| id <= 9;
+    let (open, unmatched) = new_disks(&m, 1, &local, &known);
+    let ids: Vec<DiskId> = open.iter().map(|(id, _, _)| *id).collect();
+    assert_eq!(ids, vec![10, 11]);
+    assert_eq!(open[0].1, PathBuf::from("/data/azlin-data10"));
+    assert_eq!(open[0].2, "t10");
+    assert_eq!(unmatched, vec![13]);
+}

@@ -687,6 +687,18 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The disks the map gives server `me` that the shard store should open now. Not built yet:
+/// none.
+pub fn new_disks(
+    map: &ClusterMap,
+    me: u32,
+    local: &[(String, PathBuf)],
+    known: &dyn Fn(DiskId) -> bool,
+) -> (Vec<(DiskId, PathBuf, String)>, Vec<DiskId>) {
+    let _ = (map, me, local, known);
+    (Vec::new(), Vec::new())
+}
+
 /// An index on the SSD outlives its disk: a disk wiped by a burn-in (or a new disk under a
 /// reused file name) has no shard directory id any more, and its old index would name shards
 /// that are gone. Such an index is removed before the disk opens, so the store builds a new one
