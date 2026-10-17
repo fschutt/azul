@@ -19,6 +19,8 @@ use std::fmt;
 
 use serde::Deserialize;
 
+pub mod currency;
+
 #[cfg(test)]
 mod tests;
 
