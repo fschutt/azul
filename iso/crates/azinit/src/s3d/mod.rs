@@ -707,11 +707,83 @@ impl Node {
     /// Whether this node serves clients (`/health`, `ping.ready`): ready to work, and a newcomer
     /// only once its first slot audit marked what its slot misses.
     pub fn is_ready(&self) -> (bool, String) {
-        let (ok, why) = self.is_ready_to_work();
+        self.readiness().serves()
+    }
+
+    /// What the background work needs (repair, the slot audit): the control plane, a leader, the
+    /// log caught up, not draining, the control cache fresh.
+    pub fn is_ready_to_work(&self) -> (bool, String) {
+        self.readiness().works()
+    }
+
+    fn readiness(&self) -> Readiness {
+        let m = self.raft.metrics();
+        Readiness {
+            removed: self.control.removed(),
+            loaded: self.control.is_loaded(),
+            draining: self.draining.load(Ordering::Relaxed),
+            leader: m.current_leader.is_some(),
+            caught_up: match (m.last_log_index, m.last_applied.as_ref()) {
+                (Some(l), Some(a)) => a.index + 64 >= l,
+                (None, _) => true,
+                _ => false,
+            },
+            fresh: self.control.is_fresh(),
+            auditing: self.repair.audit.gating(),
+        }
+    }
+}
+
+/// What a node's readiness is judged from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Readiness {
+    /// This node's `nodes` row is gone.
+    pub removed: bool,
+    /// The control plane's cache was loaded once.
+    pub loaded: bool,
+    pub draining: bool,
+    /// Raft has a leader.
+    pub leader: bool,
+    /// The Raft log is applied to within 64 entries of its end.
+    pub caught_up: bool,
+    /// The control cache is fresh enough for writes ([`control::Control::is_fresh`]).
+    pub fresh: bool,
+    /// The first slot audit of a newcomer runs.
+    pub auditing: bool,
+}
+
+impl Readiness {
+    /// What every answer needs: in the block, the control plane loaded, not draining, a
+    /// leader, the log caught up.
+    fn base(&self) -> (bool, String) {
+        if self.removed {
+            return (
+                false,
+                "not in the block any more: this node's nodes row is gone".into(),
+            );
+        }
+        if !self.loaded {
+            return (false, "control plane not loaded".into());
+        }
+        if self.draining {
+            return (false, "draining".into());
+        }
+        if !self.leader {
+            return (false, "no raft leader".into());
+        }
+        if !self.caught_up {
+            return (false, "raft log not caught up".into());
+        }
+        (true, "ok".into())
+    }
+
+    /// Whether the node takes requests (`/health`, which the load balancer follows).
+    pub fn serves(&self) -> (bool, String) {
+        let (ok, why) = self.works();
         if !ok {
             return (false, why);
         }
-        if self.repair.audit.gating() {
+        if self.auditing {
             return (
                 false,
                 "refilling the slot: the first slot audit is running".into(),
@@ -720,37 +792,16 @@ impl Node {
         (true, why)
     }
 
-    /// What the background work needs (repair, the slot audit): the control plane, a leader, the
-    /// log caught up, not draining.
-    pub fn is_ready_to_work(&self) -> (bool, String) {
-        if self.control.removed() {
-            return (
-                false,
-                "not in the block any more: this node's nodes row is gone".into(),
-            );
+    /// Whether the background work runs (repair, the slot audit).
+    pub fn works(&self) -> (bool, String) {
+        let (ok, why) = self.base();
+        if !ok {
+            return (false, why);
         }
-        if !self.control.is_loaded() {
-            return (false, "control plane not loaded".into());
-        }
-        if self.draining.load(Ordering::Relaxed) {
-            return (false, "draining".into());
-        }
-        let m = self.raft.metrics();
-        if m.current_leader.is_none() {
-            return (false, "no raft leader".into());
-        }
-        let caught_up = match (m.last_log_index, m.last_applied.as_ref()) {
-            (Some(l), Some(a)) => a.index + 64 >= l,
-            (None, _) => true,
-            _ => false,
-        };
-        if !caught_up {
-            return (false, "raft log not caught up".into());
-        }
-        if !self.control.is_fresh() {
+        if !self.fresh {
             return (false, "control cache stale".into());
         }
-        (true, "ok".into())
+        (true, why)
     }
 }
 
@@ -2077,6 +2128,55 @@ async fn tls_loop(node: Arc<Node>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node whose control cache went stale (Turso unreachable for a day) refuses writes, each
+    /// with 503 `unavailable`, and goes on serving reads from the cache: it stays in the load
+    /// balancer. With `/health` failing on it, the balancer dropped every node at once and the
+    /// reads failed too, the whole service down for a write outage. Repair waits for a fresh
+    /// cache as before, and a newcomer's first slot audit still keeps it out.
+    #[test]
+    fn a_stale_control_cache_keeps_the_node_serving_reads() {
+        let up = Readiness {
+            loaded: true,
+            leader: true,
+            caught_up: true,
+            fresh: true,
+            ..Default::default()
+        };
+        assert!(up.serves().0 && up.works().0);
+        let stale = Readiness { fresh: false, ..up };
+        assert!(stale.serves().0, "{:?}", stale.serves());
+        assert_eq!(stale.works(), (false, "control cache stale".to_string()));
+        let auditing = Readiness {
+            auditing: true,
+            ..up
+        };
+        assert!(!auditing.serves().0 && auditing.works().0);
+        for down in [
+            Readiness {
+                draining: true,
+                ..up
+            },
+            Readiness {
+                leader: false,
+                ..up
+            },
+            Readiness {
+                caught_up: false,
+                ..up
+            },
+            Readiness {
+                loaded: false,
+                ..up
+            },
+            Readiness {
+                removed: true,
+                ..up
+            },
+        ] {
+            assert!(!down.serves().0 && !down.works().0, "{down:?}");
+        }
+    }
 
     fn row(id: i64, slot: u32) -> azlin_proto::control::Node {
         azlin_proto::control::Node {
