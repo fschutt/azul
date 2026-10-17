@@ -378,7 +378,7 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
             "--block",
             &b1,
             "--slot",
-            "9",
+            "2",
             "--dry-run",
         ],
         0,
@@ -388,6 +388,30 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
                 return Err(format!("{v}"));
             }
             Ok(format!("{} steps", is_array(v, "steps")?))
+        },
+    )
+    .await;
+    // a 2+1 block has the slots 0..2: a fourth server is a new block, never slot 9 of this one
+    check_json(
+        s,
+        "--json node provision into a slot the block does not have is refused",
+        &[
+            "node",
+            "provision",
+            "2345003",
+            "--block",
+            &b1,
+            "--slot",
+            "9",
+            "--dry-run",
+        ],
+        1,
+        |v| {
+            let msg = v["error"]["message"].as_str().unwrap_or_default();
+            if !msg.contains("slot 9 does not exist") {
+                return Err(format!("{v}"));
+            }
+            Ok(msg.to_string())
         },
     )
     .await;
@@ -1043,9 +1067,12 @@ async fn webhook_signatures(s: &mut Suite, dev: &DevView) {
 /// The first element of the array `list` whose `key` reads `want` (a string, or a number as text).
 fn find_by(doc: &Value, list: &str, key: &str, want: &str) -> Option<Value> {
     let items = doc[list].as_array()?;
+    // ids are numbers in the documents and text on the command line; a JSON number never
+    // equals a string, so it is compared as it is written
     let hit = items.iter().find(|x| match &x[key] {
         Value::String(s) => s == want,
-        other => other == want,
+        Value::Number(n) => n.to_string() == want,
+        _ => false,
     });
     hit.cloned()
 }
