@@ -1182,3 +1182,16 @@ fn a_damaged_metadata_copy_and_a_late_off_site_copy_reach_the_operator() {
     assert!(keys(&f).is_empty(), "events: they close after their window");
     assert_eq!(Class::ALL.len(), RULES.len(), "one rule per class");
 }
+
+/// A failed disk of the v1 store is swapped and replaced in the map (`azctl disk replace`, which
+/// takes the dead disk out and enrolls the new one): `disk evacuate` is the block store's and moves
+/// nothing in the map.
+#[test]
+fn the_disk_failed_page_names_the_v1_replacement() {
+    let rule = RULES
+        .iter()
+        .find(|r| r.id == "disk-failed")
+        .expect("the disk-failed rule");
+    assert!(rule.todo.contains("azctl disk replace"), "{}", rule.todo);
+    assert!(!rule.todo.contains("disk evacuate"), "{}", rule.todo);
+}
