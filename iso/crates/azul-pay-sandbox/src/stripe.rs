@@ -1340,20 +1340,31 @@ if(k=='reset'){F.reset();E.textContent='';S.hidden=true;last='';state();return}i
 post('/stripe/confirm',{client_secret:cs,card_number:d(F.card_number.value),exp:d(F.exp.value),cvc:d(F.cvc.value),iban:F.iban.value,country:F.country.value}).then(done)});\
 S.onclick=function(ev){var a=ev.target.value;if(!a)return;S.hidden=true;post('/stripe/3ds/'+S.dataset.pi,{action:a}).then(done)};\
 fetch('/stripe/elements?cs='+encodeURIComponent(cs)).then(function(r){return r.json()}).then(function(s){m=s.method||'card';\
-document.getElementById('card').hidden=m!='card';document.getElementById('sepa').hidden=m!='sepa_debit';bridge('ready')});";
+document.getElementById('card').hidden=m!='card';document.getElementById('sepa').hidden=m!='sepa_debit';bridge('ready');if(F.dataset.filled)state()});";
 
-fn fields_page() -> Response {
-    let body = "<!-- the bridge: /_bridge/ready, /_bridge/height, /_bridge/brand, /_bridge/complete, /_bridge/last4, /_bridge/error, /_bridge/result -->\
-        <form id=\"f\" autocomplete=\"off\" onsubmit=\"return false\"><div id=\"card\">\
-        <label>Card number<input name=\"card_number\" inputmode=\"numeric\" placeholder=\"4242 4242 4242 4242\" autocomplete=\"off\"></label>\
-        <div class=\"row\"><div><label>MM / YY<input name=\"exp\" placeholder=\"12 / 34\" autocomplete=\"off\"></label></div>\
-        <div><label>CVC<input name=\"cvc\" placeholder=\"123\" autocomplete=\"off\"></label></div></div>\
+/// The fields page; `fill`: a test card in its inputs, as if typed (`/_dev/fill`), and the form
+/// marked so the page tells the app the brand and the card's completeness once it is ready.
+fn fields_page(fill: Option<crate::engine::Fill>) -> Response {
+    // only digits reach here (`/_dev/fill` refuses anything else), grouped as the page groups them
+    let (filled, number, exp, cvc) = match &fill {
+        Some(f) => {
+            let grouped: Vec<String> = f.card_number.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect();
+            let exp = format!("{} / {}", f.exp.get(..2).unwrap_or(""), f.exp.get(2..).unwrap_or(""));
+            (" data-filled=\"1\"", format!(" value=\"{}\"", grouped.join(" ")), format!(" value=\"{exp}\""), format!(" value=\"{}\"", f.cvc))
+        }
+        None => ("", String::new(), String::new(), String::new()),
+    };
+    let body = format!("<!-- the bridge: /_bridge/ready, /_bridge/height, /_bridge/brand, /_bridge/complete, /_bridge/last4, /_bridge/error, /_bridge/result -->\
+        <form id=\"f\" autocomplete=\"off\" onsubmit=\"return false\"{filled}><div id=\"card\">\
+        <label>Card number<input name=\"card_number\" inputmode=\"numeric\" placeholder=\"4242 4242 4242 4242\" autocomplete=\"off\"{number}></label>\
+        <div class=\"row\"><div><label>MM / YY<input name=\"exp\" placeholder=\"12 / 34\" autocomplete=\"off\"{exp}></label></div>\
+        <div><label>CVC<input name=\"cvc\" placeholder=\"123\" autocomplete=\"off\"{cvc}></label></div></div>\
         <label>Country<select name=\"country\"><option>DE</option><option>AT</option><option>FR</option><option>NL</option><option>US</option></select></label></div>\
         <div id=\"sepa\" hidden><label>IBAN<input name=\"iban\" placeholder=\"DE89 3704 0044 0532 0130 00\" autocomplete=\"off\"></label>\
         <p class=\"muted\">A test mandate: no bank is asked.</p></div><div class=\"error\" id=\"err\"></div></form>\
         <div id=\"sca\" hidden><h3>Test bank: confirm this payment</h3><button value=\"complete\">Complete</button>\
-        <button class=\"plain\" value=\"fail\">Fail</button></div>";
-    Response::html(200, kit::single("Card fields", SHAPE, body, FIELDS_SCRIPT))
+        <button class=\"plain\" value=\"fail\">Fail</button></div>");
+    Response::html(200, kit::single("Card fields", SHAPE, &body, FIELDS_SCRIPT))
 }
 
 impl FakeProvider for FakeStripe {
@@ -1367,7 +1378,7 @@ impl FakeProvider for FakeStripe {
 
     fn handle(&mut self, cx: &mut Cx<'_>, req: &Request<'_>) -> Response {
         if req.path == FIELDS_PAGE {
-            return if req.method == "GET" { fields_page() } else { Response::not_found() };
+            return if req.method == "GET" { fields_page(cx.switches.fill_next.take()) } else { Response::not_found() };
         }
         let segs: Vec<&str> = req.path.trim_start_matches('/').split('/').collect();
         match (req.method, segs.as_slice()) {

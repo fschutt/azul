@@ -213,6 +213,18 @@ pub struct Switches {
     /// that hangs; the token server's own timeout must give it up).
     pub hang_next: Option<String>,
     pub hang_secs: u64,
+    /// A test card the next fields page comes with, as if typed (`/_dev/fill`): a scripted run
+    /// in a real window, where no script reaches into the web view. Taken by that page.
+    pub fill_next: Option<Fill>,
+}
+
+/// A test card for the next fields page: digits only, as the payer would type them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fill {
+    pub card_number: String,
+    /// `MMYY`.
+    pub exp: String,
+    pub cvc: String,
 }
 
 /// The longest a hanging answer waits.
@@ -380,6 +392,7 @@ impl Core {
             ("POST", "/_dev/switch") => self.switch(req.body),
             ("POST", "/_dev/delay") => self.delay(req.body),
             ("POST", "/_dev/hang") => self.hang(req.body),
+            ("POST", "/_dev/fill") => self.fill(req.body),
             ("POST", "/_dev/advance") => self.advance(req.body, now),
             ("POST", "/_dev/reset") => {
                 self.switches = Switches::default();
@@ -394,7 +407,27 @@ impl Core {
         json!({"decline_next": s.decline_next, "three_ds_next": s.three_ds_next,
                "return_next_debit": s.return_next_debit, "chargeback_next": s.chargeback_next,
                "drop_next_webhook": s.drop_next_webhook, "duplicate_next_webhook": s.duplicate_next_webhook,
-               "delay_secs": s.delay_secs, "hang_next": s.hang_next, "hang_secs": s.hang_secs})
+               "delay_secs": s.delay_secs, "hang_next": s.hang_next, "hang_secs": s.hang_secs,
+               "fill_next": s.fill_next.is_some()})
+    }
+
+    /// `{"card_number", "exp": "MMYY", "cvc"}`: the next fields page comes with this test card in
+    /// its inputs. Digits only (they go into the page's HTML).
+    fn fill(&mut self, body: &[u8]) -> Response {
+        let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let digits = |k: &str, max: usize| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty() && t.len() <= max && t.bytes().all(|b| b.is_ascii_digit()))
+                .map(str::to_string)
+        };
+        match (digits("card_number", 19), digits("exp", 4), digits("cvc", 4)) {
+            (Some(card_number), Some(exp), Some(cvc)) if exp.len() == 4 => {
+                self.switches.fill_next = Some(Fill { card_number, exp, cvc });
+                Response::json(200, json!({"switches": self.switches_json()}))
+            }
+            _ => Response::json(400, json!({"error": "bad_fill", "message": "card_number, exp (MMYY) and cvc: digits only"})),
+        }
     }
 
     fn switch(&mut self, body: &[u8]) -> Response {
