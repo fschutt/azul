@@ -69,6 +69,8 @@ pub struct CertView {
     pub names: String,
     pub not_before: i64,
     pub not_after: i64,
+    /// SHA-256 (hex) of the row's certificate (the first of `cert_pem`): which certificate it holds.
+    pub cert_sha256: String,
 }
 
 /// A node's `acme_orders` row as the plan needs it.
@@ -82,8 +84,11 @@ pub struct OrderView {
     pub attempts: i64,
     pub updated_at: i64,
     pub error: Option<String>,
-    /// A done order's chain ends then: newer than the certificate row means the write was lost.
+    /// A done order's chain ends then.
     pub issued_until: Option<i64>,
+    /// SHA-256 (hex) of a done order's certificate: a row holding another, older one means the
+    /// order's write was lost.
+    pub issued_sha256: Option<String>,
 }
 
 /// What the cron does for a node this tick.
@@ -117,9 +122,15 @@ pub fn plan(
             }
         }
         Some(o) if o.phase == Phase::Done => {
+            // the write was lost when the row holds another certificate than the order issued,
+            // one that ends sooner; the row's own dates alone cannot tell (a row whose dates
+            // were moved still holds the order's certificate)
             let newer = match (current, o.issued_until) {
                 (None, _) => true,
-                (Some(c), Some(until)) => until > c.not_after,
+                (Some(c), Some(until)) => {
+                    o.issued_sha256.as_deref() != Some(c.cert_sha256.as_str())
+                        && until > c.not_after
+                }
                 (Some(_), None) => false,
             };
             if newer {
@@ -234,7 +245,7 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
         ),
         Stmt::new("select * from nodes", vec![]),
         Stmt::new(
-            "select node_id, key_sha256, names, not_before, not_after from tls_node_certs",
+            "select node_id, key_sha256, names, not_before, not_after, cert_pem from tls_node_certs",
             vec![],
         ),
         Stmt::new("select * from acme_orders", vec![]),
@@ -284,6 +295,7 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
                 names: r.str("names"),
                 not_before: r.i64("not_before"),
                 not_after: r.i64("not_after"),
+                cert_sha256: first_cert_sha256(&r.str("cert_pem")).unwrap_or_default(),
             };
             (r.i64("node_id"), c)
         })
@@ -293,8 +305,8 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
         .filter_map(|r| {
             let phase = phase_of(&r.str("phase"))?;
             let state = r.str("state");
-            let issued_until = (phase == Phase::Done)
-                .then(|| chain_until(&state))
+            let issued = (phase == Phase::Done)
+                .then(|| issued_cert(&state))
                 .flatten();
             let view = OrderView {
                 key_sha256: r.str("key_sha256"),
@@ -304,7 +316,8 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
                 attempts: r.i64("attempts"),
                 updated_at: r.i64("updated_at"),
                 error: r.opt_str("error"),
-                issued_until,
+                issued_until: issued.as_ref().map(|(until, _)| *until),
+                issued_sha256: issued.map(|(_, sha)| sha),
             };
             Some((
                 r.i64("node_id"),
@@ -374,14 +387,23 @@ fn phase_of(s: &str) -> Option<Phase> {
     serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
 }
 
-/// When a done order's chain ends (from its state).
-fn chain_until(state: &str) -> Option<i64> {
+/// When a done order's certificate ends, and its SHA-256 (hex), from the order's state.
+fn issued_cert(state: &str) -> Option<(i64, String)> {
     let st: OrderState = serde_json::from_str(state).ok()?;
     let chain = st.chain_pem?;
     let first = azlin_proto::der::pem_blocks(&chain, "CERTIFICATE")?
         .into_iter()
         .next()?;
-    x509::validity(&first).map(|(_, until)| until)
+    let until = x509::validity(&first).map(|(_, until)| until)?;
+    Some((until, azlin_proto::hex(&azlin_proto::sha256(&first))))
+}
+
+/// SHA-256 (hex) of the first certificate in `pem`.
+fn first_cert_sha256(pem: &str) -> Option<String> {
+    let first = azlin_proto::der::pem_blocks(pem, "CERTIFICATE")?
+        .into_iter()
+        .next()?;
+    Some(azlin_proto::hex(&azlin_proto::sha256(&first)))
 }
 
 /// The challenge zone the renewer writes into.
