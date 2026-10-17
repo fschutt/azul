@@ -36,7 +36,10 @@ use std::time::Duration;
 use azlin_proto::args;
 use azlin_proto::disklife::burnin::{may_start, Progress, StartFacts};
 use azlin_proto::disklife::health::{admit_on_node, DiskHealth};
-use azlin_proto::disklife::monitor::{self, assess, Faults, Level, Limits, Sample};
+use azlin_proto::disklife::monitor::{
+    self, bound_server, findings, verdict, Faults, Finding, Level, Limits, Sample, ServerDisk,
+    Symptom,
+};
 use azlin_proto::disklife::{lifecycle, DiskRow, LifeFacts, Lifecycle, SignedRow};
 use azlin_proto::hrana::Stmt;
 use azlin_proto::inventory::{BurnInResult, InvDisk};
@@ -561,6 +564,9 @@ struct HistoryFile {
 pub struct DiskLife {
     /// By label.
     watch: Mutex<BTreeMap<String, Watch>>,
+    /// The symptoms last paged as the server's own (most disks at once), and when: a change is
+    /// paged at once, the same ones again a day later while they last.
+    server_wide: Mutex<(Vec<Symptom>, i64)>,
 }
 
 impl DiskLife {
@@ -895,6 +901,89 @@ fn save_history(dir: &Path, f: &HistoryFile) {
     }
 }
 
+/// One disk at a look, between its own findings and the verdict the bound across the server's
+/// disks leaves it.
+struct Looked {
+    raw: Raw,
+    map: Option<(u32, DiskState)>,
+    live: u64,
+    running: bool,
+    last_run: Option<Progress>,
+    /// The shard store's refusal of the disk (its burn-in marker), None when it takes shards.
+    gate: Option<String>,
+    /// What the rules found about the disk alone; the bound changes them.
+    found: Vec<Finding>,
+    /// The newest sample, for the verdict's weight and heat.
+    newest: Option<Sample>,
+    /// The last look advised it to drain: it keeps its place under the cap.
+    advised_before: bool,
+}
+
+/// How often a server-wide symptom that lasts is paged again: the alert is an event a day long.
+const SERVER_WIDE_AGAIN_SECS: i64 = 86_400;
+
+/// Bounds the drain advice across this server's disks of the map (in or draining): no more
+/// disks drain or are out at once than a group can lose, and a symptom most of them show at
+/// once is the server's, which drains no disk and is paged (`disks_server_wide`).
+fn bound_advice(node: &Node, looked: &mut [Looked], now: i64) {
+    let placed: Vec<usize> = (0..looked.len())
+        .filter(|i| {
+            looked
+                .get(*i)
+                .is_some_and(|l| matches!(l.map, Some((_, DiskState::In | DiskState::Draining))))
+        })
+        .collect();
+    let mut server: Vec<ServerDisk> = placed
+        .iter()
+        .filter_map(|i| looked.get(*i))
+        .map(|l| ServerDisk {
+            findings: l.found.clone(),
+            advised_before: l.advised_before,
+            draining: matches!(l.map, Some((_, DiskState::Draining))),
+        })
+        .collect();
+    let parity = azlin_proto::placement::SHARDS - azlin_proto::placement::DATA_SHARDS;
+    let bounded = bound_server(&mut server, parity);
+    for (i, sd) in placed.iter().zip(server) {
+        if let Some(l) = looked.get_mut(*i) {
+            l.found = sd.findings;
+        }
+    }
+    for h in &bounded.held {
+        if let Some(l) = placed.get(*h).and_then(|i| looked.get(*i)) {
+            log::info!(target: "azlin::disk", "map disk {:?}: its drain advice waits for room under the cap of {parity} disks at once", l.map.map(|m| m.0));
+        }
+    }
+    let symptoms: Vec<Symptom> = bounded.server_wide.iter().map(|w| w.symptom).collect();
+    let mut said = node
+        .disklife
+        .server_wide
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let again = now.saturating_sub(said.1) >= SERVER_WIDE_AGAIN_SECS;
+    if !symptoms.is_empty() && (symptoms != said.0 || again) {
+        let what: Vec<String> = bounded
+            .server_wide
+            .iter()
+            .map(|w| format!("{} on {} of {} disks", w.symptom.describe(), w.disks, w.of))
+            .collect();
+        crate::event!(
+            log::Level::Error,
+            "disks_server_wide",
+            "{} at once: a controller, a cable or the kernel, not the disks; no disk is advised to \
+             drain for it",
+            what.join("; ")
+        );
+        *said = (symptoms, now);
+    } else if symptoms.is_empty() && !said.0.is_empty() {
+        super::status::status_event(
+            "disk",
+            "the symptom most disks showed at once is gone".to_string(),
+        );
+        *said = (Vec::new(), 0);
+    }
+}
+
 /// One look at every disk: samples, verdicts, events, rows, the gate, the unmount of a disk to
 /// pull.
 async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
@@ -968,6 +1057,8 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
         .unwrap_or_default();
     let mut stmts = Vec::new();
     let t = now();
+    // each disk on its own first, then the drain advice bounded across the server's disks
+    let mut looked: Vec<Looked> = Vec::with_capacity(disks.len());
     for (i, (d, (raw, file))) in disks.iter().zip(raws).enumerate() {
         let own = times.get(i).copied().flatten();
         let others: Vec<u32> = times
@@ -991,8 +1082,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             (Some(svc), Some((id, _))) if svc.store.has_disk(id) => svc.store.recheck_burnin(id),
             _ => raw.marker.clone(),
         };
-        let mut events: Vec<(log::Level, String)> = Vec::new();
-        let row = {
+        let (found, newest, advised_before) = {
             let mut w = node
                 .disklife
                 .watch
@@ -1019,7 +1109,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             if raw.stat.is_some() {
                 e.stat = raw.stat;
             }
-            let a = assess(
+            let found = findings(
                 &e.history,
                 &Faults {
                     write_failed,
@@ -1028,6 +1118,47 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 },
                 &Limits::default(),
             );
+            let advised_before = e
+                .row
+                .as_ref()
+                .and_then(|r| r.assessment.as_ref())
+                .is_some_and(|a| a.level >= Level::Drain);
+            (found, e.history.last().cloned(), advised_before)
+        };
+        looked.push(Looked {
+            raw,
+            map,
+            live,
+            running,
+            last_run,
+            gate,
+            found,
+            newest,
+            advised_before,
+        });
+    }
+    bound_advice(node, &mut looked, t);
+    for (d, l) in disks.iter().zip(looked) {
+        let Looked {
+            raw,
+            map,
+            live,
+            running,
+            last_run,
+            gate,
+            found,
+            newest,
+            ..
+        } = l;
+        let mut events: Vec<(log::Level, String)> = Vec::new();
+        let row = {
+            let mut w = node
+                .disklife
+                .watch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let e = w.entry(d.label.clone()).or_default();
+            let a = verdict(found, newest.as_ref(), &Limits::default());
             let facts = LifeFacts {
                 map_state: map.map(|m| m.1),
                 burnin_running: running,

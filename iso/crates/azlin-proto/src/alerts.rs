@@ -1411,6 +1411,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     if within(n.disk_attention_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::DiskAttention));
     }
+    if within(n.disks_server_wide_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::DisksServerWide));
+    }
     if within(n.meta_corrupt_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::MetaCorrupt));
     }

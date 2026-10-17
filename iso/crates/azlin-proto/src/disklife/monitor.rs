@@ -343,11 +343,131 @@ pub struct Bounded {
     pub held: Vec<usize>,
 }
 
-/// Bounds the drain advice across one server's data disks. Not built yet: every disk keeps
-/// what the rules found about it alone.
+/// How many of a server's disks must show one symptom at once for it to be the server's, not
+/// theirs: more than half of the disks, and at least this many.
+pub const SERVER_WIDE_MIN: usize = 3;
+
+impl Symptom {
+    /// The symptom in words, for the reasons and the page.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Symptom::WriteFailed => "failed writes",
+            Symptom::Vanished => "a vanished disk",
+            Symptom::ReadTimeouts => "read timeouts",
+            Symptom::Reallocated => "growing SMART 5 (reallocated sectors)",
+            Symptom::Pending => "growing SMART 197 (pending sectors)",
+            Symptom::OfflineUncorrectable => "growing SMART 198 (offline uncorrectable sectors)",
+            Symptom::IoErrors => "growing I/O errors",
+            Symptom::ScrubBad => "bad needles found by the scrub",
+            Symptom::SlowReads => "reads much slower than the siblings'",
+            Symptom::SmartFailed => "a failed SMART verdict",
+            Symptom::Server => "the server's own finding",
+        }
+    }
+}
+
+/// Bounds the drain advice across one server's data disks, in two steps.
+///
+/// A symptom that more than half of the disks (and at least [`SERVER_WIDE_MIN`]) show at the
+/// same look is the server's: a controller, a backplane, a cable, the kernel or its driver, not
+/// many disks failing together. Its findings are taken off every disk (with a note saying why)
+/// and it is returned, so the node pages instead of draining.
+///
+/// Then at most `parity` disks (the shards a group can lose at once: 2 for 4+2) may drain or
+/// be out together: disks out already (an out-now finding) and those the map drains count
+/// first. The rest of the disks advised to drain wait, as suspect with the reason, until a
+/// drain is done. A disk advised before keeps its place, then the disk with the most drain
+/// findings goes first, then the lower bay; so the advice is stable from look to look.
 pub fn bound_server(disks: &mut [ServerDisk], parity: usize) -> Bounded {
-    let _ = (disks, parity);
-    Bounded::default()
+    use std::collections::{BTreeMap, BTreeSet};
+    let of = disks.len();
+    let mut out = Bounded::default();
+    let advice = |f: &Finding| matches!(f.level, Level::Suspect | Level::Drain);
+    let mut shown: BTreeMap<Symptom, usize> = BTreeMap::new();
+    for d in disks.iter() {
+        let symptoms: BTreeSet<Symptom> = d
+            .findings
+            .iter()
+            .filter(|f| advice(f) && f.symptom != Symptom::Server)
+            .map(|f| f.symptom)
+            .collect();
+        for s in symptoms {
+            *shown.entry(s).or_default() += 1;
+        }
+    }
+    for (symptom, n) in shown {
+        if n < SERVER_WIDE_MIN || n.saturating_mul(2) <= of {
+            continue;
+        }
+        out.server_wide.push(ServerWide {
+            symptom,
+            disks: n,
+            of,
+        });
+        let note = format!(
+            "{} on {n} of {of} disks of this server at once: the server's cause (a controller, \
+             a cable, the kernel), not this disk's; paged instead of drained",
+            symptom.describe()
+        );
+        for d in disks.iter_mut() {
+            let before = d.findings.len();
+            d.findings.retain(|f| !(f.symptom == symptom && advice(f)));
+            if d.findings.len() != before {
+                d.findings
+                    .push(Finding::new(Level::Ok, Symptom::Server, note.clone()));
+            }
+        }
+    }
+    let worst = |d: &ServerDisk| d.findings.iter().map(|f| f.level).max();
+    let busy = disks
+        .iter()
+        .filter(|d| d.draining || worst(d) == Some(Level::OutNow))
+        .count();
+    let drains = |d: &ServerDisk| {
+        d.findings
+            .iter()
+            .filter(|f| f.level == Level::Drain)
+            .count()
+    };
+    let mut want: Vec<usize> = (0..of)
+        .filter(|i| {
+            disks
+                .get(*i)
+                .is_some_and(|d| !d.draining && worst(d) == Some(Level::Drain))
+        })
+        .collect();
+    want.sort_by_key(|i| {
+        let d = disks.get(*i);
+        (
+            !d.is_some_and(|d| d.advised_before),
+            std::cmp::Reverse(d.map_or(0, drains)),
+            *i,
+        )
+    });
+    let mut room = parity.saturating_sub(busy);
+    for i in want {
+        if room > 0 {
+            room -= 1;
+            continue;
+        }
+        let Some(d) = disks.get_mut(i) else {
+            continue;
+        };
+        for f in d.findings.iter_mut().filter(|f| f.level == Level::Drain) {
+            f.level = Level::Suspect;
+        }
+        d.findings.push(Finding::new(
+            Level::Suspect,
+            Symptom::Server,
+            format!(
+                "its drain waits: at most {parity} disks of this server may drain or be out \
+                 at once, and that many do"
+            ),
+        ));
+        out.held.push(i);
+    }
+    out.held.sort_unstable();
+    out
 }
 
 /// How much a counter grew over `week` (oldest first): the newest value it reported less the

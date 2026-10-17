@@ -314,6 +314,7 @@ three hours, once the canary had run.
 | `compaction` | the PG engine's maintenance compaction: done, stopped, or its disk does not open again | maintenance compaction |
 | `burnin` | the burn-in job: started, passed, failed with its reasons (an error), a refused start | burn-in on SMART growth, burn-in on a busy disk |
 | `disk_attention` | the node's disk monitor, on a disk that needs the operator | drains, burn-in failures, a disk in the map without a valid marker |
+| `disks_server_wide` | the node's disk monitor, on one symptom most of its disks show at once (no disk drains for it; at most the parity's 2 disks drain or are out at once) | the bound's unit tests, the blkdebug drill on the Linux run |
 | `shard_disk` | the shard store: a disk left out at open, a disk without a valid burn-in marker of this node | no marker, a copied marker |
 | `meta_corrupt`, `meta_restored` | the metadata group at start | SSD lost, log entries, snapshots, SQLite integrity |
 | `quota_refused` | the S3 front | quota at the boundary (where it writes one) |
