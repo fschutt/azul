@@ -699,6 +699,23 @@ impl ShardStore {
             .is_some_and(|d| d.status.failed.load(Ordering::Relaxed))
     }
 
+    /// Whether the store has map disk `id`: open, or taken out of service on purpose until it
+    /// is opened again (a compaction's disk, a returning disk being opened, one whose rejoin
+    /// failed). A disk closed for good (out of the map, wiped for a burn-in) is not.
+    pub fn known(&self, id: u32) -> bool {
+        self.has_disk(id)
+            || self
+                .detached
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(&id)
+            || self
+                .lost
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(&id)
+    }
+
     /// Whether map disk `id` is one of the open disks.
     pub fn has_disk(&self, id: u32) -> bool {
         self.disks

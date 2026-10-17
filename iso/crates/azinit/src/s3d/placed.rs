@@ -595,35 +595,12 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
         return Ok(false);
     }
     let process_mode = super::upgrade::image_target().is_none();
-    let local: Vec<(String, PathBuf)> = node
-        .store
-        .disks()
-        .iter()
-        .filter_map(|d| {
-            super::inventory::data_disk_tag(&node.cfg.seed, &d.dir, process_mode)
-                .map(|t| (t, d.dir.clone()))
-        })
-        .collect();
+    let local = local_disks(node);
     let mut specs = Vec::new();
     let mut unmatched = Vec::new();
     for d in mine {
         match local.iter().find(|(t, _)| *t == d.tag) {
-            Some((_, dir)) => {
-                let index = node
-                    .meta_paths
-                    .indexes
-                    .as_ref()
-                    .map(|i| i.join(format!("disk-{}.db", d.id)));
-                if let Some(ix) = &index {
-                    forget_stale_index(dir, ix);
-                }
-                specs.push(DiskSpec {
-                    id: d.id,
-                    dir: dir.clone(),
-                    index,
-                    tag: d.tag.clone(),
-                });
-            }
+            Some((_, dir)) => specs.push(disk_spec(node, d.id, dir.clone(), d.tag.clone())),
             None => unmatched.push(d.id),
         }
     }
@@ -687,16 +664,118 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The disks the map gives server `me` that the shard store should open now. Not built yet:
-/// none.
+/// The disks the map gives server `me` that the shard store should open now: in or draining
+/// (the states that hold shards), matched to a local data disk by its tag in `local`, and not
+/// `known` to the store (open, or taken out on purpose by a compaction or a returning disk's
+/// open). Returns them as (id, directory, tag), and the placed disks not mounted here.
 pub fn new_disks(
     map: &ClusterMap,
     me: u32,
     local: &[(String, PathBuf)],
     known: &dyn Fn(DiskId) -> bool,
 ) -> (Vec<(DiskId, PathBuf, String)>, Vec<DiskId>) {
-    let _ = (map, me, local, known);
-    (Vec::new(), Vec::new())
+    let mut open = Vec::new();
+    let mut unmatched = Vec::new();
+    for d in map.disks.iter().filter(|d| d.server == me) {
+        if !matches!(d.state, DiskState::In | DiskState::Draining) || known(d.id) {
+            continue;
+        }
+        match local.iter().find(|(t, _)| *t == d.tag) {
+            Some((_, dir)) => open.push((d.id, dir.clone(), d.tag.clone())),
+            None => unmatched.push(d.id),
+        }
+    }
+    (open, unmatched)
+}
+
+/// This node's data disks by tag: the block store's directories, tagged as the inventory tags
+/// them (the serial's keyed hash; the directory in process mode).
+fn local_disks(node: &Node) -> Vec<(String, PathBuf)> {
+    let process_mode = super::upgrade::image_target().is_none();
+    node.store
+        .disks()
+        .iter()
+        .filter_map(|d| {
+            super::inventory::data_disk_tag(&node.cfg.seed, &d.dir, process_mode)
+                .map(|t| (t, d.dir.clone()))
+        })
+        .collect()
+}
+
+/// A shard disk's spec: its index on the SSD when the node has one (an index left by a disk
+/// wiped since is removed first).
+fn disk_spec(node: &Node, id: DiskId, dir: PathBuf, tag: String) -> DiskSpec {
+    let index = node
+        .meta_paths
+        .indexes
+        .as_ref()
+        .map(|i| i.join(format!("disk-{id}.db")));
+    if let Some(ix) = &index {
+        forget_stale_index(&dir, ix);
+    }
+    DiskSpec {
+        id,
+        dir,
+        index,
+        tag,
+    }
+}
+
+/// Opens the disks the current map gave this server since placed storage opened (filled bays,
+/// a replacement disk): see [`new_disks`]. A disk whose burn-in is running is left to it. Each
+/// open is an event, and the PG engine is woken so the backfill onto it starts. Returns the
+/// disks opened.
+pub async fn open_new_disks(node: &Arc<Node>) -> Vec<DiskId> {
+    let (Some(svc), Some(cur)) = (
+        node.shards.get(),
+        node.control.map().and_then(|m| m.current()),
+    ) else {
+        return Vec::new();
+    };
+    let Ok(me) = u32::try_from(node.node_id) else {
+        return Vec::new();
+    };
+    let local = local_disks(node);
+    let store = svc.store.clone();
+    let known = |id: DiskId| store.known(id);
+    let (todo, _) = new_disks(&cur.map, me, &local, &known);
+    let mut opened = Vec::new();
+    for (id, dir, tag) in todo {
+        let label = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if node.burnins.running(&label) {
+            continue;
+        }
+        let spec = disk_spec(node, id, dir, tag);
+        let store = svc.store.clone();
+        let res = tokio::task::spawn_blocking(move || store.attach(&spec)).await;
+        match res {
+            Ok(Ok(())) => {
+                super::status::status_event(
+                    "shard_disk",
+                    format!(
+                        "map disk {id} ({label}) opened: map epoch {} gives it to this server",
+                        cur.map.epoch
+                    ),
+                );
+                opened.push(id);
+            }
+            Ok(Err(e)) => crate::event!(
+                log::Level::Error,
+                "shard_disk",
+                "map disk {id} ({label}) does not open: {e}"
+            ),
+            Err(e) => {
+                log::warn!(target: "azlin::shard_disk", "map disk {id}: the open's thread: {e}")
+            }
+        }
+    }
+    if !opened.is_empty() {
+        node.pg.repair_now(None);
+    }
+    opened
 }
 
 /// An index on the SSD outlives its disk: a disk wiped by a burn-in (or a new disk under a
@@ -727,12 +806,13 @@ fn forget_stale_index(dir: &Path, index: &Path) {
     }
 }
 
-/// Opens placed storage as soon as the map allows it.
+/// Opens placed storage as soon as the map allows it, and from then on the disks later maps
+/// give this server ([`open_new_disks`]).
 pub async fn placed_loop(node: Arc<Node>) {
     let mut said = String::new();
     loop {
         match try_open(&node) {
-            Ok(true) => return,
+            Ok(true) => break,
             Ok(false) => {}
             Err(e) => {
                 if e != said {
@@ -742,6 +822,12 @@ pub async fn placed_loop(node: Arc<Node>) {
             }
         }
         tokio::time::sleep(OPEN_EVERY).await;
+    }
+    loop {
+        tokio::time::sleep(OPEN_EVERY).await;
+        if !node.draining.load(Ordering::Relaxed) {
+            open_new_disks(&node).await;
+        }
     }
 }
 
