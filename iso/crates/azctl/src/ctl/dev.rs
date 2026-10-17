@@ -652,6 +652,10 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         super::testing::acme_mock::LOCAL_DOMAIN,
     )
     .await?;
+    // what `server add` does before a server boots: the operator's inventory key announced, so
+    // the nodes seal their disks' serials into their hardware reports and `disk burnin` and
+    // `server confirm` can name a disk by the serial on its label
+    super::servers::inventory_key_announced(&ctl, DEV_ENV).await?;
     let mut nodes = Vec::new();
     for slot in 0..n {
         // Peers reach a node through the proxy listener; the node itself binds the real port.

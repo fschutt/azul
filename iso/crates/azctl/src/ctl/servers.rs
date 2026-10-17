@@ -52,7 +52,7 @@ pub fn inventory_key(env: &str, create: bool) -> anyhow::Result<Option<BoxKey>> 
 }
 
 /// The inventory key, made and announced to the nodes when new.
-async fn inventory_key_announced(ctl: &Ctl, env: &str) -> anyhow::Result<BoxKey> {
+pub(crate) async fn inventory_key_announced(ctl: &Ctl, env: &str) -> anyhow::Result<BoxKey> {
     let made = inventory_key(env, false)?.is_none();
     let key = inventory_key(env, true)?.ok_or_else(|| anyhow::anyhow!("no inventory key"))?;
     if made {
