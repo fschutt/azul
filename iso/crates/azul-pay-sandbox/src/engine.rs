@@ -159,6 +159,27 @@ pub trait FakeProvider: Send {
     fn advance(&mut self, cx: &mut Cx<'_>, months: i64) -> usize;
     /// The webhook's signature header for `body` sent at `now`.
     fn sign(&self, cfg: &Config, body: &[u8], now: i64) -> (&'static str, String);
+    /// Every header that proves the webhook (dLocal's date and signature): by default the one
+    /// [`FakeProvider::sign`] gives.
+    fn signed_headers(&self, cfg: &Config, body: &[u8], now: i64) -> Vec<(String, String)> {
+        let (name, value) = self.sign(cfg, body, now);
+        vec![(name.to_string(), value)]
+    }
+    /// The webhook body's type.
+    fn content_type(&self) -> &'static str {
+        "application/json"
+    }
+    /// The webhook body of an emitted event: by default its JSON; a string as it is (EBANX's form).
+    fn body_of(&self, event: &Value) -> Vec<u8> {
+        match event {
+            Value::String(s) => s.clone().into_bytes(),
+            other => serde_json::to_vec(other).unwrap_or_default(),
+        }
+    }
+    /// What the webhook URL carries after `?` (EBANX's notification URL with the merchant's token).
+    fn webhook_query(&self, _cfg: &Config) -> Option<String> {
+        None
+    }
     /// Whether due events go out together as `{"events": [...]}`.
     fn batches(&self) -> bool {
         false
@@ -239,6 +260,8 @@ impl Core {
             let fake: Box<dyn FakeProvider> = match kind {
                 Kind::Stripe => Box::new(crate::stripe::FakeStripe::new()?),
                 Kind::GoCardless => Box::new(crate::gocardless::FakeGoCardless::new()?),
+                Kind::DLocal => Box::new(crate::dlocal::FakeDLocal::new()?),
+                Kind::Ebanx => Box::new(crate::ebanx::FakeEbanx::new()?),
             };
             providers.push(fake);
         }
@@ -419,7 +442,7 @@ impl Core {
             match q.payload {
                 Payload::Event(e) if batched => batches.entry(q.provider).or_default().push(e),
                 Payload::Event(e) => {
-                    let body = serde_json::to_vec(&e).unwrap_or_default();
+                    let body = self.providers.get(q.provider).map(|p| p.body_of(&e)).unwrap_or_default();
                     out.extend(self.sign(q.provider, body, q.attempt, now));
                 }
                 Payload::Body(body) => out.extend(self.sign(q.provider, body, q.attempt, now)),
@@ -449,11 +472,17 @@ impl Core {
 
     fn sign(&self, i: usize, body: Vec<u8>, attempt: u32, now: i64) -> Option<Delivery> {
         let p = self.providers.get(i)?;
-        let (name, value) = p.sign(&self.cfg, &body, now);
+        let mut headers = vec![("Content-Type".to_string(), p.content_type().to_string())];
+        headers.extend(p.signed_headers(&self.cfg, &body, now));
+        let mut url = self.cfg.webhook_url.replace("{provider}", p.kind().id());
+        if let Some(q) = p.webhook_query(&self.cfg) {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str(&q);
+        }
         Some(Delivery {
             provider: p.kind().id(),
-            url: self.cfg.webhook_url.replace("{provider}", p.kind().id()),
-            headers: vec![("Content-Type".into(), "application/json".into()), (name.into(), value)],
+            url,
+            headers,
             body,
             attempt,
         })
@@ -488,6 +517,9 @@ impl Core {
                 .iter()
                 .map(|e| json!(format!("{}.{}", e["resource_type"].as_str().unwrap_or(""), e["action"].as_str().unwrap_or(""))))
                 .collect(),
+            // dLocal's notification is the object with its status; EBANX's a form naming hashes
+            None if body.get("status").is_some() => vec![body["status"].clone()],
+            None if body.is_null() => vec![json!("notification")],
             None => vec![body["type"].clone()],
         };
         if self.log.len() >= MAX_LOG {

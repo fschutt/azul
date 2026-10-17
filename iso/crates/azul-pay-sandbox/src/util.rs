@@ -41,6 +41,16 @@ pub fn gocardless_signature(secret: &str, body: &[u8]) -> String {
     hmac_hex(secret.as_bytes(), body)
 }
 
+/// The signature dLocal puts after `V2-HMAC-SHA256, Signature: ` on its requests and its
+/// notifications: the hex HMAC-SHA256 under the secret key of the login, the `X-Date` and the body.
+pub fn dlocal_signature(secret: &str, login: &str, date: &str, body: &[u8]) -> String {
+    let mut msg = Vec::with_capacity(login.len() + date.len() + body.len());
+    msg.extend_from_slice(login.as_bytes());
+    msg.extend_from_slice(date.as_bytes());
+    msg.extend_from_slice(body);
+    hmac_hex(secret.as_bytes(), &msg)
+}
+
 /// 64 unpredictable bits: std's per-process random hash keys over a counter and the time. Good
 /// enough for the ids of a local test tool, which grant nothing outside it.
 fn random_u64() -> u64 {

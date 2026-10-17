@@ -2,9 +2,11 @@
 //!
 //! ```text
 //! azul-pay-sandbox [--port 8784] [--webhook-url http://127.0.0.1:8081/v1/webhook/{provider}]
-//!                  [--providers stripe,gocardless] [--step-secs 2]
+//!                  [--providers stripe,gocardless,dlocal,ebanx] [--step-secs 2]
 //!                  [--stripe-secret-key K] [--stripe-webhook-secret S] [--stripe-publishable-key P]
 //!                  [--gocardless-access-token T] [--gocardless-webhook-secret S]
+//!                  [--dlocal-login L] [--dlocal-trans-key K] [--dlocal-secret-key S]
+//!                  [--ebanx-integration-key K] [--ebanx-notification-token T]
 //! ```
 //!
 //! A key's value may be `@<file>` to read it from a file. It prints where each provider's API is
@@ -35,7 +37,7 @@ fn parse(args: &[String]) -> Result<Config, String> {
             "--providers" => {
                 let mut list = Vec::new();
                 for name in next.split(',').map(str::trim).filter(|n| !n.is_empty()) {
-                    list.push(Kind::parse(name).ok_or_else(|| format!("--providers: no provider {name} (stripe, gocardless)"))?);
+                    list.push(Kind::parse(name).ok_or_else(|| format!("--providers: no provider {name} (stripe, gocardless, dlocal, ebanx)"))?);
                 }
                 cfg.providers = list;
             }
@@ -47,6 +49,15 @@ fn parse(args: &[String]) -> Result<Config, String> {
             "--stripe-publishable-key" => cfg.stripe.publishable_key = value(next)?,
             "--gocardless-access-token" => cfg.gocardless.secret_key = value(next)?,
             "--gocardless-webhook-secret" => cfg.gocardless.webhook_secret = value(next)?,
+            "--dlocal-login" => cfg.dlocal.login = value(next)?,
+            "--dlocal-trans-key" => cfg.dlocal.trans_key = value(next)?,
+            // dLocal signs its notifications with the same secret key it checks requests with
+            "--dlocal-secret-key" => {
+                cfg.dlocal.secret_key = value(next)?;
+                cfg.dlocal.webhook_secret = cfg.dlocal.secret_key.clone();
+            }
+            "--ebanx-integration-key" => cfg.ebanx.secret_key = value(next)?,
+            "--ebanx-notification-token" => cfg.ebanx.webhook_secret = value(next)?,
             other => return Err(format!("unknown argument {other}")),
         }
         i += 2;
@@ -62,12 +73,13 @@ fn main() {
             if !why.is_empty() {
                 eprintln!("azul-pay-sandbox: {why}");
             }
-            eprintln!("usage: azul-pay-sandbox [--port 8784] [--webhook-url URL] [--providers stripe,gocardless] [--step-secs 2] [--stripe-secret-key K] [--stripe-webhook-secret S] [--stripe-publishable-key P] [--gocardless-access-token T] [--gocardless-webhook-secret S]");
+            eprintln!("usage: azul-pay-sandbox [--port 8784] [--webhook-url URL] [--providers stripe,gocardless,dlocal,ebanx] [--step-secs 2] [--stripe-secret-key K] [--stripe-webhook-secret S] [--stripe-publishable-key P] [--gocardless-access-token T] [--gocardless-webhook-secret S] [--dlocal-login L] [--dlocal-trans-key K] [--dlocal-secret-key S] [--ebanx-integration-key K] [--ebanx-notification-token T]");
             std::process::exit(2);
         }
     };
     let providers = cfg.providers.clone();
     let (stripe, gocardless, hooks) = (cfg.stripe.clone(), cfg.gocardless.clone(), cfg.webhook_url.clone());
+    let (dlocal, ebanx) = (cfg.dlocal.clone(), cfg.ebanx.clone());
     let running = match start(cfg) {
         Ok(r) => r,
         Err(e) => {
@@ -93,6 +105,21 @@ fn main() {
                 running.api_url(kind),
                 gocardless.secret_key,
                 gocardless.webhook_secret
+            ),
+            Kind::DLocal => println!(
+                "  {}: API {}  login {}  trans key {}  secret key {}",
+                kind.id(),
+                running.api_url(kind),
+                dlocal.login,
+                dlocal.trans_key,
+                dlocal.secret_key
+            ),
+            Kind::Ebanx => println!(
+                "  {}: API {}  integration key {}  notification URL: the webhook URL with ?token={}",
+                kind.id(),
+                running.api_url(kind),
+                ebanx.secret_key,
+                ebanx.webhook_secret
             ),
         }
     }

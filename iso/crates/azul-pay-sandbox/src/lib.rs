@@ -1,7 +1,8 @@
 //! A local test stand-in for payment providers, so an app's purchase flow can be tested end to
 //! end without a provider account: Stripe- and GoCardless-shaped APIs (Checkout Sessions and
-//! PaymentIntents, Billing Requests and their flows), small test pages for the payer (the split
-//! screen with a few inputs, a 3-D Secure step, a bank confirmation), and webhooks signed with
+//! PaymentIntents, Billing Requests and their flows), dLocal- and EBANX-shaped hosted pages for
+//! the local methods of Latin America, small test pages for the payer (the split screen with a
+//! few inputs, a 3-D Secure step, a bank confirmation, a fake phone), and webhooks signed with
 //! each provider's documented scheme, posted to the app's backend.
 //!
 //! The backend talks to it exactly as it would to the real provider, with only the API base URL
@@ -19,9 +20,12 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod dlocal;
+mod ebanx;
 mod engine;
 mod gocardless;
 pub mod guard;
+mod hosted;
 pub mod kit;
 mod local;
 mod server;
@@ -31,7 +35,7 @@ mod util;
 
 pub use engine::{Core, Cx, Delivery, FakeProvider, Request, Response, Switches};
 pub use server::{start, Running};
-pub use util::{form_decode, form_encode, gocardless_signature, stripe_signature};
+pub use util::{dlocal_signature, form_decode, form_encode, gocardless_signature, stripe_signature};
 
 /// Where the sandbox listens unless told otherwise.
 pub const DEFAULT_PORT: u16 = 8784;
@@ -41,16 +45,20 @@ pub const DEFAULT_PORT: u16 = 8784;
 pub enum Kind {
     Stripe,
     GoCardless,
+    DLocal,
+    Ebanx,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 2] = [Kind::Stripe, Kind::GoCardless];
+    pub const ALL: [Kind; 4] = [Kind::Stripe, Kind::GoCardless, Kind::DLocal, Kind::Ebanx];
 
     /// The id a backend names it by: its webhooks go to the URL template's `{provider}`.
     pub fn id(self) -> &'static str {
         match self {
             Kind::Stripe => "fake-stripe",
             Kind::GoCardless => "fake-gocardless",
+            Kind::DLocal => "fake-dlocal",
+            Kind::Ebanx => "fake-ebanx",
         }
     }
 
@@ -59,6 +67,8 @@ impl Kind {
         match self {
             Kind::Stripe => "/stripe",
             Kind::GoCardless => "/gocardless",
+            Kind::DLocal => "/dlocal",
+            Kind::Ebanx => "/ebanx",
         }
     }
 
@@ -67,6 +77,8 @@ impl Kind {
         match self {
             Kind::Stripe => "stripe",
             Kind::GoCardless => "gocardless",
+            Kind::DLocal => "dlocal",
+            Kind::Ebanx => "ebanx",
         }
     }
 
@@ -83,12 +95,17 @@ impl Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keys {
     /// The API key requests carry as their bearer token (Stripe `sk_test_...`, GoCardless
-    /// `sandbox_...`).
+    /// `sandbox_...`), dLocal's secret key the requests are signed with, EBANX's integration key.
     pub secret_key: String,
-    /// What the webhooks are signed with (Stripe `whsec_...`).
+    /// What the webhooks are signed with (Stripe `whsec_...`, dLocal its secret key again); the
+    /// token EBANX's notification URL carries.
     pub webhook_secret: String,
-    /// Stripe's publishable key for the fields page; empty for GoCardless.
+    /// Stripe's publishable key for the fields page; empty for the others.
     pub publishable_key: String,
+    /// dLocal's `X-Login`; empty for the others.
+    pub login: String,
+    /// dLocal's `X-Trans-Key`; empty for the others.
+    pub trans_key: String,
 }
 
 impl Keys {
@@ -97,6 +114,8 @@ impl Keys {
             secret_key: "sk_test_sandbox".into(),
             webhook_secret: "whsec_sandbox".into(),
             publishable_key: "pk_test_sandbox".into(),
+            login: String::new(),
+            trans_key: String::new(),
         }
     }
 
@@ -105,6 +124,28 @@ impl Keys {
             secret_key: "sandbox_token".into(),
             webhook_secret: "sandbox_webhook_secret".into(),
             publishable_key: String::new(),
+            login: String::new(),
+            trans_key: String::new(),
+        }
+    }
+
+    pub fn dlocal_default() -> Keys {
+        Keys {
+            secret_key: "dlocal_sandbox_secret".into(),
+            webhook_secret: "dlocal_sandbox_secret".into(),
+            publishable_key: String::new(),
+            login: "dlocal_sandbox_login".into(),
+            trans_key: "dlocal_sandbox_trans_key".into(),
+        }
+    }
+
+    pub fn ebanx_default() -> Keys {
+        Keys {
+            secret_key: "ebanx_sandbox_integration_key".into(),
+            webhook_secret: "ebanx_sandbox_notification_token".into(),
+            publishable_key: String::new(),
+            login: String::new(),
+            trans_key: String::new(),
         }
     }
 }
@@ -120,6 +161,8 @@ pub struct Config {
     pub providers: Vec<Kind>,
     pub stripe: Keys,
     pub gocardless: Keys,
+    pub dlocal: Keys,
+    pub ebanx: Keys,
     /// One step of a SEPA debit's compressed timeline in seconds (business days for real).
     pub step_secs: i64,
 }
@@ -132,6 +175,8 @@ impl Default for Config {
             providers: Kind::ALL.to_vec(),
             stripe: Keys::stripe_default(),
             gocardless: Keys::gocardless_default(),
+            dlocal: Keys::dlocal_default(),
+            ebanx: Keys::ebanx_default(),
             step_secs: 2,
         }
     }

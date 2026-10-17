@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "A local, loopback-only test stand-in for payment providers: Stripe- and GoCardless-shaped APIs, small test pages and signed webhooks, so an app's purchase flow can be tested without a provider account. Refuses real payment data; never part of a release."
+description = "A local, loopback-only test stand-in for payment providers: Stripe-, GoCardless-, dLocal- and EBANX-shaped APIs, small test pages and signed webhooks, so an app's purchase flow can be tested without a provider account. Refuses real payment data; never part of a release."
 
 [lib]
 path = "src/lib.rs"

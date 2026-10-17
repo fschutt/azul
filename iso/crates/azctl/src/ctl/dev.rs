@@ -753,7 +753,8 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
             dir.join("acme.log").display()
         );
     }
-    // the payment sandbox the token server sells through (fake-stripe, fake-gocardless)
+    // the payment sandbox the token server sells through (fake-stripe, fake-gocardless,
+    // fake-dlocal, fake-ebanx)
     spawn_sandbox(&dir, &dev)?;
     let sandbox = sandbox_url();
     if wait_http(&format!("{sandbox}/health"), Duration::from_secs(15)).await {
@@ -1442,13 +1443,15 @@ pub fn spawn_sandbox(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
     spawn(dir, "sandbox", sandbox_command(dev)).map(|_| ())
 }
 
-/// The token server's switches for the sandbox at `sandbox`: both stand-ins with the sandbox's
+/// The token server's switches for the sandbox at `sandbox`: every stand-in with the sandbox's
 /// test keys, their APIs on it, the return pages on the token server itself.
 fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
     let base = sandbox.trim_end_matches('/');
     let fakes = [
         ("fake-stripe", "stripe", azul_pay_sandbox::Keys::stripe_default()),
         ("fake-gocardless", "gocardless", azul_pay_sandbox::Keys::gocardless_default()),
+        ("fake-dlocal", "dlocal", azul_pay_sandbox::Keys::dlocal_default()),
+        ("fake-ebanx", "ebanx", azul_pay_sandbox::Keys::ebanx_default()),
     ];
     for (id, _, _) in &fakes {
         cmd.arg("--provider").arg(format!("{id}:test"));
@@ -1464,6 +1467,16 @@ fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
             cmd.arg("--provider-public")
                 .arg(format!("{id}={}", keys.publishable_key));
         }
+        if !keys.login.is_empty() {
+            cmd.arg("--provider-login")
+                .arg(format!("{id}={}", keys.login))
+                .arg("--provider-trans-key")
+                .arg(format!("{id}={}", keys.trans_key));
+        }
+    }
+    // a provider by contract offers only the methods named: the ones with documented test data
+    for id in ["fake-dlocal", "fake-ebanx"] {
+        cmd.arg("--provider-methods").arg(format!("{id}=pix,boleto,oxxo"));
     }
     cmd.arg("--pay-base-url").arg(token_url);
 }

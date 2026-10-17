@@ -3963,8 +3963,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = ["tax_id", "phone", "address"]
-test_inputs = []
-sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "EBANX's sandbox confirms the payment (CO)", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "EBANX's sandbox cancels the payment (CA)", after_minutes = 0 },
+]
+sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md", "https://docs.ebanx.com/docs/pay-in/dev-tools/sandbox-simulation/test-customer-data"]
 read_on = "2026-10-17"
 note = ""
 request_data = ["name", "email"]
@@ -3994,8 +3997,11 @@ fee_note = "contract"
 refund_days = 0
 disputes = "unknown"
 payer_data = ["tax_id", "phone", "address"]
-test_inputs = []
-sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "EBANX's sandbox confirms the payment (CO)", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "EBANX's sandbox cancels the payment (CA)", after_minutes = 0 },
+]
+sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md", "https://docs.ebanx.com/docs/pay-in/dev-tools/sandbox-simulation/test-customer-data"]
 read_on = "2026-10-17"
 note = ""
 request_data = ["name", "email"]
@@ -4025,8 +4031,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = []
-test_inputs = []
-sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "EBANX's sandbox confirms the payment (CO)", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "EBANX's sandbox cancels the payment (CA)", after_minutes = 0 },
+]
+sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md", "https://docs.ebanx.com/docs/pay-in/dev-tools/sandbox-simulation/test-customer-data"]
 read_on = "2026-10-17"
 note = ""
 request_data = ["name", "email"]
@@ -4645,8 +4654,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = []
-test_inputs = []
-sources = ["https://docs.dlocal.com/llms.txt"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "dLocal's sandbox tools set the payment PAID", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "dLocal's sandbox tools set the payment REJECTED", after_minutes = 0 },
+]
+sources = ["https://docs.dlocal.com/llms.txt", "https://docs.dlocal.com/docs/make-a-test-payment"]
 read_on = "2026-10-17"
 note = "Pix Automatico id XA"
 request_data = ["name", "email", "national_id"]
@@ -4676,8 +4688,11 @@ fee_note = "contract"
 refund_days = 0
 disputes = "unknown"
 payer_data = []
-test_inputs = []
-sources = ["https://docs.dlocal.com/llms.txt"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "dLocal's sandbox tools set the payment PAID", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "dLocal's sandbox tools set the payment REJECTED", after_minutes = 0 },
+]
+sources = ["https://docs.dlocal.com/llms.txt", "https://docs.dlocal.com/docs/make-a-test-payment"]
 read_on = "2026-10-17"
 note = ""
 request_data = ["name", "email", "national_id"]
@@ -4707,8 +4722,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = []
-test_inputs = []
-sources = ["https://docs.dlocal.com/llms.txt"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "dLocal's sandbox tools set the payment PAID", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "dLocal's sandbox tools set the payment REJECTED", after_minutes = 0 },
+]
+sources = ["https://docs.dlocal.com/llms.txt", "https://docs.dlocal.com/docs/make-a-test-payment"]
 read_on = "2026-10-17"
 note = ""
 request_data = ["name", "email", "national_id"]

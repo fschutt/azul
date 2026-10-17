@@ -13,6 +13,8 @@ What it stands in for:
 |---|---|---|---|
 | Stripe | `https://api.stripe.com` -> `http://127.0.0.1:8784/stripe` | split-screen checkout (`ui_mode=hosted_page`), the card fields page for a payment popover (`ui_mode=elements`, `/fields/fake-stripe/v1`), a 3-D Secure step | `Stripe-Signature: t=..,v1=..` (HMAC-SHA256 of `"<t>.<body>"`) |
 | GoCardless | `https://api-sandbox.gocardless.com` -> `http://127.0.0.1:8784/gocardless` | the Billing Request Flow: account holder and IBAN, the mandate, the bank's confirmation | `Webhook-Signature` (HMAC-SHA256 of the body), events batched as `{"events": [...]}` |
+| dLocal | `https://sandbox.dlocal.com` -> `http://127.0.0.1:8784/dlocal` | the hosted checkout (`payment_method_flow: REDIRECT`) of Pix, Boleto and OXXO, and a fake phone | `X-Date` and `Authorization: V2-HMAC-SHA256, Signature: ..` (HMAC-SHA256 under the secret key of login, date and body), the payment object as the body |
+| EBANX | `https://sandbox.ebanxpay.com` -> `http://127.0.0.1:8784/ebanx` | the Payment Page of Pix, Boleto and OXXO, and a fake phone | a form naming the payment's hash only, posted to the webhook URL with `?token=<notification token>`; unsigned (EBANX signs with RSA), so the backend reads the payment back through `/ws/query` |
 
 ## How any app tests a purchase
 
@@ -92,6 +94,25 @@ PAD (CAD, `0003 00006 1234567`) and ACH (USD, `026073150 2715500356`). The flow 
 scheme's account fields and takes only the documented account; a scheme in another currency is
 refused as GoCardless refuses it.
 
+### dLocal's and EBANX's hosted pages
+
+Both shapes take the local methods of Latin America the registry has documented test data for
+(dLocal: Pix `PQ`, Boleto `BL`, OXXO `OX`; EBANX: `pix`, `boleto`, `oxxo`), in the method's own
+currency. Their APIs want the payer's identity as the real ones do (dLocal the name, email and
+document of `payer`; EBANX the `name` and `email`): it must be there, and it is dropped at once;
+reads and notifications name a fixed test payer ("[TEST] payer") instead. The payer's page shows
+the order and a QR box or a voucher whose "payment" is the fake phone, where Pay or Decline
+decides (dLocal's sandbox tools set PAID or REJECTED, EBANX's sandbox confirms or cancels).
+
+dLocal's shape checks every request's `X-Login`, `X-Trans-Key`, `X-Date` and signature (default
+keys `dlocal_sandbox_login`, `dlocal_sandbox_trans_key`, `dlocal_sandbox_secret`); payments read
+back (`GET /payments/{id}`), cancel (`POST /payments/{id}/cancel`) and refund (`POST /refunds`:
+PENDING, then SUCCESS with its own notification). EBANX's shape wants its integration key in
+every body (default `ebanx_sandbox_integration_key`) and answers with HTTP 200 and its own
+`status`; `/ws/query`, `/ws/cancel` (an open page only) and `/ws/refund` (RE, then CO with a
+`refund` notification) behave as EBANX documents. Its notifications go to the webhook URL with
+`?token=ebanx_sandbox_notification_token`, the token a backend checks.
+
 ### Dev switches
 
 `POST /_dev/switch {"name": ...}` makes the next card decline (`decline_next`), ask for 3-D
@@ -125,7 +146,8 @@ webhooks itself. One PASS / FAIL line per flow; the exit code is the number of f
 3. **Test data only.** Only the documented test card numbers and test IBANs are taken; any other
    number, even a valid one, is refused ("This sandbox only accepts test card numbers") and is
    neither stored nor logged. No card number, CVC, expiry, IBAN or name is ever kept or put into
-   a webhook: only outcomes are kept.
+   a webhook: only outcomes are kept. The payer's identity a dLocal or EBANX request carries is
+   checked to be there and dropped: never kept, shown back or sent.
 4. **No embedding elsewhere.** Every answer carries `Content-Security-Policy: frame-ancestors
    'self' http://127.0.0.1:* http://localhost:* http://[::1]:*`, `X-Frame-Options: SAMEORIGIN`,
    `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`.
