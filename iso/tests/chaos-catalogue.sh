@@ -11,7 +11,8 @@
 #
 # Each scenario's output goes to $OUT/<scenario>.log (its environment's logs next to it when it
 # failed), one line per scenario to $OUT/summary.txt. The exit code is the number of scenarios that
-# did not pass. Only the environments this script brought up are taken down, by `azctl dev down`.
+# did not pass; one of a phase not built yet is counted apart as pending, as the full run lists
+# it. Only the environments this script brought up are taken down, by `azctl dev down`.
 set -u
 kind=${1:?store or block} share=${2:?the share, from 0} shares=${3:?the number of shares}
 AZCTL=${AZCTL:-./target/release/azctl}
@@ -37,6 +38,7 @@ if [ -n "${ONLY:-}" ]; then
 fi
 
 failed=0
+pending=0
 i=0
 for entry in $names; do
   mine=$((i % shares == share))
@@ -54,7 +56,15 @@ for entry in $names; do
   # what the run left up after a failure or the timeout
   AZLIN_DEV_STATE=$STATE "$AZCTL" dev down >/dev/null 2>&1
   result=$(grep -E '^result:' "$OUT/$sc.log" | tail -1)
+  # a scenario of a phase that is not built yet (its only failed check names the features it
+  # needs, with the environment brought up as asked) is pending, as the full run lists it; a
+  # stage the run could not reach is a failure
+  needs=$(grep -o 'pending: needs .*' "$OUT/$sc.log" | head -1)
   if [ "$code" = 0 ] && [[ $result == "result: ok"* ]]; then
+    rm -rf "$OUT/$sc-logs"
+  elif [ -n "$needs" ] && [ "$(grep -c '^  FAIL ' "$OUT/$sc.log")" = 1 ] && ! grep -q 'not reached' "$OUT/$sc.log"; then
+    pending=$((pending + 1))
+    result="$needs"
     rm -rf "$OUT/$sc-logs"
   else
     failed=$((failed + 1))
@@ -63,5 +73,5 @@ for entry in $names; do
   rm -rf "$STATE"
   echo "$sc  $(($(date +%s) - start)) s  exit $code  ${result:-no result line}" | tee -a "$OUT/summary.txt"
 done
-echo "$kind share $share of $shares: $failed failed" | tee -a "$OUT/summary.txt"
+echo "$kind share $share of $shares: $failed failed, $pending pending" | tee -a "$OUT/summary.txt"
 exit "$failed"
