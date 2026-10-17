@@ -2328,6 +2328,18 @@ async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
     tokio::time::sleep(r.cx.hold(8)).await;
     // repair is paused, so the three failures overlap as they would within one rebuild
     suite.run("pause repair", || r.pause_repair(true)).await;
+    // a chunk written within the copier's lag before its three disks die exists nowhere else
+    // (the runbook's known window): the node takes no new writes until the copy holds every
+    // version, so each chunk the disks take must come back from the copy
+    suite
+        .run(
+            "new writes held until the copy holds every version",
+            || async {
+                dh::set_fault(&r.node, json!({"refuse_writes": true})).await?;
+                wait_lag(r, |lag| lag == 0, Duration::from_secs(300)).await
+            },
+        )
+        .await;
     for label in r.pick(3) {
         suite
             .run(&format!("{label} dies"), || async {
@@ -2337,6 +2349,13 @@ async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
             })
             .await;
     }
+    suite
+        .run("writes taken again", || async {
+            dh::set_fault(&r.node, json!({"refuse_writes": false}))
+                .await
+                .map(|()| "taken".to_string())
+        })
+        .await;
     tokio::time::sleep(r.cx.hold(5)).await;
     let st = r.status().await;
     let lost = st.pgs_at("lost");
