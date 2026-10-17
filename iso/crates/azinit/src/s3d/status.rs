@@ -407,11 +407,17 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         Err((status, why)) => return reply(status, format!("{why}\n"), "text/plain"),
     };
     match (method.as_str(), path.as_str()) {
-        ("GET", "/admin/status") => reply(
-            StatusCode::OK,
-            status_json(&node).to_string(),
-            "application/json",
-        ),
+        ("GET", "/admin/status") => {
+            // each disk's live shards, counted from its index for `store_v1.disks[].shards`
+            if let Some(p) = node.placed.get() {
+                p.shards.store.count_shards().await;
+            }
+            reply(
+                StatusCode::OK,
+                status_json(&node).to_string(),
+                "application/json",
+            )
+        }
         ("GET", "/admin/logs") => reply(StatusCode::OK, crate::util::logging::ring(), "text/plain"),
         ("POST", "/admin/admin-token") => {
             let hash = serde_json::from_slice::<serde_json::Value>(&body)

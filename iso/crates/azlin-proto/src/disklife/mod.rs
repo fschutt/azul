@@ -153,7 +153,8 @@ pub struct DiskRow {
     /// The monitoring rules' verdict over the last week.
     #[serde(default)]
     pub assessment: Option<Assessment>,
-    /// Live shards and pieces on the disk: the drain's progress counts down to 0.
+    /// Live shards on the disk, as the shard store counts them: the drain's progress counts down
+    /// to 0. None when the store does not have the disk open and serving.
     #[serde(default)]
     pub live: Option<u64>,
     /// Their bytes.

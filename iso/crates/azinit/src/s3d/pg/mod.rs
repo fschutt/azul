@@ -168,6 +168,8 @@ pub struct PgEngine {
     health: Mutex<PgHealth>,
     /// Shards rebuilt or copied since start.
     repaired: AtomicU64,
+    /// Bytes of those shards.
+    moved: AtomicU64,
     /// Chunks found below 4 shards by the last pass.
     lost: AtomicU64,
     /// The rate: (window start, bytes in this window, bytes per second of the last window).
@@ -211,6 +213,7 @@ impl PgEngine {
             full_scans: Mutex::new(HashMap::new()),
             health: Mutex::new(PgHealth::default()),
             repaired: AtomicU64::new(0),
+            moved: AtomicU64::new(0),
             lost: AtomicU64::new(0),
             rate: Mutex::new((0, 0, 0)),
             stop: AtomicBool::new(false),
@@ -367,6 +370,7 @@ impl PgEngine {
     }
 
     fn count_bytes(&self, now: i64, bytes: u64) {
+        self.moved.fetch_add(bytes, Ordering::Relaxed);
         let mut r = self.rate.lock().unwrap_or_else(|p| p.into_inner());
         if now.saturating_sub(r.0) >= 60 {
             let secs = u64::try_from(now.saturating_sub(r.0).max(1)).unwrap_or(1);
@@ -669,7 +673,7 @@ impl PgEngine {
             rate,
             eta_secs: eta_secs(bytes_left, rate),
             repaired: self.repaired.load(Ordering::Relaxed),
-            bytes_moved: 0,
+            bytes_moved: self.moved.load(Ordering::Relaxed),
             paused,
             survey_at: Some(now),
             settled,

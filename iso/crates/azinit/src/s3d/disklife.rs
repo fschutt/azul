@@ -907,6 +907,8 @@ struct Looked {
     raw: Raw,
     map: Option<(u32, DiskState)>,
     live: u64,
+    /// The live shards on it, when the shard store has it open and serving.
+    shards: Option<u64>,
     running: bool,
     last_run: Option<Progress>,
     /// The shard store's refusal of the disk (its burn-in marker), None when it takes shards.
@@ -1070,6 +1072,13 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
         let siblings = azlin_proto::disklife::burnin::median(&others);
         let map = in_map(node, &d.tag);
         let live = live_bytes(node, d, map).await;
+        // the live shards themselves, for the row (a drain's progress, the Health page)
+        let shards = match (node.shards.get(), map) {
+            (Some(svc), Some((id, _))) if svc.store.has_disk(id) && !svc.store.is_failed(id) => {
+                svc.store.live_shards(id).await.ok()
+            }
+            _ => None,
+        };
         let running = node.burnins.running(&d.label);
         let last_run = node.burnins.progress(&d.label);
         let write_failed = node
@@ -1129,6 +1138,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             raw,
             map,
             live,
+            shards,
             running,
             last_run,
             gate,
@@ -1143,6 +1153,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             raw,
             map,
             live,
+            shards,
             running,
             last_run,
             gate,
@@ -1218,7 +1229,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 burnin: last_run.clone(),
                 health: raw.health.clone(),
                 assessment: Some(a),
-                live: None,
+                live: shards,
                 live_bytes: Some(live),
                 updated_at: t,
             };

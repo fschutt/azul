@@ -22,7 +22,7 @@ mod writer;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::thread::JoinHandle;
@@ -205,8 +205,9 @@ pub struct DiskStats {
     pub read: ReadStats,
     /// Why the disk takes no shards (no valid burn-in marker of this node); None when it may.
     pub burnin: Option<String>,
-    /// Live shards on the disk as last counted ([`ShardStore::count_shards`]); left out before
-    /// the first count. Not counted yet.
+    /// Live shards on the disk as last counted ([`ShardStore::count_shards`]: each status
+    /// request, each look of the disk monitor); left out before the first count. A failed disk
+    /// keeps its last count.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shards: Option<u64>,
 }
@@ -252,6 +253,9 @@ pub struct ShardDisk {
     /// A liveness probe's read is still running on the blocking pool. A read that hangs on a
     /// dead disk outlives its probe; this keeps the next probes from piling more threads on it.
     probing: Arc<AtomicBool>,
+    /// The live shards at the last count, plus one; 0 before the first count. Read by the
+    /// status without touching the index.
+    shards: AtomicU64,
 }
 
 impl ShardDisk {
@@ -348,6 +352,7 @@ impl ShardDisk {
             burnin: RwLock::new(Some("the burn-in marker was not checked yet".into())),
             spec: spec.clone(),
             probing: Arc::new(AtomicBool::new(false)),
+            shards: AtomicU64::new(0),
         })
     }
 
@@ -482,7 +487,7 @@ impl ShardDisk {
             opened: self.opened,
             read: self.reader.stats(),
             burnin: self.burnin_refusal(),
-            shards: None,
+            shards: self.shards.load(Ordering::Relaxed).checked_sub(1),
         }
     }
 }
@@ -1132,9 +1137,26 @@ impl ShardStore {
         d.check_burnin(self.cfg.burnin, &sign_pubkey)
     }
 
-    /// Counts the live shards of every disk that serves, for the status (`disks[].shards`).
-    /// Not built yet.
-    pub async fn count_shards(&self) {}
+    /// Counts the live shards of every disk that serves, for the status (`disks[].shards`). A
+    /// disk whose index cannot be read keeps its last count.
+    pub async fn count_shards(&self) {
+        for d in self.disks_for(None) {
+            match d.on_index(|ix| ix.live_shards()).await {
+                Ok(n) => d.shards.store(n.saturating_add(1), Ordering::Relaxed),
+                Err(e) => log::debug!(target: "azlin::shard_disk", "{}: not counted: {e}", d.label),
+            }
+        }
+    }
+
+    /// Disk `id`'s live shards, counted now (and kept for the status).
+    pub async fn live_shards(&self, id: u32) -> io::Result<u64> {
+        let d = self
+            .disk(id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        let n = d.on_index(|ix| ix.live_shards()).await?;
+        d.shards.store(n.saturating_add(1), Ordering::Relaxed);
+        Ok(n)
+    }
 
     /// Bytes of live shards on disk `id`: what a drain must still move before the disk is empty.
     pub async fn live_bytes(&self, id: u32) -> io::Result<u64> {

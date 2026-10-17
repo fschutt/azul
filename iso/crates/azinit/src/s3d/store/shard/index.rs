@@ -341,6 +341,16 @@ impl Index {
         Ok(read_digest(&self.conn, pg).map_err(db)?.unwrap_or_default())
     }
 
+    /// How many live shards the disk holds: the sum of the groups' counts, which every change
+    /// keeps in step with the shards in the same transaction.
+    pub fn live_shards(&self) -> io::Result<u64> {
+        self.conn
+            .prepare_cached("select coalesce(sum(shards), 0) from pg_digest")
+            .and_then(|mut st| st.query_row([], |r| r.get::<_, i64>(0)))
+            .map(unsigned)
+            .map_err(db)
+    }
+
     /// Every volume the index knows, by number.
     pub fn volumes(&self) -> io::Result<Vec<VolumeRow>> {
         let mut st = self
