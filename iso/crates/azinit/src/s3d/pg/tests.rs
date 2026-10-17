@@ -723,3 +723,27 @@ async fn a_chunk_below_four_of_six_is_named_for_the_off_site_repair() {
     s.engine.pause(NOW + 3600);
     assert_eq!(s.pass(NOW).await.lost, vec![(c.pg, c.id)]);
 }
+
+/// A failed disk is out: the passes do not look for strays on it and the scrub does not step
+/// on it, since every read of its index fails on a pulled disk. The engine says so once, when
+/// it starts to leave the disk out, and once more when the disk serves again.
+#[tokio::test]
+async fn a_failed_disk_is_left_out_of_the_passes_and_the_scrub_and_said_once() {
+    let s = Stage0::new();
+    let c = chunk(90);
+    write(&s, &c, &[]).await;
+    let dead = s.placement(c.pg).disks[0];
+    assert!(s.store.fail_disk(dead, "a test"));
+    let r = s.pass(NOW).await;
+    let pushed: Vec<DiskId> = r.pushed.iter().map(|(d, _)| *d).collect();
+    assert!(
+        !pushed.contains(&dead),
+        "strays looked for on it: {pushed:?}"
+    );
+    assert_eq!(pushed.len(), 11, "{pushed:?}");
+    let serving = s.engine.serving_disks(&s.store);
+    assert_eq!(serving.disks.len(), 11);
+    assert!(!serving.disks.contains(&dead));
+    assert!(serving.left_out.is_empty(), "the pass said it already");
+    assert!(serving.back.is_empty());
+}

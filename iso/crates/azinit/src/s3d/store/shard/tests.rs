@@ -1282,3 +1282,29 @@ async fn a_failed_read_counts_as_an_io_error_of_its_disk() {
     assert!(store.get(Some(1), &skey(c, 0), None).await.is_err());
     assert_eq!(store.stats()[0].read.io_errors, 1);
 }
+
+/// A failed disk's index is not read any more. On a pulled disk the file system is gone and
+/// every read of the index fails ("database disk image is malformed"), so its listings,
+/// digests, peeks, volumes and live bytes refuse it with the reason instead. The other disks
+/// answer as before.
+#[tokio::test]
+async fn a_failed_disk_s_index_is_not_read_any_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    let c = chunk(70);
+    put(&store, 1, c, 0, 1000).await;
+    put(&store, 2, c, 1, 1000).await;
+    let pg = pg_of(&c);
+    assert!(store.fail_disk(2, "a test"));
+    let said = |e: io::Error| {
+        assert!(e.to_string().contains("failed"), "{e}");
+    };
+    said(store.list_pg(2, pg, None, 16).await.unwrap_err());
+    said(store.digest(2, pg).await.unwrap_err());
+    said(store.digests(2, vec![pg]).await.unwrap_err());
+    said(store.peek(2, vec![skey(c, 1)]).await.unwrap_err());
+    said(store.volumes(2).await.unwrap_err());
+    said(store.live_bytes(2).await.unwrap_err());
+    let listed = store.list_pg(1, pg, None, 16).await.unwrap();
+    assert_eq!(listed.entries.len(), 1, "the other disk still lists");
+}

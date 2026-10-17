@@ -60,6 +60,7 @@ use self::members::Members;
 use self::overlay::LocalOverlay;
 use self::plan::{survey, GroupState, View};
 use self::stray::{push_strays, Pushed};
+use super::store::shard::ShardStore;
 use super::Node;
 use crate::util::now;
 
@@ -97,6 +98,17 @@ struct StateFile {
     v: u32,
     /// Repair is paused until then (unix seconds); 0 when it runs.
     paused_until: i64,
+}
+
+/// This server's disks the passes and the scrub work on, and the changes since the last look.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Serving {
+    /// The open disks that have not failed, in id order.
+    pub disks: Vec<DiskId>,
+    /// Disks left out from now on (they failed), to be said once.
+    pub left_out: Vec<DiskId>,
+    /// Disks that serve again after they were left out (a returning disk), to be said once.
+    pub back: Vec<DiskId>,
 }
 
 /// What one pass did, for the loop's pacing and the tests.
@@ -218,6 +230,14 @@ impl PgEngine {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// The disks the passes and the scrub work on.
+    pub fn serving_disks(&self, store: &ShardStore) -> Serving {
+        Serving {
+            disks: store.disk_ids(),
+            ..Serving::default()
+        }
     }
 
     /// An engine for tests: no file, no budgets.
