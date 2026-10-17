@@ -340,10 +340,14 @@ or is let in by the map without this node's burn-in), `meta-corrupt` (a damaged 
   changes shape does not hide the rest. The features follow from the reports: placed storage on
   stands for `receipts`, `ingest` and `sessions`; a mirror for `meta_ssd`; log copies or a
   snapshot for `meta_protect`; the PG engine's report for `repair`, `scrub` and `check`; the disk
-  monitor's rows for `lifecycle`; a usable signed map for `placement`. The off-site
-  copier's part (`offsite`: `lag_secs`, `last_error`, `copied_objects`, `target`) and Turso's export
-  are built. Still contracts: a per-disk `index_digest` (the BLAKE3 of the index's canonical dump),
-  `pgs_at_4_over_1h` beyond the engine's report, and `features` for `gc`, `mode_a`, `multi_server`.
+  monitor's rows for `lifecycle`; a usable signed map for `placement`; placed storage also for
+  `multi_server` (the map takes servers into the metadata group). Each disk's live shards are in
+  `store_v1.disks[].shards` (counted at every status request) and the disk monitor's rows (`live`);
+  the PG engine's report has `bytes_moved`; `store_v1.liveness` lists what the node counts up, down
+  or in maintenance. A disk's index in short (its rows and the BLAKE3 of its canonical dump) comes on
+  demand from `POST /admin/pg/index {"disk": D}`. The off-site copier's part (`offsite`:
+  `lag_secs`, `last_error`, `copied_objects`, `target`) and Turso's export are built. Still
+  contracts: `pgs_at_4_over_1h` beyond the engine's report, and `features` for `gc`, `mode_a`.
 - The PG engine's admin endpoints, as they are: `POST /admin/pg/repair {"action": "now" | "pause" |
   "resume", "for_secs"}`, `POST /admin/pg/scrub {"disk": id, "deep": bool}`, and `azctl check --deep --sample
   16384` (each node's `NodeCheck` under `nodes`; the node's own `POST /admin/pg/check` when azctl
@@ -358,8 +362,12 @@ or is let in by the map without this node's burn-in), `meta-corrupt` (a damaged 
   (every live object of the copy written anew; `store_v1.offsite.restore.state` = `done`), `POST
   /admin/disks/burnin {"disk", "confirm": serial, "wipe": true}` and `GET /admin/disks/life`
   (the run's `result` and `reason`; the monitor's rows). Turso's own export: `azctl backup export --out <f>`, `backup drill --from <f>`, `backup
-  restore --from <f> --into-env dev --force`. Still contracts: `azctl test client --mode-a <scenario>`; `azctl dev add-server --dc
-  <name>`; `map apply` refuses a third unsettled epoch with an error naming "unsettled".
+  restore --from <f> --into-env dev --force`. `azctl dev add-server --dc <name>` adds a server (its
+  own one-node block, its disks burned in), and a stage 1' scenario run on its own grows its
+  environment to three servers in three datacenters first (`bootstrap_stage1`). The new servers
+  serve shards and vote in the metadata group; S3 stays with the first server, whose block owns the
+  buckets. Still contracts: `azctl test client --mode-a <scenario>`; `map apply` refuses a third
+  unsettled epoch with an error naming "unsettled".
 - The ingest codes a wrong parity shard when `Faults::take_corrupt_parity` says so, and PutObject
   and UploadPart pass the crash points `before_commit` and `after_commit` (the shard store passes
   `after_receipt`). Still a contract: the commit check judges the datacenter limit with the
