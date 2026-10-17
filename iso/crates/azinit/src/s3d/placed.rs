@@ -2,7 +2,7 @@
 //! commits objects with their shards' receipts.
 //!
 //! - [`meta_paths`]: where the metadata group keeps its files (the SSD, a mirror of the Raft log).
-//! - [`map_voters`]: the metadata group's voters are the map's `meta_voters`.
+//! - [`map_voters`]: the metadata group's voters are the map's `meta_voters`, or all its servers.
 //! - [`MapCache`]: the newest verified map, prepared for placing and checking receipts; the shard
 //!   RPCs check puts against it.
 //! - [`try_open`]: once the map names this server's disks, their shard store opens and the node
@@ -98,15 +98,22 @@ pub fn meta_paths(meta: &MetaToml, first_data: &Path) -> MetaPaths {
     }
 }
 
-/// The metadata group's voters as the map names them, at their servers' cluster addresses. None
-/// when the map names no voters (the block's rows decide then) or a voter it does not list: a
-/// voter set with a member nobody can reach would never elect a leader.
+/// The metadata group's voters as the map names them, at their servers' cluster addresses; when
+/// it names none, every server it lists. So a server added after the first map waits for the
+/// group's leader to add it, and never forms a group of its own from its one-node block. None
+/// when the map lists no server (the block's rows decide then) or names a voter it does not
+/// list: a voter set with a member nobody can reach would never elect a leader.
 pub fn map_voters(map: &ClusterMap) -> Option<BTreeMap<u64, BasicNode>> {
-    if map.meta_voters.is_empty() {
+    let named: Vec<u32> = if map.meta_voters.is_empty() {
+        map.servers.iter().map(|s| s.id).collect()
+    } else {
+        map.meta_voters.clone()
+    };
+    if named.is_empty() {
         return None;
     }
     let mut out = BTreeMap::new();
-    for v in &map.meta_voters {
+    for v in &named {
         let s = map.server(*v)?;
         out.insert(
             u64::from(s.id),

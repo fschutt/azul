@@ -1011,7 +1011,8 @@ async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()>
             weight_milli: 1000,
         });
     }
-    m.meta_voters = vec![id];
+    // no named voters: every server of the map votes, so the servers `dev add-server` adds later
+    // join this one's metadata group when a map lists them
     let signed = key
         .sign(&m)
         .map_err(|e| anyhow::anyhow!("signing the stage-0 map: {e}"))?;

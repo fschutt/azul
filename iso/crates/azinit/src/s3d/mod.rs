@@ -1519,8 +1519,9 @@ fn voters_of(nodes: &[azlin_proto::control::Node], n: u32) -> Option<BTreeMap<u6
     (n > 0 && slots.len() == n as usize && voters.len() == n as usize).then_some(voters)
 }
 
-/// The metadata group's voters: the cluster map's `meta_voters` once it names them, else the
-/// block's node rows (empty while the layout is not full).
+/// The metadata group's voters: the cluster map's ([`placed::map_voters`]: its `meta_voters`, or
+/// every server it lists) once there is one, else the block's node rows (empty while the layout is
+/// not full).
 fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
     if let Some(v) = control
         .map()
