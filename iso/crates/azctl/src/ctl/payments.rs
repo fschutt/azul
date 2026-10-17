@@ -6,6 +6,8 @@
 use azlin_proto::args;
 use azlin_proto::hrana::Row;
 use azlin_token::payments::{ACCEPTED, REVERSALS, STOP_MANDATE};
+use azul_pay_methods::currency::{decimal_text, parse_decimal, CurrencyConverter};
+use azul_pay_methods::Amount;
 use serde::Serialize;
 use serde_json::json;
 
@@ -429,6 +431,159 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
     ctl.log_done("ctl", "payments-stop-mandate", Some(&detail))
         .await;
     a.finish(json!({"action": STOP_MANDATE, "mandate_ref": m.reference}));
+    Ok(a)
+}
+
+/// The euro cents of an amount the operator typed from a provider's settlement report (`59.50`,
+/// `59,50`): positive, at most two decimals.
+pub fn settle_cents(text: &str) -> Result<i64, String> {
+    let t = text.trim().replace(',', ".");
+    let plain = !t.is_empty()
+        && t.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && t.matches('.').count() <= 1
+        && t.split_once('.').map_or(true, |(_, f)| f.len() <= 2);
+    plain
+        .then(|| parse_decimal(&t, "EUR"))
+        .flatten()
+        .filter(|c| *c > 0)
+        .ok_or_else(|| format!("`{}` is not a euro amount like 59.50", text.trim()))
+}
+
+/// A warning when `eur` is under half or over twice what the reference rate makes of `charged`
+/// minor units of `currency`: likely a typo, though the provider's rate and fee are its own.
+pub fn settle_warning(conv: &CurrencyConverter, currency: &str, charged: i64, eur: i64) -> Option<String> {
+    let expected = conv.convert(&Amount::new(currency, charged), "EUR").ok()?.minor;
+    if expected <= 0 {
+        return None;
+    }
+    let far = eur.saturating_mul(2) < expected || eur > expected.saturating_mul(2);
+    far.then(|| {
+        format!(
+            "{currency} {} is {} at the reference rate, not {}: check the settlement report",
+            decimal_text(charged, currency),
+            euros(expected),
+            euros(eur)
+        )
+    })
+}
+
+/// A payment event in another currency whose euros are not known yet.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnsettledRow {
+    pub id: i64,
+    pub at: i64,
+    pub kind: String,
+    pub checkout_id: String,
+    pub provider: Option<String>,
+    pub currency: String,
+    pub charged_cents: i64,
+}
+
+/// `payments unsettled`.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnsettledDoc {
+    pub events: Vec<UnsettledRow>,
+    pub notes: Vec<String>,
+}
+
+const UNSETTLED_SQL: &str = "select e.id, e.at, e.kind, e.checkout_id, c.provider, f.currency, f.charged_cents \
+    from payment_fx f join payment_events e on e.id = f.event_id left join checkouts c on c.id = e.checkout_id \
+    where f.eur_cents is null order by e.id limit 500";
+
+/// `payments unsettled`: the payments and reversals in another currency still waiting for their
+/// euros; the books post them when they are known.
+pub async fn unsettled_doc(ctl: &Ctl) -> anyhow::Result<UnsettledDoc> {
+    let rows = ctl.client.query(UNSETTLED_SQL, vec![]).await?;
+    let events = rows
+        .iter()
+        .map(|r| UnsettledRow {
+            id: r.i64("id"),
+            at: r.i64("at"),
+            kind: r.str("kind"),
+            checkout_id: r.str("checkout_id"),
+            provider: r.opt_str("provider"),
+            currency: r.str("currency"),
+            charged_cents: r.i64("charged_cents"),
+        })
+        .collect();
+    let notes = vec![
+        "Stripe and GoCardless tell the euros themselves (a balance transaction, a payout's exchange); dLocal and EBANX in their settlement reports: enter them with `azctl payments settle <id> --eur <amount>`.".into(),
+        "The books post such a payment when its euros are known; one still unsettled after 14 days is reported by the tax run.".into(),
+    ];
+    Ok(UnsettledDoc { events, notes })
+}
+
+pub fn unsettled_text(doc: &UnsettledDoc) -> String {
+    let mut out = String::new();
+    if doc.events.is_empty() {
+        out.push_str("Every payment in another currency has its euros.\n");
+    }
+    for e in &doc.events {
+        out.push_str(&format!(
+            "#{:<6} {}  {:<10} {} {:<14} {}\n",
+            e.id,
+            azlin_proto::time::ymd(e.at),
+            e.kind,
+            e.currency,
+            decimal_text(e.charged_cents, &e.currency),
+            e.provider.as_deref().unwrap_or("-")
+        ));
+    }
+    for n in &doc.notes {
+        out.push_str(&format!("  {n}\n"));
+    }
+    out
+}
+
+/// `payments settle <id> --eur <amount>`: the euros a payment (or reversal) in another currency
+/// became, from the provider's settlement report, for a provider whose API does not say.
+pub async fn settle(ctl: &Ctl, id: i64, eur_text: &str, yes: bool, dry_run: bool) -> anyhow::Result<Action> {
+    let eur = settle_cents(eur_text).map_err(|why| out::err(out::REFUSED, why))?;
+    let sql = "select f.currency, f.charged_cents, f.eur_cents, e.kind, e.checkout_id \
+               from payment_fx f join payment_events e on e.id = f.event_id where f.event_id = ?";
+    let rows = ctl.client.query(sql, args![id]).await?;
+    let Some(r) = rows.first() else {
+        let why = format!("payment event {id} was charged in euros or does not exist: nothing to settle");
+        return Err(out::err(out::REFUSED, why));
+    };
+    let (currency, charged) = (r.str("currency"), r.i64("charged_cents"));
+    if let Some(known) = r.opt_i64("eur_cents") {
+        let why = format!("payment event {id} has its euros already: {}", euros(known));
+        return Err(out::err(out::REFUSED, why));
+    }
+    let summary = format!(
+        "{currency} {} of {} #{id} (checkout {}) became {}",
+        decimal_text(charged, &currency),
+        r.str("kind"),
+        r.str("checkout_id"),
+        euros(eur)
+    );
+    let mut a = Action::new("payments settle", dry_run, summary);
+    a.steps.push(format!("record {} on payment event #{id} (payment_fx), settled today", euros(eur)));
+    a.steps.push("the next tax run posts it to the journal with these euros; the returns use the ECB's rates (§ 16 (6) UStG)".into());
+    if let Some(w) = settle_warning(&CurrencyConverter::default(), &currency, charged, eur) {
+        a.warnings.push(w);
+    }
+    a.details = json!({"id": id, "currency": currency, "charged_cents": charged, "eur_cents": eur});
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("record that payment event #{id} became {}?", euros(eur));
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let day = azlin_proto::time::day_start(now());
+    let n = ctl
+        .client
+        .execute(
+            "update payment_fx set eur_cents = ?, settled_day = ? where event_id = ? and eur_cents is null",
+            args![eur, day, id],
+        )
+        .await?;
+    if n == 0 {
+        return Err(out::err(out::REFUSED, format!("payment event {id} was settled meanwhile")));
+    }
+    let detail = format!("#{id} {}", euros(eur));
+    ctl.log_done("ctl", "payments-settle", Some(&detail)).await;
+    a.finish(json!({ "eur_cents": eur }));
     Ok(a)
 }
 

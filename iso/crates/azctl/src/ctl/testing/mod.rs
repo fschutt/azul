@@ -18,6 +18,7 @@ pub mod linearizability;
 pub mod load;
 pub mod overflow;
 pub mod providers;
+pub mod purchase;
 pub mod s3tests;
 #[cfg(feature = "dev")]
 pub mod sim;

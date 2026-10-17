@@ -1182,6 +1182,10 @@ pub enum PricesCmd {
         /// When new customers start buying from it: now, YYYY-MM-DD or an RFC 3339 time.
         #[arg(long)]
         from: Option<String>,
+        /// The currencies its euro rows are frozen into: all (every local currency of the
+        /// payment methods registry), none, or a list like PLN,CHF.
+        #[arg(long)]
+        currencies: Option<String>,
     },
     /// Sign a draft as the next version, for new customers from `--from` (default: now).
     Apply {
@@ -1191,6 +1195,29 @@ pub enum PricesCmd {
         /// When it stops pricing new checkouts (the version before takes over).
         #[arg(long)]
         until: Option<String>,
+        /// The currencies its euro rows are frozen into: all, none, or a list like PLN,CHF.
+        #[arg(long)]
+        currencies: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The exchange rates the next signed version freezes its other currencies at: the built-in
+    /// ECB rates unless stored here. `--ecb` fetches today's from the ECB (only when asked).
+    Rates {
+        #[arg(long)]
+        ecb: bool,
+        /// A rate of your own, `PLN=4.37` (units per euro); repeatable.
+        #[arg(long)]
+        set: Vec<String>,
+        /// The day of the `--set` rates (default: today).
+        #[arg(long)]
+        date: Option<String>,
+        /// Where the `--set` rates come from.
+        #[arg(long)]
+        source: Option<String>,
+        /// Forget the stored rates: the built-in ones count again.
+        #[arg(long)]
+        reset: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1331,6 +1358,20 @@ pub enum PaymentsCmd {
     Cash {
         #[command(subcommand)]
         cmd: CashCmd,
+    },
+    /// The payments and reversals in another currency still waiting for their euros.
+    Unsettled,
+    /// The euros a payment in another currency became, from the provider's settlement report
+    /// (dLocal, EBANX: their APIs do not say); the books post it with them.
+    Settle {
+        /// The payment event (`payments unsettled` lists them).
+        id: i64,
+        /// The euros, as the report says (`59.50`).
+        #[arg(long)]
+        eur: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -2637,6 +2678,10 @@ pub enum DevCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum TestCmd {
+    /// The whole purchase on the running environment through its payment sandbox: a signed
+    /// ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the
+    /// new drive, a renewal, a monthly plan, a returned debit, a chargeback, a refund, the books.
+    Purchase,
     /// up, AzDrive profile, metadata-repo profile, multipart, token server, aws s3api, rclone, down.
     E2e {
         #[arg(long)]
@@ -4157,6 +4202,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let st = cmd.status()?;
                 let code = if st.success() { 0 } else { 1 };
                 record_suite("test-client", if iroh { "iroh" } else { "http" }, code).await;
+                return Ok(code);
+            }
+            TestCmd::Purchase => {
+                let view = testing::dev_helpers::DevView::load().map_err(|_| {
+                    anyhow::anyhow!(
+                        "no running environment: `azctl dev up --processes` (or local/up.sh) first"
+                    )
+                })?;
+                let suite = testing::purchase::run(&view).await;
+                let code = testing::summary(&[suite]);
+                record_suite("test-purchase", "dev", code).await;
                 return Ok(code);
             }
             TestCmd::Cli { no_up } => {
@@ -6346,8 +6402,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         out::emit(&a, done)?;
                     }
                 },
-                PricesCmd::Plan { name, from } => {
-                    let p = prices::plan(&ctl, &e, &name, from.as_deref()).await?;
+                PricesCmd::Plan {
+                    name,
+                    from,
+                    currencies,
+                } => {
+                    let p = prices::plan(&ctl, &e, &name, from.as_deref(), currencies.as_deref()).await?;
                     let ok = p.ok;
                     out::emit(&p, prices::plan_text)?;
                     return Ok(finding(ok));
@@ -6356,6 +6416,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     name,
                     from,
                     until,
+                    currencies,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -6366,6 +6427,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         &name,
                         from.as_deref(),
                         until.as_deref(),
+                        currencies.as_deref(),
                         yes,
                         dry_run,
                     )
@@ -6408,6 +6470,30 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     .await?;
                     out::emit(&a, done)?;
                 }
+                PricesCmd::Rates {
+                    ecb,
+                    set,
+                    date,
+                    source,
+                    reset,
+                    dry_run,
+                } => {
+                    if !ecb && set.is_empty() && !reset {
+                        let d = prices::rates_show(&ctl).await?;
+                        out::emit(&d, prices::rates_text)?;
+                    } else {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let u = prices::RatesUpdate {
+                            ecb,
+                            set,
+                            date,
+                            source,
+                            reset,
+                        };
+                        let a = prices::rates_update(&ctl, &u, dry_run, yes).await?;
+                        out::emit(&a, done)?;
+                    }
+                }
                 PricesCmd::Competitors { cmd } => match cmd {
                     CompetitorsCmd::Show => {
                         let d = prices::competitors_show(&ctl, &e).await?;
@@ -6448,6 +6534,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 PaymentsCmd::StopMandate { id, dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
                     let a = payments::stop_mandate(&ctl, id, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+                PaymentsCmd::Unsettled => {
+                    let d = payments::unsettled_doc(&ctl).await?;
+                    out::emit(&d, payments::unsettled_text)?;
+                }
+                PaymentsCmd::Settle { id, eur, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = payments::settle(&ctl, id, &eur, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 PaymentsCmd::Cash { cmd } => match cmd {

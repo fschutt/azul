@@ -147,6 +147,8 @@ pub struct Tables {
     pub canary: Rows,
     /// `at, growth, fill, closed` of the token server's capacity status (one row, or none).
     pub capacity: Rows,
+    /// `n`: the SEPA returns and chargebacks of the last 30 days without a decision.
+    pub reversals: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -213,6 +215,10 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     // the token server's capacity gate and alerts (its tick writes the one row)
     let sql = "select at, growth, fill, closed from capacity_status where id = 1";
     t.capacity = rows_or_none(db, sql, vec![], m).await?;
+    // the payment side's reversals waiting for the operator (`azctl payments accept` / `stop-mandate`)
+    let sql = "select count(*) as n from payment_events where kind in ('sepa_return', 'chargeback') and (action is null or action = '') and at >= ?";
+    let since = now - alerts::REVERSALS_WINDOW_SECS;
+    t.reversals = rows_or_none(db, sql, args![since], m).await?;
     Ok(t)
 }
 
@@ -387,6 +393,7 @@ pub fn facts_from(
                 fill: r.bool("fill"),
                 closed: r.i64("closed"),
             }),
+            open_reversals: t.reversals.first().map(|r| r.i64("n")).unwrap_or(0),
         },
     }
 }

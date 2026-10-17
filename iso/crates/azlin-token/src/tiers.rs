@@ -528,10 +528,36 @@ fn scheduled_json(view: &PriceView, now: i64) -> Value {
     Value::Array(out)
 }
 
-/// `GET /v1/tiers`: the active ladder's open tiers, the closed ones (`unavailable`, with a
-/// waitlist), the announced changes, the methods (`cash` only where the server takes cash by
-/// post, CONTRACT cash v1), the retention add-ons and the legal texts.
-pub async fn answer<H: HttpPost>(svc: &Service<H>, now: i64) -> Response {
+/// The legal texts the order screen shows (`GET /v1/tiers`, `GET /v1/checkout/options`).
+pub fn legal() -> serde_json::Value {
+    json!({
+        "withdrawal_consent": "I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).",
+        "sepa_prenotification": "The amount will be debited from your account on the 1st of each month; the first debit follows the free month.",
+        "small_amount_invoice": true
+    })
+}
+
+/// `GET /v1/tiers?country=XX&currency=XYZ`: the active ladder's open tiers, the closed ones
+/// (`unavailable`, with a waitlist), the announced changes, the methods (`cash` only where the
+/// server takes cash by post, CONTRACT cash v1), the retention add-ons and the legal texts. Each
+/// tier is priced in the payer's currency (the asked one, else the declared country's own) where
+/// the signed ladder has a frozen row in it, else in the ladder's own; a country Azlin does not
+/// sell to is 403 `blocked_country`.
+pub async fn answer<H: HttpPost>(svc: &Service<H>, req: &crate::Request, now: i64) -> Result<Response, Response> {
+    let country = req
+        .query_param("country")
+        .and_then(|c| azlin_tax::Country::parse(c.trim()));
+    if let Some(c) = country {
+        crate::tax::refuse_country(&svc.db, c).await?;
+    }
+    let asked = req
+        .query_param("currency")
+        .map(|c| c.trim().to_ascii_uppercase())
+        .filter(|c| c.len() == 3);
+    let wanted = asked.or_else(|| {
+        let c = country?;
+        crate::providers::routes::local_currency(svc, c.as_str())
+    });
     let cash = svc.config().cash.is_some();
     let view = view(svc, now).await;
     let mut out = json!({
@@ -540,23 +566,23 @@ pub async fn answer<H: HttpPost>(svc: &Service<H>, now: i64) -> Response {
             {"id": "90d", "days": 90, "cents_per_tb_month": 99},
             {"id": "1y", "days": 365, "cents_per_tb_month": 199}
         ],
-        "legal": {
-            "withdrawal_consent": "I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).",
-            "sepa_prenotification": "The amount will be debited from your account on the 1st of each month; the first debit follows the free month.",
-            "small_amount_invoice": true
-        },
+        "legal": legal(),
         "scheduled_changes": scheduled_json(&view, now),
     });
     let Some(ladder) = view.active(now) else {
         out["tiers"] = json!([]);
         out["unavailable"] = json!([]);
         out["unavailable_reason"] = json!("no_price_ladder");
-        return Response::json(200, out);
+        return Ok(Response::json(200, out));
     };
     let gate = sellable(svc, &view, &ladder, &view.sold, now);
     let (mut open, mut closed) = (Vec::new(), Vec::new());
     for t in &ladder.tiers {
-        let mut j = tier_json(t, &ladder.currency, cash);
+        let currency = wanted
+            .as_deref()
+            .filter(|w| t.price(w).is_some())
+            .unwrap_or(ladder.currency.as_str());
+        let mut j = tier_json(t, currency, cash);
         match gate.state(&t.id) {
             TierState::Open => open.push(j),
             TierState::Closed(why) => {
@@ -574,7 +600,7 @@ pub async fn answer<H: HttpPost>(svc: &Service<H>, now: i64) -> Response {
         "currency": ladder.currency,
         "active_from": ladder.active_from.map(azlin_proto::time::rfc3339),
     });
-    Response::json(200, out)
+    Ok(Response::json(200, out))
 }
 
 /// One watched tier's fill, as the capacity status shows it.

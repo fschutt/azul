@@ -2,7 +2,9 @@
 //! hash-chained, so that `finance journal --verify` proves no entry was changed, removed, inserted
 //! or reordered since it was booked (§ 146 (4) AO: no change may hide the original content).
 //!
-//! An entry holds country codes, amounts, the rate, days and provider references only (D37).
+//! An entry holds country codes, amounts, the rate, days and provider references only (D37). Its
+//! amounts are euros; a sale charged in another currency keeps that amount too ([`Charged`]), and
+//! its euros are what the provider settled it for.
 
 use std::fmt;
 
@@ -90,6 +92,16 @@ impl Scheme {
     }
 }
 
+/// What the payer was charged, when that was not euros.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Charged {
+    /// ISO 4217 (`PLN`).
+    pub currency: String,
+    /// The gross in that currency's minor unit, negative for a reversal: the receipt's amount.
+    /// The VAT inside it is `money::split_gross(gross, rate_permille)`.
+    pub gross: Cents,
+}
+
 /// One booking (`tax_journal`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -109,6 +121,9 @@ pub struct Entry {
     pub country: Country,
     pub scheme: Scheme,
     pub rate_permille: u32,
+    /// The euros of the books: the charged amount, or for a sale in another currency the euros its
+    /// provider settled it for (its balance transaction, its payout). The returns convert
+    /// [`Entry::charged`] by the law's rates instead (`fx::vat_view`).
     pub gross: Cents,
     pub net: Cents,
     pub vat: Cents,
@@ -123,18 +138,28 @@ pub struct Entry {
     pub service: String,
     /// A business buyer's VAT ID (reverse charge only; never stored for consumers).
     pub vat_id: Option<String>,
+    /// The amount and currency the payer was charged in, when not euros.
+    #[serde(default)]
+    pub charged: Option<Charged>,
     pub prev_hash: String,
     pub hash: String,
 }
 
 impl Entry {
     /// The bytes the hash covers: every field but the two hashes, in a fixed order, version-tagged.
+    /// A euro entry has the layout every journal was booked with (v1); an entry charged in another
+    /// currency adds its currency and amount (v2).
     #[must_use]
     pub fn canonical(&self) -> String {
         let opt = |o: &Option<String>| o.clone().unwrap_or_default();
         let opt_quarter = |q: Option<Quarter>| q.map(|q| q.to_string()).unwrap_or_default();
-        let fields = [
-            "azlin-tax-journal-v1".to_string(),
+        let tag = if self.charged.is_some() {
+            "azlin-tax-journal-v2"
+        } else {
+            "azlin-tax-journal-v1"
+        };
+        let mut fields = vec![
+            tag.to_string(),
             self.seq.to_string(),
             self.day.to_string(),
             self.kind.as_str().to_string(),
@@ -158,6 +183,10 @@ impl Entry {
             self.service.clone(),
             opt(&self.vat_id),
         ];
+        if let Some(c) = &self.charged {
+            fields.push(c.currency.clone());
+            fields.push(c.gross.to_string());
+        }
         // the separators can't occur inside a field
         let fields: Vec<String> = fields
             .iter()

@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [features]
 default = ["host"]
-host = ["dep:clap", "azlin-token", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age"]
+host = ["dep:clap", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age"]
 dev = ["host", "azinit/dev", "dep:turmoil"]
 # The direct ELSTER submission (ctl/eric.rs). It needs the crate eric-sdk 0.7.2 (Apache-2.0, the
 # eric-rs repository), not in the lockfile yet: after its review add
@@ -24,7 +24,12 @@ eric = ["host"]
 azlin-proto = { workspace = true }
 azinit = { workspace = true }
 azlin-token = { workspace = true, optional = true }
+# the payment methods registry: `test purchase` pays every local method the token server offers
+azul-pay-methods = { workspace = true, optional = true }
 azlin-tax = { workspace = true, optional = true }
+# the local stack's payment sandbox (`azctl pay-sandbox`, dev builds only) and its test keys,
+# which the dev token server is configured with; it refuses to start in a release build
+azul-pay-sandbox = { workspace = true }
 tokio = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

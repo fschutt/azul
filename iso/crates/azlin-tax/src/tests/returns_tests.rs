@@ -28,6 +28,7 @@ fn input(evidence: &str, gross: Cents, day: &str) -> SaleInput {
         months: 12,
         evidence: Evidence::decode(evidence).expect("evidence"),
         business_vat_id: None,
+        charged: None,
     }
 }
 

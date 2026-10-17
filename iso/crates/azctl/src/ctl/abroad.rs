@@ -13,6 +13,7 @@ use azlin_tax::day::Day;
 use azlin_tax::journal::Entry;
 use azlin_tax::jurisdictions::{self, Alert, EvidenceField, Fx, Status, Table};
 use azlin_tax::money::Cents;
+use azul_pay_methods::currency::{parse_ecb, EcbDay};
 use serde::{Deserialize, Serialize};
 
 use super::control::Ctl;
@@ -35,31 +36,25 @@ pub const ECB_DAILY: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref
 /// The ECB's XML is a few kilobytes; anything far larger is not it.
 const ECB_MAX_BYTES: usize = 64 * 1024;
 
-/// The rates of the ECB's daily XML: every `currency='USD' rate='1.0812'` pair.
-#[must_use]
-pub fn ecb_rates(xml: &str) -> BTreeMap<String, f64> {
-    let mut out = BTreeMap::new();
-    for part in xml.split("currency=").skip(1) {
-        let quoted = |s: &str| -> Option<String> {
-            let q = s.chars().next().filter(|c| *c == '\'' || *c == '"')?;
-            let rest = s.get(1..)?;
-            Some(rest.split(q).next()?.to_string())
-        };
-        let Some(code) = quoted(part) else {
-            continue;
-        };
-        let Some(rate) = part
-            .split_once("rate=")
-            .and_then(|(_, r)| quoted(r))
-            .and_then(|r| r.trim().parse::<f64>().ok())
-        else {
-            continue;
-        };
-        if code.len() == 3 && rate > 0.0 {
-            out.insert(code, rate);
-        }
-    }
-    out
+/// The rates of the ECB's daily XML per euro, for the jurisdictions' counters (warnings only, so
+/// a float does): the newest day of the file, read by the one ECB parser
+/// ([`azul_pay_methods::currency::parse_ecb`]). A broken rate refuses the file.
+pub fn ecb_rates(xml: &str) -> Result<BTreeMap<String, f64>, String> {
+    let day = newest_ecb_day(xml)?;
+    Ok(day
+        .rates
+        .iter()
+        .map(|(code, q)| (code.clone(), q.per_eur_micro as f64 / 1_000_000.0))
+        .collect())
+}
+
+/// The newest day of an ECB rates file.
+fn newest_ecb_day(xml: &str) -> Result<EcbDay, String> {
+    let days = parse_ecb(xml).map_err(|e| format!("ECB: {e}"))?;
+    days.into_iter()
+        .filter(|d| !d.rates.is_empty())
+        .max_by(|a, b| a.date.cmp(&b.date))
+        .ok_or_else(|| "ECB: no rates in the answer".to_string())
 }
 
 /// `finance jurisdictions`.
@@ -173,27 +168,46 @@ fn load_table(cfg: &JurisdictionsConfig) -> anyhow::Result<(Table, String)> {
     Ok((table, path.clone()))
 }
 
-/// The ECB's rates of today.
-async fn fetch_ecb() -> Result<BTreeMap<String, f64>, String> {
-    let client = azinit::util::http::build_client(std::time::Duration::from_secs(20));
+/// Who asks the ECB: the code that reads its file, never a person (no personal data leaves).
+const ECB_USER_AGENT: &str = "azul-pay-methods (+https://github.com/fschutt/azul)";
+
+/// The ECB's daily rates file, fetched now: only when the operator asks (`--fx-ecb`,
+/// `prices rates --ecb`), never on a schedule.
+async fn ecb_daily_text() -> Result<String, String> {
+    ecb_text(ECB_DAILY, ECB_MAX_BYTES).await
+}
+
+/// One of the ECB's rate files at `url`, at most `max` bytes, fetched now (the operator's command
+/// asked for it).
+pub async fn ecb_text(url: &str, max: usize) -> Result<String, String> {
+    let client = azinit::util::http::build_client(std::time::Duration::from_secs(60));
     let answer = client
-        .get(ECB_DAILY)
-        .header(
-            "user-agent",
-            "azul-supply-chain-gate (+https://github.com/fschutt/azul)",
-        )
+        .get(url)
+        .header("user-agent", ECB_USER_AGENT)
         .send()
         .await
         .map_err(|e| format!("ECB: {e}"))?;
+    if !answer.status().is_success() {
+        return Err(format!("ECB: HTTP {}", answer.status()));
+    }
+    if answer.content_length().is_some_and(|n| n > max as u64) {
+        return Err("ECB: the answer is larger than its rates file can be".into());
+    }
     let text = answer.text().await.map_err(|e| format!("ECB: {e}"))?;
-    if text.len() > ECB_MAX_BYTES {
-        return Err("ECB: the answer is too large to be the daily rates".into());
+    if text.len() > max {
+        return Err("ECB: the answer is larger than its rates file can be".into());
     }
-    let rates = ecb_rates(&text);
-    if rates.is_empty() {
-        return Err("ECB: no rates in the answer".into());
-    }
-    Ok(rates)
+    Ok(text)
+}
+
+/// The ECB's rates of today, per euro, for the jurisdictions' counters.
+async fn fetch_ecb() -> Result<BTreeMap<String, f64>, String> {
+    ecb_rates(&ecb_daily_text().await?)
+}
+
+/// The ECB's rates of today, exact: what `prices rates --ecb` stores.
+pub async fn fetch_ecb_day() -> Result<EcbDay, String> {
+    newest_ecb_day(&ecb_daily_text().await?)
 }
 
 /// `finance jurisdictions [--code CC] [--fx-ecb]`.

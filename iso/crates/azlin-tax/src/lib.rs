@@ -25,6 +25,7 @@ pub mod evidence;
 pub mod export;
 pub mod fees;
 pub mod foreign;
+pub mod fx;
 pub mod journal;
 pub mod jurisdictions;
 pub mod ledger;
@@ -37,6 +38,10 @@ pub mod skr04;
 pub mod tedb;
 pub mod threshold;
 pub mod yearend;
+
+#[cfg(test)]
+#[path = "tests/fx_tests.rs"]
+mod fx_tests;
 
 pub use country::Country;
 pub use day::{Day, Month, Period, Quarter};

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::country::{self, Country, VatArea};
 use crate::day::Day;
 use crate::evidence::{self, Evidence};
+pub use crate::journal::Charged;
 use crate::journal::{Entry, Kind, Scheme};
 use crate::money::{self, Cents};
 use crate::rates;
@@ -26,12 +27,17 @@ pub struct SaleInput {
     pub provider: Option<String>,
     pub method: Option<String>,
     pub provider_ref: Option<String>,
+    /// The euros: the charged amount, or for a payment in another currency the euros its
+    /// provider settled it for.
     pub gross: Cents,
     pub tier: String,
     pub months: i64,
     pub evidence: Evidence,
     /// A business buyer's VAT ID; `None` for consumers (everyone without one, TAX-PLAN.md §1).
     pub business_vat_id: Option<String>,
+    /// What the payer was charged, when that was not euros.
+    #[serde(default)]
+    pub charged: Option<Charged>,
 }
 
 /// What a booking depends on besides the sale.
@@ -119,8 +125,39 @@ pub fn book_reversal(
     event_id: Option<i64>,
     provider_ref: Option<String>,
 ) -> Entry {
-    let reversed = amount.abs().min(sale.gross.abs());
-    let split = money::split_gross(-reversed, sale.rate_permille);
+    book_reversal_in(sale, day, amount, None, event_id, provider_ref)
+}
+
+/// [`book_reversal`] of a sale that may be in another currency: `amount` is in the sale's charged
+/// currency, `eur` the euros the provider took back for it (a refund's balance transaction). Without
+/// them the reversal takes the sale's own euros in proportion, so a full refund cancels its sale
+/// exactly.
+#[must_use]
+pub fn book_reversal_in(
+    sale: &Entry,
+    day: Day,
+    amount: Cents,
+    eur: Option<Cents>,
+    event_id: Option<i64>,
+    provider_ref: Option<String>,
+) -> Entry {
+    let (euros, charged) = match &sale.charged {
+        Some(c) => {
+            let reversed = amount.abs().min(c.gross.abs());
+            let in_proportion = || {
+                let num = i128::from(sale.gross.abs()) * i128::from(reversed);
+                money::div_round(num, i128::from(c.gross.abs()).max(1)) as Cents
+            };
+            let euros = eur.map_or_else(in_proportion, Cents::abs).min(sale.gross.abs());
+            let charged = Charged {
+                currency: c.currency.clone(),
+                gross: -reversed,
+            };
+            (euros, Some(charged))
+        }
+        None => (amount.abs().min(sale.gross.abs()), None),
+    };
+    let split = money::split_gross(-euros, sale.rate_permille);
     let earlier = sale.scheme == Scheme::Oss && sale.quarter != day.quarter();
     Entry {
         seq: 0,
@@ -145,6 +182,7 @@ pub fn book_reversal(
         conflict: sale.conflict,
         service: sale.service.clone(),
         vat_id: sale.vat_id.clone(),
+        charged,
         prev_hash: String::new(),
         hash: String::new(),
     }
@@ -205,6 +243,7 @@ fn unsealed(s: &SaleInput, country: Country, scheme: Scheme, rate: u32) -> Entry
         conflict: false,
         service: service_text(&s.tier, s.months),
         vat_id: None,
+        charged: s.charged.clone(),
         prev_hash: String::new(),
         hash: String::new(),
     }
