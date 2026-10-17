@@ -442,10 +442,19 @@ impl ShardDisk {
             .map_err(io::Error::other)?
     }
 
+    /// Runs `f` on the disk's index, off the async runtime. A failed disk's index is not read:
+    /// on a pulled disk its file system is gone and every read of it fails, and what a failed
+    /// disk holds is rebuilt from the others anyway.
     async fn on_index<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Index) -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
+        if self.status.failed.load(Ordering::Relaxed) {
+            return Err(io::Error::other(format!(
+                "{} (map disk {}) failed: its index is not read",
+                self.label, self.id
+            )));
+        }
         let ix = self.lookup.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || f(&ix))
             .await
@@ -666,6 +675,24 @@ impl ShardStore {
             .keys()
             .copied()
             .collect()
+    }
+
+    /// The map ids of the open disks that have not failed: the ones the repair, the scrub and
+    /// the index copies work on.
+    pub fn serving_ids(&self) -> Vec<u32> {
+        self.disks
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter(|d| !d.status.failed.load(Ordering::Relaxed))
+            .map(|d| d.id)
+            .collect()
+    }
+
+    /// Whether map disk `id` is open and failed.
+    pub fn is_failed(&self, id: u32) -> bool {
+        self.disk(id)
+            .is_some_and(|d| d.status.failed.load(Ordering::Relaxed))
     }
 
     /// Whether map disk `id` is one of the open disks.
@@ -999,7 +1026,7 @@ impl ShardStore {
     /// [`ShardStore::copy_index`] for every disk, one after the other; a failure is an event and
     /// the next disk goes on.
     pub async fn copy_indexes(&self) {
-        for id in self.disk_ids() {
+        for id in self.serving_ids() {
             if let Err(e) = self.copy_index(id).await {
                 crate::event!(
                     log::Level::Error,

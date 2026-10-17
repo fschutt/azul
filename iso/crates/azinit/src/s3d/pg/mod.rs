@@ -179,6 +179,9 @@ pub struct PgEngine {
     /// This server's disks the disk monitor advises draining (bad counters): the passes treat
     /// them as draining, so their shards move away without waiting for the operator.
     drain_advised: Mutex<BTreeSet<DiskId>>,
+    /// The failed disks the passes and the scrub leave out, as last said
+    /// ([`PgEngine::serving_disks`]), so each change is said once.
+    left_out: Mutex<BTreeSet<DiskId>>,
 }
 
 impl PgEngine {
@@ -213,6 +216,7 @@ impl PgEngine {
             stop: AtomicBool::new(false),
             state_file,
             drain_advised: Mutex::new(BTreeSet::new()),
+            left_out: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -232,11 +236,32 @@ impl PgEngine {
             .clone()
     }
 
-    /// The disks the passes and the scrub work on.
+    /// The disks the passes and the scrub work on: the open ones that have not failed. A disk
+    /// that failed is left out (its groups heal from the others); that is said once when it
+    /// starts, and once more when the disk serves again.
     pub fn serving_disks(&self, store: &ShardStore) -> Serving {
+        let disks = store.serving_ids();
+        let failed: BTreeSet<DiskId> = store
+            .stats()
+            .into_iter()
+            .filter(|s| s.failed)
+            .map(|s| s.disk)
+            .collect();
+        let mut out = self.left_out.lock().unwrap_or_else(|p| p.into_inner());
+        let left_out: Vec<DiskId> = failed.difference(&out).copied().collect();
+        let back: Vec<DiskId> = out.iter().filter(|d| disks.contains(d)).copied().collect();
+        for d in &left_out {
+            log::info!(target: "azlin::pg_repair", "disk {d} failed: the repair passes and the scrub leave it out; its groups heal from the other disks");
+        }
+        for d in &back {
+            log::info!(target: "azlin::pg_repair", "disk {d} serves again: the repair passes and the scrub take it in");
+        }
+        // a disk closed meanwhile (taken out of the map) is neither left out nor back
+        *out = failed;
         Serving {
-            disks: store.disk_ids(),
-            ..Serving::default()
+            disks,
+            left_out,
+            back,
         }
     }
 
@@ -559,7 +584,7 @@ impl PgEngine {
                     report.healed.push((pg, h));
                 }
             }
-            for disk in members.store.disk_ids() {
+            for disk in self.serving_disks(&members.store).disks {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
                 }
@@ -946,14 +971,20 @@ pub async fn scrub_loop(node: Arc<Node>) {
             audited_at = t;
             audit(&node, svc).await;
         }
-        let steps = svc.store.disk_ids().into_iter().map(|disk| {
-            let store = svc.store.clone();
-            let engine = node.pg.clone();
-            async move {
-                let r = scrub::step(&store, &engine.scrub, engine.budgets.clone(), disk, t).await;
-                (disk, r)
-            }
-        });
+        let steps = node
+            .pg
+            .serving_disks(&svc.store)
+            .disks
+            .into_iter()
+            .map(|disk| {
+                let store = svc.store.clone();
+                let engine = node.pg.clone();
+                async move {
+                    let r =
+                        scrub::step(&store, &engine.scrub, engine.budgets.clone(), disk, t).await;
+                    (disk, r)
+                }
+            });
         for (disk, r) in futures::future::join_all(steps).await {
             match r {
                 Ok(s) => {

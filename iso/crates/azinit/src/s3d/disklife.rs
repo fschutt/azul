@@ -667,7 +667,7 @@ fn in_map(node: &Node, tag: &str) -> Option<(u32, DiskState)> {
 
 /// Bytes of live data on the disk: v1 pieces, plus the shards the shard store holds there when it
 /// has the disk open. A disk the map does not place (out, or not listed) holds no shard the
-/// cluster counts on. An index that cannot be read counts as not empty.
+/// cluster counts on. An index that cannot be read, and a failed disk's, count as not empty.
 async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
     let dir = d.dir.clone();
     let v1 = blocking(move || {
@@ -677,6 +677,8 @@ async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) ->
     .await
     .unwrap_or(1);
     let v2 = match (node.shards.get(), map) {
+        // a failed disk's index is not read; what it holds is rebuilt from the other disks
+        (Some(svc), Some((id, _))) if svc.store.is_failed(id) => 1,
         (Some(svc), Some((id, _))) if svc.store.has_disk(id) => {
             svc.store.live_bytes(id).await.unwrap_or_else(|e| {
                 log::warn!(target: "azlin::disk", "{}: the live shards cannot be counted ({e})", d.label);
