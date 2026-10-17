@@ -686,6 +686,37 @@ fn the_tiers_answer_in_the_payer_s_currency_from_the_frozen_rows() {
 }
 
 #[test]
+fn the_options_name_the_country_and_the_currency_they_answer_for() {
+    let (svc, _, _) = server_with(frozen_ladder(), vec![], vec![]);
+    for (query, country, currency) in [
+        ("tier=1TB&months=12&country=PL", "PL", "PLN"),
+        ("tier=1TB&months=12&country=CH", "CH", "CHF"),
+        ("tier=1TB&months=12&country=SE", "SE", "EUR"),
+        ("tier=1TB&months=12&country=PL&currency=EUR", "PL", "EUR"),
+        ("tier=1TB&months=12", "DE", "EUR"),
+    ] {
+        let r = ready(svc.handle(get("/v1/checkout/options", query), T0));
+        let body = body_of(&r);
+        assert_eq!(r.status, 200, "{query}: {body}");
+        assert_eq!((body["country"].as_str(), body["currency"].as_str()), (Some(country), Some(currency)), "{query}: {body}");
+        assert_eq!(body["price"]["currency"], currency, "{query}: the price is in it");
+    }
+}
+
+#[test]
+fn the_order_screen_shows_the_vat_rate_the_checkout_books() {
+    let (svc, _, _) = server_with(frozen_ladder(), vec![], vec![]);
+    for c in ["DE", "PL", "FR", "CH", "US"] {
+        let r = ready(svc.handle(get("/v1/checkout/options", &format!("tier=1TB&months=12&country={c}")), T0));
+        let shown = body_of(&r)["price"]["vat_rate_permille"].clone();
+        let r = ready(svc.handle(checkout(json!({"vat_country": c, "country": c})), T0));
+        let booked = body_of(&r);
+        assert_eq!(r.status, 201, "{c}: {booked}");
+        assert_eq!(shown, booked["vat"]["rate_permille"], "{c}: the options showed {shown}, the checkout books {}", booked["vat"]);
+    }
+}
+
+#[test]
 fn a_sanctioned_country_is_refused_on_the_tiers_and_the_options_not_only_at_the_checkout() {
     let (svc, _, _) = server_with(frozen_ladder(), vec![], vec![]);
     for c in ["RU", "BY", "KP"] {
