@@ -827,12 +827,14 @@ pub async fn run(node: Arc<Node>) {
             look(&node, &disks).await;
             upload_records(&node, &disks).await;
         }
-        // a test that changed a disk's readings asks for the next look now (`/admin/fault`
-        // smart_report_now); otherwise the beat holds
+        // a burn-in that ended sends its record now; a test that changed a disk's readings asks
+        // for the next look now (`/admin/fault` smart_report_now); otherwise the beat holds
         let mut waited = 0;
         while waited < every && !node.store.faults.take_disk_sample() {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            waited += 1;
+            tokio::select! {
+                _ = node.burnins.ended.notified() => break,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => waited += 1,
+            }
         }
     }
 }

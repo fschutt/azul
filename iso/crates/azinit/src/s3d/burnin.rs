@@ -213,6 +213,10 @@ pub struct BurnIns {
     cfg: Config,
     /// The runs by label, running and ended, of this process (and finished ones found on disks).
     runs: Mutex<BTreeMap<String, Arc<Run>>>,
+    /// Notified when a run ends: the disk monitor sends its record to Turso at once, so a
+    /// `map apply` right after a passed burn-in finds it (instead of at the next look, up to
+    /// 10 minutes later).
+    pub ended: tokio::sync::Notify,
 }
 
 impl BurnIns {
@@ -230,6 +234,7 @@ impl BurnIns {
             faults,
             cfg,
             runs: Mutex::new(BTreeMap::new()),
+            ended: tokio::sync::Notify::new(),
         })
     }
 
@@ -522,6 +527,7 @@ impl Job {
             }
         }
         self.run.ended.store(true, Ordering::Release);
+        self.owner.ended.notify_one();
     }
 
     fn aborted(&self) -> bool {

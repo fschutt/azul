@@ -444,17 +444,108 @@ pub enum BurnInState {
     Unknown,
 }
 
-/// What `row` (the node's newest row for the disk, if any) says of the disk's burn-in. Not
-/// built yet.
+/// What `row` (the node's newest row for the disk, if any) says of the disk's burn-in.
 pub fn burnin_state(row: Option<&azlin_proto::disklife::DiskRow>) -> BurnInState {
-    let _ = row;
-    BurnInState::Unknown
+    use azlin_proto::inventory::BurnInResult;
+    let Some(p) = row.and_then(|r| r.burnin.as_ref()) else {
+        return BurnInState::Unknown;
+    };
+    match p.result {
+        Some(BurnInResult::Passed) => BurnInState::Passed,
+        Some(_) if p.reason.is_empty() => BurnInState::Failed("no reason given".into()),
+        Some(_) => BurnInState::Failed(p.reason.clone()),
+        None => BurnInState::Running(p.total_permille()),
+    }
 }
 
-/// One sentence per disk of the draft that stays in burn-in, saying why. Not built yet.
+/// One sentence per disk of the draft that stays in burn-in, saying why.
 pub fn burnin_notes(states: &[(DiskId, BurnInState)]) -> Vec<String> {
-    let _ = states;
-    Vec::new()
+    states
+        .iter()
+        .map(|(id, s)| match s {
+            BurnInState::Passed => format!(
+                "disk {id} stays in burn-in: its burn-in passed, but its record is not in Turso yet \
+                 (its node sends it when the run ends); `map apply` again takes it in"
+            ),
+            BurnInState::Running(permille) => format!(
+                "disk {id} stays in burn-in: its burn-in runs, {}.{} % done",
+                permille / 10,
+                permille % 10
+            ),
+            BurnInState::Failed(why) => {
+                format!("disk {id} stays in burn-in: its burn-in failed: {why}")
+            }
+            BurnInState::Unknown => format!(
+                "disk {id} stays in burn-in: its node has reported no burn-in of it (`azctl disk \
+                 burnin` starts one)"
+            ),
+        })
+        .collect()
+}
+
+/// The draft's disks in burn-in, each with what its node last said of its run.
+pub async fn burnin_states(ctl: &Ctl, d: &Draft) -> anyhow::Result<Vec<(DiskId, BurnInState)>> {
+    let waiting: Vec<&Disk> = d
+        .map
+        .disks
+        .iter()
+        .filter(|k| k.state == DiskState::BurnIn)
+        .collect();
+    if waiting.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys: BTreeMap<i64, (String, String)> = ctl
+        .nodes(None)
+        .await?
+        .into_iter()
+        .map(|n| (n.id, (n.name, n.sign_pubkey)))
+        .collect();
+    let raw = ctl
+        .rows(
+            "select node_id, disk_tag, lifecycle, updated_at, body, sig from disk_states order by node_id, disk_tag limit 4096",
+            vec![],
+        )
+        .await?;
+    let rows: Vec<azlin_proto::disklife::DiskRow> = super::disklife::verified_rows(&raw, &keys)
+        .into_iter()
+        .filter_map(|(_, r)| r.ok())
+        .collect();
+    Ok(waiting
+        .into_iter()
+        .map(|k| {
+            let row = rows
+                .iter()
+                .find(|r| r.node_id == u64::from(k.server) && r.tag == k.tag);
+            (k.id, burnin_state(row))
+        })
+        .collect())
+}
+
+/// How long `map plan` and `map apply` wait for the record of a burn-in that passed on its
+/// node: the node sends it when the run ends, so it is in Turso within seconds.
+const RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Promotes the draft's burned-in disks; a disk whose burn-in passed on its node and whose
+/// record is not in Turso yet is waited for (at most [`RECORD_WAIT`]). Returns the evidence,
+/// the disks promoted and a sentence for every disk that stays in burn-in.
+pub async fn promote_waiting(
+    ctl: &Ctl,
+    env: &str,
+    d: &mut Draft,
+) -> anyhow::Result<(Vec<Evidence>, Vec<DiskId>, Vec<String>)> {
+    let deadline = std::time::Instant::now() + RECORD_WAIT;
+    let mut ev = evidence(ctl, env, d).await?;
+    let mut promoted = promote_burned_in(d, &ev);
+    loop {
+        let states = burnin_states(ctl, d).await?;
+        let passed = states.iter().any(|(_, s)| *s == BurnInState::Passed);
+        if !passed || std::time::Instant::now() >= deadline {
+            return Ok((ev, promoted, burnin_notes(&states)));
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        ev = evidence(ctl, env, d).await?;
+        promoted.extend(promote_burned_in(d, &ev));
+    }
 }
 
 /// `disk replace`: the old disk drains (or, `dead`, goes out at once), and the server's newest
@@ -971,8 +1062,7 @@ pub async fn apply(
             ),
         ));
     }
-    let ev = evidence(ctl, env, &d).await?;
-    let mut promoted = promote_burned_in(&mut d, &ev);
+    let (ev, mut promoted, waits) = promote_waiting(ctl, env, &mut d).await?;
     if dev_skip_burnin && env == "dev" {
         // the dev stack's process-mode "disks" are directories: nothing to burn in
         for k in d
@@ -986,6 +1076,10 @@ pub async fn apply(
         }
     }
     let mut plan = plan_doc(published.as_ref(), &d, &ev, stored_bytes(ctl).await, link);
+    // the disks the skip did not take in say why they stay in burn-in
+    if !(dev_skip_burnin && env == "dev") {
+        plan.warnings.extend(waits);
+    }
     if dev_skip_burnin {
         if env != "dev" {
             return Err(out::err(

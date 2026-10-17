@@ -5777,15 +5777,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 MapCmd::Plan { cluster, link_mbps } => {
                     let (mut d, published) = map::draft(&ctl, &e, &cluster).await?;
-                    let ev = map::evidence(&ctl, &e, &d).await?;
-                    map::promote_burned_in(&mut d, &ev);
-                    let p = map::plan_doc(
+                    let (ev, _, waits) = map::promote_waiting(&ctl, &e, &mut d).await?;
+                    let mut p = map::plan_doc(
                         published.as_ref(),
                         &d,
                         &ev,
                         map::stored_bytes(&ctl).await,
                         link(link_mbps),
                     );
+                    p.warnings.extend(waits);
                     let ok = p.ok;
                     out::emit(&p, map::plan_text)?;
                     return Ok(finding(ok));
