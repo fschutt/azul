@@ -829,4 +829,50 @@ mod tests {
         );
         assert_eq!(s3d_level("something else"), "info");
     }
+
+    /// Only a disk whose first bytes are all zero counts as blank, so init formats nothing
+    /// that holds a partition table, a file system or anybody's leftover data. A head too short
+    /// to judge is not blank.
+    #[test]
+    fn only_an_all_zero_head_is_a_blank_disk() {
+        assert!(is_blank(&[0u8; 65536]));
+        let mut mbr = vec![0u8; 65536];
+        mbr[510] = 0x55;
+        mbr[511] = 0xAA;
+        assert!(!is_blank(&mbr));
+        let mut xfs = vec![0u8; 65536];
+        xfs[..4].copy_from_slice(b"XFSB");
+        assert!(!is_blank(&xfs));
+        assert!(!is_blank(&[0u8; 512]), "too short to judge");
+    }
+
+    /// A new data disk gets the lowest label no other disk uses, `azlin-data0` to
+    /// `azlin-data99`; none when all are taken.
+    #[test]
+    fn a_new_data_disk_gets_the_lowest_free_label() {
+        let used: Vec<String> = (0..12).map(|i| format!("azlin-data{i}")).collect();
+        assert_eq!(next_data_label(&used).as_deref(), Some("azlin-data12"));
+        let gap = vec!["azlin-data0".to_string(), "azlin-data2".to_string()];
+        assert_eq!(next_data_label(&gap).as_deref(), Some("azlin-data1"));
+        let full: Vec<String> = (0..100).map(|i| format!("azlin-data{i}")).collect();
+        assert_eq!(next_data_label(&full), None);
+    }
+
+    /// s3d's format request names a whole disk by its kernel name and the data label it is to
+    /// get; anything else (a partition, a path, a label init would not mount) is refused.
+    #[test]
+    fn a_format_request_names_a_whole_disk_and_a_data_label() {
+        assert_eq!(
+            format_request("format-sdm", "azlin-data12\n"),
+            Some(("sdm".to_string(), "azlin-data12".to_string()))
+        );
+        assert_eq!(
+            format_request("format-nvme1n1", "azlin-data3"),
+            Some(("nvme1n1".to_string(), "azlin-data3".to_string()))
+        );
+        assert_eq!(format_request("format-sdm1", "azlin-data3"), None, "a partition");
+        assert_eq!(format_request("format-../sda", "azlin-data3"), None);
+        assert_eq!(format_request("format-sdm", "rootfs"), None);
+        assert_eq!(format_request("umount-azlin-data3", "azlin-data3"), None);
+    }
 }
