@@ -9,7 +9,7 @@ Contract version: **1** (the `contract` field of every document). Fields may be 
 renaming or removing one, or changing its type, bumps the contract.
 
 Not written out here yet: the documents of the v1 storage commands (`map ...`, `server ...`, `disk replace |
-state | weight`, `offsite ...`, `backup ...`, `cert setup | retire-shared`) and of the payment commands merged on
+state | weight`, `offsite repair | restore`, `backup export | restore`, `cert setup | retire-shared`) and of the payment commands merged on
 2026-10-17 (`payments unsettled | settle`, `prices rates`). They follow the same envelope and action rules; the
 AzCtl app's fixtures (`apps/azctl/fixtures/map-show.json`, `map-plan.json`, `map-apply-plan.json`,
 `server-status.json`, `disk-replace-plan.json`, ...) are real examples of their shapes, and the structs in
