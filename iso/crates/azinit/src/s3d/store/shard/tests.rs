@@ -1159,6 +1159,19 @@ async fn a_disk_that_fills_up_leaves_one_disk_full_event() {
     assert_eq!(full.len(), 1, "{full:?}");
 }
 
+/// A disk whose fdatasync lied lost a whole volume at a power cut: the open forgets the shards
+/// the index named there, and that is a recovery to report, although no needle was found to
+/// index again (the volume came back empty). It went unreported (chaos lying-fsync-power-cut).
+#[test]
+fn shards_forgotten_at_open_are_reported() {
+    let lost = recover::Recovered {
+        forgotten: 7,
+        ..Default::default()
+    };
+    let note = recovery_note(false, &lost).expect("a note");
+    assert!(note.contains("7 shards"), "{note}");
+}
+
 /// A power cut that tore the tail of a volume left bytes past its last whole needle; the open
 /// clears them, and that is a recovery to report like the others.
 #[test]
