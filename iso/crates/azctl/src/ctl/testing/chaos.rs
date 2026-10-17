@@ -1251,30 +1251,50 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             .await;
         }
         "revoked-key" => {
-            let creds = dev::dev_creds_for(&cx.dev.dev, &cx.target.bucket, "d_revoke")
-                .map_err(|e| e.to_string())
-                .ok();
-            suite
-                .run("a revocation cuts the drive off within 30 s", || async {
-                    let creds = creds.ok_or("creds")?;
-                    let c = azlin_proto::s3req::S3Client::new(
-                        &cx.target.endpoint,
-                        &cx.target.bucket,
-                        &creds,
-                    );
-                    let r = send(
-                        &cx.target.http,
-                        c.put_object(
-                            (cx.target.now)(),
-                            "chaos/revoke.txt",
-                            b"x".to_vec(),
-                            "",
-                            vec![],
-                        ),
-                    )
+            // a drive of its own, as the token server makes one: the drive `d_revoke` owns the
+            // bucket `d-revoke` of this block, which is how a node knows a revocation is one of
+            // its own block's drives and keeps it
+            let drive = async {
+                let ctl = dev.ctl();
+                let block = ctl
+                    .block_by_name(&dev.block)
                     .await
                     .map_err(|e| e.to_string())?;
-                    expect(r.0 == 200, format!("before: {}", r.0))?;
+                let quota = super::super::control::parse_size("1GB").map_err(|e| e.to_string())?;
+                ctl.bucket_create("d-revoke", &block, quota, false, 14)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                dev::dev_creds_for(&cx.dev.dev, "d-revoke", "d_revoke").map_err(|e| e.to_string())
+            }
+            .await;
+            suite
+                .run("a revocation cuts the drive off within 30 s", || async {
+                    let creds = drive.clone()?;
+                    let c =
+                        azlin_proto::s3req::S3Client::new(&cx.target.endpoint, "d-revoke", &creds);
+                    // the nodes serve the new bucket from their next poll of Turso on
+                    let made = std::time::Instant::now();
+                    loop {
+                        let r = send(
+                            &cx.target.http,
+                            c.put_object(
+                                (cx.target.now)(),
+                                "chaos/revoke.txt",
+                                b"x".to_vec(),
+                                "",
+                                vec![],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        if r.0 == 200 {
+                            break;
+                        }
+                        if made.elapsed() > Duration::from_secs(30) {
+                            return Err(format!("before: {} 30 s after the drive was made", r.0));
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     dev.ctl()
                         .revoke("d_revoke", None)
