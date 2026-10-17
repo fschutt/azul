@@ -838,7 +838,7 @@ pub async fn refund(
         return Ok(a);
     }
     anyhow::ensure!(config::confirm(&format!("{summary}?"), yes)?, "cancelled");
-    let day = azlin_proto::time::day_start(now());
+    let day = now().div_euclid(86_400);
     let noted = ctl
         .client
         .execute_many(&[

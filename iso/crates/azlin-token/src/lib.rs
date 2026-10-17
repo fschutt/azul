@@ -163,9 +163,17 @@ pub mod kept {
     pub const EXPIRED_KEYS_SECS: i64 = 30 * 86_400;
     /// Finished `restore_requests` (done, failed, refused).
     pub const RESTORES_SECS: i64 = 30 * 86_400;
-    /// Checkouts never paid (`pending`) and their tax evidence (RC9): no sale, nothing to keep.
-    /// 90 days: a late bank transfer's webhook must still find its checkout.
+    /// Checkouts that moved no money (pending, expired or declined: no sale) with their tax
+    /// evidence, their failed attempts and their provider objects (RC9), and every failed attempt
+    /// (`declined` payment events, no money). 90 days: a late bank transfer's webhook must still
+    /// find its checkout.
     pub const UNPAID_CHECKOUTS_SECS: i64 = 90 * 86_400;
+    /// A paid checkout's provider objects and the operator's refund notes, once its last payment
+    /// is this old and its plan does not run any more: what a reversal needs to find its checkout
+    /// (a card's chargeback within 540 days at most, a SEPA debit's refund right 13 months). The
+    /// books themselves (the checkout, its money events, the journal, the evidence) stay 10 years
+    /// (§ 147 AO, § 14b UStG, Art. 63c of Implementing Regulation 282/2011 for OSS).
+    pub const PAYMENT_LINKS_SECS: i64 = 548 * 86_400;
     /// `quota_usage` and `capacity_refusals`: more than a year, so the fill and the demand can be
     /// compared with the year before.
     pub const CAPACITY_HISTORY_SECS: i64 = 400 * 86_400;
@@ -205,15 +213,32 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
             "delete from restore_requests where status in ('done', 'failed', 'refused') and requested_at < ?",
             args![now - kept::RESTORES_SECS],
         ),
-        // checkouts never paid (RC9): their evidence while the checkout still names it
+        // checkouts that moved no money (RC9): their evidence, attempts and objects while the
+        // checkout still names them, then the checkout
         Stmt::new(
             format!("delete from tax_evidence where checkout_id in (select id from checkouts where {UNPAID})"),
+            args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
+        Stmt::new(
+            format!("delete from provider_objects where checkout_id in (select id from checkouts where {UNPAID})"),
+            args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
+        Stmt::new(
+            format!("delete from payment_events where kind = 'declined' and checkout_id in (select id from checkouts where {UNPAID})"),
             args![now - kept::UNPAID_CHECKOUTS_SECS],
         ),
         Stmt::new(
             format!("delete from checkouts where {UNPAID}"),
             args![now - kept::UNPAID_CHECKOUTS_SECS],
         ),
+        // a failed attempt moved no money: not the books
+        Stmt::new(
+            "delete from payment_events where kind = 'declined' and at < ?",
+            args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
+        // what lets a late reversal find a paid checkout, once none can come
+        Stmt::new(format!("delete from provider_objects where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS]),
+        Stmt::new(format!("delete from refund_requests where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS]),
         Stmt::new(
             "delete from quota_usage where at < ?",
             args![now - kept::CAPACITY_HISTORY_SECS],
@@ -225,9 +250,13 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
     ]
 }
 
-/// A checkout that was never paid and is older than the argument: `pending`, never approved,
-/// no payment event (a sale, kept 10 years, always has one).
-const UNPAID: &str = "status = 'pending' and approved_at is null and created_at < ? and not exists (select 1 from payment_events pe where pe.checkout_id = checkouts.id)";
+/// A checkout that moved no money and is older than the argument: pending, expired or declined,
+/// never approved, no payment event but failed attempts (a sale, kept 10 years, always has one).
+const UNPAID: &str = "status in ('pending', 'expired', 'declined') and approved_at is null and created_at < ? and not exists (select 1 from payment_events pe where pe.checkout_id = checkouts.id and pe.kind != 'declined')";
+
+/// The checkouts whose last money moved before the argument (their creation, without any) and
+/// whose recurring plan does not run any more: no reversal can reach them now.
+const QUIET: &str = "select c.id from checkouts c where not (c.recurring = 1 and c.recurring_ended is null) and coalesce((select max(pe.at) from payment_events pe where pe.checkout_id = c.id and pe.kind != 'declined'), c.created_at) < ?";
 
 /// The `node_events` kind of a failure of the [`Service::upkeep`] (node tokens, block secrets).
 pub const EVENT_UPKEEP: &str = "token_upkeep";
