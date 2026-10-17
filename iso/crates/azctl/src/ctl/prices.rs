@@ -448,6 +448,7 @@ pub fn ladder_from_prices(
         sell_limit_permille: 1000,
         growth_alert_permille: 700,
         fill_alert_permille: 500,
+        rates: BTreeMap::new(),
         note: format!(
             "Computed by the ladder function: no loss at {} % fill, cost {} per stored TB, undercut {}, competitor table version {competitors_version}.",
             p.fill_floor_permille / 10,

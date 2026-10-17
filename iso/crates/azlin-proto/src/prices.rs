@@ -17,6 +17,10 @@
 //!   only `azctl` reads it.
 //! - **The capacity gate:** each sold tier reserves its full quota. A tier is sold only while
 //!   the sold quota plus its own fits the usable capacity of the current signed cluster map.
+//! - **Other currencies are frozen at signing:** a euro ladder's rows become price points in
+//!   other currencies with a currency converter ([`freeze_currencies`]), and the ladder records
+//!   each rate it used. Customers see stable prices; a new rate is a new signed version for new
+//!   customers, and a renewal keeps the currency and the price it locked.
 //!
 //! Everything here is pure: no clock, no I/O.
 
@@ -24,6 +28,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+use azul_pay_methods::currency::{convert_minor, CurrencyConverter, MICRO};
+use azul_pay_methods::Amount;
 
 use crate::keys::ed;
 use crate::ladder::{self, Competitors, LadderParams, GB};
@@ -48,8 +55,12 @@ pub const PREPAY_MONTHS: [i64; 5] = [1, 3, 6, 12, 24];
 pub const MIN_PRICE_CENTS: i64 = 50;
 pub const MAX_PRICE_CENTS: i64 = ladder::MAX_CENTS;
 pub const MAX_TIERS: usize = 32;
-/// A signed document's JSON is at most this long.
-pub const MAX_BODY: usize = 64 * 1024;
+/// The most currencies a tier is priced in: every currency the payment methods registry knows.
+pub const MAX_CURRENCIES: usize = 48;
+/// A signed document's JSON is at most this long: 32 tiers in 48 currencies with their rates.
+pub const MAX_BODY: usize = 128 * 1024;
+/// A frozen rate's source is one line.
+const MAX_SOURCE: usize = 200;
 /// How many rows of each table the token server reads.
 pub const MAX_ROWS: usize = 256;
 /// A price increase for existing customers takes effect at least this long after it is
@@ -179,6 +190,23 @@ pub struct Ladder {
     /// Where it came from, in words (the parameters it was computed from).
     #[serde(default)]
     pub note: String,
+    /// The rate each currency other than the ladder's own was frozen at ([`freeze_currencies`]),
+    /// by code: every such price row names the rate that made it. Empty for a euro-only ladder,
+    /// whose JSON then has no `rates` at all.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rates: BTreeMap<String, FrozenRate>,
+}
+
+/// The rate a currency's prices were frozen at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrozenRate {
+    /// Units of the currency one euro bought, in millionths.
+    pub per_eur_micro: i64,
+    /// The day of the rate (`2026-10-16`).
+    pub date: String,
+    /// Who published it.
+    pub source: String,
 }
 
 fn name_ok(s: &str) -> bool {
@@ -231,35 +259,72 @@ impl Ladder {
         if self.note.len() > MAX_NOTE {
             return invalid("the note is too long");
         }
+        self.rates_ok()?;
         let mut ids = BTreeSet::new();
         for t in &self.tiers {
-            tier_ok(t, &self.currency)?;
+            tier_ok(t, &self.currency, &self.rates)?;
             if !ids.insert(t.id.as_str()) {
                 return invalid(format!("tier {} is listed twice", t.id));
             }
         }
         Ok(())
     }
+
+    /// Frozen rates belong to a euro ladder, each to a currency some tier is priced in.
+    fn rates_ok(&self) -> Result<(), PriceError> {
+        if self.rates.is_empty() {
+            return Ok(());
+        }
+        if self.currency != "EUR" {
+            return invalid("frozen rates are rates against the euro: the ladder's currency is EUR");
+        }
+        for (code, r) in &self.rates {
+            if !ladder::currency_ok(code) || *code == self.currency {
+                return invalid(format!("a rate for {code:?}"));
+            }
+            if r.per_eur_micro <= 0 || r.date.len() != 10 || r.source.is_empty() || r.source.len() > MAX_SOURCE {
+                return invalid(format!("the rate of {code} is not a rate with a day and a source"));
+            }
+            if !self.tiers.iter().any(|t| t.prices.contains_key(code)) {
+                return invalid(format!("a rate for {code}, in which no tier is priced"));
+            }
+        }
+        Ok(())
+    }
 }
 
-fn tier_ok(t: &LadderTier, currency: &str) -> Result<(), PriceError> {
+/// The price range of `currency`: the euro range converted at its frozen rate, the fixed range
+/// for the ladder's own currency; none for a currency without a rate.
+fn range_of(currency: &str, base: &str, rates: &BTreeMap<String, FrozenRate>) -> Option<(i64, i64)> {
+    if currency == base {
+        return Some((MIN_PRICE_CENTS, MAX_PRICE_CENTS));
+    }
+    let rate = rates.get(currency)?.per_eur_micro;
+    let at = |cents: i64| convert_minor(cents, "EUR", MICRO, currency, rate);
+    Some((at(MIN_PRICE_CENTS)?, at(MAX_PRICE_CENTS)?))
+}
+
+fn tier_ok(t: &LadderTier, currency: &str, rates: &BTreeMap<String, FrozenRate>) -> Result<(), PriceError> {
     let id = &t.id;
     let bytes = u64::try_from(t.quota_bytes).unwrap_or(0);
     let gb = u32::try_from(bytes / GB).unwrap_or(0);
     if bytes == 0 || bytes % GB != 0 || gb == 0 || ladder::size_id(gb) != *id {
         return invalid(format!("tier {id}: its id is its size in whole GB or TB"));
     }
-    if t.prices.is_empty() || t.prices.len() > 8 {
-        return invalid(format!("tier {id}: 1 to 8 currencies"));
+    if t.prices.is_empty() || t.prices.len() > MAX_CURRENCIES {
+        return invalid(format!("tier {id}: 1 to {MAX_CURRENCIES} currencies"));
     }
     if !t.prices.contains_key(currency) {
         return invalid(format!("tier {id}: no price in {currency}"));
     }
-    let range = MIN_PRICE_CENTS..=MAX_PRICE_CENTS;
     for (cur, p) in &t.prices {
         if !ladder::currency_ok(cur) {
             return invalid(format!("tier {id}: {cur:?} is not a currency"));
         }
+        let Some((min, max)) = range_of(cur, currency, rates) else {
+            return invalid(format!("tier {id}: the {cur} prices name no frozen rate"));
+        };
+        let range = min..=max;
         if !range.contains(&p.year_cents) {
             return invalid(format!("tier {id}: the yearly price is out of range"));
         }
@@ -313,7 +378,62 @@ pub fn canonical(l: &Ladder) -> Vec<u8> {
             m = m.text(cur).int(p.month_cents).int(p.year_cents);
         }
     }
+    // a ladder without frozen rates keeps the bytes it was always signed with
+    if !l.rates.is_empty() {
+        m = m.int(l.rates.len() as i64);
+        for (cur, r) in &l.rates {
+            m = m.text(cur).int(r.per_eur_micro).text(&r.date).text(&r.source);
+        }
+    }
     m.bytes()
+}
+
+/// `l` (a euro ladder) priced in `currencies` too: each tier's euro row converted with `conv`
+/// and rounded to the currency's price point, each currency's rate recorded. Every row comes
+/// from the euro row, so freezing again never compounds a rounding; a currency not named loses
+/// its row. A month of a yearly-only tier stays 0.
+pub fn freeze_currencies(l: &Ladder, conv: &CurrencyConverter, currencies: &[String]) -> Result<Ladder, PriceError> {
+    if l.currency != "EUR" {
+        return invalid("only a ladder in euros is frozen into other currencies");
+    }
+    let mut out = l.clone();
+    out.rates = BTreeMap::new();
+    for t in out.tiers.iter_mut() {
+        t.prices.retain(|cur, _| *cur == l.currency);
+    }
+    for cur in currencies.iter().filter(|c| **c != l.currency) {
+        let rate = conv
+            .rate(cur)
+            .ok_or_else(|| PriceError::Invalid(format!("no exchange rate for {cur}")))?;
+        for t in out.tiers.iter_mut() {
+            let Some(base) = t.prices.get(&l.currency).cloned() else {
+                return invalid(format!("tier {}: no price in {}", t.id, l.currency));
+            };
+            let point = |cents: i64| -> Result<i64, PriceError> {
+                if cents == 0 {
+                    return Ok(0);
+                }
+                conv.price_point(&Amount::new(&l.currency, cents), cur)
+                    .map(|a| a.minor)
+                    .map_err(|e| PriceError::Invalid(e.to_string()))
+            };
+            let frozen = TierPrice {
+                month_cents: point(base.month_cents)?,
+                year_cents: point(base.year_cents)?,
+            };
+            t.prices.insert(cur.clone(), frozen);
+        }
+        out.rates.insert(
+            cur.clone(),
+            FrozenRate {
+                per_eur_micro: rate.per_eur_micro,
+                date: rate.date.clone(),
+                source: rate.source.clone(),
+            },
+        );
+    }
+    out.validate()?;
+    Ok(out)
 }
 
 /// Hex BLAKE3 of a ladder's canonical bytes.
@@ -1152,6 +1272,7 @@ fn draft(name: &str, tiers: Vec<LadderTier>, note: &str) -> Ladder {
         growth_alert_permille: 700,
         fill_alert_permille: 500,
         note: note.to_string(),
+        rates: BTreeMap::new(),
     }
 }
 
