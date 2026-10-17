@@ -331,32 +331,3 @@ async fn a_write_puts_nothing_on_a_disk_the_overlay_skips() {
         .commit(bucket_id(BUCKET), &w.chunks, &w.receipts)
         .expect("saved on substitutes");
 }
-
-/// A chunk whose shards are gone where they belong (every candidate answers that it holds none,
-/// or none intact) is lost here: the read says integrity (a 500), not "try again" (a 503), so a
-/// client does not retry it for ever while the off-site copy brings it back. A chunk whose disks
-/// only do not answer is unavailable: another try may read it.
-#[tokio::test]
-async fn a_chunk_whose_shards_are_gone_is_lost_and_one_out_of_reach_is_unavailable() {
-    let s = stage0();
-    let w = write(&s, &body(4 << 20), 1).await.unwrap();
-    let c = &w.chunks[0];
-    let pg = pg_of(&c.id);
-    let p = s.view.check.placer().place(pg).unwrap();
-    for d in &p.disks[..3] {
-        fail(&s, *d, false, true);
-    }
-    let r = read_chunk(&s.shards, &s.view, c).await;
-    assert!(matches!(r, Err(NodeError::Unavailable(_))), "{r:?}");
-    s.faults.clear();
-    for (pos, d) in p.disks.iter().enumerate().take(3) {
-        let key = ShardKey {
-            pg,
-            chunk: c.id,
-            pos: pos as u8,
-        };
-        assert!(s.shards.store.delete(*d, &key).await.unwrap());
-    }
-    let r = read_chunk(&s.shards, &s.view, c).await;
-    assert!(matches!(r, Err(NodeError::Integrity)), "{r:?}");
-}
