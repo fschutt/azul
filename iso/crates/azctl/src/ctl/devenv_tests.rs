@@ -652,14 +652,26 @@ fn the_dev_token_server_sells_through_the_payment_sandbox() {
     let mut dev = env();
     dev.pay_sandbox = Some("http://127.0.0.1:8784".into());
     let args = args_of(&crate::ctl::dev::token_command(Path::new("/tmp/dev"), &dev));
-    assert_eq!(every(&args, "--provider"), ["fake-stripe:test", "fake-gocardless:test"]);
+    assert_eq!(
+        every(&args, "--provider"),
+        ["fake-stripe:test", "fake-gocardless:test", "fake-dlocal:test", "fake-ebanx:test"]
+    );
     let apis = every(&args, "--provider-api");
     assert!(apis.contains(&"fake-stripe=http://127.0.0.1:8784/stripe".to_string()), "{apis:?}");
     assert!(apis.contains(&"fake-gocardless=http://127.0.0.1:8784/gocardless".to_string()), "{apis:?}");
+    assert!(apis.contains(&"fake-dlocal=http://127.0.0.1:8784/dlocal".to_string()), "{apis:?}");
+    assert!(apis.contains(&"fake-ebanx=http://127.0.0.1:8784/ebanx".to_string()), "{apis:?}");
     let has = |flag: &str, prefix: &str| every(&args, flag).iter().any(|v| v.starts_with(prefix));
     assert!(has("--provider-secret", "fake-stripe=sk_test_") && has("--provider-secret", "fake-gocardless=sandbox_"));
     assert!(has("--provider-webhook-secret", "fake-stripe=whsec_") && has("--provider-webhook-secret", "fake-gocardless="));
     assert!(has("--provider-public", "fake-stripe=pk_test_"));
+    // dLocal signs with its login and sends its trans key; both sell the methods the sandbox has
+    // documented test data for, which a provider by contract needs named
+    assert!(has("--provider-login", "fake-dlocal=") && has("--provider-trans-key", "fake-dlocal="));
+    assert!(has("--provider-secret", "fake-ebanx=") && has("--provider-webhook-secret", "fake-ebanx="));
+    let methods = every(&args, "--provider-methods");
+    assert!(methods.contains(&"fake-dlocal=pix,boleto,oxxo".to_string()), "{methods:?}");
+    assert!(methods.contains(&"fake-ebanx=pix,boleto,oxxo".to_string()), "{methods:?}");
     // the return pages are the token server's own in the local stack
     assert_eq!(every(&args, "--pay-base-url"), ["http://127.0.0.1:8081"]);
     // without a sandbox: the v1 checkout only
