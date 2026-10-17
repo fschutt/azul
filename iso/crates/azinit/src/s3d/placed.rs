@@ -979,6 +979,8 @@ pub async fn care_loop(node: Arc<Node>) {
             }
         }
         let sm = node.sm.clone();
+        let _ = tokio::task::spawn_blocking(move || sm.heal_snapshots()).await;
+        let sm = node.sm.clone();
         let checked = tokio::task::spawn_blocking(move || sm.quick_check()).await;
         match checked {
             Ok(Ok(problems)) if problems.is_empty() => {}

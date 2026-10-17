@@ -1275,6 +1275,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     if let Some(note) = meta::sm::replay_restores(&opened, log.purged_index()) {
         crate::event!(log::Level::Warn, "meta_restored", "{note}");
     }
+    // a snapshot damaged or lost on one device comes back from the other's copy
+    sm.heal_snapshots();
     let raft = RaftNode::start(
         node_id,
         RaftNode::config(a.fast_raft),

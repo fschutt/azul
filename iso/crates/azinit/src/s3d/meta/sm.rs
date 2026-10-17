@@ -330,10 +330,76 @@ impl StateMachine {
             .map(|(_, v)| v)
     }
 
-    /// Brings a snapshot damaged or lost on one device back from the other device's copy.
-    /// Not built yet: nothing comes back.
+    /// Brings a snapshot damaged or lost on one device back from the other device's copy: each
+    /// snapshot the SSD's or the mirror's info files name whose file is gone or no longer matches
+    /// its hash is reported (`meta_corrupt`) and copied from the other device when that one's
+    /// copy still matches (synced, then renamed into place), with a `meta_restored` event.
+    /// Without a good copy it stays refused until the next snapshot replaces it. Runs at start
+    /// and every hour. Returns what came back, a sentence each.
     pub fn heal_snapshots(&self) -> Vec<String> {
-        Vec::new()
+        let Some(mirror) = self.snap_mirror.as_deref() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (to, from) in [
+            (self.snap_dir.as_path(), mirror),
+            (mirror, self.snap_dir.as_path()),
+        ] {
+            for name in [CURRENT, PREVIOUS] {
+                let Some(info) = read_info(&to.join(name)) else {
+                    continue;
+                };
+                let Some(want) = info.blake3.clone() else {
+                    continue;
+                };
+                let target = to.join(&info.file);
+                let state = match file_blake3(&target) {
+                    Ok(got) if got == want => continue,
+                    Ok(_) => "damaged",
+                    Err(_) => "missing",
+                };
+                // damage to a copy is found and said, whether or not it comes back: the device
+                // under it may be failing
+                crate::event!(
+                    log::Level::Error,
+                    "meta_corrupt",
+                    "snapshot {} in {} is {state}",
+                    info.file,
+                    to.display()
+                );
+                let source = from.join(&info.file);
+                if file_blake3(&source).ok().as_deref() != Some(want.as_str()) {
+                    continue;
+                }
+                let copied = (|| -> std::io::Result<()> {
+                    let tmp = to.join("healing-copy.db");
+                    std::fs::copy(&source, &tmp)?;
+                    std::fs::File::open(&tmp)?.sync_all()?;
+                    std::fs::rename(&tmp, &target)
+                })();
+                match copied {
+                    Ok(()) => {
+                        let what = format!(
+                            "snapshot {} in {} was {state}; restored from the copy in {}",
+                            info.file,
+                            to.display(),
+                            from.display()
+                        );
+                        crate::event!(log::Level::Warn, "meta_restored", "{what}");
+                        out.push(what);
+                    }
+                    Err(e) => crate::event!(
+                        log::Level::Error,
+                        "meta_corrupt",
+                        "snapshot {} in {} is {state} and its good copy in {} could not be put back: {e}",
+                        info.file,
+                        to.display(),
+                        from.display()
+                    ),
+                }
+            }
+        }
+        out
     }
 
     /// The current snapshot's last log index as its info file records it (no hashing).
