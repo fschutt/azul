@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use azlin_proto::args;
 use azlin_proto::control::rows;
-use azlin_proto::inventory::{admit, BurnInRecord, DiskRole, Inventory, Verdict};
+use azlin_proto::inventory::{BurnInRecord, DiskRole, Inventory, Verdict};
 use azlin_proto::master::{GenerationRow, Trust};
 use azlin_proto::placement::diff::{self, Plan};
 use azlin_proto::placement::gate::{self, Evidence, Stopped};
@@ -369,7 +369,7 @@ pub fn confirm_server(
             out.known.push(d.tag.clone());
             continue;
         }
-        match admit(d, !inv.disks_are_hardware()) {
+        match inv.admit_disk(d) {
             Verdict::Refuse { why } => {
                 let r = RefusedDisk {
                     server,

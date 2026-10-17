@@ -1154,10 +1154,6 @@ pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
 /// (named here); the stack lists them pending instead of failing them.
 const BEYOND_THE_STACK: &[(&str, &str)] = &[
     (
-        "smr-disk-refused",
-        "real disks: admission judges no directory and no virtual disk as media (the SMR rules' unit tests: azlin-proto inventory, admission)",
-    ),
-    (
         "drain-on-latency",
         "a day of a server's read times: 144 looks of 10 minutes in a row (the latency rule's unit tests: azlin-proto disklife::monitor; the VM throttle drill shows a slow disk served)",
     ),

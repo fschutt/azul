@@ -99,7 +99,8 @@ pub struct InvDisk {
     /// `/sys/block/<d>/queue/zoned`: `none`, `host-aware` or `host-managed`.
     #[serde(default)]
     pub zoned: String,
-    /// `sata`, `sas`, `nvme`, `virtio`, `dir` (process mode).
+    /// `sata`, `sas`, `nvme`, `virtio`, `dir` (process mode; `sata` for a directory a test made
+    /// stand in for a disk).
     #[serde(default)]
     pub transport: String,
     /// The device is a RAID controller's virtual disk, not the disk itself.
@@ -174,9 +175,10 @@ impl Inventory {
     }
 
     /// Admission of one of this node's data disks, as `server confirm` and the configuration
-    /// check judge it.
+    /// check judge it: a local VM's virtual disks are admitted, a process-mode directory too
+    /// unless a test made it stand in for a disk (then it reports that disk and is judged so).
     pub fn admit_disk(&self, d: &InvDisk) -> Verdict {
-        admit(d, !self.disks_are_hardware())
+        admit(d, self.virtual_disks)
     }
 
     pub fn data_disks(&self) -> impl Iterator<Item = &InvDisk> {
@@ -391,11 +393,12 @@ pub enum Verdict {
     },
 }
 
-/// Admission of one data disk. Disks that are no hardware (process mode's directories, a local
-/// VM's virtual disks: [`Inventory::disks_are_hardware`]) are admitted at full weight.
-pub fn admit(d: &InvDisk, not_hardware: bool) -> Verdict {
+/// Admission of one data disk. A local VM's virtual disks (`virtual_disks`: what QEMU reports
+/// says nothing about media) and process mode's directories (transport `dir`) are admitted at
+/// full weight.
+pub fn admit(d: &InvDisk, virtual_disks: bool) -> Verdict {
     let refuse = |why: String| Verdict::Refuse { why };
-    if not_hardware || d.transport == "dir" {
+    if virtual_disks || d.transport == "dir" {
         return Verdict::Admit { weight_milli: 1000 };
     }
     if let Verdict::Refuse { why } = admit_model(d) {

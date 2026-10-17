@@ -230,7 +230,9 @@ pub(crate) fn data_disk(
                 .map(|i| i.zoned.clone())
                 .filter(|z| !z.is_empty())
                 .unwrap_or_else(|| "none".into()),
-            transport: "dir".into(),
+            // with a test's identity the directory stands in for a SATA disk of that model, and
+            // admission judges it so; without one it is a directory
+            transport: if identity.is_some() { "sata" } else { "dir" }.into(),
             raid_virtual: false,
             trim: identity.as_ref().map(|i| i.trim),
             smart: fake.map(|h| h.smart).filter(|s| s.readable),

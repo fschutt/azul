@@ -728,7 +728,7 @@ async fn burnin_data_disk(
         live: live_bytes(node, &d, map).await,
         confirmed: confirmed(req, &d),
         running: node.burnins.running(&d.label),
-        admission: admit_on_node(&d.inv, health.as_ref(), node.burnins.process_mode()),
+        admission: admit_on_node(&d.inv, health.as_ref(), super::health::virtual_disks()),
     };
     may_start(&facts).map_err(|r| (409, r.to_string()))?;
     let n = node.clone();
