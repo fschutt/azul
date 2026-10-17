@@ -6,7 +6,7 @@
 use azul_pay_methods::Amount;
 
 use crate::providers::{
-    keys_from_env, ladder_method, offers, MethodOffer, Mode, OfferCtx, ProviderOffer, Providers, Secrets,
+    keys_from_env, ladder_method, offers, ordered, MethodOffer, Mode, OfferCtx, ProviderOffer, Providers, Secrets,
     SurfaceKind,
 };
 
@@ -147,7 +147,7 @@ fn a_method_above_the_fee_ceiling_waits_for_a_bigger_price() {
 #[test]
 fn logins_open_in_the_browser_only() {
     let o = offers(&both(), &yearly());
-    for id in ["paypal", "klarna", "amazon_pay"] {
+    for id in ["paypal", "klarna"] {
         let m = method(&o, "stripe", id).unwrap_or_else(|| panic!("{id}: {o:?}"));
         assert_eq!(m.surfaces, vec![SurfaceKind::Browser], "{id}");
     }
@@ -268,4 +268,45 @@ fn the_offer_names_each_method_s_flow_and_how_it_is_shown() {
     for key in ["flow", "handoff", "rank", "provider_type", "fee_level", "preferred", "settles", "recurring"] {
         assert!(!first[key].is_null(), "{key} missing: {first}");
     }
+}
+
+#[test]
+fn a_method_its_country_does_not_list_is_not_offered_there() {
+    // both serve Germany and are routed through Stripe, but German payers are not offered them
+    let o = offers(&both(), &yearly());
+    for id in ["amazon_pay", "revolut_pay", "link"] {
+        assert!(method(&o, "stripe", id).is_none(), "{id}: {o:?}");
+    }
+    let us = offers(&both(), &OfferCtx { country: "US", ..yearly() });
+    assert!(method(&us, "stripe", "amazon_pay").is_some(), "the US list has it: {us:?}");
+}
+
+#[test]
+fn the_methods_come_once_each_in_the_country_s_order_through_their_cheapest_provider() {
+    let o = offers(&both(), &yearly());
+    let order: Vec<(String, &str)> = ordered(&o).into_iter().map(|(m, p)| (m.method.clone(), p)).collect();
+    let methods: Vec<&str> = order.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods[..3], ["paypal", "sepa_debit", "card"], "{order:?}");
+    // 59.99 a year: SEPA through Stripe costs 0.35, through GoCardless 0.80
+    assert_eq!(order[1].1, "stripe");
+    let monthly = OfferCtx { months: 1, recurring: true, price: Some(eur(149)), ..yearly() };
+    let o = offers(&both(), &monthly);
+    let order = ordered(&o);
+    let sepa = order.iter().find(|(m, _)| m.method == "sepa_debit").expect("SEPA");
+    assert_eq!(sepa.1, "gocardless", "1.49 a month: GoCardless 0.21 against Stripe 0.35");
+    let mut seen = std::collections::BTreeSet::new();
+    assert!(order.iter().all(|(m, _)| seen.insert(m.method.clone())), "each method once");
+}
+
+#[test]
+fn an_offer_says_what_personal_data_the_method_needs_and_what_the_app_must_ask() {
+    let o = offers(&both(), &yearly());
+    let gc = method(&o, "gocardless", "sepa_debit").expect("SEPA");
+    assert_eq!(gc.needs_identity, ["name", "email", "address"], "GoCardless's mandate page asks them");
+    assert!(gc.identity_in_app.is_empty(), "the app asks nothing: the provider's page does");
+    let card = method(&o, "stripe", "card").expect("card");
+    assert!(card.needs_identity.is_empty() && card.identity_in_app.is_empty());
+    let json = of(&o, "gocardless").expect("gocardless").to_json();
+    assert_eq!(json["methods"][0]["needs_identity"], serde_json::json!(["name", "email", "address"]));
+    assert_eq!(json["methods"][0]["identity_in_app"], serde_json::json!([]));
 }

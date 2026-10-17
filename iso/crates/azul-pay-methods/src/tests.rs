@@ -6,7 +6,7 @@ use crate::*;
 /// The smallest registry that keeps every rule: one provider, a card and a bank login, a default
 /// country. Each test breaks it in one place.
 const TINY: &str = r#"
-format = 1
+format = 2
 read_on = "2026-10-17"
 
 [[provider]]
@@ -70,6 +70,7 @@ test_inputs = [
 sources = ["https://pay.example/docs"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "bank"
@@ -100,6 +101,7 @@ test_inputs = []
 sources = ["https://pay.example/docs"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[country]]
 code = "*"
@@ -107,7 +109,7 @@ name = "Any other country"
 currency = ""
 mix = {}
 mix_year = 0
-popular = ["card"]
+prefer = ["card"]
 sources = []
 
 [[country]]
@@ -116,7 +118,7 @@ name = "Netherlands"
 currency = "EUR"
 mix = { wallets = 11, a2a = 67, bnpl = 10, crypto = 0, credit = 8, debit = 3, cash = 2 }
 mix_year = 2024
-popular = ["bank", "card"]
+prefer = ["bank", "card"]
 sources = ["https://example.org/report"]
 "#;
 
@@ -228,7 +230,7 @@ fn a_method_nobody_carries_is_refused() {
 
 #[test]
 fn a_country_order_naming_an_unknown_method_is_refused() {
-    refused(&tiny_with(r#"popular = ["bank", "card"]"#, r#"popular = ["bank", "cheque"]"#), "unknown method");
+    refused(&tiny_with(r#"prefer = ["bank", "card"]"#, r#"prefer = ["bank", "cheque"]"#), "unknown method");
 }
 
 #[test]
@@ -338,13 +340,71 @@ fn people_see_their_own_favourite_first() {
 }
 
 #[test]
-fn a_method_of_the_country_that_is_not_among_its_favourites_comes_after_them() {
+fn a_country_is_offered_exactly_its_own_list_in_its_order() {
     let r = builtin();
-    let ids: Vec<String> = r.methods_for("PL").iter().map(|m| m.id.clone()).collect();
-    let at = |id: &str| ids.iter().position(|x| x == id);
-    assert!(at("blik").is_some() && at("revolut_pay").is_some());
-    assert!(at("blik") < at("revolut_pay"));
-    assert!(at("ideal").is_none(), "iDEAL is for Dutch payers");
+    let ids: Vec<&str> = r.methods_for("PL").iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["blik", "p24", "card", "paypal", "apple_pay", "google_pay"]);
+    // Revolut Pay serves Poland too, but Polish payers do not use it enough to be offered it
+    assert!(r.method("revolut_pay").is_some_and(|m| m.serves("PL")));
+    assert!(!ids.contains(&"revolut_pay"));
+}
+
+#[test]
+fn a_country_without_its_own_entry_gets_the_default_list_and_nothing_more() {
+    let r = builtin();
+    let ids: Vec<&str> = r.methods_for("UY").iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["card", "paypal", "apple_pay", "google_pay"]);
+}
+
+#[test]
+fn every_euro_area_country_can_pay_by_sepa_direct_debit() {
+    let r = builtin();
+    let euro = [
+        "AT", "BE", "BG", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "HR", "IE", "IT", "LT", "LU", "LV", "MT", "NL",
+        "PT", "SI", "SK",
+    ];
+    for c in euro {
+        let ids: Vec<&str> = r.methods_for(c).iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&"sepa_debit"), "{c}: {ids:?}");
+        assert_eq!(r.country(c).map(|x| x.currency.as_str()), Some("EUR"), "{c}");
+    }
+}
+
+#[test]
+fn a_table_in_the_older_format_is_refused_rather_than_misread() {
+    // format 1 meant "favourites first, every other method after them"
+    refused(&tiny_with("format = 2", "format = 1"), "format");
+}
+
+#[test]
+fn a_route_says_which_personal_data_its_provider_needs_and_who_collects_it() {
+    let r = builtin();
+    // dLocal's API wants the payer's name, email and national id in the merchant's request
+    let dlocal = route(&r, "pix", "dlocal");
+    assert_eq!(dlocal.request_data, [PayerData::Name, PayerData::Email, PayerData::NationalId]);
+    assert_eq!(dlocal.needs_identity(), [PayerData::Name, PayerData::Email, PayerData::NationalId]);
+    // EBANX's payment page wants the name and email in the request and asks the rest itself
+    let ebanx = route(&r, "pix", "ebanx");
+    assert_eq!(ebanx.request_data, [PayerData::Name, PayerData::Email]);
+    assert!(ebanx.payer_data.contains(&PayerData::TaxId), "the page asks the CPF");
+    assert!(ebanx.needs_identity().contains(&PayerData::TaxId));
+    // GoCardless's own pages ask the account holder: nothing passes through the merchant
+    let gc = route(&r, "sepa_debit", "gocardless");
+    assert!(gc.request_data.is_empty());
+    assert!(gc.needs_identity().contains(&PayerData::Name));
+    // a card on Stripe needs no identity at all
+    assert!(route(&r, "card", "stripe").needs_identity().is_empty());
+    // KOMOJU's hosted page asks for what Konbini needs itself
+    assert!(route(&r, "konbini", "komoju").request_data.is_empty());
+}
+
+#[test]
+fn identity_needs_come_out_once_each_in_a_fixed_order() {
+    let r = Registry::parse(TINY).expect("tiny");
+    let bank = route(&r, "bank", "p");
+    assert_eq!(bank.needs_identity(), [PayerData::Name, PayerData::Email]);
+    let twice = tiny_with(r#"request_data = ["name", "email"]"#, r#"request_data = ["email", "name", "email"]"#);
+    refused(&twice, "request_data");
 }
 
 #[test]

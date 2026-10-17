@@ -198,6 +198,16 @@ fn the_options_are_404_without_providers_and_list_each_provider_s_methods_with_t
         .collect();
     assert_eq!(methods[..3], ["paypal", "sepa_debit", "card"], "Germany's own order, from the registry");
     assert_eq!(offers[0]["methods"][0]["surfaces"], json!(["browser"]), "PayPal never in a webview");
+    let order: Vec<(String, String)> = body["order"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|o| (o["method"].as_str().unwrap_or("").to_string(), o["provider"].as_str().unwrap_or("").to_string()))
+        .collect();
+    let first: Vec<(&str, &str)> = order.iter().take(3).map(|(m, p)| (m.as_str(), p.as_str())).collect();
+    assert_eq!(first, [("paypal", "stripe"), ("sepa_debit", "stripe"), ("card", "stripe")], "{body}");
+    assert!(!order.iter().any(|(m, _)| m == "amazon_pay"), "not on Germany's list: {body}");
     assert_eq!(offers[1]["methods"][0]["settles"], "days");
     assert_eq!(body["price"]["amount_cents"], 5999, "{body}");
     assert_eq!(body["price"]["vat_rate_permille"], 190);
@@ -248,6 +258,9 @@ fn a_provider_checkout_is_refused_without_consent_and_outside_what_is_offered() 
         (json!({"provider": "adyen", "method": "card"}), "bad_provider"),
         (json!({"provider": "stripe", "method": "paypal", "surface": "fields"}), "surface_unavailable"),
         (json!({"provider": "gocardless", "method": "sepa_debit", "vat_country": "US"}), "bad_method"),
+        // the declared country of residence (the VAT evidence's) decides, not the provisional VAT country
+        (json!({"provider": "gocardless", "method": "sepa_debit", "country": "US"}), "bad_method"),
+        (json!({"provider": "stripe", "method": "amazon_pay"}), "bad_method"),
         (json!({"provider": "gocardless", "method": "card"}), "bad_method"),
         (json!({"provider": "stripe", "method": "card", "recurring": true, "months": 12}), "bad_months"),
     ];
