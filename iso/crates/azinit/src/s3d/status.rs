@@ -991,10 +991,15 @@ fn reported(node: &Node) -> Reported {
 }
 
 /// Whether the next heartbeat goes out now: `waited` after the last one, which reported `sent`,
-/// the node now being `now`.
-fn heartbeat_due(waited: Duration, interval: Duration, sent: Option<Reported>, now: Reported) -> bool {
-    let _ = (sent, now);
-    waited >= interval
+/// the node now being `now`. Every interval, and at once when what `azctl status` and `map
+/// progress` show of the node changed since the last report.
+fn heartbeat_due(
+    waited: Duration,
+    interval: Duration,
+    sent: Option<Reported>,
+    now: Reported,
+) -> bool {
+    waited >= interval || sent.is_some_and(|s| s != now)
 }
 
 pub async fn heartbeat_loop(node: Arc<Node>) {
@@ -1013,9 +1018,15 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     // the first report goes out as soon as the control plane answers, not an interval after the
     // start: until a node's first heartbeat, `azctl status` shows it down ("heartbeat never")
     let mut wait = Duration::ZERO;
+    // what the last report that reached Turso showed of the node
+    let mut sent: Option<Reported> = None;
     loop {
-        tokio::time::sleep(wait).await;
+        let since = tokio::time::Instant::now();
+        while !heartbeat_due(since.elapsed(), wait, sent, reported(&node)) {
+            tokio::time::sleep(Duration::from_secs(1).min(wait)).await;
+        }
         wait = interval;
+        let shows = reported(&node);
         let m = node.raft.metrics();
         let role = role_of(&m);
         if role != last_role {
@@ -1144,6 +1155,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             }
         } else {
             failing_since = None;
+            sent = Some(shows);
             // The token's end goes in a statement of its own, so on a database without the
             // column the heartbeat above still goes through whole.
             if let Some(until) = token_until(client.token().as_deref()) {
@@ -1449,8 +1461,18 @@ mod tests {
             role: "leader",
             map_epoch: Some(1),
         };
-        assert!(!heartbeat_due(Duration::from_secs(2), i, Some(starting), starting));
-        assert!(heartbeat_due(Duration::from_secs(2), i, Some(starting), serving));
+        assert!(!heartbeat_due(
+            Duration::from_secs(2),
+            i,
+            Some(starting),
+            starting
+        ));
+        assert!(heartbeat_due(
+            Duration::from_secs(2),
+            i,
+            Some(starting),
+            serving
+        ));
         assert!(heartbeat_due(i, i, Some(serving), serving));
     }
 
