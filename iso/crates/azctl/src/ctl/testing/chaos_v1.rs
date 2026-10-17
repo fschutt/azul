@@ -3247,11 +3247,12 @@ async fn small_disks(r: &Run<'_>, suite: &mut Suite, bytes: u64) {
                     .map_err(|e| format!("{}: {e}", file.display()))?;
                 r.stop().await?;
                 r.start()?;
-                if super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
-                    Ok("restarted".to_string())
-                } else {
-                    Err("not healthy after 120 s".to_string())
+                if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
+                    return Err("not healthy after 120 s".to_string());
                 }
+                // healthy is not yet routed: the balancer takes the node back on its next
+                // health pass, and a write before it meets a closed connection
+                r.routed(Duration::from_secs(30)).await
             },
         )
         .await;
