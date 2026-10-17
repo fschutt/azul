@@ -1348,8 +1348,9 @@ pub struct EventQueue {
     dropped: u64,
     /// Failed sends of the current batch. After [`EVENT_SEND_TRIES`] the batch is dropped.
     failures: u32,
-    /// How many queued events the last batch held, so `sent` and `failed` know what to remove.
-    last_batch: usize,
+    /// Where the last batch's events stand in the queue, so `sent` and `failed` know what to
+    /// remove.
+    last_picks: Vec<usize>,
 }
 
 impl EventQueue {
@@ -1372,8 +1373,15 @@ impl EventQueue {
             return;
         }
         if self.items.len() >= EVENT_QUEUE_MAX {
-            self.items.pop_front();
-            self.dropped = self.dropped.saturating_add(1);
+            // the oldest warning goes first: an error is what the watcher pages on
+            let at = self
+                .items
+                .iter()
+                .position(|q| q.level != "error")
+                .unwrap_or(0);
+            if self.items.remove(at).is_some() {
+                self.dropped = self.dropped.saturating_add(1);
+            }
         }
         self.items.push_back(QueuedEvent {
             level: e.level.to_string().to_lowercase(),
@@ -1384,10 +1392,23 @@ impl EventQueue {
         });
     }
 
-    /// The next `budget` events, and one that says how many were dropped since the last send.
+    /// The next `budget` events, the errors first (each kind oldest first), and one that says how
+    /// many were dropped since the last send.
     pub fn batch(&mut self, budget: usize) -> Vec<QueuedEvent> {
-        let mut v: Vec<QueuedEvent> = self.items.iter().take(budget).cloned().collect();
-        self.last_batch = v.len();
+        let at = |error: bool| {
+            self.items
+                .iter()
+                .enumerate()
+                .filter(move |(_, q)| (q.level == "error") == error)
+                .map(|(i, _)| i)
+        };
+        let picks: Vec<usize> = at(true).chain(at(false)).take(budget).collect();
+        self.last_picks = picks;
+        let mut v: Vec<QueuedEvent> = self
+            .last_picks
+            .iter()
+            .filter_map(|&i| self.items.get(i).cloned())
+            .collect();
         if self.dropped > 0 && budget > 0 {
             v.push(QueuedEvent {
                 level: "warn".into(),
@@ -1405,16 +1426,27 @@ impl EventQueue {
 
     /// How many queued events the last batch held (the dropped summary not counted).
     pub fn last_batch(&self) -> usize {
-        self.last_batch
+        self.last_picks.len()
     }
 
-    /// The first `n` went out.
+    /// The first `n` events of the last batch went out.
     pub fn sent(&mut self, n: usize) {
-        for _ in 0..n.min(self.items.len()) {
-            self.items.pop_front();
-        }
+        self.remove_picked(n);
         self.dropped = 0;
         self.failures = 0;
+    }
+
+    /// Takes the first `n` events of the last batch out of the queue.
+    fn remove_picked(&mut self, n: usize) {
+        let mut gone: Vec<usize> = self.last_picks.iter().take(n).copied().collect();
+        // from the back, so each index still names its event
+        gone.sort_unstable_by(|a, b| b.cmp(a));
+        for i in gone {
+            if self.items.remove(i).is_none() {
+                break;
+            }
+        }
+        self.last_picks.clear();
     }
 
     /// The last batch did not go out; `true` when it was dropped after [`EVENT_SEND_TRIES`].
@@ -1423,10 +1455,8 @@ impl EventQueue {
         if self.failures < EVENT_SEND_TRIES {
             return false;
         }
-        let n = self.last_batch.min(self.items.len());
-        for _ in 0..n {
-            self.items.pop_front();
-        }
+        let n = self.last_picks.len();
+        self.remove_picked(n);
         self.dropped = self.dropped.saturating_add(n as u64);
         self.failures = 0;
         true
