@@ -3629,8 +3629,12 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                 .run(
                     "its reallocated sectors climb while burn-in runs; burn-in fails on SMART",
                     || async {
-                        // the counter climbs every half second until the run ends, so the reading
-                        // before the run and the one after it differ whatever the run's length
+                        // the counter climbs every half second until the run ends; the disk
+                        // answers each I/O 25 ms late meanwhile, so the bounded process-mode pass
+                        // (64 MiB, over a hundred I/Os) outlasts several climbs and the reading
+                        // before the run differs from the one after it (on a fast disk the whole
+                        // pass took less than one climb)
+                        sv::disk_fault(&r.node, label, json!({"slow_io_ms": 25})).await?;
                         let climbing = dir.clone();
                         let climber = tokio::spawn(async move {
                             for n in 1u64..=7200 {
@@ -3643,6 +3647,7 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                         });
                         let outcome = burnin(r, label).await;
                         climber.abort();
+                        sv::disk_fault(&r.node, label, json!({})).await?;
                         match outcome {
                             Ok(d) if d["result"] == "failed" => {
                                 let why = d["reason"].to_string();
