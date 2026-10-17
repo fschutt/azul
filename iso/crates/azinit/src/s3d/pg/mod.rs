@@ -679,6 +679,7 @@ impl PgEngine {
             settled,
             disks,
             in_flight: counted.in_flight,
+            settled_epoch: None,
         };
         report.groups = groups;
         report

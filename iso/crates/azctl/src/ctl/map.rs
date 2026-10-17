@@ -1041,6 +1041,14 @@ pub async fn publish(ctl: &Ctl, row: &MapRow) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The published epochs not every live node has settled under yet: those above the lowest epoch
+/// the nodes report settled (`settled`: each node's, none for one that never settled). Not
+/// judged yet: none.
+pub fn unsettled_epochs(published: &[u64], settled: &[Option<u64>]) -> Vec<u64> {
+    let _ = (published, settled);
+    Vec::new()
+}
+
 /// `map apply`: the plan, then (with --yes) the signature and the insert.
 pub async fn apply(
     ctl: &Ctl,

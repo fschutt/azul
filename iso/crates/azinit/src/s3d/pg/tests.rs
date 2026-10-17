@@ -800,3 +800,18 @@ async fn the_engine_reports_the_bytes_it_moved() {
     assert_eq!(healed(&r, c.pg).rebuilt, 1);
     assert_eq!(s.engine.health().bytes_moved, c.shards[1].len() as u64);
 }
+
+/// The engine reports the newest epoch under which it settled, which `azctl map apply` counts
+/// unsettled epochs from: none before, the map's epoch once a pass found every group in place.
+#[tokio::test]
+async fn a_pass_that_settles_reports_the_epoch_it_settled_under() {
+    let s = Stage0::new();
+    let c = chunk(97);
+    write(&s, &c, &[4]).await;
+    let r = s.pass(NOW).await;
+    assert_eq!(healed(&r, c.pg).rebuilt, 1);
+    assert_eq!(s.engine.health().settled_epoch, None, "work was left");
+    s.pass(NOW + 30).await;
+    assert!(s.engine.health().settled);
+    assert_eq!(s.engine.health().settled_epoch, Some(s.map.epoch));
+}

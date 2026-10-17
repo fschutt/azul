@@ -405,3 +405,32 @@ fn every_disk_that_stays_in_burn_in_is_named_with_why() {
     );
     assert!(notes[3].contains("disk 16"), "{}", notes[3]);
 }
+
+/// `map apply` signs no third placement change while two are unsettled (monetization5 §2.2): an
+/// epoch is settled once every live node reported every group in place under it or a later one;
+/// a node that never settled holds every epoch open.
+#[test]
+fn the_epochs_above_the_lowest_settled_one_are_unsettled() {
+    let published = [3, 4, 5];
+    assert_eq!(
+        map::unsettled_epochs(&published, &[Some(5), Some(5)]),
+        Vec::<u64>::new()
+    );
+    assert_eq!(
+        map::unsettled_epochs(&published, &[Some(5), Some(4)]),
+        vec![5]
+    );
+    assert_eq!(
+        map::unsettled_epochs(&published, &[Some(3), Some(5)]),
+        vec![4, 5]
+    );
+    assert_eq!(
+        map::unsettled_epochs(&published, &[None, Some(5)]),
+        vec![3, 4, 5]
+    );
+    assert_eq!(
+        map::unsettled_epochs(&published, &[]),
+        Vec::<u64>::new(),
+        "no node: nothing waits"
+    );
+}
