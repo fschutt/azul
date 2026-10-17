@@ -284,8 +284,10 @@ impl BlockStat {
 /// A process-mode disk's statistics: no `/sys/block` stands behind a directory, so the store's
 /// own count of its reads and the milliseconds they took stand in for the kernel's.
 pub fn store_stat(r: &ReadStats) -> BlockStat {
-    let _ = r;
-    BlockStat::default()
+    BlockStat {
+        reads: r.preads,
+        read_ms: r.read_ms,
+    }
 }
 
 /// The mean time of a read between two looks; None without reads, or when the counters went
@@ -861,7 +863,7 @@ fn read_raw(
     sign_pubkey: &str,
     d: &DataDisk,
     process: bool,
-    store_io: Option<u64>,
+    store_reads: Option<ReadStats>,
 ) -> Raw {
     let health = match HealthFiles::detect().read(&d.dir) {
         Ok(h) => h,
@@ -872,7 +874,7 @@ fn read_raw(
     };
     let sysfs = |f: &str| std::fs::read_to_string(format!("/sys/block/{}/{f}", d.dev)).ok();
     let (stat, vanished) = if process {
-        (None, !d.dir.is_dir())
+        (store_reads.as_ref().map(store_stat), !d.dir.is_dir())
     } else {
         (
             sysfs("stat").and_then(|t| BlockStat::parse(&t)),
@@ -883,7 +885,7 @@ fn read_raw(
         health,
         // the reads the store asked of the disk that failed; the kernel's ioerr_cnt also counts
         // every command the disk refused, the health reader's own pass-through among them
-        io_raw: store_io,
+        io_raw: store_reads.map(|r| r.io_errors),
         stat,
         vanished,
         marker: burnin::marker_refusal(&d.dir, node_id, &d.tag, sign_pubkey),
@@ -1013,15 +1015,16 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             .map(|d| !w.get(&d.label).is_some_and(|x| x.loaded))
             .collect()
     };
-    // each shard disk's failed reads, by label: process mode's I/O error counter
-    let store_io: std::collections::HashMap<String, u64> = node
+    // each shard disk's reads, by label: its failed reads are process mode's I/O error counter,
+    // its reads and their time process mode's block statistics
+    let store_reads: std::collections::HashMap<String, ReadStats> = node
         .shards
         .get()
         .map(|svc| {
             svc.store
                 .stats()
                 .into_iter()
-                .map(|s| (s.label, s.read.io_errors))
+                .map(|s| (s.label, s.read))
                 .collect()
         })
         .unwrap_or_default();
@@ -1035,8 +1038,8 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 } else {
                     HistoryFile::default()
                 };
-                let io = store_io.get(&d.label).copied();
-                (read_raw(node_id, &pk, d, process, io), file)
+                let reads = store_reads.get(&d.label).copied();
+                (read_raw(node_id, &pk, d, process, reads), file)
             })
             .collect::<Vec<_>>()
     })

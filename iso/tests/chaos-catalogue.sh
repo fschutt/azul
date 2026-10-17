@@ -61,8 +61,6 @@ for entry in $names; do
     [ "$code" = 124 ] && result="timed out after ${LIMIT} s"
   fi
   rm -rf "$STATE"
-  # the two scenarios no local stack can show pass as skipped, with what they need in their log
-  grep -q 'skipped: needs' "$OUT/$sc.log" && result="$result (skipped: beyond a local stack)"
   echo "$sc  $(($(date +%s) - start)) s  exit $code  ${result:-no result line}" | tee -a "$OUT/summary.txt"
 done
 echo "$kind share $share of $shares: $failed failed" | tee -a "$OUT/summary.txt"

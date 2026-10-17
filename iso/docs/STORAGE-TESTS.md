@@ -100,8 +100,6 @@ what another one left: `tests/chaos-catalogue.sh <store|block> <share> <shares>`
 summary line per scenario, the exit code the number that did not pass). CI runs it in six shares
 per catalogue side by side: `gh workflow run iso.yml --ref <branch> -f round=chaos` (the round
 alone; `both` adds the regular jobs), optionally `-f chaos_only="power-cut disk-returns"`.
-Named on its own, `drain-on-latency` passes as skipped with what it needs: no local stack shows a
-day of read times (its rule is proven by unit tests), as the full run lists it pending.
 
 
 86 scenarios. **Last results** (process mode, a fresh environment per scenario): 41 passed at the

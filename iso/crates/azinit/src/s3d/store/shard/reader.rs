@@ -141,6 +141,9 @@ struct Counters {
     advised: AtomicU64,
     corrupt: AtomicU64,
     io_errors: AtomicU64,
+    /// Microseconds the successful `pread`s took, counted finer than the milliseconds reported
+    /// so that many short reads add up.
+    read_us: AtomicU64,
 }
 
 /// One read waiting in the queue.
@@ -327,7 +330,7 @@ impl Reader {
             advised: c.advised.load(Ordering::Relaxed),
             corrupt: c.corrupt.load(Ordering::Relaxed),
             io_errors: c.io_errors.load(Ordering::Relaxed),
-            read_ms: 0,
+            read_ms: c.read_us.load(Ordering::Relaxed) / 1000,
             queued: self.queued() as u64,
         }
     }
@@ -537,6 +540,9 @@ fn read_span(shared: &Shared, volume: u32, start: u64, end: u64) -> io::Result<(
     if let Some(e) = shared.faults.read_error(&shared.label) {
         return Err(e);
     }
+    // the time the disk takes, as the kernel counts it: from the request to its bytes (a fault's
+    // latency stands for the disk's own)
+    let started = std::time::Instant::now();
     if let Some(wait) = shared.faults.io_delay(&shared.label) {
         std::thread::sleep(wait);
     }
@@ -572,6 +578,8 @@ fn read_span(shared: &Shared, volume: u32, start: u64, end: u64) -> io::Result<(
     let c = &shared.counters;
     c.preads.fetch_add(1, Ordering::Relaxed);
     c.bytes.fetch_add(n as u64, Ordering::Relaxed);
+    let us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    c.read_us.fetch_add(us, Ordering::Relaxed);
     Ok((Bytes::from(buf).slice(skew..skew + n), base))
 }
 

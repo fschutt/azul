@@ -1144,20 +1144,8 @@ pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
             sc.stage.nodes()
         ));
     }
-    if let Some((_, needs)) = BEYOND_THE_STACK.iter().find(|(n, _)| *n == sc.name) {
-        why.push((*needs).to_string());
-    }
     why.join(", ")
 }
-
-/// Scenarios no local stack can show, with what they need. Their rules are proven by unit tests
-/// (named here); the stack lists them pending instead of failing them.
-const BEYOND_THE_STACK: &[(&str, &str)] = &[
-    (
-        "drain-on-latency",
-        "a day of a server's read times: 144 looks of 10 minutes in a row (the latency rule's unit tests: azlin-proto disklife::monitor; the VM throttle drill shows a slow disk served)",
-    ),
-];
 
 /// The scenarios `--store` runs here, and the pending ones with what they wait for.
 /// Brings a fresh dev stack to stage 0 as an operator would: every directory disk of every node
@@ -1704,16 +1692,6 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         );
         return suite;
     };
-    // named on its own (a catalogue run in shares names each), a scenario no local stack can show
-    // says so as the full run's pending list does, instead of failing on what the stack lacks
-    if let Some((_, needs)) = BEYOND_THE_STACK.iter().find(|(n, _)| *n == sc.name) {
-        suite.add(
-            "a local stack can show the scenario",
-            started,
-            Ok(format!("skipped: needs {needs}")),
-        );
-        return suite;
-    }
     let why = pending(&cx.dev, sc).await;
     if !why.is_empty() {
         suite.add(
@@ -3991,7 +3969,17 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
         .run(
             &format!("the node's disk monitor advises draining {label} for {what}"),
             || async {
-                let deadline = Instant::now() + Duration::from_secs(600);
+                // the latency rule drains after its run of outlier samples in a row: each sample
+                // is the reads between two looks, so each takes a round of reads and a look
+                let budget = match why {
+                    Drain::Latency => {
+                        let run = azlin_proto::disklife::monitor::Limits::default()
+                            .latency_drain_run as u64;
+                        Duration::from_secs(run * 8 + 60)
+                    }
+                    _ => Duration::from_secs(600),
+                };
+                let deadline = Instant::now() + budget;
                 let mut counter = 0u64;
                 loop {
                     if let Drain::Smart(attr) = why {
@@ -3999,6 +3987,19 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
                         counter += 25;
                         write_health(&dir, &health(good_identity(), smart_with(attr, counter)))?;
                         dh::set_fault(&r.node, json!({"smart_report_now": true})).await?;
+                    }
+                    if let Drain::Latency = why {
+                        // reads of the scenario's objects (about half of their chunks have a
+                        // shard on the slow disk, the rest on its siblings), then a look over them
+                        let before = sv::disk_life(&r.node, &label).await.map(|d| d.updated_at);
+                        r.reads_back(&objs).await?;
+                        dh::set_fault(&r.node, json!({"smart_report_now": true})).await?;
+                        let waited = Instant::now();
+                        while sv::disk_life(&r.node, &label).await.map(|d| d.updated_at) == before
+                            && waited.elapsed() < Duration::from_secs(10)
+                        {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
                     }
                     worst = worst.min(worst_now(r).await);
                     let row = sv::disk_life(&r.node, &label).await;
@@ -4012,9 +4013,14 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
                         };
                     }
                     if Instant::now() > deadline {
-                        return Err(format!("no drain advice after 600 s: {verdict:?}"));
+                        return Err(format!(
+                            "no drain advice after {} s: {verdict:?}",
+                            budget.as_secs()
+                        ));
                     }
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    if !matches!(why, Drain::Latency) {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
                 }
             },
         )
