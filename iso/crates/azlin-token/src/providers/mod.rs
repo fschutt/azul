@@ -246,6 +246,38 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
     Ok(out)
 }
 
+/// Whether `host` is `pattern` (`pay.dlocal.com`) or under it (`*.ebanxpay.com`).
+fn host_matches(pattern: &str, host: &str) -> bool {
+    match pattern.strip_prefix("*.") {
+        Some(domain) => host.len() > domain.len() + 1 && host.ends_with(domain) && host[..host.len() - domain.len()].ends_with('.'),
+        None => pattern == host,
+    }
+}
+
+/// A page host setting is a host or `*.domain` (lower-case labels, no scheme, port or path), and a
+/// live provider whose pages the registry does not list has them: its payers would otherwise be
+/// sent wherever its answer says.
+fn page_hosts_ok(registry: &Registry, k: &Secrets, adapter: &dyn ProviderAdapter) -> Result<(), String> {
+    let name = format!("PROVIDER_{}_PAGE_HOSTS", env_name(&k.id));
+    for h in &k.page_hosts {
+        let bare = h.strip_prefix("*.").unwrap_or(h);
+        let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !bare.contains('.') || !bare.split('.').all(label_ok) {
+            return Err(format!("{name}: {h:?} is no host (pay.example.com, or *.example.com for its subdomains)"));
+        }
+    }
+    let listed = adapter
+        .routes_of()
+        .and_then(|id| registry.provider(id))
+        .is_some_and(|r| !r.origins.is_empty());
+    if k.mode == Mode::Live && adapter.local_origin().is_none() && !listed && k.page_hosts.is_empty() {
+        return Err(format!(
+            "{name} is not set: the hosts of the live payment pages, which only a live account confirms (notes/USER-TODO.md)"
+        ));
+    }
+    Ok(())
+}
+
 /// Which implementation a provider id runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -434,6 +466,14 @@ impl Surface {
                         "client_secret": client_secret}),
             Surface::Page { url } => json!({"kind": "page", "url": url}),
             Surface::Browser { url } => json!({"kind": "browser", "url": url}),
+        }
+    }
+
+    /// The provider's page the payer is sent to; none for the fields, which are on our page.
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Surface::Fields { .. } => None,
+            Surface::Page { url } | Surface::Browser { url } => Some(url),
         }
     }
 }
@@ -1037,6 +1077,11 @@ pub trait ProviderAdapter: Shared {
     fn fields_page(&self) -> Option<&str> {
         None
     }
+    /// The hosts its sandbox's payment pages are on, as its documentation names them: a test
+    /// account's pages need no setting. The live ones are configuration ([`Secrets::page_hosts`]).
+    fn sandbox_page_hosts(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// Whether the adapter can make a session for `surface`: the registry says where a method
     /// may be shown, the adapter what it can build.
     fn can_show(&self, surface: SurfaceKind) -> bool {
@@ -1172,6 +1217,7 @@ impl Providers {
         for k in keys {
             let adapter = adapter_for(&k)?;
             activated_ok(&registry, &k, adapter.routes_of())?;
+            page_hosts_ok(&registry, &k, adapter.as_ref())?;
             list.push(Provider { keys: k, adapter });
         }
         Ok(Providers {
@@ -1183,6 +1229,28 @@ impl Providers {
 
     pub fn get(&self, id: &str) -> Option<&Provider> {
         self.list.iter().find(|p| p.keys.id == id)
+    }
+
+    /// Whether `url` is one of `p`'s own payment pages, the only kind handed to the app: a local
+    /// stand-in's loopback page, a host the registry lists for the provider, one of its
+    /// configured page hosts, or (with test keys) one its sandbox documents; over https except
+    /// on loopback.
+    pub fn page_host_ok(&self, p: &Provider, url: &str) -> bool {
+        let authority = host_of(url);
+        let host = authority.split(':').next().unwrap_or(authority).to_ascii_lowercase();
+        if p.adapter.local_origin().is_some_and(|o| o == host) {
+            return url.starts_with("http://") || url.starts_with("https://");
+        }
+        if !url.starts_with("https://") {
+            return false;
+        }
+        let listed = p
+            .adapter
+            .routes_of()
+            .and_then(|id| self.registry.provider(id))
+            .is_some_and(|r| r.origins.iter().any(|o| o.eq_ignore_ascii_case(&host)));
+        let sandbox = p.keys.mode == Mode::Test && p.adapter.sandbox_page_hosts().iter().any(|h| *h == host);
+        listed || sandbox || p.keys.page_hosts.iter().any(|pattern| host_matches(pattern, &host))
     }
 
     pub fn is_empty(&self) -> bool {

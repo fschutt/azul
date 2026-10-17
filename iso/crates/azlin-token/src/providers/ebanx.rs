@@ -212,6 +212,12 @@ impl ProviderAdapter for Ebanx {
         Some("ebanx")
     }
 
+    /// Its sandbox's Payment Page (`https://sandbox.ebanxpay.com/checkout?hash=`); the live one is
+    /// configuration (EBANX's own host or the merchant's custom subdomain).
+    fn sandbox_page_hosts(&self) -> &'static [&'static str] {
+        &["sandbox.ebanxpay.com"]
+    }
+
     fn local_origin(&self) -> Option<String> {
         self.id
             .starts_with("fake-")

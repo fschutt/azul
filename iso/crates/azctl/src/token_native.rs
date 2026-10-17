@@ -216,7 +216,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
             }
             flag @ ("--provider-secret" | "--provider-webhook-secret" | "--provider-public"
             | "--provider-api" | "--provider-fields-page" | "--provider-methods" | "--provider-login"
-            | "--provider-trans-key" | "--provider-timeout") => {
+            | "--provider-trans-key" | "--provider-timeout" | "--provider-page-hosts") => {
                 let v = next()?;
                 let (id, value) = v
                     .split_once('=')
@@ -233,6 +233,8 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                     "--provider-trans-key" => ("TRANS_KEY", true),
                     // seconds one call to the provider may take (default 20)
                     "--provider-timeout" => ("TIMEOUT_SECS", false),
+                    // the hosts of its live payment pages (pay.dlocal.com,*.ebanxpay.com)
+                    "--provider-page-hosts" => ("PAGE_HOSTS", false),
                     _ => ("FIELDS_PAGE", false),
                 };
                 // a secret may be a file, as the other secret switches take it

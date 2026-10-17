@@ -487,6 +487,14 @@ pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice
         Ok(http) => p.adapter.create_session(http, &p.keys, &req).await.map_err(|e| unavailable(p, "a session was not made", &e)),
         Err(e) => Err(e),
     };
+    // a page on a host that is not the provider's own is never handed to the app
+    let made = made.and_then(|s| match s.surface.url() {
+        Some(url) if !svc.providers.page_host_ok(p, url) => {
+            log_err(&format!("{}: a session's page is on a host that is not the provider's", p.keys.id));
+            Err(unavailable(p, "a session was not made", &AdapterError::Answer("a page on an unexpected host".into())))
+        }
+        _ => Ok(s),
+    });
     let s = match made {
         Ok(s) => s,
         Err(e) => {
@@ -561,6 +569,10 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
         }
         Err(e) => return Err(unavailable(p, "another surface was not made", &e)),
     };
+    if s.surface.url().is_some_and(|url| !svc.providers.page_host_ok(p, url)) {
+        log_err(&format!("{}: a session's page is on a host that is not the provider's", p.keys.id));
+        return Err(unavailable(p, "another surface was not made", &AdapterError::Answer("a page on an unexpected host".into())));
+    }
     let sql = "update checkouts set provider_session = ? where id = ?";
     svc.db.execute(sql, args![s.session_id.clone(), id]).await.map_err(db_err)?;
     link(svc, &p.keys.id, id, &s.objects, now).await?;

@@ -192,6 +192,12 @@ impl ProviderAdapter for DLocal {
         Some("dlocal")
     }
 
+    /// Its sandbox's hosted checkout (`https://sandbox.dlocal.com/collect/...`); the live one is
+    /// configuration.
+    fn sandbox_page_hosts(&self) -> &'static [&'static str] {
+        &["sandbox.dlocal.com"]
+    }
+
     fn local_origin(&self) -> Option<String> {
         self.id
             .starts_with("fake-")
