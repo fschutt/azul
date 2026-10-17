@@ -420,8 +420,10 @@ impl Stripe {
     /// The session's form (one line item at the checkout's price).
     fn session_form(&self, req: &SessionRequest<'_>, customer: Option<&str>) -> Result<Vec<(String, String)>, AdapterError> {
         // the registry gives the type; it goes into a form, so it must look like one of Stripe's
+        // (lower-case words, digits and underscores: `p24`, `customer_balance`)
         let method = req.provider_type;
-        if method.is_empty() || !method.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
+        let shape = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+        if method.is_empty() || !method.bytes().all(shape) {
             return Err(AdapterError::Unsupported("not a Stripe payment method type"));
         }
         let ui_mode = match req.surface {
