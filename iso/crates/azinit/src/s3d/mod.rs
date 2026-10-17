@@ -1092,12 +1092,34 @@ async fn wait_for_shutdown() {
     }
 }
 
-/// The data directories the node starts with.
+/// The data directories the node can start with, each made when missing. One that cannot be
+/// made or listed (its disk pulled, or its file system shut down after an I/O error, while init
+/// still has it mounted) is left out with a `data_dir` event, as the shard store leaves out a
+/// disk that does not open: the node starts on the others, and its groups heal around the
+/// missing disk. Not one usable is an error.
 fn usable_data_dirs(dirs: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
-    for d in &dirs {
-        std::fs::create_dir_all(d)?;
+    let mut usable = Vec::new();
+    let mut errors = Vec::new();
+    for d in dirs {
+        match std::fs::create_dir_all(&d).and_then(|()| std::fs::read_dir(&d).map(drop)) {
+            Ok(()) => usable.push(d),
+            Err(e) => {
+                crate::event!(
+                    log::Level::Error,
+                    "data_dir",
+                    "{}: {e}; the node starts without it",
+                    d.display()
+                );
+                errors.push(format!("{}: {e}", d.display()));
+            }
+        }
     }
-    Ok(dirs)
+    anyhow::ensure!(
+        !usable.is_empty(),
+        "no usable data directory: {}",
+        errors.join("; ")
+    );
+    Ok(usable)
 }
 
 /// Builds and starts every part of the node. Used by `main` and by the in-process test clusters.
