@@ -986,8 +986,12 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
     let mut map_column_warned = false;
     let mut pg_column_warned = false;
     let mut last_role = "";
+    // the first report goes out as soon as the control plane answers, not an interval after the
+    // start: until a node's first heartbeat, `azctl status` shows it down ("heartbeat never")
+    let mut wait = Duration::ZERO;
     loop {
-        tokio::time::sleep(interval).await;
+        tokio::time::sleep(wait).await;
+        wait = interval;
         let m = node.raft.metrics();
         let role = role_of(&m);
         if role != last_role {
@@ -1000,6 +1004,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             last_role = role;
         }
         let Some(client) = node.control.client() else {
+            wait = Duration::from_secs(1).min(interval);
             continue;
         };
         let t = now();
