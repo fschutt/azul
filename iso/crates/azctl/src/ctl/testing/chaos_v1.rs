@@ -1033,6 +1033,17 @@ pub const CATALOGUE: &[StoreScenario] = &[
         body: Body::Own,
     },
     StoreScenario {
+        name: "upgrade-in-maintenance",
+        injects: "a release rolls out over the three servers under load, one at a time",
+        expect: "each server goes into maintenance before it restarts into the new release (the v1 gate sets the flag from two servers on): the others count it in maintenance, never down, and rebuild nothing for it; after it is back its flag is gone; every PG at 6 of 6",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
         name: "server-drain",
         injects: "`azctl server drain` on one of three servers under load",
         expect: "its shards are copied away by backfill while it serves; no PG drops below 6 of 6 because of the drain; then it is removed and nothing is lost",
@@ -2198,6 +2209,7 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
         "maintenance-compaction" => compaction(r, suite).await,
         "pg-at-4-pages" => pg_at_4_pages(r, suite).await,
         "dc-down-substitutes" => dc_down(r, suite).await,
+        "upgrade-in-maintenance" => upgrade_in_maintenance(r, suite).await,
         "server-drain" => server_drain(r, suite).await,
         "conn-reset-mid-shard" => conn_reset_shards(r, suite).await,
         other => {
@@ -5877,6 +5889,142 @@ async fn dc_down(r: &Run<'_>, suite: &mut Suite) {
         ..expect_of(gone.len(), 6)
     };
     finish(r, suite, load, exp).await;
+}
+
+/// What every node of `dev` counts its servers as right now: (server, `up` / `down` /
+/// `maintenance`), from each node's `store_v1.liveness`.
+async fn server_liveness(dev: &DevView) -> Vec<(u64, String)> {
+    let mut out = Vec::new();
+    for n in &dev.nodes {
+        let st = dh::admin_json(n, "/admin/status").await;
+        for e in st["store_v1"]["liveness"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            if e["subject"]["kind"] == "server" {
+                if let (Some(id), Some(state)) =
+                    (e["subject"]["id"].as_u64(), e["state"]["state"].as_str())
+                {
+                    out.push((id, state.to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn upgrade_in_maintenance(r: &Run<'_>, suite: &mut Suite) {
+    let load = r.cx.load(r.sc.name);
+    tokio::time::sleep(r.cx.hold(5)).await;
+    let dev = r.dev();
+    let ctl = dev.ctl();
+    let version = format!("v-maint-{}", azinit::util::now() % 100_000);
+    let cfg = super::super::config::CtlConfig::load().ok();
+    suite
+        .run(
+            "a test release signed with the dev key is published",
+            || async {
+                let cfg = cfg.as_ref().ok_or("no ctl config")?;
+                super::super::release::publish_test_release(cfg, "dev", &ctl, &version, false)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(version.clone())
+            },
+        )
+        .await;
+    // what the servers count each other as, sampled while the rollout runs
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(u64, String)>::new()));
+    let watching = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let watcher = {
+        let (seen, watching, dev) = (seen.clone(), watching.clone(), dev.clone());
+        tokio::spawn(async move {
+            while watching.load(std::sync::atomic::Ordering::Relaxed) {
+                let now = server_liveness(&dev).await;
+                seen.lock().unwrap_or_else(|p| p.into_inner()).extend(now);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        })
+    };
+    suite
+        .run(
+            "the release rolls out over every server, one at a time",
+            || async {
+                super::super::release::rollout(&ctl, &version, None, false, true, Some((300, 10)))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let st = ctl.statuses().await.map_err(|e| e.to_string())?;
+                let on = st
+                    .iter()
+                    .filter(|s| s.release.as_deref() == Some(version.as_str()))
+                    .count();
+                if on == dev.nodes.len() {
+                    Ok(format!("{on} servers on {version}"))
+                } else {
+                    Err(format!("{on} of {} servers on {version}", dev.nodes.len()))
+                }
+            },
+        )
+        .await;
+    watching.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = watcher.await;
+    let seen = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    suite
+        .run(
+            "each server was counted in maintenance while it restarted, never down",
+            || async {
+                let down: Vec<u64> = seen
+                    .iter()
+                    .filter(|(_, s)| s == "down")
+                    .map(|(id, _)| *id)
+                    .collect();
+                let maint: std::collections::BTreeSet<u64> = seen
+                    .iter()
+                    .filter(|(_, s)| s == "maintenance")
+                    .map(|(id, _)| *id)
+                    .collect();
+                if !down.is_empty() {
+                    return Err(format!(
+                        "counted down: {down:?} (in maintenance: {maint:?})"
+                    ));
+                }
+                let ids: Vec<u64> = dev.nodes.iter().map(|n| n.id as u64).collect();
+                let missed: Vec<u64> = ids
+                    .iter()
+                    .filter(|id| !maint.contains(id))
+                    .copied()
+                    .collect();
+                if missed.is_empty() {
+                    Ok(format!("in maintenance: {maint:?}"))
+                } else {
+                    Err(format!(
+                        "never seen in maintenance: {missed:?} (seen: {maint:?})"
+                    ))
+                }
+            },
+        )
+        .await;
+    suite
+        .run("no server is left in maintenance", || async {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            loop {
+                let left: Vec<u64> = server_liveness(dev)
+                    .await
+                    .into_iter()
+                    .filter(|(_, s)| s == "maintenance")
+                    .map(|(id, _)| id)
+                    .collect();
+                if left.is_empty() {
+                    return Ok("none".to_string());
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("still in maintenance: {left:?}"));
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        })
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
 }
 
 async fn server_drain(r: &Run<'_>, suite: &mut Suite) {

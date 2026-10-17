@@ -10,7 +10,7 @@ person, an alert must open.
 |---|---|---|---|
 | unit | the fault layer, the shard store under faults, the canary, the alert rules, the VM drill disks | `cargo test` | any machine |
 | sim | placement, receipts, repair and map changes under seeded faults, invariants after every event | `azctl test sim --store` | any machine, seconds per seed |
-| chaos | 85 scenarios against a process-mode stack, each with its expected outcome | `azctl test chaos --store` | the Mac (process mode) |
+| chaos | 86 scenarios against a process-mode stack, each with its expected outcome | `azctl test chaos --store` | the Mac (process mode) |
 | VM | real kernels, real block devices: sector errors, slow and pulled disks, links between datacenters, growth, a datacenter lost | `local/drills/*.sh` | the 8 GB Mac (stage 0, 1'), the 16 GB Linux PC (to 3 x 3), 18 cloud servers |
 | soak | hours of random faults under a checker that verifies every acknowledged object | `azctl test soak` | any stack, for hours |
 | canary | production: a bucket written and read back around the clock | `azctl canary --loop` | an always-on host with the operator's credentials |
@@ -95,7 +95,7 @@ azctl test chaos --store --fault-proxy               # with the proxy, for the l
 ```
 
 
-85 scenarios. **Last results** (process mode, a fresh environment per scenario): 41 passed at the
+86 scenarios. **Last results** (process mode, a fresh environment per scenario): 41 passed at the
 integration of 2026-10-15; the fixes of 2026-10-17 made repair-priority, maintenance-compaction, the five
 drain scenarios, the off-site lag, target-down, target-full and restore drills, turso-restore-drill and the
 block catalogue's four TLS scenarios pass as well. The whole catalogue has not been rerun on the final
@@ -187,6 +187,7 @@ three servers (P8), and so do the ones that need `gc` (P6) or `mode_a` (P7).
 | `maintenance-compaction` | one disk is compacted under load (it leaves service, its volumes are rewritten, it comes back); then a second disk's compaction runs while a third disk dies | while away the disk's PGs read at 5 of 6 and new shards go to substitutes; it comes back judged by its burn-in marker again and takes shards; the substitutes move home; a compaction stops at once when another disk fails and its disk comes back as it was; every object reads back | compaction, disk_failed | - | ingest, repair (P3, P4) | 0 |  |
 | `pg-at-4-pages` | two disks die and repair is paused; the node's clock is moved past one hour | exactly one page for PGs at 4 of 6 for more than an hour; it resolves once repair runs | pg_at_risk | pg-at-risk | ingest, repair (P3, P4) | 0 |  |
 | `dc-down-substitutes` | one datacenter of three (one server) is unreachable for longer than 5 minutes | before 5 minutes writes wait and retry; after it, new chunks go 3 + 3 into the other two datacenters and are acked at 5; existing data reads at 4 of 6; when the datacenter returns, the substitutes move home | pg_degraded | dc-loss | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
+| `upgrade-in-maintenance` | a release rolls out over the three servers under load, one at a time | each server goes into maintenance before it restarts into the new release: the others count it in maintenance, never down, and rebuild nothing for it; after it is back its flag is gone; every PG at 6 of 6 | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
 | `server-drain` | `azctl server drain` on one of three servers under load | its shards are copied away by backfill while it serves; no PG drops below 6 of 6 because of the drain; then it is removed and nothing is lost | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
 | `conn-reset-mid-shard` | 5 % of the shard RPC transfers between servers are reset | the ingest retries the same (chunk, position), then the next candidate; every acknowledged object reads back | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
 | `store-mixed-versions` | one server on the new release, two on the old, under load; then the rest follow | shards, receipts and maps written by either release are read by both; nothing is lost | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
