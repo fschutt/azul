@@ -1200,9 +1200,19 @@ impl ShardStore {
         d.on_index(|ix| ix.dump()).await
     }
 
-    /// Disk `disk`'s index in short: its rows and the BLAKE3 (hex) of its dump. Not built yet.
+    /// Disk `disk`'s index in short: the rows of its dump ([`Index::dump`]) and the BLAKE3
+    /// (hex) of it. An index rebuilt from the needles has the same; it reads the whole index,
+    /// so it is asked for on demand (`POST /admin/pg/index`), never by the status.
     pub async fn index_digest(&self, disk: u32) -> io::Result<(u64, String)> {
-        Err(io::Error::other(format!("disk {disk}: no digest yet")))
+        let dump = self.index_dump(disk).await?;
+        let rows = dump
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .count();
+        Ok((
+            u64::try_from(rows).unwrap_or(u64::MAX),
+            azlin_proto::hex(blake3::hash(&dump).as_bytes()),
+        ))
     }
 
     /// The digests of many placement groups on disk `disk`, in the order asked (at most

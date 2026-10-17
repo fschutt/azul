@@ -2631,7 +2631,23 @@ async fn disk_index(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 30, 1024 * 1024 + 5).await;
     let disks = r.pick(2);
     let before = r.status().await;
-    let digest = |st: &sv::StoreStatus, l: &str| st.disk(l).and_then(|d| d.index_digest.clone());
+    // each disk's index in short, from the node (it reads the whole index, so only on demand)
+    let digest = |st: &sv::StoreStatus, l: &str| {
+        let id = st.disk(l).and_then(|d| d.id);
+        async move {
+            let id = id?;
+            let v = r
+                .admin("/admin/pg/index", json!({ "disk": id }))
+                .await
+                .ok()?;
+            let v: Value = serde_json::from_str(&v).ok()?;
+            Some(format!("{} rows {}", v["rows"], v["blake3"].as_str()?))
+        }
+    };
+    let mut was = Vec::new();
+    for l in &disks {
+        was.push(digest(&before, l.as_str()).await);
+    }
     suite
         .run(&format!("stop {}", r.node.name), || r.stop())
         .await;
@@ -2676,9 +2692,9 @@ async fn disk_index(r: &Run<'_>, suite: &mut Suite) {
                 }
                 let after = r.status().await;
                 let mut diffs = Vec::new();
-                for l in &disks {
-                    let (b, a) = (digest(&before, l.as_str()), digest(&after, l.as_str()));
-                    if b.is_none() || b != a {
+                for (l, b) in disks.iter().zip(&was) {
+                    let a = digest(&after, l.as_str()).await;
+                    if b.is_none() || *b != a {
                         diffs.push(format!("{l}: {b:?} -> {a:?}"));
                     }
                 }
