@@ -2765,8 +2765,19 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "big-object-kill" => {
             let load = cx.load(name);
             tokio::time::sleep(cx.hold(2)).await;
-            let victim = dev.nodes[0].clone();
-            let c = cx.target.client.clone();
+            // a follower dies under the PUT; the PUT goes to the leader itself, not through the
+            // balancer, which could hand its connection to the very node killed
+            let leader = dev.leader().await.unwrap_or_else(|| "n1".into());
+            let follower = dev
+                .followers(&leader)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "n2".into());
+            let victim = dev.node(&follower).expect("node").clone();
+            let receiver = dev.node(&leader).expect("node").clone();
+            let c = cx
+                .target
+                .for_node(&format!("http://127.0.0.1:{}", receiver.s3));
             suite
                 .run(
                     "a 150 MiB PUT with a follower killed 1 s in, then read back whole",
