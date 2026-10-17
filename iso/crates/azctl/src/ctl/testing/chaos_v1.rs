@@ -1708,6 +1708,16 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         );
         return suite;
     };
+    // named on its own (a catalogue run in shares names each), a scenario no local stack can show
+    // says so as the full run's pending list does, instead of failing on what the stack lacks
+    if let Some((_, needs)) = BEYOND_THE_STACK.iter().find(|(n, _)| *n == sc.name) {
+        suite.add(
+            "a local stack can show the scenario",
+            started,
+            Ok(format!("skipped: needs {needs}")),
+        );
+        return suite;
+    }
     let why = pending(&cx.dev, sc).await;
     if !why.is_empty() {
         suite.add(
