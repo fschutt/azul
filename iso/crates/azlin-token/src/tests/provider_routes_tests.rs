@@ -853,3 +853,113 @@ fn a_bacs_payment_in_pounds_gets_its_euros_when_gocardless_pays_it_out() {
     let settled = args_of(&sent, "update payment_fx set eur_cents");
     assert!(settled.contains(&"5811".to_string()), "{settled:?}");
 }
+
+// ---- the payer's identity: asked by the app, passed through once, kept nowhere (D37) ----
+
+/// A server with Stripe, GoCardless and dLocal (Pix switched on) selling the decided ladder
+/// frozen into reais too (1TB a year: 342.90 BRL).
+fn server_dlocal(
+    more: Vec<(&'static str, Vec<Row>)>,
+    api: Vec<(&'static str, u16, Value)>,
+) -> (Service<Scripted>, Arc<Mutex<Vec<Value>>>, Seen) {
+    let conv = azul_pay_methods::currency::CurrencyConverter::default();
+    let ladder = azlin_proto::prices::freeze_currencies(&decided(1, 0), &conv, &["BRL".to_string()]).expect("frozen");
+    let mut answers = more;
+    answers.extend(priced_answers(&[(ladder, true)]));
+    let (svc, sent) = priced(answers);
+    let seen: Seen = Arc::default();
+    let http = Api {
+        answers: api,
+        seen: seen.clone(),
+    };
+    let mut list = keys();
+    list.push(crate::providers::dlocal_tests::dlocal_keys());
+    let providers = Providers::build(list, false, BASE).expect("the providers");
+    (svc.with_providers(providers, Some(Box::new(http))), sent, seen)
+}
+
+fn pix(payer: Value) -> Request {
+    checkout(json!({"provider": "dlocal", "method": "pix", "surface": "browser", "country": "BR",
+                    "vat_country": "BR", "payer": payer}))
+}
+
+const NAME: &str = "Ana Testpagadora";
+const EMAIL: &str = "ana.d37@example.test";
+const DOCUMENT: &str = "53033315550";
+
+#[test]
+fn a_method_whose_provider_wants_the_payer_s_identity_takes_exactly_those_fields() {
+    let (svc, sent, seen) = server_dlocal(vec![], vec![]);
+    let r = ready(svc.handle(get("/v1/checkout/options", "tier=1TB&months=12&country=BR"), T0));
+    let body = body_of(&r);
+    let dlocal = body["offers"].as_array().unwrap().iter().find(|o| o["provider"] == "dlocal").cloned().expect("dLocal offered");
+    assert_eq!(dlocal["methods"][0]["identity_in_app"], json!(["name", "email", "national_id"]), "{body}");
+    let cases = [
+        (json!(null), "payer_required", "national_id"),
+        (json!({"name": NAME, "national_id": DOCUMENT}), "payer_required", "email"),
+        (json!({"name": NAME, "email": EMAIL, "national_id": DOCUMENT, "phone": "+55 11 5555 0000"}), "payer_unexpected", "phone"),
+        (json!({"name": NAME, "email": "not an address", "national_id": DOCUMENT}), "payer_invalid", "email"),
+    ];
+    for (payer, code, field) in cases {
+        let r = ready(svc.handle(pix(payer.clone()), T0));
+        let body = body_of(&r);
+        assert_eq!((r.status, body["error"].as_str()), (400, Some(code)), "{payer}: {body}");
+        assert!(body["message"].as_str().is_some_and(|m| m.contains(field)), "{body}");
+        assert!(!body.to_string().contains(NAME) && !body.to_string().contains(DOCUMENT), "never echoed: {body}");
+    }
+    assert!(!sqls(&sent).iter().any(|s| s.starts_with("insert into checkouts")), "nothing stored");
+    assert!(seen.lock().unwrap().is_empty(), "no provider asked");
+    // a method whose provider asks on its own page takes none
+    let r = ready(svc.handle(checkout(json!({"provider": "stripe", "method": "card", "surface": "page",
+                                              "payer": {"name": NAME}})), T0));
+    assert_eq!((r.status, body_of(&r)["error"].as_str()), (400, Some("payer_unexpected")));
+}
+
+#[test]
+fn the_payer_s_identity_reaches_the_provider_once_and_is_stored_logged_and_answered_nowhere() {
+    let logs = crate::tests::captured_logs();
+    let session = json!({"id": "D-4-pq1", "status": "PENDING", "redirect_url": "https://sandbox.dlocal.com/collect/pay/pay/M-1"});
+    let (svc, sent, seen) = server_dlocal(vec![], vec![("/payments", 200, session)]);
+    let r = ready(svc.handle(pix(json!({"name": NAME, "email": EMAIL, "national_id": DOCUMENT})), T0));
+    let answer = body_of(&r);
+    assert_eq!(r.status, 201, "{answer}");
+    assert_eq!((answer["currency"].as_str(), answer["amount_cents"].as_i64()), (Some("BRL"), Some(34_290)));
+    assert_eq!(answer["surface"]["kind"], "browser");
+    let reference = args_of(&sent, "insert into checkouts").into_iter().find(|a| a.starts_with("pr_")).expect("its reference");
+    // dLocal's notification of the payment, the payer's details in it as dLocal sends them
+    let stored = vec![
+        ("id", json!("ck_dl")), ("status", json!("pending")), ("tier", json!("1TB")), ("months", json!(12)),
+        ("amount_cents", json!(34_290)), ("currency", json!("BRL")), ("vat_country", json!("BR")),
+        ("provider", json!("dlocal")), ("provider_ref", json!(reference.clone())), ("provider_method", json!("pix")),
+        ("provider_session", json!("D-4-pq1")), ("recurring", json!(0)), ("mandate_ref", Value::Null),
+        ("issue_key_hash", Value::Null), ("claim_key", Value::Null),
+    ];
+    let (hook_svc, hook_sent, _) = server_dlocal(
+        vec![("where provider = ? and provider_ref", vec![stored.clone()]), ("select * from checkouts where id", vec![stored])],
+        vec![],
+    );
+    let date = "2026-10-06T03:00:00.000Z";
+    let body = serde_json::to_vec(&crate::providers::dlocal_tests::paid(&reference)).unwrap();
+    let sig = crate::providers::dlocal::signature("dlocal-secret", "dlocal-login", date, &body);
+    let hook = Request {
+        headers: vec![("X-Date".into(), date.into()), ("Authorization".into(), format!("V2-HMAC-SHA256, Signature: {sig}"))],
+        body,
+        ..post("/v1/webhook/dlocal", "")
+    };
+    let r = ready(hook_svc.handle(hook, T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["applied"], 1);
+    // stored: never, in any statement of either run
+    let stored_text = format!("{:?}{:?}", sent.lock().unwrap(), hook_sent.lock().unwrap());
+    for secret in [NAME, EMAIL, DOCUMENT] {
+        assert!(!stored_text.contains(secret), "{secret} reached the database");
+        assert!(!answer.to_string().contains(secret), "{secret} was answered");
+        let logged = logs.lock().unwrap_or_else(|p| p.into_inner()).join("\n");
+        assert!(!logged.contains(secret), "{secret} was logged");
+    }
+    // passed through: in the one request to dLocal that wants it, and in no other
+    let calls = seen.lock().unwrap().clone();
+    let carrying: Vec<&(String, String, String)> = calls.iter().filter(|(_, _, b)| b.contains(NAME)).collect();
+    assert_eq!(carrying.len(), 1, "{calls:?}");
+    assert!(carrying[0].1.ends_with("/payments") && carrying[0].2.contains(EMAIL) && carrying[0].2.contains(DOCUMENT));
+}

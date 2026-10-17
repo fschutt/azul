@@ -32,6 +32,10 @@ mod fakes_tests;
 #[path = "../tests/offer_tests.rs"]
 mod offer_tests;
 
+#[cfg(test)]
+#[path = "../tests/dlocal_tests.rs"]
+pub(crate) mod dlocal_tests;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 

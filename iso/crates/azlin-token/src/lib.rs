@@ -1135,6 +1135,17 @@ mod tests {
         }
     }
 
+    /// Every line [`log_err`] writes from now on, for a test that checks what never reaches a log
+    /// (the sink is the process's: other tests' lines land here too).
+    pub(crate) fn captured_logs() -> &'static std::sync::Mutex<Vec<String>> {
+        static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        fn keep(line: &str) {
+            LINES.lock().unwrap_or_else(|p| p.into_inner()).push(line.to_string());
+        }
+        set_log_sink(keep);
+        &LINES
+    }
+
     /// One row of a [`Scripted`] answer: `(column, value)`.
     pub(crate) type Row = Vec<(&'static str, Value)>;
 
