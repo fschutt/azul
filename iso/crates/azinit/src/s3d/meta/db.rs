@@ -2177,6 +2177,20 @@ mod placed_tests;
 mod tests {
     use super::*;
 
+    /// meta.db lies on the first data disk of a server without an SSD: like a disk's index it
+    /// keeps its WAL index in the process's memory, not in a `-shm` file mapped from that disk,
+    /// and a second connection reads what the first wrote.
+    #[test]
+    fn meta_db_keeps_its_wal_index_in_the_process_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("meta.db");
+        let db = MetaDb::open(&path).unwrap();
+        let reader = MetaDb::open_reader(&path).unwrap();
+        db.meta_set("k", b"v").unwrap();
+        assert_eq!(reader.meta_get("k").unwrap(), Some(b"v".to_vec()));
+        assert!(!dir.path().join("meta.db-shm").exists());
+    }
+
     fn chunk(seed: u8) -> ChunkRef {
         let loc = |d: &str| {
             Some(Locator {

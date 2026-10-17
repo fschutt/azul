@@ -291,3 +291,29 @@ fn an_index_never_maps_its_file() {
         .unwrap();
     assert_eq!(mapped, 0);
 }
+
+/// SQLite keeps a WAL database's index of the log in shared memory, by default a `-shm` file
+/// beside the database that every connection maps. On a server without an SSD that file lies on
+/// the data disk, and once the disk is gone a write to the mapping is SIGBUS for the node (the
+/// disk-unplug drill). The index keeps it in this process's memory instead: no `-shm` file, and
+/// the lookup connection still reads what the writer committed.
+#[test]
+fn an_index_keeps_its_wal_index_in_the_process_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.db");
+    let (mut ix, _) = Index::open(&path, cfg()).unwrap();
+    let lookup = Index::open_reader(&path, cfg()).unwrap();
+    ix.apply(&[
+        Change::Volume(1),
+        needle(1, 0, header(1, 0, 3, b"abc"), true),
+    ])
+    .unwrap();
+    assert!(
+        lookup.live(&key(1, 0, 3)).unwrap().is_some(),
+        "the reader sees the commit"
+    );
+    assert!(
+        !dir.path().join("index.db-shm").exists(),
+        "no shared-memory file beside the index"
+    );
+}

@@ -943,6 +943,20 @@ mod tests {
         (dir.join("ssd/raft.db"), dir.join("hdd/raft.db"))
     }
 
+    /// The raft log and its mirror lie on disks that can vanish: no `-shm` file mapped from
+    /// either, the WAL index stays in the process's memory.
+    #[test]
+    fn the_log_keeps_its_wal_index_in_the_process_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, m) = files(dir.path());
+        let log = LogStore::open_mirrored(&p, Some(&m)).unwrap();
+        log.append_rows(rows(1, 3)).unwrap();
+        for f in [&p, &m] {
+            let shm = f.with_file_name("raft.db-shm");
+            assert!(!shm.exists(), "{}", shm.display());
+        }
+    }
+
     #[test]
     fn a_mirrored_log_writes_every_entry_and_the_vote_to_both_devices_with_their_sums() {
         let dir = tempfile::tempdir().unwrap();
