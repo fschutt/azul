@@ -289,7 +289,11 @@ fn every_command_the_boot_instructions_name_parses() {
     assert!(!named.is_empty(), "{t}");
     for c in named {
         let r = super::Cli::try_parse_from(c.split_whitespace());
-        assert!(r.is_ok(), "`{c}` does not parse: {:?}", r.err().map(|e| e.to_string()));
+        assert!(
+            r.is_ok(),
+            "`{c}` does not parse: {:?}",
+            r.err().map(|e| e.to_string())
+        );
     }
 }
 
