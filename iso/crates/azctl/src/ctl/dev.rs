@@ -1979,6 +1979,22 @@ mod tests {
         assert!(pid_alive(std::process::id()), "this test runs");
     }
 
+    /// A VM reaches the host's services at the slirp address, never at its own loopback: the
+    /// control plane, the relay and the off-site target's URLs are rewritten for it, and a
+    /// process node keeps them as they are.
+    #[test]
+    fn a_vm_reaches_the_host_s_services_at_the_slirp_address() {
+        assert_eq!(
+            guest_url("http://127.0.0.1:8797/", true),
+            format!("http://{}:8797/", super::super::vm::SLIRP_HOST)
+        );
+        assert_eq!(
+            guest_url("http://localhost:3340", true),
+            format!("http://{}:3340", super::super::vm::SLIRP_HOST)
+        );
+        assert_eq!(guest_url("http://127.0.0.1:8797/", false), "http://127.0.0.1:8797/");
+    }
+
     /// The local environment has a secrets repo of its own: a git repo in its state dir whose
     /// files are encrypted to an age test identity made for this environment, so `backup
     /// export|drill|restore` run there without the operator's repo or keychain. It is made once:
