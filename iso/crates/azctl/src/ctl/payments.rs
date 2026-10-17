@@ -98,6 +98,9 @@ pub struct MandateRow {
 pub struct ShowDoc {
     pub event: EventRow,
     pub checkout: Option<CheckoutRow>,
+    /// The checkout's payment in its provider's own dashboard (test or live by the environment),
+    /// where the provider has a link to one payment; the stand-ins' state page locally.
+    pub dashboard: Option<String>,
     pub checkout_events: Vec<EventBrief>,
     pub mandate: Option<MandateRow>,
     pub actions: Vec<String>,
@@ -263,15 +266,54 @@ pub async fn show_doc(ctl: &Ctl, id: i64) -> anyhow::Result<ShowDoc> {
         Some(m) => Some(mandate_of(ctl, &m).await?),
         None => None,
     };
-    let actions = actions_for(&event, mandate.as_ref());
+    let mut actions = actions_for(&event, mandate.as_ref());
+    let provider = c.first().and_then(|r| r.opt_str("provider"));
+    let objects: Vec<String> = match &provider {
+        Some(p) => ctl
+            .client
+            .query("select object_id from provider_objects where provider = ? and checkout_id = ?", args![p.clone(), event.checkout_id.clone()])
+            .await
+            .map(|rows| rows.iter().map(|o| o.str("object_id")).collect())
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let dashboard = provider.as_deref().and_then(|p| dashboard_url(&ctl.env, p, event.provider_ref.as_deref(), &objects));
+    // a payment through a provider is refunded there (`payments refund`)
+    if event.kind == "paid" && provider.as_deref().is_some_and(|p| p != "fake" && p != "cash") {
+        actions.push("refund".into());
+    }
     Ok(ShowDoc {
         event,
         checkout,
+        dashboard,
         checkout_events,
         mandate,
         actions,
         notes: notes(),
     })
+}
+
+/// The page of a checkout's payment in its provider's dashboard: Stripe's and GoCardless's link
+/// to one payment (their test dashboards outside live); dLocal's and EBANX's dashboards have no
+/// documented link to one, so none is made up. The local environment's stand-ins show their
+/// state page.
+pub fn dashboard_url(env: &str, provider: &str, period: Option<&str>, objects: &[String]) -> Option<String> {
+    let live = env == "live";
+    let pick = |prefix: &str| {
+        period
+            .filter(|p| p.starts_with(prefix))
+            .map(String::from)
+            .or_else(|| objects.iter().find(|o| o.starts_with(prefix)).cloned())
+    };
+    match provider {
+        "stripe" => pick("pi_").map(|p| format!("https://dashboard.stripe.com/{}payments/{p}", if live { "" } else { "test/" })),
+        "gocardless" => pick("PM").map(|p| format!("https://manage{}.gocardless.com/payments/{p}", if live { "" } else { "-sandbox" })),
+        p if p.starts_with("fake-") => super::dev::load_dev()
+            .ok()
+            .and_then(|d| d.pay_sandbox)
+            .map(|s| format!("{}/_dev/state", s.trim_end_matches('/'))),
+        _ => None,
+    }
 }
 
 /// A mandate across its checkouts: how many, how many reversals, stopped or not.
@@ -651,6 +693,9 @@ pub fn show_text(doc: &ShowDoc) -> String {
             c.mandate_ref.clone().unwrap_or_else(|| "-".into())
         ));
     }
+    if let Some(d) = &doc.dashboard {
+        out.push_str(&format!("  at the provider: {d}\n"));
+    }
     for o in &doc.checkout_events {
         let action = o.action.clone().unwrap_or_default();
         out.push_str(&format!(
@@ -681,3 +726,152 @@ pub fn show_text(doc: &ShowDoc) -> String {
     }
     out
 }
+
+// ---- refunds: the operator's decision, made at the provider; its webhook books it ----
+
+/// The provider ids of the secrets repo's token-server file (`provider_<id>_secret_key`).
+const REFUNDING: [&str; 4] = ["stripe", "gocardless", "dlocal", "ebanx"];
+
+/// One provider's settings as the token server of `env` has them: the local environment's
+/// stand-ins from the payment sandbox, else the secrets repo's `<env>/token-server` keys (test
+/// keys in trial, live keys in live).
+fn provider_keys(cfg: &config::CtlConfig, env: &str, provider: &str) -> anyhow::Result<Vec<azlin_token::providers::Secrets>> {
+    if super::dev::is_dev(env) {
+        let sandbox = super::dev::load_dev()
+            .ok()
+            .and_then(|d| d.pay_sandbox)
+            .unwrap_or_else(super::dev::sandbox_url);
+        return Ok(super::dev::sandbox_provider_keys(&sandbox));
+    }
+    let id = provider.trim_start_matches("fake-");
+    anyhow::ensure!(REFUNDING.contains(&id), "{provider}: no adapter refunds through it");
+    let get = |what: &str| super::secrets::get(cfg, &format!("{env}/token-server.provider_{id}_{what}")).ok().filter(|v| !v.trim().is_empty());
+    let secret_key = get("secret_key").ok_or_else(|| {
+        out::err(out::NOT_CONFIGURED, format!("no {env}/token-server.provider_{id}_secret_key in the secrets repo"))
+    })?;
+    let mode = if env == "live" { azlin_token::providers::Mode::Live } else { azlin_token::providers::Mode::Test };
+    Ok(vec![azlin_token::providers::Secrets {
+        id: id.to_string(),
+        mode,
+        secret_key,
+        webhook_secrets: get("webhook_secret").into_iter().collect(),
+        public: None,
+        api_base: None,
+        fields_page: None,
+        test_clocks: false,
+        methods: Vec::new(),
+        login: get("login"),
+        trans_key: get("trans_key"),
+        timeout_secs: None,
+    }])
+}
+
+/// `payments refund <event>`: refunds the payment of a `paid` event (all of it, or `--amount` in
+/// the checkout's currency) at its provider, once per payment; the provider's webhook then books
+/// the refund as a reversal of its checkout. `payment` names the provider's payment where the
+/// checkout has several.
+pub async fn refund(
+    cfg: &config::CtlConfig,
+    ctl: &Ctl,
+    env: &str,
+    id: i64,
+    payment: Option<&str>,
+    amount: Option<&str>,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    use azlin_token::providers::{Checkout, Providers};
+    let sql = "select pe.kind, pe.checkout_id, pe.amount_cents, pe.provider_ref as period, c.provider, \
+               c.provider_ref, c.currency, c.provider_session, c.mandate_ref, c.recurring \
+               from payment_events pe join checkouts c on c.id = pe.checkout_id where pe.id = ?";
+    let rows = ctl.client.query(sql, args![id]).await?;
+    let r = rows
+        .first()
+        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no payment event {id}")))?;
+    let refuse = |why: String| out::err(out::REFUSED, why);
+    if r.str("kind") != "paid" {
+        return Err(refuse(format!("payment event {id} is a {}: only a payment is refunded", r.str("kind"))));
+    }
+    let checkout = r.str("checkout_id");
+    let provider = r
+        .opt_str("provider")
+        .filter(|p| p != "fake" && p != "cash")
+        .ok_or_else(|| refuse(format!("checkout {checkout} was not paid through a provider: refund it by hand")))?;
+    let currency = r.opt_str("currency").unwrap_or_else(|| "EUR".into());
+    let paid = r.i64("amount_cents");
+    let cents = match amount {
+        Some(t) => parse_decimal(t.trim(), &currency).ok_or_else(|| refuse(format!("--amount {t}: not an amount in {currency}")))?,
+        None => paid,
+    };
+    if cents <= 0 || cents > paid {
+        return Err(refuse(format!("a refund of payment event {id} is more than nothing and at most {currency} {}", decimal_text(paid, &currency))));
+    }
+    let keys = provider_keys(cfg, env, &provider)?;
+    let providers = Providers::build(keys, super::dev::is_dev(env), "http://127.0.0.1")
+        .map_err(|e| out::err(out::NOT_CONFIGURED, format!("the payment providers of {env}: {e}")))?;
+    let p = providers
+        .get(&provider)
+        .ok_or_else(|| out::err(out::NOT_CONFIGURED, format!("{env} has no settings for {provider}")))?;
+    let objects: Vec<String> = ctl
+        .client
+        .query("select object_id from provider_objects where provider = ? and checkout_id = ?", args![provider.clone(), checkout.clone()])
+        .await?
+        .iter()
+        .map(|o| o.str("object_id"))
+        .collect();
+    let http = super::acme::LiveHttp(super::http::client(std::time::Duration::from_secs(130))?);
+    let target = match payment {
+        Some(p) => Some(p.trim().to_string()),
+        None => p
+            .adapter
+            .refund_target(&http, &p.keys, r.opt_str("period").as_deref(), &objects, now())
+            .await
+            .map_err(|e| refuse(format!("which payment to refund: {e}")))?,
+    };
+    let target = target.ok_or_else(|| refuse(format!("checkout {checkout} names no {provider} payment yet: name it with --payment")))?;
+    let summary = format!("refund {currency} {} of {provider} payment {target} (checkout {checkout}, event #{id})", decimal_text(cents, &currency));
+    let mut a = Action::new("payments refund", dry_run, summary.clone());
+    a.steps.push(format!("note the request (refund_requests: once per payment), then ask {provider} for the refund"));
+    a.steps.push(format!("{provider}'s webhook books it: a refund event on {checkout} and its reversal in the journal"));
+    a.details = json!({"event": id, "checkout": checkout, "provider": provider, "payment": target, "cents": cents, "currency": currency});
+    if dry_run {
+        return Ok(a);
+    }
+    anyhow::ensure!(config::confirm(&format!("{summary}?"), yes)?, "cancelled");
+    let day = azlin_proto::time::day_start(now());
+    let noted = ctl
+        .client
+        .execute_many(&[
+            azlin_proto::hrana::Stmt::new(azlin_token::schema_table("refund_requests"), vec![]),
+            azlin_proto::hrana::Stmt::new(
+                "insert or ignore into refund_requests(checkout_id, payment, cents, day) values(?,?,?,?)",
+                args![checkout.clone(), target.clone(), cents, day],
+            ),
+        ])
+        .await?;
+    if noted.get(1).map(|x| x.affected_rows) == Some(0) {
+        return Err(refuse(format!("a refund of {target} was asked for before: its webhook books it (payments list --kind refund)")));
+    }
+    let view = Checkout {
+        provider_ref: r.str("provider_ref"),
+        currency: currency.clone(),
+        session_id: r.opt_str("provider_session"),
+        mandate_ref: r.opt_str("mandate_ref"),
+        objects,
+        recurring: r.i64("recurring") == 1,
+    };
+    if let Err(e) = p.adapter.refund(&http, &p.keys, &view, &target, cents, now()).await {
+        // not asked after all: the operator may try again (the provider's own keys make a
+        // repeated request the same refund)
+        let undo = "delete from refund_requests where checkout_id = ? and payment = ?";
+        let _ = ctl.client.execute(undo, args![checkout.clone(), target.clone()]).await;
+        return Err(out::err(out::REFUSED, format!("{provider} did not refund: {e}")));
+    }
+    ctl.log_done("ctl", "payments-refund", Some(&format!("#{id} {currency} {}", decimal_text(cents, &currency)))).await;
+    a.finish(json!({"asked": true}));
+    Ok(a)
+}
+
+#[cfg(test)]
+#[path = "payments_tests.rs"]
+mod tests;

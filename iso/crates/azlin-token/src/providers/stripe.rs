@@ -657,8 +657,11 @@ impl ProviderAdapter for Stripe {
                 (format!("/v1/refunds/{id}?expand%5B%5D=balance_transaction"), "refund")
             } else if id.starts_with("du_") {
                 (format!("/v1/disputes/{id}"), "dispute")
+            } else if id.starts_with("in_") {
+                // a renewal's invoice: its PaymentIntent (what a refund of the month names)
+                (format!("/v1/invoices/{id}"), "invoice")
             } else {
-                return Err(AdapterError::Unsupported("Stripe reads sessions, payment intents, refunds and disputes"));
+                return Err(AdapterError::Unsupported("Stripe reads sessions, payment intents, invoices, refunds and disputes"));
             };
             let v = self.send(http, s, "GET", &path, None, None).await?;
             let o: Object = serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
@@ -729,6 +732,17 @@ impl ProviderAdapter for Stripe {
                 // already gone is what was wanted
                 Err(AdapterError::Refused { code, .. }) if code == "resource_missing" => Ok(()),
                 Err(e) => Err(e),
+            }
+        })
+    }
+
+    /// A PaymentIntent: a renewal's invoice is read for its own, a prepaid checkout has one.
+    fn refund_target<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, period: Option<&'a str>, objects: &'a [String], now: i64) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move {
+            match period {
+                Some(p) if p.starts_with("pi_") => Ok(Some(p.to_string())),
+                Some(p) if p.starts_with("in_") => self.fetch(http, s, p, now).await.map(|ev| ev.payment),
+                _ => super::one_payment(objects, |o| o.starts_with("pi_")),
             }
         })
     }

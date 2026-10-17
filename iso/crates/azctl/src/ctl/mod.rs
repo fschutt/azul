@@ -1361,6 +1361,21 @@ pub enum PaymentsCmd {
     },
     /// The payments and reversals in another currency still waiting for their euros.
     Unsettled,
+    /// Refunds a payment (`paid` event) at its provider, all of it or `--amount` in the checkout's
+    /// currency, once per payment; the provider's webhook then books the refund as a reversal.
+    Refund {
+        /// The `paid` payment event (`payments list --all`).
+        id: i64,
+        /// The provider's payment, where the checkout has several (a renewal's months).
+        #[arg(long)]
+        payment: Option<String>,
+        /// Part of it, in the checkout's currency (`12.50`); default all of it.
+        #[arg(long)]
+        amount: Option<String>,
+        /// Show the plan; ask nothing of the provider.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// The euros a payment in another currency became, from the provider's settlement report
     /// (dLocal, EBANX: their APIs do not say); the books post it with them.
     Settle {
@@ -6589,6 +6604,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(dry_run, &e, yes)?;
                     let a = payments::settle(&ctl, id, &eur, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+                PaymentsCmd::Refund {
+                    id,
+                    payment,
+                    amount,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = payments::refund(&cfg, &ctl, &e, id, payment.as_deref(), amount.as_deref(), yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: asked; the provider's webhook books it\n", a.summary)))?;
                 }
                 PaymentsCmd::Cash { cmd } => match cmd {
                     CashCmd::List => {

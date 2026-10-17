@@ -326,13 +326,21 @@ impl ProviderAdapter for DLocal {
         Box::pin(async { Ok(()) })
     }
 
+    /// The checkout's one payment (its refunds are `REF...`, its chargebacks' keys `cb.`).
+    fn refund_target<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _period: Option<&'a str>, objects: &'a [String], _now: i64) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move { super::one_payment(objects, |o| !o.starts_with("REF") && !o.starts_with("cb.")) })
+    }
+
     fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64, now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let id = clean_id(Some(payment)).ok_or(AdapterError::Unsupported("a dLocal refund names a payment"))?;
+            // our id of the refund: the books find it, and the same request twice is one refund
+            let order = format!("{}-r{cents}", c.provider_ref);
             let body = JsonObject::new()
                 .str("payment_id", &id)
                 .raw("amount", &decimal_text(cents, &c.currency))
                 .str("currency", &c.currency.to_ascii_uppercase())
+                .str("order_refund_id", &order)
                 .end();
             self.send(http, s, "POST", "/refunds", Some(body), now).await.map(|_| ())
         })

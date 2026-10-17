@@ -364,14 +364,22 @@ impl ProviderAdapter for Ebanx {
         Box::pin(async { Ok(()) })
     }
 
+    /// The checkout's payment hash (its chargebacks' keys are `cb.`, its refunds' ids short).
+    fn refund_target<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _period: Option<&'a str>, objects: &'a [String], _now: i64) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move { super::one_payment(objects, |o| o.len() >= 32 && o.bytes().all(|b| b.is_ascii_hexdigit())) })
+    }
+
     fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let hash = clean_id(Some(payment)).ok_or(AdapterError::Unsupported("an EBANX refund names a payment hash"))?;
-            // EBANX's refund takes the amount as a decimal string in the payment's currency
+            // EBANX's refund takes the amount as a decimal string in the payment's currency;
+            // our code for it makes a repeated request the same refund (EBANX refuses a code twice)
+            let code: String = format!("{}-r{cents}", c.provider_ref).chars().take(40).collect();
             let fields = JsonObject::new()
                 .str("operation", "request")
                 .str("hash", &hash)
                 .str("amount", &decimal_text(cents, &c.currency))
+                .str("merchant_refund_code", &code)
                 .str("description", "Azlin Storage refund");
             self.post(http, s, "refund", fields).await.map(|_| ())
         })

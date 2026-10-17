@@ -1101,6 +1101,20 @@ pub trait ProviderAdapter: Shared {
         c: &'a Checkout,
         now: i64,
     ) -> BoxFut<'a, Result<(), AdapterError>>;
+    /// The provider's payment a refund of one paid period names: `period`, the period's own id
+    /// where the payment side recorded one (a renewal's invoice or payment), else the checkout's
+    /// payment among its linked `objects`; none when they name none, an error when they name
+    /// several (the operator then names it).
+    fn refund_target<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        period: Option<&'a str>,
+        _objects: &'a [String],
+        _now: i64,
+    ) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move { Ok(period.map(String::from)) })
+    }
     /// Refunds `cents` of the provider's `payment` (the operator's decision).
     fn refund<'a>(
         &'a self,
@@ -1447,6 +1461,20 @@ pub(crate) async fn call(
 }
 
 /// The ids of `list` that are set and clean, without repeats.
+/// The one object of `objects` that `is_payment` says is a payment: none without one, an error
+/// naming them when there are several (a checkout paid twice, or a session switched).
+pub fn one_payment(objects: &[String], is_payment: impl Fn(&str) -> bool) -> Result<Option<String>, AdapterError> {
+    let found: Vec<&String> = objects.iter().filter(|o| is_payment(o)).collect();
+    match found.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).clone())),
+        _ => Err(AdapterError::Answer(format!(
+            "the checkout has several payments ({}): name the one to refund",
+            found.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+        ))),
+    }
+}
+
 pub(crate) fn ids<'a>(list: impl IntoIterator<Item = Option<&'a str>>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for id in list.into_iter().filter_map(clean_id) {

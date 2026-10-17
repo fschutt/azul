@@ -295,6 +295,11 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   decline_reason text,                                     -- why the last attempt failed, in shared words (insufficient_funds, ...)
   decline_code text,                                       -- the provider's own code of it (insufficient_funds, AM04, 302)
   decline_text text);                                      -- the provider's fixed sentence about it, when it names nobody
+create table if not exists refund_requests (   -- payment side: a refund the operator asked a provider for (`azctl payments refund`), once per payment
+  checkout_id text not null, payment text not null,        -- the provider's payment it names
+  cents integer not null,                                  -- in the checkout's currency
+  day integer not null,                                    -- the day it was asked (unix seconds / 86400)
+  primary key (checkout_id, payment));
 create table if not exists provider_objects (  -- payment side: the provider's objects of a checkout (sessions, payments, mandates); never a drive
   provider text not null, object_id text not null, checkout_id text not null,
   day integer not null,                                    -- the day it was linked (unix seconds / 86400)

@@ -531,6 +531,16 @@ impl ProviderAdapter for GoCardless {
         })
     }
 
+    /// A payment (`PM...`): a month of a plan names its own, a prepaid checkout has one.
+    fn refund_target<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, period: Option<&'a str>, objects: &'a [String], _now: i64) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move {
+            match period {
+                Some(p) if p.starts_with("PM") => Ok(Some(p.to_string())),
+                _ => super::one_payment(objects, |o| o.starts_with("PM")),
+            }
+        })
+    }
+
     fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let pm = clean_id(Some(payment))

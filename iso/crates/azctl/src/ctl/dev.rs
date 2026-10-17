@@ -1496,14 +1496,42 @@ pub fn spawn_sandbox(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 
 /// The token server's switches for the sandbox at `sandbox`: every stand-in with the sandbox's
 /// test keys, their APIs on it, the return pages on the token server itself.
-fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
-    let base = sandbox.trim_end_matches('/');
-    let fakes = [
+/// The payment sandbox's stand-ins the dev token server sells through: id, path prefix, test keys.
+fn sandbox_fakes() -> [(&'static str, &'static str, azul_pay_sandbox::Keys); 4] {
+    [
         ("fake-stripe", "stripe", azul_pay_sandbox::Keys::stripe_default()),
         ("fake-gocardless", "gocardless", azul_pay_sandbox::Keys::gocardless_default()),
         ("fake-dlocal", "dlocal", azul_pay_sandbox::Keys::dlocal_default()),
         ("fake-ebanx", "ebanx", azul_pay_sandbox::Keys::ebanx_default()),
-    ];
+    ]
+}
+
+/// The stand-ins' settings as the dev token server has them (its `--provider-*` switches): what
+/// an operator command that talks to a provider (`payments refund`) uses in the local environment.
+pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secrets> {
+    let base = sandbox.trim_end_matches('/');
+    sandbox_fakes()
+        .into_iter()
+        .map(|(id, prefix, k)| azlin_token::providers::Secrets {
+            id: id.to_string(),
+            mode: azlin_token::providers::Mode::Test,
+            secret_key: k.secret_key,
+            webhook_secrets: vec![k.webhook_secret],
+            public: Some(k.publishable_key).filter(|p| !p.is_empty()),
+            api_base: Some(format!("{base}/{prefix}")),
+            fields_page: None,
+            test_clocks: false,
+            methods: Vec::new(),
+            login: Some(k.login).filter(|l| !l.is_empty()),
+            trans_key: Some(k.trans_key).filter(|t| !t.is_empty()),
+            timeout_secs: None,
+        })
+        .collect()
+}
+
+fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
+    let base = sandbox.trim_end_matches('/');
+    let fakes = sandbox_fakes();
     for (id, _, _) in &fakes {
         cmd.arg("--provider").arg(format!("{id}:test"));
     }
