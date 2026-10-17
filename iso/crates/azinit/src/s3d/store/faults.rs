@@ -199,7 +199,8 @@ struct Live {
     bytes: u64,
     /// The disk died (`slow_then_dead` ran out, or a crash in a test): every I/O fails with EIO.
     dead: bool,
-    /// Reads and writes the fault failed since it was set. Not counted yet.
+    /// Reads and writes the fault failed since it was set: a chaos run with a rate of errors
+    /// waits for the first before it judges what the fault did.
     failed_reads: u64,
     failed_writes: u64,
 }
@@ -563,14 +564,18 @@ impl Faults {
             return Some(power_off_error());
         }
         self.with_disk(disk, |l| {
-            if l.fault.removed {
-                return Some(removed_error());
+            let failed = if l.fault.removed {
+                Some(removed_error())
+            } else if l.dead {
+                Some(eio())
+            } else {
+                let rule = l.fault.read_eio.clone()?;
+                (rule.hits(path, offset, len) || l.roll(rule.per_million)).then(eio)
+            };
+            if failed.is_some() {
+                l.failed_reads = l.failed_reads.saturating_add(1);
             }
-            if l.dead {
-                return Some(eio());
-            }
-            let rule = l.fault.read_eio.clone()?;
-            (rule.hits(path, offset, len) || l.roll(rule.per_million)).then(eio)
+            failed
         })
         .flatten()
     }
@@ -606,7 +611,11 @@ impl Faults {
         }
         let (plan, lying) = self
             .with_disk(disk, |l| {
-                (l.plan_write(path, offset, buf.len()), l.fault.lying_fsync)
+                let plan = l.plan_write(path, offset, buf.len());
+                if matches!(plan, WritePlan::Fail(_)) {
+                    l.failed_writes = l.failed_writes.saturating_add(1);
+                }
+                (plan, l.fault.lying_fsync)
             })
             .unwrap_or((WritePlan::Normal, false));
         let tracked = lying || self.track.load(Ordering::Relaxed);

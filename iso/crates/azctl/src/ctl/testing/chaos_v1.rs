@@ -1677,6 +1677,19 @@ async fn disks_body(
             })
             .await;
     }
+    // a rate of write errors is judged once it has hit: the load runs until the fault layer
+    // failed a write of every victim (a failed write is what marks a disk failed), within a bound
+    if parsed
+        .as_ref()
+        .is_ok_and(|f| f["write_eio"]["per_million"].as_u64().unwrap_or(0) > 0)
+    {
+        suite
+            .run(
+                "the load runs until the rate failed a write on each disk",
+                || wait_fired(r, &victims, Duration::from_secs(300)),
+            )
+            .await;
+    }
     tokio::time::sleep(r.cx.hold(hold)).await;
     worst_moment(r, suite).await;
     if !heal {
@@ -1694,6 +1707,34 @@ async fn disks_body(
     }
     let exp = expect_of(0, 6);
     finish(r, suite, load, exp).await;
+}
+
+/// Waits until the fault layer failed at least one write on each disk of `labels` (its status'
+/// `failed_writes`), at most `limit`.
+async fn wait_fired(r: &Run<'_>, labels: &[String], limit: Duration) -> Result<String, String> {
+    let deadline = Instant::now() + limit;
+    loop {
+        let st = dh::admin_json(&r.node, "/admin/status").await;
+        let fired: Vec<(String, u64)> = labels
+            .iter()
+            .map(|l| {
+                let n = st["fault_state"]["disks"][l.as_str()]["failed_writes"]
+                    .as_u64()
+                    .unwrap_or(0);
+                (l.clone(), n)
+            })
+            .collect();
+        if fired.iter().all(|(_, n)| *n > 0) {
+            return Ok(format!("{fired:?}"));
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "no failed write after {} s of load: {fired:?}",
+                limit.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 /// The node dies at a crash point under load and comes back.
