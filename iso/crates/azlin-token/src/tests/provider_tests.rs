@@ -574,7 +574,7 @@ fn gocardless_payment_events_follow_the_sepa_timeline() {
     assert!(out[0].clone().unwrap().objects.contains(&"SB1".to_string()));
     assert_eq!(kinds[1], None, "submitted changes nothing");
     assert_eq!(kinds[2], Some(OutcomeKind::Paid { period: Some("PM1".into()) }));
-    assert_eq!(kinds[3], None, "paid out is the payout's business");
+    assert_eq!(kinds[3], Some(OutcomeKind::Settled), "paid out: the euros of a payment in another currency are known");
     assert_eq!(kinds[4], Some(OutcomeKind::Failed { reason: "AM04".into() }));
     assert_eq!(kinds[5], Some(OutcomeKind::Reversal(Reversal::Chargeback)));
     let back = out[5].clone().unwrap();

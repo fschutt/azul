@@ -369,9 +369,8 @@ impl ProviderAdapter for GoCardless {
 
     fn create_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async move {
-            if req.method != "sepa_debit" {
-                return Err(AdapterError::Unsupported("GoCardless takes sepa_debit"));
-            }
+            // the method is one of GoCardless's debit routes (the offer checked it); its scheme
+            // is the route's provider type, checked where the Billing Request is written
             if !matches!(req.surface, SurfaceKind::Page | SurfaceKind::Browser) {
                 return Err(AdapterError::Unsupported("GoCardless shows its hosted flow"));
             }
