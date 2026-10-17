@@ -559,4 +559,17 @@ mod op_tests {
             );
         }
     }
+
+    /// Past the budget the deletes stop too: a soak that kept deleting its keys after it stopped
+    /// writing had none left at its end, and its check read nothing back ("0 acknowledged").
+    /// A delete roll turns into a read of its own keys; within the budget it deletes.
+    #[test]
+    fn past_the_budget_no_roll_is_a_delete_either() {
+        for roll in 0..100 {
+            let r = op_roll(roll, false, true);
+            assert!(!(70..80).contains(&r), "roll {roll} with keys: {r}");
+            assert!(!(70..80).contains(&op_roll(roll, false, false)));
+        }
+        assert_eq!(op_roll(75, true, true), 75, "within the budget it deletes");
+    }
 }
