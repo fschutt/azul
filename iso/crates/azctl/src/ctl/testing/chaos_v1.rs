@@ -1144,8 +1144,24 @@ pub async fn pending(dev: &DevView, sc: &StoreScenario) -> String {
             sc.stage.nodes()
         ));
     }
+    if let Some((_, needs)) = BEYOND_THE_STACK.iter().find(|(n, _)| *n == sc.name) {
+        why.push((*needs).to_string());
+    }
     why.join(", ")
 }
+
+/// Scenarios no local stack can show, with what they need. Their rules are proven by unit tests
+/// (named here); the stack lists them pending instead of failing them.
+const BEYOND_THE_STACK: &[(&str, &str)] = &[
+    (
+        "smr-disk-refused",
+        "real disks: admission judges no directory and no virtual disk as media (the SMR rules' unit tests: azlin-proto inventory, admission)",
+    ),
+    (
+        "drain-on-latency",
+        "a day of a server's read times: 144 looks of 10 minutes in a row (the latency rule's unit tests: azlin-proto disklife::monitor; the VM throttle drill shows a slow disk served)",
+    ),
+];
 
 /// The scenarios `--store` runs here, and the pending ones with what they wait for.
 /// Brings a fresh dev stack to stage 0 as an operator would: every directory disk of every node
