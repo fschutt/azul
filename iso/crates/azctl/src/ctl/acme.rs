@@ -22,6 +22,29 @@ pub use azlin_proto::acme::{
 
 use super::providers::{Api, Provider};
 
+/// RSA as the native token server and azctl do it (aws-lc, constant-time with private keys):
+/// EBANX's JWS signatures and the check of its notifications' signatures.
+pub struct NativeRsa;
+
+impl azlin_token::providers::Rsa for NativeRsa {
+    fn sign_sha256<'a>(&'a self, pkcs8_der: &'a [u8], msg: &'a [u8]) -> BoxFut<'a, Result<Vec<u8>, String>> {
+        Box::pin(async move {
+            let key = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(pkcs8_der).map_err(|e| format!("not an RSA PKCS#8 key: {e}"))?;
+            let mut sig = vec![0u8; key.public_modulus_len()];
+            key.sign(&aws_lc_rs::signature::RSA_PKCS1_SHA256, &SystemRandom::new(), msg, &mut sig)
+                .map_err(|_| "RSA signing failed".to_string())?;
+            Ok(sig)
+        })
+    }
+
+    fn verify_sha1<'a>(&'a self, spki_der: &'a [u8], msg: &'a [u8], sig: &'a [u8]) -> BoxFut<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let key = aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY, spki_der);
+            Ok(key.verify(msg, sig).is_ok())
+        })
+    }
+}
+
 /// The CA, a DNS API or a payment provider's API over reqwest. Bodies longer than
 /// [`MAX_REPLY_BYTES`] are refused.
 pub struct LiveHttp(pub reqwest::Client);
@@ -400,6 +423,20 @@ mod tests {
             "*.s3-trial.azlin.io".to_string(),
             "s3-trial.azlin.io".to_string(),
         ]
+    }
+
+    #[tokio::test]
+    async fn the_native_rsa_gives_the_vectors_openssl_made() {
+        use azlin_token::providers::Rsa;
+        let fixture = |name: &str| std::fs::read(format!("{}/../../fixtures/rsa/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let text = |name: &str| String::from_utf8(fixture(name)).unwrap().trim().to_string();
+        let sig = NativeRsa.sign_sha256(&fixture("jws-test-key.der"), text("jws-signing-input.txt").as_bytes()).await.unwrap();
+        assert_eq!(azlin_proto::b64(&sig), text("jws-signature-sha256.b64"), "PKCS#1 v1.5 is deterministic");
+        let given = azlin_proto::b64_decode(&text("notify-signature-sha1.b64")).unwrap();
+        let msg = fixture("notify-message.txt");
+        assert_eq!(NativeRsa.verify_sha1(&fixture("notify-test-pub.der"), &msg, &given).await, Ok(true));
+        assert_eq!(NativeRsa.verify_sha1(&fixture("notify-test-pub.der"), b"another body", &given).await, Ok(false));
+        assert_eq!(NativeRsa.verify_sha1(&fixture("jws-test-pub.der"), &msg, &given).await, Ok(false), "another key");
     }
 
     #[tokio::test]

@@ -34,6 +34,59 @@ pub fn b64(bytes: &[u8]) -> String {
     out
 }
 
+/// The test keys of iso/fixtures/rsa: the EBANX stand-in signs its notifications with the notify
+/// key, and checks requests signed with the JWS key (EBANX registers a merchant's public key).
+pub const EBANX_NOTIFY_KEY: &[u8] = include_bytes!("../../../fixtures/rsa/notify-test-key.der");
+pub const EBANX_NOTIFY_PUB: &[u8] = include_bytes!("../../../fixtures/rsa/notify-test-pub.der");
+pub const EBANX_JWS_KEY: &[u8] = include_bytes!("../../../fixtures/rsa/jws-test-key.der");
+pub const EBANX_JWS_PUB: &[u8] = include_bytes!("../../../fixtures/rsa/jws-test-pub.der");
+/// The notify key's fingerprint as the stand-in's headers name it (the SHA-1 of its SPKI).
+pub const EBANX_NOTIFY_FINGERPRINT: &str = "878B319E3647D8F706A4B992D71D3A054A411B58";
+/// The id the stand-in gave the registered JWS key.
+pub const EBANX_JWS_KID: &str = "sandbox-kid";
+
+/// The RSASSA-PKCS1-v1_5 SHA-1 signature of `msg` under the PKCS#8 key `der`, base64.
+pub fn rsa_sha1_sign(der: &[u8], msg: &[u8]) -> Option<String> {
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+    let key = rsa::RsaPrivateKey::from_pkcs8_der(der).ok()?;
+    let sig = rsa::pkcs1v15::SigningKey::<sha1::Sha1>::new(key).try_sign(msg).ok()?;
+    Some(b64(&sig.to_vec()))
+}
+
+/// Whether `sig` is the RSASSA-PKCS1-v1_5 SHA-256 signature of `msg` under the SPKI key `der`.
+pub fn rsa_sha256_ok(der: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    use rsa::pkcs8::DecodePublicKey;
+    use rsa::signature::Verifier;
+    let (Ok(key), Ok(sig)) = (rsa::RsaPublicKey::from_public_key_der(der), rsa::pkcs1v15::Signature::try_from(sig)) else {
+        return false;
+    };
+    rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(key).verify(msg, &sig).is_ok()
+}
+
+/// Base64url without padding, decoded.
+pub fn b64url_decode(s: &str) -> Option<Vec<u8>> {
+    let mut bits: u32 = 0;
+    let (mut n, mut out) = (0u32, Vec::with_capacity(s.len() * 3 / 4));
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | u32::from(v);
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// The hex HMAC-SHA256 of `data` under `key` (KOMOJU's webhooks, the idempotency fingerprints).
 pub fn komoju_signature(secret: &str, body: &[u8]) -> String {
     hmac_hex(secret.as_bytes(), body)

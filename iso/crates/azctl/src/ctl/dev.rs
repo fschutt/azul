@@ -1548,10 +1548,10 @@ pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secre
             trans_key: Some(k.trans_key).filter(|t| !t.is_empty()),
             timeout_secs: None,
             page_hosts: Vec::new(),
-            jws_key: None,
-            jws_kid: None,
-            notify_key: None,
-            notify_fingerprint: None,
+            jws_key: Some(k.jws_key).filter(|v| !v.is_empty()),
+            jws_kid: Some(k.jws_kid).filter(|v| !v.is_empty()),
+            notify_key: Some(k.notify_key).filter(|v| !v.is_empty()),
+            notify_fingerprint: Some(k.notify_fingerprint).filter(|v| !v.is_empty()),
         })
         .collect()
 }
@@ -1578,6 +1578,17 @@ fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
                 .arg(format!("{id}={}", keys.login))
                 .arg("--provider-trans-key")
                 .arg(format!("{id}={}", keys.trans_key));
+        }
+        // EBANX's stand-in: our JWS key and its id, its notifications' key and fingerprint
+        if !keys.jws_key.is_empty() {
+            cmd.arg("--provider-jws-key")
+                .arg(format!("{id}={}", keys.jws_key))
+                .arg("--provider-jws-kid")
+                .arg(format!("{id}={}", keys.jws_kid))
+                .arg("--provider-notify-key")
+                .arg(format!("{id}={}", keys.notify_key))
+                .arg("--provider-notify-fingerprint")
+                .arg(format!("{id}={}", keys.notify_fingerprint));
         }
     }
     // a provider by contract offers only the methods named: the ones with documented test data

@@ -111,6 +111,12 @@ pub struct Keys {
     pub login: String,
     /// dLocal's `X-Trans-Key`; empty for the others.
     pub trans_key: String,
+    /// EBANX: the JWS key a backend signs its requests with (PKCS#8, base64 DER) and its id; the
+    /// notifications' public key (SPKI, base64 DER) and its fingerprint. Empty for the others.
+    pub jws_key: String,
+    pub jws_kid: String,
+    pub notify_key: String,
+    pub notify_fingerprint: String,
 }
 
 impl Keys {
@@ -121,6 +127,10 @@ impl Keys {
             publishable_key: "pk_test_sandbox".into(),
             login: String::new(),
             trans_key: String::new(),
+            jws_key: String::new(),
+            jws_kid: String::new(),
+            notify_key: String::new(),
+            notify_fingerprint: String::new(),
         }
     }
 
@@ -131,6 +141,10 @@ impl Keys {
             publishable_key: String::new(),
             login: String::new(),
             trans_key: String::new(),
+            jws_key: String::new(),
+            jws_kid: String::new(),
+            notify_key: String::new(),
+            notify_fingerprint: String::new(),
         }
     }
 
@@ -141,6 +155,10 @@ impl Keys {
             publishable_key: String::new(),
             login: "dlocal_sandbox_login".into(),
             trans_key: "dlocal_sandbox_trans_key".into(),
+            jws_key: String::new(),
+            jws_kid: String::new(),
+            notify_key: String::new(),
+            notify_fingerprint: String::new(),
         }
     }
 
@@ -151,6 +169,10 @@ impl Keys {
             publishable_key: String::new(),
             login: String::new(),
             trans_key: String::new(),
+            jws_key: String::new(),
+            jws_kid: String::new(),
+            notify_key: String::new(),
+            notify_fingerprint: String::new(),
         }
     }
 
@@ -161,6 +183,10 @@ impl Keys {
             publishable_key: String::new(),
             login: String::new(),
             trans_key: String::new(),
+            jws_key: util::b64(util::EBANX_JWS_KEY),
+            jws_kid: util::EBANX_JWS_KID.into(),
+            notify_key: util::b64(util::EBANX_NOTIFY_PUB),
+            notify_fingerprint: util::EBANX_NOTIFY_FINGERPRINT.into(),
         }
     }
 }

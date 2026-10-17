@@ -19,7 +19,7 @@ use crate::providers::gocardless::GoCardless;
 use crate::providers::stripe::Stripe;
 use crate::providers::{
     form_encode, Checkout, Mode, OutcomeKind, Payer, ProviderAdapter, Reversal, Secrets, Session,
-    SessionRequest, Surface, SurfaceKind,
+    SessionRequest, Surface, SurfaceKind, WebhookError,
 };
 use crate::tests::ready;
 use crate::Request;
@@ -801,4 +801,49 @@ fn a_konbini_through_komoju_s_stand_in_is_captured_read_back_and_refunded() {
     local.at(T + 60);
     let later = received(&a, &komoju_keys(), &local.due(), T + 60);
     assert!(later.iter().any(|(_, o)| *o == Some(OutcomeKind::Reversal(Reversal::Refund))), "{later:?}");
+}
+
+#[test]
+fn ebanx_s_stand_in_takes_our_jws_and_signs_its_notifications_as_ebanx_does() {
+    let local = Local::new();
+    let k = Config::default().ebanx;
+    let keys = Secrets {
+        jws_key: Some(k.jws_key.clone()),
+        jws_kid: Some(k.jws_kid.clone()),
+        notify_key: Some(k.notify_key.clone()),
+        notify_fingerprint: Some(k.notify_fingerprint.clone()),
+        ..ebanx_keys()
+    };
+    let mut a = Ebanx::new("fake-ebanx", &format!("{BASE}/ebanx"));
+    a.use_rsa(std::sync::Arc::new(crate::tests::TestRsa));
+    let p = Payer {
+        national_id: None,
+        ..the_payer()
+    };
+    // signed with our JWS key only: the stand-in takes it without an integration key
+    let s = ready(a.create_session(&local, &keys, &brl("pix", &p))).expect("a session the stand-in took by its JWS");
+    let Surface::Browser { url } = s.surface.clone() else {
+        panic!("{:?}", s.surface);
+    };
+    let phone = phone_on(&local, &url, "/ebanx");
+    local.submit(&phone, &[("action", "authorize")]);
+    let deliveries = local.due();
+    assert!(!deliveries.is_empty(), "a notification");
+    for d in deliveries.iter().filter(|d| d.provider == "fake-ebanx") {
+        let req = Request {
+            method: "POST".into(),
+            path: "/v1/webhook/fake-ebanx".into(),
+            query: Some(format!("token={}", k.webhook_secret)),
+            headers: d.headers.clone(),
+            body: d.body.clone(),
+            client_ip: None,
+        };
+        a.verify_webhook(&req, &keys, T).expect("its token");
+        ready(a.verify_signature(&req, &keys)).expect("signed RSA-SHA1 by its notify key");
+        let tampered = Request { body: [d.body.as_slice(), b"&x=1"].concat(), ..req.clone() };
+        assert_eq!(ready(a.verify_signature(&tampered, &keys)), Err(WebhookError::BadSignature));
+    }
+    // a wrong JWS key is refused by the stand-in
+    let other = Secrets { jws_key: Some(azlin_proto::b64(crate::tests::rsa_vectors::NOTIFY_KEY)), ..keys };
+    assert!(ready(a.create_session(&local, &other, &brl("pix", &p))).is_err(), "signed by a key nobody registered");
 }
