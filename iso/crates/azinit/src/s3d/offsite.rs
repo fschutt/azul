@@ -510,9 +510,123 @@ pub struct CopyState {
     /// nothing new is written. None while rounds succeed.
     #[serde(default)]
     pub failing_since: Option<i64>,
+    /// Versions whose bytes could not be read here when their turn came (a lost chunk, a disk
+    /// away): set aside so the copy goes on past them, and tried again every round until they
+    /// copy. At most [`MAX_SET_ASIDE`].
+    #[serde(default)]
+    pub unreadable: Vec<SetAside>,
     /// When the last round ended.
     #[serde(default)]
     pub updated_at: i64,
+}
+
+/// A version the copier could not read, waiting for another try.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAside {
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    pub size: u64,
+    pub created_at: i64,
+    /// Why its read failed the last time.
+    pub error: String,
+    /// When it was first set aside.
+    pub since: i64,
+}
+
+impl SetAside {
+    fn row(&self) -> VersionRow {
+        VersionRow {
+            bucket: self.bucket.clone(),
+            key: self.key.clone(),
+            version: self.version,
+            size: self.size,
+            created_at: self.created_at,
+            deleted_at: None,
+        }
+    }
+}
+
+/// Versions [`CopyState::unreadable`] holds at most. More unreadable versions than this means the
+/// store has lost much more than a disk's worth: the copier then stops at the next one and the
+/// lag grows, which pages.
+pub const MAX_SET_ASIDE: usize = 1024;
+
+/// Why one version did not copy.
+enum CopyFailure {
+    /// Its bytes could not be read here: set it aside and go on.
+    Source(String),
+    /// The target refused or did not answer: the round ends and is tried again.
+    Target(String),
+}
+
+/// Uploads one version and its sidecar. A failure of the read is told apart from the target's:
+/// the body stream records its first error before the upload breaks off on it.
+async fn copy_version<S: Source + ?Sized>(
+    src: &S,
+    dav: &DavClient,
+    row: &VersionRow,
+    meta: &ObjectMeta,
+) -> Result<(), CopyFailure> {
+    let path = object_path(&row.bucket, &row.key, row.version);
+    let read_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let seen = read_error.clone();
+    let body: BodyStream = Box::pin(src.read(meta).map(move |item| {
+        if let Err(e) = &item {
+            let mut first = seen.lock().unwrap_or_else(|p| p.into_inner());
+            if first.is_none() {
+                *first = Some(e.to_string());
+            }
+        }
+        item
+    }));
+    let sent = dav.put_stream(&path, body, meta.size).await;
+    if let Some(e) = read_error.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        return Err(CopyFailure::Source(e));
+    }
+    sent.map_err(|e| CopyFailure::Target(dav_err(e)))?;
+    let side = serde_json::to_vec(&Sidecar::of(row, meta))
+        .map_err(|e| CopyFailure::Target(e.to_string()))?;
+    dav.put_bytes(&sidecar_path(&path), Bytes::from(side))
+        .await
+        .map_err(|e| CopyFailure::Target(dav_err(e)))
+}
+
+/// Tries the set-aside versions again: one that reads now is copied and leaves the list, one
+/// that still does not stays, and a target failure ends the round.
+async fn retry_set_aside<S: Source + ?Sized>(
+    src: &S,
+    dav: &DavClient,
+    st: &mut CopyState,
+    done: &mut RoundDone,
+) -> Result<(), String> {
+    let mut left = Vec::with_capacity(st.unreadable.len());
+    for mut a in std::mem::take(&mut st.unreadable) {
+        let row = a.row();
+        // purged meanwhile: nothing to copy any more
+        let Some(meta) = src.version(&row)? else {
+            continue;
+        };
+        match copy_version(src, dav, &row, &meta).await {
+            Ok(()) => {
+                done.objects += 1;
+                done.bytes = done.bytes.saturating_add(meta.size);
+                st.copied_objects = st.copied_objects.saturating_add(1);
+                st.copied_bytes = st.copied_bytes.saturating_add(meta.size);
+            }
+            Err(CopyFailure::Source(e)) => {
+                a.error = e;
+                left.push(a);
+            }
+            Err(CopyFailure::Target(e)) => {
+                left.push(a);
+                st.unreadable.extend(left);
+                return Err(e);
+            }
+        }
+    }
+    st.unreadable = left;
+    Ok(())
 }
 
 /// What one round did.
@@ -652,6 +766,9 @@ pub async fn round_within<S: Source + ?Sized>(
 ) -> Result<RoundDone, String> {
     let started = std::time::Instant::now();
     let mut done = RoundDone::default();
+    if !st.unreadable.is_empty() {
+        retry_set_aside(src, dav, st, &mut done).await?;
+    }
     let rows = src.versions_after(&st.cursor, BATCH)?;
     done.more = rows.len() >= BATCH;
     let mut cut = false;
@@ -663,18 +780,41 @@ pub async fn round_within<S: Source + ?Sized>(
         }
         // a version purged since it was listed is gone: nothing to copy
         if let Some(meta) = src.version(&row)? {
-            let path = object_path(&row.bucket, &row.key, row.version);
-            dav.put_stream(&path, src.read(&meta), meta.size)
-                .await
-                .map_err(dav_err)?;
-            let side = serde_json::to_vec(&Sidecar::of(&row, &meta)).map_err(|e| e.to_string())?;
-            dav.put_bytes(&sidecar_path(&path), Bytes::from(side))
-                .await
-                .map_err(dav_err)?;
-            done.objects += 1;
-            done.bytes = done.bytes.saturating_add(meta.size);
-            st.copied_objects = st.copied_objects.saturating_add(1);
-            st.copied_bytes = st.copied_bytes.saturating_add(meta.size);
+            match copy_version(src, dav, &row, &meta).await {
+                Ok(()) => {
+                    done.objects += 1;
+                    done.bytes = done.bytes.saturating_add(meta.size);
+                    st.copied_objects = st.copied_objects.saturating_add(1);
+                    st.copied_bytes = st.copied_bytes.saturating_add(meta.size);
+                }
+                Err(CopyFailure::Source(e)) => {
+                    if st.unreadable.len() >= MAX_SET_ASIDE {
+                        return Err(format!(
+                            "version {} of {}/{} cannot be read ({e}), and {MAX_SET_ASIDE} more wait already",
+                            row.version, row.bucket, row.key
+                        ));
+                    }
+                    crate::event!(
+                        log::Level::Error,
+                        "offsite_error",
+                        "version {} of {}/{} cannot be read here ({e}): set aside, the copy goes on \
+                         and tries it again every round",
+                        row.version,
+                        row.bucket,
+                        row.key
+                    );
+                    st.unreadable.push(SetAside {
+                        bucket: row.bucket.clone(),
+                        key: row.key.clone(),
+                        version: row.version,
+                        size: row.size,
+                        created_at: row.created_at,
+                        error: e,
+                        since: now,
+                    });
+                }
+                Err(CopyFailure::Target(e)) => return Err(e),
+            }
         }
         st.cursor = row.cursor();
     }
@@ -943,6 +1083,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
         "copied_objects": copy.as_ref().map(|c| c.copied_objects),
         "copied_bytes": copy.as_ref().map(|c| c.copied_bytes),
         "snapshot_index": copy.as_ref().and_then(|c| c.snapshot_index),
+        "unreadable": copy.as_ref().map(|c| c.unreadable.len()),
         "updated_at": copy.as_ref().map(|c| c.updated_at),
         "restore": restore,
     })

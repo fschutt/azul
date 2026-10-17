@@ -325,8 +325,10 @@ impl Source for Mem {
 
     fn read(&self, meta: &ObjectMeta) -> BodyStream {
         if self.broken.lock().unwrap().contains(&meta.version) {
-            let half = Ok(Bytes::from_static(b"par"));
-            let lost = Err(NodeError::Unavailable("chunk x: 3 of 6 shards readable".into()));
+            let half = Ok(Bytes::from_static(b"p"));
+            let lost = Err(NodeError::Unavailable(
+                "chunk x: 3 of 6 shards readable".into(),
+            ));
             return Box::pin(futures::stream::iter(vec![half, lost]));
         }
         let b = self
