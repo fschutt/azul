@@ -14,10 +14,16 @@ npx wrangler secret put CASH_KEY         # cash by post: the activation codes' M
 npx wrangler secret put CASH_MAIL_TO     # cash by post: {"name": "...", "lines": ["...", "..."]}
 npx wrangler secret put ACME_ACCOUNT_KEY # the nodes' certificates: the ACME account key (azctl cert setup)
 npx wrangler secret put CHALLENGE_ZONE_TOKEN  # Cloudflare token, DNS edit on the challenge zone only
+npx wrangler secret put PROVIDER_STRIPE_SECRET_KEY      # and _WEBHOOK_SECRET; likewise GOCARDLESS, DLOCAL, EBANX
 npx wrangler deploy --env trial
 ```
 
-`azctl secrets push token-server --env <env>` installs all five from `<env>/token-server.yaml`
+Besides the secrets, the vars in `wrangler.toml` must be set per environment: `MAP_KEYS` (the operator's map key
+anchors, `azctl map key show`; without them a production Worker sells nothing), `CLUSTER`, `PROVIDERS` and the
+providers' public values ([iso/docs/PAYMENTS-SETUP.md](../../docs/PAYMENTS-SETUP.md)), `BASE_URL`, `ISSUER_YEAR`,
+`CHALLENGE_ZONE`. Nothing has been deployed yet, and the provider code is merged but not compiled.
+
+`azctl secrets push token-server --env <env>` installs every secret above from `<env>/token-server.yaml`
 (`webhook_secret` is the provider's endpoint secret: `x-provider-signature` is the HMAC-SHA256 of the
 raw body under it; without it the Worker answers every webhook 401; `cash_key` and `cash_mail_to`
 are cash by post's, CONTRACT cash v1: without both, `method: "cash"` is refused, and a
@@ -29,9 +35,10 @@ organization slug) and `TURSO_DATABASE` (`azlin-trial`). With them the Worker mi
 next Turso token 10 days before the current one ends and seals it into `node_tokens`; without them
 it only seals the next block-secret epoch ahead.
 
-`iso-release.yml` deploys it with `CLOUDFLARE_API_TOKEN` from the `release` environment after the
-release is published; `azctl test e2e --processes` tests the identical code natively. The Worker
-build is checked on every push (`cargo check --target wasm32-unknown-unknown` in `iso.yml`).
+`iso-release.yml` would deploy it with `CLOUDFLARE_API_TOKEN` from the `release` environment after a
+release is published; azul-apps runs no CI, so deploy by hand with `wrangler deploy`. `azctl test e2e
+--processes` tests the identical code natively; check the Worker build with `cargo check --target
+wasm32-unknown-unknown` here (`iso.yml` has the same step, run by hand).
 
 ## The nodes' certificates
 
