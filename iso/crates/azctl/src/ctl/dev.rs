@@ -1360,11 +1360,13 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     spawn(&ndir, "s3d", cmd).map(|_| ())
 }
 
-/// The disk images of a node VM, by bay: the `bays` that `up` made.
+/// The disk images of a node VM, by bay: the `bays` that `up` made (their images made from the
+/// blank ones when missing), then the bays filled after it in a row (a disk hot-plugged by
+/// local/drills/disk.sh), which a server keeps over a restart too.
 fn vm_disk_images(ndir: &Path, bays: u32) -> Vec<PathBuf> {
-    (0..bays)
-        .map(|i| ndir.join(format!("disk{i}.img")))
-        .collect()
+    let image = |i: u32| ndir.join(format!("disk{i}.img"));
+    let added = (bays..).map(image).take_while(|p| p.exists());
+    (0..bays).map(image).chain(added).collect()
 }
 
 /// One node as a QEMU VM: the pid file `s3d.pid` holds QEMU's pid, so kill / stop / restart work the
