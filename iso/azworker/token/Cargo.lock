@@ -48,6 +48,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
+ "azul-pay-methods",
  "base64",
  "blake3",
  "chacha20poly1305",
@@ -77,6 +78,7 @@ dependencies = [
 name = "azlin-tax"
 version = "0.1.0"
 dependencies = [
+ "azul-pay-methods",
  "serde",
  "sha2 0.11.0",
  "toml",
@@ -88,6 +90,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-proto",
  "azlin-tax",
+ "azul-pay-methods",
  "base64",
  "blake3",
  "blind-rsa-signatures",
@@ -102,6 +105,14 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "thiserror",
+]
+
+[[package]]
+name = "azul-pay-methods"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml",
 ]
 
 [[package]]
