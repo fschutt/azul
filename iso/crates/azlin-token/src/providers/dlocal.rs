@@ -15,8 +15,8 @@
 //! `X-Trans-Key`, `X-Date`, `X-Version: 2.1` and `Authorization: V2-HMAC-SHA256, Signature:` the
 //! hex HMAC-SHA256 under the secret key of `X-Login + X-Date + body`; its notifications are
 //! signed the same way with our login and the notification's own date.
-//! dLocal tells the euros a payment became only in its settlement reports (SFTP or email), so
-//! its payments get their euros from the operator (`azctl payments settle`).
+//! dLocal tells the euros a payment became only in its settlement reports (SFTP or email): the
+//! operator imports them (`azctl payments import-settlement dlocal <file>`).
 
 use serde::Deserialize;
 use serde_json::Value;

@@ -53,6 +53,7 @@ pub mod ops;
 pub mod out;
 pub mod overflow;
 pub mod payments;
+pub mod settlement;
 pub mod prices;
 pub mod prices_charts;
 pub mod providers;
@@ -1373,6 +1374,17 @@ pub enum PaymentsCmd {
         #[arg(long)]
         amount: Option<String>,
         /// Show the plan; ask nothing of the provider.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The euros of every payment, refund and chargeback in a dLocal or EBANX settlement report
+    /// (settled in euros), each event once; a report imported again changes nothing.
+    ImportSettlement {
+        /// ebanx | dlocal
+        provider: String,
+        /// The report (CSV) as the provider sends it.
+        file: std::path::PathBuf,
+        /// Show what it would record; record nothing.
         #[arg(long)]
         dry_run: bool,
     },
@@ -6623,6 +6635,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 PaymentsCmd::Settle { id, eur, dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
                     let a = payments::settle(&ctl, id, &eur, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+                PaymentsCmd::ImportSettlement { provider, file, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = payments::import_settlement(&ctl, &provider, &file, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 PaymentsCmd::Refund {

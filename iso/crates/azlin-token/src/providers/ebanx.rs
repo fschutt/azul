@@ -18,8 +18,8 @@
 //! Requests carry the integration key in the body. EBANX moves its merchants to JWS (RS256 over
 //! the body with a 4096-bit key the merchant registers); that needs an RSA signer in the Worker
 //! and replaces only how [`Ebanx::post`] authenticates.
-//! EBANX tells the euros a payment became in its settlement reports, so its payments get their
-//! euros from the operator (`azctl payments settle`).
+//! EBANX tells the euros a payment became in its settlement reports: the operator imports them
+//! (`azctl payments import-settlement ebanx <file>`).
 
 use serde::Deserialize;
 use serde_json::Value;

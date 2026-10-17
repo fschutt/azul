@@ -549,7 +549,7 @@ pub async fn unsettled_doc(ctl: &Ctl) -> anyhow::Result<UnsettledDoc> {
         })
         .collect();
     let notes = vec![
-        "Stripe and GoCardless tell the euros themselves (a balance transaction, a payout's exchange); dLocal and EBANX in their settlement reports: enter them with `azctl payments settle <id> --eur <amount>`.".into(),
+        "Stripe and GoCardless tell the euros themselves (a balance transaction, a payout's exchange); dLocal and EBANX in their settlement reports: import a report with `azctl payments import-settlement <ebanx|dlocal> <file>`, or enter one with `azctl payments settle <id> --eur <amount>`.".into(),
         "The books post such a payment when its euros are known; one still unsettled after 14 days is reported by the tax run.".into(),
     ];
     Ok(UnsettledDoc { events, notes })
@@ -870,6 +870,74 @@ pub async fn refund(
     }
     ctl.log_done("ctl", "payments-refund", Some(&format!("#{id} {currency} {}", decimal_text(cents, &currency)))).await;
     a.finish(json!({"asked": true}));
+    Ok(a)
+}
+
+/// `payments import-settlement <ebanx|dlocal> <file>`: the euros of the report's rows into the
+/// books' `payment_fx`, each event once (super::settlement says how a report is read).
+pub async fn import_settlement(ctl: &Ctl, provider: &str, file: &std::path::Path, yes: bool, dry_run: bool) -> anyhow::Result<Action> {
+    use super::settlement::{parse_dlocal, parse_ebanx, plan, EventFx};
+    let text = std::fs::read_to_string(file).map_err(|e| out::err(out::USAGE, format!("{}: {e}", file.display())))?;
+    let id = provider.trim().to_ascii_lowercase();
+    let rows = match id.as_str() {
+        "ebanx" => parse_ebanx(&text),
+        "dlocal" => parse_dlocal(&text),
+        other => return Err(out::err(out::USAGE, format!("{other}: the reports read are ebanx and dlocal (Stripe and GoCardless tell the euros themselves)"))),
+    }
+    .map_err(|why| out::err(out::REFUSED, format!("{}: {why}", file.display())))?;
+    // the provider's checkouts (and the local stand-in's) with their reference and objects
+    let fake = format!("fake-{id}");
+    let sql = "select e.id, e.kind, f.eur_cents, c.id as checkout, c.provider_ref from payment_fx f \
+               join payment_events e on e.id = f.event_id join checkouts c on c.id = e.checkout_id \
+               where c.provider in (?, ?) order by e.id";
+    let found = ctl.client.query(sql, args![id.clone(), fake.clone()]).await?;
+    let objects = ctl
+        .client
+        .query("select checkout_id, object_id from provider_objects where provider in (?, ?)", args![id.clone(), fake])
+        .await?;
+    let events: Vec<EventFx> = found
+        .iter()
+        .map(|r| {
+            let checkout = r.str("checkout");
+            let mut names: Vec<String> = r.opt_str("provider_ref").into_iter().collect();
+            names.extend(objects.iter().filter(|o| o.str("checkout_id") == checkout).map(|o| o.str("object_id")));
+            EventFx {
+                event_id: r.i64("id"),
+                kind: r.str("kind"),
+                names,
+                eur_cents: r.opt_i64("eur_cents"),
+            }
+        })
+        .collect();
+    let p = plan(&rows, &events);
+    let summary = format!(
+        "{id}'s settlement report {}: {} event(s) get their euros, {} had them already, {} row(s) name no event of ours",
+        file.display(),
+        p.settle.len(),
+        p.already,
+        p.unmatched.len()
+    );
+    let mut a = Action::new("payments import-settlement", dry_run, summary);
+    for (event, cents) in &p.settle {
+        a.steps.push(format!("payment event #{event}: {}", euros(*cents)));
+    }
+    a.warnings.extend(p.differing.iter().cloned());
+    a.warnings.extend(p.unmatched.iter().map(|u| format!("no payment event of ours: {u}")));
+    a.details = json!({"settle": p.settle, "already": p.already, "unmatched": p.unmatched, "differing": p.differing});
+    if dry_run || p.settle.is_empty() {
+        return Ok(a);
+    }
+    anyhow::ensure!(config::confirm(&format!("record the euros of {} payment event(s)?", p.settle.len()), yes)?, "cancelled");
+    let day = azlin_proto::time::day_start(now());
+    let mut recorded = 0;
+    for (event, cents) in &p.settle {
+        recorded += ctl
+            .client
+            .execute("update payment_fx set eur_cents = ?, settled_day = ? where event_id = ? and eur_cents is null", args![*cents, day, *event])
+            .await?;
+    }
+    ctl.log_done("ctl", "payments-import-settlement", Some(&format!("{id}: {recorded} event(s)"))).await;
+    a.finish(json!({"recorded": recorded}));
     Ok(a)
 }
 
