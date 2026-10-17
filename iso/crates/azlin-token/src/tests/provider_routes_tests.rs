@@ -967,3 +967,98 @@ fn the_payer_s_identity_reaches_the_provider_once_and_is_stored_logged_and_answe
     assert_eq!(carrying.len(), 1, "{calls:?}");
     assert!(carrying[0].1.ends_with("/payments") && carrying[0].2.contains(EMAIL) && carrying[0].2.contains(DOCUMENT));
 }
+
+// ---- EBANX: its page asks what our request does not carry; its notification is only a hint ----
+
+/// A server with Stripe, GoCardless and EBANX (Pix switched on) selling the ladder frozen into
+/// reais too.
+fn server_ebanx(
+    more: Vec<(&'static str, Vec<Row>)>,
+    api: Vec<(&'static str, u16, Value)>,
+) -> (Service<Scripted>, Arc<Mutex<Vec<Value>>>, Seen) {
+    let conv = azul_pay_methods::currency::CurrencyConverter::default();
+    let ladder = azlin_proto::prices::freeze_currencies(&decided(1, 0), &conv, &["BRL".to_string()]).expect("frozen");
+    let mut answers = more;
+    answers.extend(priced_answers(&[(ladder, true)]));
+    let (svc, sent) = priced(answers);
+    let seen: Seen = Arc::default();
+    let http = Api {
+        answers: api,
+        seen: seen.clone(),
+    };
+    let mut list = keys();
+    list.push(crate::providers::ebanx_tests::ebanx_keys());
+    let providers = Providers::build(list, false, BASE).expect("the providers");
+    (svc.with_providers(providers, Some(Box::new(http))), sent, seen)
+}
+
+const EBANX_HASH: &str = "5ef6208cc0ae84cee0a3850148e1417a0a2e70495c6b2807";
+
+#[test]
+fn a_pix_through_ebanx_carries_the_payer_s_name_and_email_and_its_page_asks_the_rest() {
+    let page = json!({"payment": {"hash": EBANX_HASH, "status": "OP"}, "status": "SUCCESS",
+                      "redirect_url": format!("https://sandbox.ebanxpay.com/checkout?hash={EBANX_HASH}")});
+    let (svc, sent, seen) = server_ebanx(vec![], vec![("/ws/request", 200, page)]);
+    let r = ready(svc.handle(get("/v1/checkout/options", "tier=1TB&months=12&country=BR"), T0));
+    let body = body_of(&r);
+    let ebanx = body["offers"].as_array().unwrap().iter().find(|o| o["provider"] == "ebanx").cloned().expect("EBANX offered");
+    assert_eq!(ebanx["methods"][0]["identity_in_app"], json!(["name", "email"]), "{body}");
+    let r = ready(svc.handle(checkout(json!({"provider": "ebanx", "method": "pix", "surface": "browser", "country": "BR",
+                                              "vat_country": "BR", "payer": {"name": NAME, "email": EMAIL, "national_id": DOCUMENT}})), T0));
+    assert_eq!((r.status, body_of(&r)["error"].as_str()), (400, Some("payer_unexpected")), "its page asks the CPF itself");
+    let r = ready(svc.handle(checkout(json!({"provider": "ebanx", "method": "pix", "surface": "browser", "country": "BR",
+                                              "vat_country": "BR", "payer": {"name": NAME, "email": EMAIL}})), T0));
+    let answer = body_of(&r);
+    assert_eq!(r.status, 201, "{answer}");
+    assert_eq!((answer["currency"].as_str(), answer["amount_cents"].as_i64()), (Some("BRL"), Some(34_290)));
+    let stored_text = format!("{:?}", sent.lock().unwrap());
+    assert!(!stored_text.contains(NAME) && !stored_text.contains(EMAIL), "nothing of the payer stored");
+    assert!(!answer.to_string().contains(NAME) && !answer.to_string().contains(EMAIL), "nor answered");
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].1.ends_with("/ws/request") && calls[0].2.contains(NAME) && calls[0].2.contains(EMAIL));
+}
+
+#[test]
+fn an_ebanx_notification_is_read_back_from_ebanx_and_nothing_of_the_payer_is_kept() {
+    let logs = crate::tests::captured_logs();
+    let reference = "pr_ebanxabcdefghijklmnopqrstu";
+    let stored = vec![
+        ("id", json!("ck_eb")), ("status", json!("pending")), ("tier", json!("1TB")), ("months", json!(12)),
+        ("amount_cents", json!(34_290)), ("currency", json!("BRL")), ("vat_country", json!("BR")),
+        ("provider", json!("ebanx")), ("provider_ref", json!(reference)), ("provider_method", json!("pix")),
+        ("provider_session", json!(EBANX_HASH)), ("recurring", json!(0)), ("mandate_ref", Value::Null),
+        ("issue_key_hash", Value::Null), ("claim_key", Value::Null),
+    ];
+    let mut query = crate::providers::ebanx_tests::queried(reference);
+    query["payment"]["refunds"] = json!([]);
+    let (svc, sent, seen) = server_ebanx(
+        vec![("where provider = ? and provider_ref", vec![stored.clone()]), ("select * from checkouts where id", vec![stored])],
+        vec![("/ws/query", 200, query)],
+    );
+    let form = format!("operation=payment_status_change&notification_type=update&hash_codes={EBANX_HASH}");
+    let hook = |token: Option<&str>| Request {
+        query: token.map(|t| format!("token={t}")),
+        headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+        body: form.as_bytes().to_vec(),
+        ..post("/v1/webhook/ebanx", "")
+    };
+    // without our token nothing is read: a stranger cannot make us ask EBANX
+    let r = ready(svc.handle(hook(Some("guess")), T0));
+    assert_ne!(r.status, 200);
+    assert!(seen.lock().unwrap().is_empty());
+    let r = ready(svc.handle(hook(Some("ebanx-hook-token")), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].1.ends_with("/ws/query"));
+    assert!(sqls(&sent).iter().any(|s| s.starts_with("update checkouts set status = 'approved'")), "approved from EBANX's answer");
+    // EBANX's answer carries the payer's details: none of them is stored or logged
+    let stored_text = format!("{:?}", sent.lock().unwrap());
+    let logged = logs.lock().unwrap_or_else(|p| p.into_inner()).join("\n");
+    for secret in ["Ana Testpagadora", "ana.d37@example.test", "85351346893", "5511955550000"] {
+        assert!(!stored_text.contains(secret), "{secret} reached the database");
+        assert!(!logged.contains(secret), "{secret} was logged");
+    }
+}

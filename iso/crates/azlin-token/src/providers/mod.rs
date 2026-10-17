@@ -37,6 +37,10 @@ mod offer_tests;
 #[path = "../tests/dlocal_tests.rs"]
 pub(crate) mod dlocal_tests;
 
+#[cfg(test)]
+#[path = "../tests/ebanx_tests.rs"]
+pub(crate) mod ebanx_tests;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
