@@ -267,6 +267,32 @@ fn amounts_are_read_in_cents() {
     assert!(servers::cents("").is_err());
 }
 
+/// Every `azctl ...` the boot instructions of `server add` name is a command azctl takes: the
+/// operator types them as they stand (it named `azctl release status`, which does not exist, and
+/// `azctl server status <name>` where the command takes the server's id).
+#[test]
+fn every_command_the_boot_instructions_name_parses() {
+    use clap::Parser;
+    let spec = servers::AddSpec {
+        name: "ams1-s1".into(),
+        boot: "virtual-media".into(),
+        ..Default::default()
+    };
+    let iso = servers::iso_hint();
+    let t = servers::boot_instructions(&spec, 7, std::path::Path::new("/tmp/n/node.toml"), &iso);
+    let named: Vec<&str> = t
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|c| c.starts_with("azctl "))
+        .collect();
+    assert!(!named.is_empty(), "{t}");
+    for c in named {
+        let r = super::Cli::try_parse_from(c.split_whitespace());
+        assert!(r.is_ok(), "`{c}` does not parse: {:?}", r.err().map(|e| e.to_string()));
+    }
+}
+
 #[test]
 fn the_boot_instructions_bring_node_toml_on_an_azlinesp_volume() {
     let spec = servers::AddSpec {
@@ -280,6 +306,7 @@ fn the_boot_instructions_bring_node_toml_on_an_azlinesp_volume() {
     };
     let t = servers::boot_instructions(
         &spec,
+        7,
         std::path::Path::new("/tmp/n/node.toml"),
         "https://x/azlin.iso",
     );
