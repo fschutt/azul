@@ -522,7 +522,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     let provider_ref = choice.as_ref().map(|_| azlin_proto::random_id("pr_"));
     let insert = Stmt::new(
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring],
+        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring],
     );
     match svc.db.execute(&insert.sql, insert.args.clone()).await {
         Ok(_) => {}
@@ -597,21 +597,6 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         }
     }
     Ok(Response::json(201, out))
-}
-
-/// The VAT rate (per mille) the order screen shows for `country` before the tax module books it.
-pub(crate) fn vat_rate(country: Option<&str>) -> i64 {
-    match country {
-        Some("DE") => 190,
-        Some("AT") => 200,
-        Some("FR") => 200,
-        Some("NL") => 210,
-        Some("IT") => 220,
-        Some("ES") => 210,
-        Some("CH") | Some("GB") | Some("US") => 0,
-        Some(_) => 200,
-        None => 190,
-    }
 }
 
 /// The hosted payment page of the fake provider (a form posting to `/pay`), dev only: a real

@@ -202,13 +202,19 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
             first["default"] = json!(true);
         }
     }
-    let mut out = json!({"offers": list, "order": order, "legal": crate::tiers::legal()});
-    // the price in the payer's currency where the ladder has it, else in its own
+    // what the answer is for: the declared country and the currency its prices are in (the
+    // payer's own where the ladder has a row in it, else the ladder's)
+    let shown_in = prices.first().map_or_else(|| currencies.first().cloned().unwrap_or_else(|| base.clone()), |a| a.currency.clone());
+    let mut out = json!({"country": country, "currency": shown_in, "offers": list, "order": order,
+                         "legal": crate::tiers::legal()});
+    // the price in the payer's currency where the ladder has it, else in its own, with the VAT
+    // the checkout will book for this country (the tax module's own provisional booking)
     if let Some(amount) = prices.first() {
-        let rate = payments::vat_rate(Some(country.as_str()));
-        let vat = (amount.minor * rate + (1000 + rate) / 2) / (1000 + rate);
+        let declared = json!({"country": country, "vat_country": country});
+        let vat = crate::tax::provisional(&svc.db, req, &declared, &tier, months, amount.minor, now).await?;
         out["price"] = json!({"amount_cents": amount.minor, "currency": amount.currency,
-                              "vat_rate_permille": rate, "vat_cents": vat, "vat_included": true});
+                              "vat_rate_permille": vat.entry.rate_permille, "vat_cents": vat.entry.vat,
+                              "vat_included": true});
     }
     Ok(Response::json(200, out))
 }
