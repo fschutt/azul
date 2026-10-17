@@ -60,10 +60,11 @@ prepare_kernel() {
   fi
 }
 
-# The initramfs: /init (the static azinit binary), /dev/console, directories. Built from a cpio list
+# The initramfs: /init (the static azinit binary), /sbin/mkfs.xfs (static, for init to format a
+# blank disk the operator confirmed), /dev/console, directories. Built from a cpio list
 # (CONFIG_INITRAMFS_SOURCE), so no root is needed for the device node and the result is reproducible.
-initramfs_list() { # arch-binary out-list
-  cat > "$2" <<EOF
+initramfs_list() { # azinit-binary mkfs-binary out-list
+  cat > "$3" <<EOF
 dir /dev 0755 0 0
 nod /dev/console 0600 0 0 c 5 1
 dir /proc 0755 0 0
@@ -73,26 +74,30 @@ dir /tmp 1777 0 0
 dir /data 0755 0 0
 dir /boot 0755 0 0
 dir /etc 0755 0 0
+dir /sbin 0755 0 0
 file /init $1 0755 0 0
+file /sbin/mkfs.xfs $2 0755 0 0
 EOF
 }
 
 build_kernel() { # target
-  local target="$1" arch cross image_name image_out
+  local target="$1" arch cross image_name image_out cpu
   case "$target" in
-    qemu-arm64) arch=arm64; cross=aarch64-linux-gnu-; image_name=Image; image_out="$OUT/qemu-arm64.Image"; bin="$OUT/azinit-aarch64" ;;
-    cloud-x86)  arch=x86_64; cross=""; image_name=bzImage; image_out="$OUT/cloud-x86.bzImage"; bin="$OUT/azinit-x86_64" ;;
-    sx65)       arch=x86_64; cross=""; image_name=bzImage; image_out="$OUT/sx65.bzImage"; bin="$OUT/azinit-x86_64" ;;
+    qemu-arm64) arch=arm64; cpu=aarch64; cross=aarch64-linux-gnu-; image_name=Image; image_out="$OUT/qemu-arm64.Image" ;;
+    cloud-x86)  arch=x86_64; cpu=x86_64; cross=""; image_name=bzImage; image_out="$OUT/cloud-x86.bzImage" ;;
+    sx65)       arch=x86_64; cpu=x86_64; cross=""; image_name=bzImage; image_out="$OUT/sx65.bzImage" ;;
     *) echo "unknown target $target" >&2; exit 2 ;;
   esac
+  local bin="$OUT/azinit-$cpu" mkfs="$OUT/mkfs.xfs-$cpu"
   [ -f "$bin" ] || { echo "missing $bin: build the image binaries first (azctl build --image-binaries)" >&2; exit 1; }
+  bash "$ISO_DIR/image/mkxfs.sh" "$OUT" "$cpu"
   prepare_kernel
   local src="$WORK/linux-$KERNEL_VERSION" obj="$WORK/kobj-$target"
   mkdir -p "$obj"
   log "kernel $target ($arch)"
   local frag="$obj/fragments.config"
   cat "$ISO_DIR/kernel/common.config" "$ISO_DIR/kernel/$target.config" > "$frag"
-  initramfs_list "$bin" "$obj/initramfs.list"
+  initramfs_list "$bin" "$mkfs" "$obj/initramfs.list"
   {
     echo "CONFIG_INITRAMFS_SOURCE=\"$obj/initramfs.list\""
     echo "CONFIG_INITRAMFS_COMPRESSION_ZSTD=y"

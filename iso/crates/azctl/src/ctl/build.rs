@@ -39,6 +39,39 @@ pub const INPUTS: &[Input] = &[
         file: "limine-12.9.2.tar.gz",
         host: None,
     },
+    // the image's static mkfs.xfs (image/mkxfs.sh): xfsprogs and the libraries it links
+    Input {
+        name: "xfsprogs",
+        version: "7.2.0",
+        url: "https://mirrors.edge.kernel.org/pub/linux/utils/fs/xfs/xfsprogs/xfsprogs-7.2.0.tar.xz",
+        sha256: "501dfa363cd8e19997a4a1a71f70ded88241b45e9db233e8875c23b80520cc83",
+        file: "xfsprogs-7.2.0.tar.xz",
+        host: None,
+    },
+    Input {
+        name: "urcu",
+        version: "0.15.7",
+        url: "https://lttng.org/files/urcu/userspace-rcu-0.15.7.tar.bz2",
+        sha256: "2556b83adc0f9b3ac8024e613e17d014d04c4c49110604ce55fcb14eae32edd3",
+        file: "userspace-rcu-0.15.7.tar.bz2",
+        host: None,
+    },
+    Input {
+        name: "inih",
+        version: "r62",
+        url: "https://github.com/benhoyt/inih/archive/refs/tags/r62.tar.gz",
+        sha256: "9c15fa751bb8093d042dae1b9f125eb45198c32c6704cd5481ccde460d4f8151",
+        file: "inih-r62.tar.gz",
+        host: None,
+    },
+    Input {
+        name: "util-linux",
+        version: "2.42.4",
+        url: "https://mirrors.edge.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.4.tar.xz",
+        sha256: "fbd62a100ab7bb8746ba0661255c3c48185b1e9021507c624da01fbc696330ec",
+        file: "util-linux-2.42.4.tar.xz",
+        host: None,
+    },
     Input {
         name: "zig",
         version: "0.17.0",
@@ -760,6 +793,32 @@ mod tests {
                     .any(|i| i.name == "zig" && i.host == Some(host)),
                 "no zig pinned for {host}"
             );
+        }
+    }
+
+    /// The image scripts check their inputs against their own copy of the pins (they run in the
+    /// build container without azctl): each copy must be the table's.
+    #[test]
+    fn the_image_scripts_pin_what_the_table_pins() {
+        let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image");
+        for (script, names) in [
+            ("build.sh", &["kernel", "limine"][..]),
+            ("mkxfs.sh", &["xfsprogs", "urcu", "inih", "util-linux"][..]),
+        ] {
+            let text = std::fs::read_to_string(image.join(script)).expect(script);
+            for name in names {
+                let pin = INPUTS
+                    .iter()
+                    .find(|i| i.name == *name)
+                    .expect("pinned input");
+                for (what, value) in [("version", pin.version), ("SHA-256", pin.sha256)] {
+                    assert!(
+                        text.lines()
+                            .any(|l| l.split_once('=').is_some_and(|(_, v)| v.trim() == value)),
+                        "image/{script} does not pin {name}'s {what} {value}"
+                    );
+                }
+            }
         }
     }
 
