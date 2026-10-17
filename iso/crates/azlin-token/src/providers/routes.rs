@@ -867,7 +867,7 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             if c.status != "approved" {
                 // the session stays open: the payer may try another card, and the poll says why
                 // this one failed
-                keep_decline(svc, &c, reason, o.reason_text.as_deref(), o.key.as_deref(), None, now).await?;
+                keep_decline(svc, &c, reason, o.reason_text.as_deref(), &o.event_id, None, now).await?;
                 return Ok("open");
             }
             let key = o.key.clone();
@@ -888,7 +888,7 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
                 return Ok("closed");
             }
             let closed = Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![c.id.clone()]);
-            keep_decline(svc, &c, reason, o.reason_text.as_deref(), o.key.as_deref(), Some(closed), now).await?;
+            keep_decline(svc, &c, reason, o.reason_text.as_deref(), &o.event_id, Some(closed), now).await?;
             Ok("declined")
         }
         OutcomeKind::Expired => {
@@ -909,21 +909,20 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
 
 /// Keeps why an attempt at `c` failed: the checkout's latest decline in shared words with the
 /// provider's code and sentence (the poll and AzCtl say it) and a `declined` payment event, once
-/// per attempt (`attempt`, the provider's id of it); `then` changes the checkout in the same
-/// transaction (closing it).
+/// per attempt (`attempt`: the provider's event about it; Stripe keeps one PaymentIntent across a
+/// session's retries, so the payment's id would hide the second attempt); `then` changes the
+/// checkout in the same transaction (closing it).
 async fn keep_decline<H: HttpPost>(
     svc: &Service<H>,
     c: &Stored,
     code: &str,
     text: Option<&str>,
-    attempt: Option<&str>,
+    attempt: &str,
     then: Option<Stmt>,
     now: i64,
 ) -> Result<(), Response> {
-    if let Some(a) = attempt {
-        if recorded(svc, DECLINE_SEEN, args![c.id.clone(), a]).await? {
-            return Ok(());
-        }
+    if recorded(svc, DECLINE_SEEN, args![c.id.clone(), attempt]).await? {
+        return Ok(());
     }
     let word = super::Decline::of(code).name();
     let said = match text {
@@ -936,7 +935,7 @@ async fn keep_decline<H: HttpPost>(
             "update checkouts set decline_reason = ?, decline_code = ?, decline_text = ? where id = ?",
             args![word, code, text.map(String::from), c.id.clone()],
         ),
-        azlin_proto::stmts::payment_declined(day, &c.id, &said, attempt),
+        azlin_proto::stmts::payment_declined(day, &c.id, &said, Some(attempt)),
     ];
     stmts.extend(then);
     match svc.db.transaction(&stmts).await {

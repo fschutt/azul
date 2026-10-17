@@ -513,7 +513,7 @@ fn a_declined_card_keeps_its_reason_on_the_open_checkout_in_words_every_provider
     let event = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, reason, provider_ref)");
     assert!(event.contains(&"declined".to_string()), "{event:?}");
     assert!(event.iter().any(|a| a.starts_with("insufficient_funds") && a.contains("Your card has insufficient funds.")), "{event:?}");
-    assert!(event.contains(&"pi_w1".to_string()), "once per attempt: {event:?}");
+    assert!(event.contains(&"evt_w1".to_string()), "once per attempt, the provider's event about it: {event:?}");
 }
 
 #[test]
