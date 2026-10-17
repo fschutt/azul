@@ -285,15 +285,6 @@ pub fn read_ms(prev: BlockStat, now: BlockStat) -> Option<u32> {
     u32::try_from(ms / reads).ok()
 }
 
-/// A kernel counter file (`ioerr_cnt` is hex, `0x1a`).
-pub fn parse_counter(text: &str) -> Option<u64> {
-    let t = text.trim();
-    match t.strip_prefix("0x") {
-        Some(hex) => u64::from_str_radix(hex, 16).ok(),
-        None => t.parse().ok(),
-    }
-}
-
 /// The bay of a disk: the enclosure's name of its slot (an `enclosure_device:<name>` entry in
 /// its sysfs device directory), else its SCSI address; empty when neither is known.
 pub fn slot_of(entries: &[String], scsi_address: Option<&str>) -> String {
@@ -317,7 +308,7 @@ pub fn map_disk(map: Option<&ClusterMap>, node_id: u64, tag: &str) -> Option<(u3
 }
 
 /// The sample of one look at a disk: the reading's counters, the running I/O error total
-/// advanced by the kernel's per-boot count, the scrub's total, the read times.
+/// advanced by the store's count of failed reads, the scrub's total, the read times.
 pub fn sample(
     at: i64,
     health: Option<&DiskHealth>,
@@ -847,16 +838,6 @@ struct Raw {
     marker: Option<String>,
 }
 
-/// A disk's I/O error count: the kernel's (`sysfs`) on a server; in process mode, where there is
-/// no device, the shard store's count of failed reads (`store`).
-pub fn io_raw(process: bool, sysfs: Option<u64>, store: Option<u64>) -> Option<u64> {
-    if process {
-        store
-    } else {
-        sysfs
-    }
-}
-
 fn read_raw(
     node_id: u64,
     sign_pubkey: &str,
@@ -872,22 +853,19 @@ fn read_raw(
         }
     };
     let sysfs = |f: &str| std::fs::read_to_string(format!("/sys/block/{}/{f}", d.dev)).ok();
-    let (io_raw, stat, vanished) = if process {
-        (io_raw(true, None, store_io), None, !d.dir.is_dir())
+    let (stat, vanished) = if process {
+        (None, !d.dir.is_dir())
     } else {
         (
-            io_raw(
-                false,
-                sysfs("device/ioerr_cnt").and_then(|t| parse_counter(&t)),
-                store_io,
-            ),
             sysfs("stat").and_then(|t| BlockStat::parse(&t)),
             !Path::new(&format!("/sys/block/{}", d.dev)).exists(),
         )
     };
     Raw {
         health,
-        io_raw,
+        // the reads the store asked of the disk that failed; the kernel's ioerr_cnt also counts
+        // every command the disk refused, the health reader's own pass-through among them
+        io_raw: store_io,
         stat,
         vanished,
         marker: burnin::marker_refusal(&d.dir, node_id, &d.tag, sign_pubkey),

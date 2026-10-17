@@ -101,14 +101,6 @@ fn the_block_statistics_give_the_mean_read_time_between_two_looks() {
 }
 
 #[test]
-fn the_kernels_error_counters_read_in_hex_or_decimal() {
-    assert_eq!(parse_counter("0x1a\n"), Some(26));
-    assert_eq!(parse_counter("42"), Some(42));
-    assert_eq!(parse_counter("0xzz"), None);
-    assert_eq!(parse_counter(""), None);
-}
-
-#[test]
 fn the_bay_is_the_enclosures_slot_name_else_the_scsi_address() {
     let names = vec![
         "driver".to_string(),

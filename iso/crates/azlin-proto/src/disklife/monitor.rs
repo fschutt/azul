@@ -30,10 +30,11 @@ pub struct Sample {
     pub pending: Option<u64>,
     #[serde(default)]
     pub offline_uncorrectable: Option<u64>,
-    /// I/O errors since the disk was first seen: a running total across reboots ([`advance`]).
+    /// Failed reads of the disk since it was first seen (the store's count: what reached the
+    /// node as an I/O error): a running total across restarts ([`advance`]).
     #[serde(default)]
     pub io_errors: u64,
-    /// The kernel's raw count the total was advanced from (it restarts at 0 with every boot).
+    /// The store's raw count the total was advanced from (it restarts at 0 with every start).
     #[serde(default)]
     pub io_errors_raw: u64,
     /// Needles the deep scrub found bad on it, a running total.
@@ -275,7 +276,7 @@ fn slow_run(history: &[Sample], limits: &Limits) -> usize {
         .count()
 }
 
-/// A running total from a counter that restarts at 0 (the kernel's per-boot I/O error count):
+/// A running total from a counter that restarts at 0 (the store's count of failed reads):
 /// the total grows by what the counter grew, or by the counter's whole value when it went down.
 pub fn advance(total: u64, last_raw: u64, raw: u64) -> u64 {
     let grew = if raw >= last_raw { raw - last_raw } else { raw };
