@@ -1265,8 +1265,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     }
     let admin = admin::AdminToken::new(admin_hash, persist_target(&a.node_toml));
     let pg_engine = Arc::new(pg::PgEngine::new(floor_path.parent()));
+    health::set_virtual_disks(cfg.dev.virtual_disks);
     let health_files = health::HealthFiles::detect();
-    let burnin_cfg = burnin::config_for(health_files.process_mode(), &cfg.dev);
+    let burnin_cfg = burnin::config_for(health_files.process_mode());
     let burnins = burnin::BurnIns::new(
         node_id,
         cfg.seed.clone(),

@@ -314,11 +314,11 @@ pub struct Dev {
     /// dns-outage chaos scenario shortens it so its outage reaches the resolvers.
     #[serde(default)]
     pub dns_min_ttl_secs: Option<i64>,
-    /// At most this many bytes one burn-in writes per disk. A local VM's disks are sparse files
-    /// on a developer's machine, which full passes over twelve disks would fill; `dev up --vms`
-    /// sets it. None: the pass fills the disk's free space.
+    /// The data disks are a hypervisor's virtual disks (`dev up --vms`): no SMART, no vendor
+    /// model, sparse files on a developer's machine. s3d judges them as process mode's
+    /// directories: admitted as they are, burned in with a sample and no self-tests.
     #[serde(default)]
-    pub burnin_max_bytes: Option<u64>,
+    pub virtual_disks: bool,
 }
 
 /// The NTP servers `init` asks when `node.toml` names none: Hetzner's, then the public pool.

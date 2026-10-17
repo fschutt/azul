@@ -22,6 +22,7 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use azlin_proto::disklife::health::{DiskHealth, TestKind, HEALTH_MAX_BYTES};
 
@@ -108,10 +109,30 @@ pub struct HealthFiles {
     process_mode: bool,
 }
 
+/// The node's data disks are a hypervisor's virtual disks (node.toml `[dev] virtual_disks`, a
+/// local VM): set once at start, read by every [`HealthFiles::detect`].
+static VIRTUAL_DISKS: AtomicBool = AtomicBool::new(false);
+
+/// Says, once at start, whether the data disks are virtual ([`VIRTUAL_DISKS`]).
+pub fn set_virtual_disks(on: bool) {
+    VIRTUAL_DISKS.store(on, Ordering::Relaxed);
+}
+
 impl HealthFiles {
-    /// The image's files when s3d runs under init, else process mode.
+    /// The files for this node ([`HealthFiles::choose`]).
     pub fn detect() -> HealthFiles {
-        if super::upgrade::under_init() {
+        HealthFiles::choose(
+            super::upgrade::under_init(),
+            VIRTUAL_DISKS.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The image's files when s3d runs under init, else process mode. Virtual disks are judged
+    /// as process mode's directories even under init: no firmware answers SMART on them and no
+    /// model is on the enterprise list, so admission takes them as they are, the burn-in skips
+    /// the self-tests and writes a sample, and a test may leave a fake reading.
+    pub fn choose(under_init: bool, virtual_disks: bool) -> HealthFiles {
+        if under_init && !virtual_disks {
             HealthFiles {
                 dir: PathBuf::from(HEALTH_DIR),
                 requests: Some(PathBuf::from(super::disks::REQUEST_DIR)),

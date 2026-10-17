@@ -104,15 +104,13 @@ pub struct Config {
     pub halt_after: Option<Phase>,
 }
 
-/// The burn-in configuration for this node: a process-mode directory's small pass, else the
-/// image's, capped by node.toml's `[dev] burnin_max_bytes` where a local VM sets it.
-pub fn config_for(process_mode: bool, dev: &azlin_proto::node_toml::Dev) -> Config {
+/// The burn-in configuration for this node: process mode's small pass (directories, and a local
+/// VM's virtual disks), else the image's.
+pub fn config_for(process_mode: bool) -> Config {
     if process_mode {
-        return Config::process();
-    }
-    Config {
-        max_bytes: dev.burnin_max_bytes,
-        ..Config::image()
+        Config::process()
+    } else {
+        Config::image()
     }
 }
 

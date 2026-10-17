@@ -365,9 +365,6 @@ pub const WEBHOOK_SECRET_FILE: &str = "token-webhook-secret";
 /// activation codes' MAC key, which `payments cash show` checks codes with.
 pub const CASH_KEY_FILE: &str = "token-cash-key";
 
-/// What a burn-in writes per data disk of a local VM (node.toml `[dev] burnin_max_bytes`).
-const VM_BURNIN_BYTES: u64 = 128 << 20;
-
 /// The local environment's own secrets repo in the state dir: a git repo encrypted to
 /// [`AGE_IDENTITY_FILE`], made by [`throwaway_vault`]; `secrets::REPO_ENV` points every secrets
 /// command of the environment at it.
@@ -1056,8 +1053,9 @@ pub async fn register_node(
         // A QEMU guest keeps the host's clock (its RTC): no NTP, so a laptop without a way out
         // boots without waiting for one.
         toml.ntp = vec!["off".into()];
-        // its data disks are sparse files on this machine: a burn-in writes a sample, not the disk
-        toml.dev.burnin_max_bytes = Some(VM_BURNIN_BYTES);
+        // its data disks are QEMU's (no SMART, sparse files on this machine): judged as
+        // process mode's directories, burned in with a sample
+        toml.dev.virtual_disks = true;
     } else {
         toml.bind = Some("127.0.0.1".into());
     }
