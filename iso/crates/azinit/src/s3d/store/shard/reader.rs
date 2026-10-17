@@ -523,7 +523,11 @@ fn serve(shared: &Shared, volume: u32, run: Vec<Pending>) {
         }
         Err(e) => {
             shared.counters.io_errors.fetch_add(1, Ordering::Relaxed);
-            log::warn!(target: "azlin::disk", "{}: read v{volume}@{start}: {e}", shared.label);
+            // the warning names the disk and the error, so the reads of a dead disk fold into
+            // one node event with a count; where each read was goes to the debug log (one row
+            // per read held the node's other events back for minutes)
+            log::warn!(target: "azlin::disk", "{}: reads fail: {e}", shared.label);
+            log::debug!(target: "azlin::disk", "{}: read v{volume}@{start}: {e}", shared.label);
             for p in run {
                 let copy = io::Error::new(e.kind(), e.to_string());
                 // as above
