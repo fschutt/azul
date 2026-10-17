@@ -27,11 +27,11 @@ const TIER: &str = "1TB";
 const MONTHS: i64 = 12;
 /// The payer's identity a provider's API wants for a Pix (a test name, a reserved domain, the
 /// documented test CPF): passed through once, looked for afterwards.
-const PAYER_NAME: &str = "Ana Testpagadora";
-const PAYER_EMAIL: &str = "ana.d37@example.test";
-const PAYER_DOCUMENT: &str = "53033315550";
+pub(super) const PAYER_NAME: &str = "Ana Testpagadora";
+pub(super) const PAYER_EMAIL: &str = "ana.d37@example.test";
+pub(super) const PAYER_DOCUMENT: &str = "53033315550";
 
-fn expect(cond: bool, msg: String) -> Result<(), String> {
+pub(super) fn expect(cond: bool, msg: String) -> Result<(), String> {
     if cond {
         Ok(())
     } else {
@@ -41,33 +41,33 @@ fn expect(cond: bool, msg: String) -> Result<(), String> {
 
 /// The running stack: the token server, the payment sandbox, an HTTP client that does not
 /// follow redirects (the pages' 303s are what is checked).
-struct Stack {
-    http: reqwest::Client,
-    token: String,
-    sandbox: String,
+pub(super) struct Stack {
+    pub(super) http: reqwest::Client,
+    pub(super) token: String,
+    pub(super) sandbox: String,
 }
 
 /// One purchase: its checkout, its claim secret, what the token server answered.
 #[derive(Clone)]
-struct Purchase {
-    id: String,
-    secret: [u8; 32],
-    answer: Value,
+pub(super) struct Purchase {
+    pub(super) id: String,
+    pub(super) secret: [u8; 32],
+    pub(super) answer: Value,
 }
 
 impl Stack {
-    async fn json(&self, r: reqwest::RequestBuilder) -> Result<(u16, Value), String> {
+    pub(super) async fn json(&self, r: reqwest::RequestBuilder) -> Result<(u16, Value), String> {
         let r = r.timeout(Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
         let body = r.bytes().await.map_err(|e| e.to_string())?;
         Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
     }
 
-    async fn post(&self, path: &str, body: Value) -> Result<(u16, Value), String> {
+    pub(super) async fn post(&self, path: &str, body: Value) -> Result<(u16, Value), String> {
         self.json(self.http.post(format!("{}{path}", self.token)).json(&body)).await
     }
 
-    async fn get(&self, path: &str) -> Result<(u16, Value), String> {
+    pub(super) async fn get(&self, path: &str) -> Result<(u16, Value), String> {
         self.json(self.http.get(format!("{}{path}", self.token))).await
     }
 
@@ -91,7 +91,7 @@ impl Stack {
     }
 
     /// A payer's form on a sandbox page: `(status, Location or body)`.
-    async fn submit(&self, url: &str, fields: &[(&str, &str)]) -> Result<(u16, String), String> {
+    pub(super) async fn submit(&self, url: &str, fields: &[(&str, &str)]) -> Result<(u16, String), String> {
         let body = azlin_token::providers::form_encode(fields);
         let r = self
             .http
@@ -115,7 +115,7 @@ impl Stack {
     }
 
     /// A checkout through `provider` / `method` on `surface`, with `extra` fields.
-    async fn checkout(&self, provider: &str, method: &str, surface: &str, extra: Value) -> Result<Purchase, String> {
+    pub(super) async fn checkout(&self, provider: &str, method: &str, surface: &str, extra: Value) -> Result<Purchase, String> {
         let (secret, public) = azlin_proto::claim::generate();
         let mut body = json!({"tier": TIER, "months": MONTHS, "provider": provider, "method": method,
                               "surface": surface, "claim_key": azlin_proto::b64(&public),
@@ -133,7 +133,7 @@ impl Stack {
     }
 
     /// The checkout's poll answer once `done` holds, within [`WEBHOOK_WAIT`].
-    async fn poll(&self, id: &str, done: impl Fn(&Value) -> bool) -> Result<Value, String> {
+    pub(super) async fn poll(&self, id: &str, done: impl Fn(&Value) -> bool) -> Result<Value, String> {
         let deadline = Instant::now() + WEBHOOK_WAIT;
         loop {
             let (status, v) = self.get(&format!("/v1/checkout/{id}")).await?;
@@ -148,7 +148,7 @@ impl Stack {
     }
 
     /// A sandbox page's HTML.
-    async fn page(&self, url: &str) -> Result<String, String> {
+    pub(super) async fn page(&self, url: &str) -> Result<String, String> {
         let r = self.http.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
         r.text().await.map_err(|e| e.to_string())
     }
@@ -188,7 +188,7 @@ impl Stack {
     }
 
     /// The fake phone under `prefix` (`/dlocal/phone/`) a page leads to.
-    fn phone_at(&self, html: &str, prefix: &str) -> Result<String, String> {
+    pub(super) fn phone_at(&self, html: &str, prefix: &str) -> Result<String, String> {
         let at = html.find(prefix).ok_or("no fake phone on the page")?;
         let rest = html.get(at..).unwrap_or("");
         let end = rest.find(['"', '<', ' ']).unwrap_or(rest.len());
@@ -205,7 +205,7 @@ impl Stack {
 }
 
 /// `azctl --env dev --json --yes <args>`: its document, or why it failed.
-fn azctl(args: &[&str]) -> Result<Value, String> {
+pub(super) fn azctl(args: &[&str]) -> Result<Value, String> {
     let out = std::process::Command::new(dev::self_exe())
         .args(["--env", dev::DEV_ENV, "--json", "--yes"])
         .args(args)
@@ -225,7 +225,7 @@ fn azctl(args: &[&str]) -> Result<Value, String> {
 }
 
 /// The signup sealed to `p`'s claim key, opened.
-fn signup(p: &Purchase, poll: &Value) -> Result<Value, String> {
+pub(super) fn signup(p: &Purchase, poll: &Value) -> Result<Value, String> {
     let sealed = poll["sealed_signup"].as_str().ok_or_else(|| format!("no sealed_signup: {poll}"))?;
     let plain = azlin_proto::claim::open(&p.secret, &p.id, sealed).map_err(|e| e.to_string())?;
     serde_json::from_slice(&plain).map_err(|e| e.to_string())
@@ -290,7 +290,7 @@ fn drive_client(signup: &Value) -> S3Client {
 }
 
 /// The token server's tick (a dev route): the tax journal posted, the price view read anew.
-async fn tick(s: &Stack) -> Result<(), String> {
+pub(super) async fn tick(s: &Stack) -> Result<(), String> {
     let (status, v) = s.post("/v1/dev/tick", json!({})).await?;
     expect(status == 200, format!("tick {status}: {v}"))
 }
@@ -310,28 +310,33 @@ fn events(list: &Value, checkout: &str, kind: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+impl Stack {
+    /// The running stack's token server (`AZLIN_TOKEN_URL`, else the environment's) and payment
+    /// sandbox (`AZLIN_PAY_SANDBOX`, else the environment's).
+    pub(super) fn of(view: &DevView) -> Result<Stack, String> {
+        let sandbox = std::env::var("AZLIN_PAY_SANDBOX")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| view.dev.pay_sandbox.clone())
+            .unwrap_or_else(dev::sandbox_url);
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let token = std::env::var("AZLIN_TOKEN_URL").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| view.dev.token_url.clone());
+        Ok(Stack { http, token, sandbox })
+    }
+}
+
 pub async fn run(view: &DevView) -> Suite {
     let mut s = Suite::new("purchase");
-    let sandbox = std::env::var("AZLIN_PAY_SANDBOX")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .or_else(|| view.dev.pay_sandbox.clone())
-        .unwrap_or_else(dev::sandbox_url);
-    let http = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()
-    {
-        Ok(c) => c,
+    let stack = match Stack::of(view) {
+        Ok(st) => st,
         Err(e) => {
-            s.run("an HTTP client", || async move { Err(e.to_string()) }).await;
+            s.run("an HTTP client", || async move { Err(e) }).await;
             return s;
         }
-    };
-    let stack = Stack {
-        http,
-        token: std::env::var("AZLIN_TOKEN_URL").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| view.dev.token_url.clone()),
-        sandbox,
     };
     let st = &stack;
 

@@ -2682,6 +2682,10 @@ pub enum TestCmd {
     /// ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the
     /// new drive, a renewal, a monthly plan, a returned debit, a chargeback, a refund, the books.
     Purchase,
+    /// The token server's contract with AzDrive's Buy storage on the running environment: the
+    /// options and tiers in the buyer's country and currency, sanctions, the country's method
+    /// order behind the operator's switches, the payer's details passed through and kept nowhere.
+    Contract,
     /// up, AzDrive profile, metadata-repo profile, multipart, token server, aws s3api, rclone, down.
     E2e {
         #[arg(long)]
@@ -4213,6 +4217,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let suite = testing::purchase::run(&view).await;
                 let code = testing::summary(&[suite]);
                 record_suite("test-purchase", "dev", code).await;
+                return Ok(code);
+            }
+            TestCmd::Contract => {
+                let view = testing::dev_helpers::DevView::load().map_err(|_| {
+                    anyhow::anyhow!(
+                        "no running environment: `azctl dev up --processes` (or local/up.sh) first"
+                    )
+                })?;
+                let suite = testing::contract::run(&view).await;
+                let code = testing::summary(&[suite]);
+                record_suite("test-contract", "dev", code).await;
                 return Ok(code);
             }
             TestCmd::Cli { no_up } => {
