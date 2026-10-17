@@ -4,8 +4,11 @@
 //! bar under both), in flora (`kit::pin_theme`): Overview (blocks, nodes, health, Raft roles,
 //! releases, fill), Connections (drives, devices, open S3 connections), Capacity & orders (fill
 //! against the 40 / 50 / 85 % thresholds, the order date, "Order servers", "Provision a server",
-//! "Overflow to Backblaze"), Logs (recent events, one node's live ring, follow, trace), Disks
-//! (SMART worst first, a node's disks, evacuate, rebalance), Network (DNS, reverse DNS, ping,
+//! "Overflow to Backblaze": the block store's), Logs (recent events, one node's live ring, follow,
+//! trace), Disks (SMART worst first, a node's disks, evacuate, rebalance), Servers & disks (the
+//! cluster map as a tree, the map draft's pending changes with their plan and Confirm, the
+//! Add-server wizard; [`servers`]), Health ("is everything OK?": `azctl check`, the placement
+//! groups, the suspect disks, repair and scrub; [`health`]), Network (DNS, reverse DNS, ping,
 //! TCP, /health, speed), Self-test (an object put, read back, compared, deleted), Keys & secrets
 //! (ages; the token master's generations, what every node trusts, a rotation effective within a
 //! node poll; the node admin tokens, rotated through each node; anchoring the nodes; issuer
@@ -13,7 +16,8 @@
 //! revocations, link blocks; payment events - chargebacks, SEPA returns - accepted or their
 //! mandate stopped; authority requests: read, what we hold, the response, enter one received by
 //! letter; cash by post: a customer's activation code typed in, checked, then activated with
-//! what arrived or rejected with a reason the app shows), Releases (rollout status, start, halt, resume, rollback), Local environment (the
+//! what arrived or rejected with a reason the app shows), Releases (rollout status, start, halt, resume, rollback), Alerts
+//! (the watcher's open alerts with what to do, the mutes, a test alert; [`alerts`]), Local environment (the
 //! local test environment: start it as processes or VMs, stop it or tear it down with its data,
 //! each process's state and log tail, its access keys - the token server, the S3 endpoint, each
 //! node, the relay, the control URL - with copy buttons, test drives with their secrets masked
