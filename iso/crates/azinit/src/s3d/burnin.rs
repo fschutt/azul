@@ -27,7 +27,6 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,7 +42,7 @@ use azlin_proto::keys::Seed;
 use serde::{Deserialize, Serialize};
 
 use super::health::{HealthFiles, HealthRequest};
-use super::store::faults::Faults;
+use super::store::faults::{read_exact_at, write_all_at, Faults};
 use crate::util::{now, safe_fs};
 
 /// The directory of a run on its disk: the pattern files, the run's state, the records that wait
@@ -785,7 +784,7 @@ impl Job {
                 fill(seed, base + off, b);
                 let res = match self.owner.faults.write_error(&label) {
                     Some(e) => Err(e),
-                    None => f.write_all_at(b, off),
+                    None => write_all_at(&f, off, b),
                 };
                 match res {
                     Ok(()) => {}
@@ -871,7 +870,7 @@ impl Job {
                 let res = match (&f, self.owner.faults.read_error(&label)) {
                     (_, Some(e)) => Err(e),
                     (None, None) => Err(io::Error::new(io::ErrorKind::NotFound, "no file")),
-                    (Some(f), None) => f.read_exact_at(b, off),
+                    (Some(f), None) => read_exact_at(f, off, b),
                 };
                 let ms = u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX);
                 off += step;
@@ -1082,6 +1081,7 @@ fn open_pattern(path: &Path, write: bool, direct: bool) -> io::Result<File> {
 }
 
 /// The bytes available to s3d and the size of the file system at `dir`.
+#[cfg(unix)]
 fn fs_space(dir: &Path) -> io::Result<(u64, u64)> {
     let st = rustix::fs::statvfs(dir).map_err(io::Error::from)?;
     let unit = st.f_frsize;
@@ -1089,6 +1089,23 @@ fn fs_space(dir: &Path) -> io::Result<(u64, u64)> {
         st.f_bavail.saturating_mul(unit),
         st.f_blocks.saturating_mul(unit),
     ))
+}
+
+/// Without statvfs, a disk is only ever a process-mode directory, and its size is the one the
+/// dev stack gives it (as `store::fs_usage` counts it).
+#[cfg(not(unix))]
+fn fs_space(dir: &Path) -> io::Result<(u64, u64)> {
+    let total = std::env::var("AZLIN_DISK_TOTAL")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this system has no statvfs and AZLIN_DISK_TOTAL is not set",
+            )
+        })?;
+    let used = super::store::dir_size(dir);
+    Ok((total.saturating_sub(used), total))
 }
 
 fn permille(part: u64, whole: u64) -> u32 {

@@ -375,6 +375,22 @@ pub fn write_all_at(file: &File, offset: u64, buf: &[u8]) -> io::Result<()> {
     f.write_all(buf)
 }
 
+/// Fills `buf` from `offset` of `file`, whatever its cursor.
+#[cfg(unix)]
+pub fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)
+}
+
+/// Fills `buf` from `offset` of `file` (moves the cursor).
+#[cfg(not(unix))]
+pub fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = file;
+    f.seek(SeekFrom::Start(offset))?;
+    f.read_exact(buf)
+}
+
 #[derive(Default)]
 pub struct Faults {
     /// The faults per disk label, with the counters they need.
