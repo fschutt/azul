@@ -185,10 +185,26 @@ async fn with_retries(
     t: &Target,
     ledger: &Ledger,
     opts: &LoadOpts,
-    mut build: impl FnMut() -> s3req::SignedRequest,
+    build: impl FnMut() -> s3req::SignedRequest,
 ) -> Option<super::Reply> {
+    retried(t, ledger, opts, build).await.0
+}
+
+/// [`with_retries`], and whether an attempt before the last one went unanswered or failed on the
+/// server: its effect is unknown, so a conditional write's later refusal may be its own doing.
+async fn retried(
+    t: &Target,
+    ledger: &Ledger,
+    opts: &LoadOpts,
+    mut build: impl FnMut() -> s3req::SignedRequest,
+) -> (Option<super::Reply>, bool) {
     let mut last: Option<super::Reply> = None;
+    let mut unsure = false;
     for i in 0..=opts.retries {
+        if i > 0 {
+            // the attempt before this one had no definite answer
+            unsure = true;
+        }
         if i > 0 {
             ledger.retries.fetch_add(1, Ordering::Relaxed);
             tokio::time::sleep(Duration::from_millis((100 * (1 << i.min(6))).min(3000))).await;
@@ -196,7 +212,7 @@ async fn with_retries(
         match attempt(t, build(), opts.op_timeout).await {
             Attempt::Reply(r) => {
                 if r.0 < 500 && r.0 != 429 {
-                    return Some(r);
+                    return (Some(r), unsure);
                 }
                 let code = header(&r.1, "x-azlin-error").unwrap_or("").to_string();
                 ledger.count_error(&format!(
@@ -220,7 +236,7 @@ async fn with_retries(
             }
         }
     }
-    last
+    (last, unsure)
 }
 
 /// What a compare-and-swap PUT did, from its last answer (`last`; none when it went unanswered)
@@ -230,7 +246,6 @@ fn cas_outcome(
     unsure: bool,
     value: &str,
 ) -> (Outcome, Option<String>) {
-    let _ = unsure;
     match last {
         Some(r) if r.0 == 200 => {
             let e = header(&r.1, "etag")
@@ -239,7 +254,9 @@ fn cas_outcome(
                 .to_string();
             (Outcome::Ok(Some(e.clone())), Some(e))
         }
-        Some(r) if r.0 == 412 => (Outcome::Failed, None),
+        // refused at its first answer; after an attempt of unknown effect the refusal may be
+        // that attempt's own new ETag, so it says nothing
+        Some(r) if r.0 == 412 && !unsure => (Outcome::Failed, None),
         // the ETag is the body's MD5: an unanswered CAS that applied carries a known ETag
         _ => (
             Outcome::Unknown,
@@ -440,7 +457,7 @@ async fn worker(
                 None => vec![("if-none-match".to_string(), "*".to_string())],
             };
             let cas_start = Instant::now();
-            let r = with_retries(&t, &ledger, &opts, || {
+            let (r, unsure) = retried(&t, &ledger, &opts, || {
                 t.client.put_object(
                     (t.now)(),
                     &hot,
@@ -450,7 +467,9 @@ async fn worker(
                 )
             })
             .await;
-            let (outcome, etag) = cas_outcome(r.as_ref(), false, &value);
+            let (outcome, etag) = cas_outcome(r.as_ref(), unsure, &value);
+            // the service answered it (applied or refused), whatever the checker can tell
+            let answered = matches!(r.as_ref().map(|r| r.0), Some(200 | 412));
             let s = (cas_start - t0).as_nanos();
             let e = (Instant::now() - t0).as_nanos();
             ledger
@@ -464,10 +483,10 @@ async fn worker(
                     op: Op::Cas { expect, value },
                     start: s,
                     end: e,
-                    outcome: outcome.clone(),
+                    outcome,
                     etag,
                 });
-            !matches!(outcome, Outcome::Unknown)
+            answered
         } else if !ledger.budget_left(&opts) {
             continue;
         } else {
