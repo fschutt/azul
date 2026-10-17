@@ -3994,12 +3994,15 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
             .await;
         return;
     }
-    let Some(victim) = dev.nodes.get(1).cloned() else {
+    // a block's second node, so the others serve while it restarts; a server of the v1 store's
+    // stage 0 is its whole cluster and is the one whose resolvers fail (store-dns-outage)
+    let Some(victim) = dev.nodes.get(1).or(dev.nodes.first()).cloned() else {
         suite
-            .run("a second node", || async { Err("one node only".into()) })
+            .run("a node", || async { Err("no node".into()) })
             .await;
         return;
     };
+    let alone = dev.nodes.len() == 1;
     let toml_path = std::path::Path::new(&victim.dir).join("node.toml");
     let original = match std::fs::read_to_string(&toml_path) {
         Ok(t) => t,
@@ -4122,7 +4125,8 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         Expect {
             nodes_down: 1,
             m: dev.m as usize,
-            expect_serving: true,
+            // the only server's three restarts are its downtime; with others they serve on
+            expect_serving: !alone,
             expect_page: false,
             ..Default::default()
         },
