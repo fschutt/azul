@@ -1437,8 +1437,37 @@ impl ShardStore {
         }
     }
 
-    /// Disks taken out of service by a [`ShardStore::rejoin`] whose open failed: as good as
-    /// failed for the overlay until a later rejoin opens them.
+    /// Lets go of failed disk `id`: takes it out of service and waits (at most `wait`) until its
+    /// last request and its writer have dropped every file they held on it, so the file system
+    /// under a pulled disk can go and the returning disk be mounted in its place. It stays as
+    /// good as failed for the overlay, and [`ShardStore::rejoin`] opens it again. A disk that has
+    /// not failed is refused.
+    pub async fn release(&self, id: u32, wait: Duration) -> Result<(), String> {
+        let spec = match self.disk(id) {
+            Some(d) if d.status.failed.load(Ordering::Relaxed) => d.spec.clone(),
+            Some(_) => return Err(format!("map disk {id} has not failed")),
+            None => return Ok(()),
+        };
+        self.lost
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id, spec);
+        drop(self.detach(id));
+        let until = tokio::time::Instant::now() + wait;
+        while self.closing(id) {
+            if tokio::time::Instant::now() >= until {
+                return Err(format!(
+                    "map disk {id}: requests still hold it after {} ms",
+                    wait.as_millis()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+
+    /// Failed disks out of service ([`ShardStore::release`], or a [`ShardStore::rejoin`] whose
+    /// open failed): as good as failed for the overlay until a rejoin opens them.
     pub fn lost_ids(&self) -> Vec<u32> {
         self.lost
             .lock()

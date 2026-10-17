@@ -418,6 +418,10 @@ const REJOIN_ANSWER: Duration = Duration::from_secs(60);
 /// shard disk the map still places that answers again (plugged back) is taken back as the disk
 /// it was ([`returning`]).
 pub async fn rescan(node: &Node) -> Rescanned {
+    // the failed disks first let go of every file they hold, so the file system under a pulled
+    // disk can go before init mounts the disk that came back
+    let candidates = failed_placed(node);
+    release_failed(node, &candidates).await;
     if Path::new(REQUEST_DIR).is_dir() {
         init_rescan().await;
     }
@@ -425,7 +429,7 @@ pub async fn rescan(node: &Node) -> Rescanned {
     for l in &added {
         log::warn!(target: "azlin::disk_added", "disk {l} added");
     }
-    let (returned, not_back) = returning(node).await;
+    let (returned, not_back) = returning(node, &candidates).await;
     // the report lists blank disks too, so a rescan that only found a blank one is news as well
     node.inventory_due.notify_one();
     Rescanned {
@@ -435,19 +439,15 @@ pub async fn rescan(node: &Node) -> Rescanned {
     }
 }
 
-/// Takes back the failed shard disks that answer again and that the map still has in or
-/// draining (one it has out is a new disk now: burn-in and a new id). A returning disk is the
-/// disk it was: its id file names its map disk and the store checks it, its burn-in marker is
-/// judged again, every needle carries its checksum. Back in, its groups count its shards again,
-/// what was rebuilt elsewhere meanwhile goes as strays, and a deep scrub of it starts at once,
-/// so what the pull tore or rotted is found and rebuilt. The block store's instance of the disk
-/// is opened again too: it held files on the dead file system.
-async fn returning(node: &Node) -> (Vec<u32>, Vec<(u32, String)>) {
-    let Some(svc) = node.shards.get() else {
-        return (Vec::new(), Vec::new());
-    };
-    let Some(cur) = node.control.map().and_then(|m| m.current()) else {
-        return (Vec::new(), Vec::new());
+/// The shard disks that failed (open and failed, or out of service after it) and that the map
+/// still has in or draining: the ones a rescan may take back. One the map has out is a new disk
+/// now: burn-in and a new id.
+fn failed_placed(node: &Node) -> Vec<u32> {
+    let (Some(svc), Some(cur)) = (
+        node.shards.get(),
+        node.control.map().and_then(|m| m.current()),
+    ) else {
+        return Vec::new();
     };
     let me = u32::try_from(node.node_id).unwrap_or(u32::MAX);
     let placed: Vec<u32> = cur
@@ -463,7 +463,7 @@ async fn returning(node: &Node) -> (Vec<u32>, Vec<(u32, String)>) {
         })
         .map(|d| d.id)
         .collect();
-    let mut candidates: Vec<u32> = svc
+    let mut out: Vec<u32> = svc
         .store
         .stats()
         .into_iter()
@@ -472,11 +472,44 @@ async fn returning(node: &Node) -> (Vec<u32>, Vec<(u32, String)>) {
         .chain(svc.store.lost_ids())
         .filter(|id| placed.contains(id))
         .collect();
-    candidates.sort_unstable();
-    candidates.dedup();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Takes the failed disks out of service in both stores, so nothing of this process holds a file
+/// on their file systems any more.
+async fn release_failed(node: &Node, ids: &[u32]) {
+    let Some(svc) = node.shards.get() else {
+        return;
+    };
+    for id in ids {
+        let label = svc.store.spec(*id).and_then(|spec| {
+            spec.dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+        });
+        if let Err(e) = svc.store.release(*id, REJOIN_WAIT).await {
+            log::warn!(target: "azlin::disk", "map disk {id}: {e}");
+        }
+        if let Some(label) = label {
+            node.store.remove_disk(&label);
+        }
+    }
+}
+
+/// Takes back the failed shard disks (`candidates`) that answer again. A returning disk is the
+/// disk it was: its id file names its map disk and the store checks it, its burn-in marker is
+/// judged again, every needle carries its checksum. Back in, its groups count its shards again,
+/// what was rebuilt elsewhere meanwhile goes as strays, and a deep scrub of it starts at once,
+/// so what the pull tore or rotted is found and rebuilt. The block store opens the disk again too.
+async fn returning(node: &Node, candidates: &[u32]) -> (Vec<u32>, Vec<(u32, String)>) {
+    let Some(svc) = node.shards.get() else {
+        return (Vec::new(), Vec::new());
+    };
     let mut returned = Vec::new();
     let mut not_back = Vec::new();
-    for id in candidates {
+    for id in candidates.iter().copied() {
         let store = svc.store.clone();
         let task = tokio::spawn(async move { store.rejoin(id, REJOIN_WAIT).await });
         match tokio::time::timeout(REJOIN_ANSWER, task).await {
@@ -511,8 +544,10 @@ fn welcome_back(node: &Node, id: u32) {
                 .map(|n| n.to_string_lossy().to_string())
                 .map(|l| (l, spec.dir.clone()))
         });
+    // the block store let go of it at the rescan's start (a process-mode rescan may have opened
+    // its directory again already)
     if let Some((label, dir)) = &label {
-        if node.store.remove_disk(label) {
+        if node.store.disk(label).is_none() {
             if let Err(e) = node.store.add_disk(dir) {
                 log::warn!(target: "azlin::disk", "{label}: the block store does not open it again: {e}");
             }
