@@ -1402,7 +1402,11 @@ impl ShardStore {
                 ))
             }
         }
-        drop(self.detach(id));
+        // dropping the disk joins its writer thread: off the async threads
+        let held = self.detach(id);
+        if let Err(e) = tokio::task::spawn_blocking(move || drop(held)).await {
+            log::warn!(target: "azlin::shard_disk", "map disk {id}: closing: {e}");
+        }
         let until = tokio::time::Instant::now() + wait;
         while self.closing(id) {
             if tokio::time::Instant::now() >= until {
@@ -1452,7 +1456,11 @@ impl ShardStore {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(id, spec);
-        drop(self.detach(id));
+        // dropping the disk joins its writer thread: off the async threads
+        let held = self.detach(id);
+        if let Err(e) = tokio::task::spawn_blocking(move || drop(held)).await {
+            log::warn!(target: "azlin::shard_disk", "map disk {id}: closing: {e}");
+        }
         let until = tokio::time::Instant::now() + wait;
         while self.closing(id) {
             if tokio::time::Instant::now() >= until {
