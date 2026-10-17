@@ -418,6 +418,34 @@ fn three_d_secure_asks_on_its_own_page_and_fails_or_completes_there() {
     assert!(t.contains(&"checkout.session.completed".to_string()), "{t:?}");
 }
 
+/// A scripted run in a real window cannot type into the web view: `/_dev/fill` makes the NEXT
+/// fields page come with a test card in its inputs, as if the payer had typed it, and the page
+/// tells the app the brand and that the card is complete once it is ready. Once: the page after
+/// it is empty again. Only digits are taken; `/_dev/reset` drops a fill that was not used.
+#[test]
+fn a_fill_brings_the_next_fields_page_with_a_test_card_typed_in_once() {
+    let mut c = core();
+    let page = |c: &mut Core| String::from_utf8_lossy(&call(c, "GET", "/fields/fake-stripe/v1", &[], b"", T).body).into_owned();
+    let empty = page(&mut c);
+    assert!(!empty.contains("value=\"4242"), "no fill, no card");
+    let json_type = [("Content-Type", "application/json")];
+    let fill = json!({"card_number": "4242424242424242", "exp": "1234", "cvc": "123"}).to_string();
+    let r = call(&mut c, "POST", "/_dev/fill", &json_type, fill.as_bytes(), T);
+    assert_eq!(r.status, 200);
+    let filled = page(&mut c);
+    for part in ["value=\"4242 4242 4242 4242\"", "value=\"12 / 34\"", "value=\"123\"", "data-filled"] {
+        assert!(filled.contains(part), "{part} in the filled page");
+    }
+    assert!(filled.contains("dataset.filled"), "the page says brand and complete once ready");
+    let again = page(&mut c);
+    assert!(!again.contains("value=\"4242") && !again.contains("data-filled"), "once only");
+    let bad = json!({"card_number": "4242<script>", "exp": "1234", "cvc": "123"}).to_string();
+    assert_eq!(call(&mut c, "POST", "/_dev/fill", &json_type, bad.as_bytes(), T).status, 400);
+    call(&mut c, "POST", "/_dev/fill", &json_type, fill.as_bytes(), T);
+    call(&mut c, "POST", "/_dev/reset", &[], b"", T);
+    assert!(!page(&mut c).contains("data-filled"), "a reset drops an unused fill");
+}
+
 #[test]
 fn the_fields_page_answers_through_the_bridge_and_confirms_with_the_client_secret() {
     let mut c = core();
