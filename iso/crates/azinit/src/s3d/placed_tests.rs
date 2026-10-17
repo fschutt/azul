@@ -103,14 +103,34 @@ fn the_raft_voters_are_the_maps_meta_voters_at_their_cluster_addresses() {
 }
 
 #[test]
-fn a_map_without_voters_or_naming_an_unknown_one_gives_none() {
+fn a_map_naming_an_unknown_voter_or_no_server_gives_none() {
     let mut m = map(1);
-    m.meta_voters.clear();
-    assert!(map_voters(&m).is_none(), "the block's rows decide then");
     m.meta_voters = vec![1, 9];
     assert!(
         map_voters(&m).is_none(),
         "never a voter set without an address"
+    );
+    let mut empty = map(0);
+    empty.meta_voters.clear();
+    assert!(map_voters(&empty).is_none(), "the block's rows decide then");
+}
+
+/// A map that names no voters makes every server it lists a voter. A server registered after
+/// the first map (its own one-node block, as `server add` makes it) then waits for the group's
+/// leader to add it, instead of forming a metadata group of its own from its block's rows: a
+/// second group would split the cluster's metadata. From three servers the group survives one.
+#[test]
+fn a_map_without_named_voters_makes_every_server_a_voter() {
+    let mut m = map(3);
+    m.meta_voters.clear();
+    let v = map_voters(&m).expect("voters");
+    assert_eq!(v.keys().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
+    let mut one = map(1);
+    one.meta_voters.clear();
+    assert_eq!(
+        map_voters(&one).map(|v| v.len()),
+        Some(1),
+        "stage 0: the one server"
     );
 }
 
