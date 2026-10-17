@@ -83,8 +83,10 @@ const ROUND_TIME: Duration = Duration::from_secs(20);
 /// node_config's key for the lag that raises `offsite_lag` (seconds; [`LAG_ALERT_SECS`] when
 /// unset). Tests set it low to see the alert within minutes.
 pub const LAG_ALERT_KEY: &str = "offsite_lag_alert_secs";
-/// The pause between rounds when the copy is caught up, and after an error.
-const IDLE: Duration = Duration::from_secs(30);
+/// The pause between rounds when the copy is caught up, and after an error. The copy's lag is
+/// the window a disaster loses, and a round with nothing new costs one local query, so it looks
+/// often.
+const IDLE: Duration = Duration::from_secs(5);
 const AFTER_ERROR: Duration = Duration::from_secs(60);
 
 /// An object's bytes on their way to or from the copy.
@@ -581,7 +583,14 @@ async fn copy_version<S: Source + ?Sized>(
         item
     }));
     let sent = dav.put_stream(&path, body, meta.size).await;
-    if let Some(e) = read_error.lock().unwrap_or_else(|p| p.into_inner()).take() {
+    let broke = read_error.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let Some(e) = broke {
+        // a WebDAV server may keep what a broken upload sent: no truncated object stays in the
+        // copy for a restore or a repair to meet (one that fails to go is overwritten whole by
+        // the version's next try)
+        if let Err(d) = dav.delete(&path).await {
+            log::warn!(target: "azlin::offsite", "{path}: the broken upload's rest stays until the next try ({d})");
+        }
         return Err(CopyFailure::Source(e));
     }
     sent.map_err(|e| CopyFailure::Target(dav_err(e)))?;
@@ -765,6 +774,7 @@ pub async fn round_within<S: Source + ?Sized>(
     limit: Duration,
 ) -> Result<RoundDone, String> {
     let started = std::time::Instant::now();
+    let before = st.clone();
     let mut done = RoundDone::default();
     if !st.unreadable.is_empty() {
         retry_set_aside(src, dav, st, &mut done).await?;
@@ -839,17 +849,26 @@ pub async fn round_within<S: Source + ?Sized>(
     }
     let pending = src.versions_after(&st.cursor, 1)?;
     st.lag_secs = lag_secs(pending.first().map(|r| r.created_at), now);
-    // the round counts as a success only once its cursor is in the copy
     let ok = CopyState {
         updated_at: now,
         last_error: None,
         failing_since: None,
         ..st.clone()
     };
-    let cursor = serde_json::to_vec(&ok).map_err(|e| e.to_string())?;
-    dav.put_bytes(CURSOR, Bytes::from(cursor))
-        .await
-        .map_err(dav_err)?;
+    // the round counts as a success once its cursor is in the copy; a round that changed
+    // nothing (and follows a success) asks nothing of the target, so the copier may look often
+    let changed = ok.cursor != before.cursor
+        || ok.purge_seq != before.purge_seq
+        || ok.snapshot_index != before.snapshot_index
+        || ok.unreadable != before.unreadable
+        || before.updated_at == 0
+        || before.last_error.is_some();
+    if changed {
+        let cursor = serde_json::to_vec(&ok).map_err(|e| e.to_string())?;
+        dav.put_bytes(CURSOR, Bytes::from(cursor))
+            .await
+            .map_err(dav_err)?;
+    }
     *st = ok;
     Ok(done)
 }

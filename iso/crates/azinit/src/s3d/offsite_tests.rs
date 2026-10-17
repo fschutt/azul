@@ -494,8 +494,9 @@ fn a_restore_takes_each_keys_newest_version_and_leaves_deleted_keys_deleted() {
 }
 
 /// While the target refuses every request, the reported lag grows from the copier's last
-/// success, not only from the versions written since: a full or dead target pages even when
-/// nothing new was written. A copier that never succeeded counts from its start.
+/// success, not only from the versions still to copy: a full or dead target pages even when
+/// little waits. A copier that never succeeded counts from its start. (A round with nothing new
+/// asks nothing of the target, so a dead target shows with the next write.)
 #[tokio::test]
 async fn a_target_that_refuses_everything_shows_a_lag_from_the_last_success() {
     let (url, dav) = dav_server().await;
@@ -506,14 +507,12 @@ async fn a_target_that_refuses_everything_shows_a_lag_from_the_last_success() {
     step(&src, &c, &mut st, 50, 200).await.unwrap();
     assert_eq!((st.lag_secs, st.updated_at), (0, 200));
     dav.lock().unwrap().refuse = Some(507);
-    assert!(step(&src, &c, &mut st, 50, 1_000).await.is_err());
-    assert_eq!(
-        st.lag_secs, 800,
-        "nothing new pending: the age of the last success"
-    );
-    src.put("b", b"two", 300);
+    src.put("b", b"two", 1_900);
     assert!(step(&src, &c, &mut st, 50, 2_000).await.is_err());
-    assert_eq!(st.lag_secs, 1_800);
+    assert_eq!(
+        st.lag_secs, 1_800,
+        "b waits 100 s, but nothing was copied for 1,800"
+    );
     assert!(st.last_error.is_some());
     let mut fresh = CopyState::default();
     assert!(step(&Mem::new(), &c, &mut fresh, 1_500, 2_000)
