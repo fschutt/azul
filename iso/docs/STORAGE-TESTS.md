@@ -92,7 +92,16 @@ azctl test chaos --store --processes                 # every runnable v1 scenari
 azctl test chaos --store --quick                     # the quick subset
 azctl test chaos --scenario power-cut-torn-tails     # one, pending or not
 azctl test chaos --store --fault-proxy               # with the proxy, for the link scenarios
+tests/chaos-catalogue.sh store 0 1                   # every scenario in its own fresh environment
 ```
+
+The full round runs every scenario of both catalogues in its own environment, so none starts on
+what another one left: `tests/chaos-catalogue.sh <store|block> <share> <shares>` (from `iso/`; a
+summary line per scenario, the exit code the number that did not pass). The CI workflow
+`iso-chaos.yml` runs it in six shares per catalogue side by side
+(`gh workflow run iso-chaos.yml --ref <branch>`, optionally `-f only="power-cut disk-returns"`).
+Named on their own, `smr-disk-refused` and `drain-on-latency` pass as skipped with what they need:
+no local stack shows them (their rules are proven by unit tests), as the full run lists them pending.
 
 
 86 scenarios. **Last results** (process mode, a fresh environment per scenario): 41 passed at the
