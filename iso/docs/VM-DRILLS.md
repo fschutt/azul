@@ -46,7 +46,7 @@ The script asks for the sudo password once (`sudo -v`).
 | `netem` | the links growth.sh made; a one-way cut dc1 -> dc3 for a minute, then heal | net.sh shows the datacenters; tc's netem is on `lo`; every PG at 6 of 6 after the heal | 10 min |
 | `dcloss` | `drills/dc-loss.sh dc3 --minutes 8` | the watcher opens `dc-loss`; nothing below 4 of 6 on the other servers; after the return the substitutes move home and every PG is at 6 of 6; the soak checker clean | 20 min |
 | `upgrade` | a real release of the VM image (`azctl release sign --dev`, `release publish --offline`), `azctl rollout start` over the three servers | every server reports the new release (each kexecs it); each went into maintenance for its reboot (the v1 gate sets the flag from two servers on, so the others rebuild nothing meanwhile); none is left in maintenance; every PG at 6 of 6 | 30 min |
-| `restore` | `local/up.sh --vms` (the 2+1 block layout, three VMs), `azctl test e2e --vms --no-up --only token` | the token suite green, with "restore as of a time brings a deleted object back (D38)" | 15 min |
+| `restore` | `local/up.sh --vms` (the 2+1 block layout, three VMs), `azctl test e2e --vms --no-up --only token` | the token suite green, with "restore as of a time brings a deleted object back (D38)" and its run with every node's clock 2 s behind the host's (the process stack runs both in the CI e2e) | 15 min |
 
 ## What the process stack on the Mac proved already
 
