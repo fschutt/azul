@@ -747,3 +747,43 @@ async fn a_failed_disk_is_left_out_of_the_passes_and_the_scrub_and_said_once() {
     assert!(serving.left_out.is_empty(), "the pass said it already");
     assert!(serving.back.is_empty());
 }
+
+/// A disk that failed and came back (re-seated) counts again: its groups are whole with its own
+/// shards, and what was rebuilt on another disk while it was out is a stray then and goes.
+#[tokio::test]
+async fn a_disk_that_failed_and_came_back_counts_again_and_the_copies_made_meanwhile_go() {
+    let s = Stage0::new();
+    let c = chunk(95);
+    write(&s, &c, &[]).await;
+    let p = s.placement(c.pg);
+    let home = p.disks[3];
+    assert!(s.store.fail_disk(home, "a test"));
+    let r = s.pass(NOW).await;
+    assert_eq!(
+        healed(&r, c.pg).rebuilt,
+        1,
+        "out at once: rebuilt elsewhere"
+    );
+    let mut out = azlin_proto::placement::liveness::OutSet::default();
+    out.disks.insert(home);
+    let sub = Placer::with_out(&s.map, &out).place(c.pg).unwrap().disks[3];
+    assert_eq!(
+        read(&s, sub, &c, 3).await.as_deref(),
+        Some(&c.shards[3][..])
+    );
+    s.store.rejoin(home, Duration::from_secs(10)).await.unwrap();
+    let back = s.pass(NOW + 60).await;
+    let (_, pushed) = back.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!(
+        (pushed.copied, pushed.deleted),
+        (0, 1),
+        "the copy made meanwhile goes"
+    );
+    assert_eq!(
+        read(&s, home, &c, 3).await.as_deref(),
+        Some(&c.shards[3][..])
+    );
+    assert!(s.pass(NOW + 120).await.histogram.complete());
+    let serving = s.engine.serving_disks(&s.store);
+    assert_eq!(serving.disks.len(), 12);
+}

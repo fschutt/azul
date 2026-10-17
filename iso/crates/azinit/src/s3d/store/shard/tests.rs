@@ -1308,3 +1308,57 @@ async fn a_failed_disk_s_index_is_not_read_any_more() {
     let listed = store.list_pg(1, pg, None, 16).await.unwrap();
     assert_eq!(listed.entries.len(), 1, "the other disk still lists");
 }
+
+/// A disk pulled and plugged back is the same disk: once it answers again it is taken back under
+/// its map id, with the shards it holds, and takes shards again. While it does not answer it
+/// stays failed.
+#[tokio::test]
+async fn a_failed_disk_that_answers_again_is_taken_back_with_its_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    let c = chunk(80);
+    put(&store, 2, c, 0, 1000).await;
+    let pulled = DiskFault {
+        removed: true,
+        ..Default::default()
+    };
+    store.faults().set("azlin-data2", pulled);
+    let wait = Duration::from_secs(5);
+    assert_eq!(store.probe(wait).await.len(), 1);
+    assert!(store.is_failed(2));
+    assert!(
+        store.rejoin(2, wait).await.is_err(),
+        "a disk still away is not taken back"
+    );
+    assert!(store.is_failed(2));
+    store.faults().clear();
+    store.rejoin(2, wait).await.unwrap();
+    assert!(!store.is_failed(2));
+    assert_eq!(store.serving_ids(), vec![1, 2]);
+    let (_, got) = store.get(Some(2), &skey(c, 0), None).await.unwrap();
+    assert_eq!(got, payload(&c, 0, 1000));
+    let listed = store.list_pg(2, pg_of(&c), None, 16).await.unwrap();
+    assert_eq!(listed.entries.len(), 1);
+    put(&store, 2, chunk(81), 0, 1000).await;
+}
+
+/// Only the disk itself is taken back: a mount point left empty (the disk did not come back)
+/// is never adopted as that disk (no id is written into it), and a disk that holds another map
+/// disk's shards is refused. Both stay failed.
+#[tokio::test]
+async fn an_empty_mount_point_or_another_disk_is_never_taken_back_for_a_failed_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1, 2], cfg());
+    put(&store, 2, chunk(82), 0, 1000).await;
+    assert!(store.fail_disk(2, "a test"));
+    let id_file = dir.path().join("azlin-data2/shards").join(DISK_ID_FILE);
+    std::fs::remove_file(&id_file).unwrap();
+    let wait = Duration::from_secs(5);
+    assert!(store.rejoin(2, wait).await.is_err());
+    assert!(!id_file.exists(), "no id was written into what is there");
+    assert!(store.is_failed(2));
+    std::fs::write(&id_file, "7").unwrap();
+    let refused = store.rejoin(2, wait).await.unwrap_err();
+    assert!(refused.contains('7'), "{refused}");
+    assert!(store.is_failed(2));
+}

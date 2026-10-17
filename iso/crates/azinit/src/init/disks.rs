@@ -264,6 +264,18 @@ pub fn handle_requests(
     added
 }
 
+/// Lets go of the data mounts whose file system no longer answers. Not built yet: a dead mount
+/// stays.
+fn release_dead(
+    mounts: &mut Vec<String>,
+    answers: fn(&str) -> bool,
+    umount: fn(&str) -> std::io::Result<()>,
+    limit: std::time::Duration,
+) -> Vec<String> {
+    let _ = (mounts, answers, umount, limit);
+    Vec::new()
+}
+
 /// How long PID 1 waits for one unmount. A disk that died can hang the call in the kernel, and
 /// init's loop (or the shutdown) must go on without it.
 const UMOUNT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -353,6 +365,36 @@ mod tests {
         assert_eq!(mounts, vec![target.clone()], "not unmounted: still listed");
         unmount_evacuated(&target, &mut mounts, works, Duration::from_millis(300));
         assert!(mounts.is_empty(), "unmounted: off the list");
+    }
+
+    /// A pulled disk leaves its XFS shut down and still mounted, and every access to it fails.
+    /// That dead mount pins the label, so the disk plugged back (same label) was never mounted
+    /// again ("rescan: 0 new disks"). A rescan lets go of a mount whose file system no longer
+    /// answers (or hangs), so the returning disk is mounted in its place; live mounts stay.
+    #[test]
+    fn a_rescan_lets_go_of_a_dead_mount_so_the_returning_disk_can_be_mounted() {
+        fn answers(target: &str) -> bool {
+            if target.ends_with("azlin-data7") {
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            !target.ends_with("azlin-data5")
+        }
+        fn works(_: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+        let live = "/data/azlin-data1".to_string();
+        let dead = "/data/azlin-data5".to_string();
+        let hung = "/data/azlin-data7".to_string();
+        let mut mounts = vec![live.clone(), dead.clone(), hung.clone()];
+        let start = Instant::now();
+        let gone = release_dead(&mut mounts, answers, works, Duration::from_millis(300));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(gone, vec![dead, hung]);
+        assert_eq!(mounts, vec![live]);
     }
 
     #[test]

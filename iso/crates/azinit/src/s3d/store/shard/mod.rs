@@ -1283,6 +1283,14 @@ impl ShardStore {
         Ok(())
     }
 
+    /// Takes back a failed disk that answers again (re-seated, its cable fixed). Not built yet.
+    pub async fn rejoin(&self, id: u32, wait: Duration) -> Result<(), String> {
+        let _ = wait;
+        Err(format!(
+            "map disk {id}: a returning disk is not taken back yet"
+        ))
+    }
+
     /// Where the shard under `key` is on disk `disk`: its volume file, offset and length.
     #[cfg(test)]
     pub async fn locate(&self, disk: u32, key: &ShardKey) -> io::Result<(PathBuf, u64, u32)> {
