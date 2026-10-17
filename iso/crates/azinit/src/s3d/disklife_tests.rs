@@ -406,3 +406,47 @@ fn process_mode_counts_the_store_s_failed_reads_as_the_disk_s_io_errors() {
     assert_eq!(io_raw(false, Some(3), Some(7)), Some(3));
     assert_eq!(io_raw(false, None, Some(7)), None);
 }
+
+fn blank(dev: &str, serial: &str, model: &str) -> (InvDisk, String) {
+    let mut d = disk("x", serial, "t").inv;
+    d.dev = dev.into();
+    d.model = model.into();
+    d.tag = format!("tag-{serial}");
+    d.role = DiskRole::Blank;
+    d.smart = None;
+    (d, serial.into())
+}
+
+/// A burn-in with `format` takes a blank disk the operator named and confirmed by its serial or
+/// tag: it is to be formatted with the lowest free data label. A disk that is not blank, a wrong
+/// confirmation and a model admission refuses are refused before anything is written; a local
+/// VM's virtual disks are taken as they are.
+#[test]
+fn a_blank_disk_is_formatted_only_when_confirmed_and_its_model_admitted() {
+    let disks = vec![
+        blank("sdm", "ZL0001", "WDC WUH721816ALE6L4"),
+        blank("sdn", "ZL0002", "ST8000DM004"),
+    ];
+    let used: Vec<String> = (0..12).map(|i| format!("azlin-data{i}")).collect();
+    let req = |disk: &str, confirm: &str| BurnInRequest {
+        disk: disk.into(),
+        confirm: confirm.into(),
+        wipe: true,
+        format: true,
+    };
+    assert_eq!(
+        format_plan(&disks, &req("sdm", "ZL0001"), &used, false),
+        Ok(("sdm".into(), "azlin-data12".into(), "tag-ZL0001".into()))
+    );
+    assert_eq!(
+        format_plan(&disks, &req("tag-ZL0001", "tag-ZL0001"), &used, false).map(|p| p.0),
+        Ok("sdm".into())
+    );
+    let wrong = format_plan(&disks, &req("sdm", "ZL0002"), &used, false);
+    assert!(matches!(wrong, Err((409, _))), "{wrong:?}");
+    let smr = format_plan(&disks, &req("sdn", "ZL0002"), &used, false);
+    assert!(matches!(smr, Err((409, _))), "{smr:?}");
+    assert!(format_plan(&disks, &req("sdn", "ZL0002"), &used, true).is_ok(), "a VM's disk");
+    let none = format_plan(&disks, &req("sdx", "ZL0001"), &used, false);
+    assert!(matches!(none, Err((404, _))), "{none:?}");
+}
