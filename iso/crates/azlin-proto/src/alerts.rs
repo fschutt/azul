@@ -518,7 +518,7 @@ pub static RULES: [Rule; 40] = [
         subject: SubjectKind::Node,
         title: "node {node} (block {block}) has a failed disk",
         cleared: "node {node} (block {block}) has no failed disk any more",
-        todo: "See the disk (`azctl disk status`), move its data off (`azctl disk evacuate`) and ask for a replacement disk.",
+        todo: "See the disk, its bay and serial (`azctl disk life {node}`): its groups heal from the other disks already. Swap it, then `azctl disk replace <serial> --dead` takes it out of the map and enrolls the new disk (burn-in first).",
         when: "the node reports a failed disk",
         dedup_secs: DAY,
         clear_secs: 15 * MIN,

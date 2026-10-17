@@ -115,8 +115,15 @@ pub struct AddSpec {
     pub out_dir: PathBuf,
 }
 
+/// Where the operator finds the ISO to boot from, as boot.txt names it: the release the fleet
+/// runs (`rollout status` names it) carries `<target>.iso` next to its kernels, and `build
+/// --images` makes the same file locally.
+pub fn iso_hint() -> String {
+    "the azlin ISO: <target>.iso of the release `azctl rollout status` names, or iso/out/<target>.iso from `azctl build --images --target <target>`".to_string()
+}
+
 /// The boot instructions for `spec`, written next to node.toml.
-pub fn boot_instructions(spec: &AddSpec, node_toml: &Path, iso_url: &str) -> String {
+pub fn boot_instructions(spec: &AddSpec, server: u32, node_toml: &Path, iso_url: &str) -> String {
     let ipmi = if spec.info.ipmi_addr.is_empty() {
         "the provider's remote console".to_string()
     } else {
@@ -137,8 +144,7 @@ pub fn boot_instructions(spec: &AddSpec, node_toml: &Path, iso_url: &str) -> Str
              \n   Linux:  mkfs.vfat -C -n AZLINESP azlinesp.img 8192 && mmd -i azlinesp.img ::azlin && mcopy -i azlinesp.img {toml} ::azlin/node.toml\n\
              \n2. Open {ipmi}: Virtual Media, map the ISO ({iso_url}) as the CD and azlinesp.img as a removable disk.\n\
              \n3. Boot once from the virtual CD. init reads node.toml from the AZLINESP volume, brings the network up and starts s3d.\n\
-             \n4. Within a few minutes the node reports its hardware: `azctl server status {id}` shows \"12 disks found\"; then `azctl server confirm {id}`.\n",
-            id = spec.name
+             \n4. Within a few minutes the node reports its hardware: `azctl server status {server}` shows \"12 data disks found\"; then `azctl server confirm {server}`.\n",
         ),
     }
 }
@@ -335,8 +341,8 @@ pub async fn add(
     }
     map::save_draft(env, &d)?;
     progress.did("added to the map draft");
-    let iso = "the azlin ISO of the current release (`azctl release status`)";
-    let boot = boot_instructions(&spec, &toml_path, iso);
+    let iso = iso_hint();
+    let boot = boot_instructions(&spec, id, &toml_path, &iso);
     std::fs::write(spec.out_dir.join("boot.txt"), &boot)?;
     a.finish(json!({
         "server": id,

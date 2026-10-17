@@ -1,6 +1,7 @@
 //! The node's side of an upgrade. `azctl rollout start` sets `nodes.desired_release`, and this loop
-//! sees it on the next control poll. When the gate is open (every peer healthy, no missing pieces
-//! in the block, rollouts not halted), it fetches the release's `SHA256SUMS` and signature, checks
+//! sees it on the next control poll. When the gate is open ([`gate`]: with placed storage every
+//! placement group whole under the current map and every other server ready; on the block store
+//! every peer healthy and no missing pieces in the block; rollouts not halted), it fetches the release's `SHA256SUMS` and signature, checks
 //! them against the compiled-in keys (plus `dev.release_pubkeys` in a dev build), downloads this
 //! target's kernel, checks its SHA-256, drains, and hands over:
 //!
@@ -93,14 +94,45 @@ pub(crate) fn under_init() -> bool {
     }
 }
 
-/// The upgrade gate. Every peer answers its ping ready and not draining (a newcomer is not ready
-/// until its first slot audit ended), the block has no missing piece that could still be rebuilt
-/// (a lost chunk does not hold up a rollout), and this node's own repair is done.
+/// The upgrade gate. The metadata group has a leader; with placed storage (the v1 store) every
+/// group this server acts for is whole under the map it holds ([`placed_gate`]) and every other
+/// server of the map answers ready, so going down leaves each group the shards the rule keeps
+/// elsewhere. Without it, the block store's gate: every peer of the block answers its ping ready
+/// and not draining (a newcomer is not ready until its first slot audit ended), the block has no
+/// missing piece that could still be rebuilt (a lost chunk does not hold up a rollout), and this
+/// node's own repair is done.
 async fn gate(node: &Node) -> Result<(), String> {
-    let st = node.control.get();
     if node.raft.leader().await.is_none() {
         return Err("no raft leader".into());
     }
+    if node.shards.get().is_some() {
+        let current = node
+            .control
+            .map()
+            .and_then(|m| m.current())
+            .ok_or("placed storage without a map")?;
+        placed_gate(&node.pg.health(), current.memory.epoch)?;
+        for s in current
+            .map
+            .servers
+            .iter()
+            .filter(|s| u64::from(s.id) != node.node_id)
+        {
+            match node.cluster.ping(u64::from(s.id)).await {
+                Ok(p) if p.ready && !p.draining => {}
+                Ok(p) => {
+                    return Err(format!(
+                        "server {} is {}",
+                        s.name,
+                        if p.draining { "draining" } else { "not ready" }
+                    ))
+                }
+                Err(e) => return Err(format!("server {} does not answer: {e}", s.name)),
+            }
+        }
+        return Ok(());
+    }
+    let st = node.control.get();
     for n in st.snap.nodes.iter().filter(|n| n.id as u64 != node.node_id) {
         match node.cluster.ping(n.id as u64).await {
             Ok(p) if p.ready && !p.draining => {}
@@ -134,6 +166,40 @@ async fn gate(node: &Node) -> Result<(), String> {
         > 0
     {
         return Err("own repair still running".into());
+    }
+    Ok(())
+}
+
+/// The part of the v1 gate a node judges from its own placement-group engine (`h`, its last
+/// report) under the map epoch it holds: every group it acts for is whole and settled under that
+/// epoch, nothing waits for repair and no chunk is lost. Going down then leaves each group the
+/// shards the rule keeps on the other servers (at stage 0 the server is the whole cluster and the
+/// reboot is its planned maintenance).
+pub fn placed_gate(h: &azlin_proto::pghealth::PgHealth, map_epoch: u64) -> Result<(), String> {
+    let Some(at) = h.epoch else {
+        return Err("the placement-group engine has not reported yet".into());
+    };
+    if at != map_epoch {
+        return Err(format!(
+            "the placement-group engine last reported under epoch {at}, the node holds {map_epoch}"
+        ));
+    }
+    let short = h.histogram.below(azlin_proto::placement::SHARDS as u8);
+    if short > 0 {
+        return Err(format!("{short} group(s) below 6 of 6"));
+    }
+    if h.lost_chunks > 0 {
+        return Err(format!(
+            "{} chunk(s) lost here, waiting for the off-site copy",
+            h.lost_chunks
+        ));
+    }
+    let waiting: u64 = h.backlog.values().sum();
+    if waiting > 0 {
+        return Err(format!("{waiting} group(s) wait for repair"));
+    }
+    if !h.settled {
+        return Err("the placement-group engine has not settled under the current map".into());
     }
     Ok(())
 }
@@ -496,6 +562,36 @@ pub async fn run(node: Arc<Node>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The v1 gate opens only when every group this server acts for is whole and settled under
+    /// the map epoch the node holds, with no repair waiting and no chunk lost; the block store's
+    /// missing pieces no longer count.
+    #[test]
+    fn the_v1_gate_waits_for_every_group_whole_under_the_current_map() {
+        use azlin_proto::pghealth::PgHealth;
+        let mut h = PgHealth {
+            epoch: Some(2),
+            acting_pgs: 16384,
+            settled: true,
+            ..PgHealth::default()
+        };
+        h.histogram.pgs[6] = 16384;
+        assert_eq!(placed_gate(&h, 2), Ok(()));
+        assert!(placed_gate(&h, 3).is_err(), "a report under an older epoch");
+        let mut short = h.clone();
+        short.histogram.pgs[6] -= 1;
+        short.histogram.pgs[5] = 1;
+        assert!(placed_gate(&short, 2).is_err(), "a group at 5 of 6");
+        let mut moving = h.clone();
+        moving.settled = false;
+        assert!(placed_gate(&moving, 2).is_err(), "not settled");
+        let mut lost = h.clone();
+        lost.lost_chunks = 1;
+        assert!(placed_gate(&lost, 2).is_err(), "a lost chunk");
+        let mut none = h.clone();
+        none.epoch = None;
+        assert!(placed_gate(&none, 2).is_err(), "no report yet");
+    }
 
     #[test]
     fn a_node_preparing_an_upgrade_tells_its_peers_it_is_not_ready() {

@@ -1,5 +1,6 @@
 //! `azctl test cli`: every operator command against the running dev environment, as a user would type
-//! it (`azctl --env dev <command>`), checking the exit code and a line of the output. It is the smoke
+//! it (`azctl --env dev <command>`), checking the exit code and a line of the output: the block
+//! store's on a block environment, the storage v1 commands on a stage 0 one ([`run_stage0`]). It is the smoke
 //! test of the control plane: a command that panics, hangs, or prints nothing useful fails here before
 //! anyone runs it against Turso. Then the machine mode the AzCtl GUI drives (`--json`,
 //! iso/docs/AZCTL-JSON.md): every read document, the plans, the error kinds; and the local
@@ -14,11 +15,12 @@ use super::super::dev;
 use super::dev_helpers::DevView;
 use super::Suite;
 
+/// `azctl --env dev --yes <args>`: the exit code and both streams. The command reads the
+/// environment's own keychain (its file, under the dev passphrase), as the operator's would.
 fn azctl(args: &[&str]) -> (i32, String) {
     let out = Command::new(dev::self_exe())
         .args(["--env", dev::DEV_ENV, "--yes"])
         .args(args)
-        .env("AZLIN_KEYCHAIN_PASSPHRASE", "cli-test")
         .output();
     match out {
         Ok(o) => (
@@ -89,7 +91,6 @@ fn azctl_json(args: &[&str]) -> (i32, Value, String) {
     let out = Command::new(dev::self_exe())
         .args(["--env", dev::DEV_ENV, "--json"])
         .args(args)
-        .env("AZLIN_KEYCHAIN_PASSPHRASE", "cli-test")
         .output();
     match out {
         Ok(o) => {
@@ -1486,6 +1487,14 @@ async fn keys_and_tokens(s: &mut Suite, dev: &DevView) {
     .await;
 }
 
+/// The storage v1 commands (`cli-stage0`) against the running stage 0 environment.
+pub async fn run_stage0(dev: &DevView) -> Suite {
+    let mut s = Suite::new("cli-stage0");
+    stage0(&mut s, dev).await;
+    check(&mut s, "--version", &["--version"], 0, "azctl").await;
+    s
+}
+
 pub async fn run(dev: &DevView) -> Suite {
     let mut s = Suite::new("cli");
     let bucket = dev.dev.test_bucket.clone();
@@ -1696,12 +1705,13 @@ pub async fn run(dev: &DevView) -> Suite {
         "no overflow block",
     )
     .await;
+    // every dev environment has a throwaway secrets repo with an age test identity of its own
     check(
         &mut s,
-        "secrets list before init explains itself",
+        "secrets list shows the environment's throwaway repo",
         &["secrets", "list"],
-        1,
-        "",
+        0,
+        "hetzner.yaml.age",
     )
     .await;
     check(
@@ -1910,6 +1920,117 @@ pub async fn run(dev: &DevView) -> Suite {
     first_server(&mut s, dev).await;
     check(&mut s, "--version", &["--version"], 0, "azctl").await;
     s
+}
+
+/// The storage v1 commands on a stage 0 environment (one node, its disks under a signed map): the
+/// map, the server and its disks, the cluster check, repair and scrub, the off-site copy, the Turso
+/// backup through the throwaway secrets repo, and the operator's prices and finance views.
+async fn stage0(s: &mut Suite, dev: &DevView) {
+    let n1 = dev.nodes[0].name.clone();
+    let id = dev.nodes[0].id.to_string();
+    check(s, "map show", &["map", "show"], 0, "signed by map key").await;
+    check(s, "map key show", &["map", "key", "show"], 0, "map key g0").await;
+    check(
+        s,
+        "map progress",
+        &["map", "progress"],
+        0,
+        "1 of 1 nodes hold it",
+    )
+    .await;
+    check(s, "map draft (none)", &["map", "draft"], 0, "no draft").await;
+    check(
+        s,
+        "map plan of an unchanged draft is not ready (exit 1)",
+        &["map", "plan"],
+        1,
+        "changes nothing",
+    )
+    .await;
+    check(s, "server list", &["server", "list"], 0, &n1).await;
+    check(
+        s,
+        "server status",
+        &["server", "status", &id],
+        0,
+        "data disks found",
+    )
+    .await;
+    check(
+        s,
+        "server confirm --dry-run",
+        &["server", "confirm", &id, "--dry-run"],
+        0,
+        "data disks found",
+    )
+    .await;
+    check(s, "disk life", &["disk", "life", &n1], 0, "azlin-data0").await;
+    check(s, "disk status", &["disk", "status", &n1], 0, "azlin-data0").await;
+    check(s, "check", &["check"], 0, "map epoch").await;
+    check(
+        s,
+        "repair status",
+        &["repair", "status"],
+        0,
+        "to copy or rebuild",
+    )
+    .await;
+    check(s, "repair pause", &["repair", "pause"], 0, "").await;
+    check(s, "repair resume", &["repair", "resume"], 0, "").await;
+    check(s, "scrub --help", &["scrub", "--help"], 0, "deep").await;
+    check(
+        s,
+        "offsite status",
+        &["offsite", "status", "--node", &n1],
+        0,
+        "lag",
+    )
+    .await;
+    let out = std::env::temp_dir().join(format!("azlin-cli-backup-{}.azlb", std::process::id()));
+    let path = out.display().to_string();
+    check(
+        s,
+        "backup export",
+        &["backup", "export", "--out", &path],
+        0,
+        "tables",
+    )
+    .await;
+    check(
+        s,
+        "backup drill",
+        &["backup", "drill", "--from", &path],
+        0,
+        "rows ok",
+    )
+    .await;
+    let _ = std::fs::remove_file(&out);
+    check(s, "prices show", &["prices", "show"], 0, "capacity").await;
+    check(
+        s,
+        "prices compute",
+        &["prices", "compute"],
+        0,
+        "the ladder function",
+    )
+    .await;
+    check(
+        s,
+        "finance summary",
+        &["finance", "summary"],
+        0,
+        "next deadlines",
+    )
+    .await;
+    check(
+        s,
+        "finance deadlines",
+        &["finance", "deadlines"],
+        0,
+        "ustva",
+    )
+    .await;
+    check(s, "finance costs", &["finance", "costs"], 0, "EUR").await;
 }
 
 /// TRIAL17: the commands of RUNBOOKS "The first SX65" that run without Let's Encrypt, Turso

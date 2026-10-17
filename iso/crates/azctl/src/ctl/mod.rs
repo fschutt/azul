@@ -4216,29 +4216,49 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 return Ok(code);
             }
             TestCmd::Cli { no_up } => {
+                // the block store's commands on a 2+1 block, the storage v1 commands on stage 0
+                // (one node, 12 directory disks under the signed map); with --no-up the suite of
+                // the running environment
                 let started_here = !no_up && !dev::dev_json_path().exists();
+                let up = |nodes: u32, layout: &str, disks_per_node: u32| dev::UpOpts {
+                    processes: true,
+                    nodes,
+                    layout: layout.into(),
+                    no_token: false,
+                    fast_raft: true,
+                    disks_per_node,
+                    extra_node_args: vec![],
+                    fault_proxy: false,
+                    canary_release: None,
+                    target: None,
+                };
+                let mut suites = Vec::new();
                 if started_here {
-                    dev::up(dev::UpOpts {
-                        processes: true,
-                        nodes: 0,
-                        layout: "2+1".into(),
-                        no_token: false,
-                        fast_raft: true,
-                        disks_per_node: 1,
-                        extra_node_args: vec![],
-                        fault_proxy: false,
-                        canary_release: None,
-                        target: None,
-                    })
-                    .await?;
-                }
-                let view = testing::dev_helpers::DevView::load()?;
-                let suite = testing::cli::run(&view).await;
-                let code = testing::summary(&[suite]);
-                record_suite("test-cli", "dev", code).await;
-                if started_here {
+                    dev::up(up(0, "2+1", 1)).await?;
+                    suites.push(testing::cli::run(&testing::dev_helpers::DevView::load()?).await);
                     dev::down(true).await?;
+                    dev::up(up(1, "4+2", 12)).await?;
+                    suites.push(
+                        testing::cli::run_stage0(&testing::dev_helpers::DevView::load()?).await,
+                    );
+                    dev::down(true).await?;
+                } else {
+                    let view = testing::dev_helpers::DevView::load()?;
+                    let stage0 = dev::block_layout(&up(
+                        view.dev.nodes.len() as u32,
+                        &view.dev.layout,
+                        view.dev.disks_per_node,
+                    ))
+                    .map(|(_, _, _, stage0)| stage0)
+                    .unwrap_or(false);
+                    suites.push(if stage0 {
+                        testing::cli::run_stage0(&view).await
+                    } else {
+                        testing::cli::run(&view).await
+                    });
                 }
+                let code = testing::summary(&suites);
+                record_suite("test-cli", "dev", code).await;
                 return Ok(code);
             }
             TestCmd::Kernel { target, keep } => {
