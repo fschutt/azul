@@ -277,6 +277,13 @@ Register and boot a new server as in "The first server" (steps 3-8), then `azctl
 <new node> --wait`: every live object of the copy goes through the new server's normal write path.
 Objects written within the copier's lag are lost. Proven on the process stack only.
 
+The same window holds for a third dead disk at stage 0 (a known property, not a fault): a chunk written
+seconds before three disks of its group die together, before the copier has read it, exists nowhere else
+and is lost; `chunks-lost` pages for it. The window is the copier's lag (`azctl offsite status`: seconds
+while it keeps up, the `offsite-lag` alert past an hour), and only chunks of the 9 % of groups that hold
+all three dead disks are exposed. Everything older comes back from the copy by itself (the PG engine asks
+the copy for the lost chunks).
+
 ## Growing past one server
 
 Designed only (P8, after the first 100 users): two more servers in two more datacenters, the rule
