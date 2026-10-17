@@ -28,6 +28,7 @@ fn draft(evidence: &str, gross: Cents, months: i64, day: &str) -> Entry {
         months,
         evidence: Evidence::decode(evidence).expect("evidence"),
         business_vat_id: None,
+        charged: None,
     };
     let ctx = Context {
         oss_since: Some(d("2024-01-01")),

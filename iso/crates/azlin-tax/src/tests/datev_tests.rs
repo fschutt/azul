@@ -23,6 +23,7 @@ fn sale(evidence: &str, gross: Cents, day: &str, vat_id: Option<&str>) -> Entry 
         months: if gross >= 4990 { 12 } else { 1 },
         evidence: Evidence::decode(evidence).expect("evidence"),
         business_vat_id: vat_id.map(String::from),
+        charged: None,
     };
     let ctx = Context {
         oss_since: Some(d("2026-01-01")),

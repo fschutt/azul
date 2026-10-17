@@ -10,7 +10,7 @@ use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Rows, Stmt, Value};
 use azlin_tax::booking::{self, Context, SaleInput};
 use azlin_tax::evidence::{Evidence, Rule};
 use azlin_tax::foreign::{self, Policy};
-use azlin_tax::journal::{self, Entry, Kind, Scheme, GENESIS};
+use azlin_tax::journal::{self, Charged, Entry, Kind, Scheme, GENESIS};
 use azlin_tax::threshold::YearTotals;
 use azlin_tax::{Country, Day, Month, Quarter};
 use serde_json::{json, Value as Json};
@@ -30,7 +30,7 @@ pub const POLICY_PREFIX: &str = "policy:";
 pub const REGISTERED_PREFIX: &str = "registered:";
 
 /// The journal's columns, in the order [`entry_args`] fills them.
-pub const JOURNAL_COLUMNS: [&str; 25] = [
+pub const JOURNAL_COLUMNS: [&str; 27] = [
     "seq",
     "day",
     "kind",
@@ -53,6 +53,8 @@ pub const JOURNAL_COLUMNS: [&str; 25] = [
     "conflict",
     "service",
     "vat_id",
+    "currency",
+    "charged_cents",
     "prev_hash",
     "hash",
     "booked_day",
@@ -141,6 +143,8 @@ pub fn entry_args(e: &Entry, booked_day: i64) -> Vec<Value> {
         e.conflict,
         e.service.clone(),
         e.vat_id.clone(),
+        e.charged.as_ref().map(|c| c.currency.clone()),
+        e.charged.as_ref().map(|c| c.gross),
         e.prev_hash.clone(),
         e.hash.clone(),
         booked_day,
@@ -174,6 +178,10 @@ pub fn entry_of(r: Row<'_>) -> Option<Entry> {
         conflict: r.bool("conflict"),
         service: r.str("service"),
         vat_id: r.opt_str("vat_id"),
+        charged: match (r.opt_str("currency"), r.opt_i64("charged_cents")) {
+            (Some(currency), Some(gross)) => Some(Charged { currency, gross }),
+            _ => None,
+        },
         prev_hash: r.str("prev_hash"),
         hash: r.str("hash"),
     })
@@ -303,6 +311,7 @@ pub async fn provisional<H: HttpPost>(
         months,
         evidence,
         business_vat_id: business_vat_id.map(String::from),
+        charged: None,
     };
     let registered = registrations(db).await.map_err(db_err)?;
     let entry = booking::book_sale_with(&input, &ctx, &registered);
@@ -498,6 +507,7 @@ async fn sale_input<H: HttpPost>(
         months: ev.i64("months"),
         evidence,
         business_vat_id: ev.opt_str("business_vat_id"),
+        charged: None,
     })
 }
 

@@ -60,6 +60,7 @@ fn sale() -> Entry {
         months: 12,
         evidence: Evidence::decode("FR,FR,LT").expect("evidence"),
         business_vat_id: None,
+        charged: None,
     };
     let ctx = Context {
         oss_since: Day::parse("2026-01-01"),

@@ -25,6 +25,7 @@ pub mod evidence;
 pub mod export;
 pub mod fees;
 pub mod foreign;
+pub mod fx;
 pub mod journal;
 pub mod jurisdictions;
 pub mod ledger;
