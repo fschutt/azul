@@ -38,12 +38,19 @@ fn uk_sale(day: &str) -> Entry {
 fn the_ecbs_daily_xml_gives_the_rates_per_euro() {
     let xml = "<gesmes:Envelope><Cube><Cube time='2026-10-14'>\
                <Cube currency='USD' rate='1.0812'/><Cube currency='GBP' rate='0.8490'/>\
-               <Cube currency=\"NOK\" rate=\"11.52\"/><Cube currency='XX' rate='abc'/>\
+               <Cube currency=\"NOK\" rate=\"11.52\"/>\
                </Cube></Cube></gesmes:Envelope>";
-    let r = ecb_rates(xml);
+    let r = ecb_rates(xml).expect("the rates");
     assert_eq!(r.len(), 3);
     assert!((r["USD"] - 1.0812).abs() < 1e-9);
     assert!((r["NOK"] - 11.52).abs() < 1e-9);
+}
+
+#[test]
+fn an_ecb_file_with_a_broken_rate_is_refused_not_half_read() {
+    let xml = "<Cube><Cube time='2026-10-14'><Cube currency='USD' rate='1.0812'/>\
+               <Cube currency='XX' rate='abc'/></Cube></Cube>";
+    assert!(ecb_rates(xml).is_err());
 }
 
 #[test]
