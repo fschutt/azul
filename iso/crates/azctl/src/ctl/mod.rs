@@ -1182,6 +1182,10 @@ pub enum PricesCmd {
         /// When new customers start buying from it: now, YYYY-MM-DD or an RFC 3339 time.
         #[arg(long)]
         from: Option<String>,
+        /// The currencies its euro rows are frozen into: all (every local currency of the
+        /// payment methods registry), none, or a list like PLN,CHF.
+        #[arg(long)]
+        currencies: Option<String>,
     },
     /// Sign a draft as the next version, for new customers from `--from` (default: now).
     Apply {
@@ -1191,6 +1195,29 @@ pub enum PricesCmd {
         /// When it stops pricing new checkouts (the version before takes over).
         #[arg(long)]
         until: Option<String>,
+        /// The currencies its euro rows are frozen into: all, none, or a list like PLN,CHF.
+        #[arg(long)]
+        currencies: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The exchange rates the next signed version freezes its other currencies at: the built-in
+    /// ECB rates unless stored here. `--ecb` fetches today's from the ECB (only when asked).
+    Rates {
+        #[arg(long)]
+        ecb: bool,
+        /// A rate of your own, `PLN=4.37` (units per euro); repeatable.
+        #[arg(long)]
+        set: Vec<String>,
+        /// The day of the `--set` rates (default: today).
+        #[arg(long)]
+        date: Option<String>,
+        /// Where the `--set` rates come from.
+        #[arg(long)]
+        source: Option<String>,
+        /// Forget the stored rates: the built-in ones count again.
+        #[arg(long)]
+        reset: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -6352,8 +6379,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         out::emit(&a, done)?;
                     }
                 },
-                PricesCmd::Plan { name, from } => {
-                    let p = prices::plan(&ctl, &e, &name, from.as_deref()).await?;
+                PricesCmd::Plan {
+                    name,
+                    from,
+                    currencies,
+                } => {
+                    let p = prices::plan(&ctl, &e, &name, from.as_deref(), currencies.as_deref()).await?;
                     let ok = p.ok;
                     out::emit(&p, prices::plan_text)?;
                     return Ok(finding(ok));
@@ -6362,6 +6393,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     name,
                     from,
                     until,
+                    currencies,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -6372,6 +6404,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         &name,
                         from.as_deref(),
                         until.as_deref(),
+                        currencies.as_deref(),
                         yes,
                         dry_run,
                     )
@@ -6413,6 +6446,30 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )
                     .await?;
                     out::emit(&a, done)?;
+                }
+                PricesCmd::Rates {
+                    ecb,
+                    set,
+                    date,
+                    source,
+                    reset,
+                    dry_run,
+                } => {
+                    if !ecb && set.is_empty() && !reset {
+                        let d = prices::rates_show(&ctl).await?;
+                        out::emit(&d, prices::rates_text)?;
+                    } else {
+                        live_guard_unless(dry_run, &e, yes)?;
+                        let u = prices::RatesUpdate {
+                            ecb,
+                            set,
+                            date,
+                            source,
+                            reset,
+                        };
+                        let a = prices::rates_update(&ctl, &u, dry_run, yes).await?;
+                        out::emit(&a, done)?;
+                    }
                 }
                 PricesCmd::Competitors { cmd } => match cmd {
                     CompetitorsCmd::Show => {

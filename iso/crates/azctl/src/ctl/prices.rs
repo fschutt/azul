@@ -11,7 +11,10 @@
 //!   key from the keychain, sold to new customers from its start;
 //! - schedules a change for the customers of an older version, never with less notice than the
 //!   law needs (`azlin_proto::prices::NOTICE_DAYS`);
-//! - writes the offline comparison report (`report`).
+//! - writes the offline comparison report (`report`);
+//! - keeps the exchange rates a signed version freezes its other currencies with (`rates`): the
+//!   converter's built-in ECB rates unless the operator stored newer ones, refreshed from the ECB
+//!   only when asked (`prices rates --ecb`), never by itself.
 //!
 //! Every change is planned first (`--dry-run`) and asks before it runs, as the rest of azctl.
 
@@ -25,6 +28,7 @@ use azlin_proto::prices::{
     self, Book, Capacity, Gate, Ladder, LadderTier, PriceChange, RowRefusal, SignedRow, Sold,
     TierPrice, TierState,
 };
+use azul_pay_methods::currency::{parse_rate, CurrencyConverter, MICRO};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -746,9 +750,30 @@ pub struct PlanDoc {
     /// Tiers whose issuer key for the year the token server has not served yet.
     pub missing_issuer_keys: Vec<String>,
     pub year: i64,
+    /// The rates the other currencies' rows were frozen at, by currency.
+    pub rates: Vec<RateLine>,
     pub warnings: Vec<String>,
     pub ok: bool,
     pub error: Option<String>,
+}
+
+/// One exchange rate as `prices plan` and `prices rates` show it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RateLine {
+    pub currency: String,
+    /// Units per euro, six decimals (`4.370000`).
+    pub per_eur: String,
+    pub date: String,
+    pub source: String,
+}
+
+fn rate_line(currency: &str, per_eur_micro: i64, date: &str, source: &str) -> RateLine {
+    RateLine {
+        currency: currency.to_string(),
+        per_eur: format!("{}.{:06}", per_eur_micro / MICRO, per_eur_micro % MICRO),
+        date: date.to_string(),
+        source: source.to_string(),
+    }
 }
 
 fn compare(before: Option<&TierPrice>, after: Option<&TierPrice>) -> String {
@@ -906,14 +931,249 @@ pub fn plan_doc(
         new_tiers,
         missing_issuer_keys,
         year,
+        rates: Vec::new(),
         warnings,
         ok: error.is_none(),
         error,
     }
 }
 
-pub async fn plan(ctl: &Ctl, env: &str, name: &str, from: Option<&str>) -> anyhow::Result<PlanDoc> {
+/// `p` with its ladder's euro rows frozen into `currencies` at `conv`'s rates
+/// ([`prices::freeze_currencies`]): what `prices apply` signs. A currency without a rate refuses
+/// the plan; the rates' days are a warning, since a rate that changed since is a new version.
+pub fn frozen_plan(mut p: PlanDoc, conv: &CurrencyConverter, currencies: &[String]) -> PlanDoc {
+    if !p.ok || currencies.is_empty() {
+        return p;
+    }
+    match prices::freeze_currencies(&p.ladder, conv, currencies) {
+        Ok(l) => {
+            p.rates = l
+                .rates
+                .iter()
+                .map(|(c, r)| rate_line(c, r.per_eur_micro, &r.date, &r.source))
+                .collect();
+            let days: BTreeSet<&str> = p.rates.iter().map(|r| r.date.as_str()).collect();
+            let days: Vec<&str> = days.into_iter().collect();
+            p.warnings.push(format!(
+                "{} currencies frozen at the rates of {}: `azctl prices rates --ecb` refreshes them first if they are old",
+                p.rates.len(),
+                days.join(", ")
+            ));
+            p.ladder = l;
+        }
+        Err(e) => {
+            p.ok = false;
+            p.error = Some(e.to_string());
+        }
+    }
+    p
+}
+
+/// The currencies a version is frozen into: `all` (the default: every local currency of the
+/// payment methods registry's countries), `none`, or a comma list; each must have a rate.
+pub fn currencies_of(flag: Option<&str>, conv: &CurrencyConverter) -> anyhow::Result<Vec<String>> {
+    let flag = flag.map(str::trim).unwrap_or("all");
+    if flag.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let wanted: Vec<String> = if flag.eq_ignore_ascii_case("all") {
+        let registry = azul_pay_methods::Registry::builtin().map_err(|e| out::err(out::FAILED, e.to_string()))?;
+        let local: BTreeSet<String> = registry
+            .countries
+            .iter()
+            .map(|c| c.currency.clone())
+            .filter(|c| !c.is_empty() && c != "EUR")
+            .collect();
+        local.into_iter().collect()
+    } else {
+        flag.split(',')
+            .map(|c| c.trim().to_ascii_uppercase())
+            .filter(|c| !c.is_empty())
+            .collect()
+    };
+    for c in &wanted {
+        if !azlin_proto::ladder::currency_ok(c) {
+            return Err(out::err(out::REFUSED, format!("{c:?} is not a currency code like PLN")));
+        }
+        if conv.rate(c).is_none() {
+            return Err(out::err(out::REFUSED, format!("no exchange rate for {c}: `azctl prices rates --set {c}=...`")));
+        }
+    }
+    Ok(wanted)
+}
+
+// ---- the exchange rates -----------------------------------------------------------------------
+
+/// A rate the operator stored (`price_rates`): it replaces the converter's built-in one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredRate {
+    pub currency: String,
+    /// Units per euro, in millionths.
+    pub per_eur_micro: i64,
+    pub date: String,
+    pub source: String,
+}
+
+/// `PLN=4.37` -> (`PLN`, 4_370_000): a code and a plain decimal rate, nothing else.
+pub fn rate_arg(s: &str) -> anyhow::Result<(String, i64)> {
+    let bad = || out::err(out::REFUSED, format!("{s:?} is not a rate like PLN=4.37 (zloty per euro)"));
+    let (code, value) = s.split_once('=').ok_or_else(bad)?;
+    let code = code.trim().to_ascii_uppercase();
+    if !azlin_proto::ladder::currency_ok(&code) || code == "EUR" {
+        return Err(bad());
+    }
+    let q = parse_rate(value.trim()).ok_or_else(bad)?;
+    Ok((code, q.per_eur_micro))
+}
+
+/// The built-in rates with `stored` on top; a stored rate that is not a rate is an error.
+pub fn converter_with(stored: &[StoredRate]) -> anyhow::Result<CurrencyConverter> {
+    let mut conv = CurrencyConverter::default();
+    for r in stored {
+        conv = conv
+            .with_rate(&r.currency, r.per_eur_micro, &r.date, &r.source)
+            .map_err(|e| out::err(out::FAILED, format!("price_rates: {}: {e}", r.currency)))?;
+    }
+    Ok(conv)
+}
+
+async fn stored_rates(ctl: &Ctl) -> anyhow::Result<Vec<StoredRate>> {
+    let rows = rows_or_empty(
+        ctl,
+        "select currency, per_eur_micro, date, source from price_rates order by currency",
+        vec![],
+    )
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|r| StoredRate {
+            currency: r.str("currency"),
+            per_eur_micro: r.i64("per_eur_micro"),
+            date: r.str("date"),
+            source: r.str("source"),
+        })
+        .collect())
+}
+
+/// The converter `prices apply` freezes with: the built-in rates and the operator's stored ones.
+pub async fn converter(ctl: &Ctl) -> anyhow::Result<CurrencyConverter> {
+    converter_with(&stored_rates(ctl).await?)
+}
+
+/// `prices rates`.
+#[derive(Debug, Clone, Serialize)]
+pub struct RatesDoc {
+    pub rates: Vec<RateLine>,
+    /// How many of them the operator stored (the rest are built in).
+    pub stored: usize,
+}
+
+pub async fn rates_show(ctl: &Ctl) -> anyhow::Result<RatesDoc> {
+    let stored = stored_rates(ctl).await?;
+    let conv = converter_with(&stored)?;
+    let rates = conv
+        .rates()
+        .filter(|(c, _)| *c != "EUR")
+        .map(|(c, r)| rate_line(c, r.per_eur_micro, &r.date, &r.source))
+        .collect();
+    Ok(RatesDoc {
+        rates,
+        stored: stored.len(),
+    })
+}
+
+pub fn rates_text(d: &RatesDoc) -> String {
+    let mut out = format!("exchange rates per euro ({} stored by the operator, the rest built in):
+", d.stored);
+    for r in &d.rates {
+        out.push_str(&format!("  {} {:>20}  {}  {}
+", r.currency, r.per_eur, r.date, r.source));
+    }
+    out
+}
+
+/// What `prices rates --ecb | --set | --reset` stores.
+#[derive(Debug, Clone, Default)]
+pub struct RatesUpdate {
+    /// Today's ECB rates, fetched now.
+    pub ecb: bool,
+    /// `PLN=4.37`, ...
+    pub set: Vec<String>,
+    /// The day of the `set` rates (default: today).
+    pub date: Option<String>,
+    /// Their source (default: "the operator").
+    pub source: Option<String>,
+    /// Forget every stored rate: back to the built-in ones.
+    pub reset: bool,
+}
+
+/// `prices rates --ecb | --set CUR=RATE ... | --reset`: the operator's rates, stored for the next
+/// `prices apply`. Nothing is fetched or changed unless asked; signed versions keep the rates they
+/// were frozen at.
+pub async fn rates_update(ctl: &Ctl, u: &RatesUpdate, dry_run: bool, yes: bool) -> anyhow::Result<Action> {
+    let mut new: Vec<StoredRate> = Vec::new();
+    if u.ecb {
+        let day = super::abroad::fetch_ecb_day().await.map_err(|e| out::err(out::FAILED, e))?;
+        for (code, q) in &day.rates {
+            new.push(StoredRate {
+                currency: code.clone(),
+                per_eur_micro: q.per_eur_micro,
+                date: day.date.clone(),
+                source: azul_pay_methods::currency::ECB_SOURCE.to_string(),
+            });
+        }
+    }
+    let today = azlin_proto::time::rfc3339(now()).chars().take(10).collect::<String>();
+    for item in &u.set {
+        let (currency, per_eur_micro) = rate_arg(item)?;
+        new.push(StoredRate {
+            currency,
+            per_eur_micro,
+            date: u.date.clone().unwrap_or_else(|| today.clone()),
+            source: u.source.clone().unwrap_or_else(|| "the operator".to_string()),
+        });
+    }
+    // the same checks the converter makes, before anything is stored
+    converter_with(&new)?;
+    let mut a = Action::new("prices rates", dry_run, "the exchange rates the next signed version is frozen at");
+    if u.reset {
+        a.destructive = true;
+        a.steps.push("forget every stored rate: the built-in ones count again".to_string());
+    }
+    for r in &new {
+        let line = rate_line(&r.currency, r.per_eur_micro, &r.date, &r.source);
+        a.steps.push(format!("store {} at {} per euro ({}, {})", line.currency, line.per_eur, line.date, line.source));
+    }
+    a.warnings.push("signed versions keep the rates they were frozen at: `azctl prices apply` signs a new version with these".to_string());
+    if new.is_empty() && !u.reset {
+        return Err(out::err(out::REFUSED, "nothing to store: --ecb, --set CUR=RATE or --reset"));
+    }
+    if dry_run {
+        return Ok(a);
+    }
+    if !super::config::confirm("store these exchange rates?", yes)? {
+        return Err(out::err(out::REFUSED, "cancelled"));
+    }
+    let mut stmts = vec![azlin_proto::hrana::Stmt::new(azlin_token::schema_table("price_rates"), vec![])];
+    if u.reset {
+        stmts.push(azlin_proto::hrana::Stmt::new("delete from price_rates", vec![]));
+    }
+    let at = now();
+    for r in &new {
+        stmts.push(azlin_proto::hrana::Stmt::new(
+            "insert or replace into price_rates(currency, per_eur_micro, date, source, updated_at) values(?, ?, ?, ?, ?)",
+            args![r.currency.clone(), r.per_eur_micro, r.date.clone(), r.source.clone(), at],
+        ));
+    }
+    ctl.client.execute_many(&stmts).await?;
+    a.finish(json!({ "stored": new.len(), "reset": u.reset }));
+    Ok(a)
+}
+
+pub async fn plan(ctl: &Ctl, env: &str, name: &str, from: Option<&str>, currencies: Option<&str>) -> anyhow::Result<PlanDoc> {
     let d = draft(ctl, name).await?;
+    let conv = converter(ctl).await?;
+    let currencies = currencies_of(currencies, &conv)?;
     let (b, _) = book(ctl, env).await?;
     let t = now();
     let from = match from {
@@ -924,17 +1184,8 @@ pub async fn plan(ctl: &Ctl, env: &str, name: &str, from: Option<&str>) -> anyho
     let sold = sold(ctl).await.unwrap_or_default();
     let year = this_year();
     let keys = served_keys(ctl, year).await;
-    Ok(plan_doc(
-        name,
-        &d,
-        &b,
-        cap.as_ref(),
-        &sold,
-        &keys,
-        year,
-        from,
-        t,
-    ))
+    let p = plan_doc(name, &d, &b, cap.as_ref(), &sold, &keys, year, from, t);
+    Ok(frozen_plan(p, &conv, &currencies))
 }
 
 pub fn plan_text(p: &PlanDoc) -> String {
@@ -961,6 +1212,10 @@ pub fn plan_text(p: &PlanDoc) -> String {
             show(&t.after),
             t.change
         ));
+    }
+    if !p.rates.is_empty() {
+        let codes: Vec<&str> = p.rates.iter().map(|r| r.currency.as_str()).collect();
+        out.push_str(&format!("  also priced in {}\n", codes.join(", ")));
     }
     for w in &p.warnings {
         out.push_str(&format!("  warning: {w}\n"));
@@ -1000,10 +1255,11 @@ pub async fn apply(
     name: &str,
     from: Option<&str>,
     until: Option<&str>,
+    currencies: Option<&str>,
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    let mut p = plan(ctl, env, name, from).await?;
+    let mut p = plan(ctl, env, name, from, currencies).await?;
     if let Some(u) = until {
         let u = when(u, now())?;
         p.ladder.active_until = Some(u);

@@ -324,6 +324,11 @@ create table if not exists price_drafts (      -- azctl's working copies: unsign
   name text primary key,
   body text not null,                                      -- {"ladder": Ladder, "params": LadderParams or null}
   updated_at integer not null);
+create table if not exists price_rates (       -- the operator's exchange rates for the next signed ladder (azctl prices rates); the token server reads the signed ladder's own
+  currency text primary key,                               -- PLN
+  per_eur_micro integer not null,                          -- units per euro in millionths (4.37 = 4370000)
+  date text not null, source text not null,                -- the rate's day and who published it
+  updated_at integer not null);
 create table if not exists quota_usage (       -- the leader node of each block, hourly: its buckets grouped by quota
   block_id integer not null, at integer not null,          -- at: the hour's start
   quota_bytes integer not null, buckets integer not null, stored_bytes integer not null,

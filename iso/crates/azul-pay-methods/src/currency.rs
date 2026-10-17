@@ -486,7 +486,7 @@ pub fn parse_ecb(xml: &str) -> Result<Vec<EcbDay>, String> {
         if !currency_ok(code) {
             return Err(format!("the ECB file names the currency `{code}`"));
         }
-        let quote = parse_quote(value).ok_or_else(|| format!("the ECB's {code} rate `{value}` is not a plain number"))?;
+        let quote = parse_rate(value).ok_or_else(|| format!("the ECB's {code} rate `{value}` is not a plain number"))?;
         let day = days
             .last_mut()
             .ok_or_else(|| format!("the ECB file gives {code} before any day"))?;
@@ -513,9 +513,10 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-/// `4.3700` -> 4_370_000 millionths with 4 decimals; nothing else than digits and one dot, at
-/// most six decimals, above zero.
-fn parse_quote(s: &str) -> Option<EcbQuote> {
+/// A rate as people and the ECB write it: `4.3700` is 4_370_000 millionths with 4 decimals.
+/// Nothing but digits and one dot, at most six decimals, above zero; anything else is none, so a
+/// typo never becomes another rate.
+pub fn parse_rate(s: &str) -> Option<EcbQuote> {
     let (whole, fraction) = s.split_once('.').unwrap_or((s, ""));
     let digits = |t: &str| t.bytes().all(|b| b.is_ascii_digit());
     if whole.is_empty() || !digits(whole) || !digits(fraction) || fraction.len() > 6 {
