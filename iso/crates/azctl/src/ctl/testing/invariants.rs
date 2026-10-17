@@ -376,10 +376,12 @@ pub async fn check_all(
                 "put-412".into(),
             ];
             allowed.extend(exp.allowed_errors.iter().cloned());
-            // a double fault (more nodes down than parity) may legitimately answer integrity
+            // a double fault (more nodes down than parity) may legitimately answer integrity, and
+            // a GET of a chunk below 4 shards answers 503 until the off-site copy brings it back
             if exp.allow_integrity || exp.nodes_down > exp.m {
                 allowed.push("500/integrity".into());
                 allowed.push("get-500".into());
+                allowed.push("get-503".into());
             }
             // an allowed class ending in `*` takes every class it starts (`put-50*`)
             let fits = |k: &str, a: &str| match a.strip_suffix('*') {
