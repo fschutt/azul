@@ -1,4 +1,4 @@
-# Prices: signed ladders, price locks, the capacity gate (PRICES23, 2026-10-15)
+# Prices: signed ladders, price locks, the capacity gate (2026-10-15)
 
 The prices Azlin sells at are data in Turso, signed by the operator, not a list compiled into the
 token server. A price changes without a redeploy; nobody who can write Turso can change one.
@@ -115,7 +115,7 @@ not in `tiers` (an older app cannot try to buy it); `unavailable` lists it with 
   checkouts of one mandate; nothing links a drive (D37).
 - **Vouchers** price by the view; a voucher's new drive is gated like a sale.
 
-### 3.3 Prices in the payer's currency (PAYCUR23)
+### 3.3 Prices in the payer's currency
 
 - **The converter** (`azul_pay_methods::currency::CurrencyConverter`): rates per euro in millionths of a unit,
   never a float. Its `Default` holds the ECB's euro reference rates of 2026-10-16 (29 currencies, fetched once,
@@ -178,8 +178,9 @@ price(n)  = price point nearest max(floor(n), target(n)),
   oracle of the tests' values and checks every property over all 400 rows.
 - **Stages** for margins: 0 (one server, 6.75 per stored TB), 1' (three servers in three
   datacenters, 4.72), 2 (12 x 24 TB disks or own hardware in colocation, 3.20). The what-if adds the
-  servers' monthly cost, 60 of other fixed costs and the copy per stored TB (FIN23's cost model
-  replaces these numbers when it lands).
+  servers' monthly cost, 60 of other fixed costs and the copy per stored TB. These are constants in
+  `ladder.rs`; the cost model in `azlin-tax` (`azctl finance costs --model`) does not feed them yet,
+  although `azctl prices report` puts its running costs into the pricing explorer.
 
 ## 5. The operator's flow
 
@@ -283,8 +284,11 @@ Not legal advice: what the statutes say, read on 2026-10-15, and the points a la
 
 ## 9. Open decisions for the user
 
-1. Which ladder to sign: `default` (the function with the suggested parameters), `decided` (the
-   user's fixed ladder of 2026-10-15), `strict` or `competitive`.
+1. Which ladder to sign: decided later on 2026-10-15 - the ladder function's output over the twelve sizes
+   (monetization5 §10.4). Its newer rules (no larger tier at a price a smaller one has, a dominated tier
+   dropped, the floor on the reserved-quota costs) live in the pricing explorer and are not in `ladder.rs`
+   yet, so today's `default` seed still sells 1 TB and 2 TB at the same 8.99 a month. Open: which cost per
+   reserved TB the floor uses (rented servers, or own hardware in colocation).
 2. The function's parameters (floor fill 30 %, undercut 25 / 10 / 0 %), and whether to match pCloud's
    10 TB (the riskiest tier).
 3. The 60-day notice and AzDrive's saved notice as the durable medium (a lawyer).
