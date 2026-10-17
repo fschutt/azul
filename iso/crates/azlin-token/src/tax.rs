@@ -66,13 +66,19 @@ pub struct Provisional {
     pub entry: Entry,
 }
 
-/// The declared country (the app's `country`, else its `vat_country`) and the request's IP
-/// country (`CF-IPCountry`; Cloudflare's `XX` and `T1` mean unknown and Tor).
-pub fn checkout_evidence(req: &Request, body: &Json) -> Evidence {
-    let declared = ["country", "vat_country"]
+/// The payer's declared country of residence: the app's `country`, else its `vat_country`. The
+/// VAT evidence's first item, and the country whose payment methods a checkout is offered.
+pub fn declared_country(body: &Json) -> Option<Country> {
+    ["country", "vat_country"]
         .iter()
         .filter_map(|k| body.get(*k).and_then(Json::as_str))
-        .find_map(Country::parse);
+        .find_map(Country::parse)
+}
+
+/// The declared country ([`declared_country`]) and the request's IP country (`CF-IPCountry`;
+/// Cloudflare's `XX` and `T1` mean unknown and Tor).
+pub fn checkout_evidence(req: &Request, body: &Json) -> Evidence {
+    let declared = declared_country(body);
     let ip = req
         .header("cf-ipcountry")
         .map(str::trim)

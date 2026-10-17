@@ -32,7 +32,7 @@ mod currency_tests;
 pub const DATA: &str = include_str!("../data/methods.toml");
 
 /// The format this parser reads; the table's `format` must match it.
-pub const FORMAT: i64 = 1;
+pub const FORMAT: i64 = 2;
 
 /// The whole registry, checked. The default is an empty registry, which offers nothing.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -150,7 +150,7 @@ pub struct Route {
     pub refund_days: i64,
     /// How payers can claw a payment back.
     pub disputes: Disputes,
-    /// What the provider's page asks the payer (the app's own server never sees it).
+    /// What the provider's own page asks the payer: typed there, never seen by the merchant's server.
     pub payer_data: Vec<PayerData>,
     /// The provider's documented test data: the only inputs a test fake accepts.
     pub test_inputs: Vec<TestInput>,
@@ -160,6 +160,9 @@ pub struct Route {
     pub read_on: String,
     /// Anything else, one line.
     pub note: String,
+    /// What the provider's API wants in the merchant's own request: the app asks the payer for
+    /// exactly these and the merchant's server passes them on in that one request, keeping none.
+    pub request_data: Vec<PayerData>,
 }
 
 /// One documented test input and what it does.
@@ -192,8 +195,9 @@ pub struct Country {
     pub mix: BTreeMap<String, i64>,
     /// The year the mix describes; 0 without one.
     pub mix_year: i64,
-    /// Method ids, most used first: the order an app shows them in.
-    pub popular: Vec<String>,
+    /// The methods its payers are offered, most used first: an app shows these and only these,
+    /// in this order.
+    pub prefer: Vec<String>,
     /// Where the facts come from.
     pub sources: Vec<String>,
 }
@@ -397,6 +401,7 @@ pub enum Disputes {
     Unknown,
 }
 
+/// A piece of the payer's personal data a provider needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PayerData {
@@ -406,6 +411,30 @@ pub enum PayerData {
     TaxId,
     NationalId,
     Address,
+}
+
+impl PayerData {
+    /// Every kind, in the order an app lists them.
+    pub const ALL: [PayerData; 6] = [
+        PayerData::Name,
+        PayerData::Email,
+        PayerData::Phone,
+        PayerData::TaxId,
+        PayerData::NationalId,
+        PayerData::Address,
+    ];
+
+    /// The table's name for it, which apps and the token server's answers use too.
+    pub fn name(self) -> &'static str {
+        match self {
+            PayerData::Name => "name",
+            PayerData::Email => "email",
+            PayerData::Phone => "phone",
+            PayerData::TaxId => "tax_id",
+            PayerData::NationalId => "national_id",
+            PayerData::Address => "address",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -571,19 +600,16 @@ impl Registry {
             .or_else(|| self.countries.iter().find(|c| c.code == "*"))
     }
 
-    /// The methods a payer in `country` can use: the country's favourites in their order, then
-    /// every other method that serves the country, in the table's order.
+    /// The methods a payer in `country` is offered: the country's own list (the `*` list for a
+    /// country without one), in its order, each once, each serving the country.
     pub fn methods_for(&self, country: &str) -> Vec<&Method> {
         let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        let favourites = self.country(country).map(|c| c.popular.as_slice()).unwrap_or(&[]);
-        let favourites = favourites.iter().filter_map(|id| self.method(id));
-        for m in favourites.chain(self.methods.iter()) {
-            if m.serves(country) && seen.insert(m.id.as_str()) {
-                out.push(m);
-            }
-        }
-        out
+        let listed = self.country(country).map(|c| c.prefer.as_slice()).unwrap_or(&[]);
+        listed
+            .iter()
+            .filter_map(|id| self.method(id))
+            .filter(|m| m.serves(country) && seen.insert(m.id.as_str()))
+            .collect()
     }
 
     /// Every rule of the format, as readable problems (none = valid).
@@ -666,6 +692,11 @@ impl Registry {
             if r.test_inputs.iter().any(|t| t.after_minutes < 0) {
                 p.push(format!("{at}: a test input's after_minutes is below 0"));
             }
+            for (key, list) in [("payer_data", &r.payer_data), ("request_data", &r.request_data)] {
+                if PayerData::ALL.iter().any(|d| list.iter().filter(|x| *x == d).count() > 1) {
+                    p.push(format!("{at}: {key} names a kind of data twice"));
+                }
+            }
         }
     }
 
@@ -692,7 +723,7 @@ impl Registry {
             if !c.mix.is_empty() && !(95..=105).contains(&total) {
                 p.push(format!("country {}: its mix adds up to {total} %, not about 100", c.code));
             }
-            for id in &c.popular {
+            for id in &c.prefer {
                 match self.method(id) {
                     None => p.push(format!("country {} lists an unknown method {id}", c.code)),
                     Some(m) if !m.serves(&c.code) => {
@@ -815,5 +846,16 @@ impl Route {
     /// Whether a test fake may stand in for this route: only with a documented success.
     pub fn faked(&self) -> bool {
         self.test_inputs.iter().any(|t| t.outcome == Outcome::Succeeded)
+    }
+
+    /// The personal data the payer gives the provider on this route, wherever it is typed (the
+    /// provider's page or the app, for the request), once each in [`PayerData::ALL`]'s order:
+    /// what an app tells the payer before they pick the method. Empty: the route is anonymous to
+    /// the provider beyond the payment itself.
+    pub fn needs_identity(&self) -> Vec<PayerData> {
+        PayerData::ALL
+            .into_iter()
+            .filter(|d| self.payer_data.contains(d) || self.request_data.contains(d))
+            .collect()
     }
 }

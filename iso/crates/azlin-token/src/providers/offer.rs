@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use azul_pay_methods::{Amount, Family, Method, ProviderKind, Registry, Route, Settles, Status};
+use azul_pay_methods::{Amount, Family, Method, PayerData, ProviderKind, Registry, Route, Settles, Status};
 
 use super::{MethodOffer, OfferCtx, Provider, ProviderOffer, Providers, SurfaceKind};
 
@@ -162,6 +162,8 @@ fn method_offer(
         expires_minutes: route.expires_minutes,
         fee_level: fee_level(fee, ctx.price.as_ref()),
         preferred: false,
+        needs_identity: route.needs_identity().into_iter().map(PayerData::name).collect(),
+        identity_in_app: route.request_data.iter().map(|d| d.name()).collect(),
     };
     Some((offer, fee))
 }
@@ -190,6 +192,17 @@ fn fee_level(fee: Option<i64>, price: Option<&Amount>) -> &'static str {
         }
         _ => "unknown",
     }
+}
+
+/// Each offered method once, in the payer country's order, through its preferred (cheapest)
+/// provider: the order an app shows the pills in, with the provider each one opens.
+pub fn ordered(offers: &[ProviderOffer]) -> Vec<(&MethodOffer, &'static str)> {
+    let mut out: Vec<(&MethodOffer, &'static str)> = offers
+        .iter()
+        .flat_map(|p| p.methods.iter().filter(|m| m.preferred).map(move |m| (m, p.provider)))
+        .collect();
+    out.sort_by_key(|(m, _)| m.rank);
+    out
 }
 
 /// Marks the cheapest route of each method; a known fee beats an unknown one, and a tie goes to

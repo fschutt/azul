@@ -4,7 +4,8 @@
 # quotes, is iso/docs/PAYMENT-METHODS.md. Facts only, at provider and country level: nothing here is tied to one app's
 # prices, tiers or policy, so any app can use the file. Fees are list prices for a merchant in Germany.
 #
-# Format (stable; azul-pay-methods parses it). Four kinds of table: [[provider]], [[method]], [[route]], [[country]].
+# Format 2 (azul-pay-methods parses it and refuses any other format; a country's list is everything its payers are
+# offered). Four kinds of table: [[provider]], [[method]], [[route]], [[country]].
 # EVERY entry has EVERY key of its kind, in this order. Unknown values are "" (strings), 0 or -1 (numbers, as noted),
 # false (booleans) or [] (lists); they are never omitted. New keys may be added at the end of an entry later; existing
 # keys never change their meaning (`format` is raised when one must).
@@ -64,8 +65,8 @@
 #   fee_note            string  other fee facts, one line
 #   refund_days         integer how long a payment can be refunded; 0 = no refunds; -1 = unknown
 #   disputes            string  none | chargeback | claims | bank | unknown
-#   payer_data          list    what the provider's page asks the payer: name | email | phone | tax_id | national_id |
-#                               address
+#   payer_data          list    what the provider's own page asks the payer: name | email | phone | tax_id | national_id |
+#                               address. The payer types it there; the merchant's server never sees it.
 #   test_inputs         list    the provider's documented test data, as { field, value, outcome, note, after_minutes };
 #                               outcome is succeeded | failed | requires_action | disputed; after_minutes is how long
 #                               the provider takes to decide (0 = at once). Test fakes accept these inputs only, and
@@ -73,6 +74,10 @@
 #   sources             list    URLs
 #   read_on             string  date the sources were read
 #   note                string  anything else, one line
+#   request_data        list    what the provider's API wants in the merchant's own request (the same names as
+#                               payer_data): the app asks the payer for exactly these, the merchant's server passes
+#                               them on in that one request and keeps none of them. Together with payer_data it is
+#                               the personal data the route needs (an app says so before the payer picks it).
 #
 # [[country]] - what people pay with
 #   code       string  ISO 3166-1 alpha-2; "*" = every country without its own entry
@@ -81,10 +86,14 @@
 #   mix        table   e-commerce value share in percent: wallets, a2a, bnpl, crypto, credit, debit, cash ({} = unknown;
 #                      "<1 %" is 0). Card-funded wallets count as wallets, as in the source.
 #   mix_year   integer the year the mix describes; 0 = no mix
-#   popular    list    method ids, most used first: the order an app shows them in
+#   prefer     list    the methods payers of the country are offered, most used first: an app shows these and only
+#                      these, in this order (a method that serves the country but is not listed is not offered there).
+#                      From the research's usage shares (PAYMENT-METHODS.md §3: who pays with what, then the routes
+#                      the research names for recurring plans); every euro-area list ends with SEPA Direct Debit,
+#                      which every euro account can be debited by (Regulation (EU) 260/2012).
 #   sources    list    URLs
 
-format = 1
+format = 2
 read_on = "2026-10-17"
 
 # ---- providers
@@ -1059,6 +1068,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/cards/overview", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "apple_pay"
@@ -1089,6 +1099,7 @@ test_inputs = []
 sources = ["https://docs.stripe.com/apple-pay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "google_pay"
@@ -1119,6 +1130,7 @@ test_inputs = []
 sources = ["https://docs.stripe.com/google-pay", "https://docs.stripe.com/elements/express-checkout-element", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "link"
@@ -1149,6 +1161,7 @@ test_inputs = []
 sources = ["https://docs.stripe.com/elements/express-checkout-element", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "paypal"
@@ -1182,6 +1195,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/paypal", "https://www.paypal.com/de/business/paypal-business-fees", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "amazon_pay"
@@ -1215,6 +1229,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/amazon-pay", "https://docs.stripe.com/elements/express-checkout-element", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "klarna"
@@ -1245,6 +1260,7 @@ test_inputs = []
 sources = ["https://docs.stripe.com/payments/klarna", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "sepa_debit"
@@ -1279,6 +1295,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/sepa-debit", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "us_bank_account"
@@ -1309,6 +1326,7 @@ test_inputs = []
 sources = ["https://docs.stripe.com/payments/ach-direct-debit", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "bank_transfer"
@@ -1339,6 +1357,7 @@ test_inputs = []
 sources = ["https://docs.stripe.com/payments/bank-transfers", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "ideal"
@@ -1372,6 +1391,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/ideal", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "wero"
@@ -1405,6 +1425,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/wero", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "bancontact"
@@ -1438,6 +1459,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/bancontact", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "eps"
@@ -1471,6 +1493,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/eps", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "p24"
@@ -1504,6 +1527,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/p24", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "blik"
@@ -1539,6 +1563,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/blik", "https://docs.stripe.com/payments/blik/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = "Elements on Checkout Sessions does not offer BLIK: use the hosted page"
+request_data = []
 
 [[route]]
 method = "twint"
@@ -1572,6 +1597,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/twint", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "swish"
@@ -1605,6 +1631,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/swish", "https://docs.stripe.com/payments/swish/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "mobilepay"
@@ -1638,6 +1665,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/mobilepay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "vipps"
@@ -1671,6 +1699,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/vipps", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "mb_way"
@@ -1707,6 +1736,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/mb-way", "https://docs.stripe.com/payments/mb-way/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "multibanco"
@@ -1743,6 +1773,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/multibanco", "https://docs.stripe.com/payments/multibanco/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "bizum"
@@ -1776,6 +1807,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/bizum", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "satispay"
@@ -1809,6 +1841,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/satispay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "revolut_pay"
@@ -1842,6 +1875,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/revolut-pay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "pay_by_bank"
@@ -1875,6 +1909,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/pay-by-bank", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "upi"
@@ -1908,6 +1943,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/upi", "https://docs.stripe.com/payments/upi/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "pix"
@@ -1944,6 +1980,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/pix", "https://docs.stripe.com/payments/pix/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "boleto"
@@ -1974,6 +2011,7 @@ test_inputs = []
 sources = ["https://docs.stripe.com/payments/boleto", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "alipay"
@@ -2007,6 +2045,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/alipay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = "recurring: private preview"
+request_data = []
 
 [[route]]
 method = "wechat_pay"
@@ -2040,6 +2079,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/wechat-pay", "https://docs.stripe.com/payments/wechat-pay/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = "recurring: private preview"
+request_data = []
 
 [[route]]
 method = "kr_card"
@@ -2073,6 +2113,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/kakao-pay", "https://docs.stripe.com/payments/kr-card", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = "recurring: VERIFY"
+request_data = []
 
 [[route]]
 method = "kakao_pay"
@@ -2106,6 +2147,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/kakao-pay", "https://docs.stripe.com/payments/kr-card", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = "recurring: VERIFY"
+request_data = []
 
 [[route]]
 method = "naver_pay"
@@ -2139,6 +2181,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/kakao-pay", "https://docs.stripe.com/payments/kr-card", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = "recurring: VERIFY"
+request_data = []
 
 [[route]]
 method = "payco"
@@ -2172,6 +2215,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/kakao-pay", "https://docs.stripe.com/payments/kr-card", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = "recurring: VERIFY"
+request_data = []
 
 [[route]]
 method = "samsung_pay"
@@ -2205,6 +2249,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/kakao-pay", "https://docs.stripe.com/payments/kr-card", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = "recurring: VERIFY"
+request_data = []
 
 [[route]]
 method = "konbini"
@@ -2241,6 +2286,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/konbini", "https://docs.stripe.com/payments/konbini/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "paypay"
@@ -2274,6 +2320,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/paypay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "oxxo"
@@ -2310,6 +2357,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/oxxo", "https://docs.stripe.com/payments/oxxo/accept-a-payment", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = "EEA, CH and GB accounts: private preview"
+request_data = []
 
 [[route]]
 method = "paynow"
@@ -2343,6 +2391,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/paynow", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "promptpay"
@@ -2376,6 +2425,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/promptpay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "fpx"
@@ -2409,6 +2459,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/fpx", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "grabpay"
@@ -2442,6 +2493,7 @@ test_inputs = [
 sources = ["https://docs.stripe.com/payments/grabpay", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://stripe.com/de/pricing/local-payment-methods"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "sepa_debit"
@@ -2475,6 +2527,7 @@ test_inputs = [
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "bacs_debit"
@@ -2507,6 +2560,7 @@ test_inputs = [
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "autogiro"
@@ -2539,6 +2593,7 @@ test_inputs = [
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "betalingsservice"
@@ -2571,6 +2626,7 @@ test_inputs = [
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "becs_debit"
@@ -2603,6 +2659,7 @@ test_inputs = [
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "becs_nz_debit"
@@ -2635,6 +2692,7 @@ test_inputs = [
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "pad_debit"
@@ -2667,6 +2725,7 @@ test_inputs = [
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "us_bank_account"
@@ -2699,6 +2758,7 @@ test_inputs = [
 sources = ["https://docs.gocardless.com/docs/api-reference/schemes", "https://gocardless.com/de-de/preise/", "https://docs.gocardless.com/docs/developer-resources/test-bank-details", "https://docs.gocardless.com/docs/collect-payments/managing-payments/fx"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "ideal"
@@ -2729,6 +2789,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing", "https://docs.mollie.com/docs/recurring-payments"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "bancontact"
@@ -2759,6 +2820,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing", "https://docs.mollie.com/docs/recurring-payments"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "eps"
@@ -2789,6 +2851,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing", "https://docs.mollie.com/docs/recurring-payments"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "kbc"
@@ -2819,6 +2882,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing", "https://docs.mollie.com/docs/recurring-payments"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "belfius"
@@ -2849,6 +2913,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing", "https://docs.mollie.com/docs/recurring-payments"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "pay_by_bank"
@@ -2879,6 +2944,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing", "https://docs.mollie.com/docs/recurring-payments"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "mybank"
@@ -2909,6 +2975,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "bancomat_pay"
@@ -2939,6 +3006,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "blik"
@@ -2969,6 +3037,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "p24"
@@ -2999,6 +3068,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "twint"
@@ -3029,6 +3099,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "swish"
@@ -3059,6 +3130,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "mobilepay"
@@ -3089,6 +3161,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "vipps"
@@ -3119,6 +3192,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "mb_way"
@@ -3149,6 +3223,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "multibanco"
@@ -3179,6 +3254,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "satispay"
@@ -3209,6 +3285,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "card"
@@ -3239,6 +3316,7 @@ test_inputs = []
 sources = ["https://docs.mollie.com/docs/payment-methods", "https://www.mollie.com/de/pricing", "https://docs.mollie.com/docs/recurring-payments"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "paypal"
@@ -3269,6 +3347,7 @@ test_inputs = []
 sources = ["https://www.paypal.com/de/business/paypal-business-fees"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "konbini"
@@ -3299,6 +3378,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = "without a Japanese entity: FamilyMart, Lawson, Ministop, Daily Yamazaki, Seicomart (not 7-Eleven)"
+request_data = []
 
 [[route]]
 method = "paypay"
@@ -3329,6 +3409,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = "max per 24 hours; without a JP entity per KOMOJU's comparison page (VERIFY)"
+request_data = []
 
 [[route]]
 method = "au_pay"
@@ -3359,6 +3440,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "merpay"
@@ -3389,6 +3471,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "pay_easy"
@@ -3419,6 +3502,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "paidy"
@@ -3449,6 +3533,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "bank_transfer"
@@ -3479,6 +3564,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "kakao_pay"
@@ -3509,6 +3595,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "naver_pay"
@@ -3539,6 +3626,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "payco"
@@ -3569,6 +3657,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "kr_card"
@@ -3599,6 +3688,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "alipay_hk"
@@ -3629,6 +3719,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "fpx"
@@ -3659,6 +3750,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "touch_n_go"
@@ -3689,6 +3781,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "gcash"
@@ -3719,6 +3812,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "dana"
@@ -3749,6 +3843,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "ovo"
@@ -3779,6 +3874,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "blik"
@@ -3809,6 +3905,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "p24"
@@ -3839,6 +3936,7 @@ test_inputs = []
 sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "pix"
@@ -3864,11 +3962,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = []
+payer_data = ["tax_id", "phone", "address"]
 test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "boleto"
@@ -3894,11 +3993,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = 0
 disputes = "unknown"
-payer_data = ["name", "email", "tax_id"]
+payer_data = ["tax_id", "phone", "address"]
 test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "oxxo"
@@ -3929,6 +4029,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "spei"
@@ -3959,6 +4060,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "mercado_pago"
@@ -3989,6 +4091,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "pse"
@@ -4019,6 +4122,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "nequi"
@@ -4049,6 +4153,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "efecty"
@@ -4079,6 +4184,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "yape"
@@ -4109,6 +4215,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "pagoefectivo"
@@ -4139,6 +4246,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "webpay"
@@ -4169,6 +4277,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "upi"
@@ -4199,6 +4308,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "mpesa"
@@ -4229,6 +4339,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "airtel_money"
@@ -4259,6 +4370,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "opay"
@@ -4289,6 +4401,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "ng_bank_transfer"
@@ -4319,6 +4432,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "ozow"
@@ -4349,6 +4463,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "capitec_pay"
@@ -4379,6 +4494,7 @@ test_inputs = []
 sources = ["https://docs.ebanx.com/docs/get-started/api-operability.md"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email"]
 
 [[route]]
 method = "mpesa"
@@ -4404,11 +4520,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "airtel_money"
@@ -4434,11 +4551,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "upi"
@@ -4464,11 +4582,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = "recurring id IR"
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "netbanking_in"
@@ -4494,11 +4613,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = "recurring id NZ"
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "pix"
@@ -4524,11 +4644,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = "Pix Automatico id XA"
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "boleto"
@@ -4554,11 +4675,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = 0
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "oxxo"
@@ -4584,11 +4706,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "spei"
@@ -4614,11 +4737,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "mercado_pago"
@@ -4644,11 +4768,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "pse"
@@ -4674,11 +4799,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "nequi"
@@ -4704,11 +4830,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "efecty"
@@ -4734,11 +4861,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "yape"
@@ -4764,11 +4892,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = "recurring id YE"
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "pagoefectivo"
@@ -4794,11 +4923,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "webpay"
@@ -4824,11 +4954,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "khipu"
@@ -4854,11 +4985,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "gcash"
@@ -4884,11 +5016,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = "recurring id RG"
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "maya"
@@ -4914,11 +5047,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "grabpay"
@@ -4944,11 +5078,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "ovo"
@@ -4974,11 +5109,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "dana"
@@ -5004,11 +5140,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "qris"
@@ -5034,11 +5171,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "momo"
@@ -5064,11 +5202,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "zalopay"
@@ -5094,11 +5233,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = "recurring id ZA"
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "opay"
@@ -5124,11 +5264,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = "recurring id OP"
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "ng_bank_transfer"
@@ -5154,11 +5295,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "ozow"
@@ -5184,11 +5326,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "capitec_pay"
@@ -5214,11 +5357,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = "recurring id ZR"
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "fawry"
@@ -5244,11 +5388,12 @@ fee_cap = ""
 fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
-payer_data = ["national_id"]
+payer_data = []
 test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "konbini"
@@ -5279,6 +5424,7 @@ test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "pay_easy"
@@ -5309,6 +5455,7 @@ test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "au_pay"
@@ -5339,6 +5486,7 @@ test_inputs = []
 sources = ["https://docs.dlocal.com/llms.txt"]
 read_on = "2026-10-17"
 note = ""
+request_data = ["name", "email", "national_id"]
 
 [[route]]
 method = "paynow"
@@ -5369,6 +5517,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/paynow/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "promptpay"
@@ -5399,6 +5548,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/promptpay/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "duitnow"
@@ -5429,6 +5579,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/duitnow/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "gcash"
@@ -5459,6 +5610,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/gcash/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "dana"
@@ -5489,6 +5641,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/dana/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "gopay"
@@ -5519,6 +5672,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/gopay/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "touch_n_go"
@@ -5549,6 +5703,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/touchngo/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "momo"
@@ -5579,6 +5734,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/momo-wallet/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "grabpay"
@@ -5609,6 +5765,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/grabpay/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "konbini"
@@ -5639,6 +5796,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/econtext-konbini/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "paypay"
@@ -5669,6 +5827,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/paypay/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "kakao_pay"
@@ -5699,6 +5858,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/kakaopay/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "oxxo"
@@ -5729,6 +5889,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/oxxo/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "boleto"
@@ -5759,6 +5920,7 @@ test_inputs = []
 sources = ["https://docs.adyen.com/payment-methods/boleto-bancario/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "upi"
@@ -5789,6 +5951,7 @@ test_inputs = []
 sources = ["https://razorpay.com/blog/how-global-businesses-can-offer-upi-payments-to-indian-customers/", "https://razorpay.com/docs/us/payments/international-payments"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "netbanking_in"
@@ -5819,6 +5982,7 @@ test_inputs = []
 sources = ["https://razorpay.com/blog/how-global-businesses-can-offer-upi-payments-to-indian-customers/"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "qris"
@@ -5849,6 +6013,7 @@ test_inputs = []
 sources = ["https://www.xendit.co/en/products/all-payment-methods/"]
 read_on = "2026-10-17"
 note = "provider_type and availability per market: VERIFY"
+request_data = []
 
 [[route]]
 method = "gcash"
@@ -5879,6 +6044,7 @@ test_inputs = []
 sources = ["https://www.xendit.co/en/products/all-payment-methods/"]
 read_on = "2026-10-17"
 note = "provider_type and availability per market: VERIFY"
+request_data = []
 
 [[route]]
 method = "maya"
@@ -5909,6 +6075,7 @@ test_inputs = []
 sources = ["https://www.xendit.co/en/products/all-payment-methods/"]
 read_on = "2026-10-17"
 note = "provider_type and availability per market: VERIFY"
+request_data = []
 
 [[route]]
 method = "ovo"
@@ -5939,6 +6106,7 @@ test_inputs = []
 sources = ["https://www.xendit.co/en/products/all-payment-methods/"]
 read_on = "2026-10-17"
 note = "provider_type and availability per market: VERIFY"
+request_data = []
 
 [[route]]
 method = "dana"
@@ -5969,6 +6137,7 @@ test_inputs = []
 sources = ["https://www.xendit.co/en/products/all-payment-methods/"]
 read_on = "2026-10-17"
 note = "provider_type and availability per market: VERIFY"
+request_data = []
 
 [[route]]
 method = "gopay"
@@ -5999,6 +6168,7 @@ test_inputs = []
 sources = ["https://www.xendit.co/en/products/all-payment-methods/"]
 read_on = "2026-10-17"
 note = "provider_type and availability per market: VERIFY"
+request_data = []
 
 [[route]]
 method = "promptpay"
@@ -6029,6 +6199,7 @@ test_inputs = []
 sources = ["https://www.xendit.co/en/products/all-payment-methods/"]
 read_on = "2026-10-17"
 note = "provider_type and availability per market: VERIFY"
+request_data = []
 
 [[route]]
 method = "paynow"
@@ -6059,6 +6230,7 @@ test_inputs = []
 sources = ["https://www.xendit.co/en/products/all-payment-methods/"]
 read_on = "2026-10-17"
 note = "provider_type and availability per market: VERIFY"
+request_data = []
 
 [[route]]
 method = "mercado_pago"
@@ -6089,6 +6261,7 @@ test_inputs = []
 sources = ["https://www.mercadopago.com.mx/developers/en/docs/resources/localization/crossborder-integration"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 [[route]]
 method = "mpesa"
@@ -6119,6 +6292,7 @@ test_inputs = []
 sources = ["https://developer.flutterwave.com/docs/m-pesa", "https://flutterwave.com/ke/pricing"]
 read_on = "2026-10-17"
 note = ""
+request_data = []
 
 # ---- countries (what people pay with, most used first)
 
@@ -6128,7 +6302,7 @@ name = "Any other country"
 currency = ""
 mix = {}
 mix_year = 0
-popular = ["card", "paypal", "apple_pay", "google_pay"]
+prefer = ["card", "paypal", "apple_pay", "google_pay"]
 sources = []
 
 [[country]]
@@ -6137,7 +6311,7 @@ name = "Germany"
 currency = "EUR"
 mix = { wallets = 35, a2a = 26, bnpl = 20, crypto = 0, credit = 10, debit = 6, cash = 4 }
 mix_year = 2024
-popular = ["paypal", "sepa_debit", "card", "klarna", "wero", "apple_pay", "google_pay", "bank_transfer"]
+prefer = ["paypal", "sepa_debit", "card", "klarna", "wero", "apple_pay", "google_pay", "bank_transfer"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6146,7 +6320,7 @@ name = "Austria"
 currency = "EUR"
 mix = {}
 mix_year = 0
-popular = ["eps", "card", "paypal", "sepa_debit", "klarna", "apple_pay", "google_pay"]
+prefer = ["eps", "card", "paypal", "sepa_debit", "klarna", "apple_pay", "google_pay"]
 sources = ["https://docs.stripe.com/payments/eps"]
 
 [[country]]
@@ -6155,7 +6329,7 @@ name = "Netherlands"
 currency = "EUR"
 mix = { wallets = 11, a2a = 67, bnpl = 10, crypto = 0, credit = 8, debit = 3, cash = 2 }
 mix_year = 2024
-popular = ["ideal", "card", "paypal", "klarna", "sepa_debit", "apple_pay"]
+prefer = ["ideal", "card", "paypal", "klarna", "sepa_debit", "apple_pay"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6164,7 +6338,7 @@ name = "Belgium"
 currency = "EUR"
 mix = { wallets = 21, a2a = 23, bnpl = 12, crypto = 0, credit = 12, debit = 29, cash = 3 }
 mix_year = 2024
-popular = ["bancontact", "card", "wero", "kbc", "belfius", "paypal", "klarna", "sepa_debit"]
+prefer = ["bancontact", "card", "wero", "kbc", "belfius", "paypal", "klarna", "sepa_debit"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6173,7 +6347,7 @@ name = "France"
 currency = "EUR"
 mix = { wallets = 34, a2a = 11, bnpl = 5, crypto = 0, credit = 21, debit = 26, cash = 2 }
 mix_year = 2024
-popular = ["card", "paypal", "apple_pay", "wero", "sepa_debit", "klarna", "google_pay"]
+prefer = ["card", "paypal", "apple_pay", "wero", "sepa_debit", "klarna", "google_pay"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6182,7 +6356,7 @@ name = "Italy"
 currency = "EUR"
 mix = { wallets = 40, a2a = 8, bnpl = 5, crypto = 0, credit = 19, debit = 25, cash = 3 }
 mix_year = 2024
-popular = ["paypal", "card", "apple_pay", "bancomat_pay", "satispay", "mybank", "klarna"]
+prefer = ["paypal", "card", "apple_pay", "bancomat_pay", "satispay", "mybank", "klarna", "sepa_debit"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6191,7 +6365,7 @@ name = "Spain"
 currency = "EUR"
 mix = { wallets = 34, a2a = 21, bnpl = 3, crypto = 0, credit = 16, debit = 23, cash = 3 }
 mix_year = 2024
-popular = ["card", "bizum", "paypal", "apple_pay", "google_pay", "klarna"]
+prefer = ["card", "bizum", "paypal", "apple_pay", "google_pay", "klarna", "sepa_debit"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6200,7 +6374,7 @@ name = "Portugal"
 currency = "EUR"
 mix = {}
 mix_year = 0
-popular = ["mb_way", "multibanco", "card", "paypal", "apple_pay"]
+prefer = ["mb_way", "multibanco", "card", "paypal", "apple_pay", "sepa_debit"]
 sources = ["https://docs.stripe.com/payments/mb-way", "https://docs.stripe.com/payments/multibanco"]
 
 [[country]]
@@ -6209,7 +6383,7 @@ name = "Poland"
 currency = "PLN"
 mix = { wallets = 12, a2a = 70, bnpl = 3, crypto = 0, credit = 4, debit = 7, cash = 3 }
 mix_year = 2024
-popular = ["blik", "p24", "card", "paypal", "apple_pay", "google_pay"]
+prefer = ["blik", "p24", "card", "paypal", "apple_pay", "google_pay"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6218,7 +6392,7 @@ name = "Ireland"
 currency = "EUR"
 mix = { wallets = 40, a2a = 4, bnpl = 3, crypto = 0, credit = 18, debit = 33, cash = 2 }
 mix_year = 2024
-popular = ["card", "apple_pay", "google_pay", "paypal", "revolut_pay"]
+prefer = ["card", "apple_pay", "google_pay", "paypal", "revolut_pay", "sepa_debit"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6227,8 +6401,152 @@ name = "Finland"
 currency = "EUR"
 mix = { wallets = 26, a2a = 34, bnpl = 16, crypto = 0, credit = 6, debit = 12, cash = 5 }
 mix_year = 2024
-popular = ["mobilepay", "card", "klarna", "paypal", "apple_pay"]
+prefer = ["mobilepay", "card", "klarna", "paypal", "apple_pay", "sepa_debit"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
+
+[[country]]
+code = "LU"
+name = "Luxembourg"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "GR"
+name = "Greece"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "CY"
+name = "Cyprus"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "MT"
+name = "Malta"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "SI"
+name = "Slovenia"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "SK"
+name = "Slovakia"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "HR"
+name = "Croatia"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "EE"
+name = "Estonia"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "LV"
+name = "Latvia"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "LT"
+name = "Lithuania"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "BG"
+name = "Bulgaria"
+currency = "EUR"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "revolut_pay", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support", "https://eur-lex.europa.eu/eli/reg/2012/260/oj"]
+
+[[country]]
+code = "CZ"
+name = "Czechia"
+currency = "CZK"
+mix = {}
+mix_year = 0
+prefer = ["card", "revolut_pay", "paypal", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support"]
+
+[[country]]
+code = "HU"
+name = "Hungary"
+currency = "HUF"
+mix = {}
+mix_year = 0
+prefer = ["card", "revolut_pay", "paypal", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support"]
+
+[[country]]
+code = "RO"
+name = "Romania"
+currency = "RON"
+mix = {}
+mix_year = 0
+prefer = ["card", "revolut_pay", "paypal", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support"]
+
+[[country]]
+code = "IS"
+name = "Iceland"
+currency = "ISK"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support"]
+
+[[country]]
+code = "LI"
+name = "Liechtenstein"
+currency = "CHF"
+mix = {}
+mix_year = 0
+prefer = ["card", "sepa_debit", "paypal", "apple_pay", "google_pay"]
+sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf", "https://docs.stripe.com/payments/payment-methods/payment-method-support"]
 
 [[country]]
 code = "DK"
@@ -6236,7 +6554,7 @@ name = "Denmark"
 currency = "DKK"
 mix = { wallets = 41, a2a = 7, bnpl = 11, crypto = 0, credit = 15, debit = 24, cash = 1 }
 mix_year = 2024
-popular = ["mobilepay", "card", "paypal", "apple_pay", "betalingsservice"]
+prefer = ["mobilepay", "card", "paypal", "apple_pay", "betalingsservice"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6245,7 +6563,7 @@ name = "Sweden"
 currency = "SEK"
 mix = { wallets = 18, a2a = 31, bnpl = 23, crypto = 0, credit = 10, debit = 17, cash = 1 }
 mix_year = 2024
-popular = ["swish", "klarna", "card", "paypal", "apple_pay", "autogiro"]
+prefer = ["swish", "klarna", "card", "paypal", "apple_pay", "autogiro"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6254,7 +6572,7 @@ name = "Norway"
 currency = "NOK"
 mix = { wallets = 42, a2a = 1, bnpl = 18, crypto = 0, credit = 22, debit = 16, cash = 2 }
 mix_year = 2024
-popular = ["vipps", "paypal", "card", "apple_pay", "google_pay", "klarna"]
+prefer = ["vipps", "paypal", "card", "apple_pay", "google_pay", "klarna"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6263,7 +6581,7 @@ name = "Switzerland"
 currency = "CHF"
 mix = {}
 mix_year = 0
-popular = ["twint", "card", "paypal", "apple_pay", "klarna"]
+prefer = ["twint", "card", "paypal", "apple_pay", "klarna"]
 sources = ["https://docs.stripe.com/payments/twint"]
 
 [[country]]
@@ -6272,7 +6590,7 @@ name = "United Kingdom"
 currency = "GBP"
 mix = { wallets = 40, a2a = 5, bnpl = 7, crypto = 0, credit = 23, debit = 23, cash = 1 }
 mix_year = 2024
-popular = ["card", "apple_pay", "paypal", "google_pay", "revolut_pay", "klarna", "bacs_debit"]
+prefer = ["card", "apple_pay", "paypal", "google_pay", "revolut_pay", "klarna", "bacs_debit"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6281,7 +6599,7 @@ name = "Turkey"
 currency = "TRY"
 mix = { wallets = 16, a2a = 16, bnpl = 1, crypto = 1, credit = 47, debit = 15, cash = 5 }
 mix_year = 2024
-popular = ["card"]
+prefer = ["card"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6290,7 +6608,7 @@ name = "United States"
 currency = "USD"
 mix = {}
 mix_year = 0
-popular = ["card", "apple_pay", "paypal", "google_pay", "amazon_pay", "link", "us_bank_account"]
+prefer = ["card", "apple_pay", "paypal", "google_pay", "amazon_pay", "link", "us_bank_account"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6299,7 +6617,7 @@ name = "Canada"
 currency = "CAD"
 mix = {}
 mix_year = 0
-popular = ["card", "apple_pay", "google_pay", "paypal", "pad_debit"]
+prefer = ["card", "apple_pay", "google_pay", "paypal", "pad_debit"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6308,7 +6626,7 @@ name = "Mexico"
 currency = "MXN"
 mix = { wallets = 28, a2a = 7, bnpl = 1, crypto = 0, credit = 34, debit = 22, cash = 9 }
 mix_year = 2024
-popular = ["card", "mercado_pago", "oxxo", "spei", "paypal"]
+prefer = ["card", "mercado_pago", "oxxo", "spei", "paypal"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6317,7 +6635,7 @@ name = "Brazil"
 currency = "BRL"
 mix = { wallets = 16, a2a = 41, bnpl = 1, crypto = 1, credit = 32, debit = 7, cash = 3 }
 mix_year = 2024
-popular = ["pix", "card", "mercado_pago", "boleto"]
+prefer = ["pix", "card", "mercado_pago", "boleto"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6326,7 +6644,7 @@ name = "Argentina"
 currency = "ARS"
 mix = { wallets = 34, a2a = 14, bnpl = 1, crypto = 1, credit = 27, debit = 19, cash = 4 }
 mix_year = 2024
-popular = ["mercado_pago", "card"]
+prefer = ["mercado_pago", "card"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6335,7 +6653,7 @@ name = "Chile"
 currency = "CLP"
 mix = { wallets = 21, a2a = 21, bnpl = 1, crypto = 0, credit = 21, debit = 32, cash = 3 }
 mix_year = 2024
-popular = ["card", "webpay", "khipu", "mercado_pago"]
+prefer = ["card", "webpay", "khipu", "mercado_pago"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6344,7 +6662,7 @@ name = "Colombia"
 currency = "COP"
 mix = { wallets = 26, a2a = 28, bnpl = 1, crypto = 0, credit = 22, debit = 14, cash = 8 }
 mix_year = 2024
-popular = ["nequi", "pse", "card", "paypal", "efecty"]
+prefer = ["nequi", "pse", "card", "paypal", "efecty"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6353,7 +6671,7 @@ name = "Peru"
 currency = "PEN"
 mix = { wallets = 8, a2a = 34, bnpl = 0, crypto = 0, credit = 21, debit = 25, cash = 12 }
 mix_year = 2024
-popular = ["yape", "card", "pagoefectivo"]
+prefer = ["yape", "card", "pagoefectivo"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6362,7 +6680,7 @@ name = "China"
 currency = "CNY"
 mix = { wallets = 84, a2a = 2, bnpl = 4, crypto = 0, credit = 5, debit = 4, cash = 1 }
 mix_year = 2024
-popular = ["alipay", "wechat_pay", "card"]
+prefer = ["alipay", "wechat_pay", "card"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6371,7 +6689,7 @@ name = "Hong Kong"
 currency = "HKD"
 mix = { wallets = 36, a2a = 15, bnpl = 1, crypto = 0, credit = 39, debit = 6, cash = 3 }
 mix_year = 2024
-popular = ["card", "alipay_hk", "apple_pay", "paypal", "wechat_pay"]
+prefer = ["card", "alipay_hk", "apple_pay", "paypal", "wechat_pay"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6380,7 +6698,7 @@ name = "Taiwan"
 currency = "TWD"
 mix = { wallets = 35, a2a = 5, bnpl = 1, crypto = 0, credit = 43, debit = 5, cash = 10 }
 mix_year = 2024
-popular = ["card", "apple_pay"]
+prefer = ["card", "apple_pay"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6389,7 +6707,7 @@ name = "Japan"
 currency = "JPY"
 mix = { wallets = 25, a2a = 6, bnpl = 2, crypto = 0, credit = 55, debit = 4, cash = 8 }
 mix_year = 2024
-popular = ["card", "paypay", "konbini", "au_pay", "merpay", "pay_easy", "apple_pay"]
+prefer = ["card", "paypay", "konbini", "au_pay", "merpay", "pay_easy", "apple_pay"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6398,7 +6716,7 @@ name = "South Korea"
 currency = "KRW"
 mix = { wallets = 32, a2a = 8, bnpl = 1, crypto = 0, credit = 51, debit = 7, cash = 1 }
 mix_year = 2024
-popular = ["kr_card", "naver_pay", "kakao_pay", "samsung_pay", "payco"]
+prefer = ["kr_card", "naver_pay", "kakao_pay", "samsung_pay", "payco"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6407,7 +6725,7 @@ name = "India"
 currency = "INR"
 mix = { wallets = 64, a2a = 4, bnpl = 3, crypto = 1, credit = 17, debit = 8, cash = 4 }
 mix_year = 2024
-popular = ["upi", "card", "netbanking_in"]
+prefer = ["upi", "card", "netbanking_in"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6416,7 +6734,7 @@ name = "Singapore"
 currency = "SGD"
 mix = { wallets = 39, a2a = 7, bnpl = 3, crypto = 1, credit = 37, debit = 12, cash = 1 }
 mix_year = 2024
-popular = ["card", "apple_pay", "paypal", "paynow", "grabpay"]
+prefer = ["card", "apple_pay", "paypal", "paynow", "grabpay"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6425,7 +6743,7 @@ name = "Malaysia"
 currency = "MYR"
 mix = { wallets = 25, a2a = 37, bnpl = 4, crypto = 0, credit = 17, debit = 9, cash = 7 }
 mix_year = 2024
-popular = ["fpx", "touch_n_go", "duitnow", "card", "grabpay"]
+prefer = ["fpx", "touch_n_go", "duitnow", "card", "grabpay"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6434,7 +6752,7 @@ name = "Thailand"
 currency = "THB"
 mix = { wallets = 30, a2a = 44, bnpl = 1, crypto = 0, credit = 11, debit = 6, cash = 7 }
 mix_year = 2024
-popular = ["promptpay", "card"]
+prefer = ["promptpay", "card"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6443,7 +6761,7 @@ name = "Indonesia"
 currency = "IDR"
 mix = { wallets = 42, a2a = 32, bnpl = 3, crypto = 0, credit = 6, debit = 6, cash = 11 }
 mix_year = 2024
-popular = ["gopay", "ovo", "dana", "qris", "card"]
+prefer = ["gopay", "ovo", "dana", "qris", "card"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6452,7 +6770,7 @@ name = "Philippines"
 currency = "PHP"
 mix = { wallets = 39, a2a = 12, bnpl = 2, crypto = 1, credit = 13, debit = 14, cash = 19 }
 mix_year = 2024
-popular = ["gcash", "maya", "grabpay", "card"]
+prefer = ["gcash", "maya", "grabpay", "card"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6461,7 +6779,7 @@ name = "Vietnam"
 currency = "VND"
 mix = { wallets = 41, a2a = 23, bnpl = 1, crypto = 0, credit = 14, debit = 5, cash = 16 }
 mix_year = 2024
-popular = ["momo", "zalopay", "card"]
+prefer = ["momo", "zalopay", "card"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6470,7 +6788,7 @@ name = "Australia"
 currency = "AUD"
 mix = { wallets = 39, a2a = 4, bnpl = 15, crypto = 0, credit = 19, debit = 20, cash = 2 }
 mix_year = 2024
-popular = ["card", "apple_pay", "paypal", "google_pay", "becs_debit"]
+prefer = ["card", "apple_pay", "paypal", "google_pay", "becs_debit"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6479,7 +6797,7 @@ name = "New Zealand"
 currency = "NZD"
 mix = { wallets = 29, a2a = 9, bnpl = 13, crypto = 0, credit = 26, debit = 23, cash = 0 }
 mix_year = 2024
-popular = ["card", "apple_pay", "paypal", "becs_nz_debit"]
+prefer = ["card", "apple_pay", "paypal", "becs_nz_debit"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6488,7 +6806,7 @@ name = "United Arab Emirates"
 currency = "AED"
 mix = { wallets = 30, a2a = 12, bnpl = 2, crypto = 0, credit = 34, debit = 14, cash = 7 }
 mix_year = 2024
-popular = ["card", "apple_pay", "paypal"]
+prefer = ["card", "apple_pay", "paypal"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6497,7 +6815,7 @@ name = "Saudi Arabia"
 currency = "SAR"
 mix = { wallets = 33, a2a = 15, bnpl = 1, crypto = 0, credit = 12, debit = 29, cash = 9 }
 mix_year = 2024
-popular = ["apple_pay", "card", "paypal"]
+prefer = ["apple_pay", "card", "paypal"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6506,7 +6824,7 @@ name = "Nigeria"
 currency = "NGN"
 mix = { wallets = 12, a2a = 42, bnpl = 2, crypto = 1, credit = 3, debit = 29, cash = 11 }
 mix_year = 2024
-popular = ["ng_bank_transfer", "card", "opay"]
+prefer = ["ng_bank_transfer", "card", "opay"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6515,7 +6833,7 @@ name = "Kenya"
 currency = "KES"
 mix = {}
 mix_year = 0
-popular = ["mpesa", "card", "airtel_money"]
+prefer = ["mpesa", "card", "airtel_money"]
 sources = ["https://docs.dlocal.com/llms.txt", "https://docs.ebanx.com/docs/get-started/api-operability.md"]
 
 [[country]]
@@ -6524,7 +6842,7 @@ name = "South Africa"
 currency = "ZAR"
 mix = { wallets = 20, a2a = 30, bnpl = 2, crypto = 0, credit = 11, debit = 31, cash = 5 }
 mix_year = 2024
-popular = ["card", "ozow", "capitec_pay"]
+prefer = ["card", "ozow", "capitec_pay"]
 sources = ["https://offers.worldpayglobal.com/rs/850-JOA-856/images/GPR25.pdf"]
 
 [[country]]
@@ -6533,6 +6851,6 @@ name = "Egypt"
 currency = "EGP"
 mix = {}
 mix_year = 0
-popular = ["card", "fawry"]
+prefer = ["card", "fawry"]
 sources = ["https://docs.dlocal.com/llms.txt"]
 

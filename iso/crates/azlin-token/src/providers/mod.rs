@@ -46,7 +46,7 @@ pub const USER_AGENT: &str = "azlin-token";
 pub const MAX_ID_LEN: usize = 64;
 
 pub use azul_pay_methods::{Amount, Registry};
-pub use offer::{ladder_method, offers};
+pub use offer::{ladder_method, offers, ordered};
 
 /// What the adapters need to be shared: across the native server's tasks, not in the Worker.
 #[cfg(not(target_family = "wasm"))]
@@ -474,6 +474,14 @@ pub struct MethodOffer {
     pub fee_level: &'static str,
     /// The cheapest route of this method among all the offers (the "via ..." default).
     pub preferred: bool,
+    /// The personal data the payer gives the provider on this route (`name`, `email`, ...),
+    /// wherever it is typed: the app says so before the payer picks the method. Empty for an
+    /// anonymous route.
+    pub needs_identity: Vec<&'static str>,
+    /// The part of it the provider's API wants in our request: the app asks the payer for exactly
+    /// these and the checkout passes them on once, keeping none (D37). Empty when the provider's
+    /// own page asks.
+    pub identity_in_app: Vec<&'static str>,
 }
 
 impl ProviderOffer {
@@ -487,7 +495,8 @@ impl ProviderOffer {
                                    "surfaces": surfaces, "settles": m.settles, "recurring": m.recurring,
                                    "flow": m.flow, "handoff": m.handoff, "rank": m.rank,
                                    "expires_minutes": m.expires_minutes, "fee_level": m.fee_level,
-                                   "preferred": m.preferred});
+                                   "preferred": m.preferred, "needs_identity": m.needs_identity,
+                                   "identity_in_app": m.identity_in_app});
                 if let Some(c) = &m.charge {
                     j["amount_cents"] = json!(c.minor);
                     j["currency"] = json!(c.currency);

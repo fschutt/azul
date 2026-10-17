@@ -15,7 +15,7 @@ use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt};
 use serde_json::{json, Value};
 
 use super::{
-    offers, AdapterError, Amount, Checkout, MethodOffer, OfferCtx, Outcome, OutcomeKind, Provider,
+    offers, ordered, AdapterError, Amount, Checkout, MethodOffer, OfferCtx, Outcome, OutcomeKind, Provider,
     SessionRequest, SurfaceKind, WebhookError,
 };
 use crate::{db_err, log_err, payments, ApiResult, Request, Response, Service};
@@ -162,8 +162,14 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         ladder_methods: &ladder_methods,
         surfaces: &surfaces,
     };
+    let offered = offers(&svc.providers, &ctx);
+    // the pills: each method once, in the country's order, through its cheapest provider
+    let order: Vec<Value> = ordered(&offered)
+        .into_iter()
+        .map(|(m, p)| json!({"method": m.method, "provider": p, "rank": m.rank}))
+        .collect();
     let mut list: Vec<Value> = Vec::new();
-    for o in offers(&svc.providers, &ctx) {
+    for o in &offered {
         let mut j = o.to_json();
         // SEPA Direct Debit is the default way to pay
         j["default"] = json!(o.provider.ends_with("gocardless"));
@@ -181,7 +187,7 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
             first["default"] = json!(true);
         }
     }
-    let mut out = json!({"offers": list, "legal": crate::tiers::legal()});
+    let mut out = json!({"offers": list, "order": order, "legal": crate::tiers::legal()});
     if let Some(amount) = price {
         let rate = payments::vat_rate(Some(country.as_str()));
         let vat = (amount.minor * rate + (1000 + rate) / 2) / (1000 + rate);
@@ -224,13 +230,8 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value) -> Result<Opti
     let wanted = body.get("method").and_then(Value::as_str).unwrap_or("");
     let recurring = body.get("recurring").and_then(Value::as_bool).unwrap_or(false);
     let months = body.get("months").and_then(Value::as_i64).unwrap_or(1);
-    let country = body
-        .get("vat_country")
-        .or_else(|| body.get("country"))
-        .and_then(Value::as_str)
-        .map(|c| c.trim().to_ascii_uppercase())
-        .filter(|c| c.len() == 2)
-        .unwrap_or_else(|| "DE".into());
+    // the declared country of residence (the VAT evidence's), whose methods are offered
+    let country = crate::tax::declared_country(body).map_or_else(|| "DE".to_string(), |c| c.to_string());
     // the ladders are signed in euros (PRICES23); the price itself is checked by the checkout
     let ctx = OfferCtx {
         country: &country,
