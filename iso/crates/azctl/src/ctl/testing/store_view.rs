@@ -76,6 +76,8 @@ pub mod feature {
 pub mod kind {
     /// A disk's write or read failed and the disk was marked failed (exists today).
     pub const DISK_FAILED: &str = "disk_failed";
+    /// A failed disk answered again on a rescan and was taken back under its map id.
+    pub const DISK_RETURNED: &str = "disk_returned";
     /// A disk refused a write for space (exists today).
     pub const DISK_FULL: &str = "disk_full";
     // A value `a|b` means any of these kinds counts: the read path, the scrub and the check each

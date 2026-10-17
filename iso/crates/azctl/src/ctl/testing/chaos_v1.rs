@@ -675,6 +675,17 @@ pub const CATALOGUE: &[StoreScenario] = &[
         quick: false,
         body: Body::Own,
     },
+    StoreScenario {
+        name: "disk-returns",
+        injects: "a disk is pulled under load and its groups heal into the others; objects are written meanwhile; then the same disk is plugged back and `azctl disk rescan` runs",
+        expect: "the rescan takes the disk back under its map id (its id file names it); it serves again and takes shards; a deep scrub of it starts; what was rebuilt elsewhere meanwhile goes as strays; every PG at 6 of 6; everything written before, while and after it was out reads back",
+        events: &[k::DISK_FAILED, k::DISK_RETURNED],
+        alert: Some("disk-failed"),
+        needs: HEALS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
     // ---- the off-site copy -------------------------------------------------------------------
     StoreScenario {
         name: "offsite-lag",
@@ -2006,6 +2017,7 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
         "drain-on-scrub-errors" => drain(r, suite, Drain::Scrub).await,
         "drain-on-latency" => drain(r, suite, Drain::Latency).await,
         "stale-disk-returns" => stale_return(r, suite).await,
+        "disk-returns" => disk_returns(r, suite).await,
         "offsite-lag" | "offsite-target-down" | "offsite-target-full" => {
             offsite_target(r, suite).await
         }
@@ -3844,6 +3856,75 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
     );
     suite
         .run("every object reads back", || r.reads_back(&objs))
+        .await;
+    finish(r, suite, load, expect_of(0, 6)).await;
+}
+
+/// A disk pulled and plugged back: the same disk rejoins on a rescan with its shards.
+async fn disk_returns(r: &Run<'_>, suite: &mut Suite) {
+    let before = seed_step(r, suite, 10, 512 * 1024).await;
+    let load = r.cx.load(r.sc.name);
+    let label = r.pick(1).into_iter().next().unwrap_or_default();
+    suite
+        .run(
+            &format!("{label} is pulled: failed, its groups heal into the other disks"),
+            || async {
+                sv::disk_fault(&r.node, &label, json!({"removed": true})).await?;
+                // the liveness probe reads every disk every 15 s
+                let deadline = Instant::now() + Duration::from_secs(60);
+                loop {
+                    let st = r.status().await;
+                    if st.disk(&label).is_some_and(|d| d.failed) {
+                        break;
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!("{label} not failed 60 s after the pull"));
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                sv::wait_pgs(r.dev(), 6, Duration::from_secs(600)).await
+            },
+        )
+        .await;
+    let meanwhile = seed_step(r, suite, 10, 512 * 1024).await;
+    suite
+        .run(
+            &format!("{label} is plugged back and `azctl disk rescan` takes it back"),
+            || async {
+                sv::disk_fault(&r.node, &label, json!({})).await?;
+                let doc = azctl(&["disk", "rescan", &r.node.name]).await?;
+                let back = doc["result"]["returned"]
+                    .as_array()
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                if back != 1 {
+                    return Err(format!("the rescan took back {back} disks: {doc}"));
+                }
+                Ok(super::truncate(&doc["summary"].to_string(), 160))
+            },
+        )
+        .await;
+    suite
+        .run(
+            &format!("{label} serves again and every PG is at 6 of 6"),
+            || async {
+                let st = r.status().await;
+                if st.disk(&label).is_none_or(|d| d.failed) {
+                    return Err(format!("{label} is not serving: {:?}", st.disk(&label)));
+                }
+                sv::wait_pgs(r.dev(), 6, Duration::from_secs(600)).await
+            },
+        )
+        .await;
+    suite
+        .run("what was written before the pull reads back", || {
+            r.reads_back(&before)
+        })
+        .await;
+    suite
+        .run("what was written while it was out reads back", || {
+            r.reads_back(&meanwhile)
+        })
         .await;
     finish(r, suite, load, expect_of(0, 6)).await;
 }

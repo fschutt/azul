@@ -229,8 +229,17 @@ A dead disk heals into the free space of the other eleven within the repair budg
 nothing waits for a new disk. To swap it physically: `disk replace <serial>` (or `--dead`), wait until
 `disk life` says "safe to remove: <slot>, serial <serial>", pull it, insert the new disk, then `azctl disk
 rescan s1`, `azctl disk burnin s1 <new serial> --format --confirm <new serial>`, `azctl server confirm s1`,
-`azctl map plan`, `azctl map apply`. A disk pulled and plugged back in without a replacement is not taken
-back yet (a known bug, [NEXT.md](../NEXT.md)).
+`azctl map plan`, `azctl map apply`.
+
+A disk pulled by mistake (or whose cable came loose) and plugged back is the disk it was: plug it back and
+run `azctl disk rescan s1`. init lets go of the dead mount its shut-down XFS left and mounts the disk again;
+the node takes it back under its map id once its id file reads and names that disk (an empty mount point
+or another disk is never taken for it), its burn-in marker is judged again and its index is kept, taken
+from its copy or rebuilt from the needles. Every needle carries its checksum and a deep scrub of the disk
+starts at once, so what the pull tore is found and rebuilt. Its groups count it again; what was rebuilt
+elsewhere while it was out is deleted as strays. The rescan says "took back disk N" or why not ("not
+back: ..."). Only while the map still has the disk in (or draining): once `disk replace --dead` took it
+out, it is a new disk (burn-in, a new id). A disk that fails again after its return: `disk replace`.
 
 ## Filling the free bays
 

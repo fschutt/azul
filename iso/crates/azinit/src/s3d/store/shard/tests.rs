@@ -1315,7 +1315,7 @@ async fn a_failed_disk_s_index_is_not_read_any_more() {
 #[tokio::test]
 async fn a_failed_disk_that_answers_again_is_taken_back_with_its_shards() {
     let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path(), &[1, 2], cfg());
+    let store = Arc::new(open(dir.path(), &[1, 2], cfg()));
     let c = chunk(80);
     put(&store, 2, c, 0, 1000).await;
     let pulled = DiskFault {
@@ -1348,7 +1348,7 @@ async fn a_failed_disk_that_answers_again_is_taken_back_with_its_shards() {
 #[tokio::test]
 async fn an_empty_mount_point_or_another_disk_is_never_taken_back_for_a_failed_disk() {
     let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path(), &[1, 2], cfg());
+    let store = Arc::new(open(dir.path(), &[1, 2], cfg()));
     put(&store, 2, chunk(82), 0, 1000).await;
     assert!(store.fail_disk(2, "a test"));
     let id_file = dir.path().join("azlin-data2/shards").join(DISK_ID_FILE);

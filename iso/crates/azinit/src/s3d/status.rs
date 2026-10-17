@@ -498,10 +498,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             disk_answer(super::disklife::abort_burnin(&node, &body).await)
         }
         ("POST", "/admin/disks/rescan") => {
-            let added = super::disks::rescan(&node).await;
+            let found = super::disks::rescan(&node).await;
             reply(
                 StatusCode::OK,
-                serde_json::json!({ "added": added }).to_string(),
+                serde_json::json!(found).to_string(),
                 "application/json",
             )
         }

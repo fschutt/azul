@@ -607,6 +607,9 @@ pub struct ShardStore {
     detached: Mutex<BTreeMap<u32, Weak<ShardDisk>>>,
     /// One [`ShardStore::attach`] at a time, so two never open the same disk at once.
     attaching: Mutex<()>,
+    /// Failed disks a rejoin took out of service and could not open again, with their spec, so
+    /// the next rejoin can try; the overlay counts them failed.
+    lost: Mutex<BTreeMap<u32, DiskSpec>>,
     /// Notified when a read took out a shard it found bad: the PG engine's run waits on it, so
     /// the group is rebuilt (or its chunk fetched from the off-site copy) at once instead of at
     /// the next pass.
@@ -659,6 +662,7 @@ impl ShardStore {
             cfg,
             detached: Mutex::new(BTreeMap::new()),
             attaching: Mutex::new(()),
+            lost: Mutex::new(BTreeMap::new()),
             damaged: tokio::sync::Notify::new(),
         })
     }
@@ -1283,12 +1287,102 @@ impl ShardStore {
         Ok(())
     }
 
-    /// Takes back a failed disk that answers again (re-seated, its cable fixed). Not built yet.
-    pub async fn rejoin(&self, id: u32, wait: Duration) -> Result<(), String> {
-        let _ = wait;
-        Err(format!(
-            "map disk {id}: a returning disk is not taken back yet"
-        ))
+    /// Takes back failed disk `id` once it answers again: the same disk, re-seated or its cable
+    /// fixed. Its id file must read (through the fault layer, as the probe's read) and name this
+    /// map disk, so a mount point left empty is never adopted and no id is written into it.
+    /// Then the failed instance is taken out of service and the disk opened again from the same
+    /// spec, as at start: its burn-in marker judged, its index kept, taken from its copy or
+    /// rebuilt from the needles, a torn tail cut. `wait` bounds the check and the wait for the
+    /// failed instance's last request; the open itself runs to its end on the blocking pool (a
+    /// rebuilt index takes a while on a full disk). A disk whose open failed is not open and is
+    /// tried again by the next call.
+    pub async fn rejoin(self: &Arc<Self>, id: u32, wait: Duration) -> Result<(), String> {
+        let spec = match self.disk(id) {
+            Some(d) if d.status.failed.load(Ordering::Relaxed) => d.spec.clone(),
+            Some(_) => return Err(format!("map disk {id} has not failed")),
+            None => self
+                .lost
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| format!("map disk {id} is not a disk of this store"))?,
+        };
+        let label = spec
+            .dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("disk{id}"));
+        let id_file = volume::shard_dir(&spec.dir).join(DISK_ID_FILE);
+        let faults = self.faults.clone();
+        let check = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let at = id_file.display().to_string();
+            probe_read(&faults, &label, &id_file).map_err(|e| format!("{at}: {e}"))?;
+            let text = crate::util::safe_fs::read_regular_string(&id_file, 64)
+                .map_err(|e| format!("{at}: {e}"))?;
+            match text.trim().parse::<u32>() {
+                Ok(held) if held == id => Ok(()),
+                Ok(held) => Err(format!(
+                    "{at} names map disk {held}: this is another disk, not disk {id}"
+                )),
+                Err(_) => Err(format!("{at}: {text:?} is not a disk id")),
+            }
+        });
+        match tokio::time::timeout(wait, check).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(why))) => return Err(why),
+            Ok(Err(e)) => return Err(format!("map disk {id}: the check's thread: {e}")),
+            Err(_) => {
+                return Err(format!(
+                    "map disk {id} did not answer within {} ms",
+                    wait.as_millis()
+                ))
+            }
+        }
+        drop(self.detach(id));
+        let until = tokio::time::Instant::now() + wait;
+        while self.closing(id) {
+            if tokio::time::Instant::now() >= until {
+                self.lost
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(id, spec);
+                return Err(format!(
+                    "map disk {id}: its failed instance is still in use after {} ms; the next \
+                     rescan opens it",
+                    wait.as_millis()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let store = self.clone();
+        let again = spec.clone();
+        let opened = tokio::task::spawn_blocking(move || store.attach(&again))
+            .await
+            .map_err(|e| format!("map disk {id}: the open's thread: {e}"))
+            .and_then(|r| r.map_err(|e| format!("map disk {id}: {e}")));
+        let mut lost = self.lost.lock().unwrap_or_else(|p| p.into_inner());
+        match opened {
+            Ok(()) => {
+                lost.remove(&id);
+                Ok(())
+            }
+            Err(why) => {
+                lost.insert(id, spec);
+                Err(why)
+            }
+        }
+    }
+
+    /// Disks taken out of service by a [`ShardStore::rejoin`] whose open failed: as good as
+    /// failed for the overlay until a later rejoin opens them.
+    pub fn lost_ids(&self) -> Vec<u32> {
+        self.lost
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .keys()
+            .copied()
+            .collect()
     }
 
     /// Where the shard under `key` is on disk `disk`: its volume file, offset and length.
