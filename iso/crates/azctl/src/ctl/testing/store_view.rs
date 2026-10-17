@@ -470,9 +470,18 @@ pub fn with_pg_health(st: &mut StoreStatus, h: &PgHealth, now: i64) {
 /// Whether the environment runs the v1 store (its first node reports `store_v1`).
 pub async fn is_v1(dev: &DevView) -> bool {
     match dev.nodes.first() {
-        Some(n) => status(n).await.is_some(),
+        Some(n) => runs_v1(
+            &admin_json(n, "/admin/status").await,
+            pg_health(n).await.is_some(),
+        ),
         None => false,
     }
+}
+
+/// Whether a node runs the v1 store, from its `/admin/status` (`all`) and whether its PG engine
+/// reports under a map (`pg`).
+pub fn runs_v1(all: &Value, pg: bool) -> bool {
+    all.get("store_v1").is_some_and(Value::is_object) || pg
 }
 
 /// The map a node holds, from `/admin/status` `cluster_map`: its epoch and hash, and whether the
@@ -802,6 +811,20 @@ mod tests {
         let odd =
             from_store_v1(&json!({"map_epoch": null, "meta": 7, "disks": [1, {"label": "a"}]}));
         assert_eq!((odd.map_epoch, odd.disks.len()), (0, 1));
+    }
+
+    /// Every node reports `store_v1`, a block-store node with `placed` false: only a node that
+    /// runs placed storage (or whose PG engine reports under a map) is judged by the v1 store's
+    /// invariants. A block node judged so had its pages read as the v1 store's alerts and its
+    /// healing as empty placement groups.
+    #[test]
+    fn only_a_node_running_placed_storage_is_a_v1_node() {
+        let block = json!({"store_v1": {"map_epoch": null, "placed": false, "disks": null}});
+        assert!(!runs_v1(&block, false));
+        let placed = json!({"store_v1": {"map_epoch": 1, "placed": true, "disks": []}});
+        assert!(runs_v1(&placed, false));
+        assert!(runs_v1(&block, true), "a PG engine under a map");
+        assert!(!runs_v1(&json!({}), false));
     }
 
     /// The PG engine's report becomes the counts and figures the scenarios read: PGs below 4 of 6
