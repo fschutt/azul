@@ -1361,6 +1361,30 @@ impl Run<'_> {
 
     /// Every object in `objs` reads back with its hash; a read that fails is an error, wrong
     /// bytes are always one.
+    /// Waits until the load balancer routes to the node again: it takes a restarted node back
+    /// on its next health pass, and until then closes connections, which is no answer about the
+    /// data. A GET of a key nobody wrote answers 404 once the node is routed.
+    async fn routed(&self, limit: Duration) -> Result<String, String> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let got = self
+                .get(&format!("chaos-store/{}/routing-probe", self.sc.name))
+                .await;
+            match got {
+                Ok((st, _)) if st != 502 && st != 503 => return Ok(format!("routed ({st})")),
+                other if Instant::now() > deadline => {
+                    return Err(format!(
+                        "the balancer does not route to {} after {} s: {:?}",
+                        self.node.name,
+                        limit.as_secs(),
+                        other.map(|(st, _)| st)
+                    ))
+                }
+                _ => tokio::time::sleep(Duration::from_millis(500)).await,
+            }
+        }
+    }
+
     async fn reads_back(&self, objs: &[(String, [u8; 32])]) -> Result<String, String> {
         let mut bad = Vec::new();
         for (key, hash) in objs {
@@ -4311,18 +4335,22 @@ async fn offsite_chunk(r: &Run<'_>, suite: &mut Suite) {
             if !super::invariants::wait_healthy(r.dev(), Duration::from_secs(120)).await {
                 return Err("not healthy after 120 s".into());
             }
-            let mut failed = 0;
+            r.routed(Duration::from_secs(30)).await?;
+            let mut failed = Vec::new();
             for (key, hash) in &objs {
-                match r.get(key).await? {
-                    (200, body) if blake3::hash(&body).as_bytes() == hash => {}
-                    (200, _) => return Err(format!("{key}: WRONG BYTES")),
-                    _ => failed += 1,
+                // a transport error is a read that failed, not the end of the check: the
+                // node may drop the connection of a GET it cannot finish
+                match r.get(key).await {
+                    Ok((200, body)) if blake3::hash(&body).as_bytes() == hash => {}
+                    Ok((200, _)) => return Err(format!("{key}: WRONG BYTES")),
+                    Ok((st, _)) => failed.push(format!("{key}: {st}")),
+                    Err(e) => failed.push(e),
                 }
             }
-            if failed == 1 {
-                Ok("one object fails closed".to_string())
+            if failed.len() == 1 {
+                Ok(format!("one object fails closed ({})", failed.join("")))
             } else {
-                Err(format!("{failed} objects failed"))
+                Err(format!("{} objects failed: {failed:?}", failed.len()))
             }
         })
         .await;
