@@ -191,7 +191,8 @@ pub fn disk_args(dir: &Path, disks: &[PathBuf], drill: bool) -> Vec<String> {
 
 /// Where a node VM's serial console goes: `<dir>/console.log`, appended to, so a restart (a
 /// crash, a drill's) keeps what came before it.
-fn console_args(dir: &Path) -> Vec<String> {
+fn console_args(target: &Target, dir: &Path) -> Vec<String> {
+    let _ = target;
     vec![
         "-chardev".into(),
         format!(
@@ -238,7 +239,8 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
         "-smp",
         &spec.cpus.to_string(),
     ]);
-    c.arg("-nographic").args(console_args(&spec.dir));
+    c.arg("-nographic")
+        .args(console_args(&spec.target, &spec.dir));
     c.args(["-monitor"])
         .arg(format!("unix:{},server,nowait", spec.monitor.display()));
     c.arg("-kernel").arg(&kernel);
@@ -333,10 +335,29 @@ mod tests {
     /// starting empty, so what led up to it is still there to read.
     #[test]
     fn the_console_log_is_appended_to_over_restarts() {
-        let a = console_args(Path::new("/x"));
+        let a = console_args(&Target::CloudX86, Path::new("/x"));
         assert_eq!(
             a,
             [
+                "-chardev",
+                "file,id=console,path=/x/console.log,append=on",
+                "-serial",
+                "chardev:console"
+            ]
+        );
+    }
+
+    /// The T640's kernel writes its console to COM2 (iDRAC's serial-over-LAN), so its VM has
+    /// COM1 empty and COM2 in the console log, as the server has; with the log on COM1 the boot
+    /// test read nothing init said.
+    #[test]
+    fn the_t640_s_console_log_is_its_second_serial_port() {
+        let a = console_args(&Target::T640, Path::new("/x"));
+        assert_eq!(
+            a,
+            [
+                "-serial",
+                "null",
                 "-chardev",
                 "file,id=console,path=/x/console.log,append=on",
                 "-serial",
