@@ -2681,6 +2681,10 @@ pub enum DevCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Restarts parts of the running environment with this azctl and the azinit beside it,
+    /// keeping its state (the drives, the payments, the books): `token`, `sandbox`, `nodes` or
+    /// `all`. How a running environment takes a rebuild; the payment sandbox starts empty.
+    Restart { part: String },
     /// Starts AzDrive of the azul checkout on the local environment (with its own data folder).
     OpenAzdrive {
         /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
@@ -3907,6 +3911,16 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     "dev node",
                     format!("{name}: {action}"),
                     json!({"node": name, "action": action}),
+                );
+                out::emit(&a, |a| format!("{}\n", a.summary))?;
+            }
+            DevCmd::Restart { part } => {
+                let parts = dev::Part::parse(&part)?;
+                let done_parts = dev::restart(&parts).await?;
+                let a = done(
+                    "dev restart",
+                    format!("restarted: {}", done_parts.join(", ")),
+                    json!({"part": part, "restarted": done_parts}),
                 );
                 out::emit(&a, |a| format!("{}\n", a.summary))?;
             }

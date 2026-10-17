@@ -1630,6 +1630,71 @@ pub async fn restart_token() -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// What `dev restart` restarts: the services a rebuilt azctl runs (itself) and the nodes (the
+/// azinit beside it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Token,
+    Sandbox,
+    Nodes,
+}
+
+impl Part {
+    /// The parts `name` stands for; `all` in the order a restart wants them: the token server
+    /// last, so it comes back to a sandbox and nodes that answer.
+    pub fn parse(name: &str) -> anyhow::Result<Vec<Part>> {
+        Ok(match name {
+            "token" => vec![Part::Token],
+            "sandbox" => vec![Part::Sandbox],
+            "nodes" => vec![Part::Nodes],
+            "all" => vec![Part::Sandbox, Part::Nodes, Part::Token],
+            other => anyhow::bail!("{other}: token, sandbox, nodes or all"),
+        })
+    }
+}
+
+/// Restarts `parts` of the running environment with this azctl and the azinit beside it,
+/// keeping its state: `dev down` and `up` start the next environment clean, so this is how a
+/// running one takes a rebuild. The payment sandbox keeps its test payments in memory only: it
+/// starts empty, and a refund of a payment made before it is refused there. What was restarted,
+/// in words.
+pub async fn restart(parts: &[Part]) -> anyhow::Result<Vec<String>> {
+    let dir = state_dir();
+    let dev = load_dev()?;
+    dev_secret_env(&dir);
+    let mut done = Vec::new();
+    for part in parts {
+        match part {
+            Part::Sandbox => {
+                anyhow::ensure!(
+                    dev.pay_sandbox.is_some(),
+                    "the environment runs without the payment sandbox"
+                );
+                spawn_sandbox(&dir, &dev)?;
+                let health = format!("{}/health", sandbox_url());
+                anyhow::ensure!(
+                    wait_http(&health, Duration::from_secs(30)).await,
+                    "the payment sandbox did not come back within 30 s; see {}",
+                    dir.join("sandbox.log").display()
+                );
+                done.push(String::from("payment sandbox"));
+            }
+            Part::Nodes => {
+                for nd in &dev.nodes {
+                    node("restart", &nd.name)?;
+                    done.push(format!("node {}", nd.name));
+                }
+            }
+            Part::Token => {
+                if restart_token().await? {
+                    done.push(String::from("token server"));
+                }
+            }
+        }
+    }
+    Ok(done)
+}
+
 pub fn spawn_proxy(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
     let admin = dev
         .proxy_admin
