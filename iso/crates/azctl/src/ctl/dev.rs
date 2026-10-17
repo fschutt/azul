@@ -1525,6 +1525,7 @@ pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secre
             login: Some(k.login).filter(|l| !l.is_empty()),
             trans_key: Some(k.trans_key).filter(|t| !t.is_empty()),
             timeout_secs: None,
+            page_hosts: Vec::new(),
         })
         .collect()
 }

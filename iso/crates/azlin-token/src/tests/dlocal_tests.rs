@@ -75,6 +75,7 @@ pub(crate) fn dlocal_keys() -> Secrets {
         login: Some("dlocal-login".into()),
         trans_key: Some("dlocal-trans".into()),
         timeout_secs: None,
+        page_hosts: Vec::new(),
     }
 }
 

@@ -108,6 +108,7 @@ fn stripe_keys() -> Secrets {
         login: None,
         trans_key: None,
         timeout_secs: None,
+        page_hosts: Vec::new(),
         methods: vec![],
     }
 }
@@ -125,6 +126,7 @@ fn gocardless_keys() -> Secrets {
         login: None,
         trans_key: None,
         timeout_secs: None,
+        page_hosts: Vec::new(),
         methods: vec![],
     }
 }

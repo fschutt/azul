@@ -120,6 +120,10 @@ pub struct Secrets {
     /// [`DEFAULT_TIMEOUT_SECS`]. A provider that does not answer must not hold the app's checkout
     /// (or the Worker's request) for the transport's own minutes.
     pub timeout_secs: Option<u64>,
+    /// The hosts the provider's own payment pages are on (`PROVIDER_<ID>_PAGE_HOSTS`, a comma
+    /// list; `*.domain` takes its subdomains), for a provider whose live hosts only a live account
+    /// can confirm: a session's page elsewhere is never handed to the app.
+    pub page_hosts: Vec<String>,
 }
 
 /// How long a call to a payment provider may take unless its setting says otherwise: their
@@ -220,6 +224,9 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             ),
             None => None,
         };
+        let page_hosts = set(&name("PAGE_HOSTS"))
+            .map(|v| v.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect())
+            .unwrap_or_default();
         out.push(Secrets {
             id,
             mode,
@@ -233,6 +240,7 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             login,
             trans_key,
             timeout_secs,
+            page_hosts,
         });
     }
     Ok(out)

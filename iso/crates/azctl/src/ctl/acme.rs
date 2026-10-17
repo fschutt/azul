@@ -428,6 +428,7 @@ mod tests {
             login: None,
             trans_key: None,
             timeout_secs: Some(1),
+            page_hosts: Vec::new(),
         };
         let req = SessionRequest {
             provider_ref: "pr_hangs",

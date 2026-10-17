@@ -129,6 +129,7 @@ fn stripe_keys() -> Secrets {
         login: None,
         trans_key: None,
         timeout_secs: None,
+        page_hosts: Vec::new(),
         methods: vec![],
     }
 }
@@ -147,6 +148,7 @@ fn gc_keys() -> Secrets {
         login: None,
         trans_key: None,
         timeout_secs: None,
+        page_hosts: Vec::new(),
         methods: vec![],
     }
 }
@@ -596,6 +598,7 @@ fn dlocal_keys() -> Secrets {
         login: Some(k.login),
         trans_key: Some(k.trans_key),
         timeout_secs: None,
+        page_hosts: Vec::new(),
         methods: vec!["pix".into(), "boleto".into()],
     }
 }
@@ -614,6 +617,7 @@ fn ebanx_keys() -> Secrets {
         login: None,
         trans_key: None,
         timeout_secs: None,
+        page_hosts: Vec::new(),
         methods: vec!["pix".into(), "boleto".into()],
     }
 }

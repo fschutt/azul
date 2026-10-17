@@ -71,6 +71,7 @@ pub(crate) fn ebanx_keys() -> Secrets {
         login: None,
         trans_key: None,
         timeout_secs: None,
+        page_hosts: Vec::new(),
     }
 }
 

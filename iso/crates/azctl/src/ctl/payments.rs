@@ -763,6 +763,7 @@ fn provider_keys(cfg: &config::CtlConfig, env: &str, provider: &str) -> anyhow::
         login: get("login"),
         trans_key: get("trans_key"),
         timeout_secs: None,
+        page_hosts: Vec::new(),
     }])
 }
 

@@ -63,6 +63,7 @@ fn keys() -> Vec<Secrets> {
             login: None,
             trans_key: None,
             timeout_secs: None,
+            page_hosts: Vec::new(),
             methods: vec![],
         },
         Secrets {
@@ -77,6 +78,7 @@ fn keys() -> Vec<Secrets> {
             login: None,
             trans_key: None,
             timeout_secs: None,
+            page_hosts: Vec::new(),
             methods: vec![],
         },
     ]
@@ -1117,6 +1119,30 @@ fn the_payer_s_identity_reaches_the_provider_once_and_is_stored_logged_and_answe
     let carrying: Vec<&(String, String, String)> = calls.iter().filter(|(_, _, b)| b.contains(NAME)).collect();
     assert_eq!(carrying.len(), 1, "{calls:?}");
     assert!(carrying[0].1.ends_with("/payments") && carrying[0].2.contains(EMAIL) && carrying[0].2.contains(DOCUMENT));
+}
+
+#[test]
+fn a_hosted_page_on_a_host_nobody_named_is_never_handed_to_the_app() {
+    let session = json!({"id": "D-4-x", "status": "PENDING", "redirect_url": "https://pay.example.net/collect/M-1"});
+    let (svc, sent, _) = server_dlocal(vec![], vec![("/payments", 200, session)]);
+    let r = ready(svc.handle(pix(json!({"name": NAME, "email": EMAIL, "national_id": DOCUMENT})), T0));
+    let body = body_of(&r);
+    assert_eq!((r.status, body["error"].as_str()), (502, Some("provider_unavailable")), "{body}");
+    assert!(!body.to_string().contains("pay.example.net"), "never handed out: {body}");
+    assert!(sqls(&sent).iter().any(|s| s.starts_with("update checkouts set status = 'expired'")), "the checkout ends");
+}
+
+#[test]
+fn a_live_provider_whose_page_hosts_only_a_live_account_confirms_must_have_them_set() {
+    let live = Secrets { mode: Mode::Live, ..crate::providers::dlocal_tests::dlocal_keys() };
+    let err = Providers::build(vec![live.clone()], false, BASE).err().expect("no live page hosts");
+    assert!(err.contains("PROVIDER_DLOCAL_PAGE_HOSTS"), "{err}");
+    let set = Secrets { page_hosts: vec!["pay.dlocal.com".into()], ..live };
+    assert!(Providers::build(vec![set], false, BASE).is_ok());
+    for bad in ["https://pay.dlocal.com/x", "pay.dlocal.com:443", "*", "pay dlocal.com"] {
+        let k = Secrets { page_hosts: vec![bad.into()], ..crate::providers::dlocal_tests::dlocal_keys() };
+        assert!(Providers::build(vec![k], false, BASE).is_err(), "{bad}: a host or *.domain");
+    }
 }
 
 // ---- EBANX: its page asks what our request does not carry; its notification is only a hint ----
