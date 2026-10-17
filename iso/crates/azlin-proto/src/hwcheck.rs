@@ -204,7 +204,9 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
     let gb = inv.ram_bytes / GB;
     let min = RAM_BASE_GB + RAM_MIN_PER_DISK_GB * n;
     let good = RAM_BASE_GB + RAM_GOOD_PER_DISK_GB * n;
-    let ram_level = if inv.process_mode {
+    // the rule sizes memory for real data disks; a process-mode node's directories and a local
+    // VM's few-GB virtual disks hold no such indexes
+    let ram_level = if !inv.disks_are_hardware() {
         Level::Green
     } else if gb < min {
         Level::Red

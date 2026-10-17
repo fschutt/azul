@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use crate::hwcheck::{self, Context, Level};
 use crate::inventory::{
-    admit, admit_model, age_weight_milli, disk_tag, BurnInRecord, BurnInResult, DiskRole, InvDisk, Inventory,
-    InventoryRow, Nic, SmartSummary, Verdict,
+    admit, admit_model, age_weight_milli, disk_tag, BurnInRecord, BurnInResult, DiskRole, InvDisk,
+    Inventory, InventoryRow, Nic, SmartSummary, Verdict,
 };
 use crate::keys::Seed;
 use crate::placement::gate::{self, Evidence, GateRefusal};
@@ -386,13 +386,19 @@ fn a_blank_disk_is_judged_by_its_model_before_it_is_formatted() {
     good.smart = None;
     good.role = DiskRole::Blank;
     assert!(matches!(admit_model(&good), Verdict::Admit { .. }));
-    assert!(matches!(admit(&good, false), Verdict::Refuse { .. }), "admission wants SMART");
+    assert!(
+        matches!(admit(&good, false), Verdict::Refuse { .. }),
+        "admission wants SMART"
+    );
     let smr = InvDisk {
         model: "ST8000DM004".into(),
         ..good.clone()
     };
     assert!(matches!(admit_model(&smr), Verdict::Refuse { .. }));
-    assert_eq!(serde_json::to_string(&DiskRole::Blank).unwrap(), "\"blank\"");
+    assert_eq!(
+        serde_json::to_string(&DiskRole::Blank).unwrap(),
+        "\"blank\""
+    );
 }
 
 /// The RAM rule sizes memory by the data disks it serves (16 TB disks' indexes and caches). A
@@ -411,7 +417,11 @@ fn a_vm_s_ram_is_not_judged_by_the_disks_it_does_not_have() {
             .find(|r| r.id == "ram")
             .map(|r| r.level)
     };
-    assert_eq!(ram(&inv), Some(Level::Red), "a server with 2 GB for 12 disks");
+    assert_eq!(
+        ram(&inv),
+        Some(Level::Red),
+        "a server with 2 GB for 12 disks"
+    );
     inv.virtual_disks = true;
     assert_eq!(ram(&inv), Some(Level::Green), "a local VM");
 }
