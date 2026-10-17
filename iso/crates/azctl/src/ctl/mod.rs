@@ -1359,6 +1359,20 @@ pub enum PaymentsCmd {
         #[command(subcommand)]
         cmd: CashCmd,
     },
+    /// The payments and reversals in another currency still waiting for their euros.
+    Unsettled,
+    /// The euros a payment in another currency became, from the provider's settlement report
+    /// (dLocal, EBANX: their APIs do not say); the books post it with them.
+    Settle {
+        /// The payment event (`payments unsettled` lists them).
+        id: i64,
+        /// The euros, as the report says (`59.50`).
+        #[arg(long)]
+        eur: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -6511,6 +6525,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 PaymentsCmd::StopMandate { id, dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
                     let a = payments::stop_mandate(&ctl, id, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+                PaymentsCmd::Unsettled => {
+                    let d = payments::unsettled_doc(&ctl).await?;
+                    out::emit(&d, payments::unsettled_text)?;
+                }
+                PaymentsCmd::Settle { id, eur, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = payments::settle(&ctl, id, &eur, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 PaymentsCmd::Cash { cmd } => match cmd {
