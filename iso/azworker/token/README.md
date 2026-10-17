@@ -7,7 +7,7 @@ cd iso/azworker/token
 cargo check                              # wasm32 target from .cargo/config.toml
 npx wrangler secret put CONTROL_URL      # libsql://azlin-trial-<org>.turso.io
 npx wrangler secret put CONTROL_TOKEN    # azctl jwt --env trial --rw --expires 90d
-npx wrangler secret put TOKEN_MASTER     # azctl secrets show token-master --env trial
+npx wrangler secret put TOKEN_MASTER     # azctl secrets get trial/token-server.token_master
 npx wrangler secret put ISSUER_KEYS      # azctl token keys --file <keys.json> --year <ISSUER_YEAR> (keep the file)
 npx wrangler secret put WEBHOOK_SECRET   # the payment provider's endpoint secret (token-webhook-secret)
 npx wrangler secret put CASH_KEY         # cash by post: the activation codes' MAC key (random, kept)
