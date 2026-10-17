@@ -13,6 +13,8 @@ serde = { workspace = true }
 sha2 = { workspace = true }
 # the jurisdictions table (data/jurisdictions.toml) is TOML; the crate builds for wasm32 with it
 toml = { workspace = true }
+# the one currency conversion and the ECB's rate files (serde and toml only, both here already)
+azul-pay-methods = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

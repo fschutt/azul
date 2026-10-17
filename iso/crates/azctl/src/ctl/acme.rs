@@ -22,7 +22,8 @@ pub use azlin_proto::acme::{
 
 use super::providers::{Api, Provider};
 
-/// The CA (or a DNS API) over reqwest. Bodies longer than [`MAX_REPLY_BYTES`] are refused.
+/// The CA, a DNS API or a payment provider's API over reqwest. Bodies longer than
+/// [`MAX_REPLY_BYTES`] are refused.
 pub struct LiveHttp(pub reqwest::Client);
 
 impl AcmeHttp for LiveHttp {
@@ -30,10 +31,18 @@ impl AcmeHttp for LiveHttp {
         Box::pin(async move {
             let m =
                 reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|e| e.to_string())?;
-            let mut r = self
-                .0
-                .request(m, req.url)
-                .header("user-agent", "azctl-acme");
+            let mut r = self.0.request(m, req.url);
+            // a payment provider's call names its own user agent
+            if !req
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+            {
+                r = r.header("user-agent", "azctl-acme");
+            }
+            for (k, v) in &req.headers {
+                r = r.header(*k, v.as_str());
+            }
             if let Some(t) = req.content_type {
                 r = r.header("content-type", t);
             }

@@ -23,6 +23,7 @@ fn sale_of(evidence: &str, gross: Cents, day: &str) -> Entry {
         months: 12,
         evidence: Evidence::decode(evidence).expect("evidence"),
         business_vat_id: None,
+        charged: None,
     };
     let ctx = Context {
         oss_since: Some(d("2025-01-01")),
@@ -442,6 +443,7 @@ fn a_sale_where_we_are_registered_owes_the_foreign_vat_on_its_own_account() {
         months: 12,
         evidence: Evidence::decode("GB,GB,GB").expect("evidence"),
         business_vat_id: None,
+        charged: None,
     };
     let ctx = Context {
         oss_since: Some(d("2025-01-01")),
