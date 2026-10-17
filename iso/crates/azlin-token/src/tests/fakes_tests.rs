@@ -130,6 +130,10 @@ fn stripe_keys() -> Secrets {
         trans_key: None,
         timeout_secs: None,
         page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
         methods: vec![],
     }
 }
@@ -149,6 +153,10 @@ fn gc_keys() -> Secrets {
         trans_key: None,
         timeout_secs: None,
         page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
         methods: vec![],
     }
 }
@@ -599,6 +607,10 @@ fn dlocal_keys() -> Secrets {
         trans_key: Some(k.trans_key),
         timeout_secs: None,
         page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
         methods: vec!["pix".into(), "boleto".into()],
     }
 }
@@ -618,6 +630,10 @@ fn ebanx_keys() -> Secrets {
         trans_key: None,
         timeout_secs: None,
         page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
         methods: vec!["pix".into(), "boleto".into()],
     }
 }
@@ -744,6 +760,10 @@ fn komoju_keys() -> Secrets {
         trans_key: None,
         timeout_secs: None,
         page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
         methods: vec!["konbini".into(), "paypay".into()],
     }
 }

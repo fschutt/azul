@@ -1154,6 +1154,66 @@ mod tests {
         }
     }
 
+    /// RSA for the tests (RustCrypto's, PKCS#1 v1.5), which must give the openssl-made vectors of
+    /// iso/fixtures/rsa: the hosts' own (aws-lc, WebCrypto) are checked against the same.
+    pub(crate) struct TestRsa;
+
+    impl crate::providers::Rsa for TestRsa {
+        fn sign_sha256<'a>(&'a self, pkcs8_der: &'a [u8], msg: &'a [u8]) -> azlin_proto::acme::BoxFut<'a, Result<Vec<u8>, String>> {
+            use rsa::pkcs8::DecodePrivateKey;
+            use rsa::signature::{SignatureEncoding, Signer};
+            Box::pin(async move {
+                let key = rsa::RsaPrivateKey::from_pkcs8_der(pkcs8_der).map_err(|e| e.to_string())?;
+                let sig = rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(key).try_sign(msg).map_err(|e| e.to_string())?;
+                Ok(sig.to_vec())
+            })
+        }
+
+        fn verify_sha1<'a>(&'a self, spki_der: &'a [u8], msg: &'a [u8], sig: &'a [u8]) -> azlin_proto::acme::BoxFut<'a, Result<bool, String>> {
+            use rsa::pkcs8::DecodePublicKey;
+            use rsa::signature::Verifier;
+            Box::pin(async move {
+                let key = rsa::RsaPublicKey::from_public_key_der(spki_der).map_err(|e| e.to_string())?;
+                let Ok(sig) = rsa::pkcs1v15::Signature::try_from(sig) else {
+                    return Ok(false);
+                };
+                Ok(rsa::pkcs1v15::VerifyingKey::<sha1::Sha1>::new(key).verify(msg, &sig).is_ok())
+            })
+        }
+    }
+
+    /// The fixtures of iso/fixtures/rsa.
+    pub(crate) mod rsa_vectors {
+        pub const NOTIFY_KEY: &[u8] = include_bytes!("../../../fixtures/rsa/notify-test-key.der");
+        pub const NOTIFY_PUB: &[u8] = include_bytes!("../../../fixtures/rsa/notify-test-pub.der");
+        pub const NOTIFY_MESSAGE: &str = include_str!("../../../fixtures/rsa/notify-message.txt");
+        pub const NOTIFY_SIGNATURE: &str = include_str!("../../../fixtures/rsa/notify-signature-sha1.b64");
+        pub const JWS_KEY: &[u8] = include_bytes!("../../../fixtures/rsa/jws-test-key.der");
+        pub const JWS_INPUT: &str = include_str!("../../../fixtures/rsa/jws-signing-input.txt");
+        pub const JWS_SIGNATURE: &str = include_str!("../../../fixtures/rsa/jws-signature-sha256.b64");
+        /// The SHA-1 of the notify key's SPKI, as a provider names a key in its headers.
+        pub const NOTIFY_FINGERPRINT: &str = "878B319E3647D8F706A4B992D71D3A054A411B58";
+
+        /// `msg` signed with SHA-1 under the notify key: the notification a provider would send.
+        pub fn sign_notification(msg: &[u8]) -> String {
+            use rsa::pkcs8::DecodePrivateKey;
+            use rsa::signature::{SignatureEncoding, Signer};
+            let key = rsa::RsaPrivateKey::from_pkcs8_der(NOTIFY_KEY).unwrap();
+            azlin_proto::b64(&rsa::pkcs1v15::SigningKey::<sha1::Sha1>::new(key).sign(msg).to_vec())
+        }
+    }
+
+    #[test]
+    fn the_tests_rsa_gives_the_vectors_openssl_made() {
+        use crate::providers::Rsa;
+        let sig = ready(TestRsa.sign_sha256(rsa_vectors::JWS_KEY, rsa_vectors::JWS_INPUT.as_bytes())).unwrap();
+        assert_eq!(azlin_proto::b64(&sig), rsa_vectors::JWS_SIGNATURE.trim());
+        let given = azlin_proto::b64_decode(rsa_vectors::NOTIFY_SIGNATURE.trim()).unwrap();
+        assert_eq!(ready(TestRsa.verify_sha1(rsa_vectors::NOTIFY_PUB, rsa_vectors::NOTIFY_MESSAGE.as_bytes(), &given)), Ok(true));
+        assert_eq!(ready(TestRsa.verify_sha1(rsa_vectors::NOTIFY_PUB, b"another body", &given)), Ok(false));
+        assert_eq!(rsa_vectors::sign_notification(rsa_vectors::NOTIFY_MESSAGE.as_bytes()), rsa_vectors::NOTIFY_SIGNATURE.trim());
+    }
+
     /// Runs a future that never waits (every database answer is immediate here).
     pub(crate) fn ready<F: Future>(f: F) -> F::Output {
         let mut f = std::pin::pin!(f);

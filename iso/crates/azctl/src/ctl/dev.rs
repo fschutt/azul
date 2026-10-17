@@ -1548,6 +1548,10 @@ pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secre
             trans_key: Some(k.trans_key).filter(|t| !t.is_empty()),
             timeout_secs: None,
             page_hosts: Vec::new(),
+            jws_key: None,
+            jws_kid: None,
+            notify_key: None,
+            notify_fingerprint: None,
         })
         .collect()
 }

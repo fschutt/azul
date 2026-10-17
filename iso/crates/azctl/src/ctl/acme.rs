@@ -429,6 +429,10 @@ mod tests {
             trans_key: None,
             timeout_secs: Some(1),
             page_hosts: Vec::new(),
+            jws_key: None,
+            jws_kid: None,
+            notify_key: None,
+            notify_fingerprint: None,
         };
         let req = SessionRequest {
             provider_ref: "pr_hangs",

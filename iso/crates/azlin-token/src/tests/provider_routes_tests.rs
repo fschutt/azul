@@ -64,6 +64,10 @@ fn keys() -> Vec<Secrets> {
             trans_key: None,
             timeout_secs: None,
             page_hosts: Vec::new(),
+            jws_key: None,
+            jws_kid: None,
+            notify_key: None,
+            notify_fingerprint: None,
             methods: vec![],
         },
         Secrets {
@@ -79,6 +83,10 @@ fn keys() -> Vec<Secrets> {
             trans_key: None,
             timeout_secs: None,
             page_hosts: Vec::new(),
+            jws_key: None,
+            jws_kid: None,
+            notify_key: None,
+            notify_fingerprint: None,
             methods: vec![],
         },
     ]
@@ -1164,8 +1172,15 @@ fn server_ebanx(
         seen: seen.clone(),
     };
     let mut list = keys();
-    list.push(crate::providers::ebanx_tests::ebanx_keys());
-    let providers = Providers::build(list, false, BASE).expect("the providers");
+    let v = crate::tests::rsa_vectors::NOTIFY_PUB;
+    list.push(Secrets {
+        notify_key: Some(azlin_proto::b64(v)),
+        notify_fingerprint: Some(crate::tests::rsa_vectors::NOTIFY_FINGERPRINT.into()),
+        ..crate::providers::ebanx_tests::ebanx_keys()
+    });
+    let providers = Providers::build(list, false, BASE)
+        .expect("the providers")
+        .with_rsa(Arc::new(crate::tests::TestRsa));
     (svc.with_providers(providers, Some(Box::new(http))), sent, seen)
 }
 
@@ -1214,17 +1229,29 @@ fn an_ebanx_notification_is_read_back_from_ebanx_and_nothing_of_the_payer_is_kep
         vec![("/ws/query", 200, query)],
     );
     let form = format!("operation=payment_status_change&notification_type=update&hash_codes={EBANX_HASH}");
-    let hook = |token: Option<&str>| Request {
+    let signed = crate::tests::rsa_vectors::sign_notification(form.as_bytes());
+    let hook = |token: Option<&str>, signature: &str, fingerprint: &str| Request {
         query: token.map(|t| format!("token={t}")),
-        headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+        headers: vec![
+            ("Content-Type".into(), "application/x-www-form-urlencoded".into()),
+            ("X-Signature-Type".into(), "rsa,sha1".into()),
+            ("X-Signature-Fingerprint".into(), fingerprint.into()),
+            ("X-Signature-Content".into(), signature.into()),
+        ],
         body: form.as_bytes().to_vec(),
         ..post("/v1/webhook/ebanx", "")
     };
-    // without our token nothing is read: a stranger cannot make us ask EBANX
-    let r = ready(svc.handle(hook(Some("guess")), T0));
-    assert_ne!(r.status, 200);
+    let fp = crate::tests::rsa_vectors::NOTIFY_FINGERPRINT;
+    // without our token, without EBANX's signature, or signed by another key: nothing is read, a
+    // stranger cannot make us ask EBANX
+    let forged = crate::tests::rsa_vectors::sign_notification(b"another body");
+    for (token, sig, fingerprint) in [(Some("guess"), signed.as_str(), fp), (Some("ebanx-hook-token"), forged.as_str(), fp),
+                                      (Some("ebanx-hook-token"), "", fp), (Some("ebanx-hook-token"), signed.as_str(), "0000")] {
+        let r = ready(svc.handle(hook(token, sig, fingerprint), T0));
+        assert_eq!(r.status, 401, "{token:?} {fingerprint}: {}", body_of(&r));
+    }
     assert!(seen.lock().unwrap().is_empty());
-    let r = ready(svc.handle(hook(Some("ebanx-hook-token")), T0));
+    let r = ready(svc.handle(hook(Some("ebanx-hook-token"), &signed, fp), T0));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
     let calls = seen.lock().unwrap().clone();

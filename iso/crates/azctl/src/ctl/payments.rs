@@ -764,6 +764,10 @@ fn provider_keys(cfg: &config::CtlConfig, env: &str, provider: &str) -> anyhow::
         trans_key: get("trans_key"),
         timeout_secs: None,
         page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
     }])
 }
 

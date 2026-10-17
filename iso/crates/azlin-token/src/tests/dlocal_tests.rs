@@ -76,6 +76,10 @@ pub(crate) fn dlocal_keys() -> Secrets {
         trans_key: Some("dlocal-trans".into()),
         timeout_secs: None,
         page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
     }
 }
 
