@@ -1135,7 +1135,7 @@ fn a_hosted_page_on_a_host_nobody_named_is_never_handed_to_the_app() {
 #[test]
 fn a_live_provider_whose_page_hosts_only_a_live_account_confirms_must_have_them_set() {
     let live = Secrets { mode: Mode::Live, ..crate::providers::dlocal_tests::dlocal_keys() };
-    let err = Providers::build(vec![live.clone()], false, BASE).err().expect("no live page hosts");
+    let err = Providers::build(vec![live.clone()], false, BASE).expect_err("no live page hosts");
     assert!(err.contains("PROVIDER_DLOCAL_PAGE_HOSTS"), "{err}");
     let set = Secrets { page_hosts: vec!["pay.dlocal.com".into()], ..live };
     assert!(Providers::build(vec![set], false, BASE).is_ok());
