@@ -335,6 +335,27 @@ pub fn azinit_exe() -> anyhow::Result<PathBuf> {
     Ok(p)
 }
 
+/// Waits until `url` answers at all, whatever its status: the process is up, ready or not.
+async fn wait_answer(url: &str, timeout: Duration) -> bool {
+    let client = super::http::shared();
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if client
+            .get(url)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 pub async fn wait_http(url: &str, timeout: Duration) -> bool {
     let client = super::http::shared();
     let deadline = tokio::time::Instant::now() + timeout;
@@ -1182,6 +1203,26 @@ pub async fn add_block(
     backend: &str,
     remote: Option<(String, String, String, String)>,
 ) -> anyhow::Result<Vec<DevNode>> {
+    add_block_until(name, layout, backend, remote, Up::Healthy).await
+}
+
+/// How far [`add_block`] waits for the nodes it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Up {
+    /// Until `/health` answers 200: a block's nodes form their group and serve.
+    Healthy,
+    /// Until the node answers at all: a v1 server serves only once a map takes it into the
+    /// metadata group, which the operator does after its burn-in.
+    Answering,
+}
+
+async fn add_block_until(
+    name: &str,
+    layout: &str,
+    backend: &str,
+    remote: Option<(String, String, String, String)>,
+    up: Up,
+) -> anyhow::Result<Vec<DevNode>> {
     let dir = state_dir();
     dev_secret_env(&dir);
     let mut dev = load_dev()?;
@@ -1227,11 +1268,16 @@ pub async fn add_block(
     let boot = Duration::from_secs(if vm { 600 } else { 120 });
     for nd in &added {
         let url = format!("http://127.0.0.1:{}/health", nd.admin);
-        anyhow::ensure!(
-            wait_http(&url, boot).await,
-            "{} did not become healthy",
-            nd.name
-        );
+        match up {
+            Up::Healthy => anyhow::ensure!(
+                wait_http(&url, boot).await,
+                "{} did not become healthy",
+                nd.name
+            ),
+            Up::Answering => {
+                anyhow::ensure!(wait_answer(&url, boot).await, "{} did not start", nd.name)
+            }
+        }
     }
     dev.nodes.extend(added.clone());
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
@@ -1246,7 +1292,7 @@ pub async fn add_block(
 pub async fn add_server(dc: &str) -> anyhow::Result<DevNode> {
     let dev = load_dev()?;
     let name = format!("server-{dc}-{}", next_port_index(&dev) + 1);
-    let added = add_block(&name, "1+0", "local", None).await?;
+    let added = add_block_until(&name, "1+0", "local", None, Up::Answering).await?;
     let nd = added
         .into_iter()
         .next()
