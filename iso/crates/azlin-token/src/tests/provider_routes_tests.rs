@@ -60,6 +60,8 @@ fn keys() -> Vec<Secrets> {
             api_base: None,
             fields_page: Some(format!("{BASE}/fields/stripe/v1")),
             test_clocks: false,
+            login: None,
+            trans_key: None,
             methods: vec![],
         },
         Secrets {
@@ -71,6 +73,8 @@ fn keys() -> Vec<Secrets> {
             api_base: None,
             fields_page: None,
             test_clocks: false,
+            login: None,
+            trans_key: None,
             methods: vec![],
         },
     ]

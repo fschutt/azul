@@ -606,7 +606,7 @@ impl ProviderAdapter for Stripe {
         })
     }
 
-    fn expire_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, session_id: &'a str) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn expire_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, session_id: &'a str, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move { self.expire(http, s, session_id).await })
     }
 
@@ -634,7 +634,7 @@ impl ProviderAdapter for Stripe {
         })
     }
 
-    fn fetch<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, object_id: &'a str) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
+    fn fetch<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, object_id: &'a str, _now: i64) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
         Box::pin(async move {
             let id = clean_id(Some(object_id)).ok_or(AdapterError::Unsupported("not an object id"))?;
             // a PaymentIntent and a refund come with their balance transactions: the euros they became
@@ -704,7 +704,7 @@ impl ProviderAdapter for Stripe {
         Some(o)
     }
 
-    fn cancel_recurring<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn cancel_recurring<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let sub = c
                 .mandate_ref
@@ -722,7 +722,7 @@ impl ProviderAdapter for Stripe {
         })
     }
 
-    fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let pi = clean_id(Some(payment))
                 .filter(|p| p.starts_with("pi_"))

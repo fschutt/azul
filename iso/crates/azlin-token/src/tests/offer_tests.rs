@@ -26,6 +26,8 @@ fn stripe_keys(fields_page: bool) -> Secrets {
         api_base: None,
         fields_page: fields_page.then(|| format!("{BASE}/fields/stripe/v1")),
         test_clocks: false,
+        login: None,
+        trans_key: None,
         methods: vec![],
     }
 }
@@ -40,6 +42,8 @@ fn gocardless_keys() -> Secrets {
         api_base: None,
         fields_page: None,
         test_clocks: false,
+        login: None,
+        trans_key: None,
         methods: vec![],
     }
 }

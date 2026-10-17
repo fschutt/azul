@@ -51,7 +51,7 @@ impl ProviderAdapter for Fake {
         Box::pin(async { Err(AdapterError::Unsupported("the dev provider has one page")) })
     }
 
-    fn expire_session<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _session_id: &'a str) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn expire_session<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _session_id: &'a str, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async { Ok(()) })
     }
 
@@ -88,7 +88,7 @@ impl ProviderAdapter for Fake {
         })
     }
 
-    fn fetch<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _object_id: &'a str) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
+    fn fetch<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _object_id: &'a str, _now: i64) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
         Box::pin(async { Err(AdapterError::Unsupported("the dev provider has nothing to read")) })
     }
 
@@ -105,11 +105,11 @@ impl ProviderAdapter for Fake {
         Some(o)
     }
 
-    fn cancel_recurring<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn cancel_recurring<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn refund<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _payment: &'a str, _cents: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn refund<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _payment: &'a str, _cents: i64, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async { Err(AdapterError::Unsupported("refund the dev provider's payment with a signed refund event")) })
     }
 }

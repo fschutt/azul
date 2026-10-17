@@ -124,6 +124,8 @@ fn stripe_keys() -> Secrets {
         api_base: Some(format!("{BASE}/stripe")),
         fields_page: None,
         test_clocks: false,
+        login: None,
+        trans_key: None,
         methods: vec![],
     }
 }
@@ -139,6 +141,8 @@ fn gc_keys() -> Secrets {
         api_base: Some(format!("{BASE}/gocardless")),
         fields_page: None,
         test_clocks: false,
+        login: None,
+        trans_key: None,
         methods: vec![],
     }
 }
@@ -167,6 +171,8 @@ fn request(method: &'static str, surface: SurfaceKind, recurring: bool) -> Sessi
         cancel_url: "http://127.0.0.1:8081/return/cancel",
         expires_at: T + 3600,
         locale: None,
+        country: "DE",
+        payer: None,
         now: T,
     }
 }
@@ -318,7 +324,7 @@ fn a_sandbox_subscription_renews_when_advanced_and_ends_when_cancelled() {
         objects: vec![],
         recurring: true,
     };
-    ready(stripe().cancel_recurring(&local, &stripe_keys(), &c)).expect("cancelled");
+    ready(stripe().cancel_recurring(&local, &stripe_keys(), &c, T)).expect("cancelled");
     let ended = received(&stripe(), &stripe_keys(), &local.due(), T);
     assert!(ended.iter().any(|(_, o)| *o == Some(OutcomeKind::RecurringCancelled)), "{ended:?}");
 }
@@ -329,17 +335,17 @@ fn a_sandbox_refund_is_a_refund_event_and_its_retry_refunds_nothing_more() {
     let s = ready(stripe().create_session(&local, &stripe_keys(), &request("card", SurfaceKind::Page, false))).expect("a session");
     local.submit(&hosted(&s), &card("4242424242424242"));
     local.due();
-    let read = ready(stripe().fetch(&local, &stripe_keys(), &s.session_id)).expect("the session read back");
+    let read = ready(stripe().fetch(&local, &stripe_keys(), &s.session_id, T)).expect("the session read back");
     let pi = read.payment.expect("its PaymentIntent");
     let c = Checkout {
         provider_ref: REF.into(),
         ..Checkout::default()
     };
-    ready(stripe().refund(&local, &stripe_keys(), &c, &pi, 1000)).expect("refunded");
+    ready(stripe().refund(&local, &stripe_keys(), &c, &pi, 1000, T)).expect("refunded");
     let r = received(&stripe(), &stripe_keys(), &local.due(), T);
     let refund = r.iter().find(|(k, _)| k == "refund.created").expect("refund.created");
     assert_eq!(refund.1, Some(OutcomeKind::Reversal(Reversal::Refund)));
-    ready(stripe().refund(&local, &stripe_keys(), &c, &pi, 1000)).expect("the same refund");
+    ready(stripe().refund(&local, &stripe_keys(), &c, &pi, 1000, T)).expect("the same refund");
     assert!(local.due().is_empty(), "no second refund");
 }
 

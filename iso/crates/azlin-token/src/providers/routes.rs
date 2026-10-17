@@ -15,8 +15,8 @@ use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt};
 use serde_json::{json, Value};
 
 use super::{
-    offers, ordered, AdapterError, Amount, Checkout, MethodOffer, OfferCtx, Outcome, OutcomeKind, Provider,
-    SessionRequest, SurfaceKind, WebhookError,
+    offers, ordered, AdapterError, Amount, Checkout, MethodOffer, OfferCtx, Outcome, OutcomeKind, Payer, PayerError,
+    Provider, SessionRequest, SurfaceKind, WebhookError,
 };
 use crate::{db_err, log_err, payments, ApiResult, Request, Response, Service};
 
@@ -247,6 +247,34 @@ pub(crate) struct Choice {
     pub ladder_method: &'static str,
     pub surface: SurfaceKind,
     pub recurring: bool,
+    /// The payer's declared country, the session's.
+    pub country: String,
+    /// The payer's identity, only for a method whose provider wants it in our request: handed to
+    /// the adapter for the session and dropped with the checkout's request.
+    pub payer: Option<Payer>,
+}
+
+/// A `payer` in a checkout whose method takes none (the dev page, cash by post): refused, so an
+/// anonymous method stays anonymous.
+fn refuse_payer(body: &Value) -> Result<(), Response> {
+    payer_of(body, &[]).map(|_| ())
+}
+
+/// The checkout body's `payer` for a method whose provider wants `wanted`: the answer names the
+/// fields and never a value.
+fn payer_of(body: &Value, wanted: &[&str]) -> Result<Option<Payer>, Response> {
+    let list = |fields: &[String]| fields.join(", ");
+    Payer::of_body(body, wanted).map_err(|e| match e {
+        PayerError::Required(f) => {
+            let why = format!("this way to pay needs the payer's {}, sent once to the provider and kept nowhere", list(&f));
+            Response::error(400, "payer_required", why)
+        }
+        PayerError::Unexpected(f) => {
+            let why = format!("this way to pay takes no {}: the provider asks on its own page, or nobody does", list(&f));
+            Response::error(400, "payer_unexpected", why)
+        }
+        PayerError::Invalid(f) => Response::error(400, "payer_invalid", format!("not a valid {}", list(&f))),
+    })
 }
 
 /// The provider part of `POST /v1/checkout`; none for a v1 checkout (no `provider`, or the dev
@@ -254,10 +282,12 @@ pub(crate) struct Choice {
 /// renewal's locked one), `base` the ladder's own.
 pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value, currencies: &[String], base: &str) -> Result<Option<Choice>, Response> {
     let Some(provider) = body.get("provider").and_then(Value::as_str) else {
+        refuse_payer(body)?;
         return Ok(None);
     };
     // the dev provider pays on the v1 page; cash by post is Azlin's own, on paper
     if provider == "fake" || provider == crate::cash::METHOD {
+        refuse_payer(body)?;
         return Ok(None);
     }
     let p = svc
@@ -280,6 +310,7 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value, currencies: &[
     };
     let offered = offered(svc, p, wanted, &ctx)
         .ok_or_else(|| Response::error(400, "bad_method", format!("{provider} takes no {wanted} here")))?;
+    let payer = payer_of(body, &offered.identity_in_app)?;
     let ladder_method = super::ladder_method(&svc.providers.registry, &offered.method)
         .ok_or_else(|| Response::error(400, "bad_method", "unknown payment method"))?;
     let surface = match body.get("surface").and_then(Value::as_str) {
@@ -304,6 +335,8 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value, currencies: &[
         ladder_method,
         surface,
         recurring,
+        country,
+        payer,
     }))
 }
 
@@ -327,7 +360,17 @@ fn description(tier: &str, months: i64, recurring: bool) -> String {
 }
 
 /// The session request of a stored checkout on `surface`.
-fn session_request<'a>(c: &'a Stored, offer: &'a MethodOffer, provider_ref: &'a str, desc: &'a str, surface: SurfaceKind, success: &'a str, cancel: &'a str, now: i64) -> SessionRequest<'a> {
+fn session_request<'a>(
+    c: &'a Stored,
+    offer: &'a MethodOffer,
+    provider_ref: &'a str,
+    desc: &'a str,
+    surface: SurfaceKind,
+    success: &'a str,
+    cancel: &'a str,
+    country: &'a str,
+    now: i64,
+) -> SessionRequest<'a> {
     SessionRequest {
         provider_ref,
         method: &offer.method,
@@ -344,6 +387,9 @@ fn session_request<'a>(c: &'a Stored, offer: &'a MethodOffer, provider_ref: &'a 
         expires_at: now + SESSION_SECS,
         locale: None,
         now,
+        country,
+        // the identity went with the first session only: another surface asks the provider's page
+        payer: None,
     }
 }
 
@@ -427,6 +473,8 @@ pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice
         expires_at: now + SESSION_SECS,
         locale: None,
         now,
+        country: &choice.country,
+        payer: choice.payer.as_ref(),
     };
     let made = match http_of(svc) {
         Ok(http) => p.adapter.create_session(http, &p.keys, &req).await.map_err(|e| unavailable(p, "a session was not made", &e)),
@@ -496,7 +544,7 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
     let (success, cancel, _) = svc.providers.returns();
     let desc = description(&c.tier, c.months, c.recurring);
     let view = adapter_view(&c, objects_of(svc, id).await?);
-    let sreq = session_request(&c, &offer, &provider_ref, &desc, kind, &success, &cancel, now);
+    let sreq = session_request(&c, &offer, &provider_ref, &desc, kind, &success, &cancel, &country, now);
     let http = http_of(svc)?;
     let s = match p.adapter.switch_surface(http, &p.keys, &view, &sreq).await {
         Ok(s) => s,
@@ -520,7 +568,7 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
 /// `POST /v1/checkout/{id}/abandon`: the popover closed before paying; the provider session is
 /// expired so a forgotten tab cannot take money later. A session that was paid meanwhile stays
 /// (`pending`, the webhook approves it).
-pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, _now: i64) -> ApiResult {
+pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
     let c = stored(svc, id).await?;
     if c.status != "pending" {
         return Ok(Response::json(200, json!({"checkout_id": id, "status": c.status})));
@@ -531,7 +579,7 @@ pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, _now: i64) -> ApiR
             .get(provider)
             .ok_or_else(|| Response::error(409, "provider_unavailable", "this server no longer offers that provider"))?;
         let http = http_of(svc)?;
-        match p.adapter.expire_session(http, &p.keys, session).await {
+        match p.adapter.expire_session(http, &p.keys, session, now).await {
             Ok(()) => {}
             Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
                 return Ok(Response::json(200, json!({"checkout_id": id, "status": "pending"})));
@@ -564,7 +612,7 @@ pub async fn cancel<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     if !c.recurring_ended {
         let view = adapter_view(&c, objects_of(svc, id).await?);
         let http = http_of(svc)?;
-        if let Err(e) = p.adapter.cancel_recurring(http, &p.keys, &view).await {
+        if let Err(e) = p.adapter.cancel_recurring(http, &p.keys, &view, now).await {
             return Err(unavailable(p, "a plan was not cancelled", &e));
         }
         end_recurring(svc, &c.id, "cancelled by the payer", now).await?;
@@ -700,7 +748,7 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
         if let Some(http) = svc.provider_http.as_deref() {
             let probes: Vec<String> = o.objects.iter().chain(o.key.iter()).take(3).cloned().collect();
             for obj in probes {
-                let Ok(ev) = p.adapter.fetch(http, &p.keys, &obj).await else {
+                let Ok(ev) = p.adapter.fetch(http, &p.keys, &obj, now).await else {
                     continue;
                 };
                 o.provider_ref = o.provider_ref.take().or(ev.provider_ref);
@@ -723,7 +771,7 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
     // the amount the event leaves out (a GoCardless chargeback or refund)
     if o.amount_cents.is_none() {
         if let (Some(obj), Some(http)) = (o.fetch.clone(), svc.provider_http.as_deref()) {
-            match p.adapter.fetch(http, &p.keys, &obj).await {
+            match p.adapter.fetch(http, &p.keys, &obj, now).await {
                 Ok(ev) => o.amount_cents = ev.amount_cents,
                 Err(e) if e.retryable() => return Err(unavailable(p, "an amount was not read", &e)),
                 Err(e) => log_err(&format!("{provider}: an amount was not read: {e}")),
@@ -736,7 +784,7 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
     let money_moved = matches!(o.kind, OutcomeKind::Paid { .. } | OutcomeKind::Settled | OutcomeKind::Reversal(_));
     if foreign && money_moved && o.settled_eur.is_none() {
         if let (Some(obj), Some(http)) = (o.settle.clone(), svc.provider_http.as_deref()) {
-            match p.adapter.fetch(http, &p.keys, &obj).await {
+            match p.adapter.fetch(http, &p.keys, &obj, now).await {
                 Ok(ev) => o.settled_eur = ev.settled_eur,
                 Err(e) if e.retryable() => return Err(unavailable(p, "the euros of a payment were not read", &e)),
                 Err(e) => log_err(&format!("{provider}: the euros of a payment were not read: {e}")),
@@ -943,7 +991,7 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
         let Some(p) = svc.providers.get(provider) else {
             continue;
         };
-        let ev = match p.adapter.fetch(http, &p.keys, session).await {
+        let ev = match p.adapter.fetch(http, &p.keys, session, now).await {
             Ok(ev) => ev,
             Err(e) => {
                 // the code only: a checkout id next to a time would date its payment

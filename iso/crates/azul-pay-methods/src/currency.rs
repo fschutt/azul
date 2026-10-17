@@ -306,6 +306,49 @@ pub fn convert_minor(minor: i64, from: &str, from_per_eur_micro: i64, to: &str, 
     i64::try_from(div_half_away(num, den)?).ok()
 }
 
+/// `minor` units of `currency` as the decimal a provider's API takes (`34290` BRL is `342.90`,
+/// `1100` JPY is `1100`): exact, never through a float.
+pub fn decimal_text(minor: i64, currency: &str) -> String {
+    let places = minor_digits(currency);
+    if places == 0 {
+        return minor.to_string();
+    }
+    let scale = 10_i64.checked_pow(places).unwrap_or(100);
+    let sign = if minor < 0 { "-" } else { "" };
+    let a = minor.unsigned_abs();
+    let s = scale.unsigned_abs();
+    format!("{sign}{}.{:0width$}", a / s, a % s, width = places as usize)
+}
+
+/// A provider's decimal amount (`342.9`, `"996.2143853357243"`) in the minor unit of `currency`,
+/// rounded half away from zero past its decimals; none for anything but a plain decimal.
+pub fn parse_decimal(text: &str, currency: &str) -> Option<i64> {
+    let t = text.trim();
+    let (negative, t) = match t.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, t),
+    };
+    let (whole, fraction) = t.split_once('.').unwrap_or((t, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !digits(whole) || !digits(fraction) || fraction.len() > 18 {
+        return None;
+    }
+    let places = minor_digits(currency) as usize;
+    let scale = 10_i128.checked_pow(u32::try_from(places).ok()?)?;
+    let mut minor = whole.parse::<i128>().ok()?.checked_mul(scale)?;
+    let kept: String = fraction.chars().take(places).collect();
+    let kept = format!("{kept:0<places$}");
+    if places > 0 {
+        minor = minor.checked_add(kept.parse::<i128>().ok()?)?;
+    }
+    // the first digit past the currency's decimals rounds
+    if fraction.chars().nth(places).is_some_and(|d| d >= '5') {
+        minor = minor.checked_add(1)?;
+    }
+    let minor = i64::try_from(minor).ok()?;
+    Some(if negative { -minor } else { minor })
+}
+
 /// `num / den` rounded half away from zero; `den` must be positive.
 fn div_half_away(num: i128, den: i128) -> Option<i128> {
     if den <= 0 {

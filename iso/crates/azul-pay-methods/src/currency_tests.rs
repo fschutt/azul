@@ -291,3 +291,21 @@ fn no_float_touches_money() {
         assert!(!source.contains(word), "currency.rs uses {word}");
     }
 }
+
+#[test]
+fn an_amount_goes_to_a_provider_as_its_exact_decimal_and_comes_back_in_minor_units() {
+    assert_eq!(decimal_text(34_290, "BRL"), "342.90");
+    assert_eq!(decimal_text(5, "EUR"), "0.05");
+    assert_eq!(decimal_text(-1250, "PLN"), "-12.50");
+    assert_eq!(decimal_text(1100, "JPY"), "1100");
+    assert_eq!(decimal_text(1234, "KWD"), "1.234");
+    assert_eq!(parse_decimal("342.9", "BRL"), Some(34_290));
+    assert_eq!(parse_decimal("342.90", "BRL"), Some(34_290));
+    assert_eq!(parse_decimal("1100", "JPY"), Some(1100));
+    assert_eq!(parse_decimal("996.2143853357243", "USD"), Some(99_621), "rounded past the cents");
+    assert_eq!(parse_decimal("0.005", "EUR"), Some(1), "half away from zero");
+    assert_eq!(parse_decimal("-1.255", "EUR"), Some(-126));
+    for bad in ["", "1,50", "1e3", "abc", "1.2.3", "."] {
+        assert_eq!(parse_decimal(bad, "EUR"), None, "{bad:?}");
+    }
+}

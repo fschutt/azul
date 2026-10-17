@@ -393,7 +393,7 @@ impl ProviderAdapter for GoCardless {
         })
     }
 
-    fn expire_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, session_id: &'a str) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn expire_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, session_id: &'a str, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move { self.cancel_billing_request(http, s, session_id).await })
     }
 
@@ -430,7 +430,7 @@ impl ProviderAdapter for GoCardless {
         Ok(Verified { events })
     }
 
-    fn fetch<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, object_id: &'a str) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
+    fn fetch<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, object_id: &'a str, _now: i64) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
         Box::pin(async move {
             let id = clean_id(Some(object_id)).ok_or(AdapterError::Unsupported("not an object id"))?;
             let (path, wrapper) = if id.starts_with("BRQ") {
@@ -510,7 +510,7 @@ impl ProviderAdapter for GoCardless {
         Some(o)
     }
 
-    fn cancel_recurring<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn cancel_recurring<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let sub = c
                 .objects
@@ -528,7 +528,7 @@ impl ProviderAdapter for GoCardless {
         })
     }
 
-    fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let pm = clean_id(Some(payment))
                 .filter(|p| p.starts_with("PM"))

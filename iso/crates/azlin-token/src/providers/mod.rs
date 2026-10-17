@@ -14,6 +14,7 @@
 //! start with a live key in a dev environment, a key in the wrong mode, or a local stand-in on a
 //! public address ([`check_keys`]).
 
+pub mod dlocal;
 pub mod fake;
 pub mod gocardless;
 pub mod offer;
@@ -104,6 +105,12 @@ pub struct Secrets {
     /// comma list); empty: every generally available route the registry has for it. A provider
     /// takes only the methods switched on in its dashboard, so a live account lists them.
     pub methods: Vec<String>,
+    /// The account's login a provider signs with besides its secret (dLocal's `X-Login`,
+    /// `PROVIDER_<ID>_LOGIN`); none for the others.
+    pub login: Option<String>,
+    /// A second API key some providers send with every request (dLocal's `X-Trans-Key`,
+    /// `PROVIDER_<ID>_TRANS_KEY`); secret.
+    pub trans_key: Option<String>,
 }
 
 impl std::fmt::Debug for Secrets {
@@ -118,6 +125,8 @@ impl std::fmt::Debug for Secrets {
             .field("fields_page", &self.fields_page)
             .field("test_clocks", &self.test_clocks)
             .field("methods", &self.methods)
+            .field("login", &self.login.is_some())
+            .field("trans_key", &self.trans_key.is_some())
             .finish()
     }
 }
@@ -177,6 +186,8 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
         let methods = set(&name("METHODS"))
             .map(|v| v.split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect())
             .unwrap_or_default();
+        let login = set(&name("LOGIN"));
+        let trans_key = set(&name("TRANS_KEY"));
         out.push(Secrets {
             id,
             mode,
@@ -187,6 +198,8 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             fields_page,
             test_clocks,
             methods,
+            login,
+            trans_key,
         });
     }
     Ok(out)
@@ -197,23 +210,27 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
 enum Kind {
     Stripe,
     GoCardless,
+    DLocal,
 }
 
 fn kind_of(id: &str) -> Option<Kind> {
     match id {
         "stripe" | "fake-stripe" => Some(Kind::Stripe),
         "gocardless" | "fake-gocardless" => Some(Kind::GoCardless),
+        "dlocal" | "fake-dlocal" => Some(Kind::DLocal),
         _ => None,
     }
 }
 
-/// Whether `key` is a key of `mode` for a provider of `kind`, by its documented prefix.
+/// Whether `key` is a key of `mode` for a provider of `kind`, by its documented prefix. dLocal's
+/// keys have none: its mode is the API it talks to (the sandbox's or the live one).
 fn key_in_mode(kind: Kind, mode: Mode, key: &str) -> bool {
     let prefixes: &[&str] = match (kind, mode) {
         (Kind::Stripe, Mode::Test) => &["sk_test_", "rk_test_"],
         (Kind::Stripe, Mode::Live) => &["sk_live_", "rk_live_"],
         (Kind::GoCardless, Mode::Test) => &["sandbox_"],
         (Kind::GoCardless, Mode::Live) => &["live_"],
+        (Kind::DLocal, _) => return !key.is_empty(),
     };
     prefixes.iter().any(|p| key.starts_with(p))
 }
@@ -260,6 +277,10 @@ pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
             if !k.public.as_deref().is_some_and(|p| p.starts_with(&want)) {
                 return Err(format!("{id}: the publishable key ({want}...) is not set"));
             }
+        }
+        if kind == Kind::DLocal && (k.login.is_none() || k.trans_key.is_none()) {
+            let name = env_name(id);
+            return Err(format!("{id}: dLocal signs with its login and trans key (PROVIDER_{name}_LOGIN, PROVIDER_{name}_TRANS_KEY)"));
         }
         if k.webhook_secrets.len() > 2 {
             return Err(format!("{id}: at most two webhook secrets (the old and the new one)"));
@@ -390,7 +411,116 @@ pub struct Session {
     pub objects: Vec<String>,
 }
 
-/// What a session is created for. Nothing in it names the checkout or the payer.
+/// The payer's identity a provider's API wants in our request (the route's `request_data`): the
+/// app asks for exactly these, the checkout hands them to the adapter for that one request, and
+/// nothing keeps them. Its `Debug` shows which fields are set, never a value.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Payer {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub national_id: Option<String>,
+    pub tax_id: Option<String>,
+    pub phone: Option<String>,
+}
+
+impl std::fmt::Debug for Payer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Payer")
+            .field("name", &self.name.is_some())
+            .field("email", &self.email.is_some())
+            .field("national_id", &self.national_id.is_some())
+            .field("tax_id", &self.tax_id.is_some())
+            .field("phone", &self.phone.is_some())
+            .finish()
+    }
+}
+
+impl Payer {
+    /// The field of `name` (`name`, `email`, `national_id`, `tax_id`, `phone`).
+    fn slot(&mut self, name: &str) -> Option<&mut Option<String>> {
+        Some(match name {
+            "name" => &mut self.name,
+            "email" => &mut self.email,
+            "national_id" => &mut self.national_id,
+            "tax_id" => &mut self.tax_id,
+            "phone" => &mut self.phone,
+            _ => return None,
+        })
+    }
+
+    /// Whether `value` can be the field `name`: a provider refuses less, but nothing longer or
+    /// stranger is passed on.
+    fn valid(name: &str, value: &str) -> bool {
+        let n = value.chars().count();
+        let printable = value.chars().all(|c| !c.is_control());
+        match name {
+            "name" => (1..=100).contains(&n) && printable,
+            "email" => {
+                let parts = value.split_once('@');
+                n <= 254
+                    && value.matches('@').count() == 1
+                    && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+                    && parts.is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.'))
+            }
+            "national_id" | "tax_id" => {
+                (1..=30).contains(&n) && value.chars().all(|c| c.is_ascii_alphanumeric() || " .-/".contains(c))
+            }
+            "phone" => (4..=20).contains(&n) && value.chars().all(|c| c.is_ascii_digit() || " +-()".contains(c)),
+            _ => false,
+        }
+    }
+
+    /// The `payer` of a checkout body for a method whose provider wants `wanted` in our request:
+    /// exactly those fields, each well formed; none when it wants nothing. The errors name the
+    /// fields, never a value.
+    pub fn of_body(body: &Value, wanted: &[&str]) -> Result<Option<Payer>, PayerError> {
+        let given = match body.get("payer") {
+            None | Some(Value::Null) => serde_json::Map::new(),
+            Some(Value::Object(m)) => m.clone(),
+            Some(_) => return Err(PayerError::Invalid(vec!["payer".into()])),
+        };
+        let unexpected: Vec<String> = given.keys().filter(|k| !wanted.contains(&k.as_str())).cloned().collect();
+        if !unexpected.is_empty() {
+            return Err(PayerError::Unexpected(unexpected));
+        }
+        let text = |k: &str| given.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+        let missing: Vec<String> = wanted.iter().copied().filter(|w| text(*w).is_none()).map(String::from).collect();
+        if !missing.is_empty() {
+            return Err(PayerError::Required(missing));
+        }
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        let mut p = Payer::default();
+        let mut invalid = Vec::new();
+        for &w in wanted {
+            let v = text(w).unwrap_or_default();
+            match p.slot(w) {
+                Some(slot) if Payer::valid(w, v) => *slot = Some(v.to_string()),
+                _ => invalid.push(w.to_string()),
+            }
+        }
+        if invalid.is_empty() {
+            Ok(Some(p))
+        } else {
+            Err(PayerError::Invalid(invalid))
+        }
+    }
+}
+
+/// Why a checkout's `payer` was refused: the fields, never their values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PayerError {
+    /// The method's provider wants these and they were not given.
+    Required(Vec<String>),
+    /// Given, but the method's provider does not want them: never passed on.
+    Unexpected(Vec<String>),
+    /// Given, but not what such a field can be.
+    Invalid(Vec<String>),
+}
+
+/// What a session is created for. Nothing in it names the checkout; the payer only where the
+/// provider's API wants it ([`Payer`]).
 #[derive(Debug, Clone)]
 pub struct SessionRequest<'a> {
     /// The checkout's opaque reference (`pr_<base32>`): the provider's metadata and the root of
@@ -420,6 +550,11 @@ pub struct SessionRequest<'a> {
     /// The page's language (`de`), when the app said.
     pub locale: Option<&'a str>,
     pub now: i64,
+    /// The payer's declared country, two letters: the payment's country for a provider that asks
+    /// (dLocal, EBANX).
+    pub country: &'a str,
+    /// The payer's identity, only for a route whose provider wants it in our request.
+    pub payer: Option<&'a Payer>,
 }
 
 /// What an adapter knows of a stored checkout: never its id.
@@ -759,6 +894,11 @@ pub trait ProviderAdapter: Shared {
     fn can_show(&self, surface: SurfaceKind) -> bool {
         matches!(surface, SurfaceKind::Page | SurfaceKind::Browser)
     }
+    /// Whether the adapter charges later periods of a monthly plan by itself (a subscription, a
+    /// mandate): one that does not is offered for prepaid periods only.
+    fn recurs(&self) -> bool {
+        true
+    }
     /// One provider session for one checkout, created once per `provider_ref` (the provider's
     /// idempotency key).
     fn create_session<'a>(
@@ -776,12 +916,14 @@ pub trait ProviderAdapter: Shared {
         c: &'a Checkout,
         req: &'a SessionRequest<'a>,
     ) -> BoxFut<'a, Result<Session, AdapterError>>;
-    /// Ends a session nobody may pay any more (the popover closed before paying).
+    /// Ends a session nobody may pay any more (the popover closed before paying). `now` is the
+    /// host's clock, for a provider whose requests are signed with the time.
     fn expire_session<'a>(
         &'a self,
         http: &'a dyn Http,
         s: &'a Secrets,
         session_id: &'a str,
+        now: i64,
     ) -> BoxFut<'a, Result<(), AdapterError>>;
     /// The provider's own webhook scheme.
     fn verify_webhook(&self, req: &Request, s: &Secrets, now: i64) -> Result<Verified, WebhookError>;
@@ -796,6 +938,7 @@ pub trait ProviderAdapter: Shared {
         http: &'a dyn Http,
         s: &'a Secrets,
         object_id: &'a str,
+        now: i64,
     ) -> BoxFut<'a, Result<ProviderEvent, AdapterError>>;
     /// A provider event's meaning; none for an event that changes nothing.
     fn map(&self, ev: &ProviderEvent) -> Option<Outcome>;
@@ -805,6 +948,7 @@ pub trait ProviderAdapter: Shared {
         http: &'a dyn Http,
         s: &'a Secrets,
         c: &'a Checkout,
+        now: i64,
     ) -> BoxFut<'a, Result<(), AdapterError>>;
     /// Refunds `cents` of the provider's `payment` (the operator's decision).
     fn refund<'a>(
@@ -814,6 +958,7 @@ pub trait ProviderAdapter: Shared {
         c: &'a Checkout,
         payment: &'a str,
         cents: i64,
+        now: i64,
     ) -> BoxFut<'a, Result<(), AdapterError>>;
 }
 
@@ -931,6 +1076,17 @@ fn adapter_for(k: &Secrets) -> Result<Box<dyn ProviderAdapter>, String> {
             let api = api.ok_or("fake-gocardless: no API address")?;
             Ok(Box::new(gocardless::GoCardless::new("fake-gocardless", api)))
         }
+        "dlocal" => {
+            let own = match k.mode {
+                Mode::Test => dlocal::SANDBOX_API,
+                Mode::Live => dlocal::LIVE_API,
+            };
+            Ok(Box::new(dlocal::DLocal::new("dlocal", api.unwrap_or(own))))
+        }
+        "fake-dlocal" => {
+            let api = api.ok_or("fake-dlocal: no API address")?;
+            Ok(Box::new(dlocal::DLocal::new("fake-dlocal", api)))
+        }
         other => Err(format!("{other}: no adapter for this provider")),
     }
 }
@@ -1022,6 +1178,38 @@ pub fn clean_country(v: Option<&str>) -> Option<[u8; 2]> {
             Some([a.to_ascii_uppercase(), c.to_ascii_uppercase()])
         }
         _ => None,
+    }
+}
+
+/// A JSON object written field by field, so an amount goes in as the exact decimal it is
+/// (`raw`), never through a float; strings are escaped by serde_json.
+pub(crate) struct JsonObject(String);
+
+impl JsonObject {
+    pub fn new() -> JsonObject {
+        JsonObject(String::from("{"))
+    }
+
+    /// `key` with `raw` JSON as its value (a number's text, a nested object).
+    pub fn raw(mut self, key: &str, raw: &str) -> JsonObject {
+        if self.0.len() > 1 {
+            self.0.push(',');
+        }
+        self.0.push_str(&serde_json::to_string(key).unwrap_or_default());
+        self.0.push(':');
+        self.0.push_str(raw);
+        self
+    }
+
+    /// `key` with the string `value`.
+    pub fn str(self, key: &str, value: &str) -> JsonObject {
+        let v = serde_json::to_string(value).unwrap_or_default();
+        self.raw(key, &v)
+    }
+
+    pub fn end(mut self) -> String {
+        self.0.push('}');
+        self.0
     }
 }
 

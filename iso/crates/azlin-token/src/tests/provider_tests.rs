@@ -105,6 +105,8 @@ fn stripe_keys() -> Secrets {
         api_base: None,
         fields_page: None,
         test_clocks: false,
+        login: None,
+        trans_key: None,
         methods: vec![],
     }
 }
@@ -119,6 +121,8 @@ fn gocardless_keys() -> Secrets {
         api_base: None,
         fields_page: None,
         test_clocks: false,
+        login: None,
+        trans_key: None,
         methods: vec![],
     }
 }
@@ -162,6 +166,8 @@ fn session_request(method: &'static str, surface: SurfaceKind, recurring: bool) 
         cancel_url: "https://pay.azlin.io/return/cancel",
         expires_at: T + 3600,
         locale: None,
+        country: "DE",
+        payer: None,
         now: T,
     }
 }
@@ -724,8 +730,8 @@ fn stripe_refunds_name_the_payment_intent_and_cancelling_deletes_the_subscriptio
         objects: vec!["pi_3Q1".into(), "sub_1".into()],
         recurring: true,
     };
-    ready(stripe().refund(&http, &stripe_keys(), &c, "pi_3Q1", 1000)).expect("refunded");
-    ready(stripe().cancel_recurring(&http, &stripe_keys(), &c)).expect("cancelled");
+    ready(stripe().refund(&http, &stripe_keys(), &c, "pi_3Q1", 1000, T)).expect("refunded");
+    ready(stripe().cancel_recurring(&http, &stripe_keys(), &c, T)).expect("cancelled");
     let sent = http.seen();
     assert_eq!(sent[0].url, "https://api.stripe.com/v1/refunds");
     let f = sent[0].form();
@@ -820,8 +826,8 @@ fn gocardless_refunds_confirm_their_total_and_cancelling_ends_the_subscription()
         objects: vec!["BRQ1".into(), "MD1".into(), "SB1".into(), "PM1".into()],
         recurring: true,
     };
-    ready(gc().refund(&http, &gocardless_keys(), &c, "PM1", 4990)).expect("refunded");
-    ready(gc().cancel_recurring(&http, &gocardless_keys(), &c)).expect("cancelled");
+    ready(gc().refund(&http, &gocardless_keys(), &c, "PM1", 4990, T)).expect("refunded");
+    ready(gc().cancel_recurring(&http, &gocardless_keys(), &c, T)).expect("cancelled");
     let sent = http.seen();
     assert_eq!(sent[0].url, "https://api-sandbox.gocardless.com/refunds");
     let r = &sent[0].json()["refunds"];

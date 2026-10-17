@@ -215,7 +215,8 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 i += 1;
             }
             flag @ ("--provider-secret" | "--provider-webhook-secret" | "--provider-public"
-            | "--provider-api" | "--provider-fields-page" | "--provider-methods") => {
+            | "--provider-api" | "--provider-fields-page" | "--provider-methods" | "--provider-login"
+            | "--provider-trans-key") => {
                 let v = next()?;
                 let (id, value) = v
                     .split_once('=')
@@ -227,6 +228,9 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                     "--provider-api" => ("API", false),
                     // the methods switched on at the provider, a comma list (stripe=card,ideal,blik)
                     "--provider-methods" => ("METHODS", false),
+                    // dLocal signs with its login and sends a second key with every request
+                    "--provider-login" => ("LOGIN", false),
+                    "--provider-trans-key" => ("TRANS_KEY", true),
                     _ => ("FIELDS_PAGE", false),
                 };
                 // a secret may be a file, as the other secret switches take it

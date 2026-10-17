@@ -108,7 +108,9 @@ fn method_offer(
     }
     let ladder = ladder_method(registry, &method.id)?;
     let tier_takes = ctx.ladder_methods.is_empty() || ctx.ladder_methods.iter().any(|m| m == ladder);
-    if !tier_takes || !months_allowed(ladder, ctx.months) || (ctx.recurring && !route.recurs()) {
+    // a monthly plan needs a route that recurs and an adapter that charges the later months
+    let recurs = route.recurs() && p.adapter.recurs();
+    if !tier_takes || !months_allowed(ladder, ctx.months) || (ctx.recurring && !recurs) {
         return None;
     }
     let (currency, converted) = charge_in(route, ctx)?;
