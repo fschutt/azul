@@ -910,7 +910,7 @@ impl<H: HttpPost> Service<H> {
         }
         let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
-            ("GET", ["v1", "tiers"]) => Ok(tiers::answer(self, now).await),
+            ("GET", ["v1", "tiers"]) => tiers::answer(self, &req, now).await,
             ("GET", ["health"]) | ("GET", ["v1", "health"]) => {
                 Ok(Response::text(200, "ok\n", "text/plain"))
             }

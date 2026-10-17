@@ -135,6 +135,10 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         }
     };
     let country = upper("country", "DE");
+    // a country Azlin does not sell to is said before anything is ordered
+    if let Some(c) = azlin_tax::Country::parse(&country) {
+        crate::tax::refuse_country(&svc.db, c).await?;
+    }
     let asked = Some(upper("currency", "")).filter(|c| c.len() == 3);
     let recurring = req
         .query_param("recurring")

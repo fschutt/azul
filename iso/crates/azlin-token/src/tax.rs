@@ -316,21 +316,35 @@ pub async fn provisional<H: HttpPost>(
     let registered = registrations(db).await.map_err(db_err)?;
     let entry = booking::book_sale_with(&input, &ctx, &registered);
     if matches!(entry.scheme, Scheme::NonEu | Scheme::Registered) {
-        let key = format!("{POLICY_PREFIX}{}", entry.country);
-        let set = setting(db, &key).await.map_err(db_err)?;
-        if policy_from(set.as_deref(), entry.country) == Policy::Block {
-            let why = if azlin_tax::jurisdictions::sanctioned(entry.country.as_str()) {
-                format!(
-                    "Azlin Storage cannot be sold to {} (EU sanctions)",
-                    entry.country
-                )
-            } else {
-                format!("Azlin Storage is not sold to {} yet", entry.country)
-            };
-            return Err(Response::error(403, "blocked_country", why));
-        }
+        refuse_country(db, entry.country).await?;
     }
     Ok(Provisional { evidence, entry })
+}
+
+/// 403 `blocked_country` for a country Azlin does not sell to (TAX-PLAN.md §8): sanctions,
+/// whatever the operator set, and a country outside the EU VAT area the operator blocked. The
+/// checkout reads it from the resolved evidence; the tiers and the options from the declared
+/// country, so the app can say so before anything is ordered.
+pub async fn refuse_country<H: HttpPost>(db: &Client<H>, country: Country) -> Result<(), Response> {
+    let sanctioned = azlin_tax::jurisdictions::sanctioned(country.as_str());
+    let outside = azlin_tax::country::vat_area(country) == azlin_tax::country::VatArea::Outside;
+    if !sanctioned && !outside {
+        return Ok(());
+    }
+    let set = if sanctioned {
+        None
+    } else {
+        setting(db, &format!("{POLICY_PREFIX}{country}")).await.map_err(db_err)?
+    };
+    if policy_from(set.as_deref(), country) != Policy::Block {
+        return Ok(());
+    }
+    let why = if sanctioned {
+        format!("Azlin Storage cannot be sold to {country} (EU sanctions)")
+    } else {
+        format!("Azlin Storage is not sold to {country} yet")
+    };
+    Err(Response::error(403, "blocked_country", why))
 }
 
 /// `POST /v1/checkout`, after the checkout is stored: its evidence rows, and its provisional
