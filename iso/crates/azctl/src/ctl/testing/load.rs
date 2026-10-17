@@ -74,14 +74,15 @@ pub struct Ledger {
 
 /// The operation a worker's dice `roll` (0..100) turns into, by the bands of `worker`: below 40
 /// a PUT, 40..60 a GET of its own keys, 60..70 a LIST, 70..80 a DELETE, then CAS and multipart.
-/// Past the write budget a PUT turns into a read; a worker without keys of its own puts one.
+/// Past the write budget a PUT turns into a read of its own keys, or into a LIST once its deletes
+/// left it none; within the budget a worker without keys puts one, so its reads have something
+/// to read.
 fn op_roll(roll: u64, budget_left: bool, have_keys: bool) -> u64 {
-    if !have_keys {
-        0
-    } else if roll < 40 && !budget_left {
-        40 + roll
-    } else {
-        roll
+    match (budget_left, have_keys) {
+        (true, false) => roll % 40,
+        (false, false) => 60 + roll % 10,
+        (false, true) if roll < 40 => 40 + roll,
+        _ => roll,
     }
 }
 
@@ -552,7 +553,10 @@ mod op_tests {
             assert!(op_roll(roll, false, true) >= 40, "roll {roll} with keys");
             let r = op_roll(roll, false, false);
             assert!((60..70).contains(&r), "roll {roll} without keys: {r}");
-            assert!(op_roll(roll, true, false) < 40, "roll {roll}: within the budget it puts");
+            assert!(
+                op_roll(roll, true, false) < 40,
+                "roll {roll}: within the budget it puts"
+            );
         }
     }
 }
