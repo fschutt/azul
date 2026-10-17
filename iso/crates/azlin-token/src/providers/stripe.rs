@@ -248,6 +248,8 @@ struct PaymentRef {
 struct PaymentError {
     code: Option<String>,
     decline_code: Option<String>,
+    /// Stripe's sentence for the payer ("Your card has insufficient funds.").
+    message: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -340,6 +342,7 @@ fn event_of(id: &str, created: i64, kind: &str, o: &Object) -> ProviderEvent {
         currency,
         settled_eur,
         reason,
+        reason_text: super::decline_text(o.last_payment_error.as_ref().and_then(|e| e.message.as_deref())),
         country,
         unpaid: object == "checkout.session" && o.payment_status.as_deref() == Some("unpaid"),
     }

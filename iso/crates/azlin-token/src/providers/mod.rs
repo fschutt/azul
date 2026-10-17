@@ -734,8 +734,11 @@ pub struct ProviderEvent {
     /// transaction, GoCardless's payout exchange): the books' euros of a payment in another
     /// currency. A provider's estimate never counts.
     pub settled_eur: Option<i64>,
-    /// A decline code or reason code (`insufficient_funds`, `AM04`): never the provider's text.
+    /// A decline code or reason code (`insufficient_funds`, `AM04`).
     pub reason: Option<String>,
+    /// The provider's sentence about it where it is a fixed one that names nobody
+    /// ([`decline_text`]): Stripe's and dLocal's; none from GoCardless.
+    pub reason_text: Option<String>,
     /// The payment instrument's country: VAT evidence, nothing more.
     pub country: Option<[u8; 2]>,
     /// The provider says the money is not there yet (Stripe's `payment_status: unpaid` on a
@@ -789,10 +792,51 @@ impl Decline {
         }
     }
 
-    /// The shared word for a provider's code.
-    pub fn of(_code: &str) -> Decline {
-        Decline::Other
+    /// The shared word for a provider's code: Stripe's decline and error codes
+    /// (https://docs.stripe.com/declines/codes), GoCardless's causes and the SEPA reason codes
+    /// it passes on (https://developer.gocardless.com/api-reference/#events-reason-codes), dLocal's
+    /// payment status codes (https://docs.dlocal.com/reference/payment-status-codes); the sets do
+    /// not overlap in meaning, so one table serves every adapter.
+    pub fn of(code: &str) -> Decline {
+        match code.trim() {
+            "insufficient_funds" | "AM04" | "302" | "319" => Decline::InsufficientFunds,
+            "expired_card" | "309" => Decline::ExpiredCard,
+            "incorrect_cvc" | "invalid_cvc" | "incorrect_number" | "invalid_number" | "invalid_expiry_month"
+            | "invalid_expiry_year" | "incorrect_zip" | "invalid_bank_details" | "AC01" | "314" | "315" | "324" => {
+                Decline::IncorrectDetails
+            }
+            "authentication_required" | "payment_intent_authentication_failure" | "authentication_not_handled" | "320"
+            | "330" | "341" => Decline::AuthenticationFailed,
+            "lost_card" | "stolen_card" | "fraudulent" | "pickup_card" | "merchant_blacklist" | "303" | "304" | "310"
+            | "311" | "313" | "317" => Decline::Suspected,
+            "card_velocity_exceeded" | "withdrawal_count_limit_exceeded" | "305" | "325" | "344" => Decline::LimitExceeded,
+            "processing_error" | "try_again_later" | "issuer_not_available" | "reenter_transaction" | "321" | "327"
+            | "102" | "800" => Decline::TryAgain,
+            "bank_account_closed" | "bank_account_transferred" | "account_closed" | "AC04" | "AC06" | "MD07" | "308"
+            | "326" => Decline::AccountClosed,
+            "refer_to_payer" | "mandate_cancelled" | "mandate_expired" | "authorisation_disputed" | "MS02" | "MS03"
+            | "MD01" | "MD06" | "AG01" | "SL01" | "RR04" | "301" | "306" | "312" => Decline::BankRefused,
+            "cancelled" | "customer_cancelled" | "331" | "340" => Decline::Cancelled,
+            "generic_decline" | "card_declined" | "do_not_honor" | "not_permitted" | "transaction_not_allowed"
+            | "card_not_supported" | "payment_method_provider_decline" | "300" => Decline::CardDeclined,
+            _ => Decline::Other,
+        }
     }
+}
+
+/// A provider's sentence about a decline, kept only when it cannot name anybody: printable ASCII,
+/// no `@`, no run of four digits (a card's or an account's), at most 160 characters. Providers
+/// whose sentences may name the payer (GoCardless's descriptions) never hand one in.
+pub fn decline_text(text: Option<&str>) -> Option<String> {
+    let t = text?.trim();
+    let mut digits = 0;
+    for b in t.bytes() {
+        digits = if b.is_ascii_digit() { digits + 1 } else { 0 };
+        if digits >= 4 || b == b'@' || !(b == b' ' || b.is_ascii_graphic()) {
+            return None;
+        }
+    }
+    (!t.is_empty()).then(|| t.chars().take(160).collect())
 }
 
 /// What a recorded payment was reversed by (`payment_events.kind`).
@@ -867,6 +911,8 @@ pub struct Outcome {
     pub country: Option<[u8; 2]>,
     /// An object to read before the outcome is recorded (its amount is not in the event).
     pub fetch: Option<String>,
+    /// The provider's sentence about a failure or a decline ([`ProviderEvent::reason_text`]).
+    pub reason_text: Option<String>,
 }
 
 impl Outcome {
@@ -886,6 +932,7 @@ impl Outcome {
             mandate_ref: ev.mandate.clone(),
             country: ev.country,
             fetch: None,
+            reason_text: ev.reason_text.clone(),
         }
     }
 }

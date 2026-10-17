@@ -771,7 +771,7 @@ pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
 
 /// Adds a `checkouts` column `schema apply` has not added yet (a Worker on an older database):
 /// `column` is its name and type (`renews text`).
-async fn add_checkouts_column<H: HttpPost>(svc: &Service<H>, column: &str) -> Result<(), Response> {
+pub(crate) async fn add_checkouts_column<H: HttpPost>(svc: &Service<H>, column: &str) -> Result<(), Response> {
     let add = format!("alter table checkouts add column {column}");
     match svc.db.execute(&add, vec![]).await {
         Ok(_) => Ok(()),
@@ -1057,6 +1057,17 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         out["settles"] = json!(if days { "days" } else { "instant" });
         out["months_paid"] = json!(paid);
         out["recurring"] = json!(row.i64("recurring") == 1 && row.opt_i64("recurring_ended").is_none());
+        // why the last attempt failed, while the payer may still try again (or it closed the
+        // checkout); a database without the columns has none to say
+        if status == "pending" || status == "declined" {
+            let sql = "select decline_reason, decline_code, decline_text from checkouts where id = ?";
+            if let Ok(found) = svc.db.query(sql, args![id]).await {
+                if let Some(d) = found.first().filter(|d| d.opt_str("decline_reason").is_some()) {
+                    out["decline"] = json!({"reason": d.opt_str("decline_reason"), "code": d.opt_str("decline_code"),
+                                            "text": d.opt_str("decline_text")});
+                }
+            }
+        }
     }
     // still waiting: the code and the address again (an app that lost its PDF prints it anew)
     if is_cash && status == cash::AWAITING {

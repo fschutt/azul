@@ -71,6 +71,8 @@ struct Object {
     id: Option<String>,
     status: Option<String>,
     status_code: Option<Value>,
+    /// dLocal's fixed sentence for the status code ("Insufficient amount.").
+    status_detail: Option<String>,
     amount: Option<Value>,
     currency: Option<String>,
     order_id: Option<String>,
@@ -120,6 +122,7 @@ fn event_of(o: &Object, created_at: i64, prefix: &str) -> Result<ProviderEvent, 
         currency: clean_currency(o.currency.as_deref()),
         settled_eur: None,
         reason: o.reason(),
+        reason_text: super::decline_text(o.status_detail.as_deref()),
         country: None,
         unpaid: false,
     })

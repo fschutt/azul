@@ -80,6 +80,7 @@ impl ProviderAdapter for Fake {
                 currency: None,
                 settled_eur: None,
                 reason: None,
+                reason_text: None,
                 country: None,
                 unpaid: false,
             }],

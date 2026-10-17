@@ -180,6 +180,8 @@ fn event_of(id: &str, created_at: i64, resource: &str, action: &str, l: &Links, 
         currency: money.currency,
         settled_eur: money.settled_eur,
         reason,
+        // GoCardless's descriptions may name the payer: none is read
+        reason_text: None,
         country: None,
         unpaid: false,
     }

@@ -121,6 +121,7 @@ impl Payment {
             currency: clean_currency(self.currency_ext.as_deref()),
             settled_eur: None,
             reason: None,
+            reason_text: None,
             country: None,
             unpaid: false,
         })

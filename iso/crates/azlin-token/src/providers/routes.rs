@@ -41,6 +41,7 @@ const LINK: &str = "insert or ignore into provider_objects(provider, object_id, 
 const OBJECTS_OF: &str = "select object_id from provider_objects where checkout_id = ? limit 64";
 const PERIOD_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = 'paid' and provider_ref = ? limit 1";
 const REVERSAL_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = ? and provider_ref = ? limit 1";
+const DECLINE_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = 'declined' and provider_ref = ? limit 1";
 
 /// A stored provider checkout, as the routes need it.
 #[derive(Debug, Clone)]
@@ -864,7 +865,9 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
         },
         OutcomeKind::Failed { reason } => {
             if c.status != "approved" {
-                // the session stays open: the payer may try another card
+                // the session stays open: the payer may try another card, and the poll says why
+                // this one failed
+                keep_decline(svc, &c, reason, o.reason_text.as_deref(), o.key.as_deref(), None, now).await?;
                 return Ok("open");
             }
             let key = o.key.clone();
@@ -884,11 +887,8 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             if c.status != "pending" {
                 return Ok("closed");
             }
-            let stmts = [
-                Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![c.id.clone()]),
-                azlin_proto::stmts::payment_without_money(day, &c.id, "declined", reason),
-            ];
-            svc.db.transaction(&stmts).await.map_err(db_err)?;
+            let closed = Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![c.id.clone()]);
+            keep_decline(svc, &c, reason, o.reason_text.as_deref(), o.key.as_deref(), Some(closed), now).await?;
             Ok("declined")
         }
         OutcomeKind::Expired => {
@@ -904,6 +904,51 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             Ok("recurring ended")
         }
         OutcomeKind::Linked => Ok("linked"),
+    }
+}
+
+/// Keeps why an attempt at `c` failed: the checkout's latest decline in shared words with the
+/// provider's code and sentence (the poll and AzCtl say it) and a `declined` payment event, once
+/// per attempt (`attempt`, the provider's id of it); `then` changes the checkout in the same
+/// transaction (closing it).
+async fn keep_decline<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+    code: &str,
+    text: Option<&str>,
+    attempt: Option<&str>,
+    then: Option<Stmt>,
+    now: i64,
+) -> Result<(), Response> {
+    if let Some(a) = attempt {
+        if recorded(svc, DECLINE_SEEN, args![c.id.clone(), a]).await? {
+            return Ok(());
+        }
+    }
+    let word = super::Decline::of(code).name();
+    let said = match text {
+        Some(t) => format!("{word} ({code}): {t}"),
+        None => format!("{word} ({code})"),
+    };
+    let day = azlin_proto::time::day_start(now);
+    let mut stmts = vec![
+        Stmt::new(
+            "update checkouts set decline_reason = ?, decline_code = ?, decline_text = ? where id = ?",
+            args![word, code, text.map(String::from), c.id.clone()],
+        ),
+        azlin_proto::stmts::payment_declined(day, &c.id, &said, attempt),
+    ];
+    stmts.extend(then);
+    match svc.db.transaction(&stmts).await {
+        Ok(_) => Ok(()),
+        // a database `schema apply` has not given the decline columns yet
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => {
+            for column in ["decline_reason text", "decline_code text", "decline_text text"] {
+                payments::add_checkouts_column(svc, column).await?;
+            }
+            svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
+        }
+        Err(e) => Err(db_err(e)),
     }
 }
 
