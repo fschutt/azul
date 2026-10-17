@@ -485,7 +485,7 @@ pub struct PgHealth {
     pub in_flight: u64,
     /// The newest map epoch under which every group this node acts for was whole and in place
     /// (none before the first settled pass): `azctl map apply` counts the epochs above it as
-    /// unsettled. Absent from older nodes' reports. Not recorded yet.
+    /// unsettled. Absent from older nodes' reports.
     #[serde(default)]
     pub settled_epoch: Option<u64>,
 }

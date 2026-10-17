@@ -184,6 +184,9 @@ pub struct PgEngine {
     /// The failed disks the passes and the scrub leave out, as last said
     /// ([`PgEngine::serving_disks`]), so each change is said once.
     left_out: Mutex<BTreeSet<DiskId>>,
+    /// The newest map epoch under which a pass found every group whole and in place; none
+    /// before. The report carries it: `azctl map apply` counts the epochs above it as unsettled.
+    settled_epoch: Mutex<Option<u64>>,
 }
 
 impl PgEngine {
@@ -220,6 +223,7 @@ impl PgEngine {
             state_file,
             drain_advised: Mutex::new(BTreeSet::new()),
             left_out: Mutex::new(BTreeSet::new()),
+            settled_epoch: Mutex::new(None),
         }
     }
 
@@ -655,6 +659,7 @@ impl PgEngine {
         let settled = tasks.is_empty();
         if settled {
             self.settled();
+            *self.settled_epoch.lock().unwrap_or_else(|p| p.into_inner()) = Some(view.epoch());
         }
         report.busy =
             !settled && (rebuilt_now > 0 || pushed_now > 0) || self.stop.load(Ordering::Relaxed);
@@ -679,7 +684,7 @@ impl PgEngine {
             settled,
             disks,
             in_flight: counted.in_flight,
-            settled_epoch: None,
+            settled_epoch: *self.settled_epoch.lock().unwrap_or_else(|p| p.into_inner()),
         };
         report.groups = groups;
         report

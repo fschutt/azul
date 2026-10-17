@@ -1042,11 +1042,61 @@ pub async fn publish(ctl: &Ctl, row: &MapRow) -> anyhow::Result<()> {
 }
 
 /// The published epochs not every live node has settled under yet: those above the lowest epoch
-/// the nodes report settled (`settled`: each node's, none for one that never settled). Not
-/// judged yet: none.
+/// the nodes report settled (`settled`: each node's, none for one that never settled). Without a
+/// live node nothing waits.
 pub fn unsettled_epochs(published: &[u64], settled: &[Option<u64>]) -> Vec<u64> {
-    let _ = (published, settled);
-    Vec::new()
+    let Some(lowest) = settled.iter().map(|s| s.unwrap_or(0)).min() else {
+        return Vec::new();
+    };
+    let mut out: Vec<u64> = published.iter().copied().filter(|e| *e > lowest).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// A node counts for the settled epochs while its heartbeat is this fresh: a server that is
+/// gone (a lost datacenter) must not hold every map change back.
+const SETTLED_FRESH_SECS: i64 = 600;
+
+/// The cluster's published epochs above the lowest one its live servers settled under, from the
+/// placement-group engines' reports in their heartbeats (`node_status.pg_health`).
+pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<u64>> {
+    let servers: Vec<i64> = published.servers.iter().map(|s| i64::from(s.id)).collect();
+    let t = now();
+    let rows = ctl
+        .rows(
+            "select node_id, reported_at, pg_health from node_status",
+            vec![],
+        )
+        .await?;
+    let settled: Vec<Option<u64>> = rows
+        .iter()
+        .filter(|r| {
+            r.get("node_id")
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some_and(|id| servers.contains(&id))
+        })
+        .filter(|r| {
+            r.get("reported_at")
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some_and(|at| t.saturating_sub(at) <= SETTLED_FRESH_SECS)
+        })
+        .map(|r| {
+            r.get("pg_health")
+                .and_then(|b| serde_json::from_str::<azlin_proto::pghealth::PgHealth>(b).ok())
+                .and_then(|h| h.settled_epoch)
+        })
+        .collect();
+    let epochs: Vec<u64> = ctl
+        .rows(
+            "select epoch from cluster_maps where cluster = ? order by epoch desc limit 16",
+            args![published.cluster.as_str()],
+        )
+        .await?
+        .iter()
+        .filter_map(|r| r.get("epoch").and_then(|v| v.parse::<u64>().ok()))
+        .collect();
+    Ok(unsettled_epochs(&epochs, &settled))
 }
 
 /// `map apply`: the plan, then (with --yes) the signature and the insert.
@@ -1124,6 +1174,19 @@ pub async fn apply(
             out::REFUSED,
             format!("the draft cannot be applied:\n{}", plan_text(&plan)),
         ));
+    }
+    // no third placement change while two are unsettled: old epochs must never pile up
+    let moves = plan.plan.as_ref().is_some_and(|p| p.moved > 0);
+    if let (true, Some(base)) = (moves, published.as_ref()) {
+        let waiting = unsettled(ctl, base).await?;
+        if waiting.len() >= 2 {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "epochs {waiting:?} are unsettled: the servers still move their shards; `azctl map progress` shows when they settle, then apply this one"
+                ),
+            ));
+        }
     }
     if dry_run {
         return Ok(a);
