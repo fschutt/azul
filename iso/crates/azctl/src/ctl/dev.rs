@@ -1360,6 +1360,13 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     spawn(&ndir, "s3d", cmd).map(|_| ())
 }
 
+/// The disk images of a node VM, by bay: the `bays` that `up` made.
+fn vm_disk_images(ndir: &Path, bays: u32) -> Vec<PathBuf> {
+    (0..bays)
+        .map(|i| ndir.join(format!("disk{i}.img")))
+        .collect()
+}
+
 /// One node as a QEMU VM: the pid file `s3d.pid` holds QEMU's pid, so kill / stop / restart work the
 /// same way as in process mode (a kill is a crash of the whole machine).
 pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
@@ -1369,11 +1376,9 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
         Some(t) => super::vm::Target::parse(t)?,
         None => super::vm::Target::native(),
     };
-    let mut disks = Vec::new();
-    for i in 0..dev.disks_per_node.max(1) {
-        let img = ndir.join(format!("disk{i}.img"));
-        super::vm::prepare_disk(i, &img)?;
-        disks.push(img);
+    let disks = vm_disk_images(&ndir, dev.disks_per_node.max(1));
+    for (i, img) in (0u32..).zip(&disks) {
+        super::vm::prepare_disk(i, img)?;
     }
     let spec = super::vm::VmSpec {
         target,
@@ -1994,6 +1999,23 @@ mod tests {
         assert!(!pid_alive(pid), "a zombie is not a running process");
         drop(child);
         assert!(pid_alive(std::process::id()), "this test runs");
+    }
+
+    /// A disk hot-plugged into the next free bay after `up` (local/drills/disk.sh new) is in
+    /// that bay over a restart, as in a server; the bays `up` made are there whether or not
+    /// their image exists yet. A bay past a gap is no bay of the VM.
+    #[test]
+    fn a_vm_boots_with_the_disks_hot_plugged_after_up() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in [12, 13, 15] {
+            std::fs::write(dir.path().join(format!("disk{i}.img")), b"").unwrap();
+        }
+        let names: Vec<String> = vm_disk_images(dir.path(), 12)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        let want: Vec<String> = (0..14).map(|i| format!("disk{i}.img")).collect();
+        assert_eq!(names, want);
     }
 
     /// A VM reaches the host's services at the slirp address, never at its own loopback: the
