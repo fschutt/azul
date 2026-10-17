@@ -565,6 +565,13 @@ pub async fn check(o: CheckOpts) -> anyhow::Result<i32> {
     }
     if o.all {
         other_inputs(&mut rep).await;
+        // an input pinned without a watch would age unnoticed: the report says so
+        for i in INPUTS.iter().filter(|i| !WATCHED.contains(&i.name)) {
+            rep.notes.push(format!(
+                "{} {} is pinned but not compared with its releases (inputs.rs WATCHED)",
+                i.name, i.version
+            ));
+        }
     }
     let todo = rep.kernel_update
         || rep.kernel_series_eol
