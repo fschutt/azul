@@ -332,9 +332,9 @@ pub const CATALOGUE: &[StoreScenario] = &[
     },
     StoreScenario {
         name: "power-cut",
-        injects: "the power is cut under load: every write since its file's last real sync is lost",
-        expect: "no receipted shard is lost (a receipt is signed only after the fdatasync); every acknowledged object reads back; the node recovers its volumes and index on start",
-        events: &[k::STORE_RECOVERED],
+        injects: "the power is cut under load right after a write, before its sync: every write since its file's last real sync is lost",
+        expect: "no receipted shard is lost (a receipt is signed only after the fdatasync, the index row only after it too); every acknowledged object reads back; the cut volume ends where its index ends, so the start has nothing to recover and says nothing",
+        events: &[],
         alert: None,
         needs: &[f::INGEST, f::RECEIPTS],
         stage: Stage::Zero,
@@ -1738,12 +1738,44 @@ async fn power_cut_body(r: &Run<'_>, suite: &mut Suite, torn: bool) {
         .await;
     let load = r.cx.load(r.sc.name);
     tokio::time::sleep(r.cx.hold(6)).await;
+    let log = Path::new(&r.node.dir).join("s3d.log");
+    let logged = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
     suite
-        .run(&format!("cut the power (torn tails: {torn})"), || async {
-            // the node dies without answering: a transport error is the expected reply
-            let cut = json!({"power_cut": {"torn_tail": torn, "seed": 7}});
-            let _ = dh::set_fault(&r.node, cut).await;
-            wait_dead(&r.node, Duration::from_secs(30)).await
+        .run(
+            &format!("cut the power right after a write, before its sync (torn tails: {torn})"),
+            || async {
+                // armed: the next write under the load cuts, so the cut always takes a write no
+                // sync covered
+                let cut = json!({"power_cut_at_write": {"torn_tail": torn, "seed": 7}});
+                dh::set_fault(&r.node, cut).await?;
+                wait_dead(&r.node, Duration::from_secs(30)).await
+            },
+        )
+        .await;
+    suite
+        .run("the cut took writes no sync covered", || async {
+            let text = std::fs::read(&log).map_err(|e| format!("{}: {e}", log.display()))?;
+            let tail = String::from_utf8_lossy(text.get(logged as usize..).unwrap_or_default());
+            let line = tail
+                .lines()
+                .rev()
+                .find_map(|l| l.split_once("simulated power cut: ").map(|(_, j)| j))
+                .ok_or("the node's log names no power cut")?;
+            let cuts: Vec<Value> =
+                serde_json::from_str(line).map_err(|e| format!("{e}: {line}"))?;
+            let lost: u64 = cuts
+                .iter()
+                .map(|c| {
+                    c["was"]
+                        .as_u64()
+                        .unwrap_or(0)
+                        .saturating_sub(c["now"].as_u64().unwrap_or(0))
+                })
+                .sum();
+            if lost == 0 && !torn {
+                return Err(format!("nothing was unsynced: {line}"));
+            }
+            Ok(format!("{} files cut, {lost} bytes gone", cuts.len()))
         })
         .await;
     suite
@@ -2712,7 +2744,7 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
                 let key = format!("chaos-store/{}/abandoned", r.sc.name);
                 // the PUT never gets an answer: the node dies first
                 let _ = r.put(&key, pattern(&key, 9 * 1024 * 1024)).await;
-                wait_dead(&r.node, Duration::from_secs(60)).await
+                wait_dead(&r.node, Duration::from_secs(30)).await
             },
         )
         .await;

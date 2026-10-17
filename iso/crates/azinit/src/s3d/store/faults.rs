@@ -391,6 +391,9 @@ pub struct Faults {
     unsynced: Mutex<HashMap<PathBuf, u64>>,
     /// The armed crash point, if any ([`Faults::crash_point`]).
     crash_at: Mutex<Option<CrashArm>>,
+    /// A power cut that fires right after the next tracked write, before any sync covers it
+    /// ([`Faults::arm_power_cut`]).
+    cut_armed: Mutex<Option<PowerCut>>,
     /// A crash ends the process, as a node under test should. Off, a crash fails the I/O and
     /// kills the disk instead, so a unit test sees what was on disk at that moment.
     /// `/admin/fault` turns it on when it arms anything that crashes.
@@ -430,6 +433,7 @@ impl Faults {
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         *self.crash_at.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.cut_armed.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.refuse_writes.store(false, Ordering::Relaxed);
         self.track.store(false, Ordering::SeqCst);
         self.powered_off.store(false, Ordering::SeqCst);
@@ -609,7 +613,7 @@ impl Faults {
                 .and_modify(|v| *v = (*v).min(at))
                 .or_insert(at);
         }
-        match plan {
+        let written = match plan {
             WritePlan::Normal => write_all_at(file, offset, buf),
             WritePlan::Fail(e) => Err(e),
             WritePlan::Misdirect { to } => write_all_at(file, to, buf),
@@ -634,7 +638,14 @@ impl Faults {
                 write_all_at(file, offset, buf.get(..keep).unwrap_or(buf))?;
                 Err(io::Error::from_raw_os_error(ENODEV))
             }
+        };
+        // an armed power cut goes right after a write landed, before its sync
+        if written.is_ok() && tracked {
+            if let Some(e) = self.cut_after_write() {
+                return Err(e);
+            }
         }
+        written
     }
 
     /// fdatasync through the fault layer: a lying disk answers success without syncing.
@@ -700,9 +711,33 @@ impl Faults {
             .collect()
     }
 
-    /// Arms a power cut for the next tracked write. Not built yet: nothing is cut.
+    /// Arms a power cut for the next write: it fires right after that write, before any sync
+    /// covers it, so the cut always takes a write no sync covered (tracking turns on with it).
+    /// With `abort_on_crash` the process ends there, as a node under test should; otherwise
+    /// the write fails and so does every I/O after it.
     pub fn arm_power_cut(&self, how: PowerCut) {
-        let _ = how;
+        *self.cut_armed.lock().unwrap_or_else(|p| p.into_inner()) = Some(how);
+        self.track.store(true, Ordering::SeqCst);
+        self.any.store(true, Ordering::SeqCst);
+    }
+
+    /// Fires an armed power cut after a write: what it cut goes to stderr (the node's log file
+    /// in process mode, where the chaos harness reads it), then the process ends.
+    fn cut_after_write(&self) -> Option<io::Error> {
+        let how = self
+            .cut_armed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()?;
+        let cuts = self.power_cut(&how);
+        if self.abort_on_crash.load(Ordering::SeqCst) {
+            eprintln!(
+                "simulated power cut: {}",
+                serde_json::to_string(&cuts).unwrap_or_default()
+            );
+            std::process::abort();
+        }
+        Some(power_off_error())
     }
 
     /// Makes the write path crash at `arm.point` (one of [`CRASH_POINTS`]).

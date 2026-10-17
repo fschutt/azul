@@ -826,6 +826,21 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                     }
                 }
             }
+            // the power goes right after the next write, before its sync
+            if let Some(how) = v.get("power_cut_at_write") {
+                match serde_json::from_value::<super::store::PowerCut>(how.clone()) {
+                    Ok(h) => {
+                        node.store
+                            .faults
+                            .abort_on_crash
+                            .store(true, Ordering::SeqCst);
+                        node.store.faults.arm_power_cut(h);
+                    }
+                    Err(e) => {
+                        return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain")
+                    }
+                }
+            }
             if let Some(how) = v.get("power_cut") {
                 let how = match serde_json::from_value::<super::store::PowerCut>(how.clone()) {
                     Ok(h) => h,
