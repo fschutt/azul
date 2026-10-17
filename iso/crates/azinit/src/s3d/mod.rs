@@ -1549,6 +1549,12 @@ async fn bootstrap_loop(node: Arc<Node>) {
                 return;
             }
         }
+        // a fresh node that never reached the control plane knows neither the block nor the map:
+        // it would take itself for the whole group
+        if !node.control.is_loaded() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
         let members = members_of(&node.control);
         let me_in = members.contains_key(&node.node_id);
         let peers: Vec<u64> = members
