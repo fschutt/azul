@@ -223,6 +223,31 @@ async fn with_retries(
     last
 }
 
+/// What a compare-and-swap PUT did, from its last answer (`last`; none when it went unanswered)
+/// and whether an earlier attempt of it went unanswered or failed on the server (`unsure`).
+fn cas_outcome(
+    last: Option<&super::Reply>,
+    unsure: bool,
+    value: &str,
+) -> (Outcome, Option<String>) {
+    let _ = unsure;
+    match last {
+        Some(r) if r.0 == 200 => {
+            let e = header(&r.1, "etag")
+                .unwrap_or("")
+                .trim_matches('"')
+                .to_string();
+            (Outcome::Ok(Some(e.clone())), Some(e))
+        }
+        Some(r) if r.0 == 412 => (Outcome::Failed, None),
+        // the ETag is the body's MD5: an unanswered CAS that applied carries a known ETag
+        _ => (
+            Outcome::Unknown,
+            Some(azinit::util::md5_hex(value.as_bytes())),
+        ),
+    }
+}
+
 impl LoadGen {
     pub fn start(t: Target, opts: LoadOpts, prefix: &str) -> LoadGen {
         let ledger = Arc::new(Ledger::default());
@@ -425,21 +450,7 @@ async fn worker(
                 )
             })
             .await;
-            let (outcome, etag) = match &r {
-                Some(r) if r.0 == 200 => {
-                    let e = header(&r.1, "etag")
-                        .unwrap_or("")
-                        .trim_matches('"')
-                        .to_string();
-                    (Outcome::Ok(Some(e.clone())), Some(e))
-                }
-                Some(r) if r.0 == 412 => (Outcome::Failed, None),
-                // the ETag is the body's MD5: an unanswered CAS that applied carries a known ETag
-                _ => (
-                    Outcome::Unknown,
-                    Some(azinit::util::md5_hex(value.as_bytes())),
-                ),
-            };
+            let (outcome, etag) = cas_outcome(r.as_ref(), false, &value);
             let s = (cas_start - t0).as_nanos();
             let e = (Instant::now() - t0).as_nanos();
             ledger
@@ -544,6 +555,40 @@ async fn worker(
 #[cfg(test)]
 mod op_tests {
     use super::op_roll;
+    use super::{cas_outcome, Outcome};
+
+    /// A compare-and-swap retried after an attempt that went unanswered (or failed on the
+    /// server) and then refused with 412 says nothing definite: the first attempt may have
+    /// applied the write, and the retry then failed on the write's own new ETag. Recorded as a
+    /// refusal, the checker of I3 found no linear order for a history that had one (chaos
+    /// datacenter-loss). A 412 at the first answer is a refusal; a 200 is the write.
+    #[test]
+    fn a_refusal_after_an_unanswered_attempt_is_unknown() {
+        let refused = (412u16, vec![], vec![]);
+        let value = "{\"w\":1}";
+        let md5 = azinit::util::md5_hex(value.as_bytes());
+        assert_eq!(
+            cas_outcome(Some(&refused), true, value),
+            (Outcome::Unknown, Some(md5.clone()))
+        );
+        assert_eq!(
+            cas_outcome(Some(&refused), false, value),
+            (Outcome::Failed, None)
+        );
+        let applied = (
+            200u16,
+            vec![("etag".to_string(), "\"e1\"".to_string())],
+            vec![],
+        );
+        assert_eq!(
+            cas_outcome(Some(&applied), true, value),
+            (Outcome::Ok(Some("e1".into())), Some("e1".into()))
+        );
+        assert_eq!(
+            cas_outcome(None, false, value),
+            (Outcome::Unknown, Some(md5))
+        );
+    }
 
     /// The write budget bounds what the load writes: past it a worker writes nothing, also once
     /// its deletes left it without keys of its own (then it lists instead). Within the budget a
