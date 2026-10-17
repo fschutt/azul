@@ -46,7 +46,20 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
         .get("range")
         .and_then(|v| v.to_str().ok())
         .map(String::from);
-    let body = req.into_body().collect().await.unwrap().to_bytes();
+    // what arrived, even of a body that broke off: some WebDAV servers keep a broken upload
+    let mut incoming = req.into_body();
+    let mut got = Vec::new();
+    while let Some(frame) = incoming.frame().await {
+        match frame {
+            Ok(f) => {
+                if let Some(d) = f.data_ref() {
+                    got.extend_from_slice(d);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let body = Bytes::from(got);
     let delay = dav.lock().unwrap().delay_ms;
     if delay > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
@@ -593,4 +606,38 @@ async fn an_unreadable_version_is_set_aside_and_the_copy_goes_on() {
             .unwrap(),
         Some(Bytes::from_static(b"two"))
     );
+}
+
+/// An upload that breaks off on a read leaves no part of the object in the copy: the copier
+/// deletes what the target kept of it, so a restore or a repair never meets a truncated object.
+#[tokio::test]
+async fn a_version_whose_read_breaks_off_leaves_nothing_in_the_copy() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let bad = src.put("b", b"two", 101);
+    src.broken.lock().unwrap().insert(bad);
+    // the stand-in keeps whatever a PUT sent, as some WebDAV servers do with a broken upload
+    let path = format!("/copy/{}", object_path("b", "b", bad));
+    let mut st = CopyState::default();
+    step(&src, &c, &mut st, 50, 200).await.unwrap();
+    assert_eq!(st.unreadable.len(), 1);
+    assert!(!dav.lock().unwrap().files.contains_key(&path), "{path}");
+}
+
+/// A round with nothing new writes nothing to the target: the copier can look often (its lag
+/// is the window a disaster loses) without a request to the Storage Box every few seconds.
+#[tokio::test]
+async fn a_round_with_nothing_new_writes_nothing_to_the_target() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a", b"one", 100);
+    let mut st = CopyState::default();
+    step(&src, &c, &mut st, 50, 200).await.unwrap();
+    let before = dav.lock().unwrap().files.clone();
+    dav.lock().unwrap().refuse = Some(503);
+    step(&src, &c, &mut st, 50, 210).await.unwrap();
+    assert_eq!(dav.lock().unwrap().files, before);
+    assert_eq!(st.last_error, None, "nothing was asked of the target");
 }
