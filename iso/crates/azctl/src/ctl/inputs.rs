@@ -370,6 +370,57 @@ pub async fn other_inputs(rep: &mut Report) {
         }),
         None => None,
     };
+    let utils = "https://mirrors.edge.kernel.org/pub/linux/utils";
+    let xfsprogs = listing_latest(
+        &c,
+        &format!("{utils}/fs/xfs/xfsprogs/"),
+        "xfsprogs-",
+        ".tar.xz",
+    )
+    .await;
+    let urcu = listing_latest(
+        &c,
+        "https://lttng.org/files/urcu/",
+        "userspace-rcu-",
+        ".tar.bz2",
+    )
+    .await;
+    // util-linux keeps a directory per series (v2.42/): the newest series, then its newest file
+    let util_linux = match listing_latest(&c, &format!("{utils}/util-linux/"), "v", "/").await {
+        Some(series) => {
+            listing_latest(
+                &c,
+                &format!("{utils}/util-linux/v{series}/"),
+                "util-linux-",
+                ".tar.xz",
+            )
+            .await
+        }
+        None => None,
+    };
+    let inih = gh_latest_tag("benhoyt/inih", "r")
+        .await
+        .map(|v| format!("r{v}"));
+    for (name, latest) in [
+        ("xfsprogs", xfsprogs),
+        ("urcu", urcu),
+        ("util-linux", util_linux),
+        ("inih", inih),
+    ] {
+        let pinned = INPUTS
+            .iter()
+            .find(|i| i.name == name)
+            .map(|i| i.version)
+            .unwrap_or("")
+            .to_string();
+        let current = latest.as_deref().map(|l| l == pinned).unwrap_or(true);
+        rep.inputs.push(InputState {
+            name: name.into(),
+            pinned,
+            latest,
+            current,
+        });
+    }
     for (name, pinned, latest) in [
         (
             "limine",
@@ -419,15 +470,70 @@ pub async fn other_inputs(rep: &mut Report) {
     }
 }
 
-/// The highest version `v` for which `<stem><v><ext>` appears in `page`. Not built yet.
+/// The newest release in a web server's directory listing at `url`: the versions between
+/// `stem` and `ext` in its file names. None when the listing cannot be read.
+async fn listing_latest(c: &reqwest::Client, url: &str, stem: &str, ext: &str) -> Option<String> {
+    let page = c
+        .get(url)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .text()
+        .await
+        .ok()?;
+    newest_in_listing(&page, stem, ext)
+}
+
+/// The highest version `v` for which `<stem><v><ext>` appears in `page` (an HTML directory
+/// listing). A version is digits and dots only, so release candidates and signatures
+/// (`-rc1`, `.tar.xz.sign`) do not count as releases.
 pub fn newest_in_listing(page: &str, stem: &str, ext: &str) -> Option<String> {
-    let _ = (page, stem, ext);
-    None
+    let mut found: Vec<&str> = Vec::new();
+    let mut rest = page;
+    while let Some(at) = rest.find(stem) {
+        let after = &rest[at + stem.len()..];
+        let len = after
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(after.len());
+        let mut v = &after[..len];
+        let mut tail = &after[len..];
+        // the extension may start with a dot the version run took ("1.2.tar.xz")
+        if !tail.starts_with(ext) && ext.starts_with('.') {
+            if let Some(cut) = v.rfind('.') {
+                if after[cut..].starts_with(ext) {
+                    tail = &after[cut..];
+                    v = &after[..cut];
+                }
+            }
+        }
+        let next = tail.get(ext.len()..).and_then(|t| t.chars().next());
+        let whole = tail.starts_with(ext)
+            && !matches!(next, Some(c) if c.is_ascii_alphanumeric() || c == '.');
+        if whole && !v.is_empty() && v.starts_with(|c: char| c.is_ascii_digit()) {
+            found.push(v);
+        }
+        rest = &rest[at + stem.len()..];
+    }
+    found
+        .into_iter()
+        .max_by_key(|v| azlin_proto::control::semver_key(v))
+        .map(String::from)
 }
 
 /// The pinned inputs `check-inputs` compares with their latest release: the kernel on its own
 /// (its series and CVEs), the rest in [`other_inputs`].
-pub const WATCHED: &[&str] = &["kernel", "limine", "zig", "sqld"];
+pub const WATCHED: &[&str] = &[
+    "kernel",
+    "limine",
+    "zig",
+    "sqld",
+    "xfsprogs",
+    "urcu",
+    "util-linux",
+    "inih",
+];
 
 pub struct CheckOpts {
     pub kernel: bool,
