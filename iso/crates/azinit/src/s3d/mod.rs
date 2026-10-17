@@ -684,9 +684,11 @@ impl Node {
                 return;
             }
         }
-        log::warn!(target: "azlin::piece_lost", "piece of chunk {} in slot {slot} missing or corrupt; queued for repair", azlin_proto::hex(&chunk.id));
+        // a missing piece that repair rebuilds is not a lost one: `piece_lost` (an error) is
+        // the chunk that cannot be rebuilt, and the watcher pages on it as data lost
+        log::warn!(target: "azlin::piece_missing", "piece of chunk {} in slot {slot} missing or corrupt; queued for repair", azlin_proto::hex(&chunk.id));
         if let Err(e) = self.mark_missing(chunk, slot).await {
-            log::warn!(target: "azlin::piece_lost", "chunk {}: the missing mark for slot {slot} was not recorded: {e}", azlin_proto::hex(&chunk.id));
+            log::warn!(target: "azlin::piece_missing", "chunk {}: the missing mark for slot {slot} was not recorded: {e}", azlin_proto::hex(&chunk.id));
         }
     }
 
