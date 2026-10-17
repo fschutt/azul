@@ -285,7 +285,12 @@ impl FakeProvider for FakeEbanx {
     }
 
     fn keys(&self, cfg: &Config, base: &str) -> Value {
-        json!({"api": format!("{base}{}", Kind::Ebanx.prefix()), "secret_key": cfg.ebanx.secret_key,
+        // a provider by contract offers only the methods named: the ones with documented test data
+        let methods: Vec<&str> = self
+            .registry()
+            .map(|r| r.routes.iter().filter(|x| x.provider == SHAPE.provider && x.faked()).map(|x| x.method.as_str()).collect())
+            .unwrap_or_default();
+        json!({"api": format!("{base}{}", Kind::Ebanx.prefix()), "methods": methods, "secret_key": cfg.ebanx.secret_key,
                "webhook_secret": cfg.ebanx.webhook_secret,
                "notification_url": "the webhook URL with ?token=<webhook_secret>"})
     }

@@ -325,7 +325,12 @@ impl FakeProvider for FakeDLocal {
     }
 
     fn keys(&self, cfg: &Config, base: &str) -> Value {
-        json!({"api": format!("{base}{}", Kind::DLocal.prefix()), "secret_key": cfg.dlocal.secret_key,
+        // a provider by contract offers only the methods named: the ones with documented test data
+        let methods: Vec<&str> = self
+            .registry()
+            .map(|r| r.routes.iter().filter(|x| x.provider == SHAPE.provider && x.faked()).map(|x| x.method.as_str()).collect())
+            .unwrap_or_default();
+        json!({"api": format!("{base}{}", Kind::DLocal.prefix()), "methods": methods, "secret_key": cfg.dlocal.secret_key,
                "webhook_secret": cfg.dlocal.webhook_secret, "login": cfg.dlocal.login,
                "trans_key": cfg.dlocal.trans_key, "api_version": "2.1"})
     }

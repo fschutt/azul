@@ -1317,6 +1317,7 @@ fn the_new_shapes_tell_a_backend_their_test_keys() {
     let e = &keys["providers"]["fake-ebanx"];
     assert_eq!(e["api"], format!("{BASE}/ebanx"));
     assert_eq!(e["webhook_secret"], Config::default().ebanx.webhook_secret.as_str());
+    assert_eq!((d["methods"].clone(), e["methods"].clone()), (json!(["pix", "boleto", "oxxo"]), json!(["pix", "boleto", "oxxo"])));
     assert_eq!(Kind::parse("ebanx"), Some(Kind::Ebanx));
     assert_eq!(Kind::parse("fake-dlocal"), Some(Kind::DLocal));
 }
