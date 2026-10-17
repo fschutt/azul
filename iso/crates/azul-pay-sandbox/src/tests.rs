@@ -1334,3 +1334,66 @@ fn the_hang_switch_leaves_the_next_api_call_unanswered_once() {
     let next = call(&mut c, "POST", "/stripe/v1/checkout/sessions", &[], b"", T);
     assert_eq!(next.hang_secs, 0, "once");
 }
+
+// ---- the KOMOJU shape ----
+
+fn komoju_api(c: &mut Core, method: &str, path: &str, body: &str, key: Option<&str>, now: i64) -> (u16, Value) {
+    let k = Config::default().komoju;
+    let auth = format!("Basic {}", crate::util::b64(format!("{}:", k.secret_key).as_bytes()));
+    let mut extra = vec![("Authorization", auth.as_str()), ("X-KOMOJU-API-VERSION", "2025-01-28"), ("Content-Type", "application/json")];
+    if let Some(k) = key {
+        extra.push(("X-KOMOJU-IDEMPOTENCY", k));
+    }
+    let r = call(c, method, &format!("/komoju/api/v1{path}"), &extra, body.as_bytes(), now);
+    (r.status, serde_json::from_slice(&r.body).unwrap_or(Value::Null))
+}
+
+fn komoju_session(c: &mut Core, method: &str) -> (u16, Value) {
+    let body = json!({"amount": 8900, "currency": "JPY", "payment_types": [method], "external_order_num": REF,
+                      "metadata": {"provider_ref": REF}, "return_url": "http://127.0.0.1:8081/return/ok"});
+    komoju_api(c, "POST", "/sessions", &body.to_string(), Some(&format!("{REF}/{method}")), T)
+}
+
+/// The KOMOJU webhooks of `deliveries`, each signature checked as KOMOJU signs them.
+fn komoju_events(deliveries: &[Delivery]) -> Vec<Value> {
+    let k = Config::default().komoju;
+    deliveries
+        .iter()
+        .filter(|d| d.provider == "fake-komoju")
+        .map(|d| {
+            let sig = d.headers.iter().find(|(h, _)| h.eq_ignore_ascii_case("X-Komoju-Signature")).map(|(_, v)| v.clone()).expect("signed");
+            assert_eq!(sig, crate::komoju_signature(&k.webhook_secret, &d.body), "the hex HMAC of the body");
+            serde_json::from_slice(&d.body).expect("an event")
+        })
+        .collect()
+}
+
+#[test]
+fn the_komoju_shape_takes_its_basic_key_and_documented_test_payments_only_and_signs_its_webhooks() {
+    let mut c = core();
+    let r = call(&mut c, "POST", "/komoju/api/v1/sessions", &[("Content-Type", "application/json")], b"{}", T);
+    assert_eq!(r.status, 401, "no key");
+    let (status, err) = komoju_session(&mut c, "kakaopay");
+    assert_eq!(status, 400, "no documented test-mode behaviour: {err}");
+    let (status, s) = komoju_session(&mut c, "konbini");
+    assert_eq!(status, 200, "{s}");
+    let (again, same) = komoju_session(&mut c, "konbini");
+    assert_eq!((again, same["id"].clone()), (200, s["id"].clone()), "the same key is the same session");
+    let url = s["session_url"].as_str().expect("its page");
+    assert!(url.starts_with(&format!("{BASE}/komoju/sessions/")), "{url}");
+    let html = get_page(&mut c, &path_of(url));
+    assert!(html.contains("[TEST]") && html.contains("JPY 8900"), "{html}");
+    submit(&mut c, &phone_of(&html, "/komoju"), &[("action", "authorize")], T);
+    let events = komoju_events(&c.tick(T));
+    let captured = events.iter().find(|e| e["type"] == "payment.captured").expect("captured");
+    assert_eq!((captured["data"]["external_order_num"].as_str(), captured["data"]["amount"].as_i64()), (Some(REF), Some(8900)));
+    // read back, refunded, and the refund's webhook
+    let id = s["id"].as_str().unwrap();
+    let (status, p) = komoju_api(&mut c, "GET", &format!("/payments/{id}"), "", None, T);
+    assert_eq!((status, p["status"].as_str()), (200, Some("captured")), "{p}");
+    let (status, r) = komoju_api(&mut c, "POST", &format!("/payments/{id}/refund"), r#"{"amount": 8900}"#, Some("refund-1"), T);
+    assert_eq!(status, 200, "{r}");
+    let later = komoju_events(&c.tick(T + 60));
+    let refunded = later.iter().find(|e| e["type"] == "payment.refund.created").expect("the refund's webhook");
+    assert_eq!(refunded["data"]["refunds"][0]["amount"], 8900);
+}

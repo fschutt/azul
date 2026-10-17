@@ -726,3 +726,59 @@ fn an_ebanx_notification_from_its_stand_in_is_read_back_and_approves_the_pix() {
     let kept = local.state().to_string();
     assert!(!kept.contains("Ana Testpagadora") && !kept.contains("ana.d37"), "{kept}");
 }
+
+// ---- KOMOJU against its stand-in: a konbini in yen, nothing of the payer asked ----
+
+fn komoju_keys() -> Secrets {
+    let k = Config::default().komoju;
+    Secrets {
+        id: "fake-komoju".into(),
+        mode: Mode::Test,
+        secret_key: k.secret_key,
+        webhook_secrets: vec![k.webhook_secret],
+        public: None,
+        api_base: Some(format!("{BASE}/komoju/api/v1")),
+        fields_page: None,
+        test_clocks: false,
+        login: None,
+        trans_key: None,
+        timeout_secs: None,
+        page_hosts: Vec::new(),
+        methods: vec!["konbini".into(), "paypay".into()],
+    }
+}
+
+#[test]
+fn a_konbini_through_komoju_s_stand_in_is_captured_read_back_and_refunded() {
+    let local = Local::new();
+    let a = crate::providers::komoju::Komoju::new("fake-komoju", &format!("{BASE}/komoju/api/v1"));
+    let req = SessionRequest {
+        method: "konbini",
+        provider_type: "konbini",
+        currency: "JPY",
+        amount_cents: 8900,
+        country: "JP",
+        ..request("konbini", SurfaceKind::Browser, false)
+    };
+    let s = ready(a.create_session(&local, &komoju_keys(), &req)).expect("a session");
+    let Surface::Browser { url } = s.surface.clone() else {
+        panic!("{:?}", s.surface);
+    };
+    let phone = phone_on(&local, &url, "/komoju");
+    let (status, _) = local.submit(&phone, &[("action", "authorize")]);
+    assert_eq!(status, 200);
+    let events = received(&a, &komoju_keys(), &local.due(), T);
+    assert!(events.iter().any(|(_, o)| *o == Some(OutcomeKind::Paid { period: None })), "{events:?}");
+    let read = ready(a.fetch(&local, &komoju_keys(), &s.session_id, T)).expect("read back");
+    assert_eq!((read.kind.as_str(), read.provider_ref.as_deref()), ("payment.captured", Some(REF)));
+    let target = ready(a.refund_target(&local, &komoju_keys(), None, &s.objects, T)).expect("its payment").expect("one");
+    let c = Checkout {
+        provider_ref: REF.into(),
+        currency: "JPY".into(),
+        ..Checkout::default()
+    };
+    ready(a.refund(&local, &komoju_keys(), &c, &target, 8900, T)).expect("refunded");
+    local.at(T + 60);
+    let later = received(&a, &komoju_keys(), &local.due(), T + 60);
+    assert!(later.iter().any(|(_, o)| *o == Some(OutcomeKind::Reversal(Reversal::Refund))), "{later:?}");
+}

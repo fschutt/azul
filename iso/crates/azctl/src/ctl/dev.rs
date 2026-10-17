@@ -1497,13 +1497,35 @@ pub fn spawn_sandbox(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 /// The token server's switches for the sandbox at `sandbox`: every stand-in with the sandbox's
 /// test keys, their APIs on it, the return pages on the token server itself.
 /// The payment sandbox's stand-ins the dev token server sells through: id, path prefix, test keys.
-fn sandbox_fakes() -> [(&'static str, &'static str, azul_pay_sandbox::Keys); 4] {
+fn sandbox_fakes() -> [(&'static str, &'static str, azul_pay_sandbox::Keys); 5] {
     [
         ("fake-stripe", "stripe", azul_pay_sandbox::Keys::stripe_default()),
         ("fake-gocardless", "gocardless", azul_pay_sandbox::Keys::gocardless_default()),
         ("fake-dlocal", "dlocal", azul_pay_sandbox::Keys::dlocal_default()),
         ("fake-ebanx", "ebanx", azul_pay_sandbox::Keys::ebanx_default()),
+        // KOMOJU's API is below /api/v1 of its host, as the real one's
+        ("fake-komoju", "komoju/api/v1", azul_pay_sandbox::Keys::komoju_default()),
     ]
+}
+
+/// The methods a contracted provider's stand-in is switched on for: its routes with documented
+/// test data (a merchant takes only what its contract grants); none for the others, which take
+/// every generally available route.
+fn contracted_methods(id: &str) -> Option<String> {
+    let provider = match id {
+        "fake-dlocal" => "dlocal",
+        "fake-ebanx" => "ebanx",
+        "fake-komoju" => "komoju",
+        _ => return None,
+    };
+    let registry = azul_pay_methods::Registry::builtin().ok()?;
+    let methods: Vec<&str> = registry
+        .routes
+        .iter()
+        .filter(|r| r.provider == provider && r.faked())
+        .map(|r| r.method.as_str())
+        .collect();
+    (!methods.is_empty()).then(|| methods.join(","))
 }
 
 /// The stand-ins' settings as the dev token server has them (its `--provider-*` switches): what
@@ -1521,7 +1543,7 @@ pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secre
             api_base: Some(format!("{base}/{prefix}")),
             fields_page: None,
             test_clocks: false,
-            methods: Vec::new(),
+            methods: contracted_methods(id).map(|m| m.split(',').map(String::from).collect()).unwrap_or_default(),
             login: Some(k.login).filter(|l| !l.is_empty()),
             trans_key: Some(k.trans_key).filter(|t| !t.is_empty()),
             timeout_secs: None,
@@ -1555,8 +1577,10 @@ fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
         }
     }
     // a provider by contract offers only the methods named: the ones with documented test data
-    for id in ["fake-dlocal", "fake-ebanx"] {
-        cmd.arg("--provider-methods").arg(format!("{id}=pix,boleto,oxxo"));
+    for (id, _, _) in &fakes {
+        if let Some(methods) = contracted_methods(id) {
+            cmd.arg("--provider-methods").arg(format!("{id}={methods}"));
+        }
     }
     cmd.arg("--pay-base-url").arg(token_url);
 }

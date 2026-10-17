@@ -730,7 +730,7 @@ pub fn show_text(doc: &ShowDoc) -> String {
 // ---- refunds: the operator's decision, made at the provider; its webhook books it ----
 
 /// The provider ids of the secrets repo's token-server file (`provider_<id>_secret_key`).
-const REFUNDING: [&str; 4] = ["stripe", "gocardless", "dlocal", "ebanx"];
+const REFUNDING: [&str; 5] = ["stripe", "gocardless", "dlocal", "ebanx", "komoju"];
 
 /// One provider's settings as the token server of `env` has them: the local environment's
 /// stand-ins from the payment sandbox, else the secrets repo's `<env>/token-server` keys (test
