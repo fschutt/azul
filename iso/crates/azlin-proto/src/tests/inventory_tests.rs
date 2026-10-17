@@ -377,6 +377,38 @@ fn the_plan_refuses_a_failed_burn_in() {
 }
 
 /// A blank disk is judged by what it is before it is formatted: an SMR, desktop or RAID-volume
+/// A process-mode directory is admitted as what it is, a directory; one a test made stand in for
+/// a disk (a fake reading that names the disk's identity, so the node reports it as that disk) is
+/// judged as that disk, as on a real server: a drive-managed SMR model is refused. A local VM's
+/// virtual disks report what QEMU makes up and are admitted.
+#[test]
+fn a_directory_standing_in_for_a_disk_is_judged_as_that_disk() {
+    let seed = Seed::generate();
+    let mut node = t640(&seed);
+    node.process_mode = true;
+    let dir = InvDisk {
+        model: "process-mode directory".into(),
+        transport: "dir".into(),
+        rotational: false,
+        trim: None,
+        smart: None,
+        ..hdd(&seed, 0, "")
+    };
+    assert_eq!(node.admit_disk(&dir), Verdict::Admit { weight_milli: 1000 });
+    let smr = hdd(&seed, 1, "WDC WD60EFAX-68JH4N1");
+    match node.admit_disk(&smr) {
+        Verdict::Refuse { why } => assert!(why.contains("SMR"), "{why}"),
+        v => panic!("a stand-in for an SMR disk was admitted: {v:?}"),
+    }
+    let mut vm = t640(&seed);
+    vm.virtual_disks = true;
+    let qemu = InvDisk {
+        trim: Some(true),
+        ..hdd(&seed, 2, "QEMU HARDDISK")
+    };
+    assert_eq!(vm.admit_disk(&qemu), Verdict::Admit { weight_milli: 1000 });
+}
+
 /// model is refused as at admission, but it has no SMART reading yet (init reads data disks), so
 /// that part waits for the burn-in. A blank disk reports its role as blank.
 #[test]

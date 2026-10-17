@@ -173,6 +173,12 @@ impl Inventory {
         !self.process_mode && !self.virtual_disks
     }
 
+    /// Admission of one of this node's data disks, as `server confirm` and the configuration
+    /// check judge it.
+    pub fn admit_disk(&self, d: &InvDisk) -> Verdict {
+        admit(d, !self.disks_are_hardware())
+    }
+
     pub fn data_disks(&self) -> impl Iterator<Item = &InvDisk> {
         self.disks.iter().filter(|d| d.role == DiskRole::Data)
     }
