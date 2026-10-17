@@ -174,9 +174,15 @@ const ECB_USER_AGENT: &str = "azul-pay-methods (+https://github.com/fschutt/azul
 /// The ECB's daily rates file, fetched now: only when the operator asks (`--fx-ecb`,
 /// `prices rates --ecb`), never on a schedule.
 async fn ecb_daily_text() -> Result<String, String> {
-    let client = azinit::util::http::build_client(std::time::Duration::from_secs(20));
+    ecb_text(ECB_DAILY, ECB_MAX_BYTES).await
+}
+
+/// One of the ECB's rate files at `url`, at most `max` bytes, fetched now (the operator's command
+/// asked for it).
+pub async fn ecb_text(url: &str, max: usize) -> Result<String, String> {
+    let client = azinit::util::http::build_client(std::time::Duration::from_secs(60));
     let answer = client
-        .get(ECB_DAILY)
+        .get(url)
         .header("user-agent", ECB_USER_AGENT)
         .send()
         .await
@@ -184,9 +190,12 @@ async fn ecb_daily_text() -> Result<String, String> {
     if !answer.status().is_success() {
         return Err(format!("ECB: HTTP {}", answer.status()));
     }
+    if answer.content_length().is_some_and(|n| n > max as u64) {
+        return Err("ECB: the answer is larger than its rates file can be".into());
+    }
     let text = answer.text().await.map_err(|e| format!("ECB: {e}"))?;
-    if text.len() > ECB_MAX_BYTES {
-        return Err("ECB: the answer is too large to be the daily rates".into());
+    if text.len() > max {
+        return Err("ECB: the answer is larger than its rates file can be".into());
     }
     Ok(text)
 }
