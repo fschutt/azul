@@ -1200,6 +1200,11 @@ impl ShardStore {
         d.on_index(|ix| ix.dump()).await
     }
 
+    /// Disk `disk`'s index in short: its rows and the BLAKE3 (hex) of its dump. Not built yet.
+    pub async fn index_digest(&self, disk: u32) -> io::Result<(u64, String)> {
+        Err(io::Error::other(format!("disk {disk}: no digest yet")))
+    }
+
     /// The digests of many placement groups on disk `disk`, in the order asked (at most
     /// [`MAX_DIGESTS`]).
     pub async fn digests(&self, disk: u32, pgs: Vec<u32>) -> io::Result<Vec<PgDigest>> {

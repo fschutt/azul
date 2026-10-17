@@ -1391,3 +1391,30 @@ async fn the_live_shards_of_each_disk_are_counted_for_the_status() {
     let json = serde_json::to_value(store.stats()).unwrap();
     assert_eq!(json[0]["shards"], 2);
 }
+
+/// An index in short, its rows and the BLAKE3 of its dump (`POST /admin/pg/index`): what
+/// disk-index-corrupt compares before the damage and after the rebuild. Equal for an index
+/// rebuilt from the needles, different once a shard comes or goes.
+#[tokio::test]
+async fn an_index_in_short_is_its_rows_and_the_hash_of_its_dump() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = {
+        let store = open(dir.path(), &[1], cfg());
+        for i in 0..5u32 {
+            put(&store, 1, chunk(300 + i), 0, 2000).await;
+        }
+        let dump = store.index_dump(1).await.unwrap();
+        let (rows, hash) = store.index_digest(1).await.unwrap();
+        assert!(rows >= 5, "{rows}");
+        assert_eq!(hash, azlin_proto::hex(blake3::hash(&dump).as_bytes()));
+        hash
+    };
+    let shards = dir.path().join("azlin-data1").join(volume::SHARD_DIR);
+    for name in ["index.db", "index.db-wal", "index.db-shm"] {
+        let _ = std::fs::remove_file(shards.join(name));
+    }
+    let store = open(dir.path(), &[1], cfg());
+    assert_eq!(store.index_digest(1).await.unwrap().1, before, "rebuilt");
+    put(&store, 1, chunk(310), 0, 2000).await;
+    assert_ne!(store.index_digest(1).await.unwrap().1, before);
+}
