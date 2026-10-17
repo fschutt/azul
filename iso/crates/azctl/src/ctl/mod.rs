@@ -1805,6 +1805,11 @@ pub enum FinanceCmd {
         /// charged at checkout from now on; `CC:0` ends it (repeatable).
         #[arg(long)]
         register: Vec<String>,
+        /// The tax office allowed a currency without an official rate to be declared at the
+        /// euros its provider settled (§ 16 (6) S. 3 UStG): `ARS=<the office's letter: office,
+        /// date, reference>`; from then on checkouts may charge it. `ARS=` withdraws it (repeatable).
+        #[arg(long)]
+        settlement_rate: Vec<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -7017,6 +7022,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     sell,
                     block,
                     register,
+                    settlement_rate,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -7026,6 +7032,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         sell,
                         block,
                         register,
+                        settlement_rate,
                     };
                     let a = finance::set_settings(&ctl, &args, yes, dry_run).await?;
                     out::emit(&a, done)?;

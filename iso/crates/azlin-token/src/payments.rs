@@ -360,10 +360,12 @@ fn payer_currencies<H: HttpPost>(
         .and_then(|c| c.as_str())
         .map(|c| c.trim().to_ascii_uppercase())
         .filter(|c| c.len() == 3);
-    let wanted = asked.or_else(|| {
-        let country = crate::tax::declared_country(body)?;
-        crate::providers::routes::local_currency(svc, country.as_str())
-    });
+    let wanted = asked
+        .or_else(|| {
+            let country = crate::tax::declared_country(body)?;
+            crate::providers::routes::local_currency(svc, country.as_str())
+        })
+        .filter(|c| view.sells_in(c));
     let ladder = view.active(now);
     let tier = ladder.as_ref().and_then(|l| l.tier(tier_id));
     crate::providers::routes::currencies_for(wanted.as_deref(), base, |c| tier.is_some_and(|t| t.price(c).is_some()))

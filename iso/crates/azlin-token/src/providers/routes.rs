@@ -153,7 +153,7 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         .as_ref()
         .map_or_else(|| crate::cash::CURRENCY.to_string(), |l| l.currency.clone());
     let tier_of = ladder.as_ref().and_then(|l| l.tier(&tier));
-    let wanted = asked.or_else(|| local_currency(svc, &country));
+    let wanted = asked.or_else(|| local_currency(svc, &country)).filter(|c| view.sells_in(c));
     let currencies = currencies_for(wanted.as_deref(), &base, |c| match (ladder.as_ref(), tier_of) {
         (_, Some(t)) => t.price(c).is_some(),
         (Some(l), None) => !l.tiers.is_empty() && l.tiers.iter().all(|t| t.price(c).is_some()),
