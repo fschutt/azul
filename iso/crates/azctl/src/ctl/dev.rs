@@ -1421,8 +1421,7 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
         node_toml: ndir.join("node.toml"),
         disks,
         forwards: vec![(nd.s3, 9000), (nd.cluster, 7000), (nd.admin, 9100)],
-        // three VMs of the default size want 3 GiB and 6 cores: a smaller host sets less
-        memory_mb: dev.vm_memory_mb.unwrap_or(1024),
+        memory_mb: vm_memory_mb(dev.vm_memory_mb, dev.disks_per_node),
         cpus: dev.vm_cpus.unwrap_or(2),
         monitor: ndir.join("monitor.sock"),
         // `local/drills/` starts the stack with AZLIN_VM_DRILLS=1 to reach the disks
@@ -1430,6 +1429,12 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     };
     let cmd = super::vm::command(&spec)?;
     spawn(&ndir, "s3d", cmd).map(|_| ())
+}
+
+/// A VM's memory (`AZLIN_VM_MEMORY_MB` at `up` wins). Not judged by its disks yet: 1 GiB.
+pub fn vm_memory_mb(asked: Option<u32>, disks: u32) -> u32 {
+    let _ = disks;
+    asked.unwrap_or(1024)
 }
 
 fn env_u32(name: &str) -> Option<u32> {
@@ -2097,6 +2102,17 @@ pub fn is_dev(env: &str) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A VM that serves stage 0 (one server with its twelve data disks under 4+2) needs about
+    /// 2.5 GB: at 1.5 GB a heal under the soak was OOM-killed on the drill VM. A VM of the 2+1
+    /// block layout (two disks) keeps 1 GiB, and `AZLIN_VM_MEMORY_MB` at `up` wins.
+    #[test]
+    fn a_vm_serving_stage_0_gets_the_memory_its_heal_needs() {
+        assert_eq!(vm_memory_mb(None, 12), 2560);
+        assert_eq!(vm_memory_mb(None, 6), 2560);
+        assert_eq!(vm_memory_mb(None, 2), 1024);
+        assert_eq!(vm_memory_mb(Some(768), 12), 768);
+    }
 
     /// A node that `test chaos` started is its child: once it exits it stays a zombie until
     /// reaped, and `kill -0` still answers for it. It has stopped all the same.
