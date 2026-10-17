@@ -146,7 +146,7 @@ azworker/token       the production token server (workers-rs)
 azworker/watcher     paging, dead-man's switch, status.json
 fixtures/            recorded Hetzner / Cloudflare answers for `azctl test providers`
 fuzz/                cargo-fuzz targets
-releases/<tag>/      SHA256SUMS of every prepared release (committed)
+releases/<tag>/      SHA256SUMS of every prepared release (committed; made by the first `release prepare`)
 docs/                getting started, commands, runbooks, releases, testing, prices, payments, taxes
 dev/state/           local state (ignored)
 out/                 build artifacts (ignored)
