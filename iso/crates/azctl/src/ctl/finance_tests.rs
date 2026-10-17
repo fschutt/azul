@@ -640,3 +640,22 @@ fn a_recent_period_reads_the_ecb_s_90_day_file_and_an_older_one_its_history() {
     assert_eq!(ecb_file_for(d("2026-09-30"), today), ECB_HIST_90D);
     assert_eq!(ecb_file_for(d("2026-03-31"), today), ECB_HIST);
 }
+
+#[test]
+fn the_operator_enters_the_euros_a_provider_settled_when_its_api_does_not_say() {
+    use crate::ctl::payments::{settle_cents, settle_warning};
+    // dLocal's settlement report: 342.90 reais became 59.50 euros after its rate and fee
+    assert_eq!(settle_cents("59.50"), Ok(5_950));
+    assert_eq!(settle_cents("59,50"), Ok(5_950), "a German comma");
+    assert_eq!(settle_cents(" 59.5 "), Ok(5_950));
+    for bad in ["0", "-1", "abc", "59.505", "", "1e3"] {
+        assert!(settle_cents(bad).is_err(), "{bad}");
+    }
+    // far from what the reference rate gives: a warning, never a refusal (the provider's rate and
+    // fee are its own); a currency without a rate gets no check
+    let conv = azul_pay_methods::currency::CurrencyConverter::default();
+    assert_eq!(settle_warning(&conv, "BRL", 34_290, 5_950), None);
+    let w = settle_warning(&conv, "BRL", 34_290, 595).expect("a tenth of it");
+    assert!(w.contains("BRL 342.90") && w.contains("EUR 5.95"), "{w}");
+    assert_eq!(settle_warning(&conv, "XXX", 34_290, 595), None);
+}
