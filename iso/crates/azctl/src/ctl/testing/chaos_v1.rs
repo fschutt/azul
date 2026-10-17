@@ -5860,29 +5860,44 @@ async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
             }
         })
         .await;
-    // the heartbeat carries the PG health to Turso; the watcher is then asked an hour later
-    tokio::time::sleep(Duration::from_secs(15)).await;
-    let later = azinit::util::now() + 3700;
+    // the node pages from its own clock: its PG engine raises pg_at_risk for groups that stayed
+    // at 4 of 6 for more than an hour, so the node's clock is moved past the hour (the watcher
+    // only reads the event; moving the watcher's clock instead made the node look down)
+    const HOUR_ON: i64 = 3700;
     suite
-        .run(
-            "an hour later there is exactly one pg-at-risk page",
-            || async {
-                let open = sv::open_alerts_at(r.dev(), later).await?;
-                let n = open.iter().filter(|a| *a == "pg-at-risk").count();
-                if n == 1 {
-                    Ok(format!("{open:?}"))
-                } else {
-                    Err(format!("{n} pg-at-risk in {open:?}"))
-                }
-            },
-        )
+        .run("the node's clock moves past one hour", || async {
+            dh::set_fault(&r.node, json!({"clock_offset": HOUR_ON}))
+                .await
+                .map(|()| format!("+{HOUR_ON} s"))
+        })
+        .await;
+    suite
+        .run("the node raises pg_at_risk", || {
+            sv::expect_events(r.dev(), r.since, &[k::PG_AT_RISK], Duration::from_secs(180))
+        })
+        .await;
+    suite
+        .run("there is exactly one pg-at-risk page", || async {
+            let open = sv::open_alerts_at(r.dev(), azinit::util::now() + HOUR_ON).await?;
+            let n = open.iter().filter(|a| *a == "pg-at-risk").count();
+            if n == 1 {
+                Ok(format!("{open:?}"))
+            } else {
+                Err(format!("{n} pg-at-risk in {open:?}"))
+            }
+        })
         .await;
     suite
         .run("repair runs and the page resolves", || async {
             r.pause_repair(false).await?;
             sv::wait_pgs(r.dev(), 5, Duration::from_secs(900)).await?;
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            let open = sv::open_alerts_at(r.dev(), later + 120).await?;
+            // an event page holds for a day after its last event: once no group is at risk, no
+            // event renews it. A pass after the repair, the watcher is asked a day after the
+            // repair ended: an event raised since would still hold the page open
+            let repaired = azinit::util::now() + HOUR_ON;
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            let after = repaired + azlin_proto::alerts::EVENT_WINDOW_SECS + 1;
+            let open = sv::open_alerts_at(r.dev(), after).await?;
             if open.iter().any(|a| a == "pg-at-risk") {
                 Err(format!("still open: {open:?}"))
             } else {
@@ -5890,6 +5905,9 @@ async fn pg_at_4_pages(r: &Run<'_>, suite: &mut Suite) {
             }
         })
         .await;
+    if let Err(e) = dh::set_fault(&r.node, json!({"clock_offset": 0})).await {
+        say!("  the node's clock was not put back: {e}");
+    }
     events(r, suite).await;
 }
 
