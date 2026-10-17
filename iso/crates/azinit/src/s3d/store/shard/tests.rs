@@ -1268,3 +1268,20 @@ async fn a_shard_that_reads_corrupt_twice_is_taken_out_and_the_repair_told() {
     assert!(matches!(gone, Err(GetError::Missing)), "{gone:?}");
     assert_eq!(store.digest(1, pg).await.unwrap().shards, 0);
 }
+
+/// A read that fails with an I/O error counts against its disk, the way the kernel's error
+/// counter does on a server: process mode's disk monitor judges a disk's read errors by it.
+#[tokio::test]
+async fn a_failed_read_counts_as_an_io_error_of_its_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(60);
+    put(&store, 1, c, 0, 1000).await;
+    let bad = DiskFault {
+        fail_reads: true,
+        ..Default::default()
+    };
+    store.faults().set("azlin-data1", bad);
+    assert!(store.get(Some(1), &skey(c, 0), None).await.is_err());
+    assert_eq!(store.stats()[0].read.io_errors, 1);
+}

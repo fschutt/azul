@@ -396,3 +396,13 @@ fn a_progress_reports_its_phase_and_share_for_the_page() {
     assert_eq!(v["permille"], p.total_permille());
     let _ = Sample::default();
 }
+
+/// On a server the disk monitor reads each disk's I/O errors from the kernel's counter. Process
+/// mode has no device: the shard store's count of failed reads stands in for it, so a disk that
+/// fails reads is drained there too.
+#[test]
+fn process_mode_counts_the_store_s_failed_reads_as_the_disk_s_io_errors() {
+    assert_eq!(io_raw(true, None, Some(7)), Some(7));
+    assert_eq!(io_raw(false, Some(3), Some(7)), Some(3));
+    assert_eq!(io_raw(false, None, Some(7)), None);
+}
