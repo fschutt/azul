@@ -243,6 +243,8 @@ struct Mem {
     bytes: Mutex<BTreeMap<u64, Vec<u8>>>,
     snapshot: Mutex<Option<crate::s3d::meta::sm::VerifiedSnapshot>>,
     index: Mutex<u64>,
+    /// Versions whose bytes cannot be read now (a lost chunk): their stream breaks off.
+    broken: Mutex<std::collections::BTreeSet<u64>>,
 }
 
 impl Mem {
@@ -252,6 +254,7 @@ impl Mem {
             bytes: Mutex::new(BTreeMap::new()),
             snapshot: Mutex::new(None),
             index: Mutex::new(0),
+            broken: Mutex::new(Default::default()),
         }
     }
 
@@ -321,6 +324,11 @@ impl Source for Mem {
     }
 
     fn read(&self, meta: &ObjectMeta) -> BodyStream {
+        if self.broken.lock().unwrap().contains(&meta.version) {
+            let half = Ok(Bytes::from_static(b"par"));
+            let lost = Err(NodeError::Unavailable("chunk x: 3 of 6 shards readable".into()));
+            return Box::pin(futures::stream::iter(vec![half, lost]));
+        }
         let b = self
             .bytes
             .lock()
@@ -548,4 +556,39 @@ async fn the_lag_counts_versions_written_since_the_last_round() {
     dav.lock().unwrap().refuse = Some(503);
     assert!(step(&src, &c, &mut st, 50, 500).await.is_err());
     assert_eq!(live_lag(&src, &st, 900), 700, "no success since 200");
+}
+
+/// A version whose bytes cannot be read (a chunk lost before it was copied, or a disk away) does
+/// not stop the copy: it is set aside with an error, every version after it is copied, the cursor
+/// moves on, and each round tries the set-aside versions again until one copies. Before, the
+/// round failed at that version forever and nothing written after it reached the copy.
+#[tokio::test]
+async fn an_unreadable_version_is_set_aside_and_the_copy_goes_on() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put("a", b"one", 100);
+    let bad = src.put("b", b"two", 101);
+    let after = src.put("c", b"three", 102);
+    src.broken.lock().unwrap().insert(bad);
+    let mut st = CopyState::default();
+    let done = step(&src, &c, &mut st, 50, 200).await.unwrap();
+    assert_eq!(done.objects, 2, "{done:?}");
+    assert_eq!(st.unreadable.len(), 1, "{:?}", st.unreadable);
+    assert_eq!(st.unreadable[0].version, bad);
+    assert!(c
+        .get(&object_path("b", "c", after), None, 1 << 20)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(live_lag(&src, &st, 300), 0, "nothing waits behind it");
+    src.broken.lock().unwrap().clear();
+    step(&src, &c, &mut st, 50, 400).await.unwrap();
+    assert!(st.unreadable.is_empty(), "{:?}", st.unreadable);
+    assert_eq!(
+        c.get(&object_path("b", "b", bad), None, 1 << 20)
+            .await
+            .unwrap(),
+        Some(Bytes::from_static(b"two"))
+    );
 }
