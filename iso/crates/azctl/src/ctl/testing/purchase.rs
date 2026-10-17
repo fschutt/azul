@@ -329,7 +329,9 @@ impl Stack {
     }
 }
 
-pub async fn run(view: &DevView) -> Suite {
+/// The purchase suite; `quick`: the first purchase only (a ladder, a card, the webhook, the period
+/// tokens, a file on the new drive).
+pub async fn run(view: &DevView, quick: bool) -> Suite {
     let mut s = Suite::new("purchase");
     let stack = match Stack::of(view) {
         Ok(st) => st,
@@ -414,6 +416,9 @@ pub async fn run(view: &DevView) -> Suite {
         Ok("put and get, byte for byte".into())
     })
     .await;
+    if quick {
+        return s;
+    }
 
     // 2. a renewal keeps the price its checkout locked
     s.run("a renewal pays the price its checkout locked and adds months to the same drive", || async {
