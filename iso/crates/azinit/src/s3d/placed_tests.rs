@@ -289,7 +289,14 @@ fn the_liveness_a_server_reports_is_its_own_disks_and_the_leader_judges_the_serv
         !own_report_ok(&m, 2, &foreign),
         "a server reports only its own disks"
     );
-    let judged = judge_servers(&m, 1, &[(2, true), (3, false)], &BTreeMap::new(), 1000);
+    let judged = judge_servers(
+        &m,
+        1,
+        &[(2, true), (3, false)],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        1000,
+    );
     assert!(judged.contains(&(Subject::Server(2), Liveness::Up)));
     assert!(judged.contains(&(
         Subject::Server(3),
@@ -352,4 +359,58 @@ fn disks_the_map_adds_later_are_opened_and_the_rest_left_alone() {
     assert_eq!(open[0].1, PathBuf::from("/data/azlin-data10"));
     assert_eq!(open[0].2, "t10");
     assert_eq!(unmatched, vec![13]);
+}
+
+/// A server going down for its upgrade sets its maintenance flag first (the v1 gate, from two
+/// servers on), so the others count it in maintenance, not down: writes go to substitutes, no
+/// rebuild starts. The leader keeps the flag while it holds, answering or not, and judges the
+/// server down once it ended; the server's own report carries the flag while it holds and,
+/// after its restart, no longer, which clears it.
+#[test]
+fn a_server_in_maintenance_is_judged_in_maintenance_until_its_flag_ends() {
+    let m = map(3);
+    let until = 1000 + 1800;
+    let flags = BTreeMap::from([(3u32, until)]);
+    let judged = judge_servers(
+        &m,
+        1,
+        &[(2, true), (3, false)],
+        &BTreeMap::from([(3u32, 1000)]),
+        &flags,
+        1100,
+    );
+    assert!(
+        judged.contains(&(Subject::Server(3), Liveness::Maintenance { until })),
+        "{judged:?}"
+    );
+    let still_up = judge_servers(
+        &m,
+        1,
+        &[(2, true), (3, true)],
+        &BTreeMap::new(),
+        &flags,
+        1100,
+    );
+    assert!(still_up.contains(&(Subject::Server(3), Liveness::Maintenance { until })));
+    let ended = judge_servers(
+        &m,
+        1,
+        &[(2, true), (3, false)],
+        &BTreeMap::from([(3u32, 1000)]),
+        &flags,
+        until + 1,
+    );
+    assert!(ended.contains(&(
+        Subject::Server(3),
+        Liveness::Down {
+            since: 1000,
+            io_errors: false
+        }
+    )));
+    assert_eq!(
+        own_server(3, until, 1100),
+        Some((Subject::Server(3), Liveness::Maintenance { until }))
+    );
+    assert_eq!(own_server(3, until, until + 1), None, "it ends by itself");
+    assert_eq!(own_server(3, 0, 1100), None, "after the restart: no flag");
 }

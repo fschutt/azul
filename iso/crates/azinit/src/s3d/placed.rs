@@ -150,6 +150,12 @@ pub fn own_report_ok(map: &ClusterMap, server: u32, entries: &[(Subject, Livenes
     })
 }
 
+/// This server's own maintenance fact while its flag holds. Not built yet: none.
+pub fn own_server(me: u32, until: i64, now: i64) -> Option<(Subject, Liveness)> {
+    let _ = (me, until, now);
+    None
+}
+
 /// The leader's judgement of the other servers from whether they answered its pings: up, or down
 /// since they first did not answer (`down_since`); a datacenter whose servers are all down is
 /// down since the last of them went. The leader never judges itself or its own datacenter: it
@@ -159,8 +165,10 @@ pub fn judge_servers(
     leader: u32,
     reach: &[(u32, bool)],
     down_since: &BTreeMap<u32, i64>,
+    maintenance: &BTreeMap<u32, i64>,
     now: i64,
 ) -> Vec<(Subject, Liveness)> {
+    let _ = maintenance;
     let mut out = Vec::new();
     let mut dc_down: BTreeMap<u32, (usize, usize, i64)> = BTreeMap::new();
     let leader_dc = map.server(leader).map(|s| s.dc);
@@ -930,7 +938,14 @@ pub async fn liveness_loop(node: Arc<Node>) {
                     down_since.entry(*id).or_insert(t);
                 }
             }
-            report.extend(judge_servers(&cur.map, me, &reach, &down_since, t));
+            report.extend(judge_servers(
+                &cur.map,
+                me,
+                &reach,
+                &down_since,
+                &BTreeMap::new(),
+                t,
+            ));
         } else {
             down_since.clear();
         }
