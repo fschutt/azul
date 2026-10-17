@@ -807,6 +807,35 @@ fn the_order_screen_shows_the_vat_rate_the_checkout_books() {
     }
 }
 
+/// A ladder frozen into pesos too: a currency neither the ECB nor the BMF quotes.
+fn peso_ladder() -> azlin_proto::prices::Ladder {
+    let conv = azul_pay_methods::currency::CurrencyConverter::default();
+    azlin_proto::prices::freeze_currencies(&decided(1, 0), &conv, &["ARS".to_string(), "PLN".to_string()]).expect("frozen")
+}
+
+#[test]
+fn a_currency_without_an_official_rate_is_sold_only_with_the_tax_office_s_permission() {
+    // without it: the euros, on the tiers, the options and a checkout
+    let (svc, sent, _) = server_with(peso_ladder(), vec![], vec![]);
+    let r = ready(svc.handle(get("/v1/tiers", "country=AR"), T0));
+    let one = body_of(&r)["tiers"].as_array().and_then(|a| a.iter().find(|t| t["id"] == "1TB").cloned()).expect("1TB");
+    assert_eq!(one["currency"], "EUR", "{one}");
+    let r = ready(svc.handle(get("/v1/checkout/options", "tier=1TB&months=12&country=AR&currency=ARS"), T0));
+    assert_eq!(body_of(&r)["currency"], "EUR", "{}", body_of(&r));
+    let r = ready(svc.handle(checkout(json!({"vat_country": "AR", "country": "AR", "currency": "ARS"})), T0));
+    assert_eq!((r.status, body_of(&r)["currency"].as_str()), (201, Some("EUR")), "{}", body_of(&r));
+    assert!(!args_of(&sent, "insert into checkouts").contains(&"ARS".to_string()));
+    // an ECB currency needs none
+    let r = ready(svc.handle(get("/v1/tiers", "country=PL"), T0));
+    assert_eq!(body_of(&r)["tiers"][0]["currency"], "PLN");
+    // with the permission recorded (`azctl finance settings --settlement-rate ARS:...`): pesos
+    let permitted = vec![("from tax_settings where key like", vec![vec![("key", json!("s3_permission:ARS")), ("value", json!("Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000"))]])];
+    let (svc, _, _) = server_with(peso_ladder(), permitted, vec![]);
+    let r = ready(svc.handle(get("/v1/tiers", "country=AR"), T0));
+    let one = body_of(&r)["tiers"].as_array().and_then(|a| a.iter().find(|t| t["id"] == "1TB").cloned()).expect("1TB");
+    assert_eq!(one["currency"], "ARS", "{one}");
+}
+
 #[test]
 fn a_sanctioned_country_is_refused_on_the_tiers_and_the_options_not_only_at_the_checkout() {
     let (svc, _, _) = server_with(frozen_ladder(), vec![], vec![]);
