@@ -743,6 +743,58 @@ pub struct ProviderEvent {
     pub unpaid: bool,
 }
 
+/// Why a payment did not go through, in a few words every provider's codes map to: the app says
+/// it to the payer, AzCtl to the operator. The provider's own code and sentence are kept beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decline {
+    /// Not enough money on the card or the account.
+    InsufficientFunds,
+    /// The card's bank said no without a reason.
+    CardDeclined,
+    ExpiredCard,
+    /// A card number, security code or expiry date that is wrong.
+    IncorrectDetails,
+    /// 3-D Secure or the bank's app did not confirm the payment.
+    AuthenticationFailed,
+    /// The bank or the provider suspects fraud (a card reported lost or stolen, a high risk score).
+    Suspected,
+    /// A limit of the card or the account was reached.
+    LimitExceeded,
+    /// A failure on the way that a later try may not have.
+    TryAgain,
+    /// The payer's bank refused a debit (or asked the payer to talk to it).
+    BankRefused,
+    /// The account was closed or moved.
+    AccountClosed,
+    /// The payer cancelled.
+    Cancelled,
+    Other,
+}
+
+impl Decline {
+    pub fn name(self) -> &'static str {
+        match self {
+            Decline::InsufficientFunds => "insufficient_funds",
+            Decline::CardDeclined => "card_declined",
+            Decline::ExpiredCard => "expired_card",
+            Decline::IncorrectDetails => "incorrect_details",
+            Decline::AuthenticationFailed => "authentication_failed",
+            Decline::Suspected => "suspected",
+            Decline::LimitExceeded => "limit_exceeded",
+            Decline::TryAgain => "try_again",
+            Decline::BankRefused => "bank_refused",
+            Decline::AccountClosed => "account_closed",
+            Decline::Cancelled => "cancelled",
+            Decline::Other => "other",
+        }
+    }
+
+    /// The shared word for a provider's code.
+    pub fn of(_code: &str) -> Decline {
+        Decline::Other
+    }
+}
+
 /// What a recorded payment was reversed by (`payment_events.kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reversal {

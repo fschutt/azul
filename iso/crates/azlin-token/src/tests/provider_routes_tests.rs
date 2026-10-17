@@ -474,6 +474,72 @@ fn a_failed_debit_leaves_an_open_checkout_open_and_reverses_an_approved_prepaid_
     assert!(reversal.contains(&"sepa_return".to_string()), "{reversal:?}");
 }
 
+#[test]
+fn a_declined_card_keeps_its_reason_on_the_open_checkout_in_words_every_provider_shares() {
+    let failed = json!({"id": "pi_w1", "object": "payment_intent", "amount": 5999,
+                        "metadata": {"provider_ref": REF},
+                        "last_payment_error": {"code": "card_declined", "decline_code": "insufficient_funds",
+                                               "message": "Your card has insufficient funds."}});
+    let (svc, sent, _) = server(vec![("where provider = ? and provider_ref", vec![row("pending", "stripe", "card", false)])], vec![]);
+    let r = ready(svc.handle(stripe_hook("payment_intent.payment_failed", failed), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let kept = args_of(&sent, "update checkouts set decline_reason");
+    assert_eq!(kept[..3], ["insufficient_funds", "insufficient_funds", "Your card has insufficient funds."], "{kept:?}");
+    let event = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, reason, provider_ref)");
+    assert!(event.contains(&"declined".to_string()), "{event:?}");
+    assert!(event.iter().any(|a| a.starts_with("insufficient_funds") && a.contains("Your card has insufficient funds.")), "{event:?}");
+    assert!(event.contains(&"pi_w1".to_string()), "once per attempt: {event:?}");
+}
+
+#[test]
+fn every_provider_s_decline_codes_map_to_the_shared_words() {
+    use crate::providers::Decline;
+    for (code, d) in [
+        ("insufficient_funds", Decline::InsufficientFunds),
+        ("AM04", Decline::InsufficientFunds),
+        ("302", Decline::InsufficientFunds),
+        ("expired_card", Decline::ExpiredCard),
+        ("309", Decline::ExpiredCard),
+        ("incorrect_cvc", Decline::IncorrectDetails),
+        ("315", Decline::IncorrectDetails),
+        ("authentication_required", Decline::AuthenticationFailed),
+        ("payment_intent_authentication_failure", Decline::AuthenticationFailed),
+        ("341", Decline::AuthenticationFailed),
+        ("stolen_card", Decline::Suspected),
+        ("317", Decline::Suspected),
+        ("card_velocity_exceeded", Decline::LimitExceeded),
+        ("processing_error", Decline::TryAgain),
+        ("bank_account_closed", Decline::AccountClosed),
+        ("AC04", Decline::AccountClosed),
+        ("MS02", Decline::BankRefused),
+        ("refer_to_payer", Decline::BankRefused),
+        ("331", Decline::Cancelled),
+        ("generic_decline", Decline::CardDeclined),
+        ("something_new", Decline::Other),
+    ] {
+        assert_eq!(Decline::of(code), d, "{code}");
+    }
+}
+
+#[test]
+fn the_poll_says_why_the_last_attempt_failed_while_the_checkout_is_open() {
+    let mut open = row("pending", "stripe", "card", false);
+    open.extend([
+        ("decline_reason", json!("insufficient_funds")),
+        ("decline_code", json!("insufficient_funds")),
+        ("decline_text", json!("Your card has insufficient funds.")),
+        ("created_at", json!(T0)),
+        ("method", json!("card")),
+        ("recurring_ended", Value::Null),
+    ]);
+    let (svc, _, _) = server(vec![("from checkouts where id = ?", vec![open])], vec![]);
+    let r = ready(svc.handle(get("/v1/checkout/ck_routes", ""), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert_eq!(body["decline"], json!({"reason": "insufficient_funds", "code": "insufficient_funds",
+                                        "text": "Your card has insufficient funds."}), "{body}");
+}
+
 // ---- the checkout's own routes ----
 
 #[test]
