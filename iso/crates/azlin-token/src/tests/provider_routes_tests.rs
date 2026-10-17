@@ -417,6 +417,29 @@ fn an_event_seen_before_changes_nothing() {
 }
 
 #[test]
+fn a_refund_the_operator_asked_for_is_handled_at_once_and_stops_no_mandate() {
+    let approved = row("approved", "stripe", "card", false);
+    let refund = json!({"id": "re_1", "object": "refund", "amount": 5999, "payment_intent": "pi_w1",
+                        "metadata": {"provider_ref": REF}, "status": "succeeded"});
+    let (svc, sent, _) = server(
+        vec![
+            ("where provider = ? and provider_ref", vec![approved.clone()]),
+            ("from provider_objects po join checkouts", vec![approved.clone()]),
+            ("from refund_requests where checkout_id", vec![vec![("asked", json!(1))]]),
+            // an earlier reversal of the same checkout: a repeat would stop its mandate
+            ("select count(*) as n from payment_events pe join checkouts", vec![vec![("n", json!(1))]]),
+        ],
+        vec![],
+    );
+    let r = ready(svc.handle(stripe_hook("refund.created", refund), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let reversal = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)");
+    assert!(reversal.contains(&"refund".to_string()), "{reversal:?}");
+    assert!(reversal.iter().any(|a| a.starts_with("refunded on the operator's request")), "handled, not open: {reversal:?}");
+    assert!(!reversal.iter().any(|a| a.contains("stop issuing")), "an own refund is no repeat: {reversal:?}");
+}
+
+#[test]
 fn a_dispute_finds_its_checkout_through_the_payment_intent_and_reverses_it_once() {
     let approved = row("approved", "stripe", "card", false);
     let dispute = json!({"id": "du_1", "object": "dispute", "amount": 5999, "charge": "ch_1",
