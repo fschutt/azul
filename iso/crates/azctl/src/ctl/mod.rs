@@ -2681,7 +2681,12 @@ pub enum TestCmd {
     /// The whole purchase on the running environment through its payment sandbox: a signed
     /// ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the
     /// new drive, a renewal, a monthly plan, a returned debit, a chargeback, a refund, the books.
-    Purchase,
+    Purchase {
+        /// Only the first purchase: the ladder, the card, the webhook, the period tokens and a
+        /// file on the new drive (the readiness check of local/fullsim.sh).
+        #[arg(long)]
+        quick: bool,
+    },
     /// The token server's contract with AzDrive's Buy storage on the running environment: the
     /// options and tiers in the buyer's country and currency, sanctions, the country's method
     /// order behind the operator's switches, the payer's details passed through and kept nowhere.
@@ -4208,13 +4213,13 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 record_suite("test-client", if iroh { "iroh" } else { "http" }, code).await;
                 return Ok(code);
             }
-            TestCmd::Purchase => {
+            TestCmd::Purchase { quick } => {
                 let view = testing::dev_helpers::DevView::load().map_err(|_| {
                     anyhow::anyhow!(
                         "no running environment: `azctl dev up --processes` (or local/up.sh) first"
                     )
                 })?;
-                let suite = testing::purchase::run(&view).await;
+                let suite = testing::purchase::run(&view, quick).await;
                 let code = testing::summary(&[suite]);
                 record_suite("test-purchase", "dev", code).await;
                 return Ok(code);
@@ -4415,6 +4420,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Secrets { cmd } => {
             let e = env_of(&cfg, &env);
+            // the local environment's secrets are its own throwaway repo and test identity (the
+            // ones its backups are encrypted to), never the operator's
+            if dev::is_dev(&e) {
+                dev::dev_secret_env_public();
+            }
             let mut cfg2 = cfg.clone();
             match cmd {
                 SecretsCmd::Init { local } => secrets::init(&mut cfg2, local)?,
