@@ -6,8 +6,9 @@
 //! be, and, where the metadata is at hand, compares the chunk with the object's chunk list and
 //! its receipts. No byte travels to the operator's machine: only the verdicts do.
 //!
-//! A shard found wrong on this server's disks is replaced at once (taken out, rebuilt from the
-//! chunk), so the check repairs what it finds; the report still names it.
+//! A shard found wrong on this server's disks (its bytes, its header against the other shards,
+//! or the epoch its header names against the one the store recorded) is replaced at once (taken
+//! out, rebuilt from the chunk), so the check repairs what it finds; the report still names it.
 
 use azlin_proto::pghealth::{ChunkCheck, ShardSeen, ShardState};
 use azlin_proto::placement::{DiskId, DATA_SHARDS, SHARDS};
@@ -181,6 +182,16 @@ async fn read_pos(members: &Members, view: &View, key: ShardKey) -> Read {
             }
         }
         match members.get(d, &key).await {
+            // the header on the disk names another epoch than the store recorded: not the write
+            // the store indexed; the chunk is decoded from the others and this one replaced
+            Ok((info, _)) if info.header_epoch.is_some_and(|e| e != info.epoch) => {
+                return Read {
+                    pos,
+                    disk: Some(d),
+                    state: ShardState::Stale,
+                    got: None,
+                }
+            }
             Ok((info, bytes)) => match code_of(&info) {
                 Some(code) => {
                     return Read {
@@ -294,7 +305,10 @@ pub async fn check_chunk(
     // replace the wrong, corrupt and mismatched shards this server holds on their homes
     for r in &reads {
         let wrong = solved.wrong.contains(&r.pos)
-            || matches!(r.state, ShardState::Corrupt | ShardState::Mismatch);
+            || matches!(
+                r.state,
+                ShardState::Corrupt | ShardState::Mismatch | ShardState::Stale
+            );
         let Some(d) = r.disk else {
             continue;
         };
