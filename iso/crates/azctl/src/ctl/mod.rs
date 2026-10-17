@@ -2702,6 +2702,10 @@ pub enum TestCmd {
         #[arg(long)]
         quick: bool,
     },
+    /// The money flows on the running environment through its payment sandbox: declined cards
+    /// and their reasons, a renewal at the locked price, the operator's refunds, a provider that
+    /// hangs, a sanctioned country, and the books recomputed from the journal's own entries.
+    Money,
     /// The token server's contract with AzDrive's Buy storage on the running environment: the
     /// options and tiers in the buyer's country and currency, sanctions, the country's method
     /// order behind the operator's switches, the payer's details passed through and kept nowhere.
@@ -4237,6 +4241,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let suite = testing::purchase::run(&view, quick).await;
                 let code = testing::summary(&[suite]);
                 record_suite("test-purchase", "dev", code).await;
+                return Ok(code);
+            }
+            TestCmd::Money => {
+                let view = testing::dev_helpers::DevView::load().map_err(|_| {
+                    anyhow::anyhow!(
+                        "no running environment: `azctl dev up --processes` (or local/up.sh) first"
+                    )
+                })?;
+                let suite = testing::money::run(&view).await;
+                let code = testing::summary(&[suite]);
+                record_suite("test-money", "dev", code).await;
                 return Ok(code);
             }
             TestCmd::Contract => {

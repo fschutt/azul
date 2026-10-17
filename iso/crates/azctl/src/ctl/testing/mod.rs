@@ -15,6 +15,7 @@ pub mod fake_dns;
 pub mod gui;
 pub mod invariants;
 pub mod kernel;
+pub mod money;
 pub mod linearizability;
 pub mod load;
 pub mod overflow;

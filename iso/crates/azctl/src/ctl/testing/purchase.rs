@@ -72,7 +72,7 @@ impl Stack {
     }
 
     /// A call to the sandbox (its pages' scripts and its dev switches).
-    async fn sandbox(&self, path: &str, body: Value) -> Result<(u16, Value), String> {
+    pub(super) async fn sandbox(&self, path: &str, body: Value) -> Result<(u16, Value), String> {
         self.json(self.http.post(format!("{}{path}", self.sandbox)).json(&body)).await
     }
 
@@ -491,7 +491,14 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
         let pi = cs["payment_intent"].as_str().ok_or_else(|| format!("session {status}: {cs}"))?.to_string();
         let (status, refund) = st.stripe_api(reqwest::Method::POST, "/v1/refunds", &[("payment_intent", pi.as_str()), ("amount", "1000")]).await?;
         expect(status == 200, format!("refund {status}: {refund}"))?;
-        st.poll(&p.id, |v| v["status"] == "reversed").await?;
+        // a refund of a part (EUR 10 of 59.99) is booked and leaves the checkout paid
+        let deadline = Instant::now() + WEBHOOK_WAIT;
+        while events(&azctl(&["payments", "list", "--all"])?, &p.id, "refund").is_empty() {
+            expect(Instant::now() < deadline, format!("no refund event on {} after {} s", p.id, WEBHOOK_WAIT.as_secs()))?;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let (_, poll) = st.get(&format!("/v1/checkout/{}", p.id)).await?;
+        expect(poll["status"] == "approved", format!("a part refunded, still paid: {}", poll["status"]))?;
         Ok(format!("refund {} on {}", refund["id"], p.id))
     })
     .await;
