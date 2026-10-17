@@ -166,6 +166,14 @@ pub fn disk_args(dir: &Path, disks: &[PathBuf], drill: bool) -> Vec<String> {
     out
 }
 
+/// Where a node VM's serial console goes: `<dir>/console.log`.
+fn console_args(dir: &Path) -> Vec<String> {
+    vec![
+        "-serial".into(),
+        format!("file:{}", dir.join("console.log").display()),
+    ]
+}
+
 /// The QEMU command for a node VM. Serial output goes to `<dir>/console.log`.
 pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
     let kernel = spec.target.kernel()?;
@@ -201,8 +209,7 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
         "-smp",
         &spec.cpus.to_string(),
     ]);
-    c.args(["-nographic", "-serial"])
-        .arg(format!("file:{}", spec.dir.join("console.log").display()));
+    c.arg("-nographic").args(console_args(&spec.dir));
     c.args(["-monitor"])
         .arg(format!("unix:{},server,nowait", spec.monitor.display()));
     c.arg("-kernel").arg(&kernel);
@@ -276,6 +283,22 @@ pub fn qemu_available(t: &Target) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A VM's console log goes on over a restart (a crash, a drill's restart) instead of
+    /// starting empty, so what led up to it is still there to read.
+    #[test]
+    fn the_console_log_is_appended_to_over_restarts() {
+        let a = console_args(Path::new("/x"));
+        assert_eq!(
+            a,
+            [
+                "-chardev",
+                "file,id=console,path=/x/console.log,append=on",
+                "-serial",
+                "chardev:console"
+            ]
+        );
+    }
 
     #[test]
     fn plain_vms_keep_their_virtio_disks() {
