@@ -235,7 +235,7 @@ fn a_server_refuses_live_keys_in_dev_test_keys_in_live_and_fakes_outside_the_loc
         public: Some("pk_live_x".into()),
         ..stripe_keys()
     };
-    assert!(check_keys(&[live_in_dev.clone()], true).is_err(), "a live key in DEV");
+    assert!(check_keys(std::slice::from_ref(&live_in_dev), true).is_err(), "a live key in DEV");
     assert!(check_keys(&[live_in_dev], false).is_ok(), "live");
     let test_key_live = Secrets {
         mode: Mode::Live,

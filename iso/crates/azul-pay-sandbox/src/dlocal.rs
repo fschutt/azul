@@ -134,7 +134,7 @@ impl FakeDLocal {
         let takes = self
             .registry()
             .and_then(|r| SHAPE.local(r, &method))
-            .map(|l| l.route.currencies.iter().any(|c| *c == currency));
+            .map(|l| l.route.currencies.contains(&currency));
         match takes {
             None => return error(400, INVALID_PARAM, "Invalid param: payment_method_id (no documented test data for it here)"),
             Some(false) => return error(400, INVALID_PARAM, "Invalid param: currency"),

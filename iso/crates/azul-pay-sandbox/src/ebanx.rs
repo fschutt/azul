@@ -107,7 +107,7 @@ impl FakeEbanx {
         let takes = self
             .registry()
             .and_then(|r| SHAPE.local(r, &code))
-            .map(|l| l.route.currencies.iter().any(|c| *c == currency));
+            .map(|l| l.route.currencies.contains(&currency));
         match takes {
             None => return refused("BP-R-7", "This test shape has no documented test data for the payment type"),
             Some(false) => return refused("BP-R-8", "Currency not accepted for the payment type"),

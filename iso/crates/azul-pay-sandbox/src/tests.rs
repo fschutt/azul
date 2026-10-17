@@ -323,7 +323,6 @@ fn every_answer_forbids_framing_outside_this_computer_and_sends_no_referrer() {
 fn a_release_build_refuses_to_start() {
     assert_eq!(guard::refuse_in_release(false), Err(Error::Release));
     assert_eq!(guard::refuse_in_release(true), Ok(()));
-    assert!(cfg!(debug_assertions), "these tests run in a debug build");
 }
 
 // ---- 6. the README says it plainly ----
@@ -729,7 +728,7 @@ fn get_page(c: &mut Core, path: &str) -> String {
 fn phone_path(html: &str) -> String {
     let at = html.find("/stripe/phone/").expect("a link to the fake phone");
     let rest = &html[at..];
-    let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
+    let end = rest.find(['"', '<', ' ']).unwrap_or(rest.len());
     rest[..end].to_string()
 }
 
@@ -828,7 +827,8 @@ fn input_that_is_not_documented_test_data_is_refused_and_not_kept() {
     let (status, page) = submit(&mut c, &page_path(&s), &[("phone", "+351912345678")], T);
     assert_eq!(status, 200);
     assert!(page.contains("only accepts the documented test data"), "{page}");
-    let all = everything(&c, &c.tick(T));
+    let sent = c.tick(T);
+    let all = everything(&c, &sent);
     for secret in ["654321", "+351912345678", "912345678"] {
         assert!(!all.contains(secret), "{secret} was kept or sent");
     }
@@ -1160,7 +1160,7 @@ fn phone_of(html: &str, prefix: &str) -> String {
     let needle = format!("{prefix}/phone/");
     let at = html.find(&needle).expect("a link to the fake phone");
     let rest = &html[at..];
-    let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
+    let end = rest.find(['"', '<', ' ']).unwrap_or(rest.len());
     rest[..end].replace("&amp;", "&")
 }
 

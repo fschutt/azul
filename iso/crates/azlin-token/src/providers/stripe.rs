@@ -130,6 +130,8 @@ struct BalanceTx {
 #[serde(untagged)]
 enum BalanceRef {
     Tx(BalanceTx),
+    /// The unexpanded form: an id says nothing about the euros, so it is only accepted.
+    #[allow(dead_code)]
     Id(String),
 }
 
@@ -141,6 +143,8 @@ enum ChargeRef {
         #[serde(default)]
         balance_transaction: Option<BalanceRef>,
     },
+    /// The unexpanded form, accepted and not read: the euros need the expanded charge.
+    #[allow(dead_code)]
     Id(String),
 }
 

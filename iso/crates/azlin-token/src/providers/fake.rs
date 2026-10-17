@@ -41,8 +41,6 @@ impl ProviderAdapter for Fake {
         "fake"
     }
 
-    /// Not among the offers: the apps pay it on the v1 page.
-
     fn create_session<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async { Err(AdapterError::Unsupported("the dev provider's page is the checkout's pay_url")) })
     }
