@@ -3844,11 +3844,26 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
             suite
                 .run("its needles are untouched", || r.reads_back(&objs))
                 .await;
+            // Out is final: the disk does not come back In; repair moves its shards off it
             suite
-                .run(&format!("{busy} back In; repair resumes"), || async {
-                    azctl(&["disk", "state", &id, "in"]).await?;
-                    apply().await?;
-                    r.pause_repair(false).await
+                .run(&format!("repair resumes and empties {busy}"), || async {
+                    r.pause_repair(false).await?;
+                    let deadline = Instant::now() + Duration::from_secs(300);
+                    loop {
+                        match r.status().await.disk(&busy) {
+                            Some(d) if d.shards > 0 => {}
+                            other => {
+                                return Ok(format!(
+                                    "emptied: {}",
+                                    other.map_or("not in the store".to_string(), |d| d.state)
+                                ))
+                            }
+                        }
+                        if Instant::now() > deadline {
+                            return Err(format!("{busy} still holds shards after 300 s"));
+                        }
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
                 })
                 .await;
         }
