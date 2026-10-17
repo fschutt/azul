@@ -330,6 +330,12 @@ impl StateMachine {
             .map(|(_, v)| v)
     }
 
+    /// Brings a snapshot damaged or lost on one device back from the other device's copy.
+    /// Not built yet: nothing comes back.
+    pub fn heal_snapshots(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The current snapshot's last log index as its info file records it (no hashing).
     pub fn snapshot_index(&self) -> Option<u64> {
         read_info(&self.snap_dir.join(CURRENT))
@@ -1061,5 +1067,41 @@ mod tests {
             "snap-1234.db"
         );
         assert_eq!(snapshot_file(&meta(None, "empty")), "snap-empty.db");
+    }
+
+    /// A snapshot damaged or lost on one device comes back from the other device's copy and
+    /// says so (`meta_restored`). Before, the node only refused it (`meta_corrupt`) and kept
+    /// one good copy fewer until the next hourly snapshot.
+    #[tokio::test]
+    async fn a_snapshot_damaged_or_lost_on_one_device_comes_back_from_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let mirror = dir.path().join("mirror");
+        let mut sm = open(dir.path()).with_snapshot_mirror(&mirror);
+        sm.apply(vec![entry(1, "k1"), entry(2, "k2")])
+            .await
+            .unwrap();
+        sm.build_snapshot().await.unwrap();
+        let v = sm.verified_snapshot().unwrap();
+        let good = std::fs::read(&v.path).unwrap();
+        let mut bad = good.clone();
+        let mid = bad.len() / 2;
+        bad[mid] ^= 0xff;
+        std::fs::write(&v.path, &bad).unwrap();
+        assert!(sm.verified_snapshot().is_none());
+        assert_eq!(sm.heal_snapshots().len(), 1);
+        assert_eq!(std::fs::read(&v.path).unwrap(), good);
+        assert_eq!(sm.verified_snapshot().unwrap().index, Some(2));
+        std::fs::remove_file(&v.path).unwrap();
+        assert_eq!(sm.heal_snapshots().len(), 1, "a deleted one too");
+        assert_eq!(std::fs::read(&v.path).unwrap(), good);
+        let on_mirror = mirror.join(v.path.file_name().unwrap());
+        std::fs::write(&on_mirror, &bad).unwrap();
+        assert_eq!(
+            sm.heal_snapshots().len(),
+            1,
+            "and the mirror's from the SSD's"
+        );
+        assert_eq!(std::fs::read(&on_mirror).unwrap(), good);
+        assert!(sm.heal_snapshots().is_empty(), "nothing left to heal");
     }
 }
