@@ -2040,13 +2040,14 @@ fn rot_many(disk_dir: &Path, count: usize) -> Result<String, String> {
     Ok(format!("{done} shards rotted"))
 }
 
-/// Rewrites one shard's header with the epoch before its own: a shard placed under a map that
-/// is no longer the settled one.
+/// Rewrites one shard's header with the epoch before its own (0, before any map, for a shard of
+/// the first map, which is all stage 0 has): bytes on the disk that are not the write the store
+/// indexed, a shard placed under a map that is no longer the settled one.
 fn age_epoch(disk_dir: &Path) -> Result<String, String> {
     let (path, at, mut h) = needles(disk_dir)?
         .into_iter()
-        .find(|(_, _, h)| !h.is_tombstone() && h.epoch > 1)
-        .ok_or("no shard with an epoch above 1")?;
+        .find(|(_, _, h)| !h.is_tombstone() && h.epoch >= 1)
+        .ok_or("no shard placed under a map")?;
     h.epoch -= 1;
     let enc = h.encode();
     rewrite(&path, at, enc.len(), |b| b.copy_from_slice(&enc))?;
@@ -2058,15 +2059,27 @@ fn age_epoch(disk_dir: &Path) -> Result<String, String> {
     ))
 }
 
-/// Zeros a disk's last shard needle: the shard is gone, as after a lost tail.
+/// Cuts a disk's newest volume before its last shard: the shard is gone with the tail, as a
+/// power cut takes what a lying disk never synced. The disk's open finds its index naming bytes
+/// the volume no longer has and forgets them, so the shard is missing, not broken (zeros in
+/// its place read as a shard with a bad hash).
 fn drop_last_shard(disk_dir: &Path) -> Result<String, String> {
     let (path, at, h) = needles(disk_dir)?
         .into_iter()
         .rfind(|(_, _, h)| !h.is_tombstone())
         .ok_or("no shard on the disk")?;
-    let size = usize::try_from(shard_needle_size(h.len)).map_err(|e| e.to_string())?;
-    rewrite(&path, at, size, |b| b.fill(0))?;
-    Ok(format!("chunk {} position {} zeroed", hex(&h.chunk), h.pos))
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.set_len(at)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(format!(
+        "chunk {} position {}: {} cut at {at}",
+        hex(&h.chunk),
+        h.pos,
+        path.display()
+    ))
 }
 
 /// Overwrites `len` bytes at `frac` (0..1) of a file's length with a pattern.
