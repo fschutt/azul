@@ -2145,6 +2145,25 @@ mod tests {
         assert!(pid_alive(std::process::id()), "this test runs");
     }
 
+    /// `dev restart` names the services a rebuilt azctl runs and the nodes; `all` is each of them,
+    /// the token server last so it comes back to a sandbox and nodes that answer; anything else
+    /// is refused with the names it takes.
+    #[test]
+    fn dev_restart_takes_the_token_server_the_sandbox_the_nodes_or_all() {
+        assert_eq!(Part::parse("token").unwrap(), vec![Part::Token]);
+        assert_eq!(Part::parse("sandbox").unwrap(), vec![Part::Sandbox]);
+        assert_eq!(Part::parse("nodes").unwrap(), vec![Part::Nodes]);
+        assert_eq!(
+            Part::parse("all").unwrap(),
+            vec![Part::Sandbox, Part::Nodes, Part::Token]
+        );
+        let err = Part::parse("sqld").unwrap_err().to_string();
+        assert!(
+            err.contains("token, sandbox, nodes or all"),
+            "the refusal names the parts: {err}"
+        );
+    }
+
     /// A disk hot-plugged into the next free bay after `up` (local/drills/disk.sh new) is in
     /// that bay over a restart, as in a server; the bays `up` made are there whether or not
     /// their image exists yet. A bay past a gap is no bay of the VM.
