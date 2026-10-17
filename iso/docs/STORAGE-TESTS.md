@@ -97,9 +97,9 @@ tests/chaos-catalogue.sh store 0 1                   # every scenario in its own
 
 The full round runs every scenario of both catalogues in its own environment, so none starts on
 what another one left: `tests/chaos-catalogue.sh <store|block> <share> <shares>` (from `iso/`; a
-summary line per scenario, the exit code the number that did not pass). The CI workflow
-`iso-chaos.yml` runs it in six shares per catalogue side by side
-(`gh workflow run iso-chaos.yml --ref <branch>`, optionally `-f only="power-cut disk-returns"`).
+summary line per scenario, the exit code the number that did not pass). CI runs it in six shares
+per catalogue side by side: `gh workflow run iso.yml --ref <branch> -f round=chaos` (the round
+alone; `both` adds the regular jobs), optionally `-f chaos_only="power-cut disk-returns"`.
 Named on their own, `smr-disk-refused` and `drain-on-latency` pass as skipped with what they need:
 no local stack shows them (their rules are proven by unit tests), as the full run lists them pending.
 
