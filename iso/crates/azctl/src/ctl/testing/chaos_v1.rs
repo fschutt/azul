@@ -5254,7 +5254,8 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
     // a writer may deliver a shard for its straggler bound after the write, so the engine counts
     // chunks that young as still in flight: the seed ages past it first, and the disks then take
     // shards that are certainly lost with them
-    tokio::time::sleep(azinit::s3d::ingest::STRAGGLER + Duration::from_secs(10)).await;
+    let young = u64::try_from(azinit::s3d::pg::heal::YOUNG_SECS).unwrap_or(120);
+    tokio::time::sleep(Duration::from_secs(young + 5)).await;
     let load = r.cx.load(r.sc.name);
     kill_disks(r, suite, 2).await;
     // Repairing a PG at 4 of 6 leaves the count at 5 of 6 the same or higher; only repairing a

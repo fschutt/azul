@@ -677,11 +677,8 @@ fn a_pass_heals_one_priority_at_a_time() {
     assert!(by_priority(&[]).is_empty());
 }
 
-/// A writer delivers a chunk's shards within its straggler bound of the write, trying the next
-/// candidate when the seat's disk fails. So a young chunk whose missing shard's seat failed more
-/// than that bound after the write is not in flight: the shard was on that disk and is lost,
-/// and the chunk counts as short and is rebuilt at once. A seat that failed while the writer may
-/// still have been at work leaves the chunk in flight.
+/// A writer is done with a chunk once its straggler bound has passed: a shard missing then was
+/// lost with its disk, so the chunk counts as short and is rebuilt at once, without waiting.
 #[tokio::test]
 async fn a_shard_lost_with_a_disk_that_failed_after_its_write_is_rebuilt_at_once() {
     let s = Stage0::new();
@@ -697,8 +694,9 @@ async fn a_shard_lost_with_a_disk_that_failed_after_its_write_is_rebuilt_at_once
     assert_eq!(healed(&r, c.pg).rebuilt, 1);
 }
 
-/// A seat that failed right after the write may still get its shard from the writer, on the
-/// next candidate: the chunk stays in flight and its group whole until its writer's time is up.
+/// While a chunk is younger than its writer's straggler bound, a shard missing on a disk that has
+/// just failed may still come from the writer, on the next candidate: the chunk stays in flight
+/// and its group whole until then.
 #[tokio::test]
 async fn a_shard_whose_seat_failed_right_after_the_write_is_still_in_flight() {
     let s = Stage0::new();

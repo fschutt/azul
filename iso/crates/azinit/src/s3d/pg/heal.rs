@@ -19,7 +19,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use azlin_proto::placement::{DiskId, Placer, DATA_SHARDS, SHARDS};
+use azlin_proto::placement::{DiskId, DATA_SHARDS, SHARDS};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardInfo, ShardKey, MAX_LIST, MAX_PEEK};
 use bytes::Bytes;
 
@@ -28,11 +28,12 @@ use super::members::{Members, ReadFail};
 use super::plan::View;
 use crate::s3d::ec::{self, Layout};
 
-/// A chunk whose newest shard is younger than this is left to its writer, which keeps sending
-/// the last shard for up to a minute after the ack.
-pub const YOUNG_SECS: i64 = 120;
-/// How long a writer stays at one position of a chunk ([`crate::s3d::ingest::STRAGGLER`]).
-const STRAGGLER_SECS: i64 = crate::s3d::ingest::STRAGGLER.as_secs() as i64;
+/// A chunk whose newest shard is younger than this is left to its writer: a writer stays at each
+/// position for its straggler bound ([`crate::s3d::ingest::STRAGGLER`]) and tries the next
+/// candidate when the seat fails, so a missing shard may still arrive until then. Past it the
+/// writer is done, and what is missing is lost. The margin covers the clocks of the servers that
+/// stamped the shards.
+pub const YOUNG_SECS: i64 = crate::s3d::ingest::STRAGGLER.as_secs() as i64 + 10;
 /// Chunks whose homes are asked about at once.
 const BATCH: usize = 64;
 /// Lost chunks one group names for the off-site repair; the next pass names the rest.
@@ -134,12 +135,6 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
     let mut stopped = false;
     let holders = cx.view.holders(pg);
     let homes: Vec<Option<DiskId>> = (0..SHARDS).map(|p| cx.view.home(pg, p)).collect();
-    // where the map puts each position before the overlay moves the positions of disks that are
-    // out: a writer sent its shards there, so a shard whose seat is away will not arrive
-    let seats: Vec<Option<DiskId>> = match Placer::new(&cx.view.map).place(pg) {
-        Ok(p) => p.disks.iter().map(|d| Some(*d)).collect(),
-        Err(_) => Vec::new(),
-    };
     let mut cursors: Vec<Cursor> = holders
         .iter()
         .map(|d| Cursor {
@@ -233,11 +228,11 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
             have,
         });
         if batch.len() >= BATCH {
-            run_batch(cx, pg, &homes, &seats, std::mem::take(&mut batch), &mut out).await;
+            run_batch(cx, pg, &homes, std::mem::take(&mut batch), &mut out).await;
         }
     }
     if !batch.is_empty() {
-        run_batch(cx, pg, &homes, &seats, batch, &mut out).await;
+        run_batch(cx, pg, &homes, batch, &mut out).await;
     }
     out.listed = !stopped && !cx.stop.load(Ordering::Relaxed);
     out
@@ -280,13 +275,11 @@ async fn peek_all(
     out
 }
 
-/// The homes' answers first, then the rebuilds of what is still missing. `seats` are the
-/// positions' disks in the map before the overlay moved the ones that are out.
+/// The homes' answers first, then the rebuilds of what is still missing.
 async fn run_batch(
     cx: &Ctx<'_>,
     pg: u32,
     homes: &[Option<DiskId>],
-    seats: &[Option<DiskId>],
     batch: Vec<Need>,
     out: &mut Healed,
 ) {
@@ -317,27 +310,12 @@ async fn run_batch(
             out.deleted = out.deleted.saturating_add(1);
             continue;
         }
-        let newest =
-            n.present
-                .first()
-                .and_then(|(d, p)| match held.get(&(*d, key(pg, n.chunk, *p))) {
-                    Some(Held::Live { written_at, .. }) => Some(*written_at),
-                    _ => None,
-                });
-        // a writer stays at a position for its straggler bound and tries the next candidate when
-        // the seat fails: a seat that failed later than that had the shard, and it is gone
-        let seat_lost = newest.is_some_and(|w| {
-            let bound = w.saturating_add(STRAGGLER_SECS);
-            n.missing.iter().any(|p| {
-                seats
-                    .get(usize::from(*p))
-                    .copied()
-                    .flatten()
-                    .and_then(|d| cx.view.down_since(d))
-                    .is_some_and(|f| f > bound)
-            })
+        let young = n.present.first().is_some_and(|(d, p)| {
+            matches!(
+                held.get(&(*d, key(pg, n.chunk, *p))),
+                Some(Held::Live { written_at, .. }) if *written_at > cx.now.saturating_sub(YOUNG_SECS)
+            )
         });
-        let young = !seat_lost && newest.is_some_and(|w| w > cx.now.saturating_sub(YOUNG_SECS));
         if young {
             out.waiting = out.waiting.saturating_add(n.missing.len() as u64);
             out.in_flight = out.in_flight.saturating_add(1);
