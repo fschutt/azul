@@ -74,14 +74,15 @@ pub struct Ledger {
 
 /// The operation a worker's dice `roll` (0..100) turns into, by the bands of `worker`: below 40
 /// a PUT, 40..60 a GET of its own keys, 60..70 a LIST, 70..80 a DELETE, then CAS and multipart.
-/// Past the write budget a PUT turns into a read of its own keys, or into a LIST once its deletes
-/// left it none; within the budget a worker without keys puts one, so its reads have something
-/// to read.
+/// Past the write budget a PUT or a DELETE turns into a read of its own keys, or into a LIST once
+/// it has none: the objects acknowledged by then stay for the end check to read back. Within the
+/// budget a worker without keys puts one, so its reads have something to read.
 fn op_roll(roll: u64, budget_left: bool, have_keys: bool) -> u64 {
     match (budget_left, have_keys) {
         (true, false) => roll % 40,
         (false, false) => 60 + roll % 10,
-        (false, true) if roll < 40 => 40 + roll,
+        (false, true) if roll < 40 => 40 + roll % 20,
+        (false, true) if (70..80).contains(&roll) => 40 + roll % 20,
         _ => roll,
     }
 }
