@@ -973,6 +973,30 @@ fn quota_usage_stmts(node: &Node, t: i64) -> Vec<Stmt> {
 
 /// The heartbeat (every 30 s; 10 s in dev), node events (rate-limited, folded), disk health
 /// hourly, block stats every 5 minutes and the quota report hourly from the leader.
+/// What a heartbeat tells that `azctl status` and `map progress` show at once: whether the node
+/// is ready, its Raft role, the map epoch it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reported {
+    ready: bool,
+    role: &'static str,
+    map_epoch: Option<u64>,
+}
+
+fn reported(node: &Node) -> Reported {
+    Reported {
+        ready: node.is_ready().0,
+        role: role_of(&node.raft.metrics()),
+        map_epoch: node.control.map().and_then(|m| m.memory()).map(|m| m.epoch),
+    }
+}
+
+/// Whether the next heartbeat goes out now: `waited` after the last one, which reported `sent`,
+/// the node now being `now`.
+fn heartbeat_due(waited: Duration, interval: Duration, sent: Option<Reported>, now: Reported) -> bool {
+    let _ = (sent, now);
+    waited >= interval
+}
+
 pub async fn heartbeat_loop(node: Arc<Node>) {
     let interval = Duration::from_secs(if cfg!(feature = "dev") { 10 } else { 30 });
     let mut last_disk = 0i64;
@@ -1407,6 +1431,28 @@ fn failed_labels(block: Vec<String>, shard: impl IntoIterator<Item = (String, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A heartbeat goes out every interval, and at once when the node became ready, changed its
+    /// Raft role or took a new map: right after `dev up` the first heartbeat (sent before the
+    /// node was ready) said "not ready, learner, no map" for a whole interval, and `azctl
+    /// status` showed the cluster degraded and `map progress` the map nowhere.
+    #[test]
+    fn a_heartbeat_goes_out_at_once_when_readiness_role_or_map_changed() {
+        let i = Duration::from_secs(30);
+        let starting = Reported {
+            ready: false,
+            role: "learner",
+            map_epoch: None,
+        };
+        let serving = Reported {
+            ready: true,
+            role: "leader",
+            map_epoch: Some(1),
+        };
+        assert!(!heartbeat_due(Duration::from_secs(2), i, Some(starting), starting));
+        assert!(heartbeat_due(Duration::from_secs(2), i, Some(starting), serving));
+        assert!(heartbeat_due(i, i, Some(serving), serving));
+    }
 
     /// With placed storage a disk fails in the shard store, which the block store never sees:
     /// the heartbeat names it all the same, or the disk-failed page waits for the block store
