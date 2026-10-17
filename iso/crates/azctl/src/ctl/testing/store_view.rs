@@ -478,10 +478,11 @@ pub async fn is_v1(dev: &DevView) -> bool {
     }
 }
 
-/// Whether a node runs the v1 store, from its `/admin/status` (`all`) and whether its PG engine
-/// reports under a map (`pg`).
+/// Whether a node runs the v1 store, from its `/admin/status` (`all`: every node reports
+/// `store_v1`, a block-store node with `placed` false) and whether its PG engine reports under a
+/// map (`pg`).
 pub fn runs_v1(all: &Value, pg: bool) -> bool {
-    all.get("store_v1").is_some_and(Value::is_object) || pg
+    all["store_v1"]["placed"].as_bool().unwrap_or(false) || pg
 }
 
 /// The map a node holds, from `/admin/status` `cluster_map`: its epoch and hash, and whether the
