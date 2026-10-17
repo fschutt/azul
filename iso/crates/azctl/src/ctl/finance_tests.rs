@@ -547,3 +547,96 @@ fn the_default_costs_hold_no_tax_advisor() {
     }
     assert_eq!(c.compliance_yearly_cents, 0);
 }
+
+// ---- sales in other currencies in the returns ----
+
+fn zloty_sale(day: &str, zloty: Cents, eur: Cents) -> Entry {
+    let s = SaleInput {
+        day: d(day),
+        kind: Kind::Sale,
+        checkout_id: format!("ck_pl_{day}"),
+        event_id: None,
+        provider: Some("stripe".into()),
+        method: Some("blik".into()),
+        provider_ref: None,
+        gross: eur,
+        tier: "1TB".into(),
+        months: 12,
+        evidence: Evidence::decode("PL,PL,PL").expect("evidence"),
+        business_vat_id: None,
+        charged: Some(azlin_tax::journal::Charged {
+            currency: "PLN".into(),
+            gross: zloty,
+        }),
+    };
+    let ctx = Context {
+        oss_since: Some(d("2024-01-01")),
+        totals: YearTotals::default(),
+    };
+    book_sale(&s, &ctx)
+}
+
+fn ecb(xml: &str) -> azlin_tax::fx::EcbDays {
+    let days = azul_pay_methods::currency::parse_ecb(xml).expect("rates");
+    azlin_tax::fx::EcbDays::from_parsed(&days).expect("days")
+}
+
+#[test]
+fn a_return_with_a_sale_in_another_currency_names_the_rates_it_used() {
+    let entries = chain(vec![zloty_sale("2026-10-20", 26_199, 5_994)]);
+    let view = azlin_tax::fx::vat_view(&entries, &ecb("<Cube><Cube time='2026-12-31'><Cube currency='PLN' rate='4.3000'/></Cube></Cube>"));
+    let notes = fx_notes(&view);
+    assert!(notes.iter().any(|n| n.contains("PLN") && n.contains("2026-12-31") && n.contains("4.300000")), "{notes:?}");
+    let q4 = Quarter::parse("2026-Q4").expect("a quarter");
+    let doc = with_fx(oss_doc(&view.entries, q4, &[], None), &view);
+    assert!(doc.csv.is_some(), "{:?}", doc.csv_error);
+    assert_eq!(doc.ret.lines[0].gross_cents, 6_093, "the ECB's rate of the quarter's last day");
+}
+
+#[test]
+fn an_oss_return_missing_a_rate_writes_no_csv_and_says_which() {
+    let entries = chain(vec![zloty_sale("2026-10-20", 26_199, 5_994)]);
+    let view = azlin_tax::fx::vat_view(&entries, &azlin_tax::fx::EcbDays::default());
+    let q4 = Quarter::parse("2026-Q4").expect("a quarter");
+    let doc = with_fx(oss_doc(&view.entries, q4, &[], None), &view);
+    assert_eq!(doc.csv, None);
+    assert!(doc.csv_error.as_deref().is_some_and(|e| e.contains("PLN")), "{:?}", doc.csv_error);
+}
+
+#[test]
+fn a_sale_declared_at_its_provider_s_rate_says_the_tax_office_must_allow_it() {
+    // a Colombian buyer pays in pesos, which neither the ECB nor the BMF quotes
+    let s = SaleInput {
+        day: d("2026-10-20"),
+        kind: Kind::Sale,
+        checkout_id: "ck_co".into(),
+        event_id: None,
+        provider: Some("stripe".into()),
+        method: Some("card".into()),
+        provider_ref: None,
+        gross: 5_990,
+        tier: "1TB".into(),
+        months: 12,
+        evidence: Evidence::decode("CO,CO,CO").expect("evidence"),
+        business_vat_id: None,
+        charged: Some(azlin_tax::journal::Charged {
+            currency: "COP".into(),
+            gross: 21_370_700,
+        }),
+    };
+    let ctx = Context {
+        oss_since: Some(d("2024-01-01")),
+        totals: YearTotals::default(),
+    };
+    let entries = chain(vec![book_sale(&s, &ctx)]);
+    let view = azlin_tax::fx::vat_view(&entries, &azlin_tax::fx::EcbDays::default());
+    let notes = fx_notes(&view);
+    assert!(notes.iter().any(|n| n.contains("§ 16 (6)") && n.contains("COP") || n.contains("entry 1")), "{notes:?}");
+}
+
+#[test]
+fn a_recent_period_reads_the_ecb_s_90_day_file_and_an_older_one_its_history() {
+    let today = d("2026-10-17");
+    assert_eq!(ecb_file_for(d("2026-09-30"), today), ECB_HIST_90D);
+    assert_eq!(ecb_file_for(d("2026-03-31"), today), ECB_HIST);
+}
