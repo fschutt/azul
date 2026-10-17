@@ -13,10 +13,12 @@ use azlin_proto::acme::{AcmeHttp, BoxFut, HttpRequest, Reply};
 use azul_pay_sandbox::{Config, Core, Delivery, Request as SandboxRequest};
 use serde_json::{json, Value};
 
+use crate::providers::dlocal::DLocal;
+use crate::providers::ebanx::Ebanx;
 use crate::providers::gocardless::GoCardless;
 use crate::providers::stripe::Stripe;
 use crate::providers::{
-    form_encode, Checkout, Mode, OutcomeKind, ProviderAdapter, Reversal, Secrets, Session,
+    form_encode, Checkout, Mode, OutcomeKind, Payer, ProviderAdapter, Reversal, Secrets, Session,
     SessionRequest, Surface, SurfaceKind,
 };
 use crate::tests::ready;
@@ -574,4 +576,145 @@ fn a_bacs_mandate_in_the_sandbox_takes_gocardless_s_documented_test_account() {
     assert_eq!(status, 303);
     let events = received(&gc(), &gc_keys(), &local.due(), T);
     assert!(events.iter().any(|(_, o)| *o == Some(OutcomeKind::Authorized)), "{events:?}");
+}
+
+// ---- dLocal and EBANX against their stand-ins: the payer's identity in one request only ----
+
+fn dlocal_keys() -> Secrets {
+    let k = Config::default().dlocal;
+    Secrets {
+        id: "fake-dlocal".into(),
+        mode: Mode::Test,
+        secret_key: k.secret_key,
+        webhook_secrets: vec![k.webhook_secret],
+        public: None,
+        api_base: Some(format!("{BASE}/dlocal")),
+        fields_page: None,
+        test_clocks: false,
+        login: Some(k.login),
+        trans_key: Some(k.trans_key),
+        methods: vec!["pix".into(), "boleto".into()],
+    }
+}
+
+fn ebanx_keys() -> Secrets {
+    let k = Config::default().ebanx;
+    Secrets {
+        id: "fake-ebanx".into(),
+        mode: Mode::Test,
+        secret_key: k.secret_key,
+        webhook_secrets: vec![k.webhook_secret],
+        public: None,
+        api_base: Some(format!("{BASE}/ebanx")),
+        fields_page: None,
+        test_clocks: false,
+        login: None,
+        trans_key: None,
+        methods: vec!["pix".into(), "boleto".into()],
+    }
+}
+
+fn the_payer() -> Payer {
+    Payer {
+        name: Some("Ana Testpagadora".into()),
+        email: Some("ana.d37@example.test".into()),
+        national_id: Some("53033315550".into()),
+        ..Payer::default()
+    }
+}
+
+fn brl(provider_type: &'static str, payer: &Payer) -> SessionRequest<'_> {
+    SessionRequest {
+        method: "pix",
+        provider_type,
+        currency: "BRL",
+        amount_cents: 34_290,
+        country: "BR",
+        payer: Some(payer),
+        ..request("pix", SurfaceKind::Browser, false)
+    }
+}
+
+/// The fake phone's URL a hosted page links to.
+fn phone_on(local: &Local, page: &str, prefix: &str) -> String {
+    let (status, html) = local.call("GET", page.strip_prefix(BASE).expect("on the sandbox"), "", b"");
+    assert_eq!(status, 200, "{html}");
+    for secret in ["Ana Testpagadora", "ana.d37@example.test", "53033315550"] {
+        assert!(!html.contains(secret), "the page shows {secret} back");
+    }
+    let needle = format!("{prefix}/phone/");
+    let at = html.find(&needle).expect("a link to the fake phone");
+    let rest = &html[at..];
+    let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
+    format!("{BASE}{}", rest[..end].replace("&amp;", "&"))
+}
+
+#[test]
+fn a_pix_through_dlocal_s_stand_in_is_paid_and_refunded_with_every_request_signed() {
+    let local = Local::new();
+    let a = DLocal::new("fake-dlocal", &format!("{BASE}/dlocal"));
+    let p = the_payer();
+    let s = ready(a.create_session(&local, &dlocal_keys(), &brl("PQ", &p))).expect("a session");
+    let Surface::Browser { url } = s.surface.clone() else {
+        panic!("{:?}", s.surface);
+    };
+    let phone = phone_on(&local, &url, "/dlocal");
+    let (status, _) = local.submit(&phone, &[("action", "authorize")]);
+    assert_eq!(status, 200);
+    let events = received(&a, &dlocal_keys(), &local.due(), T);
+    assert!(events.iter().any(|(_, o)| *o == Some(OutcomeKind::Paid { period: None })), "{events:?}");
+    let read = ready(a.fetch(&local, &dlocal_keys(), &s.session_id, T)).expect("read back");
+    assert_eq!((read.kind.as_str(), read.provider_ref.as_deref()), ("payment.PAID", Some(REF)));
+    let c = Checkout {
+        provider_ref: REF.into(),
+        currency: "BRL".into(),
+        ..Checkout::default()
+    };
+    ready(a.refund(&local, &dlocal_keys(), &c, &s.session_id, 10_000, T)).expect("refunded");
+    local.at(T + 60);
+    let later = received(&a, &dlocal_keys(), &local.due(), T + 60);
+    assert!(later.iter().any(|(_, o)| *o == Some(OutcomeKind::Reversal(Reversal::Refund))), "{later:?}");
+    let kept = local.state().to_string();
+    assert!(!kept.contains("Ana Testpagadora") && !kept.contains("53033315550"), "{kept}");
+}
+
+#[test]
+fn an_ebanx_notification_from_its_stand_in_is_read_back_and_approves_the_pix() {
+    let local = Local::new();
+    let a = Ebanx::new("fake-ebanx", &format!("{BASE}/ebanx"));
+    let p = Payer {
+        national_id: None,
+        ..the_payer()
+    };
+    let s = ready(a.create_session(&local, &ebanx_keys(), &brl("pix", &p))).expect("a session");
+    let Surface::Browser { url } = s.surface.clone() else {
+        panic!("{:?}", s.surface);
+    };
+    let phone = phone_on(&local, &url, "/ebanx");
+    local.submit(&phone, &[("action", "authorize")]);
+    let mut outcomes = Vec::new();
+    for d in local.due().iter().filter(|d| d.provider == "fake-ebanx") {
+        let rest = d.url.strip_prefix(TOKEN).unwrap_or(&d.url);
+        let (path, query) = rest.split_once('?').expect("our token in the URL");
+        assert_eq!(path, "/v1/webhook/fake-ebanx");
+        let req = Request {
+            method: "POST".into(),
+            path: path.into(),
+            query: Some(query.into()),
+            headers: d.headers.clone(),
+            body: d.body.clone(),
+            client_ip: None,
+        };
+        let v = a.verify_webhook(&req, &ebanx_keys(), T).expect("our token");
+        assert!(v.events.is_empty(), "nothing is believed from the notification");
+        for hint in &v.hints {
+            for ev in ready(a.read_hint(&local, &ebanx_keys(), hint, T)).expect("read back") {
+                assert!(!format!("{ev:?}").contains("Ana"), "{ev:?}");
+                outcomes.push(a.map(&ev).map(|o| o.kind));
+            }
+        }
+    }
+    assert!(outcomes.contains(&Some(OutcomeKind::Paid { period: None })), "{outcomes:?}");
+    let kept = local.state().to_string();
+    assert!(!kept.contains("Ana Testpagadora") && !kept.contains("ana.d37"), "{kept}");
 }

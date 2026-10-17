@@ -6,8 +6,8 @@
 use serde_json::{json, Value};
 
 use crate::{
-    form_decode, form_encode, gocardless_signature, guard, stripe_signature, Config, Core,
-    Delivery, Error, Kind, Request, Response,
+    dlocal_signature, form_decode, form_encode, gocardless_signature, guard, stripe_signature, Config,
+    Core, Delivery, Error, Kind, Request, Response,
 };
 
 /// 2026-10-17 12:00 UTC.
@@ -1101,4 +1101,222 @@ fn a_euro_payment_has_no_exchange() {
     let p: Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!(p["payments"]["currency"], "EUR", "{p}");
     assert!(p["payments"]["fx"]["fx_currency"].is_null(), "{p}");
+}
+
+// ---- the dLocal-shaped and EBANX-shaped hosted pages: the payer's identity once, kept nowhere ----
+
+const PAYER_NAME: &str = "Ana Testpagadora";
+const PAYER_EMAIL: &str = "ana.d37@example.test";
+const PAYER_DOCUMENT: &str = "53033315550";
+
+/// A call to the dLocal-shaped API signed as dLocal wants it: X-Login, X-Trans-Key, X-Date,
+/// X-Version and the V2-HMAC-SHA256 signature of login, date and body.
+fn dlocal_api(c: &mut Core, method: &str, path: &str, body: &str, now: i64) -> (u16, Value) {
+    let k = Config::default().dlocal;
+    let date = crate::util::rfc3339(now);
+    let sig = dlocal_signature(&k.secret_key, &k.login, &date, body.as_bytes());
+    let auth = format!("V2-HMAC-SHA256, Signature: {sig}");
+    let extra = [("X-Login", k.login.as_str()), ("X-Trans-Key", k.trans_key.as_str()), ("X-Date", date.as_str()),
+                 ("X-Version", "2.1"), ("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+    let r = call(c, method, &format!("/dlocal{path}"), &extra, body.as_bytes(), now);
+    (r.status, serde_json::from_slice(&r.body).unwrap_or(Value::Null))
+}
+
+fn dlocal_payment(c: &mut Core, method_id: &str, payer: Value) -> (u16, Value) {
+    let body = json!({"amount": 342.90, "currency": "BRL", "country": "BR", "payment_method_id": method_id,
+                      "payment_method_flow": "REDIRECT", "payer": payer, "order_id": REF,
+                      "description": "Storage 1TB, 12 months", "callback_url": "http://127.0.0.1:8081/return/ok"});
+    dlocal_api(c, "POST", "/payments", &body.to_string(), T)
+}
+
+fn payer() -> Value {
+    json!({"name": PAYER_NAME, "email": PAYER_EMAIL, "document": PAYER_DOCUMENT})
+}
+
+/// The dLocal notifications of `deliveries`, each signature checked as dLocal signs them.
+fn dlocal_events(deliveries: &[Delivery]) -> Vec<Value> {
+    let k = Config::default().dlocal;
+    deliveries
+        .iter()
+        .filter(|d| d.provider == "fake-dlocal")
+        .map(|d| {
+            assert_eq!(d.url, "http://127.0.0.1:8081/v1/webhook/fake-dlocal");
+            let header = |name: &str| d.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).expect(name);
+            let date = header("X-Date");
+            let want = format!("V2-HMAC-SHA256, Signature: {}", dlocal_signature(&k.secret_key, &k.login, &date, &d.body));
+            assert_eq!(header("Authorization"), want, "signed as dLocal signs");
+            serde_json::from_slice(&d.body).expect("a payment object")
+        })
+        .collect()
+}
+
+/// The path of a page an answer points the payer to.
+fn path_of(url: &str) -> String {
+    url.strip_prefix(BASE).expect("on the sandbox").to_string()
+}
+
+/// The fake phone's path a hosted page links to, for any of the shapes.
+fn phone_of(html: &str, prefix: &str) -> String {
+    let needle = format!("{prefix}/phone/");
+    let at = html.find(&needle).expect("a link to the fake phone");
+    let rest = &html[at..];
+    let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
+    rest[..end].replace("&amp;", "&")
+}
+
+#[test]
+fn the_dlocal_shape_wants_its_signed_headers_and_the_payer_and_keeps_nothing_of_the_payer() {
+    let mut c = core();
+    // unsigned, or signed with another key: refused with dLocal's code
+    let r = call(&mut c, "POST", "/dlocal/payments", &[("Content-Type", "application/json")], b"{}", T);
+    assert_eq!(r.status, 401);
+    let (status, err) = dlocal_payment(&mut c, "PQ", Value::Null);
+    assert_eq!(status, 400, "the payer is required: {err}");
+    assert!(err["code"].is_number());
+    let (status, err) = dlocal_payment(&mut c, "SE", payer());
+    assert_eq!(status, 400, "a method without documented test data is refused: {err}");
+    let (status, p) = dlocal_payment(&mut c, "PQ", payer());
+    assert_eq!(status, 200, "{p}");
+    assert_eq!((p["status"].as_str(), p["currency"].as_str()), (Some("PENDING"), Some("BRL")));
+    let url = p["redirect_url"].as_str().expect("its checkout");
+    assert!(url.starts_with(&format!("{BASE}/dlocal/pay/")), "{url}");
+    let html = get_page(&mut c, &path_of(url));
+    assert!(html.contains("[TEST]") && html.contains("TEST - NOT A REAL PAYMENT PAGE") && html.contains("BRL 342.90"), "{html}");
+    assert!(!html.contains("https://") && !html.contains("<img"), "nothing from elsewhere");
+    let phone = phone_of(&html, "/dlocal");
+    let (status, _) = submit(&mut c, &phone, &[("action", "authorize")], T);
+    assert_eq!(status, 200);
+    let deliveries = c.tick(T);
+    let events = dlocal_events(&deliveries);
+    let paid = events.iter().find(|e| e["status"] == "PAID").expect("paid");
+    assert_eq!((paid["order_id"].as_str(), paid["id"].as_str()), (Some(REF), p["id"].as_str()));
+    let all = everything(&c, &deliveries);
+    for secret in [PAYER_NAME, PAYER_EMAIL, PAYER_DOCUMENT] {
+        assert!(!all.contains(secret), "{secret} was kept or sent");
+    }
+    for page in [html, get_page(&mut c, &phone)] {
+        for secret in [PAYER_NAME, PAYER_EMAIL, PAYER_DOCUMENT] {
+            assert!(!page.contains(secret), "{secret} was shown back");
+        }
+    }
+}
+
+#[test]
+fn a_dlocal_payment_is_read_refunded_and_rejected_as_dlocal_does_it() {
+    let mut c = core();
+    let (_, p) = dlocal_payment(&mut c, "PQ", payer());
+    let id = p["id"].as_str().expect("an id").to_string();
+    let html = get_page(&mut c, &path_of(p["redirect_url"].as_str().unwrap()));
+    submit(&mut c, &phone_of(&html, "/dlocal"), &[("action", "authorize")], T);
+    c.tick(T);
+    let (status, read) = dlocal_api(&mut c, "GET", &format!("/payments/{id}"), "", T);
+    assert_eq!((status, read["status"].as_str()), (200, Some("PAID")), "{read}");
+    let body = json!({"payment_id": id, "amount": 100.00, "currency": "BRL"}).to_string();
+    let (status, refund) = dlocal_api(&mut c, "POST", "/refunds", &body, T);
+    assert_eq!(status, 200, "{refund}");
+    assert!(refund["id"].as_str().is_some_and(|r| r.starts_with("REF")), "{refund}");
+    assert_eq!(refund["status"], "PENDING");
+    let later = dlocal_events(&c.tick(T + 60));
+    let done = later.iter().find(|e| e["payment_id"] == id.as_str()).expect("the refund's notification");
+    assert_eq!((done["status"].as_str(), done["amount"].as_f64()), (Some("SUCCESS"), Some(100.0)));
+    // a second payment declined on the phone
+    let (_, p) = dlocal_payment(&mut c, "BL", payer());
+    let html = get_page(&mut c, &path_of(p["redirect_url"].as_str().unwrap()));
+    submit(&mut c, &phone_of(&html, "/dlocal"), &[("action", "fail")], T);
+    let events = dlocal_events(&c.tick(T));
+    assert!(events.iter().any(|e| e["status"] == "REJECTED" && e["id"] == p["id"]), "{events:?}");
+}
+
+/// A call to the EBANX-shaped API with its integration key (or `key`).
+fn ebanx_api(c: &mut Core, op: &str, mut body: Value, key: Option<&str>) -> Value {
+    let k = Config::default().ebanx;
+    body["integration_key"] = json!(key.unwrap_or(&k.secret_key));
+    let r = call(c, "POST", &format!("/ebanx/ws/{op}"), &[("Content-Type", "application/json")], body.to_string().as_bytes(), T);
+    assert_eq!(r.status, 200, "EBANX answers its errors with 200 too");
+    serde_json::from_slice(&r.body).expect("JSON")
+}
+
+fn ebanx_page(c: &mut Core, code: &str, name: Option<&str>) -> Value {
+    let mut body = json!({"email": PAYER_EMAIL, "country": "br", "payment_type_code": code,
+                          "merchant_payment_code": REF, "currency_code": "BRL", "amount": 342.90,
+                          "redirect_url": "http://127.0.0.1:8081/return/ok"});
+    if let Some(n) = name {
+        body["name"] = json!(n);
+    }
+    ebanx_api(c, "request", body, None)
+}
+
+#[test]
+fn the_ebanx_shape_wants_its_key_and_the_payer_s_name_and_email_and_keeps_neither() {
+    let mut c = core();
+    let wrong = ebanx_api(&mut c, "request", json!({"name": PAYER_NAME, "email": PAYER_EMAIL}), Some("not-the-key"));
+    assert_eq!(wrong["status"], "ERROR");
+    assert!(wrong["status_code"].is_string());
+    let nameless = ebanx_page(&mut c, "pix", None);
+    assert_eq!(nameless["status"], "ERROR", "the name is required: {nameless}");
+    let unknown = ebanx_page(&mut c, "picpay", Some(PAYER_NAME));
+    assert_eq!(unknown["status"], "ERROR", "a type without documented test data: {unknown}");
+    let page = ebanx_page(&mut c, "pix", Some(PAYER_NAME));
+    assert_eq!(page["status"], "SUCCESS", "{page}");
+    let hash = page["payment"]["hash"].as_str().expect("a hash").to_string();
+    assert_eq!(page["redirect_url"], format!("{BASE}/ebanx/checkout?hash={hash}"));
+    let html = get_page(&mut c, &path_of(page["redirect_url"].as_str().unwrap()));
+    assert!(html.contains("[TEST]") && html.contains("TEST - local fake") && html.contains("BRL 342.90"), "{html}");
+    let phone = phone_of(&html, "/ebanx");
+    let (status, _) = submit(&mut c, &phone, &[("action", "authorize")], T);
+    assert_eq!(status, 200);
+    let deliveries = c.tick(T);
+    let hook = deliveries.iter().find(|d| d.provider == "fake-ebanx").expect("a notification");
+    let token = Config::default().ebanx.webhook_secret;
+    assert_eq!(hook.url, format!("http://127.0.0.1:8081/v1/webhook/fake-ebanx?token={token}"), "the URL set in the Merchant Area");
+    assert!(hook.headers.iter().any(|(k, v)| k == "Content-Type" && v == "application/x-www-form-urlencoded"));
+    assert_eq!(String::from_utf8_lossy(&hook.body), format!("operation=payment_status_change&notification_type=update&hash_codes={hash}"));
+    let q = ebanx_api(&mut c, "query", json!({"hash": hash}), None);
+    assert_eq!((q["status"].as_str(), q["payment"]["status"].as_str()), (Some("SUCCESS"), Some("CO")), "{q}");
+    assert_eq!(q["payment"]["merchant_payment_code"], REF);
+    let all = format!("{}{q}{html}{}", everything(&c, &deliveries), get_page(&mut c, &phone));
+    for secret in [PAYER_NAME, PAYER_EMAIL] {
+        assert!(!all.contains(secret), "{secret} was kept, sent or shown");
+    }
+}
+
+#[test]
+fn an_ebanx_payment_is_refunded_or_cancelled_as_ebanx_does_it() {
+    let mut c = core();
+    let page = ebanx_page(&mut c, "pix", Some(PAYER_NAME));
+    let hash = page["payment"]["hash"].as_str().unwrap().to_string();
+    let html = get_page(&mut c, &path_of(page["redirect_url"].as_str().unwrap()));
+    submit(&mut c, &phone_of(&html, "/ebanx"), &[("action", "authorize")], T);
+    c.tick(T);
+    let refund = ebanx_api(&mut c, "refund", json!({"operation": "request", "hash": hash, "amount": "100.00", "description": "test"}), None);
+    assert_eq!(refund["status"], "SUCCESS", "{refund}");
+    assert_eq!(refund["payment"]["refunds"][0]["status"], "RE");
+    let later = c.tick(T + 60);
+    let hook = later.iter().find(|d| d.provider == "fake-ebanx").expect("the refund's notification");
+    assert!(String::from_utf8_lossy(&hook.body).contains("notification_type=refund"));
+    let q = ebanx_api(&mut c, "query", json!({"hash": hash}), None);
+    assert_eq!(q["payment"]["refunds"][0]["status"], "CO", "{q}");
+    // an open page is cancelled; a confirmed payment is not
+    let open = ebanx_page(&mut c, "boleto", Some(PAYER_NAME));
+    let open_hash = open["payment"]["hash"].as_str().unwrap().to_string();
+    let cancelled = ebanx_api(&mut c, "cancel", json!({"payment_hash": open_hash}), None);
+    assert_eq!(cancelled["payment"]["status"], "CA", "{cancelled}");
+    let refused = ebanx_api(&mut c, "cancel", json!({"payment_hash": hash}), None);
+    assert_eq!(refused["status"], "ERROR");
+}
+
+#[test]
+fn the_new_shapes_tell_a_backend_their_test_keys() {
+    let mut c = core();
+    let r = call(&mut c, "GET", "/_dev/keys", &[], b"", T);
+    let keys: Value = serde_json::from_slice(&r.body).unwrap();
+    let d = &keys["providers"]["fake-dlocal"];
+    assert_eq!(d["api"], format!("{BASE}/dlocal"));
+    assert_eq!(d["login"], Config::default().dlocal.login.as_str());
+    assert_eq!(d["trans_key"], Config::default().dlocal.trans_key.as_str());
+    let e = &keys["providers"]["fake-ebanx"];
+    assert_eq!(e["api"], format!("{BASE}/ebanx"));
+    assert_eq!(e["webhook_secret"], Config::default().ebanx.webhook_secret.as_str());
+    assert_eq!(Kind::parse("ebanx"), Some(Kind::Ebanx));
+    assert_eq!(Kind::parse("fake-dlocal"), Some(Kind::DLocal));
 }
