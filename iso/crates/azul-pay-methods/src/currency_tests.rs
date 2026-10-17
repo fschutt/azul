@@ -207,6 +207,17 @@ fn yen_won_rupiah_and_dong_keep_two_significant_digits() {
 }
 
 #[test]
+fn a_price_rounded_across_its_range_s_edge_takes_the_rule_of_the_range_it_lands_in() {
+    // 99.54 crowns round to 100 as whole units, but from a hundred up prices end in 9
+    assert_eq!(point("SEK", 9954), 9900);
+    // 9.96 francs round to 10.00 as tenths, but from ten up prices end in .90
+    assert_eq!(point("CHF", 996), 990);
+    assert_eq!(point("BRL", 997), 990);
+    // the yen's two digits: 996 is 1 000 either way
+    assert_eq!(point("JPY", 996), 1000);
+}
+
+#[test]
 fn a_price_point_is_its_own_price_point() {
     let codes = ["EUR", "GBP", "CHF", "BRL", "SEK", "HUF", "ISK", "JPY", "KRW", "IDR", "KWD"];
     for code in codes {

@@ -29,6 +29,19 @@ use crate::{kit, util, Config, Error, Kind};
 const API_VERSION: &str = "2026-09-30.endive";
 const SHAPE: &str = "Stripe-shaped test provider";
 const FIELDS_PAGE: &str = "/fields/fake-stripe/v1";
+/// The methods this fake has its own pages for: the card fields (shared with the popover's fields
+/// page), the IBAN form with its mandate text and the wallet approval. Every other method is a
+/// local one, paid with the registry's documented test data on its generic page.
+const OWN_PAGES: [&str; 3] = ["card", "sepa_debit", "paypal"];
+
+/// The local method `method` stands for, if it is one: never a method with its own page, whose
+/// registry entry also carries test data but whose page asks for other fields.
+fn local_of<'r>(registry: &'r Registry, method: &str) -> Option<local::Local<'r>> {
+    if OWN_PAGES.contains(&method) {
+        return None;
+    }
+    local::find(registry, "stripe", method)
+}
 const TEST_CARDS_ONLY: &str = "This sandbox only accepts test card numbers, for example 4242 4242 4242 4242.";
 /// The payer the events name, as Stripe's do: a placeholder the backend must not keep.
 const PAYER_EMAIL: &str = "payer@example.com";
@@ -660,7 +673,7 @@ impl FakeStripe {
             return bad("line_items[0][price_data][product_data][name]");
         };
         let method = get("payment_method_types[0]").unwrap_or_else(|| "card".into());
-        let presented = if ["card", "sepa_debit", "paypal"].contains(&method.as_str()) {
+        let presented = if OWN_PAGES.contains(&method.as_str()) {
             None
         } else {
             let converts = get("adaptive_pricing[enabled]").as_deref() == Some("true");
@@ -881,7 +894,11 @@ impl FakeStripe {
             }
         }
         let (status, answer) = self.api(cx, req, segs);
-        if let Some(k) = key {
+        // Stripe keeps a key's result only once the endpoint ran: a request that failed its
+        // validation (400) or named no endpoint (404) may be sent again with the same key and
+        // other parameters; a card error (402) happened while running and is kept.
+        let ran = status < 400 || status == 402;
+        if let Some(k) = key.filter(|_| ran) {
             self.idem.insert(k, (fingerprint, status, answer.clone()));
             bound(&mut self.idem);
         }
@@ -909,7 +926,7 @@ impl FakeStripe {
             .map(|u| format!("<p class=\"muted\"><a href=\"{}\">Cancel and go back</a></p>", kit::esc(u)))
             .unwrap_or_default();
         let pay = if s.mode == "subscription" { "Start the plan".to_string() } else { format!("Pay {amount}") };
-        if let Some(l) = local::find(&self.registry, "stripe", &s.method) {
+        if let Some(l) = local_of(&self.registry, &s.method) {
             let phone = format!("{base}/stripe/phone/{}", s.id);
             let status = format!("{base}/stripe/c/pay/{}/status", s.id);
             let done = s.success_url.clone().or(s.return_url.clone()).unwrap_or_else(|| base.to_string());
@@ -953,7 +970,7 @@ impl FakeStripe {
             return Self::closed_page(404);
         };
         let f = req.form();
-        if local::find(&self.registry, "stripe", &s.method).is_some() {
+        if local_of(&self.registry, &s.method).is_some() {
             return self.pay_local(cx, &s.id, &f);
         }
         let field = |k: &str| f.get(k).cloned().unwrap_or_default();
@@ -1043,7 +1060,7 @@ impl FakeStripe {
         get: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Option<(i64, String)>, (u16, Value)> {
         let refuse = |code: &str, message: String| error(400, "invalid_request_error", Some(code), &message);
-        let Some(l) = local::find(&self.registry, "stripe", method) else {
+        let Some(l) = local_of(&self.registry, method) else {
             let why = format!("This sandbox has no documented test data for payment_method_types {method}.");
             return Err(refuse("payment_method_unavailable", why));
         };
@@ -1116,7 +1133,7 @@ impl FakeStripe {
         let Some(s) = self.open_session(cx, id) else {
             return Self::closed_page(409);
         };
-        let Some(l) = local::find(&self.registry, "stripe", &s.method) else {
+        let Some(l) = local_of(&self.registry, &s.method) else {
             return Self::closed_page(404);
         };
         let (flow, name) = (l.method.flow, l.method.name.clone());
@@ -1181,7 +1198,7 @@ impl FakeStripe {
         let Some(s) = self.sessions.get(id) else {
             return Self::closed_page(404);
         };
-        let Some(l) = local::find(&self.registry, "stripe", &s.method) else {
+        let Some(l) = local_of(&self.registry, &s.method) else {
             return Self::closed_page(404);
         };
         let processing = s
@@ -1214,7 +1231,7 @@ impl FakeStripe {
         let Some(s) = self.open_session(cx, id) else {
             return Self::closed_page(409);
         };
-        let Some(l) = local::find(&self.registry, "stripe", &s.method) else {
+        let Some(l) = local_of(&self.registry, &s.method) else {
             return Self::closed_page(404);
         };
         let (flow, on_phone) = (l.method.flow, l.decided_on_phone());

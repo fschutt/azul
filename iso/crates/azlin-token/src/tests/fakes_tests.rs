@@ -499,7 +499,7 @@ fn phone_of(local: &Local, page_url: &str) -> String {
     let (_, html) = local.call("GET", &path, "", b"");
     let at = html.find("/stripe/phone/").expect("a fake phone");
     let rest = &html[at..];
-    let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
+    let end = rest.find(['"', '<', ' ']).unwrap_or(rest.len());
     rest[..end].to_string()
 }
 
@@ -623,7 +623,7 @@ fn the_payer() -> Payer {
     }
 }
 
-fn brl(provider_type: &'static str, payer: &Payer) -> SessionRequest<'_> {
+fn brl<'a>(provider_type: &'static str, payer: &'a Payer) -> SessionRequest<'a> {
     SessionRequest {
         method: "pix",
         provider_type,
@@ -645,7 +645,7 @@ fn phone_on(local: &Local, page: &str, prefix: &str) -> String {
     let needle = format!("{prefix}/phone/");
     let at = html.find(&needle).expect("a link to the fake phone");
     let rest = &html[at..];
-    let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
+    let end = rest.find(['"', '<', ' ']).unwrap_or(rest.len());
     format!("{BASE}{}", rest[..end].replace("&amp;", "&"))
 }
 

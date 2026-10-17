@@ -140,6 +140,7 @@ fn method_offer(
     if surfaces.is_empty() {
         return None;
     }
+    let level = fee_level(fee, basis);
     let offer = MethodOffer {
         method: method.id.clone(),
         provider_type: route.provider_type.clone(),
@@ -160,7 +161,7 @@ fn method_offer(
             None
         },
         expires_minutes: route.expires_minutes,
-        fee_level: fee_level(fee, basis),
+        fee_level: level,
         preferred: false,
         needs_identity: route.needs_identity().into_iter().map(PayerData::name).collect(),
         identity_in_app: route.request_data.iter().map(|d| d.name()).collect(),
@@ -187,7 +188,7 @@ fn activated(p: &Provider, route: &Route) -> bool {
     if p.keys.methods.is_empty() {
         route.status == Status::Ga
     } else {
-        p.keys.methods.iter().any(|m| *m == route.method)
+        p.keys.methods.contains(&route.method)
     }
 }
 

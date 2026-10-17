@@ -494,7 +494,7 @@ impl Payer {
             return Err(PayerError::Unexpected(unexpected));
         }
         let text = |k: &str| given.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
-        let missing: Vec<String> = wanted.iter().copied().filter(|w| text(*w).is_none()).map(String::from).collect();
+        let missing: Vec<String> = wanted.iter().copied().filter(|w| text(w).is_none()).map(String::from).collect();
         if !missing.is_empty() {
             return Err(PayerError::Required(missing));
         }

@@ -592,8 +592,9 @@ impl Registry {
         self.methods.iter().find(|m| m.id == id)
     }
 
-    /// Every route of a method, in the table's order.
-    pub fn routes_of<'a>(&'a self, method: &'a str) -> impl Iterator<Item = &'a Route> + 'a {
+    /// Every route of a method, in the table's order. The routes live as long as the registry,
+    /// not as long as the method's name.
+    pub fn routes_of<'r, 'm>(&'r self, method: &'m str) -> impl Iterator<Item = &'r Route> + use<'r, 'm> {
         self.routes.iter().filter(move |r| r.method == method)
     }
 

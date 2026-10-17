@@ -259,6 +259,8 @@ fn fixture_turso_rows_become_the_facts_the_rules_read() {
             "dc-loss:b2",
             "disk-failed:n2",
             "dns-stale:n3",
+            // the fixture's one open SEPA return or chargeback
+            "payment-reversal",
             "token-server-errors",
             "upgrade-stuck:n4",
             "watcher-token-ending",

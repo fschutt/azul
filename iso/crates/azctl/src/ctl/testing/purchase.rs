@@ -191,7 +191,7 @@ impl Stack {
     fn phone_at(&self, html: &str, prefix: &str) -> Result<String, String> {
         let at = html.find(prefix).ok_or("no fake phone on the page")?;
         let rest = html.get(at..).unwrap_or("");
-        let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
+        let end = rest.find(['"', '<', ' ']).unwrap_or(rest.len());
         Ok(format!("{}{}", self.sandbox, rest.get(..end).unwrap_or("")))
     }
 

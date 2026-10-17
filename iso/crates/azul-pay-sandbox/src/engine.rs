@@ -557,7 +557,7 @@ impl Core {
 
 /// Takes the steps of a provider's timeline that are due at `now`, oldest first.
 pub fn due_steps<S>(steps: &mut Vec<(i64, S)>, now: i64) -> Vec<S> {
-    let (mut due, later): (Vec<(i64, S)>, Vec<(i64, S)>) = std::mem::take(steps).into_iter().partition(|(t, _)| *t <= now);
+    let (mut due, later): (Vec<_>, Vec<_>) = std::mem::take(steps).into_iter().partition(|(t, _)| *t <= now);
     *steps = later;
     due.sort_by_key(|(t, _)| *t);
     due.into_iter().map(|(_, s)| s).collect()

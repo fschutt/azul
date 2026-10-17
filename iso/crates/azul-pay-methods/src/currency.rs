@@ -411,62 +411,85 @@ pub fn price_point(amount: &Amount) -> Amount {
         return amount.clone();
     }
     let unit = 10_i64.checked_pow(minor_digits(&amount.currency)).unwrap_or(100);
-    let minor = match price_style(&amount.currency) {
+    let style = price_style(&amount.currency);
+    // Each range of prices has its own grid (crowns: whole units under a hundred, 9-endings
+    // above), and a price point is a grid point inside its own range: 100 crowns is none. The
+    // nearest one may lie in the next range, so the grids of the ranges the neighbours fall in
+    // are asked too (a range's edge is crossed at most once each way).
+    let mut asked = vec![a];
+    let mut next = vec![a];
+    let mut found: Vec<i64> = Vec::new();
+    while let Some(size) = next.pop() {
+        let (below, above) = around(style, a, size, unit);
+        for p in [below, above] {
+            if p <= 0 {
+                continue;
+            }
+            if around(style, p, p, unit).0 == p {
+                found.push(p);
+            } else if asked.len() < 4 && !asked.contains(&p) {
+                asked.push(p);
+                next.push(p);
+            }
+        }
+    }
+    // the nearest, a tie going up
+    let minor = found
+        .into_iter()
+        .min_by_key(|p| ((p - a).abs(), std::cmp::Reverse(*p)))
+        .unwrap_or(a);
+    Amount::new(&amount.currency, minor)
+}
+
+/// The grid points of the range prices the size of `size` are in, at or below `a` and above
+/// it: cents ending in 9 below five units and X.49 / X.99 above (Cents99), tenths below ten
+/// units and X.90 above (Cents90), and so on.
+fn around(style: PriceStyle, a: i64, size: i64, unit: i64) -> (i64, i64) {
+    match style {
         PriceStyle::Cents99 => {
             let cent = (unit / 100).max(1);
-            if a >= unit.saturating_mul(5) {
+            if size >= unit.saturating_mul(5) {
                 grid(a, unit / 2, cent)
             } else {
                 grid(a, unit / 10, cent)
             }
         }
         PriceStyle::Cents90 => {
-            if a >= unit.saturating_mul(10) {
+            if size >= unit.saturating_mul(10) {
                 grid(a, unit, unit / 10)
             } else {
                 grid(a, (unit / 10).max(1), 0)
             }
         }
         PriceStyle::Whole9 => {
-            let step = decade_step(a, unit);
+            let step = decade_step(size, unit);
             if step == unit {
-                round_to(a, unit)
+                multiples(a, unit)
             } else {
                 grid(a, step, unit)
             }
         }
-        PriceStyle::WholeRound => round_to(a, decade_step(a, unit)),
-    };
-    Amount::new(&amount.currency, minor)
+        PriceStyle::WholeRound => multiples(a, decade_step(size, unit)),
+    }
 }
 
-/// The value of the grid `k x step - end` (k = 1, 2, ...) nearest to `a`, a tie going up.
-fn grid(a: i64, step: i64, end: i64) -> i64 {
+/// The values of the grid `k x step - end` (k = 1, 2, ...) at or below `a` and above it.
+fn grid(a: i64, step: i64, end: i64) -> (i64, i64) {
     if step <= 0 {
-        return a;
+        return (a, a);
     }
     let k = a.saturating_add(end) / step;
     let below = k.saturating_mul(step).saturating_sub(end);
-    let above = below.saturating_add(step);
-    if below <= 0 || a.saturating_sub(below) >= above.saturating_sub(a) {
-        above
-    } else {
-        below
-    }
+    (below, below.saturating_add(step))
 }
 
-/// The multiple of `step` nearest to `a` (a tie going up), at least one `step`.
-fn round_to(a: i64, step: i64) -> i64 {
+/// The multiples of `step` at or below `a` and above it.
+fn multiples(a: i64, step: i64) -> (i64, i64) {
     if step <= 0 {
-        return a;
+        return (a, a);
     }
     let down = a / step * step;
-    let rounded = if (a - down).saturating_mul(2) >= step {
-        down.saturating_add(step)
-    } else {
-        down
-    };
-    rounded.max(step)
+    (down, down.saturating_add(step))
 }
 
 /// The largest `unit x 10^j` that is at most a tenth of `a`; at least `unit`.

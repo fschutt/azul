@@ -235,7 +235,7 @@ fn a_server_refuses_live_keys_in_dev_test_keys_in_live_and_fakes_outside_the_loc
         public: Some("pk_live_x".into()),
         ..stripe_keys()
     };
-    assert!(check_keys(&[live_in_dev.clone()], true).is_err(), "a live key in DEV");
+    assert!(check_keys(std::slice::from_ref(&live_in_dev), true).is_err(), "a live key in DEV");
     assert!(check_keys(&[live_in_dev], false).is_ok(), "live");
     let test_key_live = Secrets {
         mode: Mode::Live,
@@ -574,7 +574,7 @@ fn gocardless_payment_events_follow_the_sepa_timeline() {
     assert!(out[0].clone().unwrap().objects.contains(&"SB1".to_string()));
     assert_eq!(kinds[1], None, "submitted changes nothing");
     assert_eq!(kinds[2], Some(OutcomeKind::Paid { period: Some("PM1".into()) }));
-    assert_eq!(kinds[3], None, "paid out is the payout's business");
+    assert_eq!(kinds[3], Some(OutcomeKind::Settled), "paid out: the euros of a payment in another currency are known");
     assert_eq!(kinds[4], Some(OutcomeKind::Failed { reason: "AM04".into() }));
     assert_eq!(kinds[5], Some(OutcomeKind::Reversal(Reversal::Chargeback)));
     let back = out[5].clone().unwrap();
@@ -619,6 +619,26 @@ fn the_dev_provider_is_an_adapter_with_its_own_signature_header() {
 }
 
 // ---- the requests the adapters send ----
+
+#[test]
+fn every_stripe_type_the_registry_names_is_a_type_the_adapter_sends() {
+    // Stripe's types include digits (`p24`); a session for each route's own type
+    let registry = azul_pay_methods::Registry::builtin().expect("the registry");
+    let answer = json!({"id": "cs_test_a1", "object": "checkout.session", "url": "https://checkout.stripe.com/c/pay/cs_test_a1",
+                        "status": "open", "expires_at": T + 3600, "ui_mode": "hosted_page"});
+    for r in registry.routes.iter().filter(|r| r.provider == "stripe") {
+        let http = Recorder::answering(vec![(200, answer.clone()), (200, answer.clone())]);
+        let req = SessionRequest {
+            method: &r.method,
+            provider_type: &r.provider_type,
+            ..session_request("card", SurfaceKind::Page, false)
+        };
+        ready(stripe().create_session(&http, &stripe_keys(), &req)).unwrap_or_else(|e| panic!("{}: {e}", r.provider_type));
+        let sent = http.seen();
+        let last = sent.last().expect("the session request");
+        assert_eq!(last.form()["payment_method_types[0]"], r.provider_type);
+    }
+}
 
 #[test]
 fn a_stripe_session_is_created_once_per_provider_reference_and_never_names_the_checkout() {

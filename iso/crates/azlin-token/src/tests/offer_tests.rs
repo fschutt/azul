@@ -236,7 +236,7 @@ fn the_operator_s_activation_list_limits_a_provider() {
     let o = offers(&build(vec![only_cards, gocardless_keys()], false), &yearly());
     assert_eq!(ids(&o, "stripe"), ["card"]);
     let typo = Secrets { methods: vec!["cheque".into()], ..stripe_keys(true) };
-    let err = Providers::build(vec![typo], false, BASE).err().expect("a method the registry lacks");
+    let err = Providers::build(vec![typo], false, BASE).expect_err("a method the registry lacks");
     assert!(err.contains("cheque"), "{err}");
 }
 

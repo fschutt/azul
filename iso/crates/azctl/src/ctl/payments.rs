@@ -441,7 +441,7 @@ pub fn settle_cents(text: &str) -> Result<i64, String> {
     let plain = !t.is_empty()
         && t.bytes().all(|b| b.is_ascii_digit() || b == b'.')
         && t.matches('.').count() <= 1
-        && t.split_once('.').map_or(true, |(_, f)| f.len() <= 2);
+        && t.split_once('.').is_none_or(|(_, f)| f.len() <= 2);
     plain
         .then(|| parse_decimal(&t, "EUR"))
         .flatten()
