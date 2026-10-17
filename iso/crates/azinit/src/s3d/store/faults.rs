@@ -700,6 +700,11 @@ impl Faults {
             .collect()
     }
 
+    /// Arms a power cut for the next tracked write. Not built yet: nothing is cut.
+    pub fn arm_power_cut(&self, how: PowerCut) {
+        let _ = how;
+    }
+
     /// Makes the write path crash at `arm.point` (one of [`CRASH_POINTS`]).
     pub fn arm_crash(&self, arm: CrashArm) -> Result<(), String> {
         if !CRASH_POINTS.contains(&arm.point.as_str()) {

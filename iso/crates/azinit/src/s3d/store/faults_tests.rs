@@ -708,3 +708,26 @@ async fn a_torn_write_fails_the_piece_and_the_store_writes_it_on_another_disk() 
         "a torn write marks its disk failed"
     );
 }
+
+/// A power cut armed for the next write cuts right after that write, before any sync covers
+/// it. The chaos scenarios cut while writes are unsynced that way, instead of hoping a cut
+/// lands in the milliseconds a batch waits for its sync (at 2 MB/s of load it never did). The
+/// file keeps what the last sync covered, and every I/O fails from then on.
+#[test]
+fn an_armed_power_cut_cuts_right_after_the_next_write_before_its_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = Faults::default();
+    faults.set_track_unsynced(true);
+    faults.write_at("d0", &path, &f, 0, &[1u8; 4096]).unwrap();
+    faults.sync("d0", &path, &f).unwrap();
+    faults.arm_power_cut(PowerCut::default());
+    let cut = faults.write_at("d0", &path, &f, 4096, &[2u8; 4096]);
+    assert!(cut.is_err(), "the power went with that write");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        4096,
+        "what the sync covered"
+    );
+    assert!(faults.write_at("d0", &path, &f, 8192, &[3u8; 1]).is_err());
+}
