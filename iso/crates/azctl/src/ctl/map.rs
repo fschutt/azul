@@ -430,6 +430,33 @@ pub fn promote_burned_in(draft: &mut Draft, evidence: &[Evidence]) -> Vec<DiskId
     promoted
 }
 
+/// What the node of a disk in burn-in last said of its run (its signed `disk_states` row).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BurnInState {
+    /// It passed on the node; its record is on its way to Turso (the node sends it when the run
+    /// ends) or was not sent yet.
+    Passed,
+    /// Still running, at this many permille.
+    Running(u32),
+    /// It failed or was aborted, with why.
+    Failed(String),
+    /// The node has not said anything about the disk yet.
+    Unknown,
+}
+
+/// What `row` (the node's newest row for the disk, if any) says of the disk's burn-in. Not
+/// built yet.
+pub fn burnin_state(row: Option<&azlin_proto::disklife::DiskRow>) -> BurnInState {
+    let _ = row;
+    BurnInState::Unknown
+}
+
+/// One sentence per disk of the draft that stays in burn-in, saying why. Not built yet.
+pub fn burnin_notes(states: &[(DiskId, BurnInState)]) -> Vec<String> {
+    let _ = states;
+    Vec::new()
+}
+
 /// `disk replace`: the old disk drains (or, `dead`, goes out at once), and the server's newest
 /// report's data disk that the map does not know yet is enrolled (admission, then burn-in).
 pub fn replace_disk(
