@@ -1752,7 +1752,8 @@ fn s3_service(node: &Arc<Node>) -> s3::Front {
     b.set_auth(s3::auth::Auth { node: node.clone() });
     b.set_access(s3::auth::Auth { node: node.clone() });
     b.set_route(HealthRoute { node: node.clone() });
-    s3::Front(b.build())
+    let maps: Arc<dyn cluster::shards::MapView> = node.maps.clone();
+    s3::Front(b.build(), Some(maps))
 }
 
 /// "S3 over iroh": the node's Ed25519 identity is its iroh endpoint id;

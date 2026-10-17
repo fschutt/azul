@@ -1607,7 +1607,30 @@ impl S3 for AzlinS3 {
 /// named in `x-azlin-error` too. A HEAD's answer has no body to carry the S3 code, so without the
 /// header a client cannot tell a clock that is off from any other 403.
 #[derive(Clone)]
-pub struct Front(pub s3s::service::S3Service);
+pub struct Front(
+    pub s3s::service::S3Service,
+    /// The node's cluster map, for the epoch a client's `x-azlin-map` names; none in tests of the
+    /// front alone.
+    pub Option<Arc<dyn crate::s3d::cluster::shards::MapView>>,
+);
+
+/// What a client's `x-azlin-map` epoch asks of this node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapAnswer {
+    /// The client's map is this node's (or it named none): the request goes on.
+    Serve,
+    /// The client's map is older: answer 409 with this node's epoch and hash (`<epoch> <hex>`).
+    Stale(String),
+    /// The client names a newer epoch than this node took: fetch it, and go on.
+    Newer(u64),
+}
+
+/// The answer to a client's `x-azlin-map` header against the map this node `held`. Not judged
+/// yet: every request goes on.
+pub fn map_epoch_answer(header: Option<&str>, held: Option<(u64, [u8; 32])>) -> MapAnswer {
+    let _ = (header, held);
+    MapAnswer::Serve
+}
 
 impl Front {
     pub async fn call(

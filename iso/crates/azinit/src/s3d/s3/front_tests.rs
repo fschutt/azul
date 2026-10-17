@@ -200,7 +200,7 @@ async fn header_values_are_folded_and_repeated_headers_joined_as_aws_signs_them(
 #[tokio::test]
 async fn a_refusal_names_its_reason_in_a_header_for_a_head_as_for_a_get() {
     let (svc, _seen) = front(super::s3_config());
-    let front = super::Front(svc);
+    let front = super::Front(svc, None);
     let old = azlin_proto::time::amz_date(crate::util::now() - 16 * 60);
     for method in ["HEAD", "GET"] {
         let a = send_via(&front, signed(method, "/drive-a/k", &[], &[], b"", &old)).await;
@@ -212,4 +212,73 @@ async fn a_refusal_names_its_reason_in_a_header_for_a_head_as_for_a_get() {
     let a = send_via(&front, r).await;
     assert_eq!(a.status, 403, "{a:?}");
     assert_eq!(a.azlin, None, "a bad signature is no skew: {a:?}");
+}
+
+/// A client that names an older map epoch (`x-azlin-map`) is answered 409 with the node's epoch
+/// and its hash: it fetches that map and resends. With the node's epoch, or none, or no map on
+/// the node yet, the request goes on; a newer epoch makes the node fetch that map and go on.
+#[test]
+fn a_client_s_older_map_epoch_is_answered_with_the_newer_one() {
+    use super::{map_epoch_answer, MapAnswer};
+    let held = Some((7u64, [0xab; 32]));
+    let newer = format!("7 {}", azlin_proto::hex(&[0xab; 32]));
+    assert_eq!(map_epoch_answer(Some("6"), held), MapAnswer::Stale(newer));
+    assert_eq!(map_epoch_answer(Some("7"), held), MapAnswer::Serve);
+    assert_eq!(map_epoch_answer(Some(" 9 "), held), MapAnswer::Newer(9));
+    assert_eq!(map_epoch_answer(None, held), MapAnswer::Serve);
+    assert_eq!(
+        map_epoch_answer(Some("x"), held),
+        MapAnswer::Serve,
+        "not an epoch: ignored"
+    );
+    assert_eq!(
+        map_epoch_answer(Some("6"), None),
+        MapAnswer::Serve,
+        "no map here yet"
+    );
+}
+
+/// The front answers the 409 itself, before the store sees the request, and names it in
+/// `x-azlin-error` (`map_stale`) and in the S3 code.
+#[tokio::test]
+async fn the_front_answers_an_older_map_epoch_before_the_store_sees_it() {
+    struct Held;
+    impl crate::s3d::cluster::shards::MapView for Held {
+        fn current(&self) -> Option<(u64, [u8; 32])> {
+            Some((7, [1; 32]))
+        }
+        fn pg_of(&self, _chunk: &[u8; 16]) -> u32 {
+            0
+        }
+        fn may_hold(&self, _disk: u32, _pg: u32, _pos: u8) -> bool {
+            false
+        }
+    }
+    let (svc, seen) = front(super::s3_config());
+    let held: std::sync::Arc<dyn crate::s3d::cluster::shards::MapView> = std::sync::Arc::new(Held);
+    let front = super::Front(svc, Some(held));
+    let old = signed(
+        "PUT",
+        "/drive-a/k",
+        &[],
+        &[("x-azlin-map", "6")],
+        b"hi",
+        &now_amz(),
+    );
+    let a = send_via(&front, old).await;
+    assert_eq!(a.status, 409, "{a:?}");
+    assert_eq!(a.azlin.as_deref(), Some("map_stale"), "{a:?}");
+    assert_eq!(a.code, "AzlinMapStale", "{a:?}");
+    assert!(!seen.stored(), "{:?}", seen.all());
+    let current = signed(
+        "PUT",
+        "/drive-a/k",
+        &[],
+        &[("x-azlin-map", "7")],
+        b"hi",
+        &now_amz(),
+    );
+    let a = send_via(&front, current).await;
+    assert_eq!(a.status, 200, "{a:?}");
+    assert!(seen.stored(), "{:?}", seen.all());
 }
