@@ -70,6 +70,8 @@ pub(crate) fn ebanx_keys() -> Secrets {
         methods: vec!["pix".into()],
         login: None,
         trans_key: None,
+        timeout_secs: None,
+        page_hosts: Vec::new(),
     }
 }
 

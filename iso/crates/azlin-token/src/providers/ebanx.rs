@@ -18,8 +18,8 @@
 //! Requests carry the integration key in the body. EBANX moves its merchants to JWS (RS256 over
 //! the body with a 4096-bit key the merchant registers); that needs an RSA signer in the Worker
 //! and replaces only how [`Ebanx::post`] authenticates.
-//! EBANX tells the euros a payment became in its settlement reports, so its payments get their
-//! euros from the operator (`azctl payments settle`).
+//! EBANX tells the euros a payment became in its settlement reports: the operator imports them
+//! (`azctl payments import-settlement ebanx <file>`).
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -121,6 +121,7 @@ impl Payment {
             currency: clean_currency(self.currency_ext.as_deref()),
             settled_eur: None,
             reason: None,
+            reason_text: None,
             country: None,
             unpaid: false,
         })
@@ -176,6 +177,7 @@ impl Ebanx {
             accept: Some("application/json"),
             bearer: None,
             headers: vec![("User-Agent", USER_AGENT.to_string())],
+            timeout: Some(s.timeout()),
         };
         let reply = http.send(req).await.map_err(|e| AdapterError::Transport(e.chars().take(200).collect()))?;
         let v: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
@@ -208,6 +210,12 @@ impl ProviderAdapter for Ebanx {
 
     fn routes_of(&self) -> Option<&'static str> {
         Some("ebanx")
+    }
+
+    /// Its sandbox's Payment Page (`https://sandbox.ebanxpay.com/checkout?hash=`); the live one is
+    /// configuration (EBANX's own host or the merchant's custom subdomain).
+    fn sandbox_page_hosts(&self) -> &'static [&'static str] {
+        &["sandbox.ebanxpay.com"]
     }
 
     fn local_origin(&self) -> Option<String> {
@@ -362,14 +370,22 @@ impl ProviderAdapter for Ebanx {
         Box::pin(async { Ok(()) })
     }
 
+    /// The checkout's payment hash (its chargebacks' keys are `cb.`, its refunds' ids short).
+    fn refund_target<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _period: Option<&'a str>, objects: &'a [String], _now: i64) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move { super::one_payment(objects, |o| o.len() >= 32 && o.bytes().all(|b| b.is_ascii_hexdigit())) })
+    }
+
     fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let hash = clean_id(Some(payment)).ok_or(AdapterError::Unsupported("an EBANX refund names a payment hash"))?;
-            // EBANX's refund takes the amount as a decimal string in the payment's currency
+            // EBANX's refund takes the amount as a decimal string in the payment's currency;
+            // our code for it makes a repeated request the same refund (EBANX refuses a code twice)
+            let code: String = format!("{}-r{cents}", c.provider_ref).chars().take(40).collect();
             let fields = JsonObject::new()
                 .str("operation", "request")
                 .str("hash", &hash)
                 .str("amount", &decimal_text(cents, &c.currency))
+                .str("merchant_refund_code", &code)
                 .str("description", "Azlin Storage refund");
             self.post(http, s, "refund", fields).await.map(|_| ())
         })

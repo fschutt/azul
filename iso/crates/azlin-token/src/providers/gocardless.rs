@@ -180,6 +180,8 @@ fn event_of(id: &str, created_at: i64, resource: &str, action: &str, l: &Links, 
         currency: money.currency,
         settled_eur: money.settled_eur,
         reason,
+        // GoCardless's descriptions may name the payer: none is read
+        reason_text: None,
         country: None,
         unpaid: false,
     }
@@ -213,6 +215,7 @@ impl GoCardless {
             body,
             content_type,
             headers,
+            timeout: s.timeout(),
         };
         call(http, &s.secret_key, c, code_of).await.map(|(_, v)| v)
     }
@@ -264,6 +267,7 @@ impl GoCardless {
                 ("GoCardless-Version", VERSION.to_string()),
                 ("Idempotency-Key", r.to_string()),
             ],
+            timeout: s.timeout(),
         };
         // a 409 conflict names the Billing Request the first attempt made: read that one
         match call(http, &s.secret_key, c, keep_body).await {
@@ -523,6 +527,16 @@ impl ProviderAdapter for GoCardless {
                 // a subscription already cancelled or finished is what was wanted
                 Err(AdapterError::Refused { status: 422, .. }) => Ok(()),
                 Err(e) => Err(e),
+            }
+        })
+    }
+
+    /// A payment (`PM...`): a month of a plan names its own, a prepaid checkout has one.
+    fn refund_target<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, period: Option<&'a str>, objects: &'a [String], _now: i64) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move {
+            match period {
+                Some(p) if p.starts_with("PM") => Ok(Some(p.to_string())),
+                _ => super::one_payment(objects, |o| o.starts_with("PM")),
             }
         })
     }

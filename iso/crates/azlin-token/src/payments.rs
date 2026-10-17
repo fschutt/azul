@@ -22,6 +22,9 @@ pub const HANDOFF_KEPT_DAYS: i64 = 30;
 /// The action a stopped mandate's events carry (§18.2: "a repeat: stop issuing tokens to that
 /// mandate"); the token server refuses period tokens for every checkout of that mandate.
 pub const STOP_MANDATE: &str = "stop issuing tokens for this mandate";
+/// The action of a refund that came back from a request of the operator's (`azctl payments
+/// refund`): handled when it arrives, and no repeat of anything.
+pub const REFUNDED_ON_REQUEST: &str = "refunded on the operator's request";
 
 /// The action `payments accept` records: the loss of one period is accepted (§18.2).
 pub const ACCEPTED: &str = "accepted: costs at most one period (§18.2)";
@@ -357,10 +360,12 @@ fn payer_currencies<H: HttpPost>(
         .and_then(|c| c.as_str())
         .map(|c| c.trim().to_ascii_uppercase())
         .filter(|c| c.len() == 3);
-    let wanted = asked.or_else(|| {
-        let country = crate::tax::declared_country(body)?;
-        crate::providers::routes::local_currency(svc, country.as_str())
-    });
+    let wanted = asked
+        .or_else(|| {
+            let country = crate::tax::declared_country(body)?;
+            crate::providers::routes::local_currency(svc, country.as_str())
+        })
+        .filter(|c| view.sells_in(c));
     let ladder = view.active(now);
     let tier = ladder.as_ref().and_then(|l| l.tier(tier_id));
     crate::providers::routes::currencies_for(wanted.as_deref(), base, |c| tier.is_some_and(|t| t.price(c).is_some()))
@@ -522,7 +527,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     let provider_ref = choice.as_ref().map(|_| azlin_proto::random_id("pr_"));
     let insert = Stmt::new(
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat_rate(vat_country.as_deref()), status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring],
+        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring],
     );
     match svc.db.execute(&insert.sql, insert.args.clone()).await {
         Ok(_) => {}
@@ -597,21 +602,6 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         }
     }
     Ok(Response::json(201, out))
-}
-
-/// The VAT rate (per mille) the order screen shows for `country` before the tax module books it.
-pub(crate) fn vat_rate(country: Option<&str>) -> i64 {
-    match country {
-        Some("DE") => 190,
-        Some("AT") => 200,
-        Some("FR") => 200,
-        Some("NL") => 210,
-        Some("IT") => 220,
-        Some("ES") => 210,
-        Some("CH") | Some("GB") | Some("US") => 0,
-        Some(_) => 200,
-        None => 190,
-    }
 }
 
 /// The hosted payment page of the fake provider (a form posting to `/pay`), dev only: a real
@@ -786,7 +776,7 @@ pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
 
 /// Adds a `checkouts` column `schema apply` has not added yet (a Worker on an older database):
 /// `column` is its name and type (`renews text`).
-async fn add_checkouts_column<H: HttpPost>(svc: &Service<H>, column: &str) -> Result<(), Response> {
+pub(crate) async fn add_checkouts_column<H: HttpPost>(svc: &Service<H>, column: &str) -> Result<(), Response> {
     let add = format!("alter table checkouts add column {column}");
     match svc.db.execute(&add, vec![]).await {
         Ok(_) => Ok(()),
@@ -1072,6 +1062,17 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         out["settles"] = json!(if days { "days" } else { "instant" });
         out["months_paid"] = json!(paid);
         out["recurring"] = json!(row.i64("recurring") == 1 && row.opt_i64("recurring_ended").is_none());
+        // why the last attempt failed, while the payer may still try again (or it closed the
+        // checkout); a database without the columns has none to say
+        if status == "pending" || status == "declined" {
+            let sql = "select decline_reason, decline_code, decline_text from checkouts where id = ?";
+            if let Ok(found) = svc.db.query(sql, args![id]).await {
+                if let Some(d) = found.first().filter(|d| d.opt_str("decline_reason").is_some()) {
+                    out["decline"] = json!({"reason": d.opt_str("decline_reason"), "code": d.opt_str("decline_code"),
+                                            "text": d.opt_str("decline_text")});
+                }
+            }
+        }
     }
     // still waiting: the code and the address again (an app that lost its PDF prints it anew)
     if is_cash && status == cash::AWAITING {
@@ -1276,23 +1277,35 @@ pub async fn record_reversal<H: HttpPost>(
         .db
         .query(
             "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id \
-             where pe.kind in ('sepa_return', 'chargeback', 'refund') \
+             where pe.kind in ('sepa_return', 'chargeback', 'refund') and coalesce(pe.action, '') != ? \
              and ((c.mandate_ref is not null and c.mandate_ref = (select mandate_ref from checkouts where id = ?)) or pe.checkout_id = ?)",
-            args![checkout, checkout],
+            args![REFUNDED_ON_REQUEST, checkout, checkout],
         )
         .await
         .map_err(db_err)?
         .first()
         .map(|r| r.i64("n"))
         .unwrap_or(0);
-    let action = reversal_action(kind, earlier);
+    // a refund the operator asked for is the operator's own decision: handled, never a repeat
+    let asked = kind == "refund"
+        && svc
+            .db
+            .query("select 1 as asked from refund_requests where checkout_id = ? limit 1", args![checkout])
+            .await
+            .map(|r| !r.is_empty())
+            .unwrap_or(false);
+    let action = if asked { Some(REFUNDED_ON_REQUEST) } else { reversal_action(kind, earlier) };
     let day = azlin_proto::time::day_start(now);
     let mut stmts = vec![
         Stmt::new(crate::schema_table("payment_fx"), vec![]),
         Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![day, checkout, kind, amount, provider_ref, action]),
     ];
     stmts.extend(fx_row(fx.currency, amount, fx.eur_cents, day));
-    stmts.push(Stmt::new("update checkouts set status = 'reversed' where id = ?", args![checkout]));
+    // a refund of a part (goodwill) leaves the checkout paid; every other reversal reverses it
+    stmts.push(Stmt::new(
+        "update checkouts set status = 'reversed' where id = ? and (? != 'refund' or ? >= amount_cents)",
+        args![checkout, kind, amount],
+    ));
     svc.db.execute_many(&stmts).await.map_err(db_err)?;
     Ok(())
 }

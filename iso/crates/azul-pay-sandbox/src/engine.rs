@@ -76,6 +76,9 @@ pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// The server says nothing for this long and then closes (`/_dev/hang`: a provider that
+    /// takes the connection and never answers); zero for every real answer.
+    pub hang_secs: u64,
 }
 
 impl Response {
@@ -84,6 +87,7 @@ impl Response {
             status,
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: serde_json::to_vec(&v).unwrap_or_default(),
+            hang_secs: 0,
         }
     }
 
@@ -92,6 +96,7 @@ impl Response {
             status,
             headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())],
             body: html.into_bytes(),
+            hang_secs: 0,
         }
     }
 
@@ -100,6 +105,7 @@ impl Response {
             status: 303,
             headers: vec![("Location".into(), location.to_string())],
             body: Vec::new(),
+            hang_secs: 0,
         }
     }
 
@@ -108,6 +114,7 @@ impl Response {
             status,
             headers: Vec::new(),
             body: Vec::new(),
+            hang_secs: 0,
         }
     }
 
@@ -202,7 +209,14 @@ pub struct Switches {
     pub duplicate_next_webhook: bool,
     /// Every webhook waits this long before it is sent.
     pub delay_secs: i64,
+    /// The next request whose path starts with this gets no answer for `hang_secs` (a provider
+    /// that hangs; the token server's own timeout must give it up).
+    pub hang_next: Option<String>,
+    pub hang_secs: u64,
 }
+
+/// The longest a hanging answer waits.
+pub const MAX_HANG_SECS: u64 = 300;
 
 /// Takes a `*_next` switch: whether it was on (it is off afterwards).
 pub fn take(flag: &mut bool) -> bool {
@@ -262,6 +276,7 @@ impl Core {
                 Kind::GoCardless => Box::new(crate::gocardless::FakeGoCardless::new()?),
                 Kind::DLocal => Box::new(crate::dlocal::FakeDLocal::new()?),
                 Kind::Ebanx => Box::new(crate::ebanx::FakeEbanx::new()?),
+                Kind::Komoju => Box::new(crate::komoju::FakeKomoju::new()?),
             };
             providers.push(fake);
         }
@@ -321,6 +336,12 @@ impl Core {
         if !req.header("host").is_some_and(guard::loopback_host) {
             return Response::json(403, json!({"error": "not_loopback", "message": "this test sandbox answers loopback names only"}));
         }
+        if self.switches.hang_next.as_deref().is_some_and(|p| req.path.starts_with(p)) {
+            self.switches.hang_next = None;
+            let mut r = Response::empty(504);
+            r.hang_secs = self.switches.hang_secs.clamp(1, MAX_HANG_SECS);
+            return r;
+        }
         let method = req.method.to_ascii_uppercase();
         let owner = self.providers.iter().position(|p| {
             let prefix = p.kind().prefix();
@@ -359,6 +380,7 @@ impl Core {
             ("GET", "/_dev/keys") => Response::json(200, self.keys()),
             ("POST", "/_dev/switch") => self.switch(req.body),
             ("POST", "/_dev/delay") => self.delay(req.body),
+            ("POST", "/_dev/hang") => self.hang(req.body),
             ("POST", "/_dev/advance") => self.advance(req.body, now),
             ("POST", "/_dev/reset") => {
                 self.switches = Switches::default();
@@ -373,7 +395,7 @@ impl Core {
         json!({"decline_next": s.decline_next, "three_ds_next": s.three_ds_next,
                "return_next_debit": s.return_next_debit, "chargeback_next": s.chargeback_next,
                "drop_next_webhook": s.drop_next_webhook, "duplicate_next_webhook": s.duplicate_next_webhook,
-               "delay_secs": s.delay_secs})
+               "delay_secs": s.delay_secs, "hang_next": s.hang_next, "hang_secs": s.hang_secs})
     }
 
     fn switch(&mut self, body: &[u8]) -> Response {
@@ -393,6 +415,18 @@ impl Core {
             }
         };
         *flag = on;
+        Response::json(200, json!({"switches": self.switches_json()}))
+    }
+
+    /// `{"prefix": "/stripe/v1/", "secs": 60}`: the next request under `prefix` is not answered
+    /// for `secs` (60 when not given).
+    fn hang(&mut self, body: &[u8]) -> Response {
+        let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let Some(prefix) = v.get("prefix").and_then(Value::as_str).filter(|p| p.starts_with('/')) else {
+            return Response::json(400, json!({"error": "bad_hang", "message": "prefix: the path the next hanging request starts with"}));
+        };
+        self.switches.hang_next = Some(prefix.to_string());
+        self.switches.hang_secs = v.get("secs").and_then(Value::as_u64).unwrap_or(60).clamp(1, MAX_HANG_SECS);
         Response::json(200, json!({"switches": self.switches_json()}))
     }
 

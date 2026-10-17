@@ -3374,8 +3374,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = ["name", "email"]
-test_inputs = []
-sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "KOMOJU's test mode: Simulate Capture on the payment in its dashboard captures it", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "KOMOJU's test mode: the payment cancelled", after_minutes = 0 },
+]
+sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/", "https://help.komoju.com/hc/en-us/articles/4747518192798-What-Can-I-Do-in-Test-Mode", "https://docs.komoju.com/en/docs/integration-guides/direct-integrations/payments-api/payment-details"]
 read_on = "2026-10-17"
 note = "without a Japanese entity: FamilyMart, Lawson, Ministop, Daily Yamazaki, Seicomart (not 7-Eleven)"
 request_data = []
@@ -3405,8 +3408,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = []
-test_inputs = []
-sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "KOMOJU's test mode: the deposit simulation page's button captures it", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "KOMOJU's test mode: the payment cancelled", after_minutes = 0 },
+]
+sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/", "https://help.komoju.com/hc/en-us/articles/4747518192798-What-Can-I-Do-in-Test-Mode", "https://docs.komoju.com/en/docs/integration-guides/direct-integrations/payments-api/payment-details"]
 read_on = "2026-10-17"
 note = "max per 24 hours; without a JP entity per KOMOJU's comparison page (VERIFY)"
 request_data = []
@@ -3436,8 +3442,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = []
-test_inputs = []
-sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "KOMOJU's test mode: the deposit simulation page's button captures it", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "KOMOJU's test mode: the payment cancelled", after_minutes = 0 },
+]
+sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/", "https://help.komoju.com/hc/en-us/articles/4747518192798-What-Can-I-Do-in-Test-Mode", "https://docs.komoju.com/en/docs/integration-guides/direct-integrations/payments-api/payment-details"]
 read_on = "2026-10-17"
 note = ""
 request_data = []
@@ -3467,8 +3476,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = []
-test_inputs = []
-sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "KOMOJU's test mode: the deposit simulation page's button captures it", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "KOMOJU's test mode: the payment cancelled", after_minutes = 0 },
+]
+sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/", "https://help.komoju.com/hc/en-us/articles/4747518192798-What-Can-I-Do-in-Test-Mode", "https://docs.komoju.com/en/docs/integration-guides/direct-integrations/payments-api/payment-details"]
 read_on = "2026-10-17"
 note = ""
 request_data = []
@@ -3498,8 +3510,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = []
-test_inputs = []
-sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "KOMOJU's test mode: Simulate Capture on the payment in its dashboard captures it", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "KOMOJU's test mode: the payment cancelled", after_minutes = 0 },
+]
+sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/", "https://help.komoju.com/hc/en-us/articles/4747518192798-What-Can-I-Do-in-Test-Mode", "https://docs.komoju.com/en/docs/integration-guides/direct-integrations/payments-api/payment-details"]
 read_on = "2026-10-17"
 note = ""
 request_data = []
@@ -3529,8 +3544,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = []
-test_inputs = []
-sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "KOMOJU's test mode: the deposit simulation page's button captures it", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "KOMOJU's test mode: the payment cancelled", after_minutes = 0 },
+]
+sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/", "https://help.komoju.com/hc/en-us/articles/4747518192798-What-Can-I-Do-in-Test-Mode", "https://docs.komoju.com/en/docs/integration-guides/direct-integrations/payments-api/payment-details"]
 read_on = "2026-10-17"
 note = ""
 request_data = []
@@ -3560,8 +3578,11 @@ fee_note = "contract"
 refund_days = -1
 disputes = "unknown"
 payer_data = []
-test_inputs = []
-sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/"]
+test_inputs = [
+  { field = "action", value = "authorize", outcome = "succeeded", note = "KOMOJU's test mode: Simulate Capture on the payment in its dashboard captures it", after_minutes = 0 },
+  { field = "action", value = "fail", outcome = "failed", note = "KOMOJU's test mode: the payment cancelled", after_minutes = 0 },
+]
+sources = ["https://docs.komoju.com/en/docs/introduction/supported-payment-types.md", "https://en.komoju.com/cross-border-payment-solutions/komoju-vs-stripe/", "https://help.komoju.com/hc/en-us/articles/4747518192798-What-Can-I-Do-in-Test-Mode", "https://docs.komoju.com/en/docs/integration-guides/direct-integrations/payments-api/payment-details"]
 read_on = "2026-10-17"
 note = ""
 request_data = []

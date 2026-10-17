@@ -63,6 +63,9 @@ pub struct HttpRequest<'a> {
     /// Further headers: a payment provider's `Idempotency-Key` and API version
     /// (`azlin_token::providers`); ACME and the DNS APIs send none.
     pub headers: Vec<(&'static str, String)>,
+    /// How long the whole exchange may take, the answer's body included: a payment provider's
+    /// (its own setting); none: the transport's own limit (ACME and the DNS APIs).
+    pub timeout: Option<std::time::Duration>,
 }
 
 /// One HTTP answer.
@@ -335,6 +338,7 @@ impl Dns for ChallengeZone<'_> {
                     accept: None,
                     bearer: Some(self.token.as_str()),
                     headers: Vec::new(),
+                    timeout: None,
                 })
                 .await?;
             let v = cloudflare_ok(&r)?;
@@ -358,6 +362,7 @@ impl Dns for ChallengeZone<'_> {
                     accept: None,
                     bearer: Some(self.token.as_str()),
                     headers: Vec::new(),
+                    timeout: None,
                 })
                 .await?;
             // already gone is what was wanted

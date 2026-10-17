@@ -110,7 +110,7 @@ fn the_tick_forgets_checkouts_never_paid_and_their_evidence_first() {
         "the evidence goes while its checkout is still there"
     );
     let c = &stmts[checkouts];
-    assert!(c.sql.contains("status = 'pending'"), "{}", c.sql);
+    assert!(c.sql.contains("status in ('pending', 'expired', 'declined')"), "no sale: {}", c.sql);
     assert!(
         c.sql.contains("payment_events"),
         "never one with a payment: {}",

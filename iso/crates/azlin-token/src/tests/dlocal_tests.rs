@@ -74,6 +74,8 @@ pub(crate) fn dlocal_keys() -> Secrets {
         methods: vec!["pix".into()],
         login: Some("dlocal-login".into()),
         trans_key: Some("dlocal-trans".into()),
+        timeout_secs: None,
+        page_hosts: Vec::new(),
     }
 }
 

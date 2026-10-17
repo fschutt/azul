@@ -107,6 +107,8 @@ fn stripe_keys() -> Secrets {
         test_clocks: false,
         login: None,
         trans_key: None,
+        timeout_secs: None,
+        page_hosts: Vec::new(),
         methods: vec![],
     }
 }
@@ -123,6 +125,8 @@ fn gocardless_keys() -> Secrets {
         test_clocks: false,
         login: None,
         trans_key: None,
+        timeout_secs: None,
+        page_hosts: Vec::new(),
         methods: vec![],
     }
 }
@@ -1023,4 +1027,33 @@ fn a_stripe_event_names_the_currency_of_its_amount() {
     s["amount_total"] = json!(26_199);
     let o = stripe_outcome("checkout.session.completed", s).expect("an outcome");
     assert_eq!((o.amount_cents, o.currency.as_deref()), (Some(26_199), Some("PLN")));
+}
+
+// ---- which payment a refund names ----
+
+#[test]
+fn a_refund_names_the_period_s_own_payment_or_the_checkout_s_only_one() {
+    let objects = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let none = Recorder::answering(vec![]);
+    let target = |a: &dyn ProviderAdapter, keys: &Secrets, period: Option<&str>, objects: &[String]| ready(a.refund_target(&none, keys, period, objects, T));
+    // Stripe: a prepaid checkout's PaymentIntent, a PaymentIntent named by the period
+    assert_eq!(target(&stripe(), &stripe_keys(), None, &objects(&["cs_test_1", "pi_1", "ch_1"])), Ok(Some("pi_1".into())));
+    assert_eq!(target(&stripe(), &stripe_keys(), Some("pi_9"), &objects(&["pi_1"])), Ok(Some("pi_9".into())));
+    assert!(target(&stripe(), &stripe_keys(), None, &objects(&["pi_1", "pi_2"])).is_err(), "two payments: the operator names one");
+    assert_eq!(target(&stripe(), &stripe_keys(), None, &objects(&["cs_test_1"])), Ok(None));
+    // GoCardless: a month's payment, else the prepaid one
+    assert_eq!(target(&gc(), &gocardless_keys(), Some("PM7"), &objects(&["BRQ1", "PM1"])), Ok(Some("PM7".into())));
+    assert_eq!(target(&gc(), &gocardless_keys(), None, &objects(&["BRQ1", "MD1", "PM1"])), Ok(Some("PM1".into())));
+}
+
+#[test]
+fn a_renewal_s_invoice_is_read_for_its_payment_intent() {
+    let http = Recorder::answering(vec![(
+        200,
+        json!({"id": "in_1", "object": "invoice", "amount_paid": 599, "currency": "eur", "status": "paid",
+               "payments": {"data": [{"payment": {"type": "payment_intent", "payment_intent": "pi_renewal"}}]}}),
+    )]);
+    let found = ready(stripe().refund_target(&http, &stripe_keys(), Some("in_1"), &[], T));
+    assert_eq!(found, Ok(Some("pi_renewal".into())));
+    assert!(http.seen()[0].url.ends_with("/v1/invoices/in_1"), "{}", http.seen()[0].url);
 }

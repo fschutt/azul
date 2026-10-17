@@ -62,6 +62,8 @@ fn keys() -> Vec<Secrets> {
             test_clocks: false,
             login: None,
             trans_key: None,
+            timeout_secs: None,
+            page_hosts: Vec::new(),
             methods: vec![],
         },
         Secrets {
@@ -75,6 +77,8 @@ fn keys() -> Vec<Secrets> {
             test_clocks: false,
             login: None,
             trans_key: None,
+            timeout_secs: None,
+            page_hosts: Vec::new(),
             methods: vec![],
         },
     ]
@@ -415,6 +419,29 @@ fn an_event_seen_before_changes_nothing() {
 }
 
 #[test]
+fn a_refund_the_operator_asked_for_is_handled_at_once_and_stops_no_mandate() {
+    let approved = row("approved", "stripe", "card", false);
+    let refund = json!({"id": "re_1", "object": "refund", "amount": 5999, "payment_intent": "pi_w1",
+                        "metadata": {"provider_ref": REF}, "status": "succeeded"});
+    let (svc, sent, _) = server(
+        vec![
+            ("where provider = ? and provider_ref", vec![approved.clone()]),
+            ("from provider_objects po join checkouts", vec![approved.clone()]),
+            ("from refund_requests where checkout_id", vec![vec![("asked", json!(1))]]),
+            // an earlier reversal of the same checkout: a repeat would stop its mandate
+            ("select count(*) as n from payment_events pe join checkouts", vec![vec![("n", json!(1))]]),
+        ],
+        vec![],
+    );
+    let r = ready(svc.handle(stripe_hook("refund.created", refund), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let reversal = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)");
+    assert!(reversal.contains(&"refund".to_string()), "{reversal:?}");
+    assert!(reversal.iter().any(|a| a.starts_with("refunded on the operator's request")), "handled, not open: {reversal:?}");
+    assert!(!reversal.iter().any(|a| a.contains("stop issuing")), "an own refund is no repeat: {reversal:?}");
+}
+
+#[test]
 fn a_dispute_finds_its_checkout_through_the_payment_intent_and_reverses_it_once() {
     let approved = row("approved", "stripe", "card", false);
     let dispute = json!({"id": "du_1", "object": "dispute", "amount": 5999, "charge": "ch_1",
@@ -472,6 +499,72 @@ fn a_failed_debit_leaves_an_open_checkout_open_and_reverses_an_approved_prepaid_
     ready(svc.handle(stripe_hook("payment_intent.payment_failed", failed), T0));
     let reversal = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)");
     assert!(reversal.contains(&"sepa_return".to_string()), "{reversal:?}");
+}
+
+#[test]
+fn a_declined_card_keeps_its_reason_on_the_open_checkout_in_words_every_provider_shares() {
+    let failed = json!({"id": "pi_w1", "object": "payment_intent", "amount": 5999,
+                        "metadata": {"provider_ref": REF},
+                        "last_payment_error": {"code": "card_declined", "decline_code": "insufficient_funds",
+                                               "message": "Your card has insufficient funds."}});
+    let (svc, sent, _) = server(vec![("where provider = ? and provider_ref", vec![row("pending", "stripe", "card", false)])], vec![]);
+    let r = ready(svc.handle(stripe_hook("payment_intent.payment_failed", failed), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let kept = args_of(&sent, "update checkouts set decline_reason");
+    assert_eq!(kept[..3], ["insufficient_funds", "insufficient_funds", "Your card has insufficient funds."], "{kept:?}");
+    let event = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, reason, provider_ref)");
+    assert!(event.contains(&"declined".to_string()), "{event:?}");
+    assert!(event.iter().any(|a| a.starts_with("insufficient_funds") && a.contains("Your card has insufficient funds.")), "{event:?}");
+    assert!(event.contains(&"evt_w1".to_string()), "once per attempt, the provider's event about it: {event:?}");
+}
+
+#[test]
+fn every_provider_s_decline_codes_map_to_the_shared_words() {
+    use crate::providers::Decline;
+    for (code, d) in [
+        ("insufficient_funds", Decline::InsufficientFunds),
+        ("AM04", Decline::InsufficientFunds),
+        ("302", Decline::InsufficientFunds),
+        ("expired_card", Decline::ExpiredCard),
+        ("309", Decline::ExpiredCard),
+        ("incorrect_cvc", Decline::IncorrectDetails),
+        ("315", Decline::IncorrectDetails),
+        ("authentication_required", Decline::AuthenticationFailed),
+        ("payment_intent_authentication_failure", Decline::AuthenticationFailed),
+        ("341", Decline::AuthenticationFailed),
+        ("stolen_card", Decline::Suspected),
+        ("317", Decline::Suspected),
+        ("card_velocity_exceeded", Decline::LimitExceeded),
+        ("processing_error", Decline::TryAgain),
+        ("bank_account_closed", Decline::AccountClosed),
+        ("AC04", Decline::AccountClosed),
+        ("MS02", Decline::BankRefused),
+        ("refer_to_payer", Decline::BankRefused),
+        ("331", Decline::Cancelled),
+        ("generic_decline", Decline::CardDeclined),
+        ("something_new", Decline::Other),
+    ] {
+        assert_eq!(Decline::of(code), d, "{code}");
+    }
+}
+
+#[test]
+fn the_poll_says_why_the_last_attempt_failed_while_the_checkout_is_open() {
+    let mut open = row("pending", "stripe", "card", false);
+    open.extend([
+        ("decline_reason", json!("insufficient_funds")),
+        ("decline_code", json!("insufficient_funds")),
+        ("decline_text", json!("Your card has insufficient funds.")),
+        ("created_at", json!(T0)),
+        ("method", json!("card")),
+        ("recurring_ended", Value::Null),
+    ]);
+    let (svc, _, _) = server(vec![("from checkouts where id = ?", vec![open])], vec![]);
+    let r = ready(svc.handle(get("/v1/checkout/ck_routes", ""), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert_eq!(body["decline"], json!({"reason": "insufficient_funds", "code": "insufficient_funds",
+                                        "text": "Your card has insufficient funds."}), "{body}");
 }
 
 // ---- the checkout's own routes ----
@@ -683,6 +776,66 @@ fn the_tiers_answer_in_the_payer_s_currency_from_the_frozen_rows() {
     // the options price the same row
     let r = ready(svc.handle(get("/v1/checkout/options", "tier=1TB&months=12&country=CH"), T0));
     assert_eq!(body_of(&r)["price"]["amount_cents"], 5590);
+}
+
+#[test]
+fn the_options_name_the_country_and_the_currency_they_answer_for() {
+    let (svc, _, _) = server_with(frozen_ladder(), vec![], vec![]);
+    for (query, country, currency) in [
+        ("tier=1TB&months=12&country=PL", "PL", "PLN"),
+        ("tier=1TB&months=12&country=CH", "CH", "CHF"),
+        ("tier=1TB&months=12&country=SE", "SE", "EUR"),
+        ("tier=1TB&months=12&country=PL&currency=EUR", "PL", "EUR"),
+        ("tier=1TB&months=12", "DE", "EUR"),
+    ] {
+        let r = ready(svc.handle(get("/v1/checkout/options", query), T0));
+        let body = body_of(&r);
+        assert_eq!(r.status, 200, "{query}: {body}");
+        assert_eq!((body["country"].as_str(), body["currency"].as_str()), (Some(country), Some(currency)), "{query}: {body}");
+        assert_eq!(body["price"]["currency"], currency, "{query}: the price is in it");
+    }
+}
+
+#[test]
+fn the_order_screen_shows_the_vat_rate_the_checkout_books() {
+    let (svc, _, _) = server_with(frozen_ladder(), vec![], vec![]);
+    for c in ["DE", "PL", "FR", "CH", "US"] {
+        let r = ready(svc.handle(get("/v1/checkout/options", &format!("tier=1TB&months=12&country={c}")), T0));
+        let shown = body_of(&r)["price"]["vat_rate_permille"].clone();
+        let r = ready(svc.handle(checkout(json!({"vat_country": c, "country": c})), T0));
+        let booked = body_of(&r);
+        assert_eq!(r.status, 201, "{c}: {booked}");
+        assert_eq!(shown, booked["vat"]["rate_permille"], "{c}: the options showed {shown}, the checkout books {}", booked["vat"]);
+    }
+}
+
+/// A ladder frozen into pesos too: a currency neither the ECB nor the BMF quotes.
+fn peso_ladder() -> azlin_proto::prices::Ladder {
+    let conv = azul_pay_methods::currency::CurrencyConverter::default();
+    azlin_proto::prices::freeze_currencies(&decided(1, 0), &conv, &["ARS".to_string(), "PLN".to_string()]).expect("frozen")
+}
+
+#[test]
+fn a_currency_without_an_official_rate_is_sold_only_with_the_tax_office_s_permission() {
+    // without it: the euros, on the tiers, the options and a checkout
+    let (svc, sent, _) = server_with(peso_ladder(), vec![], vec![]);
+    let r = ready(svc.handle(get("/v1/tiers", "country=AR"), T0));
+    let one = body_of(&r)["tiers"].as_array().and_then(|a| a.iter().find(|t| t["id"] == "1TB").cloned()).expect("1TB");
+    assert_eq!(one["currency"], "EUR", "{one}");
+    let r = ready(svc.handle(get("/v1/checkout/options", "tier=1TB&months=12&country=AR&currency=ARS"), T0));
+    assert_eq!(body_of(&r)["currency"], "EUR", "{}", body_of(&r));
+    let r = ready(svc.handle(checkout(json!({"vat_country": "AR", "country": "AR", "currency": "ARS"})), T0));
+    assert_eq!((r.status, body_of(&r)["currency"].as_str()), (201, Some("EUR")), "{}", body_of(&r));
+    assert!(!args_of(&sent, "insert into checkouts").contains(&"ARS".to_string()));
+    // an ECB currency needs none
+    let r = ready(svc.handle(get("/v1/tiers", "country=PL"), T0));
+    assert_eq!(body_of(&r)["tiers"][0]["currency"], "PLN");
+    // with the permission recorded (`azctl finance settings --settlement-rate ARS:...`): pesos
+    let permitted = vec![("from tax_settings where key like", vec![vec![("key", json!("s3_permission:ARS")), ("value", json!("Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000"))]])];
+    let (svc, _, _) = server_with(peso_ladder(), permitted, vec![]);
+    let r = ready(svc.handle(get("/v1/tiers", "country=AR"), T0));
+    let one = body_of(&r)["tiers"].as_array().and_then(|a| a.iter().find(|t| t["id"] == "1TB").cloned()).expect("1TB");
+    assert_eq!(one["currency"], "ARS", "{one}");
 }
 
 #[test]
@@ -966,6 +1119,30 @@ fn the_payer_s_identity_reaches_the_provider_once_and_is_stored_logged_and_answe
     let carrying: Vec<&(String, String, String)> = calls.iter().filter(|(_, _, b)| b.contains(NAME)).collect();
     assert_eq!(carrying.len(), 1, "{calls:?}");
     assert!(carrying[0].1.ends_with("/payments") && carrying[0].2.contains(EMAIL) && carrying[0].2.contains(DOCUMENT));
+}
+
+#[test]
+fn a_hosted_page_on_a_host_nobody_named_is_never_handed_to_the_app() {
+    let session = json!({"id": "D-4-x", "status": "PENDING", "redirect_url": "https://pay.example.net/collect/M-1"});
+    let (svc, sent, _) = server_dlocal(vec![], vec![("/payments", 200, session)]);
+    let r = ready(svc.handle(pix(json!({"name": NAME, "email": EMAIL, "national_id": DOCUMENT})), T0));
+    let body = body_of(&r);
+    assert_eq!((r.status, body["error"].as_str()), (502, Some("provider_unavailable")), "{body}");
+    assert!(!body.to_string().contains("pay.example.net"), "never handed out: {body}");
+    assert!(sqls(&sent).iter().any(|s| s.starts_with("update checkouts set status = 'expired'")), "the checkout ends");
+}
+
+#[test]
+fn a_live_provider_whose_page_hosts_only_a_live_account_confirms_must_have_them_set() {
+    let live = Secrets { mode: Mode::Live, ..crate::providers::dlocal_tests::dlocal_keys() };
+    let err = Providers::build(vec![live.clone()], false, BASE).expect_err("no live page hosts");
+    assert!(err.contains("PROVIDER_DLOCAL_PAGE_HOSTS"), "{err}");
+    let set = Secrets { page_hosts: vec!["pay.dlocal.com".into()], ..live };
+    assert!(Providers::build(vec![set], false, BASE).is_ok());
+    for bad in ["https://pay.dlocal.com/x", "pay.dlocal.com:443", "*", "pay dlocal.com"] {
+        let k = Secrets { page_hosts: vec![bad.into()], ..crate::providers::dlocal_tests::dlocal_keys() };
+        assert!(Providers::build(vec![k], false, BASE).is_err(), "{bad}: a host or *.domain");
+    }
 }
 
 // ---- EBANX: its page asks what our request does not carry; its notification is only a hint ----

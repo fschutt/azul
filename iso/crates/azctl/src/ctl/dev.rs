@@ -1575,14 +1575,65 @@ pub fn spawn_sandbox(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 
 /// The token server's switches for the sandbox at `sandbox`: every stand-in with the sandbox's
 /// test keys, their APIs on it, the return pages on the token server itself.
-fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
-    let base = sandbox.trim_end_matches('/');
-    let fakes = [
+/// The payment sandbox's stand-ins the dev token server sells through: id, path prefix, test keys.
+fn sandbox_fakes() -> [(&'static str, &'static str, azul_pay_sandbox::Keys); 5] {
+    [
         ("fake-stripe", "stripe", azul_pay_sandbox::Keys::stripe_default()),
         ("fake-gocardless", "gocardless", azul_pay_sandbox::Keys::gocardless_default()),
         ("fake-dlocal", "dlocal", azul_pay_sandbox::Keys::dlocal_default()),
         ("fake-ebanx", "ebanx", azul_pay_sandbox::Keys::ebanx_default()),
-    ];
+        // KOMOJU's API is below /api/v1 of its host, as the real one's
+        ("fake-komoju", "komoju/api/v1", azul_pay_sandbox::Keys::komoju_default()),
+    ]
+}
+
+/// The methods a contracted provider's stand-in is switched on for: its routes with documented
+/// test data (a merchant takes only what its contract grants); none for the others, which take
+/// every generally available route.
+fn contracted_methods(id: &str) -> Option<String> {
+    let provider = match id {
+        "fake-dlocal" => "dlocal",
+        "fake-ebanx" => "ebanx",
+        "fake-komoju" => "komoju",
+        _ => return None,
+    };
+    let registry = azul_pay_methods::Registry::builtin().ok()?;
+    let methods: Vec<&str> = registry
+        .routes
+        .iter()
+        .filter(|r| r.provider == provider && r.faked())
+        .map(|r| r.method.as_str())
+        .collect();
+    (!methods.is_empty()).then(|| methods.join(","))
+}
+
+/// The stand-ins' settings as the dev token server has them (its `--provider-*` switches): what
+/// an operator command that talks to a provider (`payments refund`) uses in the local environment.
+pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secrets> {
+    let base = sandbox.trim_end_matches('/');
+    sandbox_fakes()
+        .into_iter()
+        .map(|(id, prefix, k)| azlin_token::providers::Secrets {
+            id: id.to_string(),
+            mode: azlin_token::providers::Mode::Test,
+            secret_key: k.secret_key,
+            webhook_secrets: vec![k.webhook_secret],
+            public: Some(k.publishable_key).filter(|p| !p.is_empty()),
+            api_base: Some(format!("{base}/{prefix}")),
+            fields_page: None,
+            test_clocks: false,
+            methods: contracted_methods(id).map(|m| m.split(',').map(String::from).collect()).unwrap_or_default(),
+            login: Some(k.login).filter(|l| !l.is_empty()),
+            trans_key: Some(k.trans_key).filter(|t| !t.is_empty()),
+            timeout_secs: None,
+            page_hosts: Vec::new(),
+        })
+        .collect()
+}
+
+fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
+    let base = sandbox.trim_end_matches('/');
+    let fakes = sandbox_fakes();
     for (id, _, _) in &fakes {
         cmd.arg("--provider").arg(format!("{id}:test"));
     }
@@ -1605,8 +1656,10 @@ fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
         }
     }
     // a provider by contract offers only the methods named: the ones with documented test data
-    for id in ["fake-dlocal", "fake-ebanx"] {
-        cmd.arg("--provider-methods").arg(format!("{id}=pix,boleto,oxxo"));
+    for (id, _, _) in &fakes {
+        if let Some(methods) = contracted_methods(id) {
+            cmd.arg("--provider-methods").arg(format!("{id}={methods}"));
+        }
     }
     cmd.arg("--pay-base-url").arg(token_url);
 }
@@ -1661,9 +1714,10 @@ pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
     cmd
 }
 
-/// Restarts the dev token server (it reads the token master and its issuer keys at start); `false`
+/// Restarts the dev token server (it reads the token master and its issuer keys at start) and
+/// returns once it answers again, so the next request of the caller reaches the new one; `false`
 /// when the environment runs without one (`dev up --no-token`).
-pub fn restart_token() -> anyhow::Result<bool> {
+pub async fn restart_token() -> anyhow::Result<bool> {
     let dir = state_dir();
     let dev = load_dev()?;
     if read_pid(&dir, "token").is_none() {
@@ -1671,6 +1725,12 @@ pub fn restart_token() -> anyhow::Result<bool> {
     }
     stop(&dir, "token");
     spawn_token(&dir, &dev)?;
+    let ready = format!("{}/v1/tiers", dev.token_url.trim_end_matches('/'));
+    anyhow::ensure!(
+        wait_http(&ready, Duration::from_secs(30)).await,
+        "the dev token server did not come back within 30 s; see {}",
+        dir.join("token.log").display()
+    );
     Ok(true)
 }
 

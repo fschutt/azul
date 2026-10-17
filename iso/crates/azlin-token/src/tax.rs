@@ -33,6 +33,19 @@ pub const OSS_SINCE: &str = "oss_since";
 
 /// The settings key prefix of a country's checkout policy (`policy:CH` = `sell` | `block`).
 pub const POLICY_PREFIX: &str = "policy:";
+/// `tax_settings` key of the tax office's permission to declare a currency without an official
+/// rate (neither the ECB nor the BMF quotes it) at the euros its provider settled, § 16 (6) S. 3
+/// UStG (`s3_permission:ARS`, the value naming the office's letter); without one nothing is sold
+/// in that currency.
+pub const S3_PERMISSION_PREFIX: &str = "s3_permission:";
+
+/// Whether a sale charged in `currency` has an official rate for its returns: the euro, or one of
+/// the ECB's reference currencies (the BMF's monthly averages are their means). Anything else
+/// needs the tax office's permission ([`S3_PERMISSION_PREFIX`]).
+pub fn officially_quoted(currency: &str) -> bool {
+    currency.eq_ignore_ascii_case(BOOKS_CURRENCY)
+        || azul_pay_methods::currency::ECB_RATES.iter().any(|(c, _)| c.eq_ignore_ascii_case(currency))
+}
 /// `registered:<CC>` = the rate per mille: a jurisdiction outside the EU we are registered in,
 /// whose VAT the checkout charges inside the price (`azlin_tax::jurisdictions`).
 pub const REGISTERED_PREFIX: &str = "registered:";

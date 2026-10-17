@@ -53,6 +53,7 @@ pub mod ops;
 pub mod out;
 pub mod overflow;
 pub mod payments;
+pub mod settlement;
 pub mod prices;
 pub mod prices_charts;
 pub mod providers;
@@ -1361,6 +1362,32 @@ pub enum PaymentsCmd {
     },
     /// The payments and reversals in another currency still waiting for their euros.
     Unsettled,
+    /// Refunds a payment (`paid` event) at its provider, all of it or `--amount` in the checkout's
+    /// currency, once per payment; the provider's webhook then books the refund as a reversal.
+    Refund {
+        /// The `paid` payment event (`payments list --all`).
+        id: i64,
+        /// The provider's payment, where the checkout has several (a renewal's months).
+        #[arg(long)]
+        payment: Option<String>,
+        /// Part of it, in the checkout's currency (`12.50`); default all of it.
+        #[arg(long)]
+        amount: Option<String>,
+        /// Show the plan; ask nothing of the provider.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The euros of every payment, refund and chargeback in a dLocal or EBANX settlement report
+    /// (settled in euros), each event once; a report imported again changes nothing.
+    ImportSettlement {
+        /// ebanx | dlocal
+        provider: String,
+        /// The report (CSV) as the provider sends it.
+        file: std::path::PathBuf,
+        /// Show what it would record; record nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// The euros a payment in another currency became, from the provider's settlement report
     /// (dLocal, EBANX: their APIs do not say); the books post it with them.
     Settle {
@@ -1790,6 +1817,11 @@ pub enum FinanceCmd {
         /// charged at checkout from now on; `CC:0` ends it (repeatable).
         #[arg(long)]
         register: Vec<String>,
+        /// The tax office allowed a currency without an official rate to be declared at the
+        /// euros its provider settled (§ 16 (6) S. 3 UStG): `ARS=<the office's letter: office,
+        /// date, reference>`; from then on checkouts may charge it. `ARS=` withdraws it (repeatable).
+        #[arg(long)]
+        settlement_rate: Vec<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -2690,7 +2722,20 @@ pub enum TestCmd {
     /// The whole purchase on the running environment through its payment sandbox: a signed
     /// ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the
     /// new drive, a renewal, a monthly plan, a returned debit, a chargeback, a refund, the books.
-    Purchase,
+    Purchase {
+        /// Only the first purchase: the ladder, the card, the webhook, the period tokens and a
+        /// file on the new drive (the readiness check of local/fullsim.sh).
+        #[arg(long)]
+        quick: bool,
+    },
+    /// The money flows on the running environment through its payment sandbox: declined cards
+    /// and their reasons, a renewal at the locked price, the operator's refunds, a provider that
+    /// hangs, a sanctioned country, and the books recomputed from the journal's own entries.
+    Money,
+    /// The token server's contract with AzDrive's Buy storage on the running environment: the
+    /// options and tiers in the buyer's country and currency, sanctions, the country's method
+    /// order behind the operator's switches, the payer's details passed through and kept nowhere.
+    Contract,
     /// up, AzDrive profile, metadata-repo profile, multipart, token server, aws s3api, rclone, down.
     E2e {
         #[arg(long)]
@@ -4225,15 +4270,37 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 record_suite("test-client", if iroh { "iroh" } else { "http" }, code).await;
                 return Ok(code);
             }
-            TestCmd::Purchase => {
+            TestCmd::Purchase { quick } => {
                 let view = testing::dev_helpers::DevView::load().map_err(|_| {
                     anyhow::anyhow!(
                         "no running environment: `azctl dev up --processes` (or local/up.sh) first"
                     )
                 })?;
-                let suite = testing::purchase::run(&view).await;
+                let suite = testing::purchase::run(&view, quick).await;
                 let code = testing::summary(&[suite]);
                 record_suite("test-purchase", "dev", code).await;
+                return Ok(code);
+            }
+            TestCmd::Money => {
+                let view = testing::dev_helpers::DevView::load().map_err(|_| {
+                    anyhow::anyhow!(
+                        "no running environment: `azctl dev up --processes` (or local/up.sh) first"
+                    )
+                })?;
+                let suite = testing::money::run(&view).await;
+                let code = testing::summary(&[suite]);
+                record_suite("test-money", "dev", code).await;
+                return Ok(code);
+            }
+            TestCmd::Contract => {
+                let view = testing::dev_helpers::DevView::load().map_err(|_| {
+                    anyhow::anyhow!(
+                        "no running environment: `azctl dev up --processes` (or local/up.sh) first"
+                    )
+                })?;
+                let suite = testing::contract::run(&view).await;
+                let code = testing::summary(&[suite]);
+                record_suite("test-contract", "dev", code).await;
                 return Ok(code);
             }
             TestCmd::Cli { no_up } => {
@@ -4421,6 +4488,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         }
         Cmd::Secrets { cmd } => {
             let e = env_of(&cfg, &env);
+            // the local environment's secrets are its own throwaway repo and test identity (the
+            // ones its backups are encrypted to), never the operator's
+            if dev::is_dev(&e) {
+                dev::dev_secret_env_public();
+            }
             let mut cfg2 = cfg.clone();
             match cmd {
                 SecretsCmd::Init { local } => secrets::init(&mut cfg2, local)?,
@@ -6586,6 +6658,21 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let a = payments::settle(&ctl, id, &eur, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
+                PaymentsCmd::ImportSettlement { provider, file, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = payments::import_settlement(&ctl, &provider, &file, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+                PaymentsCmd::Refund {
+                    id,
+                    payment,
+                    amount,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = payments::refund(&cfg, &ctl, &e, id, payment.as_deref(), amount.as_deref(), yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: asked; the provider's webhook books it\n", a.summary)))?;
+                }
                 PaymentsCmd::Cash { cmd } => match cmd {
                     CashCmd::List => {
                         let d = cash::list(&ctl).await?;
@@ -6973,6 +7060,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     sell,
                     block,
                     register,
+                    settlement_rate,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -6982,6 +7070,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         sell,
                         block,
                         register,
+                        settlement_rate,
                     };
                     let a = finance::set_settings(&ctl, &args, yes, dry_run).await?;
                     out::emit(&a, done)?;

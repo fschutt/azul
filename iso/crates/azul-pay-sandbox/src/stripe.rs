@@ -193,6 +193,9 @@ pub(crate) struct FakeStripe {
     subscriptions: BTreeMap<String, Subscription>,
     refunds: BTreeMap<String, Value>,
     disputes: BTreeMap<String, Value>,
+    /// Every invoice a subscription made, as it was sent (a renewal's month is refunded through
+    /// its invoice's PaymentIntent, read back here).
+    invoices: BTreeMap<String, Value>,
     /// customer -> its test clock.
     customers: BTreeMap<String, Option<String>>,
     /// test clock -> its frozen time.
@@ -328,6 +331,15 @@ impl FakeStripe {
                                                                "recurring": {"interval": "month"}}}]}})
     }
 
+    /// Keeps `invoice` for its read back and gives it back.
+    fn keep_invoice(&mut self, invoice: Value) -> Value {
+        if let Some(id) = invoice["id"].as_str() {
+            self.invoices.insert(id.to_string(), invoice.clone());
+            bound(&mut self.invoices);
+        }
+        invoice
+    }
+
     fn invoice_json(s: &Subscription, amount_paid: i64, reason: &str, pi: Option<&str>, now: i64) -> Value {
         let payments: Vec<Value> = pi
             .map(|p| vec![json!({"payment": {"type": "payment_intent", "payment_intent": p}})])
@@ -460,7 +472,8 @@ impl FakeStripe {
             sub.periods = 1;
             sub.next_at = start + 30 * DAY;
         }
-        cx.emit(event("invoice.paid", Self::invoice_json(&sub, first, "subscription_create", None, cx.now), cx.now));
+        let invoice = self.keep_invoice(Self::invoice_json(&sub, first, "subscription_create", None, cx.now));
+        cx.emit(event("invoice.paid", invoice, cx.now));
         self.subscriptions.insert(sub_id, sub);
         bound(&mut self.subscriptions);
     }
@@ -474,7 +487,8 @@ impl FakeStripe {
             return false;
         }
         if take(&mut cx.switches.return_next_debit) || take(&mut cx.switches.decline_next) {
-            cx.emit(event("invoice.payment_failed", Self::invoice_json(&sub, 0, "subscription_cycle", None, cx.now), cx.now));
+            let invoice = self.keep_invoice(Self::invoice_json(&sub, 0, "subscription_cycle", None, cx.now));
+            cx.emit(event("invoice.payment_failed", invoice, cx.now));
             return true;
         }
         let pi = util::id("pi_");
@@ -499,7 +513,8 @@ impl FakeStripe {
             },
         );
         bound(&mut self.intents);
-        cx.emit(event("invoice.paid", Self::invoice_json(&sub, sub.amount, "subscription_cycle", Some(&pi), cx.now), cx.now));
+        let invoice = self.keep_invoice(Self::invoice_json(&sub, sub.amount, "subscription_cycle", Some(&pi), cx.now));
+        cx.emit(event("invoice.paid", invoice, cx.now));
         if let Some(s) = self.subscriptions.get_mut(sub_id) {
             s.periods += 1;
             s.status = "active".into();
@@ -820,6 +835,7 @@ impl FakeStripe {
                 })
             }
             ("GET", ["disputes", id]) => self.disputes.get(*id).map_or_else(missing, |d| (200, d.clone())),
+            ("GET", ["invoices", id]) => self.invoices.get(*id).map_or_else(missing, |i| (200, i.clone())),
             ("GET", ["subscriptions", id]) => self.subscriptions.get(*id).map_or_else(missing, |s| (200, Self::subscription_json(s))),
             ("DELETE", ["subscriptions", id]) => {
                 let Some(s) = self.subscriptions.get_mut(*id) else {

@@ -41,6 +41,7 @@ const LINK: &str = "insert or ignore into provider_objects(provider, object_id, 
 const OBJECTS_OF: &str = "select object_id from provider_objects where checkout_id = ? limit 64";
 const PERIOD_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = 'paid' and provider_ref = ? limit 1";
 const REVERSAL_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = ? and provider_ref = ? limit 1";
+const DECLINE_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = 'declined' and provider_ref = ? limit 1";
 
 /// A stored provider checkout, as the routes need it.
 #[derive(Debug, Clone)]
@@ -152,7 +153,7 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         .as_ref()
         .map_or_else(|| crate::cash::CURRENCY.to_string(), |l| l.currency.clone());
     let tier_of = ladder.as_ref().and_then(|l| l.tier(&tier));
-    let wanted = asked.or_else(|| local_currency(svc, &country));
+    let wanted = asked.or_else(|| local_currency(svc, &country)).filter(|c| view.sells_in(c));
     let currencies = currencies_for(wanted.as_deref(), &base, |c| match (ladder.as_ref(), tier_of) {
         (_, Some(t)) => t.price(c).is_some(),
         (Some(l), None) => !l.tiers.is_empty() && l.tiers.iter().all(|t| t.price(c).is_some()),
@@ -202,13 +203,19 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
             first["default"] = json!(true);
         }
     }
-    let mut out = json!({"offers": list, "order": order, "legal": crate::tiers::legal()});
-    // the price in the payer's currency where the ladder has it, else in its own
+    // what the answer is for: the declared country and the currency its prices are in (the
+    // payer's own where the ladder has a row in it, else the ladder's)
+    let shown_in = prices.first().map_or_else(|| currencies.first().cloned().unwrap_or_else(|| base.clone()), |a| a.currency.clone());
+    let mut out = json!({"country": country, "currency": shown_in, "offers": list, "order": order,
+                         "legal": crate::tiers::legal()});
+    // the price in the payer's currency where the ladder has it, else in its own, with the VAT
+    // the checkout will book for this country (the tax module's own provisional booking)
     if let Some(amount) = prices.first() {
-        let rate = payments::vat_rate(Some(country.as_str()));
-        let vat = (amount.minor * rate + (1000 + rate) / 2) / (1000 + rate);
+        let declared = json!({"country": country, "vat_country": country});
+        let vat = crate::tax::provisional(&svc.db, req, &declared, &tier, months, amount.minor, now).await?;
         out["price"] = json!({"amount_cents": amount.minor, "currency": amount.currency,
-                              "vat_rate_permille": rate, "vat_cents": vat, "vat_included": true});
+                              "vat_rate_permille": vat.entry.rate_permille, "vat_cents": vat.entry.vat,
+                              "vat_included": true});
     }
     Ok(Response::json(200, out))
 }
@@ -480,6 +487,14 @@ pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice
         Ok(http) => p.adapter.create_session(http, &p.keys, &req).await.map_err(|e| unavailable(p, "a session was not made", &e)),
         Err(e) => Err(e),
     };
+    // a page on a host that is not the provider's own is never handed to the app
+    let made = made.and_then(|s| match s.surface.url() {
+        Some(url) if !svc.providers.page_host_ok(p, url) => {
+            log_err(&format!("{}: a session's page is on a host that is not the provider's", p.keys.id));
+            Err(unavailable(p, "a session was not made", &AdapterError::Answer("a page on an unexpected host".into())))
+        }
+        _ => Ok(s),
+    });
     let s = match made {
         Ok(s) => s,
         Err(e) => {
@@ -554,6 +569,10 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
         }
         Err(e) => return Err(unavailable(p, "another surface was not made", &e)),
     };
+    if s.surface.url().is_some_and(|url| !svc.providers.page_host_ok(p, url)) {
+        log_err(&format!("{}: a session's page is on a host that is not the provider's", p.keys.id));
+        return Err(unavailable(p, "another surface was not made", &AdapterError::Answer("a page on an unexpected host".into())));
+    }
     let sql = "update checkouts set provider_session = ? where id = ?";
     svc.db.execute(sql, args![s.session_id.clone(), id]).await.map_err(db_err)?;
     link(svc, &p.keys.id, id, &s.objects, now).await?;
@@ -858,7 +877,9 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
         },
         OutcomeKind::Failed { reason } => {
             if c.status != "approved" {
-                // the session stays open: the payer may try another card
+                // the session stays open: the payer may try another card, and the poll says why
+                // this one failed
+                keep_decline(svc, &c, reason, o.reason_text.as_deref(), &o.event_id, None, now).await?;
                 return Ok("open");
             }
             let key = o.key.clone();
@@ -878,11 +899,8 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             if c.status != "pending" {
                 return Ok("closed");
             }
-            let stmts = [
-                Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![c.id.clone()]),
-                azlin_proto::stmts::payment_without_money(day, &c.id, "declined", reason),
-            ];
-            svc.db.transaction(&stmts).await.map_err(db_err)?;
+            let closed = Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![c.id.clone()]);
+            keep_decline(svc, &c, reason, o.reason_text.as_deref(), &o.event_id, Some(closed), now).await?;
             Ok("declined")
         }
         OutcomeKind::Expired => {
@@ -898,6 +916,50 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             Ok("recurring ended")
         }
         OutcomeKind::Linked => Ok("linked"),
+    }
+}
+
+/// Keeps why an attempt at `c` failed: the checkout's latest decline in shared words with the
+/// provider's code and sentence (the poll and AzCtl say it) and a `declined` payment event, once
+/// per attempt (`attempt`: the provider's event about it; Stripe keeps one PaymentIntent across a
+/// session's retries, so the payment's id would hide the second attempt); `then` changes the
+/// checkout in the same transaction (closing it).
+async fn keep_decline<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+    code: &str,
+    text: Option<&str>,
+    attempt: &str,
+    then: Option<Stmt>,
+    now: i64,
+) -> Result<(), Response> {
+    if recorded(svc, DECLINE_SEEN, args![c.id.clone(), attempt]).await? {
+        return Ok(());
+    }
+    let word = super::Decline::of(code).name();
+    let said = match text {
+        Some(t) => format!("{word} ({code}): {t}"),
+        None => format!("{word} ({code})"),
+    };
+    let day = azlin_proto::time::day_start(now);
+    let mut stmts = vec![
+        Stmt::new(
+            "update checkouts set decline_reason = ?, decline_code = ?, decline_text = ? where id = ?",
+            args![word, code, text.map(String::from), c.id.clone()],
+        ),
+        azlin_proto::stmts::payment_declined(day, &c.id, &said, Some(attempt)),
+    ];
+    stmts.extend(then);
+    match svc.db.transaction(&stmts).await {
+        Ok(_) => Ok(()),
+        // a database `schema apply` has not given the decline columns yet
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such column") => {
+            for column in ["decline_reason text", "decline_code text", "decline_text text"] {
+                payments::add_checkouts_column(svc, column).await?;
+            }
+            svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
+        }
+        Err(e) => Err(db_err(e)),
     }
 }
 

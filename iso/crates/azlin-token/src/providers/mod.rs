@@ -18,6 +18,7 @@ pub mod dlocal;
 pub mod ebanx;
 pub mod fake;
 pub mod gocardless;
+pub mod komoju;
 pub mod offer;
 pub mod routes;
 pub mod stripe;
@@ -41,6 +42,10 @@ pub(crate) mod dlocal_tests;
 #[cfg(test)]
 #[path = "../tests/ebanx_tests.rs"]
 pub(crate) mod ebanx_tests;
+
+#[cfg(test)]
+#[path = "../tests/komoju_tests.rs"]
+pub(crate) mod komoju_tests;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -116,6 +121,28 @@ pub struct Secrets {
     /// A second API key some providers send with every request (dLocal's `X-Trans-Key`,
     /// `PROVIDER_<ID>_TRANS_KEY`); secret.
     pub trans_key: Option<String>,
+    /// How long one call to the provider may take (`PROVIDER_<ID>_TIMEOUT_SECS`); none:
+    /// [`DEFAULT_TIMEOUT_SECS`]. A provider that does not answer must not hold the app's checkout
+    /// (or the Worker's request) for the transport's own minutes.
+    pub timeout_secs: Option<u64>,
+    /// The hosts the provider's own payment pages are on (`PROVIDER_<ID>_PAGE_HOSTS`, a comma
+    /// list; `*.domain` takes its subdomains), for a provider whose live hosts only a live account
+    /// can confirm: a session's page elsewhere is never handed to the app.
+    pub page_hosts: Vec<String>,
+}
+
+/// How long a call to a payment provider may take unless its setting says otherwise: their
+/// answers come within seconds; one that has not answered in this time is given up as not
+/// reached (the app offers another way to pay, the webhook or the reconcile completes it later).
+pub const DEFAULT_TIMEOUT_SECS: u64 = 20;
+/// The longest timeout a setting may ask for.
+pub const MAX_TIMEOUT_SECS: u64 = 120;
+
+impl Secrets {
+    /// The time one call to this provider may take.
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS))
+    }
 }
 
 impl std::fmt::Debug for Secrets {
@@ -193,6 +220,18 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             .unwrap_or_default();
         let login = set(&name("LOGIN"));
         let trans_key = set(&name("TRANS_KEY"));
+        let timeout_secs = match set(&name("TIMEOUT_SECS")) {
+            Some(v) => Some(
+                v.parse::<u64>()
+                    .ok()
+                    .filter(|s| (1..=MAX_TIMEOUT_SECS).contains(s))
+                    .ok_or_else(|| format!("{}: whole seconds from 1 to {MAX_TIMEOUT_SECS}", name("TIMEOUT_SECS")))?,
+            ),
+            None => None,
+        };
+        let page_hosts = set(&name("PAGE_HOSTS"))
+            .map(|v| v.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect())
+            .unwrap_or_default();
         out.push(Secrets {
             id,
             mode,
@@ -205,9 +244,43 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             methods,
             login,
             trans_key,
+            timeout_secs,
+            page_hosts,
         });
     }
     Ok(out)
+}
+
+/// Whether `host` is `pattern` (`pay.dlocal.com`) or under it (`*.ebanxpay.com`).
+fn host_matches(pattern: &str, host: &str) -> bool {
+    match pattern.strip_prefix("*.") {
+        Some(domain) => host.len() > domain.len() + 1 && host.ends_with(domain) && host[..host.len() - domain.len()].ends_with('.'),
+        None => pattern == host,
+    }
+}
+
+/// A page host setting is a host or `*.domain` (lower-case labels, no scheme, port or path), and a
+/// live provider whose pages the registry does not list has them: its payers would otherwise be
+/// sent wherever its answer says.
+fn page_hosts_ok(registry: &Registry, k: &Secrets, adapter: &dyn ProviderAdapter) -> Result<(), String> {
+    let name = format!("PROVIDER_{}_PAGE_HOSTS", env_name(&k.id));
+    for h in &k.page_hosts {
+        let bare = h.strip_prefix("*.").unwrap_or(h);
+        let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !bare.contains('.') || !bare.split('.').all(label_ok) {
+            return Err(format!("{name}: {h:?} is no host (pay.example.com, or *.example.com for its subdomains)"));
+        }
+    }
+    let listed = adapter
+        .routes_of()
+        .and_then(|id| registry.provider(id))
+        .is_some_and(|r| !r.origins.is_empty());
+    if k.mode == Mode::Live && adapter.local_origin().is_none() && !listed && k.page_hosts.is_empty() {
+        return Err(format!(
+            "{name} is not set: the hosts of the live payment pages, which only a live account confirms (notes/USER-TODO.md)"
+        ));
+    }
+    Ok(())
 }
 
 /// Which implementation a provider id runs.
@@ -217,6 +290,7 @@ enum Kind {
     GoCardless,
     DLocal,
     Ebanx,
+    Komoju,
 }
 
 fn kind_of(id: &str) -> Option<Kind> {
@@ -225,19 +299,21 @@ fn kind_of(id: &str) -> Option<Kind> {
         "gocardless" | "fake-gocardless" => Some(Kind::GoCardless),
         "dlocal" | "fake-dlocal" => Some(Kind::DLocal),
         "ebanx" | "fake-ebanx" => Some(Kind::Ebanx),
+        "komoju" | "fake-komoju" => Some(Kind::Komoju),
         _ => None,
     }
 }
 
-/// Whether `key` is a key of `mode` for a provider of `kind`, by its documented prefix. dLocal's
-/// and EBANX's keys have none: their mode is the API they talk to (the sandbox's or the live one).
+/// Whether `key` is a key of `mode` for a provider of `kind`, by its documented prefix. dLocal's,
+/// EBANX's and KOMOJU's keys have none documented: their mode is the account they belong to (the
+/// sandbox's API for the first two, a test merchant's key at KOMOJU).
 fn key_in_mode(kind: Kind, mode: Mode, key: &str) -> bool {
     let prefixes: &[&str] = match (kind, mode) {
         (Kind::Stripe, Mode::Test) => &["sk_test_", "rk_test_"],
         (Kind::Stripe, Mode::Live) => &["sk_live_", "rk_live_"],
         (Kind::GoCardless, Mode::Test) => &["sandbox_"],
         (Kind::GoCardless, Mode::Live) => &["live_"],
-        (Kind::DLocal | Kind::Ebanx, _) => return !key.is_empty(),
+        (Kind::DLocal | Kind::Ebanx | Kind::Komoju, _) => return !key.is_empty(),
     };
     prefixes.iter().any(|p| key.starts_with(p))
 }
@@ -398,6 +474,14 @@ impl Surface {
                         "client_secret": client_secret}),
             Surface::Page { url } => json!({"kind": "page", "url": url}),
             Surface::Browser { url } => json!({"kind": "browser", "url": url}),
+        }
+    }
+
+    /// The provider's page the payer is sent to; none for the fields, which are on our page.
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Surface::Fields { .. } => None,
+            Surface::Page { url } | Surface::Browser { url } => Some(url),
         }
     }
 }
@@ -734,13 +818,109 @@ pub struct ProviderEvent {
     /// transaction, GoCardless's payout exchange): the books' euros of a payment in another
     /// currency. A provider's estimate never counts.
     pub settled_eur: Option<i64>,
-    /// A decline code or reason code (`insufficient_funds`, `AM04`): never the provider's text.
+    /// A decline code or reason code (`insufficient_funds`, `AM04`).
     pub reason: Option<String>,
+    /// The provider's sentence about it where it is a fixed one that names nobody
+    /// ([`decline_text`]): Stripe's and dLocal's; none from GoCardless.
+    pub reason_text: Option<String>,
     /// The payment instrument's country: VAT evidence, nothing more.
     pub country: Option<[u8; 2]>,
     /// The provider says the money is not there yet (Stripe's `payment_status: unpaid` on a
     /// completed session).
     pub unpaid: bool,
+}
+
+/// Why a payment did not go through, in a few words every provider's codes map to: the app says
+/// it to the payer, AzCtl to the operator. The provider's own code and sentence are kept beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decline {
+    /// Not enough money on the card or the account.
+    InsufficientFunds,
+    /// The card's bank said no without a reason.
+    CardDeclined,
+    ExpiredCard,
+    /// A card number, security code or expiry date that is wrong.
+    IncorrectDetails,
+    /// 3-D Secure or the bank's app did not confirm the payment.
+    AuthenticationFailed,
+    /// The bank or the provider suspects fraud (a card reported lost or stolen, a high risk score).
+    Suspected,
+    /// A limit of the card or the account was reached.
+    LimitExceeded,
+    /// A failure on the way that a later try may not have.
+    TryAgain,
+    /// The payer's bank refused a debit (or asked the payer to talk to it).
+    BankRefused,
+    /// The account was closed or moved.
+    AccountClosed,
+    /// The payer cancelled.
+    Cancelled,
+    Other,
+}
+
+impl Decline {
+    pub fn name(self) -> &'static str {
+        match self {
+            Decline::InsufficientFunds => "insufficient_funds",
+            Decline::CardDeclined => "card_declined",
+            Decline::ExpiredCard => "expired_card",
+            Decline::IncorrectDetails => "incorrect_details",
+            Decline::AuthenticationFailed => "authentication_failed",
+            Decline::Suspected => "suspected",
+            Decline::LimitExceeded => "limit_exceeded",
+            Decline::TryAgain => "try_again",
+            Decline::BankRefused => "bank_refused",
+            Decline::AccountClosed => "account_closed",
+            Decline::Cancelled => "cancelled",
+            Decline::Other => "other",
+        }
+    }
+
+    /// The shared word for a provider's code: Stripe's decline and error codes
+    /// (https://docs.stripe.com/declines/codes), GoCardless's causes and the SEPA reason codes
+    /// it passes on (https://developer.gocardless.com/api-reference/#events-reason-codes), dLocal's
+    /// payment status codes (https://docs.dlocal.com/reference/payment-status-codes); the sets do
+    /// not overlap in meaning, so one table serves every adapter.
+    pub fn of(code: &str) -> Decline {
+        match code.trim() {
+            "insufficient_funds" | "AM04" | "302" | "319" => Decline::InsufficientFunds,
+            "expired_card" | "309" => Decline::ExpiredCard,
+            "incorrect_cvc" | "invalid_cvc" | "incorrect_number" | "invalid_number" | "invalid_expiry_month"
+            | "invalid_expiry_year" | "incorrect_zip" | "invalid_bank_details" | "AC01" | "314" | "315" | "324" => {
+                Decline::IncorrectDetails
+            }
+            "authentication_required" | "payment_intent_authentication_failure" | "authentication_not_handled" | "320"
+            | "330" | "341" => Decline::AuthenticationFailed,
+            "lost_card" | "stolen_card" | "fraudulent" | "pickup_card" | "merchant_blacklist" | "303" | "304" | "310"
+            | "311" | "313" | "317" => Decline::Suspected,
+            "card_velocity_exceeded" | "withdrawal_count_limit_exceeded" | "305" | "325" | "344" => Decline::LimitExceeded,
+            "processing_error" | "try_again_later" | "issuer_not_available" | "reenter_transaction" | "321" | "327"
+            | "102" | "800" => Decline::TryAgain,
+            "bank_account_closed" | "bank_account_transferred" | "account_closed" | "AC04" | "AC06" | "MD07" | "308"
+            | "326" => Decline::AccountClosed,
+            "refer_to_payer" | "mandate_cancelled" | "mandate_expired" | "authorisation_disputed" | "MS02" | "MS03"
+            | "MD01" | "MD06" | "AG01" | "SL01" | "RR04" | "301" | "306" | "312" => Decline::BankRefused,
+            "cancelled" | "customer_cancelled" | "331" | "340" => Decline::Cancelled,
+            "generic_decline" | "card_declined" | "do_not_honor" | "not_permitted" | "transaction_not_allowed"
+            | "card_not_supported" | "payment_method_provider_decline" | "300" => Decline::CardDeclined,
+            _ => Decline::Other,
+        }
+    }
+}
+
+/// A provider's sentence about a decline, kept only when it cannot name anybody: printable ASCII,
+/// no `@`, no run of four digits (a card's or an account's), at most 160 characters. Providers
+/// whose sentences may name the payer (GoCardless's descriptions) never hand one in.
+pub fn decline_text(text: Option<&str>) -> Option<String> {
+    let t = text?.trim();
+    let mut digits = 0;
+    for b in t.bytes() {
+        digits = if b.is_ascii_digit() { digits + 1 } else { 0 };
+        if digits >= 4 || b == b'@' || !(b == b' ' || b.is_ascii_graphic()) {
+            return None;
+        }
+    }
+    (!t.is_empty()).then(|| t.chars().take(160).collect())
 }
 
 /// What a recorded payment was reversed by (`payment_events.kind`).
@@ -815,6 +995,8 @@ pub struct Outcome {
     pub country: Option<[u8; 2]>,
     /// An object to read before the outcome is recorded (its amount is not in the event).
     pub fetch: Option<String>,
+    /// The provider's sentence about a failure or a decline ([`ProviderEvent::reason_text`]).
+    pub reason_text: Option<String>,
 }
 
 impl Outcome {
@@ -834,6 +1016,7 @@ impl Outcome {
             mandate_ref: ev.mandate.clone(),
             country: ev.country,
             fetch: None,
+            reason_text: ev.reason_text.clone(),
         }
     }
 }
@@ -901,6 +1084,11 @@ pub trait ProviderAdapter: Shared {
     /// The page the popover's webview loads to show this provider's fields, if it has one.
     fn fields_page(&self) -> Option<&str> {
         None
+    }
+    /// The hosts its sandbox's payment pages are on, as its documentation names them: a test
+    /// account's pages need no setting. The live ones are configuration ([`Secrets::page_hosts`]).
+    fn sandbox_page_hosts(&self) -> &'static [&'static str] {
+        &[]
     }
     /// Whether the adapter can make a session for `surface`: the registry says where a method
     /// may be shown, the adapter what it can build.
@@ -974,6 +1162,20 @@ pub trait ProviderAdapter: Shared {
         c: &'a Checkout,
         now: i64,
     ) -> BoxFut<'a, Result<(), AdapterError>>;
+    /// The provider's payment a refund of one paid period names: `period`, the period's own id
+    /// where the payment side recorded one (a renewal's invoice or payment), else the checkout's
+    /// payment among its linked `objects`; none when they name none, an error when they name
+    /// several (the operator then names it).
+    fn refund_target<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        period: Option<&'a str>,
+        _objects: &'a [String],
+        _now: i64,
+    ) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move { Ok(period.map(String::from)) })
+    }
     /// Refunds `cents` of the provider's `payment` (the operator's decision).
     fn refund<'a>(
         &'a self,
@@ -1023,6 +1225,7 @@ impl Providers {
         for k in keys {
             let adapter = adapter_for(&k)?;
             activated_ok(&registry, &k, adapter.routes_of())?;
+            page_hosts_ok(&registry, &k, adapter.as_ref())?;
             list.push(Provider { keys: k, adapter });
         }
         Ok(Providers {
@@ -1034,6 +1237,28 @@ impl Providers {
 
     pub fn get(&self, id: &str) -> Option<&Provider> {
         self.list.iter().find(|p| p.keys.id == id)
+    }
+
+    /// Whether `url` is one of `p`'s own payment pages, the only kind handed to the app: a local
+    /// stand-in's loopback page, a host the registry lists for the provider, one of its
+    /// configured page hosts, or (with test keys) one its sandbox documents; over https except
+    /// on loopback.
+    pub fn page_host_ok(&self, p: &Provider, url: &str) -> bool {
+        let authority = host_of(url);
+        let host = authority.split(':').next().unwrap_or(authority).to_ascii_lowercase();
+        if p.adapter.local_origin().is_some_and(|o| o == host) {
+            return url.starts_with("http://") || url.starts_with("https://");
+        }
+        if !url.starts_with("https://") {
+            return false;
+        }
+        let listed = p
+            .adapter
+            .routes_of()
+            .and_then(|id| self.registry.provider(id))
+            .is_some_and(|r| r.origins.iter().any(|o| o.eq_ignore_ascii_case(&host)));
+        let sandbox = p.keys.mode == Mode::Test && p.adapter.sandbox_page_hosts().iter().any(|h| *h == host);
+        listed || sandbox || p.keys.page_hosts.iter().any(|pattern| host_matches(pattern, &host))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1121,6 +1346,12 @@ fn adapter_for(k: &Secrets) -> Result<Box<dyn ProviderAdapter>, String> {
         "fake-ebanx" => {
             let api = api.ok_or("fake-ebanx: no API address")?;
             Ok(Box::new(ebanx::Ebanx::new("fake-ebanx", api)))
+        }
+        // test and live merchants share KOMOJU's API: the key decides
+        "komoju" => Ok(Box::new(komoju::Komoju::new("komoju", api.unwrap_or(komoju::API)))),
+        "fake-komoju" => {
+            let api = api.ok_or("fake-komoju: no API address")?;
+            Ok(Box::new(komoju::Komoju::new("fake-komoju", api)))
         }
         other => Err(format!("{other}: no adapter for this provider")),
     }
@@ -1273,6 +1504,8 @@ pub(crate) struct Call {
     pub body: Option<Vec<u8>>,
     pub content_type: Option<&'static str>,
     pub headers: Vec<(&'static str, String)>,
+    /// The provider's own limit ([`Secrets::timeout`]).
+    pub timeout: std::time::Duration,
 }
 
 /// Sends `c` with `secret` as the bearer token and reads the JSON answer: a 2xx is the body, a
@@ -1294,6 +1527,7 @@ pub(crate) async fn call(
         accept: Some("application/json"),
         bearer: Some(secret),
         headers,
+        timeout: Some(c.timeout),
     };
     let reply = http.send(req).await.map_err(|e| {
         let short: String = e.chars().take(200).collect();
@@ -1317,6 +1551,20 @@ pub(crate) async fn call(
 }
 
 /// The ids of `list` that are set and clean, without repeats.
+/// The one object of `objects` that `is_payment` says is a payment: none without one, an error
+/// naming them when there are several (a checkout paid twice, or a session switched).
+pub fn one_payment(objects: &[String], is_payment: impl Fn(&str) -> bool) -> Result<Option<String>, AdapterError> {
+    let found: Vec<&String> = objects.iter().filter(|o| is_payment(o)).collect();
+    match found.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).clone())),
+        _ => Err(AdapterError::Answer(format!(
+            "the checkout has several payments ({}): name the one to refund",
+            found.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+        ))),
+    }
+}
+
 pub(crate) fn ids<'a>(list: impl IntoIterator<Item = Option<&'a str>>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for id in list.into_iter().filter_map(clean_id) {

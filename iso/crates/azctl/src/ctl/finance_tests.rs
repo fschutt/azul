@@ -476,6 +476,7 @@ fn the_settings_take_a_day_ist_or_soll_and_countries_outside_the_eu_only() {
         sell: vec!["ch".into()],
         block: vec!["GB".into(), "US".into()],
         register: vec!["GB:200".into()],
+        ..SettingsArgs::default()
     };
     let changes = settings_changes(&a).expect("valid");
     let keys: Vec<String> = changes.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -516,6 +517,32 @@ fn the_settings_take_a_day_ist_or_soll_and_countries_outside_the_eu_only() {
         ..SettingsArgs::default()
     };
     assert!(settings_changes(&day).is_err());
+}
+
+#[test]
+fn a_settlement_rate_permission_names_a_currency_without_an_official_rate_and_the_office_s_letter() {
+    let a = SettingsArgs {
+        settlement_rate: vec!["ars=Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000".into(), "COP=".into()],
+        ..SettingsArgs::default()
+    };
+    let changes = settings_changes(&a).expect("valid");
+    assert_eq!(changes[0], ("s3_permission:ARS".to_string(), "Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000".to_string()));
+    assert_eq!(changes[1], ("s3_permission:COP".to_string(), String::new()), "an empty letter withdraws it");
+    // the ECB quotes these: the law's own rate applies, no permission is asked for
+    for quoted in ["PLN=x", "USD=x", "EUR=x"] {
+        let r = SettingsArgs {
+            settlement_rate: vec![quoted.into()],
+            ..SettingsArgs::default()
+        };
+        assert!(settings_changes(&r).is_err(), "{quoted}");
+    }
+    for bad in ["ARS", "AR=x", "12A=x"] {
+        let r = SettingsArgs {
+            settlement_rate: vec![bad.into()],
+            ..SettingsArgs::default()
+        };
+        assert!(settings_changes(&r).is_err(), "{bad}");
+    }
 }
 
 #[test]

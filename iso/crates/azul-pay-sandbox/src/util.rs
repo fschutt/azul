@@ -17,6 +17,28 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// The hex HMAC-SHA256 of `data` under `key`.
+/// Standard base64 with padding (KOMOJU's Basic authentication), without a crate for it.
+pub fn b64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ABC[((n >> (18 - 6 * i)) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The hex HMAC-SHA256 of `data` under `key` (KOMOJU's webhooks, the idempotency fingerprints).
+pub fn komoju_signature(secret: &str, body: &[u8]) -> String {
+    hmac_hex(secret.as_bytes(), body)
+}
+
 pub fn hmac_hex(key: &[u8], data: &[u8]) -> String {
     use hmac::{Hmac, KeyInit, Mac};
     // HMAC takes a key of any length, so this never fails; an empty digest would never verify
