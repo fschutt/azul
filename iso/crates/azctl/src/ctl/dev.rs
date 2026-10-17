@@ -717,7 +717,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     say!("nodes: {} started", nodes.len());
     if stage0 {
         if let Some(nd) = nodes.first() {
-            stage0_map(&ctl, nd).await?;
+            stage0_map(&ctl, nd, opts.disks_per_node as usize).await?;
         }
     }
 
@@ -878,36 +878,49 @@ const STAGE0_DISK_GB: u32 = 16_000;
 /// one-server map with them `In` and the node as the metadata group's only voter is signed with
 /// the dev map key and published. The node takes it on its next poll, opens the disks, and its
 /// Raft group forms with itself as the voter.
-async fn stage0_map(ctl: &Ctl, nd: &DevNode) -> anyhow::Result<()> {
+/// The stage 0 map of `nd`, the operator's flow in a few seconds: the node's `disks` data disks
+/// as its disk monitor reports them (label and tag; directories in process mode, the VM's
+/// virtual disks as init mounted them), each burned in with the wipe confirmed by its tag, then
+/// a one-server map with all of them `In`, signed and published.
+async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()> {
     use azlin_proto::placement::map::{ClusterMap, Disk, DiskState, Rule};
-    let toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(
-        Path::new(&nd.dir).join("node.toml"),
-    )?)?;
-    // the admin port answers once the node read its control rows
-    let mut up = false;
-    for _ in 0..120 {
-        if admin_get(nd, "/admin/disks/life").await.is_ok() {
-            up = true;
-            break;
+    // the disk monitor reports the disks once the node read its control rows and init mounted
+    // them; a VM boots first
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    let rows: Vec<(String, String)> = loop {
+        if let Ok(v) = admin_get(nd, "/admin/disks/life").await {
+            let rows: Vec<(String, String)> = v["disks"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|d| {
+                            Some((
+                                d["label"].as_str()?.to_string(),
+                                d["tag"].as_str()?.to_string(),
+                            ))
+                        })
+                        .filter(|(_, tag)| !tag.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if rows.len() >= disks {
+                break rows;
+            }
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    anyhow::ensure!(up, "{}: the admin port did not answer", nd.name);
-    for dir in &toml.data_dirs {
-        let label = Path::new(dir)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let body = serde_json::json!({ "disk": label, "confirm": dir, "wipe": true });
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "{}: its disk monitor did not report {disks} disks within 5 minutes",
+            nd.name
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    for (label, tag) in &rows {
+        let body = serde_json::json!({ "disk": label, "confirm": tag, "wipe": true });
         super::testing::dev_helpers::admin_post(nd, "/admin/disks/burnin", body)
             .await
             .map_err(|e| anyhow::anyhow!("{}: burn-in of {label}: {e}", nd.name))?;
     }
-    say!(
-        "{}: burning in {} directory disks",
-        nd.name,
-        toml.data_dirs.len()
-    );
+    say!("{}: burning in {} disks", nd.name, rows.len());
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     loop {
         let v = admin_get(nd, "/admin/disks/life")
@@ -924,14 +937,14 @@ async fn stage0_map(ctl: &Ctl, nd: &DevNode) -> anyhow::Result<()> {
             .iter()
             .filter(|r| r["result"].as_str() == Some("passed"))
             .count();
-        if passed >= toml.data_dirs.len() {
+        if passed >= rows.len() {
             break;
         }
         anyhow::ensure!(
             std::time::Instant::now() < deadline,
             "{}: {passed} of {} burn-ins passed after 5 minutes",
             nd.name,
-            toml.data_dirs.len()
+            rows.len()
         );
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -942,12 +955,12 @@ async fn stage0_map(ctl: &Ctl, nd: &DevNode) -> anyhow::Result<()> {
     let server = super::map::server_from_node(&row, dc);
     let id = server.id;
     m.servers.push(server);
-    for dir in &toml.data_dirs {
+    for (_, tag) in &rows {
         let disk = m.next_disk_id();
         m.disks.push(Disk {
             id: disk,
             server: id,
-            tag: azlin_proto::inventory::disk_tag(&toml.seed, dir),
+            tag: tag.clone(),
             capacity_gb: STAGE0_DISK_GB,
             state: DiskState::In,
             weight_milli: 1000,
