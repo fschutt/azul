@@ -656,3 +656,41 @@ fn a_renewal_keeps_its_zloty_wherever_the_payer_is_now_and_euro_only_methods_are
     assert_eq!(r.status, 201, "{body}");
     assert_eq!((body["currency"].as_str(), body["amount_cents"].as_i64()), (Some("PLN"), Some(26_199)), "{body}");
 }
+
+#[test]
+fn the_tiers_answer_in_the_payer_s_currency_from_the_frozen_rows() {
+    let (svc, _, _) = server_with(frozen_ladder(), vec![], vec![]);
+    let tier = |query: &str| {
+        let r = ready(svc.handle(get("/v1/tiers", query), T0));
+        let body = body_of(&r);
+        assert_eq!(r.status, 200, "{query}: {body}");
+        let one = body["tiers"]
+            .as_array()
+            .and_then(|a| a.iter().find(|t| t["id"] == "1TB").cloned())
+            .expect("1TB");
+        (one["currency"].as_str().unwrap_or("").to_string(), one["price_cents_month"].as_i64(), one["price_cents_year"].as_i64())
+    };
+    assert_eq!(tier("country=PL"), ("PLN".to_string(), Some(2599), Some(26_199)));
+    assert_eq!(tier("country=CH"), ("CHF".to_string(), Some(560), Some(5590)));
+    assert_eq!(tier("country=DE"), ("EUR".to_string(), Some(599), Some(5999)));
+    assert_eq!(tier("country=PL&currency=EUR"), ("EUR".to_string(), Some(599), Some(5999)));
+    assert_eq!(tier("country=SE"), ("EUR".to_string(), Some(599), Some(5999)), "no krona row: the euro price");
+    assert_eq!(tier(""), ("EUR".to_string(), Some(599), Some(5999)), "no country: the ladder's own");
+    // the options price the same row
+    let r = ready(svc.handle(get("/v1/checkout/options", "tier=1TB&months=12&country=CH"), T0));
+    assert_eq!(body_of(&r)["price"]["amount_cents"], 5590);
+}
+
+#[test]
+fn a_sanctioned_country_is_refused_on_the_tiers_and_the_options_not_only_at_the_checkout() {
+    let (svc, _, _) = server_with(frozen_ladder(), vec![], vec![]);
+    for c in ["RU", "BY", "KP"] {
+        let r = ready(svc.handle(get("/v1/tiers", &format!("country={c}")), T0));
+        let body = body_of(&r);
+        assert_eq!((r.status, body["error"].as_str()), (403, Some("blocked_country")), "{c}: {body}");
+        assert!(body["message"].as_str().is_some_and(|m| m.contains(c)), "{body}");
+        let r = ready(svc.handle(get("/v1/checkout/options", &format!("tier=1TB&country={c}")), T0));
+        let body = body_of(&r);
+        assert_eq!((r.status, body["error"].as_str()), (403, Some("blocked_country")), "{c}: {body}");
+    }
+}
