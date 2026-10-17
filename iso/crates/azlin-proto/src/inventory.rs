@@ -40,6 +40,11 @@ pub enum DiskRole {
     /// A whole disk without a file system or partition table (init found its head all zero): a
     /// new disk the operator may have formatted and burned in.
     Blank,
+    /// A role of a newer release that this reader does not know. It reads as this, so one new
+    /// role does not make the whole report unreadable; such a disk is no data disk here and
+    /// admission leaves it alone. Never written by this release.
+    #[serde(other)]
+    Unknown,
 }
 
 /// The SMART counters admission and monitoring look at. `None` where the disk did not say.
