@@ -22,6 +22,9 @@ pub const HANDOFF_KEPT_DAYS: i64 = 30;
 /// The action a stopped mandate's events carry (§18.2: "a repeat: stop issuing tokens to that
 /// mandate"); the token server refuses period tokens for every checkout of that mandate.
 pub const STOP_MANDATE: &str = "stop issuing tokens for this mandate";
+/// The action of a refund that came back from a request of the operator's (`azctl payments
+/// refund`): handled when it arrives, and no repeat of anything.
+pub const REFUNDED_ON_REQUEST: &str = "refunded on the operator's request";
 
 /// The action `payments accept` records: the loss of one period is accepted (§18.2).
 pub const ACCEPTED: &str = "accepted: costs at most one period (§18.2)";
@@ -1272,23 +1275,35 @@ pub async fn record_reversal<H: HttpPost>(
         .db
         .query(
             "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id \
-             where pe.kind in ('sepa_return', 'chargeback', 'refund') \
+             where pe.kind in ('sepa_return', 'chargeback', 'refund') and coalesce(pe.action, '') != ? \
              and ((c.mandate_ref is not null and c.mandate_ref = (select mandate_ref from checkouts where id = ?)) or pe.checkout_id = ?)",
-            args![checkout, checkout],
+            args![REFUNDED_ON_REQUEST, checkout, checkout],
         )
         .await
         .map_err(db_err)?
         .first()
         .map(|r| r.i64("n"))
         .unwrap_or(0);
-    let action = reversal_action(kind, earlier);
+    // a refund the operator asked for is the operator's own decision: handled, never a repeat
+    let asked = kind == "refund"
+        && svc
+            .db
+            .query("select 1 as asked from refund_requests where checkout_id = ? limit 1", args![checkout])
+            .await
+            .map(|r| !r.is_empty())
+            .unwrap_or(false);
+    let action = if asked { Some(REFUNDED_ON_REQUEST) } else { reversal_action(kind, earlier) };
     let day = azlin_proto::time::day_start(now);
     let mut stmts = vec![
         Stmt::new(crate::schema_table("payment_fx"), vec![]),
         Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![day, checkout, kind, amount, provider_ref, action]),
     ];
     stmts.extend(fx_row(fx.currency, amount, fx.eur_cents, day));
-    stmts.push(Stmt::new("update checkouts set status = 'reversed' where id = ?", args![checkout]));
+    // a refund of a part (goodwill) leaves the checkout paid; every other reversal reverses it
+    stmts.push(Stmt::new(
+        "update checkouts set status = 'reversed' where id = ? and (? != 'refund' or ? >= amount_cents)",
+        args![checkout, kind, amount],
+    ));
     svc.db.execute_many(&stmts).await.map_err(db_err)?;
     Ok(())
 }
