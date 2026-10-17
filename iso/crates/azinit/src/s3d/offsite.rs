@@ -311,6 +311,24 @@ impl DavClient {
     }
 
     /// Deletes the file at `path`; one that is not there is fine.
+    /// Moves the file at `from` to `to`, replacing what `to` held (WebDAV MOVE): an upload made
+    /// under a temporary name takes its place only once it is whole.
+    pub async fn rename(&self, from: &str, to: &str) -> Result<(), DavError> {
+        let r = self
+            .req("MOVE", from)?
+            .header("destination", format!("{}{to}", self.base))
+            .header("overwrite", "T");
+        let r = self.send(r, SMALL_SECS).await?;
+        match r.status().as_u16() {
+            200 | 201 | 204 => Ok(()),
+            s => Err(DavError::Status {
+                op: "MOVE",
+                path: from.to_string(),
+                status: s,
+            }),
+        }
+    }
+
     pub async fn delete(&self, path: &str) -> Result<(), DavError> {
         let r = self.send(self.req("DELETE", path)?, SMALL_SECS).await?;
         match r.status().as_u16() {
@@ -583,18 +601,22 @@ async fn copy_version<S: Source + ?Sized>(
         }
         item
     }));
-    let sent = dav.put_stream(&path, body, meta.size).await;
+    // the upload goes to a name of its own and takes the version's place only once whole: a
+    // WebDAV server may keep what a broken upload sent, and a version copied before (a copier
+    // going over it again from an older cursor) must keep its whole copy when this read fails
+    let part = format!("{path}.part");
+    let sent = dav.put_stream(&part, body, meta.size).await;
     let broke = read_error.lock().unwrap_or_else(|p| p.into_inner()).take();
     if let Some(e) = broke {
-        // a WebDAV server may keep what a broken upload sent: no truncated object stays in the
-        // copy for a restore or a repair to meet (one that fails to go is overwritten whole by
-        // the version's next try)
-        if let Err(d) = dav.delete(&path).await {
-            log::warn!(target: "azlin::offsite", "{path}: the broken upload's rest stays until the next try ({d})");
+        if let Err(d) = dav.delete(&part).await {
+            log::warn!(target: "azlin::offsite", "{part}: the broken upload's rest stays until the next try ({d})");
         }
         return Err(CopyFailure::Source(e));
     }
     sent.map_err(|e| CopyFailure::Target(dav_err(e)))?;
+    dav.rename(&part, &path)
+        .await
+        .map_err(|e| CopyFailure::Target(dav_err(e)))?;
     let side = serde_json::to_vec(&Sidecar::of(row, meta))
         .map_err(|e| CopyFailure::Target(e.to_string()))?;
     dav.put_bytes(&sidecar_path(&path), Bytes::from(side))
