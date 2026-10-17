@@ -919,16 +919,11 @@ async fn admin_get(nd: &DevNode, path: &str) -> Result<serde_json::Value, String
 /// land on this computer's disk; the number only feeds placement weights and the gate.
 const STAGE0_DISK_GB: u32 = 16_000;
 
-/// Stage 0: every directory disk of the node is burned in (a directory takes seconds), then a
-/// one-server map with them `In` and the node as the metadata group's only voter is signed with
-/// the dev map key and published. The node takes it on its next poll, opens the disks, and its
-/// Raft group forms with itself as the voter.
-/// The stage 0 map of `nd`, the operator's flow in a few seconds: the node's `disks` data disks
-/// as its disk monitor reports them (label and tag; directories in process mode, the VM's
-/// virtual disks as init mounted them), each burned in with the wipe confirmed by its tag, then
-/// a one-server map with all of them `In`, signed and published.
-async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()> {
-    use azlin_proto::placement::map::{ClusterMap, Disk, DiskState, Rule};
+/// Burns in the `disks` data disks of `nd` as an operator does, as its disk monitor reports them
+/// (label and tag; directories in process mode, the VM's virtual disks as init mounted them), each
+/// with its wipe confirmed by its tag (a directory or a virtual disk takes seconds), and returns
+/// them as (label, tag) once every burn-in passed.
+async fn burn_in_all(nd: &DevNode, disks: usize) -> anyhow::Result<Vec<(String, String)>> {
     // the disk monitor reports the disks once the node read its control rows and init mounted
     // them; a VM boots first
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
@@ -993,6 +988,16 @@ async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()>
         );
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+    Ok(rows)
+}
+
+/// The stage 0 map of `nd`, the operator's flow in a few seconds: its disks burned in
+/// ([`burn_in_all`]), then a one-server map with all of them `In`, signed with the dev map key and
+/// published. The node takes it on its next poll, opens the disks, and its Raft group forms with
+/// itself as the voter.
+async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()> {
+    use azlin_proto::placement::map::{ClusterMap, Disk, DiskState, Rule};
+    let rows = burn_in_all(nd, disks).await?;
     let (key, _) = super::map::key_init(ctl, DEV_ENV).await?;
     let row = ctl.node_by_name(&nd.name).await?;
     let mut m = ClusterMap::first(DEV_CLUSTER, Rule::ONE_SERVER, azinit::util::now());
@@ -1231,6 +1236,23 @@ pub async fn add_block(
     dev.nodes.extend(added.clone());
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
     Ok(added)
+}
+
+/// `dev add-server`: one more server for the v1 store's growth, as a rented server joins: a node
+/// with the environment's disks per node in a one-node block of its own (what `server add` makes
+/// of a server), started, every disk burned in with its wipe confirmed by its tag. It stays out of
+/// the map, and out of the metadata group, until the operator takes it in (`server adopt <id>
+/// --dc <dc>`, `server confirm <id>`, `map apply`); the group's leader adds it once a map lists it.
+pub async fn add_server(dc: &str) -> anyhow::Result<DevNode> {
+    let dev = load_dev()?;
+    let name = format!("server-{dc}-{}", next_port_index(&dev) + 1);
+    let added = add_block(&name, "1+0", "local", None).await?;
+    let nd = added
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("block {name}: no node was added"))?;
+    burn_in_all(&nd, dev.disks_per_node.max(1) as usize).await?;
+    Ok(nd)
 }
 
 /// The next free port index of the environment (after every node it has and had).

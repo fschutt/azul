@@ -2636,6 +2636,15 @@ pub enum DevCmd {
         #[arg(long)]
         keep_old: bool,
     },
+    /// One more server for the v1 store's growth, in datacenter `--dc` (a name the drills and
+    /// `server adopt` use): a node with the environment's disks per node, its own one-node block
+    /// (as `server add` registers a rented server), started and its disks burned in. It joins the
+    /// map, and the metadata group, when the operator takes it in: `server adopt <id> --dc <dc>`,
+    /// `server confirm <id>`, `map apply`.
+    AddServer {
+        #[arg(long)]
+        dc: String,
+    },
     /// A second block next to the running one (scale-up is a new block, §7.3): `--layout 2+1`
     /// (three more nodes) or `1+0` (one; a test layout without parity, for a 4th VM).
     AddBlock {
@@ -3866,6 +3875,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 if !ok {
                     return Ok(1);
                 }
+            }
+            DevCmd::AddServer { dc } => {
+                let nd = dev::add_server(&dc).await?;
+                let a = done(
+                    "dev add-server",
+                    format!(
+                        "{} (node {}) in {dc}: its disks burned in; `azctl server adopt {} --dc {dc}`, `server confirm {}`, `map apply` take it in",
+                        nd.name, nd.id, nd.id, nd.id
+                    ),
+                    json!({"name": nd.name, "id": nd.id, "dc": dc, "s3": nd.s3, "admin": nd.admin}),
+                );
+                out::emit(&a, |a| format!("{}\n", a.summary))?;
             }
             DevCmd::AddBlock { name, layout } => {
                 let added = dev::add_block(&name, &layout, "local", None).await?;
