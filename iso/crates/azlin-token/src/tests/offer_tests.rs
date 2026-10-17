@@ -56,12 +56,29 @@ fn both() -> Providers {
 fn yearly<'a>() -> OfferCtx<'a> {
     OfferCtx {
         country: "DE",
-        currency: "EUR",
+        currencies: vec!["EUR".into()],
+        base: "EUR",
         recurring: false,
         months: 12,
-        price: Some(eur(5_999)),
+        prices: vec![eur(5_999)],
         ladder_methods: &[],
         surfaces: &[],
+    }
+}
+
+fn pln(minor: i64) -> Amount {
+    Amount::new("PLN", minor)
+}
+
+/// A Polish payer's checkout from a ladder with a zloty price: the payer's currency first.
+fn in_zloty<'a>(months: i64, recurring: bool, zloty: i64, euro: i64) -> OfferCtx<'a> {
+    OfferCtx {
+        country: "PL",
+        currencies: vec!["PLN".into(), "EUR".into()],
+        months,
+        recurring,
+        prices: vec![pln(zloty), eur(euro)],
+        ..yearly()
     }
 }
 
@@ -96,7 +113,7 @@ fn the_cheaper_route_of_a_method_is_preferred() {
     // 59.99: Stripe 0.35 against GoCardless 1 % + 0.20 = 0.80
     assert!(method(&o, "stripe", "sepa_debit").expect("stripe").preferred);
     assert!(!method(&o, "gocardless", "sepa_debit").expect("gocardless").preferred);
-    let monthly = OfferCtx { months: 1, recurring: true, price: Some(eur(149)), ..yearly() };
+    let monthly = OfferCtx { months: 1, recurring: true, prices: vec![eur(149)], ..yearly() };
     let o = offers(&both(), &monthly);
     // 1.49: GoCardless 0.21 against Stripe 0.35
     assert!(method(&o, "gocardless", "sepa_debit").expect("gocardless").preferred);
@@ -120,7 +137,7 @@ fn a_polish_payer_pays_a_one_off_blik_in_zloty_through_conversion() {
 
 #[test]
 fn a_monthly_plan_offers_only_methods_that_recur_in_its_currency() {
-    let monthly = |country| OfferCtx { country, months: 1, recurring: true, price: Some(eur(899)), ..yearly() };
+    let monthly = |country| OfferCtx { country, months: 1, recurring: true, prices: vec![eur(899)], ..yearly() };
     let o = offers(&both(), &monthly("PL"));
     assert!(method(&o, "stripe", "blik").is_none(), "recurring BLIK needs a price in zloty: {o:?}");
     assert!(method(&o, "stripe", "card").is_some());
@@ -136,9 +153,9 @@ fn a_monthly_plan_offers_only_methods_that_recur_in_its_currency() {
 #[test]
 fn a_method_above_the_fee_ceiling_waits_for_a_bigger_price() {
     // MobilePay 1.5 % + 0.36: 38 % of 0.99, 5 % of 7.49
-    let small = OfferCtx { country: "DK", months: 1, price: Some(eur(99)), ..yearly() };
+    let small = OfferCtx { country: "DK", months: 1, prices: vec![eur(99)], ..yearly() };
     assert!(method(&offers(&both(), &small), "stripe", "mobilepay").is_none());
-    let year = OfferCtx { country: "DK", months: 12, price: Some(eur(749)), ..yearly() };
+    let year = OfferCtx { country: "DK", months: 12, prices: vec![eur(749)], ..yearly() };
     let o = offers(&both(), &year);
     let mobilepay = method(&o, "stripe", "mobilepay").expect("MobilePay at 7.49");
     assert_eq!(mobilepay.fee_level, "low");
@@ -229,7 +246,7 @@ fn a_tier_s_methods_limit_the_offer() {
 
 #[test]
 fn a_bank_transfer_is_offered_for_yearly_plans_only() {
-    let month = OfferCtx { months: 1, price: Some(eur(899)), ..yearly() };
+    let month = OfferCtx { months: 1, prices: vec![eur(899)], ..yearly() };
     assert!(method(&offers(&both(), &month), "stripe", "bank_transfer").is_none());
     assert!(method(&offers(&both(), &yearly()), "stripe", "bank_transfer").is_some());
 }
@@ -289,7 +306,7 @@ fn the_methods_come_once_each_in_the_country_s_order_through_their_cheapest_prov
     assert_eq!(methods[..3], ["paypal", "sepa_debit", "card"], "{order:?}");
     // 59.99 a year: SEPA through Stripe costs 0.35, through GoCardless 0.80
     assert_eq!(order[1].1, "stripe");
-    let monthly = OfferCtx { months: 1, recurring: true, price: Some(eur(149)), ..yearly() };
+    let monthly = OfferCtx { months: 1, recurring: true, prices: vec![eur(149)], ..yearly() };
     let o = offers(&both(), &monthly);
     let order = ordered(&o);
     let sepa = order.iter().find(|(m, _)| m.method == "sepa_debit").expect("SEPA");
@@ -309,4 +326,81 @@ fn an_offer_says_what_personal_data_the_method_needs_and_what_the_app_must_ask()
     let json = of(&o, "gocardless").expect("gocardless").to_json();
     assert_eq!(json["methods"][0]["needs_identity"], serde_json::json!(["name", "email", "address"]));
     assert_eq!(json["methods"][0]["identity_in_app"], serde_json::json!([]));
+}
+
+// ---- the payer's own currency ----
+
+#[test]
+fn a_polish_payer_is_charged_in_zloty_where_the_ladder_has_a_zloty_price() {
+    let o = offers(&both(), &in_zloty(12, false, 26_199, 5_999));
+    let blik = method(&o, "stripe", "blik").expect("BLIK");
+    assert_eq!(blik.charge, Some(pln(26_199)));
+    assert_eq!(blik.currency, "PLN");
+    assert_eq!(blik.presented_in, None, "paid in its own currency: nothing to convert");
+    let card = method(&o, "stripe", "card").expect("card");
+    assert_eq!(card.charge, Some(pln(26_199)), "a card is charged in the payer's currency too");
+    // the fee is the provider's euro fee on the euro price: 1.5 % + 0.25 of 59.99 is low
+    assert_eq!(card.fee_level, "low");
+}
+
+#[test]
+fn a_monthly_blik_plan_recurs_in_zloty_once_the_ladder_has_a_zloty_price() {
+    let o = offers(&both(), &in_zloty(1, true, 2_599, 599));
+    let blik = method(&o, "stripe", "blik").expect("recurring BLIK in zloty");
+    assert!(blik.recurring);
+    assert_eq!(blik.charge, Some(pln(2_599)));
+}
+
+#[test]
+fn a_method_paid_only_in_its_own_currency_waits_for_a_price_in_it() {
+    let euro_only = OfferCtx { country: "SE", ..yearly() };
+    let o = offers(&both(), &euro_only);
+    assert!(method(&o, "stripe", "swish").is_none(), "Swish is paid in kronor, never converted: {o:?}");
+    assert!(method(&o, "gocardless", "autogiro").is_none());
+    let kronor = OfferCtx {
+        country: "SE",
+        currencies: vec!["SEK".into(), "EUR".into()],
+        prices: vec![Amount::new("SEK", 66_900), eur(5_999)],
+        ..yearly()
+    };
+    let o = offers(&both(), &kronor);
+    let swish = method(&o, "stripe", "swish").expect("Swish with a krona price");
+    assert_eq!(swish.charge, Some(Amount::new("SEK", 66_900)));
+    let autogiro = method(&o, "gocardless", "autogiro").expect("Autogiro with a krona price");
+    assert_eq!(autogiro.currency, "SEK");
+}
+
+#[test]
+fn a_british_payer_s_bacs_debit_is_charged_in_pounds() {
+    let pounds = OfferCtx {
+        country: "GB",
+        currencies: vec!["GBP".into(), "EUR".into()],
+        prices: vec![Amount::new("GBP", 4_999), eur(5_999)],
+        ..yearly()
+    };
+    let o = offers(&both(), &pounds);
+    let bacs = method(&o, "gocardless", "bacs_debit").expect("Bacs");
+    assert_eq!(bacs.charge, Some(Amount::new("GBP", 4_999)));
+    assert_eq!(bacs.provider_type, "bacs");
+}
+
+#[test]
+fn a_renewal_is_offered_only_what_charges_its_locked_currency() {
+    // a customer who bought in zloty renews in zloty, whatever the country says today
+    let locked = OfferCtx { currencies: vec!["PLN".into()], prices: vec![pln(26_199)], ..yearly() };
+    let o = offers(&both(), &locked);
+    assert!(method(&o, "gocardless", "sepa_debit").is_none(), "a SEPA debit is in euros: {o:?}");
+    assert!(method(&o, "stripe", "sepa_debit").is_none());
+    assert_eq!(method(&o, "stripe", "card").and_then(|m| m.charge.clone()), Some(pln(26_199)));
+}
+
+#[test]
+fn without_a_tier_an_offer_still_names_the_currency_it_would_charge() {
+    let open = OfferCtx { prices: Vec::new(), ..in_zloty(12, false, 0, 0) };
+    let o = offers(&both(), &open);
+    let blik = method(&o, "stripe", "blik").expect("BLIK");
+    assert_eq!(blik.currency, "PLN");
+    assert_eq!(blik.charge, None);
+    let json = of(&o, "stripe").expect("stripe").to_json();
+    assert_eq!(json["methods"][0]["currency"], "PLN", "{json}");
 }

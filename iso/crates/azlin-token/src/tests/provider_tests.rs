@@ -954,3 +954,44 @@ fn a_gocardless_billing_request_names_the_route_s_scheme_and_currency() {
     assert_eq!(body["billing_requests"]["mandate_request"]["currency"], "GBP");
     assert_eq!(body["billing_requests"]["subscription_request"]["currency"], "GBP");
 }
+
+#[test]
+fn stripe_gets_icelandic_kronur_in_its_hundredfold_unit_and_they_come_back_whole() {
+    // Stripe keeps ISK (and UGX) in two decimals that are always 00; ISO 4217 has none
+    let http = Recorder::answering(vec![session_answer()]);
+    let req = SessionRequest {
+        currency: "ISK",
+        amount_cents: 7_990,
+        ..local_request("card", "card", false)
+    };
+    ready(stripe().create_session(&http, &stripe_keys(), &req)).expect("a session");
+    let form = http.seen()[0].form();
+    assert_eq!(form["line_items[0][price_data][currency]"], "isk");
+    assert_eq!(form["line_items[0][price_data][unit_amount]"], "799000");
+    let mut s = completed_session();
+    s["currency"] = json!("isk");
+    s["amount_total"] = json!(799_000);
+    let o = stripe_outcome("checkout.session.completed", s).expect("an outcome");
+    assert_eq!(o.amount_cents, Some(7_990));
+    assert_eq!(o.currency.as_deref(), Some("ISK"));
+    // yen are whole yen at Stripe as in ISO 4217
+    let http = Recorder::answering(vec![session_answer()]);
+    let req = SessionRequest {
+        currency: "JPY",
+        amount_cents: 1_100,
+        ..local_request("card", "card", false)
+    };
+    ready(stripe().create_session(&http, &stripe_keys(), &req)).expect("a session");
+    assert_eq!(http.seen()[0].form()["line_items[0][price_data][unit_amount]"], "1100");
+}
+
+#[test]
+fn a_stripe_event_names_the_currency_of_its_amount() {
+    let o = stripe_outcome("checkout.session.completed", completed_session()).expect("an outcome");
+    assert_eq!(o.currency.as_deref(), Some("EUR"));
+    let mut s = completed_session();
+    s["currency"] = json!("pln");
+    s["amount_total"] = json!(26_199);
+    let o = stripe_outcome("checkout.session.completed", s).expect("an outcome");
+    assert_eq!((o.amount_cents, o.currency.as_deref()), (Some(26_199), Some("PLN")));
+}

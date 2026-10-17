@@ -82,8 +82,17 @@ fn server(
     more: Vec<(&'static str, Vec<Row>)>,
     api: Vec<(&'static str, u16, Value)>,
 ) -> (Service<Scripted>, Arc<Mutex<Vec<Value>>>, Seen) {
+    server_with(decided(1, 0), more, api)
+}
+
+/// [`server`] selling from `ladder`.
+fn server_with(
+    ladder: azlin_proto::prices::Ladder,
+    more: Vec<(&'static str, Vec<Row>)>,
+    api: Vec<(&'static str, u16, Value)>,
+) -> (Service<Scripted>, Arc<Mutex<Vec<Value>>>, Seen) {
     let mut answers = more;
-    answers.extend(priced_answers(&[(decided(1, 0), true)]));
+    answers.extend(priced_answers(&[(ladder, true)]));
     let (svc, sent) = priced(answers);
     let seen: Seen = Arc::default();
     let http = Api {
@@ -565,4 +574,85 @@ fn the_hourly_reconcile_finds_a_payment_whose_webhook_was_lost() {
     let before = seen.lock().unwrap().len();
     ready(svc.tick(T0 + 60));
     assert_eq!(seen.lock().unwrap().len(), before, "at most once an hour");
+}
+
+// ---- the payer's own currency ----
+
+/// The decided ladder frozen into zloty and francs, as `azctl prices apply --currencies PLN,CHF`
+/// signs it (1TB a year: 59.99 EUR, 261.99 PLN, 55.90 CHF).
+fn frozen_ladder() -> azlin_proto::prices::Ladder {
+    let conv = azul_pay_methods::currency::CurrencyConverter::default();
+    azlin_proto::prices::freeze_currencies(&decided(1, 0), &conv, &["PLN".to_string(), "CHF".to_string()])
+        .expect("frozen")
+}
+
+fn page_session(id: &str) -> Value {
+    json!({"id": id, "object": "checkout.session", "status": "open",
+           "url": format!("https://checkout.stripe.com/c/pay/{id}"), "expires_at": T0 + 3600})
+}
+
+#[test]
+fn a_polish_payer_s_options_are_priced_in_zloty_unless_they_ask_for_euros() {
+    let (svc, _, _) = server_with(frozen_ladder(), vec![], vec![]);
+    let r = ready(svc.handle(get("/v1/checkout/options", "tier=1TB&months=12&country=PL"), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert_eq!(body["price"]["currency"], "PLN", "{body}");
+    assert_eq!(body["price"]["amount_cents"], 26_199);
+    let stripe = &body["offers"][0];
+    assert_eq!(stripe["methods"][0]["method"], "blik", "{body}");
+    assert_eq!(stripe["methods"][0]["currency"], "PLN");
+    assert_eq!(stripe["methods"][0]["amount_cents"], 26_199);
+    let r = ready(svc.handle(get("/v1/checkout/options", "tier=1TB&months=12&country=PL&currency=EUR"), T0));
+    let body = body_of(&r);
+    assert_eq!(body["price"]["currency"], "EUR", "{body}");
+    assert_eq!(body["price"]["amount_cents"], 5999);
+    // a currency the ladder has no row in is the euro price
+    let r = ready(svc.handle(get("/v1/checkout/options", "tier=1TB&months=12&country=SE"), T0));
+    assert_eq!(body_of(&r)["price"]["currency"], "EUR");
+}
+
+#[test]
+fn a_checkout_in_zloty_is_stored_and_charged_in_zloty() {
+    let (svc, sent, seen) = server_with(frozen_ladder(), vec![], vec![("checkout/sessions", 200, page_session("cs_test_pl"))]);
+    let fields = json!({"provider": "stripe", "method": "blik", "surface": "page", "country": "PL", "vat_country": "PL"});
+    let r = ready(svc.handle(checkout(fields), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    assert_eq!(body["currency"], "PLN", "{body}");
+    assert_eq!(body["amount_cents"], 26_199);
+    let stored = args_of(&sent, "insert into checkouts");
+    assert!(stored.iter().any(|a| a == "PLN") && stored.iter().any(|a| a == "26199"), "{stored:?}");
+    let calls = seen.lock().unwrap().clone();
+    let form: std::collections::BTreeMap<String, String> = form_decode(&calls[0].2).into_iter().collect();
+    assert_eq!(form["line_items[0][price_data][currency]"], "pln");
+    assert_eq!(form["line_items[0][price_data][unit_amount]"], "26199");
+    assert!(!form.contains_key("adaptive_pricing[enabled]"), "nothing to convert: {form:?}");
+}
+
+#[test]
+fn a_renewal_keeps_its_zloty_wherever_the_payer_is_now_and_euro_only_methods_are_refused() {
+    let (key, hash) = crate::payments::new_issue_key();
+    let earlier: Row = vec![
+        ("id", json!("ck_pl")),
+        ("tier", json!("1TB")),
+        ("status", json!("approved")),
+        ("ladder_version", json!(1)),
+        ("currency", json!("PLN")),
+        ("issue_key_hash", json!(hash)),
+        ("renewed_by", Value::Null),
+    ];
+    let more = vec![("renewed_by from checkouts where id", vec![earlier])];
+    let (svc, _, seen) = server_with(frozen_ladder(), more, vec![("checkout/sessions", 200, page_session("cs_test_renew"))]);
+    let renews = json!({"checkout_id": "ck_pl", "issue_key": key});
+    let euro_only = json!({"provider": "gocardless", "method": "sepa_debit", "renews": renews});
+    let r = ready(svc.handle(checkout(euro_only), T0));
+    let body = body_of(&r);
+    assert_eq!((r.status, body["error"].as_str()), (400, Some("bad_method")), "{body}");
+    assert!(seen.lock().unwrap().is_empty(), "no provider asked");
+    let card = json!({"provider": "stripe", "method": "card", "surface": "page", "renews": renews});
+    let r = ready(svc.handle(checkout(card), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 201, "{body}");
+    assert_eq!((body["currency"].as_str(), body["amount_cents"].as_i64()), (Some("PLN"), Some(26_199)), "{body}");
 }
