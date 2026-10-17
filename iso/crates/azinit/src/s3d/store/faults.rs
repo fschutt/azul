@@ -199,6 +199,9 @@ struct Live {
     bytes: u64,
     /// The disk died (`slow_then_dead` ran out, or a crash in a test): every I/O fails with EIO.
     dead: bool,
+    /// Reads and writes the fault failed since it was set. Not counted yet.
+    failed_reads: u64,
+    failed_writes: u64,
 }
 
 /// What one write does on a faulty disk.
@@ -459,7 +462,7 @@ impl Faults {
         for (label, l) in self.disks.read().unwrap_or_else(|p| p.into_inner()).iter() {
             disks.insert(
                 label.clone(),
-                json!({"fault": l.fault, "writes": l.writes, "ios": l.ios, "bytes": l.bytes, "dead": l.dead}),
+                json!({"fault": l.fault, "writes": l.writes, "ios": l.ios, "bytes": l.bytes, "dead": l.dead, "failed_reads": l.failed_reads, "failed_writes": l.failed_writes}),
             );
         }
         let crash_at = self
@@ -481,6 +484,12 @@ impl Faults {
             "corrupt_parity": self.corrupt_parity.load(Ordering::Relaxed),
             "abort_on_crash": self.abort_on_crash.load(Ordering::Relaxed),
         })
+    }
+
+    /// The reads and writes the faults of `disk` failed since they were set.
+    pub fn failed_ios(&self, disk: &str) -> (u64, u64) {
+        self.with_disk(disk, |l| (l.failed_reads, l.failed_writes))
+            .unwrap_or((0, 0))
     }
 
     /// Runs `f` on a disk's live faults; none when the disk has none.

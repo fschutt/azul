@@ -731,3 +731,30 @@ fn an_armed_power_cut_cuts_right_after_the_next_write_before_its_sync() {
     );
     assert!(faults.write_at("d0", &path, &f, 8192, &[3u8; 1]).is_err());
 }
+
+/// The reads and writes a disk's faults failed are counted (and shown in `/admin/status`): a
+/// chaos run with a rate of errors waits until the rate has hit, instead of judging a run in
+/// which the dice never fell.
+#[test]
+fn the_ios_a_disk_s_faults_failed_are_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, f) = file_in(dir.path(), "v00000001.dat");
+    let faults = only(DiskFault {
+        read_eio: Some(EioRule {
+            ranges: vec![(0, 4096)],
+            ..Default::default()
+        }),
+        write_eio: Some(EioRule {
+            ranges: vec![(8192, 12288)],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    assert_eq!(faults.failed_ios("d0"), (0, 0));
+    assert!(faults.read_fault("d0", &path, 0, 100).is_some());
+    assert!(faults.read_fault("d0", &path, 4096, 100).is_none());
+    assert!(faults.write_at("d0", &path, &f, 8192, &[1u8; 10]).is_err());
+    assert!(faults.write_at("d0", &path, &f, 0, &[1u8; 10]).is_ok());
+    assert_eq!(faults.failed_ios("d0"), (1, 1));
+    assert_eq!(faults.status()["disks"]["d0"]["failed_writes"], 1);
+}
