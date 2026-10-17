@@ -91,6 +91,8 @@ struct Payment {
     currency: String,
     refunded: i64,
     created: i64,
+    /// Whether it was paid out: from then on its exchange into euros is known.
+    paid_out: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -199,7 +201,23 @@ impl FakeGoCardless {
     fn payment_json(p: &Payment) -> Value {
         json!({"payments": {"id": p.id, "amount": p.amount, "amount_refunded": p.refunded, "currency": p.currency,
                             "status": p.status, "created_at": util::rfc3339(p.created), "metadata": {},
-                            "links": {"mandate": p.mandate, "subscription": p.subscription}}})
+                            "links": {"mandate": p.mandate, "subscription": p.subscription},
+                            "fx": Self::fx_json(p)}})
+    }
+
+    /// A payment in another currency than the payout's (euros): an estimated rate until it is
+    /// paid out, its euro amount and rate after, at the sandbox's marked test rates.
+    fn fx_json(p: &Payment) -> Value {
+        if p.currency.eq_ignore_ascii_case("EUR") {
+            return json!({"fx_currency": null, "fx_amount": null, "exchange_rate": null, "estimated_exchange_rate": null});
+        }
+        let rate = local::euros_per_unit(&p.currency);
+        if p.paid_out {
+            json!({"fx_currency": "EUR", "fx_amount": local::convert(p.amount, &p.currency, "EUR"),
+                   "exchange_rate": rate, "estimated_exchange_rate": null})
+        } else {
+            json!({"fx_currency": "EUR", "fx_amount": null, "exchange_rate": null, "estimated_exchange_rate": rate})
+        }
     }
 
     fn create_billing_request(&mut self, cx: &mut Cx<'_>, req: &Request<'_>) -> Response {
@@ -360,6 +378,7 @@ impl FakeGoCardless {
             currency: s.currency.clone(),
             refunded: 0,
             created: cx.now,
+            paid_out: false,
         };
         let finished = s.count.is_some_and(|c| s.made >= c);
         let debit = if take(&mut cx.switches.return_next_debit) { Debit::Fail("generic_decline") } else { s.debit };
@@ -416,6 +435,9 @@ impl FakeGoCardless {
             _ => return false,
         };
         p.status = action.into();
+        if action == "paid_out" {
+            p.paid_out = true;
+        }
         cx.emit(event("payments", action, json!({"payment": pm}), detail, json!({}), cx.now));
         true
     }

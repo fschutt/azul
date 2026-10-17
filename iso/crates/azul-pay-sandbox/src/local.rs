@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 
+use azul_pay_methods::currency::convert_minor;
 use azul_pay_methods::{minor_digits, Flow, Handoff, Method, Registry, Route, TestInput};
 
 use crate::kit;
@@ -335,12 +336,21 @@ const RATES: &[(&str, i64)] = &[
     ("VND", 28_000_000_000),
 ];
 
-/// `minor` units of `from` in `to` at the fake rates; none for a currency without one.
+fn fake_rate(currency: &str) -> Option<i64> {
+    RATES.iter().find(|(x, _)| x.eq_ignore_ascii_case(currency)).map(|(_, r)| *r)
+}
+
+/// `minor` units of `from` in `to` at the fake rates, by the registry crate's one conversion;
+/// none for a currency without a fake rate.
 pub fn convert(minor: i64, from: &str, to: &str) -> Option<i64> {
-    let rate = |c: &str| RATES.iter().find(|(x, _)| x.eq_ignore_ascii_case(c)).map(|(_, r)| i128::from(*r));
-    let (rf, rt) = (rate(from)?, rate(to)?);
-    let scale = |c: &str| 10_i128.checked_pow(minor_digits(&c.to_ascii_uppercase()));
-    let (sf, st) = (scale(from)?, scale(to)?);
-    let converted = i128::from(minor).checked_mul(rt)?.checked_mul(st)? / rf.checked_mul(sf)?;
-    i64::try_from(converted).ok()
+    let (from, to) = (from.to_ascii_uppercase(), to.to_ascii_uppercase());
+    convert_minor(minor, &from, fake_rate(&from)?, &to, fake_rate(&to)?)
+}
+
+/// Euros per one unit of `currency` at the fake rates, six decimals (`1.162791` for the pound):
+/// the rate a payout's exchange names.
+pub fn euros_per_unit(currency: &str) -> Option<String> {
+    let rate = i128::from(fake_rate(currency)?);
+    let micro = 1_000_000_000_000_i128.checked_div(rate)?;
+    Some(format!("{}.{:06}", micro / 1_000_000, micro % 1_000_000))
 }

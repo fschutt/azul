@@ -189,6 +189,13 @@ pub(crate) struct FakeStripe {
     steps: Vec<(i64, Step)>,
 }
 
+/// A balance transaction of `amount` euro cents (negative: taken back), named after the object it
+/// books; the euros come from the sandbox's marked test rates.
+fn balance_tx(of: &str, amount: i64) -> Value {
+    json!({"id": format!("txn_{of}"), "object": "balance_transaction", "amount": amount, "currency": "eur",
+           "fee": 0, "net": amount, "description": "[TEST] at the sandbox's test rate"})
+}
+
 fn error(status: u16, kind: &str, code: Option<&str>, message: &str) -> (u16, Value) {
     let mut e = json!({"type": kind, "message": message});
     if let Some(c) = code {
@@ -271,6 +278,18 @@ impl FakeStripe {
             "payment_method_types": [i.method], "latest_charge": i.charge, "created": i.created,
             "last_payment_error": error, "livemode": false,
         })
+    }
+
+    /// A PaymentIntent as `GET` answers it: its charge expanded with its balance transaction
+    /// when `expand[]=latest_charge.balance_transaction` asks (the euros at the test rate).
+    fn intent_read(i: &Intent, expand: bool) -> Value {
+        let mut j = Self::intent_json(i);
+        if expand && i.status == "succeeded" && !i.charge.is_empty() {
+            let euros = local::convert(i.received, &i.currency, "EUR").unwrap_or(0);
+            j["latest_charge"] = json!({"id": i.charge, "object": "charge",
+                                        "balance_transaction": balance_tx(&i.charge, euros)});
+        }
+        j
     }
 
     fn charge_json(i: &Intent) -> Value {
@@ -769,9 +788,24 @@ impl FakeStripe {
                 cx.emit(event("checkout.session.expired", j.clone(), cx.now));
                 (200, j)
             }
-            ("GET", ["payment_intents", id]) => self.intents.get(*id).map_or_else(missing, |i| (200, Self::intent_json(i))),
+            ("GET", ["payment_intents", id]) => {
+                let expand = req.query_param("expand[]").is_some_and(|e| e.contains("balance_transaction"));
+                self.intents.get(*id).map_or_else(missing, |i| (200, Self::intent_read(i, expand)))
+            }
             ("POST", ["refunds"]) => self.refund(cx, &req.form()),
-            ("GET", ["refunds", id]) => self.refunds.get(*id).map_or_else(missing, |r| (200, r.clone())),
+            ("GET", ["refunds", id]) => {
+                let expand = req.query_param("expand[]").is_some_and(|e| e.contains("balance_transaction"));
+                self.refunds.get(*id).map_or_else(missing, |r| {
+                    let mut r = r.clone();
+                    if expand {
+                        let amount = r["amount"].as_i64().unwrap_or(0);
+                        let currency = r["currency"].as_str().unwrap_or("EUR").to_string();
+                        let euros = local::convert(amount, &currency, "EUR").unwrap_or(0);
+                        r["balance_transaction"] = balance_tx(id, -euros);
+                    }
+                    (200, r)
+                })
+            }
             ("GET", ["disputes", id]) => self.disputes.get(*id).map_or_else(missing, |d| (200, d.clone())),
             ("GET", ["subscriptions", id]) => self.subscriptions.get(*id).map_or_else(missing, |s| (200, Self::subscription_json(s))),
             ("DELETE", ["subscriptions", id]) => {
@@ -1367,10 +1401,13 @@ impl FakeProvider for FakeStripe {
                 Step::Dispute { pi } => {
                     let Some(i) = self.intents.get(&pi) else { continue };
                     let reason = if i.method == "sepa_debit" { "general" } else { "fraudulent" };
+                    let dispute_id = util::id("du_");
+                    let euros = local::convert(i.amount, &i.currency, "EUR").unwrap_or(0);
                     let dispute = json!({
-                        "id": util::id("du_"), "object": "dispute", "amount": i.amount, "currency": i.currency,
+                        "id": dispute_id, "object": "dispute", "amount": i.amount, "currency": i.currency,
                         "charge": i.charge, "payment_intent": i.id, "reason": reason, "status": "needs_response",
                         "created": cx.now, "evidence": {"customer_email_address": PAYER_EMAIL},
+                        "balance_transactions": [balance_tx(&dispute_id, -euros)],
                     });
                     cx.emit(event("charge.dispute.created", dispute.clone(), cx.now));
                     if let Some(id) = dispute["id"].as_str() {
