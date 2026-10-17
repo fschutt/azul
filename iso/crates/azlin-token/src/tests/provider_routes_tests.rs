@@ -694,3 +694,162 @@ fn a_sanctioned_country_is_refused_on_the_tiers_and_the_options_not_only_at_the_
         assert_eq!((r.status, body["error"].as_str()), (403, Some("blocked_country")), "{c}: {body}");
     }
 }
+
+// ---- the euros a payment in another currency became (the books) ----
+
+/// A stored Stripe checkout charging `amount` minor units of `currency`.
+fn row_in(status: &str, provider: &str, method: &str, recurring: bool, currency: &str, amount: i64) -> Row {
+    let mut r = row(status, provider, method, recurring);
+    for (k, v) in r.iter_mut() {
+        if *k == "currency" {
+            *v = json!(currency);
+        }
+        if *k == "amount_cents" {
+            *v = json!(amount);
+        }
+    }
+    r
+}
+
+/// A PaymentIntent read back with its charge's balance transaction: the euros Stripe settled.
+fn pi_settled(id: &str, amount: i64, currency: &str, eur: i64) -> Value {
+    json!({"id": id, "object": "payment_intent", "status": "succeeded", "amount": amount,
+           "currency": currency, "metadata": {"provider_ref": REF},
+           "latest_charge": {"id": "ch_1", "object": "charge",
+                             "balance_transaction": {"id": "txn_1", "object": "balance_transaction",
+                                                     "amount": eur, "currency": "eur"}}})
+}
+
+#[test]
+fn a_zloty_payment_is_recorded_in_zloty_and_gets_the_euros_of_stripe_s_balance_transaction() {
+    let pending = row_in("pending", "stripe", "blik", false, "PLN", 26_199);
+    let (svc, sent, seen) = server_with(
+        frozen_ladder(),
+        vec![
+            ("where provider = ? and provider_ref", vec![pending.clone()]),
+            ("select * from checkouts where id", vec![pending]),
+        ],
+        vec![("payment_intents/pi_w1", 200, pi_settled("pi_w1", 26_199, "pln", 5_994))],
+    );
+    let mut done = completed();
+    done["amount_total"] = json!(26_199);
+    done["currency"] = json!("pln");
+    let r = ready(svc.handle(stripe_hook("checkout.session.completed", done), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let fx = args_of(&sent, "insert into payment_fx");
+    assert!(fx.contains(&"PLN".to_string()) && fx.contains(&"26199".to_string()), "the sale in zloty: {fx:?}");
+    assert!(seen.lock().unwrap().is_empty(), "nothing to read before the money is there");
+    // the money arrives: Stripe's balance transaction says how many euros it became
+    let approved = row_in("approved", "stripe", "blik", false, "PLN", 26_199);
+    let (svc, sent, seen) = server_with(
+        frozen_ladder(),
+        vec![("where provider = ? and provider_ref", vec![approved])],
+        vec![("payment_intents/pi_w1", 200, pi_settled("pi_w1", 26_199, "pln", 5_994))],
+    );
+    let succeeded = json!({"id": "pi_w1", "object": "payment_intent", "status": "succeeded", "amount": 26_199,
+                           "currency": "pln", "latest_charge": "ch_1", "metadata": {"provider_ref": REF}});
+    let r = ready(svc.handle(stripe_hook("payment_intent.succeeded", succeeded), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let read = seen.lock().unwrap().clone();
+    assert!(
+        read.iter().any(|(m, u, _)| m == "GET" && u.contains("payment_intents/pi_w1") && u.contains("balance_transaction")),
+        "{read:?}"
+    );
+    let settled = args_of(&sent, "update payment_fx set eur_cents");
+    assert!(settled.contains(&"5994".to_string()), "{settled:?}");
+}
+
+#[test]
+fn a_euro_payment_reads_nothing_back_for_the_books() {
+    let approved = row("approved", "stripe", "card", false);
+    let (svc, sent, seen) = server(vec![("where provider = ? and provider_ref", vec![approved])], vec![]);
+    let succeeded = json!({"id": "pi_w1", "object": "payment_intent", "status": "succeeded", "amount": 5999,
+                           "currency": "eur", "latest_charge": "ch_1", "metadata": {"provider_ref": REF}});
+    let r = ready(svc.handle(stripe_hook("payment_intent.succeeded", succeeded), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(!sqls(&sent).iter().any(|s| s.contains("payment_fx")), "euros are euros");
+}
+
+#[test]
+fn a_franc_renewal_month_is_recorded_with_the_euros_stripe_settled() {
+    let approved = row_in("approved", "stripe", "card", true, "CHF", 560);
+    let invoice = json!({"id": "in_ch", "object": "invoice", "amount_paid": 560, "currency": "chf",
+                         "parent": {"subscription_details": {"subscription": "sub_1", "metadata": {"provider_ref": REF}}},
+                         "payments": {"data": [{"payment": {"payment_intent": "pi_ch"}}]}});
+    let (svc, sent, _) = server_with(
+        frozen_ladder(),
+        vec![("where provider = ? and provider_ref", vec![approved])],
+        vec![("payment_intents/pi_ch", 200, pi_settled("pi_ch", 560, "chf", 597))],
+    );
+    let r = ready(svc.handle(stripe_hook("invoice.paid", invoice), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let paid = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref)");
+    assert!(paid.contains(&"560".to_string()) && paid.contains(&"in_ch".to_string()), "{paid:?}");
+    let fx = args_of(&sent, "insert into payment_fx");
+    assert!(fx.contains(&"CHF".to_string()) && fx.contains(&"560".to_string()) && fx.contains(&"597".to_string()), "{fx:?}");
+}
+
+#[test]
+fn a_refund_in_francs_is_recorded_with_the_euros_stripe_took_back() {
+    let approved = row_in("approved", "stripe", "card", false, "CHF", 5590);
+    let refund = json!({"id": "re_1", "object": "refund", "amount": 2000, "currency": "chf",
+                        "payment_intent": "pi_w1", "metadata": {"provider_ref": REF}});
+    let read = json!({"id": "re_1", "object": "refund", "amount": 2000, "currency": "chf", "status": "succeeded",
+                      "payment_intent": "pi_w1", "metadata": {"provider_ref": REF},
+                      "balance_transaction": {"id": "txn_3", "object": "balance_transaction", "amount": -2141, "currency": "eur"}});
+    let (svc, sent, seen) = server_with(frozen_ladder(), vec![("where provider = ? and provider_ref", vec![approved])], vec![("refunds/re_1", 200, read)]);
+    let r = ready(svc.handle(stripe_hook("refund.created", refund), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let reversal = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)");
+    assert!(reversal.contains(&"refund".to_string()) && reversal.contains(&"2000".to_string()), "{reversal:?}");
+    let fx = args_of(&sent, "insert into payment_fx");
+    assert!(fx.contains(&"CHF".to_string()) && fx.contains(&"2000".to_string()) && fx.contains(&"2141".to_string()), "{fx:?}");
+    assert!(seen.lock().unwrap().iter().any(|(_, u, _)| u.contains("refunds/re_1") && u.contains("balance_transaction")));
+}
+
+fn gc_hook(action: &str) -> Request {
+    let created = azlin_proto::time::rfc3339(T0 - 5);
+    let body = serde_json::to_vec(&json!({"events": [{
+        "id": format!("EV_{action}"), "created_at": created, "resource_type": "payments", "action": action,
+        "links": {"payment": "PM1"}, "resource_metadata": {"provider_ref": REF}, "details": {"cause": action}}]}))
+    .unwrap();
+    Request {
+        headers: vec![("Webhook-Signature".into(), gocardless::sign("gc-routes", &body))],
+        body,
+        ..post("/v1/webhook/gocardless", "")
+    }
+}
+
+fn gc_payment(status: &str, fx_amount: Option<i64>) -> Value {
+    json!({"payments": {"id": "PM1", "status": status, "amount": 4999, "currency": "GBP",
+                        "created_at": azlin_proto::time::rfc3339(T0 - 60),
+                        "metadata": {"provider_ref": REF}, "links": {"mandate": "MD1"},
+                        "fx": {"fx_currency": "EUR", "estimated_exchange_rate": "1.16",
+                               "exchange_rate": fx_amount.map(|_| "1.1625"), "fx_amount": fx_amount}}})
+}
+
+#[test]
+fn a_bacs_payment_in_pounds_gets_its_euros_when_gocardless_pays_it_out() {
+    let approved = row_in("approved", "gocardless", "bacs_debit", false, "GBP", 4999);
+    // confirmed: before the payout GoCardless only estimates the euros, which do not count
+    let (svc, sent, seen) = server_with(
+        frozen_ladder(),
+        vec![("where provider = ? and provider_ref", vec![approved.clone()])],
+        vec![("payments/PM1", 200, gc_payment("confirmed", None))],
+    );
+    let r = ready(svc.handle(gc_hook("confirmed"), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert!(seen.lock().unwrap().iter().any(|(_, u, _)| u.contains("payments/PM1")), "the payment is read");
+    assert!(!sqls(&sent).iter().any(|s| s.starts_with("update payment_fx")), "no euros before the payout");
+    // paid out: the payout's exchange says how many euros the pounds became
+    let (svc, sent, _) = server_with(
+        frozen_ladder(),
+        vec![("where provider = ? and provider_ref", vec![approved])],
+        vec![("payments/PM1", 200, gc_payment("paid_out", Some(5_811)))],
+    );
+    let r = ready(svc.handle(gc_hook("paid_out"), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let settled = args_of(&sent, "update payment_fx set eur_cents");
+    assert!(settled.contains(&"5811".to_string()), "{settled:?}");
+}
