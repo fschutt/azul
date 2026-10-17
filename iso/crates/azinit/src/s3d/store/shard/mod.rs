@@ -270,9 +270,8 @@ impl ShardDisk {
             .to_path_buf();
         std::fs::create_dir_all(&index_dir)?;
         let index_on_hdd = index::on_rotational(&index_dir);
-        let mut icfg = cfg.index;
+        let icfg = cfg.index;
         if index_on_hdd == Some(true) {
-            icfg.ram_cached = true;
             crate::event!(
                 log::Level::Warn,
                 "shard_index_on_hdd",
@@ -991,10 +990,7 @@ impl ShardStore {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
         let from = d.index_path.clone();
         let to = d.shard_dir.join(INDEX_COPY);
-        let cfg = IndexConfig {
-            ram_cached: false,
-            ..self.cfg.index
-        };
+        let cfg = IndexConfig { ..self.cfg.index };
         tokio::task::spawn_blocking(move || copy_index_file(&from, &to, cfg))
             .await
             .map_err(io::Error::other)?

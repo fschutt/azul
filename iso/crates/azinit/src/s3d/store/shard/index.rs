@@ -39,26 +39,18 @@ create table if not exists volumes(id integer primary key, bytes integer not nul
   dead integer not null, sealed integer not null);
 "#;
 
-/// How much of an index on an HDD is mapped into memory, so its pages stay in the page cache.
-/// Above the index of a full 16 TB disk (about 2 GB), so all of it.
-const RAM_MMAP: u64 = 4 << 30;
-
 /// How a disk's index is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndexConfig {
     /// SQLite's page cache for the index, in KiB: bounded per disk, so twelve indexes cannot take
-    /// the server's memory.
+    /// the server's memory. Beyond it the kernel's page cache keeps the index's pages.
     pub cache_kib: u32,
-    /// The index lives on an HDD (the server has no SSD): its file is mapped into memory, so its
-    /// pages stay in the page cache and a lookup does not cost a seek on the disk.
-    pub ram_cached: bool,
 }
 
 impl Default for IndexConfig {
     fn default() -> IndexConfig {
         IndexConfig {
             cache_kib: 16 * 1024,
-            ram_cached: false,
         }
     }
 }
@@ -235,10 +227,11 @@ impl Index {
     fn connect(path: &Path, cfg: IndexConfig) -> io::Result<Index> {
         let conn = Connection::open(path).map_err(db)?;
         conn.busy_timeout(Duration::from_secs(30)).map_err(db)?;
-        let mmap = if cfg.ram_cached { RAM_MMAP } else { 0 };
+        // never memory-mapped: the index may lie on the data disk itself, and a page-in from a
+        // disk that vanished cannot fail with an error, only with SIGBUS for the whole node
         conn.execute_batch(&format!(
             "pragma journal_mode = wal; pragma synchronous = normal; pragma temp_store = memory; \
-             pragma cache_size = -{}; pragma mmap_size = {mmap};",
+             pragma cache_size = -{}; pragma mmap_size = 0;",
             cfg.cache_kib
         ))
         .map_err(db)?;

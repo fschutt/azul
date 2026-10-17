@@ -47,10 +47,7 @@ fn service(dir: &std::path::Path, map: Arc<TestMap>) -> ShardService {
             queue: 16,
             direct: false,
         },
-        index: IndexConfig {
-            cache_kib: 1024,
-            ram_cached: false,
-        },
+        index: IndexConfig { cache_kib: 1024 },
         burnin: crate::s3d::store::shard::BurnInGate::Off,
     };
     let specs = (1..=2)

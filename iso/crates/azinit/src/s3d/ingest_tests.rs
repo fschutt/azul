@@ -87,10 +87,7 @@ fn stage0() -> Stage0 {
             queue: 64,
             direct: false,
         },
-        index: IndexConfig {
-            cache_kib: 1024,
-            ram_cached: false,
-        },
+        index: IndexConfig { cache_kib: 1024 },
         // the burn-in gate has its own tests in the store
         burnin: BurnInGate::Off,
     };

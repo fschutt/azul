@@ -361,7 +361,6 @@ pub async fn step(
     };
     out.volume = Some(volume);
     let icfg = IndexConfig {
-        ram_cached: false,
         ..store.config().index
     };
     let (dir, ix, b) = (shard_dir.clone(), index_path.clone(), budgets.clone());

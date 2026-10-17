@@ -57,7 +57,7 @@ Shards of 1 MiB (4+2 of 4 MiB chunks) and a mix with small ones (the beta's size
 
 - Bytes per shard row (expected about 170 B with the 64-byte block table of a 1 MiB shard); size of
   a full disk's index.
-- Lookups per second on the SSD, and on an HDD with the RAM-cached mode (`ram_cached`, mmap).
+- Lookups per second on the SSD, and on an HDD with the index in the page cache (never mmap: a page-in from a vanished disk is SIGBUS for the whole node).
 - `VACUUM INTO` copy time and size for a full disk's index (`ShardStore::copy_index`, planned
   hourly).
 - Rebuild from the needles of a full 16 TB disk: the walk reads every needle header (about one per

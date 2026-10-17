@@ -2,10 +2,7 @@ use super::*;
 use azlin_proto::needle::{block_hashes, shard_needle_size, ShardHeader, FLAG_TOMBSTONE};
 
 fn cfg() -> IndexConfig {
-    IndexConfig {
-        cache_kib: 2048,
-        ram_cached: false,
-    }
+    IndexConfig { cache_kib: 2048 }
 }
 
 fn header(chunk: u8, pos: u8, pg: u32, payload: &[u8]) -> ShardHeader {
@@ -265,17 +262,17 @@ fn clearing_empties_every_table_and_the_dump_shows_the_rows_in_key_order() {
 }
 
 /// The index's page cache is the configured size, so twelve disks' indexes cannot take the
-/// server's memory; a RAM-cached index (on an HDD) maps its file instead.
+/// server's memory.
 #[test]
 fn the_index_cache_is_bounded() {
     let dir = tempfile::tempdir().unwrap();
     let (ix, _) = Index::open(&dir.path().join("index.db"), cfg()).unwrap();
     assert_eq!(ix.cache_kib().unwrap(), 2048);
-    let ram = IndexConfig {
-        cache_kib: 4096,
-        ram_cached: true,
-    };
-    let (ix, _) = Index::open(&dir.path().join("other.db"), ram).unwrap();
+    let (ix, _) = Index::open(
+        &dir.path().join("other.db"),
+        IndexConfig { cache_kib: 4096 },
+    )
+    .unwrap();
     assert_eq!(ix.cache_kib().unwrap(), 4096);
 }
 
@@ -287,16 +284,10 @@ fn the_index_cache_is_bounded() {
 #[test]
 fn an_index_never_maps_its_file() {
     let dir = tempfile::tempdir().unwrap();
-    let on_hdd = IndexConfig {
-        cache_kib: 4096,
-        ram_cached: true,
-    };
-    for (name, c) in [("ssd.db", cfg()), ("hdd.db", on_hdd)] {
-        let (ix, _) = Index::open(&dir.path().join(name), c).unwrap();
-        let mapped: i64 = ix
-            .conn
-            .query_row("pragma mmap_size", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(mapped, 0, "{name}");
-    }
+    let (ix, _) = Index::open(&dir.path().join("index.db"), cfg()).unwrap();
+    let mapped: i64 = ix
+        .conn
+        .query_row("pragma mmap_size", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mapped, 0);
 }

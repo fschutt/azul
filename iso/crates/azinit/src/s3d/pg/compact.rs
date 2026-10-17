@@ -350,10 +350,7 @@ fn read_needle(
 /// The job's blocking part: window after window until every volume up to `stop_at` is
 /// rewritten or the job is aborted.
 pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
-    let icfg = IndexConfig {
-        ram_cached: false,
-        ..w.cfg.index
-    };
+    let icfg = IndexConfig { ..w.cfg.index };
     let (mut ix, rebuilt) = Index::open(&w.index_path, icfg).map_err(|e| e.to_string())?;
     if rebuilt {
         return Err("the disk's index is missing; it is rebuilt when the disk is back".into());

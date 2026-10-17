@@ -18,10 +18,7 @@ pub(super) fn cfg() -> ShardConfig {
             queue: 64,
             direct: false,
         },
-        index: IndexConfig {
-            cache_kib: 1024,
-            ram_cached: false,
-        },
+        index: IndexConfig { cache_kib: 1024 },
         // these tests are about the store; the gate has its own below
         burnin: BurnInGate::Off,
     }
