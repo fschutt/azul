@@ -740,7 +740,17 @@ async fn burnin_data_disk(
         running: node.burnins.running(&d.label),
         admission: admit_on_node(&d.inv, health.as_ref(), super::health::virtual_disks()),
     };
-    may_start(&facts).map_err(|r| (409, r.to_string()))?;
+    if let Err(why) = may_start(&facts) {
+        // a burn-in asked for a disk that holds data, or one not confirmed, is the operator's
+        // near miss: it is reported, not only answered
+        crate::event!(
+            log::Level::Warn,
+            "burnin",
+            "{}: burn-in refused: {why}",
+            d.label
+        );
+        return Err((409, why.to_string()));
+    }
     let n = node.clone();
     let d2 = d.clone();
     blocking(move || wipe(&n, &d2, map))
