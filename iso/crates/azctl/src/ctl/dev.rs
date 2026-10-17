@@ -1431,10 +1431,15 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     spawn(&ndir, "s3d", cmd).map(|_| ())
 }
 
-/// A VM's memory (`AZLIN_VM_MEMORY_MB` at `up` wins). Not judged by its disks yet: 1 GiB.
+/// The disks from which a VM serves as a server of the v1 store (stage 0: twelve under 4+2),
+/// not as a node of the 2+1 block layout.
+const SERVER_DISKS: u32 = 6;
+
+/// A VM's memory: `AZLIN_VM_MEMORY_MB` at `up` when set; else 2.5 GB for a VM that serves the
+/// v1 store's disks (a heal under load needs about 2 GiB: at 1.5 GB it was OOM-killed), 1 GiB for
+/// a node of the block layout.
 pub fn vm_memory_mb(asked: Option<u32>, disks: u32) -> u32 {
-    let _ = disks;
-    asked.unwrap_or(1024)
+    asked.unwrap_or(if disks >= SERVER_DISKS { 2560 } else { 1024 })
 }
 
 fn env_u32(name: &str) -> Option<u32> {

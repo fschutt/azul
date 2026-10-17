@@ -242,17 +242,17 @@ or FAIL per check and exits non-zero on a failure; those that run under load sta
 | `oom.sh <node> [MB]` | the node VM with 384 MB under a heavy load | s3d keeps running, or the kernel log names the OOM killer and PID 1 restarted it; the soak checker clean |
 | `cloud.sh up` / `deploy` / `drill` / `down` | 18 Hetzner Cloud servers in fsn1, nbg1 and hel1 (the three datacenters, real WAN between them) plus a control server; process-mode nodes | the growth to 3 x 3, a lost datacenter and a drain over real links. Written, never run: needs `HCLOUD_TOKEN`, `HCLOUD_SSH_KEY` and release binaries built on Linux |
 
-Machines: the 8 GB Mac runs 3-4 VMs of 768 MB (stage 0 and stage 1'); the 16 GB Linux PC runs
-9-10 VMs of 1 GB with KVM (to stage 3); the cloud drill runs everything at once on throwaway
-servers for a few hours.
+Machines: a VM that serves stage 0's twelve disks takes 2.5 GB (azctl's default for it; a heal
+under load needs about 2 GiB). The 8 GB Mac runs stage 0 (one VM); the 16 GB Linux PC runs stage
+0 and stage 1' (three VMs and a spare) with KVM; stages 2 and 3 are the cloud drill's, which runs
+everything at once on throwaway servers for a few hours.
 
 **Last runs** (2026-10-17, one VM at stage 0 with 12 disks): `pull` passes (the liveness probe fails the
 disk within 1-13 s, no crash, every PG back at 6 of 6, a 25-minute soak with no failed operation);
 `throttle` passes (the node stays healthy, repair goes on); `plug` fails (the returning disk is not taken
 back: init keeps the shut-down mount); `errors` found false drain advice, fixed since, not rerun.
-Not run: `dying`, `oom`; `net.sh` (it needs root on the Mac); `growth.sh`, `dc-loss.sh` and `drain.sh`
-(they need `azctl dev add-server`, which does not exist yet, and read status fields the node does not
-report: `repair.bytes_moved`, `disks[].shards`); `cloud.sh`. A drill VM needs 2.5 GB of memory.
+Not run: `dying`, `oom`; `net.sh` (it needs root on the Mac); `growth.sh`, `dc-loss.sh` and `drain.sh`;
+`cloud.sh`. A drill VM that serves stage 0 needs 2.5 GB of memory.
 
 ## 5. Soak: `azctl test soak`
 
