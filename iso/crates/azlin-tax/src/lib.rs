@@ -38,6 +38,10 @@ pub mod tedb;
 pub mod threshold;
 pub mod yearend;
 
+#[cfg(test)]
+#[path = "tests/fx_tests.rs"]
+mod fx_tests;
+
 pub use country::Country;
 pub use day::{Day, Month, Period, Quarter};
 pub use money::Cents;
