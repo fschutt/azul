@@ -145,6 +145,12 @@ fn serve(mut stream: TcpStream, core: &Mutex<Core>) {
             r
         }
     };
+    if response.hang_secs > 0 {
+        // the connection stays open and silent, outside the core's lock
+        std::thread::sleep(Duration::from_secs(response.hang_secs));
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    }
     let _ = write_response(&mut stream, &response);
     let _ = stream.shutdown(Shutdown::Both);
 }

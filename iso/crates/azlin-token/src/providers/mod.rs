@@ -116,6 +116,24 @@ pub struct Secrets {
     /// A second API key some providers send with every request (dLocal's `X-Trans-Key`,
     /// `PROVIDER_<ID>_TRANS_KEY`); secret.
     pub trans_key: Option<String>,
+    /// How long one call to the provider may take (`PROVIDER_<ID>_TIMEOUT_SECS`); none:
+    /// [`DEFAULT_TIMEOUT_SECS`]. A provider that does not answer must not hold the app's checkout
+    /// (or the Worker's request) for the transport's own minutes.
+    pub timeout_secs: Option<u64>,
+}
+
+/// How long a call to a payment provider may take unless its setting says otherwise: their
+/// answers come within seconds; one that has not answered in this time is given up as not
+/// reached (the app offers another way to pay, the webhook or the reconcile completes it later).
+pub const DEFAULT_TIMEOUT_SECS: u64 = 20;
+/// The longest timeout a setting may ask for.
+pub const MAX_TIMEOUT_SECS: u64 = 120;
+
+impl Secrets {
+    /// The time one call to this provider may take.
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS))
+    }
 }
 
 impl std::fmt::Debug for Secrets {
@@ -193,6 +211,15 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             .unwrap_or_default();
         let login = set(&name("LOGIN"));
         let trans_key = set(&name("TRANS_KEY"));
+        let timeout_secs = match set(&name("TIMEOUT_SECS")) {
+            Some(v) => Some(
+                v.parse::<u64>()
+                    .ok()
+                    .filter(|s| (1..=MAX_TIMEOUT_SECS).contains(s))
+                    .ok_or_else(|| format!("{}: whole seconds from 1 to {MAX_TIMEOUT_SECS}", name("TIMEOUT_SECS")))?,
+            ),
+            None => None,
+        };
         out.push(Secrets {
             id,
             mode,
@@ -205,6 +232,7 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             methods,
             login,
             trans_key,
+            timeout_secs,
         });
     }
     Ok(out)
@@ -1372,6 +1400,8 @@ pub(crate) struct Call {
     pub body: Option<Vec<u8>>,
     pub content_type: Option<&'static str>,
     pub headers: Vec<(&'static str, String)>,
+    /// The provider's own limit ([`Secrets::timeout`]).
+    pub timeout: std::time::Duration,
 }
 
 /// Sends `c` with `secret` as the bearer token and reads the JSON answer: a 2xx is the body, a
@@ -1393,6 +1423,7 @@ pub(crate) async fn call(
         accept: Some("application/json"),
         bearer: Some(secret),
         headers,
+        timeout: Some(c.timeout),
     };
     let reply = http.send(req).await.map_err(|e| {
         let short: String = e.chars().take(200).collect();

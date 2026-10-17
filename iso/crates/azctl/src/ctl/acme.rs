@@ -55,6 +55,10 @@ impl AcmeHttp for LiveHttp {
             if let Some(b) = req.body {
                 r = r.body(b);
             }
+            // a payment provider's own limit, for the whole exchange including the body
+            if let Some(t) = req.timeout {
+                r = r.timeout(t);
+            }
             let mut resp = r.send().await.map_err(|e| format!("{e:#}"))?;
             let status = resp.status().as_u16();
             let headers = resp
@@ -396,6 +400,61 @@ mod tests {
             "*.s3-trial.azlin.io".to_string(),
             "s3-trial.azlin.io".to_string(),
         ]
+    }
+
+    #[tokio::test]
+    async fn a_payment_provider_that_never_answers_is_given_up_after_its_own_timeout() {
+        use azlin_token::providers::{stripe::Stripe, AdapterError, Mode, ProviderAdapter, Secrets, SessionRequest, SurfaceKind};
+        // a provider that takes the connection and never says a word
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for c in listener.incoming().flatten().take(4) {
+                held.push(c);
+            }
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        });
+        let keys = Secrets {
+            id: "stripe".into(),
+            mode: Mode::Test,
+            secret_key: "sk_test_secret".into(),
+            webhook_secrets: vec!["whsec_test".into()],
+            public: Some("pk_test_public".into()),
+            api_base: Some(api.clone()),
+            fields_page: None,
+            test_clocks: false,
+            methods: vec![],
+            login: None,
+            trans_key: None,
+            timeout_secs: Some(1),
+        };
+        let req = SessionRequest {
+            provider_ref: "pr_hangs",
+            method: "card",
+            provider_type: "card",
+            convert: false,
+            surface: SurfaceKind::Page,
+            amount_cents: 5999,
+            currency: "EUR",
+            description: "Azlin Storage 1TB, 12 months",
+            recurring: false,
+            free_days: 0,
+            success_url: "http://127.0.0.1:8081/return/ok",
+            cancel_url: "http://127.0.0.1:8081/return/cancel",
+            expires_at: 3600,
+            locale: None,
+            now: 0,
+            country: "DE",
+            payer: None,
+        };
+        let http = LiveHttp(crate::ctl::testing::http_client());
+        let started = std::time::Instant::now();
+        let r = Stripe::new("stripe", &api, None).create_session(&http, &keys, &req).await;
+        let took = started.elapsed();
+        assert!(matches!(r, Err(AdapterError::Transport(_))), "{r:?}");
+        assert!(took < std::time::Duration::from_secs(5), "given up after {took:?}, not its 1 s");
+        assert!(took >= std::time::Duration::from_millis(900), "not before its 1 s: {took:?}");
     }
 
     #[tokio::test]

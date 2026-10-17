@@ -28,6 +28,7 @@ fn stripe_keys(fields_page: bool) -> Secrets {
         test_clocks: false,
         login: None,
         trans_key: None,
+        timeout_secs: None,
         methods: vec![],
     }
 }
@@ -44,6 +45,7 @@ fn gocardless_keys() -> Secrets {
         test_clocks: false,
         login: None,
         trans_key: None,
+        timeout_secs: None,
         methods: vec![],
     }
 }

@@ -177,6 +177,7 @@ impl Ebanx {
             accept: Some("application/json"),
             bearer: None,
             headers: vec![("User-Agent", USER_AGENT.to_string())],
+            timeout: Some(s.timeout()),
         };
         let reply = http.send(req).await.map_err(|e| AdapterError::Transport(e.chars().take(200).collect()))?;
         let v: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);

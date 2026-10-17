@@ -1321,3 +1321,16 @@ fn the_new_shapes_tell_a_backend_their_test_keys() {
     assert_eq!(Kind::parse("ebanx"), Some(Kind::Ebanx));
     assert_eq!(Kind::parse("fake-dlocal"), Some(Kind::DLocal));
 }
+
+#[test]
+fn the_hang_switch_leaves_the_next_api_call_unanswered_once() {
+    let mut c = core();
+    let r = call(&mut c, "POST", "/_dev/hang", &[], br#"{"prefix": "/stripe/v1/", "secs": 7}"#, T);
+    assert_eq!(r.status, 200);
+    let page = call(&mut c, "GET", "/health", &[], b"", T);
+    assert_eq!(page.hang_secs, 0, "another path answers");
+    let hung = call(&mut c, "POST", "/stripe/v1/checkout/sessions", &[], b"", T);
+    assert_eq!(hung.hang_secs, 7, "the next API call hangs");
+    let next = call(&mut c, "POST", "/stripe/v1/checkout/sessions", &[], b"", T);
+    assert_eq!(next.hang_secs, 0, "once");
+}

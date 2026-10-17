@@ -62,6 +62,7 @@ fn keys() -> Vec<Secrets> {
             test_clocks: false,
             login: None,
             trans_key: None,
+            timeout_secs: None,
             methods: vec![],
         },
         Secrets {
@@ -75,6 +76,7 @@ fn keys() -> Vec<Secrets> {
             test_clocks: false,
             login: None,
             trans_key: None,
+            timeout_secs: None,
             methods: vec![],
         },
     ]

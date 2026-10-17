@@ -128,6 +128,7 @@ fn stripe_keys() -> Secrets {
         test_clocks: false,
         login: None,
         trans_key: None,
+        timeout_secs: None,
         methods: vec![],
     }
 }
@@ -145,6 +146,7 @@ fn gc_keys() -> Secrets {
         test_clocks: false,
         login: None,
         trans_key: None,
+        timeout_secs: None,
         methods: vec![],
     }
 }
@@ -593,6 +595,7 @@ fn dlocal_keys() -> Secrets {
         test_clocks: false,
         login: Some(k.login),
         trans_key: Some(k.trans_key),
+        timeout_secs: None,
         methods: vec!["pix".into(), "boleto".into()],
     }
 }
@@ -610,6 +613,7 @@ fn ebanx_keys() -> Secrets {
         test_clocks: false,
         login: None,
         trans_key: None,
+        timeout_secs: None,
         methods: vec!["pix".into(), "boleto".into()],
     }
 }

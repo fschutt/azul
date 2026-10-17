@@ -416,6 +416,7 @@ impl Stripe {
             body,
             content_type,
             headers,
+            timeout: s.timeout(),
         };
         call(http, &s.secret_key, c, code_of).await.map(|(_, v)| v)
     }

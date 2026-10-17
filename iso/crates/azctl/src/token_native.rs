@@ -216,7 +216,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
             }
             flag @ ("--provider-secret" | "--provider-webhook-secret" | "--provider-public"
             | "--provider-api" | "--provider-fields-page" | "--provider-methods" | "--provider-login"
-            | "--provider-trans-key") => {
+            | "--provider-trans-key" | "--provider-timeout") => {
                 let v = next()?;
                 let (id, value) = v
                     .split_once('=')
@@ -231,6 +231,8 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                     // dLocal signs with its login and sends a second key with every request
                     "--provider-login" => ("LOGIN", false),
                     "--provider-trans-key" => ("TRANS_KEY", true),
+                    // seconds one call to the provider may take (default 20)
+                    "--provider-timeout" => ("TIMEOUT_SECS", false),
                     _ => ("FIELDS_PAGE", false),
                 };
                 // a secret may be a file, as the other secret switches take it

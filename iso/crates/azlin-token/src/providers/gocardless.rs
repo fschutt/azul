@@ -215,6 +215,7 @@ impl GoCardless {
             body,
             content_type,
             headers,
+            timeout: s.timeout(),
         };
         call(http, &s.secret_key, c, code_of).await.map(|(_, v)| v)
     }
@@ -266,6 +267,7 @@ impl GoCardless {
                 ("GoCardless-Version", VERSION.to_string()),
                 ("Idempotency-Key", r.to_string()),
             ],
+            timeout: s.timeout(),
         };
         // a 409 conflict names the Billing Request the first attempt made: read that one
         match call(http, &s.secret_key, c, keep_body).await {
