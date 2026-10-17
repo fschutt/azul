@@ -76,6 +76,15 @@ pub fn probe_labels(
     out
 }
 
+/// The data labels the disks carry now, mounted or not: a new disk's label must be none of them.
+pub fn probe_data_labels() -> Vec<String> {
+    probe_labels(&block_devices(), xfs_label, PROBE_LIMIT)
+        .into_iter()
+        .map(|(_, label)| label)
+        .filter(|l| parse::valid_data_label(l))
+        .collect()
+}
+
 /// How long one superblock read may take.
 const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long one XFS mount (log recovery included) may take.
@@ -199,7 +208,11 @@ pub fn mount_data(uid: u32) -> Vec<String> {
 /// after the request in `/run/azlin/disks`. `rescan` mounts disks that appeared since boot.
 /// `umount-<label>` unmounts a disk whose data s3d has moved away, so it can be pulled. Returns the
 /// new mount points.
-pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
+pub fn handle_requests(
+    uid: u32,
+    mounts: &mut Vec<String>,
+    formats: &mut super::format::Formats,
+) -> Vec<String> {
     let dir = std::path::Path::new(crate::s3d::disks::REQUEST_DIR);
     let Ok(rd) = std::fs::read_dir(dir) else {
         return vec![];
@@ -212,6 +225,13 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
         if crate::s3d::health::is_health_request(&name) {
             continue;
         }
+        // a format request holds the label the disk is to get, read before the file goes; one
+        // that cannot be read reads as empty, and the format is refused for it
+        let content = if name.starts_with("format-") {
+            crate::util::safe_fs::read_regular_string(&e.path(), 64).unwrap_or_default()
+        } else {
+            String::new()
+        };
         if let Err(err) = std::fs::remove_file(e.path()) {
             initwarn!("{}: {err}; not acted on", e.path().display());
             continue;
@@ -221,6 +241,10 @@ pub fn handle_requests(uid: u32, mounts: &mut Vec<String>) -> Vec<String> {
             initlog!("rescan: {} new disk(s)", new.len());
             mounts.extend(new.iter().cloned());
             added.extend(new);
+            super::format::publish_blank();
+            continue;
+        }
+        if formats.request(&name, &content) {
             continue;
         }
         if let Some(label) = name.strip_prefix("umount-") {

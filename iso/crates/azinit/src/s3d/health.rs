@@ -35,6 +35,44 @@ pub const FAKE_FILE: &str = "fake-health.json";
 /// A reading older than this means init's reader is stuck (a disk that hangs in the kernel).
 pub const STALE_SECS: i64 = 30 * 60;
 
+/// init's list of the whole disks it found blank (no file system, no partition table: a head of
+/// zeros), in [`HEALTH_DIR`]: new disks the operator may have formatted.
+pub const BLANK_FILE: &str = "blank-disks.json";
+
+/// [`BLANK_FILE`]'s content.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlankList {
+    /// When init looked, unix seconds.
+    pub at: i64,
+    /// Kernel names of the blank whole disks (`sdm`).
+    pub disks: Vec<String>,
+}
+
+/// How init's format of a blank disk ended, as [`format_answer_path`] holds it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FormatAnswer {
+    pub disk: String,
+    pub label: String,
+    /// Formatted and mounted at `/data/<label>`.
+    pub ok: bool,
+    /// Why not, when not.
+    pub error: Option<String>,
+    pub at: i64,
+}
+
+/// The label a new data disk gets: the lowest `azlin-data<N>` (N up to 99) no disk in `used`
+/// has; none when all are taken.
+pub fn next_data_label(used: &[String]) -> Option<String> {
+    (0..100u32)
+        .map(|n| format!("azlin-data{n}"))
+        .find(|l| !used.iter().any(|u| u == l))
+}
+
+/// Where init answers s3d's request to format `disk`.
+pub fn format_answer_path(disk: &str) -> PathBuf {
+    Path::new(HEALTH_DIR).join(format!("format-{disk}.json"))
+}
+
 /// What s3d asks init to do with one data disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HealthRequest {
@@ -116,6 +154,11 @@ static VIRTUAL_DISKS: AtomicBool = AtomicBool::new(false);
 /// Says, once at start, whether the data disks are virtual ([`VIRTUAL_DISKS`]).
 pub fn set_virtual_disks(on: bool) {
     VIRTUAL_DISKS.store(on, Ordering::Relaxed);
+}
+
+/// Whether the data disks are a hypervisor's virtual disks ([`VIRTUAL_DISKS`]).
+pub fn virtual_disks() -> bool {
+    VIRTUAL_DISKS.load(Ordering::Relaxed)
 }
 
 impl HealthFiles {

@@ -29,6 +29,7 @@
 pub mod config;
 pub mod disks;
 pub mod firewall;
+pub mod format;
 pub mod health;
 pub mod liveness;
 pub mod log;
@@ -503,6 +504,9 @@ pub fn main(args: &[String]) {
     status::set_phase(status::TIME);
 
     disks::mount_data(supervisor::S3D_UID);
+    // what s3d may offer the operator to format: disks that arrived without a file system
+    format::publish_blank();
+    let mut formats = format::Formats::default();
     // Every data disk that is mounted now, including those an earlier run of init mounted.
     let mut data_dirs = std::fs::read_to_string("/proc/self/mounts")
         .map(|m| parse::data_mounts(&m))
@@ -601,16 +605,25 @@ pub fn main(args: &[String]) {
                 config::answer_node_toml_changes(cfg.source);
                 // The firewall's peers from s3d, and retries of the firewall and the VLAN.
                 extras.tick();
-                let new_disks = disks::handle_requests(supervisor::S3D_UID, &mut data_dirs);
-                if !new_disks.is_empty() {
-                    if let Some(s) = s3d.as_mut() {
-                        s.set_data_dirs(&data_dirs);
-                    }
-                }
+                let mut new_disks =
+                    disks::handle_requests(supervisor::S3D_UID, &mut data_dirs, &mut formats);
+                formats.tick();
                 // Every exited child is reaped here: ours, and the orphans the kernel gives init.
                 for (pid, status) in sys::reap() {
                     for s in [s3d.as_mut(), logship.as_mut()].into_iter().flatten() {
                         s.on_child_exit(pid, status);
+                    }
+                    let formatted = formats.on_child_exit(
+                        pid,
+                        status.exit_status() == Some(0),
+                        supervisor::S3D_UID,
+                    );
+                    data_dirs.extend(formatted.iter().cloned());
+                    new_disks.extend(formatted);
+                }
+                if !new_disks.is_empty() {
+                    if let Some(s) = s3d.as_mut() {
+                        s.set_data_dirs(&data_dirs);
                     }
                 }
                 if let Some(s) = s3d.as_mut() {

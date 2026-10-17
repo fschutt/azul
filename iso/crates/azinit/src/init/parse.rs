@@ -323,6 +323,46 @@ pub fn valid_data_label(label: &str) -> bool {
     })
 }
 
+/// Bytes of a disk's start [`is_blank`] looks at: past every partition table's and file system's
+/// first signature (GPT's backup aside, which a zeroed start makes harmless).
+pub const BLANK_HEAD: usize = 64 * 1024;
+
+/// Whether a disk whose first [`BLANK_HEAD`] bytes are `head` is blank: all zero. A new disk
+/// reads that way; a disk with a partition table, a file system or anybody's leftover data does
+/// not, and init formats only blank disks. A shorter head is not enough to tell.
+pub fn is_blank(head: &[u8]) -> bool {
+    head.len() >= BLANK_HEAD && head.iter().take(BLANK_HEAD).all(|b| *b == 0)
+}
+
+/// The label a new data disk gets (s3d picks it for its format request, init checks it).
+pub use crate::s3d::health::next_data_label;
+
+/// A whole disk's kernel name: `sd<letters>`, `vd<letters>` or `nvme<n>n<n>`; never a partition
+/// (`sda1`, `nvme0n1p1`) or a path.
+pub fn whole_disk_name(name: &str) -> bool {
+    let letters = |rest: &str| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase());
+    if let Some(rest) = name.strip_prefix("sd").or_else(|| name.strip_prefix("vd")) {
+        return letters(rest);
+    }
+    let Some(rest) = name.strip_prefix("nvme") else {
+        return false;
+    };
+    let Some((ctrl, ns)) = rest.split_once('n') else {
+        return false;
+    };
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    digits(ctrl) && digits(ns)
+}
+
+/// s3d's request to format a blank disk: the file `format-<disk>` holding the data label the disk
+/// is to get. `(disk, label)` when both are what init acts on: a whole disk's kernel name and a
+/// label [`valid_data_label`] takes.
+pub fn format_request(name: &str, content: &str) -> Option<(String, String)> {
+    let dev = name.strip_prefix("format-")?;
+    let label = content.trim();
+    (whole_disk_name(dev) && valid_data_label(label)).then(|| (dev.to_string(), label.to_string()))
+}
+
 /// Whether `/proc/self/mounts` (`mounts`) lists a mount at `target` (of type `fstype`, if given).
 pub fn mounts_lists(mounts: &str, target: &str, fstype: Option<&str>) -> bool {
     mounts.lines().any(|l| {
@@ -870,7 +910,11 @@ mod tests {
             format_request("format-nvme1n1", "azlin-data3"),
             Some(("nvme1n1".to_string(), "azlin-data3".to_string()))
         );
-        assert_eq!(format_request("format-sdm1", "azlin-data3"), None, "a partition");
+        assert_eq!(
+            format_request("format-sdm1", "azlin-data3"),
+            None,
+            "a partition"
+        );
         assert_eq!(format_request("format-../sda", "azlin-data3"), None);
         assert_eq!(format_request("format-sdm", "rootfs"), None);
         assert_eq!(format_request("umount-azlin-data3", "azlin-data3"), None);
