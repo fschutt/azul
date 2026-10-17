@@ -162,9 +162,13 @@ azctl block secret-rotate --block b1                   # monthly: the next epoch
 
 ## The first server (stage 0)
 
-Designed and run end to end on the local stack only. It needs a kernel for the server's hardware first:
-the stage-0 server (a Dell T640 at Rack Rental) has no kernel target yet ([NEXT.md](../NEXT.md)), and
-Rack Rental's answers to the questions in monetization5 §0.3 item 7.
+Designed and run end to end on the local stack only. The stage-0 server (a Dell T640 at Rack Rental) boots
+the `t640` target: `azctl build --kernels --images --target t640` (in the pinned container) gives
+`iso/out/t640.iso`, which iDRAC mounts as virtual media (UEFI); `node.toml` goes on a second virtual
+medium, a small FAT image labelled `AZLINESP`, attached as a USB disk. Its console is iDRAC's virtual
+console and its serial-over-LAN (COM2). Its driver list is from Dell's documentation until the first
+boot's probe narrows it (`kernel/probes/`); Rack Rental's answers to the questions in monetization5 §0.3
+item 7 are still open.
 
 1. **Accounts and secrets** (once; `--env trial` on every command, or `azctl config set env trial`):
    - Turso: a database `azlin-trial` in a group of its own; a token for `azctl` (`turso db tokens

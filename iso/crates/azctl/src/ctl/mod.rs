@@ -2600,7 +2600,7 @@ pub enum DevCmd {
         /// The last node reports this release (canary routing, D53).
         #[arg(long)]
         canary_release: Option<String>,
-        /// VM mode: the kernel target (cloud-x86, sx65, qemu-arm64).
+        /// VM mode: the kernel target (cloud-x86, sx65, t640, qemu-arm64).
         #[arg(long)]
         target: Option<String>,
         /// The plan: what starts on which ports (nothing starts).
@@ -2837,7 +2837,7 @@ pub enum TestCmd {
     },
     /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
     Kernel {
-        /// cloud-x86, sx65, qemu-arm64 or all (default: every kernel present in out/).
+        /// cloud-x86, sx65, t640, qemu-arm64 or all (default: every kernel present in out/).
         #[arg(long)]
         target: Vec<String>,
         #[arg(long)]
@@ -4262,7 +4262,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 return Ok(code);
             }
             TestCmd::Kernel { target, keep } => {
-                let all = ["cloud-x86", "sx65", "qemu-arm64"];
+                let all: Vec<&str> = vm::Target::ALL.iter().map(|t| t.name()).collect();
                 let wanted: Vec<String> = if target.is_empty() || target.iter().any(|t| t == "all")
                 {
                     all.iter()

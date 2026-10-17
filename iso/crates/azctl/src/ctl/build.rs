@@ -575,11 +575,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
 /// The arch of the `azinit` an image target (`image/build.sh --target=`) embeds, so that
 /// `--image-binaries --kernels --target qemu-arm64` builds the binary the kernel needs.
 fn image_target_arch(target: &str) -> Option<&'static str> {
-    match target {
-        "qemu-arm64" => Some("aarch64"),
-        "cloud-x86" | "sx65" => Some("x86_64"),
-        _ => None,
-    }
+    super::vm::Target::parse(target).ok().map(|t| t.arch())
 }
 
 fn host_suffix() -> &'static str {
@@ -736,9 +732,9 @@ pub fn write_sums(out: &Path, iso: &Path, sde: i64) -> anyhow::Result<()> {
 }
 
 fn target_of(file: &str) -> String {
-    for t in ["qemu-arm64", "cloud-x86", "sx65"] {
-        if file.starts_with(t) {
-            return t.into();
+    for t in super::vm::Target::ALL {
+        if file.starts_with(t.name()) {
+            return t.name().into();
         }
     }
     if file.contains("aarch64") {

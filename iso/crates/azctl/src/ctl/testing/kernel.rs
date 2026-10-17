@@ -23,18 +23,24 @@ fn expect(cond: bool, msg: String) -> Result<String, String> {
 }
 
 /// The options of the target's kernel as build.sh merges its fragments: the common one, then the
-/// target's. Not merged yet: every line of both, in order.
+/// target's, where a later value of an option replaces an earlier one (as Kconfig takes them).
+/// In the order each option first appears.
 pub fn merged_options(common: &str, target: &str) -> Vec<(String, String)> {
-    common
-        .lines()
-        .chain(target.lines())
-        .filter_map(|l| {
-            let l = l.trim();
-            let (k, v) = l.split_once('=')?;
-            l.starts_with("CONFIG_")
-                .then(|| (k.to_string(), v.to_string()))
-        })
-        .collect()
+    let mut out: Vec<(String, String)> = Vec::new();
+    for line in common.lines().chain(target.lines()) {
+        let line = line.trim();
+        if !line.starts_with("CONFIG_") {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        match out.iter_mut().find(|(k, _)| k == key) {
+            Some(slot) => slot.1 = val.to_string(),
+            None => out.push((key.to_string(), val.to_string())),
+        }
+    }
+    out
 }
 
 /// Every `CONFIG_X=y` of the fragments must be in the built config (`out/<target>.config`).
@@ -51,30 +57,24 @@ pub fn check_config(target: &Target) -> Result<String, String> {
             target.name()
         )
     })?;
+    let read = |frag: &str| {
+        std::fs::read_to_string(iso.join("kernel").join(frag)).map_err(|e| format!("{frag}: {e}"))
+    };
+    let common = read("common.config")?;
+    let own = read(&format!("{}.config", target.name()))?;
     let mut missing = Vec::new();
     let mut checked = 0;
-    for frag in ["common.config", &format!("{}.config", target.name())] {
-        let text = std::fs::read_to_string(iso.join("kernel").join(frag))
-            .map_err(|e| format!("{frag}: {e}"))?;
-        for line in text.lines() {
-            let line = line.trim();
-            if !line.starts_with("CONFIG_") {
-                continue;
+    for (key, val) in merged_options(&common, &own) {
+        checked += 1;
+        if val == "n" {
+            if built
+                .lines()
+                .any(|l| l == format!("{key}=y") || l == format!("{key}=m"))
+            {
+                missing.push(format!("{key}={val} (built =y)"));
             }
-            let Some((key, val)) = line.split_once('=') else {
-                continue;
-            };
-            checked += 1;
-            if val == "n" {
-                if built
-                    .lines()
-                    .any(|l| l == format!("{key}=y") || l == format!("{key}=m"))
-                {
-                    missing.push(format!("{line} (built =y)"));
-                }
-            } else if !built.lines().any(|l| l.starts_with(&format!("{key}="))) {
-                missing.push(line.to_string());
-            }
+        } else if !built.lines().any(|l| l.starts_with(&format!("{key}="))) {
+            missing.push(format!("{key}={val}"));
         }
     }
     expect(

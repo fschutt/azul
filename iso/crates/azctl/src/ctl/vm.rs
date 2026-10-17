@@ -15,30 +15,44 @@ pub const SLIRP_HOST: &str = "10.0.2.2";
 pub enum Target {
     CloudX86,
     Sx65,
+    /// A Dell PowerEdge T640 (Rack Rental's stage 0 server), or a generic x86_64 server of its
+    /// kind: Intel Xeon, an LSI HBA or a PERC in HBA mode, Broadcom or Intel 10 Gbit, iDRAC.
+    T640,
     QemuArm64,
 }
 
 impl Target {
-    /// Every image target. Not complete yet.
-    pub const ALL: [Target; 3] = [Target::QemuArm64, Target::CloudX86, Target::Sx65];
+    /// Every image target, in build order: every list of targets (the build, the CVE check's
+    /// compiled files, `test kernel`) is this one.
+    pub const ALL: [Target; 4] = [
+        Target::QemuArm64,
+        Target::CloudX86,
+        Target::Sx65,
+        Target::T640,
+    ];
 
-    /// The arch of the `azinit` the target's kernel embeds. Not built yet.
+    /// The arch of the `azinit` the target's kernel embeds.
     pub fn arch(&self) -> &'static str {
-        "x86_64"
+        match self {
+            Target::QemuArm64 => "aarch64",
+            Target::CloudX86 | Target::Sx65 | Target::T640 => "x86_64",
+        }
     }
 
     pub fn parse(s: &str) -> anyhow::Result<Target> {
-        Ok(match s {
-            "cloud-x86" => Target::CloudX86,
-            "sx65" => Target::Sx65,
-            "qemu-arm64" => Target::QemuArm64,
-            other => anyhow::bail!("unknown target {other} (cloud-x86, sx65, qemu-arm64)"),
-        })
+        Target::ALL
+            .into_iter()
+            .find(|t| t.name() == s)
+            .ok_or_else(|| {
+                let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
+                anyhow::anyhow!("unknown target {s} ({})", names.join(", "))
+            })
     }
     pub fn name(&self) -> &'static str {
         match self {
             Target::CloudX86 => "cloud-x86",
             Target::Sx65 => "sx65",
+            Target::T640 => "t640",
             Target::QemuArm64 => "qemu-arm64",
         }
     }
@@ -53,9 +67,8 @@ impl Target {
     pub fn kernel(&self) -> anyhow::Result<PathBuf> {
         let out = out_dir()?;
         let p = match self {
-            Target::CloudX86 => out.join("cloud-x86.bzImage"),
-            Target::Sx65 => out.join("sx65.bzImage"),
             Target::QemuArm64 => out.join("qemu-arm64.Image"),
+            other => out.join(format!("{}.bzImage", other.name())),
         };
         anyhow::ensure!(
             p.exists(),
@@ -70,6 +83,9 @@ impl Target {
             Target::QemuArm64 => "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64 azlin.slot=a",
             Target::CloudX86 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86 azlin.slot=a",
             Target::Sx65 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off azlin.target=sx65 azlin.slot=a",
+            // iDRAC's virtual console (VGA) and its serial-over-LAN on COM2, which is last: the
+            // last console= is /dev/console, where init writes
+            Target::T640 => "console=tty0 panic=10 loglevel=5 init=/init azlin.target=t640 console=ttyS1,115200 azlin.slot=a",
         }
     }
     pub fn qemu(&self) -> &'static str {
@@ -82,8 +98,7 @@ impl Target {
 
 /// `kvm` on Linux with /dev/kvm, `hvf` on macOS for the native target, else `tcg`.
 pub fn accel(t: &Target) -> &'static str {
-    let native =
-        *t == Target::native() || (*t == Target::Sx65 && std::env::consts::ARCH == "x86_64");
+    let native = *t == Target::native() || t.arch() == std::env::consts::ARCH;
     if cfg!(target_os = "linux") && native && Path::new("/dev/kvm").exists() {
         "kvm"
     } else if cfg!(target_os = "macos") && native {
