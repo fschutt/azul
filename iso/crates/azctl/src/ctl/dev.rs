@@ -293,6 +293,17 @@ pub fn start_dav(port: u16, admin: u16) -> anyhow::Result<String> {
     Ok(format!("http://127.0.0.1:{port}/"))
 }
 
+/// `url` as a node sees it: a VM reaches the host's services at the slirp address (its own
+/// loopback is the guest's), a process node at the host's loopback as given.
+pub fn guest_url(url: &str, vm: bool) -> String {
+    if vm {
+        url.replace("127.0.0.1", super::vm::SLIRP_HOST)
+            .replace("localhost", super::vm::SLIRP_HOST)
+    } else {
+        url.to_string()
+    }
+}
+
 /// The dev environment's release signing key (created on first use), as the nodes' trusted key.
 fn dev_release_pubkeys() -> Vec<String> {
     super::release::dev_key()
@@ -707,7 +718,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     }
     if stage0 {
         if let Some(nd) = nodes.first() {
-            offsite_for_dev(nd)?;
+            offsite_for_dev(nd, vm_target.is_some())?;
         }
     }
     for nd in &nodes {
@@ -838,18 +849,31 @@ pub fn block_layout(opts: &UpOpts) -> anyhow::Result<(u32, u32, u32, bool)> {
     Ok((k, m, n, false))
 }
 
-/// The dev off-site target: `AZLIN_DEV_DAV` (local/mockdav.py, `http://127.0.0.1:8797/`) goes into
-/// the stage-0 node's `[offsite]`, so the copier runs locally too.
-fn offsite_for_dev(nd: &DevNode) -> anyhow::Result<()> {
-    let Some(url) = std::env::var(DEV_DAV_ENV)
+/// The stage 0 node's off-site target: `AZLIN_DEV_DAV` when set, else the WebDAV stand-in
+/// started here (`local/mockdav.py` on 8797, its fault admin on 8798), so every stage 0
+/// environment keeps an off-site copy as the first server does. Written into the node's
+/// node.toml as the node reaches it (a VM at the slirp address). Without the stand-in the node
+/// keeps no copy, and `azctl check` says so.
+fn offsite_for_dev(nd: &DevNode, vm: bool) -> anyhow::Result<()> {
+    let set = std::env::var(DEV_DAV_ENV)
         .ok()
-        .filter(|u| !u.trim().is_empty())
-    else {
-        return Ok(());
+        .filter(|u| !u.trim().is_empty());
+    let url = match set {
+        Some(url) => url,
+        None => match start_dav(8797, 8798) {
+            Ok(url) => {
+                std::env::set_var(DEV_DAV_ENV, &url);
+                url
+            }
+            Err(e) => {
+                say!("no off-site target for {} ({e}): it keeps no copy", nd.name);
+                return Ok(());
+            }
+        },
     };
     let path = Path::new(&nd.dir).join("node.toml");
     let mut toml = azlin_proto::node_toml::NodeToml::parse(&std::fs::read_to_string(&path)?)?;
-    toml.offsite.url = Some(url);
+    toml.offsite.url = Some(guest_url(&url, vm));
     std::fs::write(&path, toml.to_toml())?;
     Ok(())
 }
@@ -1025,7 +1049,7 @@ pub async fn register_node(
     let (cluster_addr, ctl_url, node_ports, node_dirs) = if spec.vm {
         (
             format!("{}:{advertised_cluster}", super::vm::SLIRP_HOST),
-            control_url().replace("127.0.0.1", super::vm::SLIRP_HOST),
+            guest_url(&control_url(), true),
             Ports::default(),
             vec![],
         )
@@ -1075,14 +1099,7 @@ pub async fn register_node(
     // a local relay (as the host sees it): the nodes register there and stay out of n0's DNS;
     // VMs reach the host's loopback at the slirp address
     if let Some(relay) = spec.iroh_relay.clone().filter(|s| !s.is_empty()) {
-        let relay = if spec.vm {
-            relay
-                .replace("127.0.0.1", super::vm::SLIRP_HOST)
-                .replace("localhost", super::vm::SLIRP_HOST)
-        } else {
-            relay
-        };
-        toml.iroh.relays = vec![relay];
+        toml.iroh.relays = vec![guest_url(&relay, spec.vm)];
         toml.iroh.address_lookup = Some("none".into());
     }
     // Host processes share one host, so a fixed iroh port would let only the first node bind it;
@@ -1992,7 +2009,10 @@ mod tests {
             guest_url("http://localhost:3340", true),
             format!("http://{}:3340", super::super::vm::SLIRP_HOST)
         );
-        assert_eq!(guest_url("http://127.0.0.1:8797/", false), "http://127.0.0.1:8797/");
+        assert_eq!(
+            guest_url("http://127.0.0.1:8797/", false),
+            "http://127.0.0.1:8797/"
+        );
     }
 
     /// The local environment has a secrets repo of its own: a git repo in its state dir whose

@@ -7173,15 +7173,11 @@ struct ChaosOpts {
     keep: bool,
 }
 
-/// What a stack the v1 tests start gets, as stage 0 runs: the metadata group on an SSD of its own
-/// and the off-site copy to the WebDAV stand-in, whose faults the off-site scenarios set on
-/// 127.0.0.1:8798. Set before `dev up`, which writes them into the nodes' node.toml.
+/// What a stack the v1 tests start gets, as stage 0 runs: the metadata group on an SSD of its own.
+/// `dev up` gives a stage 0 node its off-site target itself (the WebDAV stand-in, whose faults
+/// the off-site scenarios set on 127.0.0.1:8798).
 fn stage0_env() {
     std::env::set_var(dev::DEV_META_SSD_ENV, "1");
-    match dev::start_dav(8797, 8798) {
-        Ok(url) => std::env::set_var(dev::DEV_DAV_ENV, url),
-        Err(e) => say!("no off-site target ({e}): the off-site scenarios stay pending"),
-    }
 }
 
 async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
