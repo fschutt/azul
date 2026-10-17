@@ -1408,7 +1408,7 @@ pub async fn rotate(
     let token_server = if dev {
         std::fs::write(super::dev::state_dir().join("token-master"), &both)?;
         std::env::set_var("AZLIN_SECRET_DEV_TOKEN_MASTER", &both);
-        if super::dev::restart_token()? {
+        if super::dev::restart_token().await? {
             "restarted"
         } else {
             "none (dev up --no-token)"
@@ -1620,7 +1620,7 @@ pub async fn issuer_keys(
         state["issuer_keys"] = json!(have);
         state["year"] = json!(year);
         std::fs::write(&token_json, serde_json::to_vec_pretty(&state)?)?;
-        if super::dev::restart_token()? {
+        if super::dev::restart_token().await? {
             say!("dev token server restarted with the {year} keys");
         }
     } else {

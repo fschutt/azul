@@ -1582,9 +1582,10 @@ pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
     cmd
 }
 
-/// Restarts the dev token server (it reads the token master and its issuer keys at start); `false`
+/// Restarts the dev token server (it reads the token master and its issuer keys at start) and
+/// returns once it answers again, so the next request of the caller reaches the new one; `false`
 /// when the environment runs without one (`dev up --no-token`).
-pub fn restart_token() -> anyhow::Result<bool> {
+pub async fn restart_token() -> anyhow::Result<bool> {
     let dir = state_dir();
     let dev = load_dev()?;
     if read_pid(&dir, "token").is_none() {
@@ -1592,6 +1593,12 @@ pub fn restart_token() -> anyhow::Result<bool> {
     }
     stop(&dir, "token");
     spawn_token(&dir, &dev)?;
+    let ready = format!("{}/v1/tiers", dev.token_url.trim_end_matches('/'));
+    anyhow::ensure!(
+        wait_http(&ready, Duration::from_secs(30)).await,
+        "the dev token server did not come back within 30 s; see {}",
+        dir.join("token.log").display()
+    );
     Ok(true)
 }
 
