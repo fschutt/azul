@@ -22,6 +22,10 @@ use serde::Deserialize;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+#[path = "currency_tests.rs"]
+mod currency_tests;
+
 /// The shipped registry.
 pub const DATA: &str = include_str!("../data/methods.toml");
 
