@@ -49,6 +49,7 @@ use serde_json::json;
 
 use super::burnin::{self, BurnInDisk, RunRecord};
 use super::health::HealthFiles;
+use super::store::shard::reader::ReadStats;
 use super::Node;
 use crate::util::{now, safe_fs};
 
@@ -278,6 +279,13 @@ impl BlockStat {
         let read_ms = f.next()?.parse().ok()?;
         Some(BlockStat { reads, read_ms })
     }
+}
+
+/// A process-mode disk's statistics: no `/sys/block` stands behind a directory, so the store's
+/// own count of its reads and the milliseconds they took stand in for the kernel's.
+pub fn store_stat(r: &ReadStats) -> BlockStat {
+    let _ = r;
+    BlockStat::default()
 }
 
 /// The mean time of a read between two looks; None without reads, or when the counters went

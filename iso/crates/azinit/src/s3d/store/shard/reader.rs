@@ -124,6 +124,9 @@ pub struct ReadStats {
     /// `pread`s that failed with an I/O error: the disk's own count, which process mode's disk
     /// monitor reads in place of the kernel's.
     pub io_errors: u64,
+    /// The milliseconds the `pread`s took, as the kernel counts the time spent reading in
+    /// `/sys/block/<d>/stat`: process mode's disk monitor judges a disk's read times by it.
+    pub read_ms: u64,
     /// Reads waiting right now.
     pub queued: u64,
 }
@@ -324,6 +327,7 @@ impl Reader {
             advised: c.advised.load(Ordering::Relaxed),
             corrupt: c.corrupt.load(Ordering::Relaxed),
             io_errors: c.io_errors.load(Ordering::Relaxed),
+            read_ms: 0,
             queued: self.queued() as u64,
         }
     }

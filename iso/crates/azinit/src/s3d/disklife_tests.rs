@@ -475,3 +475,21 @@ fn a_blank_disk_without_a_serial_is_confirmed_by_its_tag() {
     let unconfirmed = format_plan(&disks, &req("sdo", ""), &[], true);
     assert!(matches!(unconfirmed, Err((409, _))), "{unconfirmed:?}");
 }
+
+/// Process mode has no `/sys/block`: the store's count of a directory disk's reads and the
+/// milliseconds they took make its samples, so the latency rule judges a slow directory disk as
+/// it does a slow disk on a server.
+#[test]
+fn process_mode_s_read_times_are_the_store_s() {
+    let prev = ReadStats {
+        preads: 10,
+        read_ms: 100,
+        ..Default::default()
+    };
+    let now = ReadStats {
+        preads: 14,
+        read_ms: 1700,
+        ..Default::default()
+    };
+    assert_eq!(read_ms(store_stat(&prev), store_stat(&now)), Some(400));
+}

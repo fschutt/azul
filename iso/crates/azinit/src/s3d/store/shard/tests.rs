@@ -1283,6 +1283,30 @@ async fn a_failed_read_counts_as_an_io_error_of_its_disk() {
     assert_eq!(store.stats()[0].read.io_errors, 1);
 }
 
+/// A disk's reads count the time they took, as the kernel's statistics do on a server: process
+/// mode's disk monitor judges a disk's read times by it (the rule that drains a disk whose
+/// reads stay much slower than its siblings').
+#[tokio::test]
+async fn a_disk_s_reads_count_the_milliseconds_they_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(61);
+    put(&store, 1, c, 0, 1000).await;
+    let before = store.stats()[0].read;
+    let slow = DiskFault {
+        slow_io_ms: Some(40),
+        ..Default::default()
+    };
+    store.faults().set("azlin-data1", slow);
+    for _ in 0..3 {
+        store.get(Some(1), &skey(c, 0), None).await.unwrap();
+    }
+    let after = store.stats()[0].read;
+    let preads = after.preads - before.preads;
+    assert!(preads >= 3, "{after:?}");
+    assert!(after.read_ms - before.read_ms >= preads * 40, "{after:?}");
+}
+
 /// A failed disk's index is not read any more. On a pulled disk the file system is gone and
 /// every read of the index fails ("database disk image is malformed"), so its listings,
 /// digests, peeks, volumes and live bytes refuse it with the reason instead. The other disks
