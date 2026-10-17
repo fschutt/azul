@@ -49,11 +49,13 @@ pub fn blank_disks() -> Vec<String> {
         .collect()
 }
 
-/// Writes [`BLANK_FILE`] for s3d: what [`blank_disks`] finds now.
-pub fn publish_blank() {
+/// Writes [`BLANK_FILE`] for s3d: what [`blank_disks`] finds now, answering the rescan request
+/// `rescan` held (empty when no rescan asked for it).
+pub fn publish_blank(rescan: &str) {
     let list = BlankList {
         at: crate::util::now(),
         disks: blank_disks(),
+        rescan: rescan.to_string(),
     };
     let path = Path::new(HEALTH_DIR).join(BLANK_FILE);
     let res = std::fs::create_dir_all(HEALTH_DIR)
@@ -182,7 +184,7 @@ impl Formats {
                 Some(format!("formatted, but {target} did not mount")),
             );
         }
-        publish_blank();
+        publish_blank("");
         mounts
     }
 

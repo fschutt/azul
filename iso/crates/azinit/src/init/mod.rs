@@ -505,7 +505,7 @@ pub fn main(args: &[String]) {
 
     disks::mount_data(supervisor::S3D_UID);
     // what s3d may offer the operator to format: disks that arrived without a file system
-    format::publish_blank();
+    format::publish_blank("");
     let mut formats = format::Formats::default();
     // Every data disk that is mounted now, including those an earlier run of init mounted.
     let mut data_dirs = std::fs::read_to_string("/proc/self/mounts")

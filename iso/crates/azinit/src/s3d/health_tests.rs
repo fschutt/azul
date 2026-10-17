@@ -165,3 +165,18 @@ fn a_local_vm_s_virtual_disks_are_judged_as_process_mode_directories() {
     assert!(!HealthFiles::choose(true, false).process_mode());
     assert!(HealthFiles::choose(false, false).process_mode());
 }
+
+/// init answers a rescan with the blank list carrying the request's token; a list from boot or
+/// from a format carries none, and one written before lists had tokens reads as carrying none.
+#[test]
+fn the_blank_list_names_the_rescan_it_answers() {
+    let l = BlankList {
+        at: 1,
+        disks: vec!["sdm".into()],
+        rescan: "1800000000-3".into(),
+    };
+    let back: BlankList = serde_json::from_slice(&serde_json::to_vec(&l).unwrap()).unwrap();
+    assert_eq!(back, l);
+    let old: BlankList = serde_json::from_str(r#"{"at": 1, "disks": ["sdm"]}"#).unwrap();
+    assert_eq!(old.rescan, "");
+}

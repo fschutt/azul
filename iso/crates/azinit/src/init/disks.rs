@@ -225,9 +225,10 @@ pub fn handle_requests(
         if crate::s3d::health::is_health_request(&name) {
             continue;
         }
-        // a format request holds the label the disk is to get, read before the file goes; one
-        // that cannot be read reads as empty, and the format is refused for it
-        let content = if name.starts_with("format-") {
+        // a format request holds the label the disk is to get, a rescan the token its answer
+        // carries; read before the file goes. One that cannot be read reads as empty (a format
+        // is refused for it)
+        let content = if name.starts_with("format-") || name == "rescan" {
             crate::util::safe_fs::read_regular_string(&e.path(), 64).unwrap_or_default()
         } else {
             String::new()
@@ -241,7 +242,8 @@ pub fn handle_requests(
             initlog!("rescan: {} new disk(s)", new.len());
             mounts.extend(new.iter().cloned());
             added.extend(new);
-            super::format::publish_blank();
+            // after the mounts: the answer tells s3d the new data disks are there to pick up
+            super::format::publish_blank(&content);
             continue;
         }
         if formats.request(&name, &content) {

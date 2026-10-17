@@ -399,17 +399,51 @@ pub fn rebalance(node: Arc<Node>) -> Result<(), String> {
 /// request; in process mode new directories next to the existing ones are enough.
 pub async fn rescan(node: &Node) -> Vec<String> {
     if Path::new(REQUEST_DIR).is_dir() {
-        request_init("rescan");
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        init_rescan().await;
     }
     let added = node.store.rescan();
     for l in &added {
         log::warn!(target: "azlin::disk_added", "disk {l} added");
     }
-    if !added.is_empty() {
-        node.inventory_due.notify_one();
-    }
+    // the report lists blank disks too, so a rescan that only found a blank one is news as well
+    node.inventory_due.notify_one();
     added
+}
+
+/// The longest init may take to answer a rescan: mounting the new data disks and reading every
+/// disk's head (each bounded to 10 s, quick unless a disk hangs). `azctl disk rescan` waits
+/// longer than this for the answer.
+const RESCAN_WAIT: Duration = Duration::from_secs(60);
+
+/// Asks init to rescan and waits for its answer: the blank list carrying this request's token,
+/// which init writes once the new data disks are mounted.
+async fn init_rescan() {
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let token = format!(
+        "{}-{}",
+        crate::util::now(),
+        ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    if let Err(e) = request_init_with("rescan", token.as_bytes()) {
+        log::error!(target: "azlin::disk_request", "{e}");
+        return;
+    }
+    let deadline = tokio::time::Instant::now() + RESCAN_WAIT;
+    loop {
+        let answered = tokio::task::spawn_blocking(super::inventory::blank_list)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|l| l.rescan == token);
+        if answered {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            log::warn!(target: "azlin::disk_request", "init did not answer the rescan within {} s: the disks it mounts later are picked up by the next rescan", RESCAN_WAIT.as_secs());
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 /// Asks init for `what` (`rescan`, `umount-<label>`) by creating a file of that name. s3d cannot

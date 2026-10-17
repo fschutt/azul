@@ -250,25 +250,26 @@ pub(crate) fn data_disk(
     Some(block_disk(seed, &name, DiskRole::Data, Some(dir)))
 }
 
-/// The whole disks init found blank ([`super::health::BLANK_FILE`]); none in process mode or
+/// init's newest list of blank disks ([`super::health::BLANK_FILE`]); none in process mode or
 /// before init looked.
-pub fn blank_disks() -> Vec<String> {
+pub fn blank_list() -> Option<super::health::BlankList> {
     let path = Path::new(super::health::HEALTH_DIR).join(super::health::BLANK_FILE);
     let raw = match crate::util::safe_fs::read_regular(&path, 64 * 1024) {
         Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
             log::warn!(target: "azlin::inventory", "{}: {e}", path.display());
-            return Vec::new();
+            return None;
         }
     };
-    match serde_json::from_slice::<super::health::BlankList>(&raw) {
-        Ok(l) => l.disks,
-        Err(e) => {
-            log::warn!(target: "azlin::inventory", "{}: {e}", path.display());
-            Vec::new()
-        }
-    }
+    serde_json::from_slice(&raw)
+        .map_err(|e| log::warn!(target: "azlin::inventory", "{}: {e}", path.display()))
+        .ok()
+}
+
+/// The whole disks init found blank, as [`blank_list`] has them.
+pub fn blank_disks() -> Vec<String> {
+    blank_list().map(|l| l.disks).unwrap_or_default()
 }
 
 /// What the node finds now, and the serials by tag.

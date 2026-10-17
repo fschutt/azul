@@ -794,7 +794,15 @@ pub async fn disk_rebalance(ops: &Ops, node: &str, dry_run: bool) -> anyhow::Res
 /// `disk rescan <node>`: the node picks up disks that appeared since boot.
 pub async fn disk_rescan(ops: &Ops, node: &str) -> anyhow::Result<Action> {
     let n = ops.ctl.node_by_name(node).await?;
-    let r = admin_post(ops, &n, "/admin/disks/rescan", serde_json::json!({})).await?;
+    // the node waits up to a minute for init to mount new disks and look at every disk's head
+    let r = admin_post_with(
+        ops,
+        &n,
+        "/admin/disks/rescan",
+        serde_json::json!({}),
+        std::time::Duration::from_secs(90),
+    )
+    .await?;
     let v: Value = serde_json::from_str(&r)?;
     let added: Vec<String> = v["added"]
         .as_array()

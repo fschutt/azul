@@ -46,6 +46,11 @@ pub struct BlankList {
     pub at: i64,
     /// Kernel names of the blank whole disks (`sdm`).
     pub disks: Vec<String>,
+    /// The rescan request this list answers (the request file's content): s3d waits for its own
+    /// before it reads the disks the rescan mounted. Empty for the lists made at boot and after
+    /// a format.
+    #[serde(default)]
+    pub rescan: String,
 }
 
 /// How init's format of a blank disk ended, as [`format_answer_path`] holds it.
