@@ -410,3 +410,28 @@ fn without_a_tier_an_offer_still_names_the_currency_it_would_charge() {
     let json = of(&o, "stripe").expect("stripe").to_json();
     assert_eq!(json["methods"][0]["currency"], "PLN", "{json}");
 }
+
+#[test]
+fn no_country_is_ever_routed_to_a_provider_without_an_adapter() {
+    // the registry knows Mollie and PayPal as providers, but nothing sells through them: the
+    // offers name only configured adapters, and the server refuses to be configured with them
+    let registry = azul_pay_methods::Registry::builtin().expect("the registry");
+    let p = both();
+    for country in registry.countries.iter().map(|c| c.code.as_str()).filter(|c| *c != "*") {
+        let ctx = OfferCtx { country, ..yearly() };
+        for o in offers(&p, &ctx) {
+            assert!(["stripe", "gocardless"].iter().any(|p| *p == o.provider), "{country}: {}", o.provider);
+        }
+    }
+    // PayPal the method is Stripe's route (fake-stripe stands in for its page)
+    assert!(ids(&offers(&p, &yearly()), "stripe").contains(&"paypal".to_string()));
+    for id in ["mollie", "paypal", "fake-mollie", "fake-paypal"] {
+        let env = |k: &str| match k {
+            "PROVIDERS" => Some(format!("{id}:test")),
+            k if k.ends_with("_TIMEOUT_SECS") => None,
+            _ => Some("x".to_string()),
+        };
+        let keys = keys_from_env(&env).expect("read");
+        assert!(Providers::build(keys, true, BASE).is_err(), "{id} has no adapter");
+    }
+}
