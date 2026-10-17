@@ -1354,9 +1354,16 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                 r.0 == 200,
                 format!("put {} {}", r.0, String::from_utf8_lossy(&r.2)),
             )?;
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-            let as_of = (t.now)();
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            // "as of" is a time on the servers' clock, as a version's LastModified names it: this
+            // machine's clock may differ from a node's by more than the seconds between the two
+            // versions (a VM's clock started from its whole-second RTC)
+            let r = send(&t.http, c.head_object((t.now)(), "doc.txt"))
+                .await
+                .map_err(|e| e.to_string())?;
+            let lm = header(&r.1, "last-modified").ok_or("no last-modified on v1")?;
+            let as_of =
+                azlin_proto::time::parse_http_date(lm).ok_or(format!("bad last-modified {lm}"))?;
+            tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
             let r = send(
                 &t.http,
                 c.put_object((t.now)(), "doc.txt", b"v2-ransomware".to_vec(), "", vec![]),
