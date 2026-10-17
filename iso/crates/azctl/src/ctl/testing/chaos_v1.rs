@@ -2179,8 +2179,10 @@ async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
             || no_lost_groups(r, Duration::from_secs(600)),
         )
         .await;
+    // three disks at once lose chunks: the scenario pages (chunks-lost) by design
     let exp = Expect {
         allow_integrity: true,
+        expect_page: true,
         ..expect_of(0, 6)
     };
     finish(r, suite, load, exp).await;
