@@ -1625,11 +1625,45 @@ pub enum MapAnswer {
     Newer(u64),
 }
 
-/// The answer to a client's `x-azlin-map` header against the map this node `held`. Not judged
-/// yet: every request goes on.
+/// The answer to a client's `x-azlin-map` header against the map this node `held` (its epoch
+/// and hash). A header that names no epoch, or a node without a map yet, lets the request go on.
 pub fn map_epoch_answer(header: Option<&str>, held: Option<(u64, [u8; 32])>) -> MapAnswer {
-    let _ = (header, held);
-    MapAnswer::Serve
+    let (Some(asked), Some((epoch, hash))) =
+        (header.and_then(|h| h.trim().parse::<u64>().ok()), held)
+    else {
+        return MapAnswer::Serve;
+    };
+    match asked.cmp(&epoch) {
+        std::cmp::Ordering::Less => {
+            MapAnswer::Stale(format!("{epoch} {}", azlin_proto::hex(&hash)))
+        }
+        std::cmp::Ordering::Equal => MapAnswer::Serve,
+        std::cmp::Ordering::Greater => MapAnswer::Newer(asked),
+    }
+}
+
+/// The 409 for a client whose map is older than this node's: the node's epoch and hash in
+/// `x-azlin-map`, `map_stale` in `x-azlin-error`, the S3 code `AzlinMapStale`.
+fn stale_map(newer: &str) -> s3s::HttpResponse {
+    let (status, code) = AzlinError::MapStale.s3();
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code><Message>the map is at epoch {newer}: fetch it and send again</Message></Error>"
+    );
+    let mut resp = http::Response::new(s3s::Body::from(body));
+    *resp.status_mut() = http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::CONFLICT);
+    let headers = resp.headers_mut();
+    if let Ok(v) = http::HeaderValue::from_str(newer) {
+        headers.insert("x-azlin-map", v);
+    }
+    headers.insert(
+        "x-azlin-error",
+        http::HeaderValue::from_static(AzlinError::MapStale.as_str()),
+    );
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/xml"),
+    );
+    resp
 }
 
 impl Front {
@@ -1637,6 +1671,19 @@ impl Front {
         &self,
         req: http::Request<s3s::Body>,
     ) -> Result<s3s::HttpResponse, s3s::HttpError> {
+        // the client's map against this node's: an older one gets the newer epoch, a newer one
+        // is fetched (the design's lazy propagation of maps)
+        if let Some(maps) = &self.1 {
+            let asked = req
+                .headers()
+                .get("x-azlin-map")
+                .and_then(|v| v.to_str().ok());
+            match map_epoch_answer(asked, maps.current()) {
+                MapAnswer::Stale(newer) => return Ok(stale_map(&newer)),
+                MapAnswer::Newer(epoch) => maps.saw_newer(epoch),
+                MapAnswer::Serve => {}
+            }
+        }
         let skewed = signed_at(&req).is_some_and(|at| skewed(at, now()));
         let mut resp = self.0.call(req).await?;
         let refused = matches!(resp.status().as_u16(), 401 | 403);
