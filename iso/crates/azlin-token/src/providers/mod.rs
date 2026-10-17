@@ -18,6 +18,7 @@ pub mod dlocal;
 pub mod ebanx;
 pub mod fake;
 pub mod gocardless;
+pub mod komoju;
 pub mod offer;
 pub mod routes;
 pub mod stripe;
@@ -41,6 +42,10 @@ pub(crate) mod dlocal_tests;
 #[cfg(test)]
 #[path = "../tests/ebanx_tests.rs"]
 pub(crate) mod ebanx_tests;
+
+#[cfg(test)]
+#[path = "../tests/komoju_tests.rs"]
+pub(crate) mod komoju_tests;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -285,6 +290,7 @@ enum Kind {
     GoCardless,
     DLocal,
     Ebanx,
+    Komoju,
 }
 
 fn kind_of(id: &str) -> Option<Kind> {
@@ -293,19 +299,21 @@ fn kind_of(id: &str) -> Option<Kind> {
         "gocardless" | "fake-gocardless" => Some(Kind::GoCardless),
         "dlocal" | "fake-dlocal" => Some(Kind::DLocal),
         "ebanx" | "fake-ebanx" => Some(Kind::Ebanx),
+        "komoju" | "fake-komoju" => Some(Kind::Komoju),
         _ => None,
     }
 }
 
-/// Whether `key` is a key of `mode` for a provider of `kind`, by its documented prefix. dLocal's
-/// and EBANX's keys have none: their mode is the API they talk to (the sandbox's or the live one).
+/// Whether `key` is a key of `mode` for a provider of `kind`, by its documented prefix. dLocal's,
+/// EBANX's and KOMOJU's keys have none documented: their mode is the account they belong to (the
+/// sandbox's API for the first two, a test merchant's key at KOMOJU).
 fn key_in_mode(kind: Kind, mode: Mode, key: &str) -> bool {
     let prefixes: &[&str] = match (kind, mode) {
         (Kind::Stripe, Mode::Test) => &["sk_test_", "rk_test_"],
         (Kind::Stripe, Mode::Live) => &["sk_live_", "rk_live_"],
         (Kind::GoCardless, Mode::Test) => &["sandbox_"],
         (Kind::GoCardless, Mode::Live) => &["live_"],
-        (Kind::DLocal | Kind::Ebanx, _) => return !key.is_empty(),
+        (Kind::DLocal | Kind::Ebanx | Kind::Komoju, _) => return !key.is_empty(),
     };
     prefixes.iter().any(|p| key.starts_with(p))
 }
@@ -1338,6 +1346,12 @@ fn adapter_for(k: &Secrets) -> Result<Box<dyn ProviderAdapter>, String> {
         "fake-ebanx" => {
             let api = api.ok_or("fake-ebanx: no API address")?;
             Ok(Box::new(ebanx::Ebanx::new("fake-ebanx", api)))
+        }
+        // test and live merchants share KOMOJU's API: the key decides
+        "komoju" => Ok(Box::new(komoju::Komoju::new("komoju", api.unwrap_or(komoju::API)))),
+        "fake-komoju" => {
+            let api = api.ok_or("fake-komoju: no API address")?;
+            Ok(Box::new(komoju::Komoju::new("fake-komoju", api)))
         }
         other => Err(format!("{other}: no adapter for this provider")),
     }
