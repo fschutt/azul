@@ -137,6 +137,10 @@ pub struct Inventory {
     /// A process-mode node: its "disks" are directories, nothing is real hardware.
     #[serde(default)]
     pub process_mode: bool,
+    /// A local VM's node: its disks are virtual (QEMU's), so what they report about rotation,
+    /// TRIM and SMART says nothing about real media.
+    #[serde(default)]
+    pub virtual_disks: bool,
     /// Every whole disk the node sees (at most [`MAX_INV_DISKS`]).
     pub disks: Vec<InvDisk>,
     /// Every network interface but loopback (at most [`MAX_INV_NICS`]).

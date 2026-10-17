@@ -68,6 +68,7 @@ fn t640(seed: &Seed) -> Inventory {
         release: "v1.4.0".into(),
         boot_slot: Some("a".into()),
         process_mode: false,
+        virtual_disks: false,
         disks,
         nics: vec![Nic {
             name: "eno1".into(),

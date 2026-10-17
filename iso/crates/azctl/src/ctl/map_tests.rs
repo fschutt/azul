@@ -59,6 +59,7 @@ fn inventory(seed: &Seed, models: &[&str]) -> (Inventory, BTreeMap<String, Strin
         release: "v1".into(),
         boot_slot: None,
         process_mode: false,
+        virtual_disks: false,
         disks,
         nics: vec![Nic {
             name: "eno1".into(),
@@ -286,4 +287,22 @@ fn the_boot_instructions_bring_node_toml_on_an_azlinesp_volume() {
     assert!(t.contains("/tmp/n/node.toml"));
     assert!(t.contains("10.1.2.3"));
     assert!(t.contains("server confirm"));
+}
+
+/// A local VM's disks are QEMU's: they spin and take TRIM as far as the guest can tell, which on
+/// hardware means a drive-managed SMR disk. The node says its disks are virtual (its node.toml's
+/// [dev] virtual_disks), and `server confirm` takes them as it takes process mode's directories;
+/// the same disk on a server's report is refused.
+#[test]
+fn confirm_takes_a_vm_s_virtual_disks_and_refuses_the_same_disk_on_hardware() {
+    let seed = Seed([9; 32]);
+    let (mut inv, serials) = inventory(&seed, &["QEMU HARDDISK"]);
+    inv.disks[0].trim = Some(true);
+    let mut d = draft_with_server(&seed);
+    let hw = map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+    assert_eq!(hw.refused.len(), 1, "on hardware it reads as SMR");
+    inv.virtual_disks = true;
+    let mut d = draft_with_server(&seed);
+    let vm = map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+    assert_eq!(vm.added.len(), 1, "{:?}", vm.refused);
 }
