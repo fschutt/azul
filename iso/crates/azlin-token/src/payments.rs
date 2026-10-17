@@ -162,6 +162,7 @@ async fn new_price<H: HttpPost>(
     tier_id: &str,
     method: &str,
     months: i64,
+    currency: &str,
     now: i64,
 ) -> Result<Priced, Response> {
     let ladder = view.active(now).ok_or_else(|| {
@@ -175,8 +176,12 @@ async fn new_price<H: HttpPost>(
         let why = "this tier is not sold with that payment method";
         return Err(Response::error(400, "bad_method", why));
     }
-    let amount = tier.amount_cents(&ladder.currency, months).ok_or_else(|| {
-        Response::error(400, "bad_months", "this tier is sold for 12 or 24 months")
+    let amount = tier.amount_cents(currency, months).ok_or_else(|| {
+        if tier.price(currency).is_none() {
+            Response::error(400, "bad_currency", format!("this tier is not sold in {currency}"))
+        } else {
+            Response::error(400, "bad_months", "this tier is sold for 12 or 24 months")
+        }
     })?;
     let (sold, _) = tiers::sold_now(svc).await.map_err(db_err)?;
     let gate = tiers::sellable(svc, view, &ladder, &sold, now);
@@ -190,26 +195,32 @@ async fn new_price<H: HttpPost>(
     Ok(Priced {
         amount,
         version: ladder.version,
-        currency: ladder.currency.clone(),
+        currency: currency.to_string(),
         renews: None,
         lock: json!({"version": ladder.version, "renews": null, "next": null, "ends_at": null}),
     })
 }
 
-/// The price of a renewal: the earlier checkout (`renews`: its id and its issue key, which only
-/// its app has) locked a ladder version, and the renewal pays that version's price (or today's
-/// when lower) until a signed price change moves it. A renewal adds months to a drive that
-/// exists, so the capacity gate does not apply. Each lock renews once; a renewal that was never
-/// paid gives it back.
-async fn renewal_price<H: HttpPost>(
+/// The price lock a renewal names (`renews`: the earlier checkout's id and its issue key, which
+/// only its app has), checked but not taken yet: the renewal keeps that checkout's tier, its
+/// currency and its ladder version.
+struct Lock {
+    /// The earlier checkout.
+    earlier: String,
+    /// The currency it was charged in: the renewal's.
+    currency: String,
+    /// The ladder version whose price it locked; none for a checkout from before the signed
+    /// ladders.
+    version: Option<u64>,
+}
+
+async fn lock_of<H: HttpPost>(
     svc: &Service<H>,
     view: &tiers::PriceView,
     renews: &serde_json::Value,
     tier_id: &str,
-    method: &str,
-    months: i64,
     now: i64,
-) -> Result<Priced, Response> {
+) -> Result<Lock, Response> {
     let earlier = renews
         .get("checkout_id")
         .and_then(|c| c.as_str())
@@ -253,7 +264,29 @@ async fn renewal_price<H: HttpPost>(
     let version = row
         .opt_i64("ladder_version")
         .and_then(|v| u64::try_from(v).ok());
-    let locked = version.and_then(|v| view.book.locked(v, tier_id, &currency, now));
+    Ok(Lock {
+        earlier,
+        currency,
+        version,
+    })
+}
+
+/// The price of a renewal under `lock`: that version's price in its currency (or today's when
+/// lower) until a signed price change moves it. A renewal adds months to a drive that exists, so
+/// the capacity gate does not apply. Each lock renews once; a renewal that was never paid gives
+/// it back.
+async fn renewal_price<H: HttpPost>(
+    svc: &Service<H>,
+    view: &tiers::PriceView,
+    lock: &Lock,
+    tier_id: &str,
+    method: &str,
+    months: i64,
+    now: i64,
+) -> Result<Priced, Response> {
+    let currency = lock.currency.clone();
+    let earlier = lock.earlier.clone();
+    let locked = lock.version.and_then(|v| view.book.locked(v, tier_id, &currency, now));
     let bad_months = || Response::error(400, "bad_months", "this tier is sold for 12 or 24 months");
     let (amount, paid_version, lock) = match &locked {
         Some(l) => (
@@ -262,7 +295,7 @@ async fn renewal_price<H: HttpPost>(
             json!({"version": l.version, "renews": earlier, "next": l.next, "ends_at": l.ends_at}),
         ),
         // no lock (a checkout from before the signed ladders) or its price ended: today's price
-        // while the active ladder still sells the tier
+        // in the locked currency while the active ladder still sells the tier in it
         None => {
             let ladder = view.active(now).ok_or_else(|| {
                 Response::error(
@@ -275,9 +308,11 @@ async fn renewal_price<H: HttpPost>(
                 let why = "this tier is no longer sold; choose another";
                 Response::error(409, "tier_ended", why)
             })?;
-            let amount = t
-                .amount_cents(&ladder.currency, months)
-                .ok_or_else(bad_months)?;
+            if t.price(&currency).is_none() {
+                let why = format!("this tier is no longer sold in {currency}; buy it at today's price");
+                return Err(Response::error(409, "currency_ended", why));
+            }
+            let amount = t.amount_cents(&currency, months).ok_or_else(bad_months)?;
             let lock = json!({"version": ladder.version, "renews": earlier, "next": null, "ends_at": null});
             (amount, ladder.version, lock)
         }
@@ -304,6 +339,31 @@ async fn renewal_price<H: HttpPost>(
         renews: Some(earlier),
         lock,
     })
+}
+
+/// The currencies a new customer's checkout may charge, the payer's own first: the `currency`
+/// the app asked for, else the declared country's own, where the active ladder prices the tier
+/// in it; then the ladder's own (`base`).
+fn payer_currencies<H: HttpPost>(
+    svc: &Service<H>,
+    view: &tiers::PriceView,
+    body: &serde_json::Value,
+    tier_id: &str,
+    base: &str,
+    now: i64,
+) -> Vec<String> {
+    let asked = body
+        .get("currency")
+        .and_then(|c| c.as_str())
+        .map(|c| c.trim().to_ascii_uppercase())
+        .filter(|c| c.len() == 3);
+    let wanted = asked.or_else(|| {
+        let country = crate::tax::declared_country(body)?;
+        crate::providers::routes::local_currency(svc, country.as_str())
+    });
+    let ladder = view.active(now);
+    let tier = ladder.as_ref().and_then(|l| l.tier(tier_id));
+    crate::providers::routes::currencies_for(wanted.as_deref(), base, |c| tier.is_some_and(|t| t.price(c).is_some()))
 }
 
 /// Whether the checkout that used a lock was paid (an unpaid one gave the lock back).
@@ -355,9 +415,22 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         .map_err(|e| Response::error(400, "claim_key_required", e.to_string()))?;
     let tier_id =
         azlin_proto::prices::normalize_id(body.get("tier").and_then(|t| t.as_str()).unwrap_or(""));
+    let view = tiers::view(svc, now).await;
+    let base = view
+        .active(now)
+        .map_or_else(|| cash::CURRENCY.to_string(), |l| l.currency);
+    // a renewal keeps its earlier checkout's lock: its tier, its currency, its version
+    let lock = match body.get("renews").filter(|r| !r.is_null()) {
+        Some(r) => Some(lock_of(svc, &view, r, &tier_id, now).await?),
+        None => None,
+    };
+    let currencies = match &lock {
+        Some(l) => vec![l.currency.clone()],
+        None => payer_currencies(svc, &view, &body, &tier_id, &base, now),
+    };
     // through a provider adapter: the provider's method, sold as the
-    // ladder's (`sepa_debit` is `sepa`)
-    let choice = crate::providers::routes::choice(svc, &body)?;
+    // ladder's (`sepa_debit` is `sepa`), in the currency its offer charges
+    let choice = crate::providers::routes::choice(svc, &body, &currencies, &base)?;
     let cash_provider = body.get("provider").and_then(|p| p.as_str()) == Some(cash::METHOD);
     let method = match &choice {
         Some(c) => c.ladder_method.to_string(),
@@ -408,10 +481,15 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         .get("business_vat_id")
         .and_then(|c| c.as_str())
         .map(String::from);
-    let view = tiers::view(svc, now).await;
-    let priced = match body.get("renews").filter(|r| !r.is_null()) {
-        Some(r) => renewal_price(svc, &view, r, &tier_id, &method, months, now).await?,
-        None => new_price(svc, &view, &tier_id, &method, months, now).await?,
+    // a checkout without a provider (the dev page, cash by post) charges the ladder's own currency
+    let currency = match (&choice, &lock) {
+        (Some(c), _) => c.currency.clone(),
+        (None, Some(l)) => l.currency.clone(),
+        (None, None) => base.clone(),
+    };
+    let priced = match &lock {
+        Some(l) => renewal_price(svc, &view, l, &tier_id, &method, months, now).await?,
+        None => new_price(svc, &view, &tier_id, &method, months, &currency, now).await?,
     };
     if cash.is_some() && priced.currency != cash::CURRENCY {
         let why = "cash by post is taken in EUR only";

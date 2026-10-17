@@ -312,6 +312,7 @@ fn a_sandbox_subscription_renews_when_advanced_and_ends_when_cancelled() {
     let sub = local.state()["stripe"]["subscriptions"][0]["id"].as_str().expect("a subscription").to_string();
     let c = Checkout {
         provider_ref: REF.into(),
+        currency: "EUR".into(),
         session_id: Some(s.session_id.clone()),
         mandate_ref: Some(sub),
         objects: vec![],

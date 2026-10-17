@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    call, clean_id, clean_ref, ids, AdapterError, BoxFut, Call, Checkout, Http, Outcome,
+    call, clean_currency, clean_id, clean_ref, ids, AdapterError, BoxFut, Call, Checkout, Http, Outcome,
     OutcomeKind, ProviderAdapter, ProviderEvent, RefMeta, Reversal, Secrets, Session,
     SessionRequest, Surface, SurfaceKind, Verified, WebhookError,
 };
@@ -114,6 +114,8 @@ struct Resource {
     id: Option<String>,
     status: Option<String>,
     amount: Option<i64>,
+    /// The currency of `amount` (`GBP`).
+    currency: Option<String>,
     created_at: Option<String>,
     metadata: Option<RefMeta>,
     links: Links,
@@ -121,8 +123,15 @@ struct Resource {
     expires_at: Option<String>,
 }
 
+/// An amount a resource read back says, in its currency's minor unit (GoCardless counts in it).
+#[derive(Debug, Clone, Default)]
+struct Money {
+    amount: Option<i64>,
+    currency: Option<String>,
+}
+
 /// The neutral event of `resource_type`.`action` with these links.
-fn event_of(id: &str, created_at: i64, resource: &str, action: &str, l: &Links, provider_ref: Option<String>, reason: Option<String>, amount: Option<i64>) -> ProviderEvent {
+fn event_of(id: &str, created_at: i64, resource: &str, action: &str, l: &Links, provider_ref: Option<String>, reason: Option<String>, money: Money) -> ProviderEvent {
     let object = match resource {
         "billing_requests" => l.billing_request.as_deref(),
         "payments" => l.payment.as_deref(),
@@ -153,7 +162,8 @@ fn event_of(id: &str, created_at: i64, resource: &str, action: &str, l: &Links, 
         ]),
         payment: clean_id(l.payment.as_deref().or(l.payment_request_payment.as_deref())),
         mandate: clean_id(mandate),
-        amount_cents: amount,
+        amount_cents: money.amount,
+        currency: money.currency,
         reason,
         country: None,
         unpaid: false,
@@ -400,7 +410,7 @@ impl ProviderAdapter for GoCardless {
             let reason = clean_id(e.details.reason_code.as_deref()).or_else(|| clean_id(e.details.cause.as_deref()));
             let resource = clean_id(Some(&e.resource_type)).unwrap_or_default();
             let action = clean_id(Some(&e.action)).unwrap_or_default();
-            events.push(event_of(&id, created, &resource, &action, &e.links, provider_ref, reason, None));
+            events.push(event_of(&id, created, &resource, &action, &e.links, provider_ref, reason, Money::default()));
         }
         Ok(Verified { events })
     }
@@ -435,7 +445,11 @@ impl ProviderAdapter for GoCardless {
             let created = r.created_at.as_deref().and_then(azlin_proto::time::parse_iso).unwrap_or(0);
             let provider_ref = clean_ref(r.metadata.as_ref().and_then(|m| m.provider_ref.as_deref()));
             let event_id = format!("fetch:{id}:{action}");
-            Ok(event_of(&event_id, created, wrapper, &action, &links, provider_ref, None, r.amount))
+            let money = Money {
+                amount: r.amount,
+                currency: clean_currency(r.currency.as_deref()),
+            };
+            Ok(event_of(&event_id, created, wrapper, &action, &links, provider_ref, None, money))
         })
     }
 

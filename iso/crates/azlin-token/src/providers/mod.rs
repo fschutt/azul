@@ -422,6 +422,8 @@ pub struct SessionRequest<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Checkout {
     pub provider_ref: String,
+    /// The currency it charges (`PLN`): a refund is in it, in the provider's own unit.
+    pub currency: String,
     /// The provider session it has now (none before it was made).
     pub session_id: Option<String>,
     /// The provider's mandate or subscription.
@@ -463,6 +465,9 @@ pub struct MethodOffer {
     pub handoff: &'static str,
     /// Its place in the payer country's order of use (0 = most used): the pill order.
     pub rank: usize,
+    /// The currency the session charges: the payer's own where the price ladder has it and the
+    /// route takes it, else the ladder's own.
+    pub currency: String,
     /// What the session charges; none when the request named no tier.
     pub charge: Option<Amount>,
     /// The currency the payer sees when the provider converts the charge (a one-off BLIK of a
@@ -494,6 +499,7 @@ impl ProviderOffer {
                 let mut j = json!({"method": m.method, "provider_type": m.provider_type,
                                    "surfaces": surfaces, "settles": m.settles, "recurring": m.recurring,
                                    "flow": m.flow, "handoff": m.handoff, "rank": m.rank,
+                                   "currency": m.currency,
                                    "expires_minutes": m.expires_minutes, "fee_level": m.fee_level,
                                    "preferred": m.preferred, "needs_identity": m.needs_identity,
                                    "identity_in_app": m.identity_in_app});
@@ -519,17 +525,22 @@ impl ProviderOffer {
 /// What an offer is asked for.
 #[derive(Debug, Clone, Default)]
 pub struct OfferCtx<'a> {
-    /// The payer's (VAT) country, two letters.
+    /// The payer's declared country of residence, two letters.
     pub country: &'a str,
-    /// The currency the checkout charges in: the price ladder's.
-    pub currency: &'a str,
+    /// The currencies the checkout may charge, the payer's own first: the payer's currency where
+    /// the price ladder prices the tier in it, then the ladder's own; a renewal's one locked
+    /// currency.
+    pub currencies: Vec<String>,
+    /// The price ladder's own currency: the only one a provider is asked to convert for the
+    /// payer, and the one a provider's fee is read on.
+    pub base: &'a str,
     /// A monthly plan the provider charges until it is cancelled.
     pub recurring: bool,
     /// The months paid at once (1 for a monthly plan).
     pub months: i64,
-    /// What the checkout costs, in `currency`; none when the request named no tier, and then
-    /// neither fees nor amount limits are checked.
-    pub price: Option<Amount>,
+    /// What the checkout costs in each of `currencies`; empty when the request named no tier,
+    /// and then neither fees nor amount limits are checked.
+    pub prices: Vec<Amount>,
     /// The price ladder's methods the tier is sold with (`sepa`, `card`, ...); empty: every one.
     pub ladder_methods: &'a [String],
     /// The surfaces the app can show; empty: every one.
@@ -566,7 +577,10 @@ pub struct ProviderEvent {
     pub payment: Option<String>,
     /// The provider's mandate or subscription.
     pub mandate: Option<String>,
+    /// In the minor unit of `currency` (ISO 4217), whatever unit the provider counts in.
     pub amount_cents: Option<i64>,
+    /// The currency of `amount_cents` (`PLN`).
+    pub currency: Option<String>,
     /// A decline code or reason code (`insufficient_funds`, `AM04`): never the provider's text.
     pub reason: Option<String>,
     /// The payment instrument's country: VAT evidence, nothing more.
@@ -634,6 +648,8 @@ pub struct Outcome {
     pub created_at: i64,
     pub kind: OutcomeKind,
     pub amount_cents: Option<i64>,
+    /// The currency of `amount_cents`.
+    pub currency: Option<String>,
     pub mandate_ref: Option<String>,
     pub country: Option<[u8; 2]>,
     /// An object to read before the outcome is recorded (its amount is not in the event).
@@ -651,6 +667,7 @@ impl Outcome {
             created_at: ev.created_at,
             kind,
             amount_cents: ev.amount_cents,
+            currency: ev.currency.clone(),
             mandate_ref: ev.mandate.clone(),
             country: ev.country,
             fetch: None,
@@ -971,6 +988,12 @@ pub fn clean_id(v: Option<&str>) -> Option<String> {
 /// Our reference (`pr_` and base32), or none.
 pub fn clean_ref(v: Option<&str>) -> Option<String> {
     clean_id(v).filter(|r| r.starts_with("pr_") && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+}
+
+/// A currency code as an event names it (`pln` -> `PLN`); none for anything else.
+pub fn clean_currency(v: Option<&str>) -> Option<String> {
+    let c = v?.trim().to_ascii_uppercase();
+    (c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase())).then_some(c)
 }
 
 /// A country code as the VAT evidence keeps it.

@@ -79,6 +79,7 @@ impl ProviderAdapter for Fake {
                 payment: clean_id(b.provider_ref.as_deref()),
                 mandate: clean_id(b.mandate_ref.as_deref()),
                 amount_cents: b.amount_cents,
+                currency: None,
                 reason: None,
                 country: None,
                 unpaid: false,

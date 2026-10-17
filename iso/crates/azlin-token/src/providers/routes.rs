@@ -135,30 +135,41 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         }
     };
     let country = upper("country", "DE");
-    let currency = upper("currency", "EUR");
+    let asked = Some(upper("currency", "")).filter(|c| c.len() == 3);
     let recurring = req
         .query_param("recurring")
         .is_some_and(|v| v == "1" || v == "true");
     let surfaces = surfaces_of(req.query_param("surfaces"));
-    // the price first: each method's amount limits and fee are checked against it
-    let mut priced: Option<(Amount, Vec<String>)> = None;
-    if !tier.is_empty() {
-        let view = crate::tiers::view(svc, now).await;
-        priced = view.active(now).and_then(|l| {
-            let t = l.tier(&tier)?;
-            Some((Amount::new(&l.currency, t.amount_cents(&l.currency, months)?), t.methods.clone()))
-        });
-    }
-    let ladder_methods = priced.as_ref().map(|(_, m)| m.clone()).unwrap_or_default();
-    let price = priced.map(|(a, _)| a);
-    // a checkout charges the ladder's currency; without a tier the app's guess stands in
-    let charged = price.as_ref().map_or(currency, |a| a.currency.clone());
+    // the price first, in every currency the checkout may charge: each method's amount limits
+    // and fee are checked against it
+    let view = crate::tiers::view(svc, now).await;
+    let ladder = view.active(now);
+    let base = ladder
+        .as_ref()
+        .map_or_else(|| crate::cash::CURRENCY.to_string(), |l| l.currency.clone());
+    let tier_of = ladder.as_ref().and_then(|l| l.tier(&tier));
+    let wanted = asked.or_else(|| local_currency(svc, &country));
+    let currencies = currencies_for(wanted.as_deref(), &base, |c| match (ladder.as_ref(), tier_of) {
+        (_, Some(t)) => t.price(c).is_some(),
+        (Some(l), None) => !l.tiers.is_empty() && l.tiers.iter().all(|t| t.price(c).is_some()),
+        (None, None) => false,
+    });
+    let prices: Vec<Amount> = tier_of
+        .map(|t| {
+            currencies
+                .iter()
+                .filter_map(|c| Some(Amount::new(c, t.amount_cents(c, months)?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let ladder_methods = tier_of.map(|t| t.methods.clone()).unwrap_or_default();
     let ctx = OfferCtx {
         country: &country,
-        currency: &charged,
+        currencies: currencies.clone(),
+        base: &base,
         recurring,
         months,
-        price: price.clone(),
+        prices: prices.clone(),
         ladder_methods: &ladder_methods,
         surfaces: &surfaces,
     };
@@ -188,7 +199,8 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         }
     }
     let mut out = json!({"offers": list, "order": order, "legal": crate::tiers::legal()});
-    if let Some(amount) = price {
+    // the price in the payer's currency where the ladder has it, else in its own
+    if let Some(amount) = prices.first() {
         let rate = payments::vat_rate(Some(country.as_str()));
         let vat = (amount.minor * rate + (1000 + rate) / 2) / (1000 + rate);
         out["price"] = json!({"amount_cents": amount.minor, "currency": amount.currency,
@@ -197,12 +209,32 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     Ok(Response::json(200, out))
 }
 
+/// The currency of `country`'s payers, as the payment methods registry has it; none for a country
+/// without its own entry.
+pub(crate) fn local_currency<H: HttpPost>(svc: &Service<H>, country: &str) -> Option<String> {
+    let c = svc.providers.registry.country(country)?;
+    (c.code == country && !c.currency.is_empty()).then(|| c.currency.clone())
+}
+
+/// The currencies a checkout may charge, the payer's own first: `wanted` where the ladder has a
+/// price in it (`priced`), then the ladder's own (`base`).
+pub(crate) fn currencies_for(wanted: Option<&str>, base: &str, priced: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(w) = wanted.filter(|w| *w != base && priced(w)) {
+        out.push(w.to_string());
+    }
+    out.push(base.to_string());
+    out
+}
+
 /// What a checkout body asks of a provider, checked against what this server offers.
 #[derive(Debug, Clone)]
 pub(crate) struct Choice {
     pub provider: String,
     /// The registry's method id (`card`, `sepa_debit`, `blik`, ...).
     pub method: String,
+    /// The currency the offer charges in (`PLN`): the session's and the checkout's.
+    pub currency: String,
     /// The provider's own id for it, which the session names.
     pub provider_type: String,
     /// The provider converts the euro charge into the payer's currency (a one-off BLIK).
@@ -214,8 +246,9 @@ pub(crate) struct Choice {
 }
 
 /// The provider part of `POST /v1/checkout`; none for a v1 checkout (no `provider`, or the dev
-/// provider's `fake`).
-pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value) -> Result<Option<Choice>, Response> {
+/// provider's `fake`). `currencies` are what the checkout may charge (the payer's own first; a
+/// renewal's locked one), `base` the ladder's own.
+pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value, currencies: &[String], base: &str) -> Result<Option<Choice>, Response> {
     let Some(provider) = body.get("provider").and_then(Value::as_str) else {
         return Ok(None);
     };
@@ -232,10 +265,11 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value) -> Result<Opti
     let months = body.get("months").and_then(Value::as_i64).unwrap_or(1);
     // the declared country of residence (the VAT evidence's), whose methods are offered
     let country = crate::tax::declared_country(body).map_or_else(|| "DE".to_string(), |c| c.to_string());
-    // the ladders are signed in euros (PRICES23); the price itself is checked by the checkout
+    // the price itself is checked by the checkout
     let ctx = OfferCtx {
         country: &country,
-        currency: "EUR",
+        currencies: currencies.to_vec(),
+        base,
         recurring,
         months,
         ..OfferCtx::default()
@@ -260,6 +294,7 @@ pub(crate) fn choice<H: HttpPost>(svc: &Service<H>, body: &Value) -> Result<Opti
     Ok(Some(Choice {
         provider: p.keys.id.clone(),
         convert: offered.presented_in.is_some(),
+        currency: offered.currency,
         method: offered.method,
         provider_type: offered.provider_type,
         ladder_method,
@@ -346,6 +381,7 @@ async fn objects_of<H: HttpPost>(svc: &Service<H>, checkout: &str) -> Result<Vec
 fn adapter_view(c: &Stored, objects: Vec<String>) -> Checkout {
     Checkout {
         provider_ref: c.provider_ref.clone().unwrap_or_default(),
+        currency: c.currency.clone(),
         session_id: c.provider_session.clone(),
         mandate_ref: c.mandate_ref.clone(),
         objects,
@@ -438,9 +474,11 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
     let method = c.provider_method.clone().unwrap_or_default();
     let name = req.json().get("kind").and_then(Value::as_str).unwrap_or("").to_string();
     let country = c.vat_country.clone().unwrap_or_else(|| "DE".into());
+    // the checkout's own currency: offered again, the method charges it as it did
     let ctx = OfferCtx {
         country: &country,
-        currency: &c.currency,
+        currencies: vec![c.currency.clone()],
+        base: &c.currency,
         recurring: c.recurring,
         months: c.months,
         ..OfferCtx::default()

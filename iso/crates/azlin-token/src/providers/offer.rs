@@ -3,12 +3,13 @@
 //!
 //! The registry says what people in the payer's country pay with, in their order of use, and
 //! which provider carries each method and how. Azlin adds what is true of Azlin alone: it is a
-//! German company (a route must be open to German businesses), a checkout charges the price
-//! ladder's currency (a method paid in another currency needs the provider to convert), a monthly
-//! plan needs a route that charges later periods by itself, a fee may not eat more than a share of
-//! the price, a tier may be sold with some ladder methods only, and a bank transfer is for yearly
-//! plans. One function answers both the options route and the checkout's check of a chosen
-//! method, so the two never disagree.
+//! German company (a route must be open to German businesses), a checkout charges the payer's own
+//! currency where the signed price ladder has a price in it and the route takes it, else the
+//! ladder's own currency, which a method paid in another currency needs its provider to convert;
+//! a monthly plan needs a route that charges later periods by itself, a fee may not eat more than
+//! a share of the price, a tier may be sold with some ladder methods only, and a bank transfer is
+//! for yearly plans. One function answers both the options route and the checkout's check of a
+//! chosen method, so the two never disagree.
 
 use std::collections::BTreeMap;
 
@@ -110,27 +111,23 @@ fn method_offer(
     if !tier_takes || !months_allowed(ladder, ctx.months) || (ctx.recurring && !route.recurs()) {
         return None;
     }
-    // the checkout charges the ladder's currency; a route paid in another one needs the
-    // provider to convert it, for this kind of plan
-    let native = route.takes_currency(ctx.currency);
-    let converted = !native && if ctx.recurring { route.adaptive_recurring } else { route.adaptive };
-    if !native && !converted {
+    let (currency, converted) = charge_in(route, ctx)?;
+    let charge = ctx.prices.iter().find(|a| a.currency == currency).cloned();
+    if !ctx.prices.is_empty() && charge.is_none() {
         return None;
     }
-    let fee = match &ctx.price {
-        Some(price) => {
-            if !route.amount_ok(price) {
-                return None;
-            }
-            let fee = route.fee(price);
-            let too_dear = fee.is_some_and(|f| f.saturating_mul(10_000) > price.minor.saturating_mul(FEE_CEILING_BPS));
-            if too_dear {
-                return None;
-            }
-            fee
+    if charge.as_ref().is_some_and(|c| !route.amount_ok(c)) {
+        return None;
+    }
+    // the providers' list prices are in euros: a fee is read on the ladder's own price, which
+    // stands for the same money as the payer's
+    let basis = ctx.prices.iter().find(|a| a.currency == ctx.base).or(charge.as_ref());
+    let fee = basis.and_then(|b| route.fee(b));
+    if let (Some(f), Some(b)) = (fee, basis) {
+        if f.saturating_mul(10_000) > b.minor.saturating_mul(FEE_CEILING_BPS) {
+            return None;
         }
-        None => None,
-    };
+    }
     let can: Vec<SurfaceKind> = route
         .surfaces
         .iter()
@@ -153,19 +150,33 @@ fn method_offer(
         flow: method.flow.name(),
         handoff: method.handoff.name(),
         rank,
-        charge: ctx.price.clone(),
+        currency: currency.to_string(),
+        charge,
         presented_in: if converted {
             route.currencies.iter().find(|c| *c != "*").cloned()
         } else {
             None
         },
         expires_minutes: route.expires_minutes,
-        fee_level: fee_level(fee, ctx.price.as_ref()),
+        fee_level: fee_level(fee, basis),
         preferred: false,
         needs_identity: route.needs_identity().into_iter().map(PayerData::name).collect(),
         identity_in_app: route.request_data.iter().map(|d| d.name()).collect(),
     };
     Some((offer, fee))
+}
+
+/// The currency `route` charges this checkout in, and whether its provider converts it for the
+/// payer: the first of the checkout's currencies the route takes (the payer's own first), else
+/// the ladder's own currency where the provider converts it for this kind of plan; none when the
+/// route can charge none of them.
+fn charge_in<'c>(route: &Route, ctx: &'c OfferCtx<'_>) -> Option<(&'c str, bool)> {
+    if let Some(c) = ctx.currencies.iter().find(|c| route.takes_currency(c)) {
+        return Some((c.as_str(), false));
+    }
+    let base = ctx.currencies.iter().find(|c| *c == ctx.base)?;
+    let converts = if ctx.recurring { route.adaptive_recurring } else { route.adaptive };
+    converts.then_some((base.as_str(), true))
 }
 
 /// Whether the operator switched the route on at the provider: the activation list when there is

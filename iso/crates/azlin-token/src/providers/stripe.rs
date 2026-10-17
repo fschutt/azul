@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    call, clean_country, clean_id, clean_ref, form_encode, ids, AdapterError, BoxFut, Call,
+    call, clean_country, clean_currency, clean_id, clean_ref, form_encode, ids, AdapterError, BoxFut, Call,
     Checkout, Http, Outcome, OutcomeKind, ProviderAdapter, ProviderEvent, RefMeta, Reversal,
     Secrets, Session, SessionRequest, Surface, SurfaceKind, Verified, WebhookError,
 };
@@ -67,6 +67,27 @@ fn parse_header(header: &str) -> Option<(i64, Vec<Vec<u8>>)> {
     }
     let t = t?;
     (!sigs.is_empty()).then_some((t, sigs))
+}
+
+/// How many of Stripe's units make one ISO 4217 minor unit of `currency`: Stripe keeps the
+/// Icelandic krona and the Ugandan shilling in two decimals that are always 00, although ISO 4217
+/// gives them none (https://docs.stripe.com/currencies#special-cases, read 2026-10-17); every
+/// other currency is counted alike.
+fn stripe_units(currency: &str) -> i64 {
+    match currency.to_ascii_uppercase().as_str() {
+        "ISK" | "UGX" => 100,
+        _ => 1,
+    }
+}
+
+/// An amount in the currency's minor unit as Stripe counts it; none when it does not fit.
+fn to_stripe(currency: &str, minor: i64) -> Option<i64> {
+    minor.checked_mul(stripe_units(currency))
+}
+
+/// An amount Stripe sent, in the currency's minor unit.
+fn from_stripe(currency: Option<&str>, amount: i64) -> i64 {
+    amount / currency.map_or(1, stripe_units)
 }
 
 /// The error code of a Stripe error body (`error.decline_code`, `error.code`, `error.type`).
@@ -127,6 +148,8 @@ struct Object {
     amount_total: Option<i64>,
     amount_received: Option<i64>,
     amount_paid: Option<i64>,
+    /// The currency of the amounts, lower case (`pln`).
+    currency: Option<String>,
     status: Option<String>,
     payment_status: Option<String>,
     url: Option<String>,
@@ -222,12 +245,14 @@ fn event_of(id: &str, created: i64, kind: &str, o: &Object) -> ProviderEvent {
     let provider_ref = clean_ref(o.metadata.as_ref().and_then(|m| m.provider_ref.as_deref()))
         .or_else(|| clean_ref(o.client_reference_id.as_deref()))
         .or_else(|| clean_ref(sub_details.and_then(|d| d.metadata.as_ref()?.provider_ref.as_deref())));
+    let currency = clean_currency(o.currency.as_deref());
     let amount = match object {
         "checkout.session" => o.amount_total,
         "payment_intent" => o.amount_received.filter(|a| *a > 0).or(o.amount),
         "invoice" => o.amount_paid,
         _ => o.amount,
-    };
+    }
+    .map(|a| from_stripe(currency.as_deref(), a));
     let reason = o
         .last_payment_error
         .as_ref()
@@ -247,6 +272,7 @@ fn event_of(id: &str, created: i64, kind: &str, o: &Object) -> ProviderEvent {
         payment: clean_id(pi),
         mandate: clean_id(sub),
         amount_cents: amount,
+        currency,
         reason,
         country,
         unpaid: object == "checkout.session" && o.payment_status.as_deref() == Some("unpaid"),
@@ -347,8 +373,9 @@ impl Stripe {
         push("client_reference_id", r.clone());
         push("metadata[provider_ref]", r.clone());
         push("line_items[0][quantity]", "1".into());
+        let unit_amount = to_stripe(req.currency, req.amount_cents).ok_or(AdapterError::Unsupported("an amount too large for Stripe"))?;
         push("line_items[0][price_data][currency]", req.currency.to_ascii_lowercase());
-        push("line_items[0][price_data][unit_amount]", req.amount_cents.to_string());
+        push("line_items[0][price_data][unit_amount]", unit_amount.to_string());
         let name: String = req.description.chars().take(200).collect();
         push("line_items[0][price_data][product_data][name]", name);
         push("payment_method_types[0]", method.into());
@@ -631,9 +658,10 @@ impl ProviderAdapter for Stripe {
             let pi = clean_id(Some(payment))
                 .filter(|p| p.starts_with("pi_"))
                 .ok_or(AdapterError::Unsupported("a Stripe refund names a PaymentIntent"))?;
+            let amount = to_stripe(&c.currency, cents).ok_or(AdapterError::Unsupported("an amount too large for Stripe"))?;
             let form = vec![
                 ("payment_intent".to_string(), pi.clone()),
-                ("amount".to_string(), cents.to_string()),
+                ("amount".to_string(), amount.to_string()),
                 ("metadata[provider_ref]".to_string(), c.provider_ref.clone()),
             ];
             let key = format!("{}/refund/{pi}/{cents}", c.provider_ref);

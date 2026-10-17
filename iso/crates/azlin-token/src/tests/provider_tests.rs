@@ -695,6 +695,7 @@ fn a_stripe_surface_switch_expires_the_old_session_and_makes_a_new_one_under_a_n
     ]);
     let c = Checkout {
         provider_ref: REF.into(),
+        currency: "EUR".into(),
         session_id: Some("cs_test_a1".into()),
         mandate_ref: None,
         objects: vec![],
@@ -717,6 +718,7 @@ fn stripe_refunds_name_the_payment_intent_and_cancelling_deletes_the_subscriptio
     ]);
     let c = Checkout {
         provider_ref: REF.into(),
+        currency: "EUR".into(),
         session_id: Some("cs_test_a1".into()),
         mandate_ref: Some("sub_1".into()),
         objects: vec!["pi_3Q1".into(), "sub_1".into()],
@@ -812,6 +814,7 @@ fn gocardless_refunds_confirm_their_total_and_cancelling_ends_the_subscription()
     ]);
     let c = Checkout {
         provider_ref: REF.into(),
+        currency: "EUR".into(),
         session_id: Some("BRQ1".into()),
         mandate_ref: Some("MD1".into()),
         objects: vec!["BRQ1".into(), "MD1".into(), "SB1".into(), "PM1".into()],
