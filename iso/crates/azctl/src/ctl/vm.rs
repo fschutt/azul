@@ -166,11 +166,17 @@ pub fn disk_args(dir: &Path, disks: &[PathBuf], drill: bool) -> Vec<String> {
     out
 }
 
-/// Where a node VM's serial console goes: `<dir>/console.log`.
+/// Where a node VM's serial console goes: `<dir>/console.log`, appended to, so a restart (a
+/// crash, a drill's) keeps what came before it.
 fn console_args(dir: &Path) -> Vec<String> {
     vec![
+        "-chardev".into(),
+        format!(
+            "file,id=console,path={},append=on",
+            dir.join("console.log").display()
+        ),
         "-serial".into(),
-        format!("file:{}", dir.join("console.log").display()),
+        "chardev:console".into(),
     ]
 }
 
