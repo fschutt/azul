@@ -4,9 +4,10 @@
 //! checkout; the sealed signup opened with the claim key; the period tokens issued and one
 //! redeemed; a file in and out of the new drive; a renewal at the locked price; a monthly plan's
 //! next month; every local method the token server offers (iDEAL, BLIK, TWINT, Pix, Multibanco,
-//! ...) paid in the sandbox with its documented test data, each a drive; a returned SEPA debit, a
-//! chargeback and a refund, each a reversal on its checkout; the sales and reversals in the tax
-//! journal, whose chain verifies.
+//! ...) paid in the sandbox with its documented test data, each a drive; a Pix through dLocal's
+//! and EBANX's stand-ins with the payer's identity asked once and kept nowhere; a returned SEPA
+//! debit, a chargeback and a refund, each a reversal on its checkout; the sales and reversals in
+//! the tax journal, whose chain verifies.
 
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,11 @@ const WEBHOOK_WAIT: Duration = Duration::from_secs(30);
 /// The tier and prepaid months of the purchases.
 const TIER: &str = "1TB";
 const MONTHS: i64 = 12;
+/// The payer's identity a provider's API wants for a Pix (a test name, a reserved domain, the
+/// documented test CPF): passed through once, looked for afterwards.
+const PAYER_NAME: &str = "Ana Testpagadora";
+const PAYER_EMAIL: &str = "ana.d37@example.test";
+const PAYER_DOCUMENT: &str = "53033315550";
 
 fn expect(cond: bool, msg: String) -> Result<(), String> {
     if cond {
@@ -178,7 +184,12 @@ impl Stack {
 
     /// The fake phone a page leads to (a QR's loopback URL, or the approval link).
     fn phone_of(&self, html: &str) -> Result<String, String> {
-        let at = html.find("/stripe/phone/").ok_or("no fake phone on the page")?;
+        self.phone_at(html, "/stripe/phone/")
+    }
+
+    /// The fake phone under `prefix` (`/dlocal/phone/`) a page leads to.
+    fn phone_at(&self, html: &str, prefix: &str) -> Result<String, String> {
+        let at = html.find(prefix).ok_or("no fake phone on the page")?;
         let rest = html.get(at..).unwrap_or("");
         let end = rest.find(|ch: char| ch == '"' || ch == '<' || ch == ' ').unwrap_or(rest.len());
         Ok(format!("{}{}", self.sandbox, rest.get(..end).unwrap_or("")))
@@ -514,6 +525,48 @@ pub async fn run(view: &DevView) -> Suite {
         }
         expect(!paid.is_empty(), format!("no local method was offered; not offered or not sold here: {elsewhere:?}"))?;
         Ok(format!("paid: {}; not offered to a German business or not sold here: {}", paid.join(", "), elsewhere.join(", ")))
+    })
+    .await;
+
+    // 6c. a Pix through the stand-ins whose APIs want the payer's identity: the options say which
+    // fields, the checkout carries exactly those once, the drive appears, and neither the sandbox
+    // nor the checkout's answers name the payer
+    s.run("a Pix through dLocal's and EBANX's stand-ins asks the payer once, keeps nothing and its drive appears", || async {
+        let (status, o) = st.get(&format!("/v1/checkout/options?tier={TIER}&months={MONTHS}&country=BR")).await?;
+        expect(status == 200, format!("options for BR {status}: {o}"))?;
+        let mut paid = Vec::new();
+        for (provider, prefix) in [("fake-dlocal", "/dlocal/phone/"), ("fake-ebanx", "/ebanx/phone/")] {
+            let offer = o["offers"].as_array().and_then(|a| a.iter().find(|x| x["provider"] == provider));
+            let pix = offer.and_then(|x| x["methods"].as_array()).and_then(|m| m.iter().find(|m| m["method"] == "pix"));
+            let pix = pix.ok_or_else(|| format!("{provider} offers no Pix in BR: {o}"))?;
+            expect(pix["currency"] == "BRL", format!("{provider}: Pix in {}", pix["currency"]))?;
+            let mut payer = serde_json::Map::new();
+            for f in pix["identity_in_app"].as_array().cloned().unwrap_or_default() {
+                let v = match f.as_str().unwrap_or("") {
+                    "name" => PAYER_NAME,
+                    "email" => PAYER_EMAIL,
+                    "national_id" => PAYER_DOCUMENT,
+                    other => return Err(format!("{provider} asks for {other}")),
+                };
+                payer.insert(f.as_str().unwrap_or("").to_string(), json!(v));
+            }
+            expect(!payer.is_empty(), format!("{provider}: no identity_in_app on its Pix: {pix}"))?;
+            let p = st.checkout(provider, "pix", "browser", json!({"vat_country": "BR", "country": "BR", "payer": payer})).await?;
+            let url = p.answer["surface"]["url"].as_str().ok_or_else(|| format!("no page: {}", p.answer))?.to_string();
+            let phone = st.phone_at(&st.page(&url).await?, prefix)?;
+            let (status, page) = st.submit(&phone, &[("action", "authorize")]).await?;
+            expect(status == 200, format!("{provider}: the fake phone answered {status}: {page}"))?;
+            let poll = st.poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string()).await?;
+            let su = signup(&p, &poll)?;
+            expect(su["drive"]["id"].is_string(), format!("{provider}: no drive in the signup"))?;
+            let (_, state) = st.json(st.http.get(format!("{}/_dev/state", st.sandbox))).await?;
+            let seen = format!("{}{}{}", p.answer, poll, state);
+            for secret in [PAYER_NAME, PAYER_EMAIL, PAYER_DOCUMENT] {
+                expect(!seen.contains(secret), format!("{provider}: {secret} was answered or kept"))?;
+            }
+            paid.push(provider);
+        }
+        Ok(format!("paid through {}", paid.join(", ")))
     })
     .await;
 
