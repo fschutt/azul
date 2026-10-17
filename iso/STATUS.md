@@ -1,13 +1,14 @@
 # Azlin server side: what is built, what is proven (2026-10-17)
 
-The state of `iso/`, `apps/azctl/` and `local/` on branch `local/infra15`, area by area. What is left, in
+The state of `iso/`, `apps/azctl/` and `local/` on `main` (which holds `local/infra15` and, since 2026-10-17, the
+payment branches), area by area. What is left, in
 order, is [NEXT.md](NEXT.md). The design is [monetization5.md](../planning/monetization5.md) (storage v1);
 [PLAN.md](PLAN.md) is the older block-store plan whose non-storage parts still hold.
 
-- **built**: the code is merged on `local/infra15` and its unit tests pass.
+- **built**: the code is on `main` and its unit tests pass.
 - **proven**: it ran end to end; where (process stack, QEMU VM, real hardware) is named.
 - **designed only**: written down, no code.
-- **branch**: built on a branch that is not merged yet.
+- **merged, not compiled**: on `main`, but nobody has built or run it yet.
 
 Nothing runs in production: no Turso database, no Worker, no server has been set up, and nothing has run on
 real hardware yet.
@@ -84,8 +85,8 @@ cluster map. It is still the default of `azctl dev up` (2+1 on three nodes) and 
 | Part | State |
 |---|---|
 | Price ladders: signed, versioned rows in Turso, price locks on renewal, the capacity gate, `azctl prices`, the AzCtl Prices page, the pricing explorer | built, proven on the process stack. The default seed still sells 1 TB and 2 TB at the same 8.99 a month (the explorer's rules are not in `ladder.rs` yet) |
-| Payments on `local/infra15`: the fake provider, vouchers, cash by post, chargebacks and SEPA returns | built, proven on the process stack |
-| Real providers (Stripe, GoCardless, local methods by country, dLocal, EBANX), the payment sandbox `azul-pay-sandbox`, the methods registry `azul-pay-methods`, prices and checkouts in the payer's currency | **branch** `local/paycur23` (it contains `local/pay23` and `local/payworld23`), not merged, not compiled yet; docs there: `iso/docs/PAYMENT-METHODS.md`, `iso/docs/PAYMENTS-SETUP.md` |
+| Payments without a provider: the fake provider, vouchers, cash by post, chargebacks and SEPA returns | built, proven on the process stack |
+| Real providers (Stripe, GoCardless, local methods by country, dLocal, EBANX), the payment sandbox `azul-pay-sandbox`, the methods registry `azul-pay-methods`, prices and checkouts in the payer's currency | **merged, not compiled** (merged 2026-10-17; its builders only parse-checked it); no real provider was called. Docs: [PAYMENT-METHODS.md](docs/PAYMENT-METHODS.md), [PAYMENTS-SETUP.md](docs/PAYMENTS-SETUP.md) |
 | Bookkeeping without a tax adviser: SKR04 ledger, year-end, E-Bilanz, UStVA / ZM / OSS, DATEV export, the cost model, the asset register | built, unit-tested; never used for a real filing |
 | Direct submission to ELSTER through ERiC | built behind the `eric` feature; the `eric-sdk` dependency is not added and needs the user's ELSTER developer account |
 | Sales tax abroad: every jurisdiction's thresholds and registrations (`azlin-tax/data/jurisdictions.toml`), only sanctioned destinations blocked | built, unit-tested |
