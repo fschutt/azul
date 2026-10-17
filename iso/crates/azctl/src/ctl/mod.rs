@@ -7372,6 +7372,19 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             Ok(what) => say!("== stage 0: {what}"),
             Err(e) => say!("== stage 0 not reached ({e}): the scenarios that need it stay pending"),
         }
+        // a scenario of stage 1' run on its own grows the environment to three servers first
+        let stage1 = o
+            .scenario
+            .as_deref()
+            .and_then(testing::chaos_v1::find)
+            .is_some_and(|s| s.stage == testing::chaos_v1::Stage::OnePrime);
+        if stage1 && cx.dev.nodes.len() < 3 {
+            match testing::chaos_v1::bootstrap_stage1(&cx.dev).await {
+                Ok(what) => say!("== stage 1': {what}"),
+                Err(e) => say!("== stage 1' not reached ({e}): the scenario stays pending"),
+            }
+            cx.dev = testing::dev_helpers::DevView::load()?;
+        }
         let names: Vec<&'static str> = match &o.scenario {
             Some(name) => testing::chaos_v1::find(name)
                 .map(|s| vec![s.name])

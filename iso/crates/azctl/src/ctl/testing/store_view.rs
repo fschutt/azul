@@ -345,7 +345,14 @@ pub fn from_store_v1(v: &Value) -> StoreStatus {
         meta: field(v, "meta"),
     };
     if v["placed"].as_bool().unwrap_or(false) {
-        for f in [feature::RECEIPTS, feature::INGEST, feature::SESSIONS] {
+        // placed storage takes servers in by the map: every server of a map without named voters
+        // votes in the metadata group, a new one is added by its leader
+        for f in [
+            feature::RECEIPTS,
+            feature::INGEST,
+            feature::SESSIONS,
+            feature::MULTI_SERVER,
+        ] {
             add_feature(&mut st, f);
         }
     }

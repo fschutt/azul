@@ -1208,6 +1208,64 @@ pub async fn bootstrap_stage0(dev: &DevView) -> Result<String, String> {
     Ok(done.join("; "))
 }
 
+/// Grows a stage 0 environment to stage 1' as an operator grows a cluster: two more servers in
+/// two more datacenters (`azctl dev add-server`: a node in a one-node block of its own, its disks
+/// burned in), taken into the map's draft (`server adopt`, `server confirm` once their hardware
+/// reports arrived), the rule `three-dcs-one-server`, `map apply`. The metadata group's leader
+/// adds the two new servers as voters once the map lists them. Waits until every node holds the
+/// new epoch and every group is in place on it. An environment of three servers is left as it is.
+pub async fn bootstrap_stage1(dev: &DevView) -> Result<String, String> {
+    if dev.nodes.len() >= 3 {
+        return Ok(format!("{} servers already", dev.nodes.len()));
+    }
+    let mut added = Vec::new();
+    for dc in ["dev2", "dev3"] {
+        let doc = azctl(&["dev", "add-server", "--dc", dc]).await?;
+        let id = doc["result"]["id"]
+            .as_i64()
+            .ok_or_else(|| format!("dev add-server named no node: {doc}"))?
+            .to_string();
+        azctl(&["server", "adopt", &id, "--dc", dc]).await?;
+        added.push(id);
+    }
+    // the hardware reports with the burned-in disks go out with the new nodes' next heartbeats
+    let deadline = Instant::now() + Duration::from_secs(120);
+    for id in &added {
+        loop {
+            let doc = azctl(&["server", "confirm", id]).await?;
+            if find_array(&doc, "added").is_some_and(|a| !a.is_empty()) {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err(format!(
+                    "server {id}: `server confirm` added no disk: {doc}"
+                ));
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    }
+    azctl(&["map", "rule", "three-dcs-one-server"]).await?;
+    let epoch = apply().await?["result"]["epoch"].as_u64().unwrap_or(0);
+    let grown = DevView::load().map_err(|e| format!("{e:#}"))?;
+    let deadline = Instant::now() + Duration::from_secs(600);
+    loop {
+        let progress = azctl(&["map", "progress"]).await?;
+        let current = progress["current"].as_u64().unwrap_or(0);
+        if current as usize >= grown.nodes.len() {
+            break;
+        }
+        if Instant::now() > deadline {
+            return Err(format!("epoch {epoch}: {progress}"));
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    sv::wait_settled(&grown, epoch, Duration::from_secs(1800)).await?;
+    Ok(format!(
+        "servers {} added in dev2 and dev3, epoch {epoch} with the rule three-dcs-one-server, settled",
+        added.join(", ")
+    ))
+}
+
 /// A map is published that names disks (`dev up` published stage 0's).
 async fn map_has_disks() -> bool {
     azctl(&["map", "show"])
