@@ -1024,3 +1024,81 @@ fn a_scheme_in_another_currency_or_without_test_data_is_refused() {
     let (status, body) = gocardless_scheme_flow(&mut c, "faster_payments", "GBP").expect_err("no mandate scheme");
     assert_eq!(status, 422, "{body}");
 }
+
+// ---- the euros a payment in another currency became ----
+
+#[test]
+fn a_stripe_payment_in_another_currency_reads_back_with_its_euros_at_the_test_rate() {
+    let mut c = core();
+    let s = local(&mut c, "card", "pln", &[]);
+    let card = [("card_number", "4242424242424242"), ("exp", "12/34"), ("cvc", "123"), ("country", "PL")];
+    submit(&mut c, &page_path(&s), &card, T);
+    c.tick(T);
+    let id = s["id"].as_str().unwrap();
+    let (_, read) = stripe_api(&mut c, "GET", &format!("/v1/checkout/sessions/{id}"), &[], None, T);
+    let pi = read["payment_intent"].as_str().expect("its PaymentIntent").to_string();
+    let (_, plain) = stripe_api(&mut c, "GET", &format!("/v1/payment_intents/{pi}"), &[], None, T);
+    assert!(plain["latest_charge"].is_string(), "the charge is an id unless expanded: {plain}");
+    let expand = "expand%5B%5D=latest_charge.balance_transaction";
+    let (status, expanded) = stripe_api(&mut c, "GET", &format!("/v1/payment_intents/{pi}?{expand}"), &[], None, T);
+    assert_eq!(status, 200, "{expanded}");
+    let bt = &expanded["latest_charge"]["balance_transaction"];
+    assert_eq!(bt["currency"], "eur", "{expanded}");
+    assert_eq!(bt["amount"].as_i64(), crate::local::convert(5999, "PLN", "EUR"), "59.99 zloty at the test rate");
+    let form = [("payment_intent", pi.as_str()), ("amount", "1000"), ("metadata[provider_ref]", REF)];
+    let (_, refund) = stripe_api(&mut c, "POST", "/v1/refunds", &form, Some("refund-pln"), T);
+    let rid = refund["id"].as_str().expect("a refund").to_string();
+    let (_, back) = stripe_api(&mut c, "GET", &format!("/v1/refunds/{rid}?expand%5B%5D=balance_transaction"), &[], None, T);
+    assert_eq!(back["balance_transaction"]["currency"], "eur", "{back}");
+    assert_eq!(back["balance_transaction"]["amount"].as_i64(), crate::local::convert(1000, "PLN", "EUR").map(|e| -e));
+}
+
+#[test]
+fn a_gocardless_payment_in_pounds_has_its_euros_once_paid_out_and_an_estimate_before() {
+    let registry = azul_pay_methods::Registry::builtin().expect("the registry");
+    let bacs = registry.routes.iter().find(|r| r.provider == "gocardless" && r.provider_type == "bacs").expect("Bacs");
+    let input = &bacs.test_inputs[0];
+    let mut c = core();
+    let flow = gocardless_scheme_flow(&mut c, "bacs", "GBP").expect("a Bacs request");
+    submit(&mut c, &flow, &[(input.field.as_str(), input.value.as_str())], T);
+    submit(&mut c, &format!("{flow}/mandate"), &[], T);
+    submit(&mut c, &format!("{flow}/bank"), &[("decision", "confirm")], T);
+    let events = gocardless_events(&c.tick(T));
+    let created = events.iter().find(|e| e["resource_type"] == "payments" && e["action"] == "created").expect("a payment");
+    let pm = created["links"]["payment"].as_str().expect("its id").to_string();
+    let token = format!("Bearer {}", Config::default().gocardless.secret_key);
+    let headers = [("Authorization", token.as_str()), ("GoCardless-Version", "2015-07-06")];
+    let read = |c: &mut Core, now: i64| -> Value {
+        let r = call(c, "GET", &format!("/gocardless/payments/{pm}"), &headers, b"", now);
+        serde_json::from_slice::<Value>(&r.body).unwrap()["payments"].clone()
+    };
+    let before = read(&mut c, T);
+    assert_eq!(before["currency"], "GBP");
+    assert_eq!(before["fx"]["fx_currency"], "EUR", "{before}");
+    assert!(before["fx"]["estimated_exchange_rate"].is_string(), "an estimate: {before}");
+    assert!(before["fx"]["fx_amount"].is_null(), "no euros before the payout: {before}");
+    c.tick(T + 30);
+    let after = read(&mut c, T + 30);
+    assert_eq!(after["status"], "paid_out", "{after}");
+    assert_eq!(after["fx"]["fx_amount"].as_i64(), crate::local::convert(5999, "GBP", "EUR"), "{after}");
+    assert!(after["fx"]["exchange_rate"].is_string());
+}
+
+#[test]
+fn a_euro_payment_has_no_exchange() {
+    let mut c = core();
+    let flow = gocardless_flow(&mut c);
+    submit(&mut c, &flow, &[("iban", "AT61 1904 3002 3457 3201"), ("holder", "Erika Muster")], T);
+    submit(&mut c, &format!("{flow}/mandate"), &[("iban", "AT611904300234573201"), ("holder", "Erika Muster")], T);
+    submit(&mut c, &format!("{flow}/bank"), &[("iban", "AT611904300234573201"), ("decision", "confirm")], T);
+    let events = gocardless_events(&c.tick(T));
+    let created = events.iter().find(|e| e["resource_type"] == "payments" && e["action"] == "created").expect("a payment");
+    let pm = created["links"]["payment"].as_str().expect("its id").to_string();
+    let token = format!("Bearer {}", Config::default().gocardless.secret_key);
+    let headers = [("Authorization", token.as_str()), ("GoCardless-Version", "2015-07-06")];
+    let r = call(&mut c, "GET", &format!("/gocardless/payments/{pm}"), &headers, b"", T);
+    assert_eq!(r.status, 200);
+    let p: Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(p["payments"]["currency"], "EUR", "{p}");
+    assert!(p["payments"]["fx"]["fx_currency"].is_null(), "{p}");
+}
