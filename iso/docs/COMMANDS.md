@@ -1,6 +1,6 @@
 # azctl command reference
 
-Generated from `azctl --help`, one section per subcommand. Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
+Generated from `azctl --help`, one section per subcommand (last from the build of 2026-10-17). The sections of the payment code merged the same day (`test purchase`, `payments unsettled` / `settle`, `prices rates`, the `--currencies` flags) were written from the code before it was ever built: regenerate them from `--help` once it compiles. Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
 
 The node binary has two roles: `azinit` (PID 1 of the image) and `azinit s3d --node-toml <path> [--data-dir <dir>]... [--max-volume-bytes N] [--fast-raft]`; `azctl dev up` starts it for you.
 
@@ -43,7 +43,7 @@ Commands:
   selftest     A test object end to end: put, head, get and blake3, list, delete, gone; every step timed
   reports      Content reports (DSA): list the open ones, decide one
   payments     Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; never a drive
-  prices       Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the offline report
+  prices       Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the pricing explorer
   drives       Abuse (CONTRACT ban v1): ban a drive with a grace period, lift a ban, delete the objects behind a reported share link
   finance      Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return, the DATEV export, the evidence, the rates, the deadlines, the costs, a projection
   authority    Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond
@@ -1784,8 +1784,9 @@ Arguments:
 Options:
       --confirm <CONFIRM>  The disk's serial (or tag), typed: the confirmation of the wipe
       --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
-      --dry-run            
+      --format             The disk is blank (a new disk without a file system): the node formats it as its next data disk first
       --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run            
       --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help               Print help
 ```
@@ -2931,7 +2932,7 @@ Options:
 
 ### `azctl prices`
 
-Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the offline report
+Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the pricing explorer
 
 ```
 azctl prices [OPTIONS] <COMMAND>
@@ -2945,7 +2946,7 @@ Commands:
   rates        The exchange rates the next signed version freezes its other currencies at: the built-in ECB rates unless stored here. `--ecb` fetches today's from the ECB (only when asked)
   schedule     Move the customers of one version to another's prices from a date, after the notice
   competitors  The signed competitor tables: show, seed, apply a file
-  report       Write the offline comparison page (HTML with inline charts, no network)
+  report       Write the pricing explorer (one HTML page, no network) with this environment's competitor table, ladders and running costs
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -3294,7 +3295,7 @@ Options:
 
 #### `azctl prices report`
 
-Write the offline comparison page (HTML with inline charts, no network)
+Write the pricing explorer (one HTML page, no network) with this environment's competitor table, ladders and running costs
 
 ```
 azctl prices report [OPTIONS]
