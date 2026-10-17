@@ -100,7 +100,7 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
     }
 
     // raw disks behind an HBA, SMART readable
-    if !inv.process_mode {
+    if inv.disks_are_hardware() {
         let virtual_disks: Vec<&str> = data
             .iter()
             .filter(|d| d.raid_virtual)
@@ -142,7 +142,7 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
     let mut refused = Vec::new();
     let mut models: Vec<String> = Vec::new();
     for d in &data {
-        if let Verdict::Refuse { why } = admit(d, inv.process_mode) {
+        if let Verdict::Refuse { why } = admit(d, !inv.disks_are_hardware()) {
             refused.push(why);
         }
         let years = d

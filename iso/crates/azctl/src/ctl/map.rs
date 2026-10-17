@@ -369,7 +369,7 @@ pub fn confirm_server(
             out.known.push(d.tag.clone());
             continue;
         }
-        match admit(d, inv.process_mode) {
+        match admit(d, !inv.disks_are_hardware()) {
             Verdict::Refuse { why } => {
                 let r = RefusedDisk {
                     server,

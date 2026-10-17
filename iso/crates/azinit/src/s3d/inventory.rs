@@ -339,7 +339,7 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
         release: node.release.clone(),
         boot_slot: super::upgrade::cmdline_value("azlin.slot"),
         process_mode,
-        virtual_disks: false,
+        virtual_disks: super::health::virtual_disks(),
         disks,
         nics: nics(),
         ram_bytes: ram_bytes(),

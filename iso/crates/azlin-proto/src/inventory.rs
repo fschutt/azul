@@ -138,7 +138,7 @@ pub struct Inventory {
     #[serde(default)]
     pub process_mode: bool,
     /// A local VM's node: its disks are virtual (QEMU's), so what they report about rotation,
-    /// TRIM and SMART says nothing about real media.
+    /// TRIM and SMART says nothing about real media ([`Inventory::disks_are_hardware`]).
     #[serde(default)]
     pub virtual_disks: bool,
     /// Every whole disk the node sees (at most [`MAX_INV_DISKS`]).
@@ -162,6 +162,12 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    /// Whether the disks are real hardware, whose model, rotation, TRIM and SMART admission
+    /// judges: not a process-mode node's directories, not a local VM's virtual disks.
+    pub fn disks_are_hardware(&self) -> bool {
+        !self.process_mode && !self.virtual_disks
+    }
+
     pub fn data_disks(&self) -> impl Iterator<Item = &InvDisk> {
         self.disks.iter().filter(|d| d.role == DiskRole::Data)
     }
@@ -374,10 +380,11 @@ pub enum Verdict {
     },
 }
 
-/// Admission of one data disk. Process-mode "disks" (directories) are admitted at full weight.
-pub fn admit(d: &InvDisk, process_mode: bool) -> Verdict {
+/// Admission of one data disk. Disks that are no hardware (process mode's directories, a local
+/// VM's virtual disks: [`Inventory::disks_are_hardware`]) are admitted at full weight.
+pub fn admit(d: &InvDisk, not_hardware: bool) -> Verdict {
     let refuse = |why: String| Verdict::Refuse { why };
-    if process_mode || d.transport == "dir" {
+    if not_hardware || d.transport == "dir" {
         return Verdict::Admit { weight_milli: 1000 };
     }
     if let Verdict::Refuse { why } = admit_model(d) {
