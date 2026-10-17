@@ -309,7 +309,7 @@ three hours, once the canary had run.
 | `disk_failed` | the store, when a write or sync fails or a disk vanishes | one/two/three disks die, bad sectors, slow-then-dead, vanishing disk, stale disk, soak (pulled disk) |
 | `disk_full` | the store, on ENOSPC | disk full, all candidates full, soak |
 | `shard_corrupt` / `scrub_finding` / `shard_wrong` | the shard reader on a hash mismatch; the scrub's bad shards; the check and repair replacing a shard that does not fit | bit flips, misdirected writes, bit rot, check, drain on scrub errors |
-| `shard_missing` / `scrub_finding` | the reader; the light scrub, on a member without its shard | lying fsync + power cut |
+| `shard_missing` / `scrub_finding` | a disk's open, on shards its index names that its volumes lost; the light scrub, on a member without its shard | lying fsync + power cut |
 | `chunk_mismatch` / `shard_wrong` | a decode on a wrong chunk BLAKE3; the check and repair | wrong parity, check |
 | `chunk_lost` / `piece_lost` | the PG engine, on chunks below 4 shards | three disks die, single-chunk repair |
 | `pg_at_risk` | the PG engine, on PGs at 4 of 6 or below for over an hour | the 4-of-6 page |

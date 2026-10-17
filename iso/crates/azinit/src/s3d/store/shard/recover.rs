@@ -64,7 +64,7 @@ pub fn recover(
         if numbers.binary_search(id).is_err() {
             crate::event!(
                 log::Level::Error,
-                "shard_index",
+                "shard_missing",
                 "{label}: the index names volume v{id:08x}, which is not on the disk: its shards \
                  read as missing"
             );
@@ -103,9 +103,11 @@ pub fn recover(
             // start past the real end: this volume is indexed again from its start
             let forgotten = index.forget_volumes(n, n)?;
             out.forgotten = out.forgotten.saturating_add(forgotten);
+            // shards a placement group's member should hold are not there: the event of a
+            // missing shard, which the light scrub raises too when a member lacks one
             crate::event!(
                 log::Level::Error,
-                "shard_index",
+                "shard_missing",
                 "{label}: v{n:08x}: the index names needles the volume does not hold (a sync \
                  the disk lied about, then a power cut); indexed again from its start \
                  ({forgotten} shards were indexed there)"

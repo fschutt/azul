@@ -1524,7 +1524,12 @@ mod pg_tests;
 /// index's end, torn ones marked void, volumes closed at a break; none after a clean stop or for
 /// a new, empty disk.
 fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
-    if found.needles == 0 && found.voided == 0 && found.dirty.is_empty() && !found.torn_tail {
+    if found.needles == 0
+        && found.voided == 0
+        && found.dirty.is_empty()
+        && !found.torn_tail
+        && found.forgotten == 0
+    {
         return None;
     }
     let what = if rebuild {
@@ -1533,7 +1538,7 @@ fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
         "the index caught up with the volumes after an unclean stop"
     };
     Some(format!(
-        "{what}: {} needles indexed, {} torn ones marked void, {} volumes closed at a break{}",
+        "{what}: {} needles indexed, {} torn ones marked void, {} volumes closed at a break{}{}",
         found.needles,
         found.voided,
         found.dirty.len(),
@@ -1541,6 +1546,15 @@ fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
             ", a torn tail cleared"
         } else {
             ""
+        },
+        if found.forgotten > 0 {
+            format!(
+                ", {} shards the index named were gone from their volumes (forgotten; the \
+                 placement groups rebuild them)",
+                found.forgotten
+            )
+        } else {
+            String::new()
         }
     ))
 }
