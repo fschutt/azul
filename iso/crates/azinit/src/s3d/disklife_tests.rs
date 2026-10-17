@@ -408,14 +408,14 @@ fn process_mode_counts_the_store_s_failed_reads_as_the_disk_s_io_errors() {
     assert_eq!(io_raw(false, None, Some(7)), None);
 }
 
-fn blank(dev: &str, serial: &str, model: &str) -> (InvDisk, String) {
+fn blank(dev: &str, serial: &str, model: &str) -> (InvDisk, Option<String>) {
     let mut d = disk("x", serial, "t").inv;
     d.dev = dev.into();
     d.model = model.into();
     d.tag = format!("tag-{serial}");
     d.role = DiskRole::Blank;
     d.smart = None;
-    (d, serial.into())
+    (d, Some(serial.into()))
 }
 
 /// A burn-in with `format` takes a blank disk the operator named and confirmed by its serial or
@@ -453,4 +453,25 @@ fn a_blank_disk_is_formatted_only_when_confirmed_and_its_model_admitted() {
     );
     let none = format_plan(&disks, &req("sdx", "ZL0001"), &used, false);
     assert!(matches!(none, Err((404, _))), "{none:?}");
+}
+
+/// A disk that reports no serial (a VM's disk without one, some USB bridges) is still a blank disk
+/// the operator may format: it is named and confirmed by its tag, as `azctl disk burnin` asks.
+#[test]
+fn a_blank_disk_without_a_serial_is_confirmed_by_its_tag() {
+    let (mut d, _) = blank("sdo", "", "QEMU HARDDISK");
+    d.tag = "tag-sdo".into();
+    let disks = vec![(d, None)];
+    let req = |disk: &str, confirm: &str| BurnInRequest {
+        disk: disk.into(),
+        confirm: confirm.into(),
+        wipe: true,
+        format: true,
+    };
+    assert_eq!(
+        format_plan(&disks, &req("sdo", "tag-sdo"), &[], true),
+        Ok(("sdo".into(), "azlin-data0".into(), "tag-sdo".into()))
+    );
+    let unconfirmed = format_plan(&disks, &req("sdo", ""), &[], true);
+    assert!(matches!(unconfirmed, Err((409, _))), "{unconfirmed:?}");
 }

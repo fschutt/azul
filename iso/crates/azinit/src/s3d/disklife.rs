@@ -108,25 +108,27 @@ pub struct BurnInRequest {
 }
 
 /// What a burn-in with `format` does to a blank disk: `(kernel name, data label, tag)`. `blank`
-/// are init's blank disks with their serials, `used` the data labels taken. The disk must be one
-/// of them, named by kernel name, tag or serial and confirmed by its serial or tag, and its
+/// are init's blank disks with their serials (none when the disk reports none), `used` the data
+/// labels taken. The disk must be one of them, named by kernel name, tag or serial and confirmed
+/// by its serial or tag, and its
 /// model must pass admission's model rules (a local VM's virtual disks are taken as they are).
 /// Its SMART reading comes once it is a data disk, at the burn-in's own admission.
 pub fn format_plan(
-    blank: &[(InvDisk, String)],
+    blank: &[(InvDisk, Option<String>)],
     req: &BurnInRequest,
     used: &[String],
     virtual_disks: bool,
 ) -> Result<(String, String, String), (u16, String)> {
     let n = req.disk.trim();
+    let serial_is = |s: &Option<String>, v: &str| s.as_deref().is_some_and(|s| s.trim() == v);
     let Some((d, serial)) = blank
         .iter()
-        .find(|(d, s)| !n.is_empty() && (d.dev == n || d.tag == n || s.trim() == n))
+        .find(|(d, s)| !n.is_empty() && (d.dev == n || d.tag == n || serial_is(s, n)))
     else {
         return Err((404, format!("no blank disk {n:?} on this node")));
     };
     let c = req.confirm.trim();
-    if !req.wipe || c.is_empty() || (c != serial.trim() && c != d.tag) {
+    if !req.wipe || c.is_empty() || !(serial_is(serial, c) || c == d.tag) {
         return Err((
             409,
             format!(
@@ -161,14 +163,13 @@ async fn start_format(
     let blank = blocking(move || {
         super::inventory::blank_disks()
             .iter()
-            .filter_map(|dev| {
-                let (d, serial) = super::inventory::block_disk(
+            .map(|dev| {
+                super::inventory::block_disk(
                     &seed,
                     dev,
                     azlin_proto::inventory::DiskRole::Blank,
                     None,
-                );
-                serial.map(|s| (d, s))
+                )
             })
             .collect::<Vec<_>>()
     })
