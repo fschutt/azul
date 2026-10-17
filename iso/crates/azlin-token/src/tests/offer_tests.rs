@@ -420,7 +420,7 @@ fn no_country_is_ever_routed_to_a_provider_without_an_adapter() {
     for country in registry.countries.iter().map(|c| c.code.as_str()).filter(|c| *c != "*") {
         let ctx = OfferCtx { country, ..yearly() };
         for o in offers(&p, &ctx) {
-            assert!(["stripe", "gocardless"].iter().any(|p| *p == o.provider), "{country}: {}", o.provider);
+            assert!(["stripe", "gocardless"].contains(&o.provider), "{country}: {}", o.provider);
         }
     }
     // PayPal the method is Stripe's route (fake-stripe stands in for its page)
