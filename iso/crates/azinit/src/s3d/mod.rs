@@ -1092,6 +1092,14 @@ async fn wait_for_shutdown() {
     }
 }
 
+/// The data directories the node starts with.
+fn usable_data_dirs(dirs: Vec<PathBuf>) -> anyhow::Result<Vec<PathBuf>> {
+    for d in &dirs {
+        std::fs::create_dir_all(d)?;
+    }
+    Ok(dirs)
+}
+
 /// Builds and starts every part of the node. Used by `main` and by the in-process test clusters.
 pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let dirs: Vec<PathBuf> = if a.data_dirs.is_empty() {
@@ -1103,9 +1111,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         !dirs.is_empty(),
         "no data directories (node.toml data_dirs or --data-dir)"
     );
-    for d in &dirs {
-        std::fs::create_dir_all(d)?;
-    }
+    let dirs = usable_data_dirs(dirs)?;
     // dev builds: node.toml's override, or what an in-place re-exec after a test upgrade passed on
     let release = cfg
         .dev
@@ -2052,6 +2058,24 @@ mod tests {
             target: None,
             datacenter: None,
         }
+    }
+
+    /// A data disk whose file system is gone (pulled, shut down after an I/O error) cannot even
+    /// be looked at; init still lists its mount point. The node starts on the others, as the
+    /// shard store leaves a disk out that does not open, rather than fail to start at all and be
+    /// restarted by init forever.
+    #[test]
+    fn a_data_dir_that_cannot_be_used_is_left_out_at_start() {
+        let root = tempfile::tempdir().unwrap();
+        let good = root.path().join("azlin-data0");
+        // a mount point under which nothing can be made: a file where its directory should be
+        std::fs::write(root.path().join("gone"), b"").unwrap();
+        let broken = root.path().join("gone").join("azlin-data1");
+        let later = root.path().join("azlin-data2");
+        let dirs = usable_data_dirs(vec![good.clone(), broken, later.clone()]).unwrap();
+        assert_eq!(dirs, vec![good, later]);
+        let none = usable_data_dirs(vec![root.path().join("gone").join("x")]);
+        assert!(none.is_err(), "no usable data directory at all is an error");
     }
 
     #[test]

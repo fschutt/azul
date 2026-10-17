@@ -278,3 +278,25 @@ fn the_index_cache_is_bounded() {
     let (ix, _) = Index::open(&dir.path().join("other.db"), ram).unwrap();
     assert_eq!(ix.cache_kib().unwrap(), 4096);
 }
+
+/// An index never maps its file into memory, also on a server without an SSD, where it lies on
+/// the data disk itself: when that disk vanishes, a page-in of a mapped page has no error to
+/// return and the kernel sends SIGBUS, which takes the whole node down. A read through SQLite's
+/// own calls fails with an error the store turns into a failed disk; the kernel's page cache
+/// keeps the index's pages in RAM all the same.
+#[test]
+fn an_index_never_maps_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let on_hdd = IndexConfig {
+        cache_kib: 4096,
+        ram_cached: true,
+    };
+    for (name, c) in [("ssd.db", cfg()), ("hdd.db", on_hdd)] {
+        let (ix, _) = Index::open(&dir.path().join(name), c).unwrap();
+        let mapped: i64 = ix
+            .conn
+            .query_row("pragma mmap_size", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mapped, 0, "{name}");
+    }
+}
