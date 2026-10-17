@@ -379,7 +379,7 @@ fn a_card_is_declined_then_paid_in_the_same_session_with_the_documented_messages
         let pairs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let (status, page) = submit(&mut c, &path, &pairs, T);
         assert_eq!(status, 200, "{number}");
-        assert!(page.contains(message), "{number}: {page}");
+        assert!(page.contains(&crate::kit::esc(message)), "{number}: {page}");
     }
     let fields = card("4242 4242 4242 4242");
     let pairs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
