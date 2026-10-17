@@ -1891,6 +1891,10 @@ pub enum DiskCmd {
         /// The disk's serial (or tag), typed: the confirmation of the wipe.
         #[arg(long)]
         confirm: Option<String>,
+        /// The disk is blank (a new disk without a file system): the node formats it as its next
+        /// data disk first.
+        #[arg(long)]
+        format: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -5511,10 +5515,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     node,
                     disk,
                     confirm,
+                    format,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
-                    let a = disklife::burnin(&ops, &e, &node, &disk, confirm, dry_run).await?;
+                    let a = if format {
+                        disklife::burnin_blank(&ops, &e, &node, &disk, confirm, dry_run).await?
+                    } else {
+                        disklife::burnin(&ops, &e, &node, &disk, confirm, dry_run).await?
+                    };
                     out::emit(&a, |a| a.text())?;
                 }
                 DiskCmd::BurninAbort {

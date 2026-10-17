@@ -101,6 +101,142 @@ pub struct BurnInRequest {
     /// The operator confirmed the wipe.
     #[serde(default)]
     pub wipe: bool,
+    /// The disk is blank (no file system yet): have init format it as the next data disk, then
+    /// burn it in ([`format_plan`]).
+    #[serde(default)]
+    pub format: bool,
+}
+
+/// What a burn-in with `format` does to a blank disk: `(kernel name, data label, tag)`. `blank`
+/// are init's blank disks with their serials, `used` the data labels taken. The disk must be one
+/// of them, named by kernel name, tag or serial and confirmed by its serial or tag, and its
+/// model must pass admission's model rules (a local VM's virtual disks are taken as they are).
+/// Its SMART reading comes once it is a data disk, at the burn-in's own admission.
+pub fn format_plan(
+    blank: &[(InvDisk, String)],
+    req: &BurnInRequest,
+    used: &[String],
+    virtual_disks: bool,
+) -> Result<(String, String, String), (u16, String)> {
+    let n = req.disk.trim();
+    let Some((d, serial)) = blank
+        .iter()
+        .find(|(d, s)| !n.is_empty() && (d.dev == n || d.tag == n || s.trim() == n))
+    else {
+        return Err((404, format!("no blank disk {n:?} on this node")));
+    };
+    let c = req.confirm.trim();
+    if !req.wipe || c.is_empty() || (c != serial.trim() && c != d.tag) {
+        return Err((
+            409,
+            format!(
+                "formatting {} overwrites it: confirm with its serial or its tag {}",
+                d.dev, d.tag
+            ),
+        ));
+    }
+    if !virtual_disks {
+        if let azlin_proto::inventory::Verdict::Refuse { why } =
+            azlin_proto::inventory::admit_model(d)
+        {
+            return Err((409, format!("the disk is refused: {why}")));
+        }
+    }
+    let label = super::health::next_data_label(used)
+        .ok_or((409, "every data label is taken".to_string()))?;
+    Ok((d.dev.clone(), label, d.tag.clone()))
+}
+
+/// How long s3d waits for init to format and mount a blank disk.
+const FORMAT_WAIT: Duration = Duration::from_secs(900);
+
+/// `POST /admin/disks/burnin` with `format` for a blank disk: init is asked to format it as the
+/// next data disk, and once it is mounted the burn-in starts on it as on any new data disk. The
+/// answer comes at once; the outcome is a `burnin` event.
+async fn start_format(
+    node: &Arc<Node>,
+    req: &BurnInRequest,
+) -> Result<serde_json::Value, (u16, String)> {
+    let seed = node.cfg.seed.clone();
+    let blank = blocking(move || {
+        super::inventory::blank_disks()
+            .iter()
+            .filter_map(|dev| {
+                let (d, serial) = super::inventory::block_disk(
+                    &seed,
+                    dev,
+                    azlin_proto::inventory::DiskRole::Blank,
+                    None,
+                );
+                serial.map(|s| (d, s))
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .ok_or((500, "the blank disks could not be listed".to_string()))?;
+    let used: Vec<String> = node.store.disks().iter().map(|d| d.label.clone()).collect();
+    let (dev, label, tag) = format_plan(&blank, req, &used, super::health::virtual_disks())?;
+    let answer = super::health::format_answer_path(&dev);
+    match std::fs::remove_file(&answer) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err((500, format!("{}: {e}", answer.display()))),
+    }
+    super::disks::request_init_with(&format!("format-{dev}"), label.as_bytes())
+        .map_err(|e| (500, e))?;
+    super::status::status_event(
+        "burnin",
+        format!("{dev} (disk {tag}): formatting as {label} for its burn-in; the operator confirmed the wipe"),
+    );
+    let n = node.clone();
+    let (d2, l2, t2) = (dev.clone(), label.clone(), tag.clone());
+    tokio::spawn(async move { after_format(n, d2, l2, t2).await });
+    Ok(json!({ "formatting": dev, "label": label, "tag": tag }))
+}
+
+/// Waits for init's answer to a format, then picks the new disk up and starts its burn-in.
+async fn after_format(node: Arc<Node>, dev: String, label: String, tag: String) {
+    let answer = super::health::format_answer_path(&dev);
+    let deadline = std::time::Instant::now() + FORMAT_WAIT;
+    let outcome = loop {
+        match crate::util::safe_fs::read_regular(&answer, 64 * 1024) {
+            Ok(b) => {
+                break serde_json::from_slice::<super::health::FormatAnswer>(&b)
+                    .map_err(|e| format!("{}: {e}", answer.display()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => break Err(format!("{}: {e}", answer.display())),
+        }
+        if std::time::Instant::now() > deadline {
+            break Err(format!(
+                "init did not answer within {} s",
+                FORMAT_WAIT.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    };
+    let failed = |why: String| {
+        crate::event!(
+            log::Level::Error,
+            "burnin",
+            "{dev} (disk {tag}): the format as {label} failed: {why}; no burn-in started"
+        );
+    };
+    match outcome {
+        Ok(a) if a.ok => {}
+        Ok(a) => return failed(a.error.unwrap_or_else(|| "no reason given".into())),
+        Err(e) => return failed(e),
+    }
+    super::disks::rescan(&node).await;
+    let req = BurnInRequest {
+        disk: label.clone(),
+        confirm: tag.clone(),
+        wipe: true,
+        format: false,
+    };
+    if let Err((_, why)) = burnin_data_disk(&node, &req).await {
+        failed(format!("formatted, but the burn-in did not start: {why}"));
+    }
 }
 
 /// Which disk a request names: its label, its tag, its serial or its kernel name.
@@ -567,6 +703,17 @@ pub async fn start_burnin(
 ) -> Result<serde_json::Value, (u16, String)> {
     let req: BurnInRequest =
         serde_json::from_slice(body).map_err(|e| (400, format!("the request: {e}")))?;
+    match burnin_data_disk(node, &req).await {
+        Err((404, _)) if req.format => start_format(node, &req).await,
+        other => other,
+    }
+}
+
+/// The burn-in of the data disk `req` names (not a blank one).
+async fn burnin_data_disk(
+    node: &Arc<Node>,
+    req: &BurnInRequest,
+) -> Result<serde_json::Value, (u16, String)> {
     let n = node.clone();
     let disks = blocking(move || data_disks(&n))
         .await
@@ -579,7 +726,7 @@ pub async fn start_burnin(
     let facts = StartFacts {
         map_state: map.map(|m| m.1),
         live: live_bytes(node, &d, map).await,
-        confirmed: confirmed(&req, &d),
+        confirmed: confirmed(req, &d),
         running: node.burnins.running(&d.label),
         admission: admit_on_node(&d.inv, health.as_ref(), node.burnins.process_mode()),
     };

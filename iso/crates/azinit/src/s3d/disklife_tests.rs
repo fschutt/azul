@@ -61,6 +61,7 @@ fn the_wipe_is_confirmed_only_by_naming_this_disk() {
         disk: "azlin-data2".into(),
         confirm: confirm.into(),
         wipe,
+        format: false,
     };
     assert!(confirmed(&req("ZL2BBB", true), &d));
     assert!(confirmed(&req("3333cccc4444dddd", true), &d));
@@ -446,7 +447,10 @@ fn a_blank_disk_is_formatted_only_when_confirmed_and_its_model_admitted() {
     assert!(matches!(wrong, Err((409, _))), "{wrong:?}");
     let smr = format_plan(&disks, &req("sdn", "ZL0002"), &used, false);
     assert!(matches!(smr, Err((409, _))), "{smr:?}");
-    assert!(format_plan(&disks, &req("sdn", "ZL0002"), &used, true).is_ok(), "a VM's disk");
+    assert!(
+        format_plan(&disks, &req("sdn", "ZL0002"), &used, true).is_ok(),
+        "a VM's disk"
+    );
     let none = format_plan(&disks, &req("sdx", "ZL0001"), &used, false);
     assert!(matches!(none, Err((404, _))), "{none:?}");
 }

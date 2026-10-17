@@ -101,7 +101,7 @@ fn smart_of(data_dir: Option<&Path>) -> Option<SmartSummary> {
 
 /// One whole block device (`sda`, `nvme0n1`) as an inventory disk, and its serial. `data_dir`
 /// is the data directory mounted from it, when it is a data disk.
-fn block_disk(
+pub(crate) fn block_disk(
     seed: &azlin_proto::keys::Seed,
     name: &str,
     role: DiskRole,
@@ -250,6 +250,27 @@ pub(crate) fn data_disk(
     Some(block_disk(seed, &name, DiskRole::Data, Some(dir)))
 }
 
+/// The whole disks init found blank ([`super::health::BLANK_FILE`]); none in process mode or
+/// before init looked.
+pub fn blank_disks() -> Vec<String> {
+    let path = Path::new(super::health::HEALTH_DIR).join(super::health::BLANK_FILE);
+    let raw = match crate::util::safe_fs::read_regular(&path, 64 * 1024) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => {
+            log::warn!(target: "azlin::inventory", "{}: {e}", path.display());
+            return Vec::new();
+        }
+    };
+    match serde_json::from_slice::<super::health::BlankList>(&raw) {
+        Ok(l) => l.disks,
+        Err(e) => {
+            log::warn!(target: "azlin::inventory", "{}: {e}", path.display());
+            Vec::new()
+        }
+    }
+}
+
 /// What the node finds now, and the serials by tag.
 pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     let seed = &node.cfg.seed;
@@ -270,6 +291,16 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
         disks.push(disk);
     }
     if !process_mode {
+        // the disks init found blank (no file system, no partition table): new disks to format
+        let blank = blank_disks();
+        for name in &blank {
+            let (disk, serial) = block_disk(seed, name, DiskRole::Blank, None);
+            if let Some(s) = serial {
+                serials.insert(disk.tag.clone(), s);
+            }
+            data_devs.push(name.clone());
+            disks.push(disk);
+        }
         // the other whole disks: an SSD for the indexes and the log, or the boot device
         if let Ok(rd) = std::fs::read_dir("/sys/block") {
             let mut names: Vec<String> = rd

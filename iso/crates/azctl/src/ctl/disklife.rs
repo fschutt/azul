@@ -497,6 +497,116 @@ async fn node_rows(ops: &Ops, n: &azlin_proto::control::Node) -> anyhow::Result<
     Ok(life.disks)
 }
 
+/// `disk burnin <node> <disk> --format [--confirm <serial>]`: a blank disk of the node's
+/// hardware report (a hot-swapped new disk, no file system yet) formatted by the node as its next
+/// data disk, then burned in. The serial or tag typed confirms it.
+pub async fn burnin_blank(
+    ops: &Ops,
+    env: &str,
+    node: &str,
+    disk: &str,
+    confirm: Option<String>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    use azlin_proto::inventory::DiskRole;
+    let n = ops.ctl.node_by_name(node).await?;
+    let server = u32::try_from(n.id).map_err(|_| anyhow::anyhow!("node id {} too large", n.id))?;
+    let (inv, serials) = match servers::report(&ops.ctl, env, server).await? {
+        Some((inv, serials, _)) => (inv, serials),
+        None => {
+            return Err(out::err(
+                out::NOT_FOUND,
+                format!("{node} has sent no hardware report yet"),
+            ))
+        }
+    };
+    let blank: Vec<_> = inv
+        .disks
+        .iter()
+        .filter(|d| d.role == DiskRole::Blank)
+        .collect();
+    let Some(d) = blank
+        .iter()
+        .find(|d| d.dev == disk || d.tag == disk || serials.get(&d.tag).is_some_and(|s| s == disk))
+    else {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!(
+                "no blank disk {disk} on {node} (blank: {}); after a hot-swap, `azctl disk rescan {node}` first",
+                blank.iter().map(|d| d.dev.as_str()).collect::<Vec<_>>().join(", ")
+            ),
+        ));
+    };
+    let serial = serials.get(&d.tag).cloned().unwrap_or_default();
+    let mut a = Action::new(
+        "disk burnin",
+        dry_run,
+        format!(
+            "Format {} ({}, {}) on {node} as its next data disk, then burn it in: 3 to 4 days",
+            d.dev,
+            d.model,
+            human_bytes(d.size_bytes)
+        ),
+    );
+    a.destructive = true;
+    a.steps.push(format!(
+        "{node} checks the disk is still blank (its start all zero) and its model passes admission (enterprise CMR, no SMR)"
+    ));
+    a.steps
+        .push("init formats it with mkfs.xfs and mounts it as the next azlin-data<N>".to_string());
+    a.steps.push(
+        "the burn-in runs on it as on any new data disk (SMART read once it is mounted)"
+            .to_string(),
+    );
+    a.details =
+        json!({ "node": node, "dev": d.dev, "tag": d.tag, "serial": serial, "model": d.model });
+    if dry_run {
+        return Ok(a);
+    }
+    let name = if serial.is_empty() {
+        format!("the tag {}", d.tag)
+    } else {
+        format!("the serial {serial}")
+    };
+    let typed = match confirm {
+        Some(c) => c,
+        None if out::json() => {
+            return Err(out::needs_confirmation(&format!(
+                "format {} on {node}? confirm with --confirm and {name}",
+                d.dev
+            )))
+        }
+        None => config::prompt(
+            &format!("This formats {} on {node}. Type {name} to go on", d.dev),
+            None,
+        )?,
+    };
+    if !typed_ok(&typed, &serial, &d.tag) {
+        return Err(out::err(
+            out::REFUSED,
+            format!("{:?} is not {name}: nothing was started", typed.trim()),
+        ));
+    }
+    let reply = admin_post(
+        ops,
+        &n,
+        "/admin/disks/burnin",
+        json!({ "disk": d.dev, "confirm": typed.trim(), "wipe": true, "format": true }),
+    )
+    .await?;
+    ops.ctl
+        .log_done(
+            "ctl",
+            "disk-format",
+            Some(&format!("{node}: {} ({})", d.dev, d.tag)),
+        )
+        .await;
+    a.finish(
+        serde_json::from_str::<Value>(&reply).unwrap_or_else(|_| json!({ "reply": reply.trim() })),
+    );
+    Ok(a)
+}
+
 /// `disk burnin <node> <disk> [--confirm <serial>]`: the plan, then (with the serial typed) the
 /// node's burn-in of the disk.
 pub async fn burnin(
