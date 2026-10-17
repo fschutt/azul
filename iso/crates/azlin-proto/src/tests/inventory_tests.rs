@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::hwcheck::{self, Context, Level};
 use crate::inventory::{
-    admit, age_weight_milli, disk_tag, BurnInRecord, BurnInResult, DiskRole, InvDisk, Inventory,
+    admit, admit_model, age_weight_milli, disk_tag, BurnInRecord, BurnInResult, DiskRole, InvDisk, Inventory,
     InventoryRow, Nic, SmartSummary, Verdict,
 };
 use crate::keys::Seed;

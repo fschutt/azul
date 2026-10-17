@@ -37,6 +37,9 @@ pub enum DiskRole {
     Ssd,
     /// The boot device (the USB stick or the small boot disk).
     Boot,
+    /// A whole disk without a file system or partition table (init found its head all zero): a
+    /// new disk the operator may have formatted and burned in.
+    Blank,
 }
 
 /// The SMART counters admission and monitoring look at. `None` where the disk did not say.
@@ -373,30 +376,8 @@ pub fn admit(d: &InvDisk, process_mode: bool) -> Verdict {
     if process_mode || d.transport == "dir" {
         return Verdict::Admit { weight_milli: 1000 };
     }
-    if d.raid_virtual {
-        return refuse(format!(
-            "{} is a RAID controller's virtual disk, not the disk itself",
-            d.dev
-        ));
-    }
-    let zoned = d.zoned.trim();
-    if !zoned.is_empty() && zoned != "none" {
-        return refuse(format!("{} is a zoned ({zoned}) SMR disk", d.dev));
-    }
-    if smr_model(&d.model) {
-        return refuse(format!("{} ({}) is a known SMR model", d.dev, d.model));
-    }
-    if d.rotational && d.trim == Some(true) {
-        return refuse(format!(
-            "{} ({}) spins and supports TRIM: almost always drive-managed SMR",
-            d.dev, d.model
-        ));
-    }
-    if !enterprise_cmr_model(&d.model) {
-        return refuse(format!(
-            "{} ({}) is not on the enterprise CMR list (NAS and desktop models are refused)",
-            d.dev, d.model
-        ));
+    if let Verdict::Refuse { why } = admit_model(d) {
+        return refuse(why);
     }
     let Some(s) = d.smart.as_ref().filter(|s| s.readable) else {
         return refuse(format!(
@@ -427,6 +408,39 @@ pub fn admit(d: &InvDisk, process_mode: bool) -> Verdict {
     Verdict::Admit {
         weight_milli: age_weight_milli(s.power_on_hours.unwrap_or(0)),
     }
+}
+
+/// Admission's rules about what a disk is, without its SMART counters: a RAID volume, a zoned or
+/// known SMR model, a spinning disk with TRIM, a model off the enterprise CMR list are refused.
+/// A blank disk is judged by them before it is formatted; its SMART comes with its burn-in.
+pub fn admit_model(d: &InvDisk) -> Verdict {
+    let refuse = |why: String| Verdict::Refuse { why };
+    if d.raid_virtual {
+        return refuse(format!(
+            "{} is a RAID controller's virtual disk, not the disk itself",
+            d.dev
+        ));
+    }
+    let zoned = d.zoned.trim();
+    if !zoned.is_empty() && zoned != "none" {
+        return refuse(format!("{} is a zoned ({zoned}) SMR disk", d.dev));
+    }
+    if smr_model(&d.model) {
+        return refuse(format!("{} ({}) is a known SMR model", d.dev, d.model));
+    }
+    if d.rotational && d.trim == Some(true) {
+        return refuse(format!(
+            "{} ({}) spins and supports TRIM: almost always drive-managed SMR",
+            d.dev, d.model
+        ));
+    }
+    if !enterprise_cmr_model(&d.model) {
+        return refuse(format!(
+            "{} ({}) is not on the enterprise CMR list (NAS and desktop models are refused)",
+            d.dev, d.model
+        ));
+    }
+    Verdict::Admit { weight_milli: 1000 }
 }
 
 /// How a burn-in run ended.
