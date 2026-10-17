@@ -880,7 +880,14 @@ pub async fn approve_with<H: HttpPost>(
         args![day, id],
     )];
     if book {
-        paid.push(Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![day, id, paid_cents.unwrap_or(row.i64("amount_cents")), row.opt_str("vat_country")]));
+        let amount = paid_cents.unwrap_or(row.i64("amount_cents"));
+        let currency = row
+            .opt_str("currency")
+            .unwrap_or_else(|| crate::tax::BOOKS_CURRENCY.to_string());
+        paid.push(Stmt::new(crate::schema_table("payment_fx"), vec![]));
+        paid.push(Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values(?,?,'paid',?,?)", args![day, id, amount, row.opt_str("vat_country")]));
+        // a sale in another currency: its euros come with the money (providers::routes)
+        paid.extend(fx_row(&currency, amount, None, day));
     }
     let claim_key = row
         .opt_str("claim_key")
@@ -1221,20 +1228,48 @@ async fn record_event<H: HttpPost>(
         approve_paid(svc, checkout, is_cash.then_some(amount), now).await?;
         return Ok(Response::json(200, json!({"ok": true})));
     }
-    record_reversal(svc, checkout, event, amount, provider_ref, now).await?;
+    // the dev provider is in euros
+    let euros = Fx {
+        currency: crate::tax::BOOKS_CURRENCY,
+        eur_cents: None,
+    };
+    record_reversal(svc, checkout, event, amount, provider_ref, euros, now).await?;
     Ok(Response::json(200, json!({"ok": true})))
+}
+
+/// The currency of a payment event and the euros it became, where known.
+#[derive(Debug, Clone, Copy)]
+pub struct Fx<'a> {
+    /// ISO 4217 (`EUR`, `PLN`).
+    pub currency: &'a str,
+    /// The euro cents the provider settled or took back; none when it did not say.
+    pub eur_cents: Option<i64>,
+}
+
+/// The `payment_fx` row of the payment event inserted just before (`last_insert_rowid()`, so it
+/// goes in the same batch right after it): none for a euro event, whose euros are its amount.
+pub(crate) fn fx_row(currency: &str, charged: i64, eur: Option<i64>, day: i64) -> Option<Stmt> {
+    if currency == crate::tax::BOOKS_CURRENCY {
+        return None;
+    }
+    Some(Stmt::new(
+        "insert into payment_fx(event_id, currency, charged_cents, eur_cents, settled_day) values(last_insert_rowid(), ?, ?, ?, ?)",
+        args![currency, charged, eur, eur.map(|_| day)],
+    ))
 }
 
 /// Records a reversal (`kind`: one of [`REVERSALS`]) of `checkout` and blocks its tokens. A
 /// reversal costs at most one period: the first stays open for the operator, a repeat
 /// on the same mandate (or the same checkout without one) stops the mandate.
-/// `provider_ref` is the provider's id of what was reversed (a payment, a refund, a dispute).
+/// `provider_ref` is the provider's id of what was reversed (a payment, a refund, a dispute);
+/// `fx` the currency it is in and the euros the provider took back.
 pub async fn record_reversal<H: HttpPost>(
     svc: &Service<H>,
     checkout: &str,
     kind: &str,
     amount: i64,
     provider_ref: Option<String>,
+    fx: Fx<'_>,
     now: i64,
 ) -> Result<(), Response> {
     let earlier = svc
@@ -1251,13 +1286,14 @@ pub async fn record_reversal<H: HttpPost>(
         .map(|r| r.i64("n"))
         .unwrap_or(0);
     let action = reversal_action(kind, earlier);
-    svc.db
-        .execute_many(&[
-            Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![azlin_proto::time::day_start(now), checkout, kind, amount, provider_ref, action]),
-            Stmt::new("update checkouts set status = 'reversed' where id = ?", args![checkout]),
-        ])
-        .await
-        .map_err(db_err)?;
+    let day = azlin_proto::time::day_start(now);
+    let mut stmts = vec![
+        Stmt::new(crate::schema_table("payment_fx"), vec![]),
+        Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![day, checkout, kind, amount, provider_ref, action]),
+    ];
+    stmts.extend(fx_row(fx.currency, amount, fx.eur_cents, day));
+    stmts.push(Stmt::new("update checkouts set status = 'reversed' where id = ?", args![checkout]));
+    svc.db.execute_many(&stmts).await.map_err(db_err)?;
     Ok(())
 }
 

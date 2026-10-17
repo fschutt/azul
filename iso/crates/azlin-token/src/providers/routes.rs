@@ -730,6 +730,20 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             }
         }
     }
+    // a payment in another currency: the euros it became, for the books, from the provider's own
+    // record (its balance transaction, its payout); a euro payment needs no read
+    let foreign = c.currency != crate::tax::BOOKS_CURRENCY;
+    let money_moved = matches!(o.kind, OutcomeKind::Paid { .. } | OutcomeKind::Settled | OutcomeKind::Reversal(_));
+    if foreign && money_moved && o.settled_eur.is_none() {
+        if let (Some(obj), Some(http)) = (o.settle.clone(), svc.provider_http.as_deref()) {
+            match p.adapter.fetch(http, &p.keys, &obj).await {
+                Ok(ev) => o.settled_eur = ev.settled_eur,
+                Err(e) if e.retryable() => return Err(unavailable(p, "the euros of a payment were not read", &e)),
+                Err(e) => log_err(&format!("{provider}: the euros of a payment were not read: {e}")),
+            }
+        }
+    }
+    let eur = o.settled_eur.filter(|_| foreign);
     let mut linked = o.objects.clone();
     linked.extend(o.key.iter().cloned());
     link(svc, provider, &c.id, &linked, now).await?;
@@ -754,10 +768,17 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
                 authorize(svc, &c, now).await?;
             }
             match period {
-                Some(period) if c.recurring => credit_period(svc, &c, period, amount, now).await,
-                _ => Ok("settled"),
+                Some(period) if c.recurring => credit_period(svc, &c, period, amount, eur, now).await,
+                _ => match eur {
+                    Some(e) => record_settlement(svc, &c, None, e, now).await,
+                    None => Ok("settled"),
+                },
             }
         }
+        OutcomeKind::Settled => match eur {
+            Some(e) => record_settlement(svc, &c, o.settle.as_deref(), e, now).await,
+            None => Ok("linked"),
+        },
         OutcomeKind::Failed { reason } => {
             if c.status != "approved" {
                 // the session stays open: the payer may try another card
@@ -774,7 +795,7 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
                 svc.db.execute_many(&[stmt]).await.map_err(db_err)?;
                 return Ok("period unpaid");
             }
-            reverse(svc, &c, super::Reversal::SepaReturn, amount, key, now).await
+            reverse(svc, &c, super::Reversal::SepaReturn, amount, key, None, now).await
         }
         OutcomeKind::Declined { reason } => {
             if c.status != "pending" {
@@ -792,7 +813,7 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             svc.db.execute(sql, args![c.id.clone()]).await.map_err(db_err)?;
             Ok("expired")
         }
-        OutcomeKind::Reversal(r) => reverse(svc, &c, *r, amount, o.key.clone(), now).await,
+        OutcomeKind::Reversal(r) => reverse(svc, &c, *r, amount, o.key.clone(), eur, now).await,
         OutcomeKind::RecurringCancelled => {
             if c.recurring && !c.recurring_ended {
                 end_recurring(svc, &c.id, "ended at the provider", now).await?;
@@ -824,8 +845,25 @@ async fn authorize<H: HttpPost>(svc: &Service<H>, c: &Stored, now: i64) -> Resul
     }
 }
 
-/// One more paid month of a recurring checkout, once per provider period.
-async fn credit_period<H: HttpPost>(svc: &Service<H>, c: &Stored, period: &str, amount: i64, now: i64) -> Result<&'static str, Response> {
+/// The euros an earlier payment of `c` became (`payment`: the provider's id of it, where its
+/// event was recorded under one), once known: the books book it then.
+async fn record_settlement<H: HttpPost>(svc: &Service<H>, c: &Stored, payment: Option<&str>, eur: i64, now: i64) -> Result<&'static str, Response> {
+    let day = azlin_proto::time::day_start(now);
+    let sql = "update payment_fx set eur_cents = ?, settled_day = ? where eur_cents is null and event_id = \
+               (select pe.id from payment_events pe join payment_fx fx on fx.event_id = pe.id \
+               where pe.checkout_id = ? and pe.kind = 'paid' and fx.eur_cents is null \
+               and (pe.provider_ref = ? or pe.provider_ref is null) order by pe.id desc limit 1)";
+    let stmts = [
+        Stmt::new(crate::schema_table("payment_fx"), vec![]),
+        Stmt::new(sql, args![eur, day, c.id.clone(), payment.map(String::from)]),
+    ];
+    svc.db.execute_many(&stmts).await.map_err(db_err)?;
+    Ok("settled")
+}
+
+/// One more paid month of a recurring checkout, once per provider period; in another currency
+/// with the euros it became where the provider said (`eur`).
+async fn credit_period<H: HttpPost>(svc: &Service<H>, c: &Stored, period: &str, amount: i64, eur: Option<i64>, now: i64) -> Result<&'static str, Response> {
     if recorded(svc, PERIOD_SEEN, args![c.id.clone(), period]).await? {
         return Ok("period counted before");
     }
@@ -838,25 +876,29 @@ async fn credit_period<H: HttpPost>(svc: &Service<H>, c: &Stored, period: &str, 
         }
     }
     let day = azlin_proto::time::day_start(now);
-    let stmts = [
+    let mut stmts = vec![
+        Stmt::new(crate::schema_table("payment_fx"), vec![]),
         Stmt::new(
             "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref) values(?,?,'paid',?,?,?)",
             args![day, c.id.clone(), amount, c.vat_country.clone(), period],
         ),
-        Stmt::new("update checkouts set months = months + 1 where id = ?", args![c.id.clone()]),
     ];
+    stmts.extend(payments::fx_row(&c.currency, amount, eur, day));
+    stmts.push(Stmt::new("update checkouts set months = months + 1 where id = ?", args![c.id.clone()]));
     svc.db.transaction(&stmts).await.map_err(db_err)?;
     Ok("period paid")
 }
 
-/// A reversal of `c`, once per provider key, through the payment side's reversal path.
-async fn reverse<H: HttpPost>(svc: &Service<H>, c: &Stored, r: super::Reversal, amount: i64, key: Option<String>, now: i64) -> Result<&'static str, Response> {
+/// A reversal of `c`, once per provider key, through the payment side's reversal path; in
+/// another currency with the euros the provider took back where it said (`eur`).
+async fn reverse<H: HttpPost>(svc: &Service<H>, c: &Stored, r: super::Reversal, amount: i64, key: Option<String>, eur: Option<i64>, now: i64) -> Result<&'static str, Response> {
     if let Some(k) = &key {
         if recorded(svc, REVERSAL_SEEN, args![c.id.clone(), r.kind(), k.clone()]).await? {
             return Ok("reversal counted before");
         }
     }
-    payments::record_reversal(svc, &c.id, r.kind(), amount, key, now).await?;
+    let fx = payments::Fx { currency: &c.currency, eur_cents: eur };
+    payments::record_reversal(svc, &c.id, r.kind(), amount, key, fx, now).await?;
     Ok("reversed")
 }
 

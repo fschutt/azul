@@ -116,6 +116,9 @@ struct Resource {
     amount: Option<i64>,
     /// The currency of `amount` (`GBP`).
     currency: Option<String>,
+    /// The exchange of a payment or refund in another currency than the payout's
+    /// (https://developer.gocardless.com/api-reference/#core-endpoints-payments, `fx`).
+    fx: Option<Fx>,
     created_at: Option<String>,
     metadata: Option<RefMeta>,
     links: Links,
@@ -123,11 +126,22 @@ struct Resource {
     expires_at: Option<String>,
 }
 
+/// The `fx` of a resource: its amount in the payout currency once it was paid out. Before that
+/// GoCardless only estimates a rate, which never counts as the euros of the books.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Fx {
+    fx_currency: Option<String>,
+    fx_amount: Option<i64>,
+}
+
 /// An amount a resource read back says, in its currency's minor unit (GoCardless counts in it).
 #[derive(Debug, Clone, Default)]
 struct Money {
     amount: Option<i64>,
     currency: Option<String>,
+    /// The euros it was paid out as.
+    settled_eur: Option<i64>,
 }
 
 /// The neutral event of `resource_type`.`action` with these links.
@@ -164,6 +178,7 @@ fn event_of(id: &str, created_at: i64, resource: &str, action: &str, l: &Links, 
         mandate: clean_id(mandate),
         amount_cents: money.amount,
         currency: money.currency,
+        settled_eur: money.settled_eur,
         reason,
         country: None,
         unpaid: false,
@@ -445,9 +460,11 @@ impl ProviderAdapter for GoCardless {
             let created = r.created_at.as_deref().and_then(azlin_proto::time::parse_iso).unwrap_or(0);
             let provider_ref = clean_ref(r.metadata.as_ref().and_then(|m| m.provider_ref.as_deref()));
             let event_id = format!("fetch:{id}:{action}");
+            let paid_out = r.fx.as_ref().filter(|f| f.fx_currency.as_deref() == Some("EUR"));
             let money = Money {
                 amount: r.amount,
                 currency: clean_currency(r.currency.as_deref()),
+                settled_eur: paid_out.and_then(|f| f.fx_amount).map(i64::abs),
             };
             Ok(event_of(&event_id, created, wrapper, &action, &links, provider_ref, None, money))
         })
@@ -462,6 +479,8 @@ impl ProviderAdapter for GoCardless {
             }
             "payments.created" => (OutcomeKind::Linked, None, None),
             "payments.confirmed" => (OutcomeKind::Paid { period: ev.payment.clone() }, None, None),
+            // the payout: the euros of a payment in another currency are known now
+            "payments.paid_out" => (OutcomeKind::Settled, None, None),
             "payments.failed" | "payments.cancelled" => {
                 (OutcomeKind::Failed { reason: reason() }, ev.payment.clone(), None)
             }
@@ -480,6 +499,12 @@ impl ProviderAdapter for GoCardless {
             _ => return None,
         };
         let mut o = Outcome::of(ev, kind);
+        // the euros of a payment or a refund are read from it (its fx, once paid out)
+        o.settle = match &o.kind {
+            OutcomeKind::Paid { .. } | OutcomeKind::Settled => ev.payment.clone(),
+            OutcomeKind::Reversal(Reversal::Refund) => ev.object_id.clone(),
+            _ => None,
+        };
         o.key = key;
         o.fetch = fetch;
         Some(o)

@@ -211,6 +211,12 @@ create table if not exists payment_events (       -- payment side only; never jo
   kind text not null,                                      -- 'paid' | 'sepa_return' | 'chargeback' | 'refund'
   amount_cents integer not null, vat_country text, provider_ref text, reason text,
   action text);                                            -- e.g. 'stop issuing tokens for this mandate'
+create table if not exists payment_fx (          -- a payment event charged in another currency than the euro: what it was and the euros it became (the books); amounts only (D37)
+  event_id integer primary key,                            -- payment_events.id
+  currency text not null,                                  -- PLN
+  charged_cents integer not null,                          -- the event's amount in that currency's minor unit
+  eur_cents integer,                                       -- the euros its provider settled it for (balance transaction, payout FX); null until known
+  settled_day integer);                                    -- the day the euros became known
 create table if not exists vouchers (            -- D57; never the code itself, never a buyer or a time
   code_hash text primary key, tier text, months integer, value_cents integer,
   channel text not null,                                   -- 'site' | 'reseller:<name>' | 'cash'

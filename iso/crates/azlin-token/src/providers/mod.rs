@@ -581,6 +581,10 @@ pub struct ProviderEvent {
     pub amount_cents: Option<i64>,
     /// The currency of `amount_cents` (`PLN`).
     pub currency: Option<String>,
+    /// The euro cents the provider settled this money for, where it says (Stripe's balance
+    /// transaction, GoCardless's payout exchange): the books' euros of a payment in another
+    /// currency. A provider's estimate never counts.
+    pub settled_eur: Option<i64>,
     /// A decline code or reason code (`insufficient_funds`, `AM04`): never the provider's text.
     pub reason: Option<String>,
     /// The payment instrument's country: VAT evidence, nothing more.
@@ -630,6 +634,9 @@ pub enum OutcomeKind {
     Reversal(Reversal),
     /// The recurring plan ended at the provider; the months paid stay.
     RecurringCancelled,
+    /// The provider paid out (or accounted) the money of an earlier payment: its euros are known
+    /// now (GoCardless's payout of a payment in another currency).
+    Settled,
     /// Nothing changes; the event links provider objects to the checkout (and maybe a country).
     Linked,
 }
@@ -650,6 +657,11 @@ pub struct Outcome {
     pub amount_cents: Option<i64>,
     /// The currency of `amount_cents`.
     pub currency: Option<String>,
+    /// The euros the provider settled the money for, when the event says.
+    pub settled_eur: Option<i64>,
+    /// The provider object whose read gives those euros when the event does not (a PaymentIntent,
+    /// a refund, a payment): read only for a payment in another currency than the euro.
+    pub settle: Option<String>,
     pub mandate_ref: Option<String>,
     pub country: Option<[u8; 2]>,
     /// An object to read before the outcome is recorded (its amount is not in the event).
@@ -668,6 +680,8 @@ impl Outcome {
             kind,
             amount_cents: ev.amount_cents,
             currency: ev.currency.clone(),
+            settled_eur: ev.settled_eur,
+            settle: None,
             mandate_ref: ev.mandate.clone(),
             country: ev.country,
             fetch: None,

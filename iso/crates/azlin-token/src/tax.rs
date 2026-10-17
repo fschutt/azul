@@ -20,6 +20,14 @@ use crate::{db_err, log_err, Request, Response};
 /// The tax tables (`iso/schema/tax.sql`), applied after `control.sql`.
 pub const TAX_SQL: &str = include_str!("../../../schema/tax.sql");
 
+/// The currency the books and the returns are kept in: a payment in another currency is booked
+/// at the euros its provider settled it for (`payment_fx`).
+pub const BOOKS_CURRENCY: &str = "EUR";
+
+/// A payment in another currency whose euros its provider has not told after this many days is
+/// logged: the books cannot book it before.
+pub const WAIT_DAYS: i64 = 14;
+
 /// The settings key of the day the OSS registration took effect (`YYYY-MM-DD`, TAX-PLAN.md §2).
 pub const OSS_SINCE: &str = "oss_since";
 
@@ -401,12 +409,36 @@ async fn record_instrument<H: HttpPost>(db: &Client<H>, checkout_id: &str, c: Co
     }
 }
 
-/// The tax-relevant payment events after event `?`, with their checkout's facts.
+/// The tax-relevant payment events after event `?` the journal has not booked, with their
+/// checkout's facts and, for one in another currency, that currency and the euros it became; a
+/// sale whose euros are not known yet is left for a later run.
 const EVENTS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, \
-    pe.provider_ref, c.tier, c.method, c.months, c.business_vat_id, c.provider_ref as checkout_ref \
+    pe.provider_ref, c.tier, c.method, c.months, c.business_vat_id, c.provider_ref as checkout_ref, \
+    fx.currency as fx_currency, fx.eur_cents as fx_eur_cents \
     from payment_events pe left join checkouts c on c.id = pe.checkout_id \
+    left join payment_fx fx on fx.event_id = pe.id \
     where pe.id > ? and pe.kind in ('paid', 'sepa_return', 'chargeback', 'refund') \
+    and not (pe.kind = 'paid' and fx.currency is not null and fx.eur_cents is null) \
+    and not exists (select 1 from tax_journal tj where tj.event_id = pe.id) \
     order by pe.id limit 500";
+
+/// The oldest sale in another currency still waiting for its euros: a run starts before it.
+const WAITING_SQL: &str = "select min(fx.event_id) as n from payment_fx fx \
+    join payment_events p on p.id = fx.event_id \
+    where p.kind = 'paid' and fx.eur_cents is null \
+    and not exists (select 1 from tax_journal tj where tj.event_id = fx.event_id)";
+
+/// How many of those wait since before `?`.
+const STUCK_SQL: &str = "select count(*) as n from payment_fx fx \
+    join payment_events p on p.id = fx.event_id \
+    where p.kind = 'paid' and fx.eur_cents is null and p.at < ? \
+    and not exists (select 1 from tax_journal tj where tj.event_id = fx.event_id)";
+
+/// Whether checkout `?` has a sale the journal has not booked (it waits for its euros): its
+/// reversal waits with it.
+const UNBOOKED_SALE_SQL: &str = "select 1 as w from payment_events p \
+    where p.checkout_id = ? and p.kind = 'paid' \
+    and not exists (select 1 from tax_journal tj where tj.event_id = p.id) limit 1";
 
 /// `insert into tax_journal(...)` with [`JOURNAL_COLUMNS`].
 fn insert_sql() -> String {
@@ -420,11 +452,25 @@ fn insert_sql() -> String {
 /// Posts every `paid` and reversal event not yet in the journal, in event order (TAX-PLAN.md
 /// §11: the books at most a tick behind); the number of entries booked. Events are posted in
 /// order and the first failure stops the run, so the journal never skips one; a concurrent run
-/// fails on the gapless `seq` and the next tick goes on.
+/// fails on the gapless `seq` and the next tick goes on. A sale in another currency waits for the
+/// euros its provider settled it for (and its reversals with it), and is booked in a later run.
 pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaError> {
+    // the table of payments in other currencies, on a database `schema apply` has not reached
+    db.execute(&crate::schema_table("payment_fx"), vec![]).await?;
     let max_sql = "select coalesce(max(event_id), 0) as n from tax_journal";
     let max = query(db, max_sql, vec![]).await?;
-    let after = max.first().map_or(0, |r| r.i64("n"));
+    let mut after = max.first().map_or(0, |r| r.i64("n"));
+    let waiting = db.query(WAITING_SQL, vec![]).await?;
+    if let Some(first) = waiting.first().and_then(|r| r.opt_i64("n")) {
+        after = after.min(first.saturating_sub(1));
+    }
+    let stuck = db.query(STUCK_SQL, args![now - WAIT_DAYS * 86_400]).await?;
+    let stuck = stuck.first().map_or(0, |r| r.i64("n"));
+    if stuck > 0 {
+        log_err(&format!(
+            "tax journal: {stuck} payment(s) in another currency have waited more than {WAIT_DAYS} days for the euros their provider settled them for; the books book them only then"
+        ));
+    }
     let events = db.query(EVENTS_SQL, args![after]).await?;
     if events.is_empty() {
         return Ok(0);
@@ -441,6 +487,12 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
     let insert = insert_sql();
     let mut posted = 0;
     for ev in events.iter() {
+        let eur = ev.opt_i64("fx_eur_cents");
+        let is_sale = ev.str("kind") == "paid";
+        // a sale in another currency is booked at the euros it became: never before they are known
+        if is_sale && ev.opt_str("fx_currency").is_some() && eur.is_none() {
+            continue;
+        }
         let day = Day::from_unix(ev.i64("at"));
         let year = day.year();
         if let std::collections::btree_map::Entry::Vacant(e) = totals.entry(year) {
@@ -450,19 +502,24 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
             oss_since,
             totals: totals[&year],
         };
-        let draft = if ev.str("kind") == "paid" {
+        let draft = if is_sale {
             booking::book_sale_with(&sale_input(db, ev, day).await?, &ctx, &registered)
         } else {
-            let sale = match last_sale(db, &ev.str("checkout_id")).await? {
+            let checkout = ev.str("checkout_id");
+            let sale = match last_sale(db, &checkout).await? {
                 Some(sale) => sale,
-                // a sale from before the journal existed: reversed as it would have been booked
                 None => {
+                    // its sale waits for its euros: the reversal waits with it
+                    if !db.query(UNBOOKED_SALE_SQL, args![checkout.clone()]).await?.is_empty() {
+                        continue;
+                    }
+                    // a sale from before the journal existed: reversed as it would have been booked
                     let input = sale_input(db, ev, day).await?;
                     booking::book_sale_with(&input, &ctx, &registered)
                 }
             };
             let (amount, event) = (ev.i64("amount_cents"), Some(ev.i64("id")));
-            booking::book_reversal(&sale, day, amount, event, ev.opt_str("provider_ref"))
+            booking::book_reversal_in(&sale, day, amount, eur, event, ev.opt_str("provider_ref"))
         };
         let entry = journal::seal(draft, seq + 1, &prev);
         db.execute(&insert, entry_args(&entry, booked_day)).await?;
@@ -506,6 +563,15 @@ async fn sale_input<H: HttpPost>(
             _ => {}
         }
     }
+    // a payment in another currency: its euros are what its provider settled it for
+    let charged = ev.opt_str("fx_currency").map(|currency| Charged {
+        currency,
+        gross: ev.i64("amount_cents"),
+    });
+    let gross = match &charged {
+        Some(_) => ev.opt_i64("fx_eur_cents").unwrap_or(0),
+        None => ev.i64("amount_cents"),
+    };
     Ok(SaleInput {
         day,
         kind: Kind::Sale,
@@ -516,12 +582,12 @@ async fn sale_input<H: HttpPost>(
         provider_ref: ev
             .opt_str("provider_ref")
             .or_else(|| ev.opt_str("checkout_ref")),
-        gross: ev.i64("amount_cents"),
+        gross,
         tier: ev.opt_str("tier").unwrap_or_default(),
         months: ev.i64("months"),
         evidence,
         business_vat_id: ev.opt_str("business_vat_id"),
-        charged: None,
+        charged,
     })
 }
 

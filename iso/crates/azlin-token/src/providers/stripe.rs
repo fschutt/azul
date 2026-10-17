@@ -115,6 +115,46 @@ impl IdRef {
     }
 }
 
+/// A balance transaction: what the money became in the account's own currency
+/// (https://docs.stripe.com/api/balance_transactions/object).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct BalanceTx {
+    /// Negative for money taken back (a refund, a dispute).
+    amount: Option<i64>,
+    currency: Option<String>,
+}
+
+/// A balance transaction as its id, or expanded.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum BalanceRef {
+    Tx(BalanceTx),
+    Id(String),
+}
+
+/// A PaymentIntent's latest charge as its id, or expanded with its balance transaction.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum ChargeRef {
+    Charge {
+        #[serde(default)]
+        balance_transaction: Option<BalanceRef>,
+    },
+    Id(String),
+}
+
+/// The euro cents of a balance transaction in euros (the account's settlement currency); none for
+/// one in another currency or one only named by its id.
+fn euros_of(b: Option<&BalanceRef>) -> Option<i64> {
+    match b? {
+        BalanceRef::Tx(t) if t.currency.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("eur")) => {
+            t.amount.map(i64::abs)
+        }
+        _ => None,
+    }
+}
+
 /// An event as we read it: the envelope and [`Object`].
 #[derive(Debug, Deserialize)]
 struct Event {
@@ -160,6 +200,12 @@ struct Object {
     payments: Option<InvoicePayments>,
     last_payment_error: Option<PaymentError>,
     payment_method_details: Option<MethodDetails>,
+    /// A PaymentIntent's charge, read back with its balance transaction for the books.
+    latest_charge: Option<ChargeRef>,
+    /// A refund's balance transaction, read back expanded.
+    balance_transaction: Option<BalanceRef>,
+    /// A dispute's balance transactions: the money it took back, and its fee.
+    balance_transactions: Vec<BalanceTx>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -242,6 +288,8 @@ fn event_of(id: &str, created: i64, kind: &str, o: &Object) -> ProviderEvent {
         .unwrap_or_default();
     let mut named = vec![o.id.as_deref(), pi, sub, o.charge.as_ref().map(IdRef::id)];
     named.extend(invoice_pis.iter().copied());
+    // an invoice's payment is its PaymentIntent: what a renewal's euros are read from
+    let pi = pi.or_else(|| invoice_pis.iter().copied().flatten().next());
     let provider_ref = clean_ref(o.metadata.as_ref().and_then(|m| m.provider_ref.as_deref()))
         .or_else(|| clean_ref(o.client_reference_id.as_deref()))
         .or_else(|| clean_ref(sub_details.and_then(|d| d.metadata.as_ref()?.provider_ref.as_deref())));
@@ -262,6 +310,19 @@ fn event_of(id: &str, created: i64, kind: &str, o: &Object) -> ProviderEvent {
         let c = d.card.as_ref().or(d.sepa_debit.as_ref())?;
         clean_country(c.country.as_deref())
     });
+    // the euros the money became: a charge's or a refund's balance transaction, a dispute's
+    // withdrawal (its negative transaction, not its fee)
+    let charge_bt = match &o.latest_charge {
+        Some(ChargeRef::Charge { balance_transaction }) => balance_transaction.as_ref(),
+        _ => None,
+    };
+    let dispute_bt = o
+        .balance_transactions
+        .iter()
+        .find(|b| b.amount.is_some_and(|a| a < 0))
+        .filter(|b| b.currency.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("eur")))
+        .and_then(|b| b.amount.map(i64::abs));
+    let settled_eur = euros_of(charge_bt).or_else(|| euros_of(o.balance_transaction.as_ref())).or(dispute_bt);
     ProviderEvent {
         id: id.to_string(),
         created_at: created,
@@ -273,6 +334,7 @@ fn event_of(id: &str, created: i64, kind: &str, o: &Object) -> ProviderEvent {
         mandate: clean_id(sub),
         amount_cents: amount,
         currency,
+        settled_eur,
         reason,
         country,
         unpaid: object == "checkout.session" && o.payment_status.as_deref() == Some("unpaid"),
@@ -575,12 +637,13 @@ impl ProviderAdapter for Stripe {
     fn fetch<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, object_id: &'a str) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
         Box::pin(async move {
             let id = clean_id(Some(object_id)).ok_or(AdapterError::Unsupported("not an object id"))?;
+            // a PaymentIntent and a refund come with their balance transactions: the euros they became
             let (path, object) = if id.starts_with("cs_") {
                 (format!("/v1/checkout/sessions/{id}"), "checkout.session")
             } else if id.starts_with("pi_") {
-                (format!("/v1/payment_intents/{id}"), "payment_intent")
+                (format!("/v1/payment_intents/{id}?expand%5B%5D=latest_charge.balance_transaction"), "payment_intent")
             } else if id.starts_with("re_") {
-                (format!("/v1/refunds/{id}"), "refund")
+                (format!("/v1/refunds/{id}?expand%5B%5D=balance_transaction"), "refund")
             } else if id.starts_with("du_") {
                 (format!("/v1/disputes/{id}"), "dispute")
             } else {
@@ -631,6 +694,12 @@ impl ProviderAdapter for Stripe {
             _ => return None,
         };
         let mut o = Outcome::of(ev, kind);
+        // where the euros of the money are read: the payment's PaymentIntent, the refund, the dispute
+        o.settle = match &o.kind {
+            OutcomeKind::Paid { .. } => ev.payment.clone(),
+            OutcomeKind::Reversal(Reversal::Refund) | OutcomeKind::Reversal(Reversal::Chargeback) => ev.object_id.clone(),
+            _ => None,
+        };
         o.key = key;
         Some(o)
     }
