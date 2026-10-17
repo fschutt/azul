@@ -325,6 +325,9 @@ pub enum ShardState {
     Mismatch,
     /// Its server did not answer.
     Unreachable,
+    /// Its header on the disk names another epoch than the store recorded for it: the bytes there
+    /// are not the write the store indexed (a shard placed under an epoch its group moved on from).
+    Stale,
 }
 
 /// One shard of a sampled chunk.

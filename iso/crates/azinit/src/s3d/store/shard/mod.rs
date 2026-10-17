@@ -1513,6 +1513,8 @@ fn info(disk: u32, e: &Entry, header: Option<&ShardHeader>) -> ShardInfo {
         chunk_len: header.map(|h| h.chunk_len),
         chunk_blake3: header.map(|h| h.chunk_blake3),
         written_at: e.written_at,
+        // not compared yet
+        header_epoch: None,
     }
 }
 
