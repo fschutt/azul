@@ -1546,6 +1546,42 @@ mod tests {
         }
     }
 
+    fn err(kind: &str, msg: &str) -> crate::util::logging::Event {
+        crate::util::logging::Event {
+            level: log::Level::Error,
+            ..ev(kind, msg)
+        }
+    }
+
+    /// A flood of warnings must not hold back the errors the watcher pages on. Three disks
+    /// pulled under load warned on every read that met them, the queue sent 60 events a minute
+    /// oldest first, and the error that said chunks were lost reached Turso minutes after it
+    /// was raised (chaos three-disks-die: no chunks-lost page within 3 minutes). The errors go
+    /// out first, oldest first among them, and a full queue drops a warning before an error.
+    #[test]
+    fn errors_go_out_before_a_flood_of_warnings_and_are_dropped_last() {
+        let mut q = EventQueue::default();
+        for i in 0..500 {
+            q.push(ev("disk", &format!("read v1@{i}: disk removed")));
+        }
+        q.push(err("piece_lost", "8 chunks have fewer than 4 shards"));
+        let b = q.batch(60);
+        assert_eq!((b.len(), b[0].kind.as_str()), (60, "piece_lost"));
+        q.sent(q.last_batch());
+        assert_eq!(q.len(), 441);
+        assert!(
+            q.batch(1000).iter().all(|e| e.kind == "disk"),
+            "the error went out once"
+        );
+        let mut q = EventQueue::default();
+        q.push(err("piece_lost", "first"));
+        for i in 0..EVENT_QUEUE_MAX {
+            q.push(ev("disk", &format!("w{i}")));
+        }
+        assert_eq!(q.len(), EVENT_QUEUE_MAX);
+        assert_eq!(q.batch(1)[0].kind, "piece_lost", "the error stayed");
+    }
+
     #[test]
     fn only_a_moved_away_copy_is_purged_and_not_before_its_seven_days_unless_asked() {
         // The old copy must be purged through Raft. Deleting it through S3 would leave
