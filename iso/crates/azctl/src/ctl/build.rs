@@ -748,7 +748,7 @@ fn target_of(file: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{image_target_arch, INPUTS};
+    use super::{image_target_arch, target_of, INPUTS};
 
     /// The kernel options s3d cannot run without. Under `CONFIG_EXPERT` allnoconfig turns off
     /// everything with a prompt, so each must be named in the common fragment.
