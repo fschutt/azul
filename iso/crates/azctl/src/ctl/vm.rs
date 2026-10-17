@@ -190,18 +190,22 @@ pub fn disk_args(dir: &Path, disks: &[PathBuf], drill: bool) -> Vec<String> {
 }
 
 /// Where a node VM's serial console goes: `<dir>/console.log`, appended to, so a restart (a
-/// crash, a drill's) keeps what came before it.
+/// crash, a drill's) keeps what came before it. It is the serial port the target's kernel writes
+/// its console to: COM1, or COM2 on the T640 (iDRAC's serial-over-LAN), whose COM1 stays empty.
 fn console_args(target: &Target, dir: &Path) -> Vec<String> {
-    let _ = target;
-    vec![
-        "-chardev".into(),
-        format!(
-            "file,id=console,path={},append=on",
-            dir.join("console.log").display()
-        ),
-        "-serial".into(),
-        "chardev:console".into(),
-    ]
+    let mut a: Vec<String> = Vec::new();
+    if *target == Target::T640 {
+        a.push("-serial".to_string());
+        a.push("null".to_string());
+    }
+    a.push("-chardev".to_string());
+    a.push(format!(
+        "file,id=console,path={},append=on",
+        dir.join("console.log").display()
+    ));
+    a.push("-serial".to_string());
+    a.push("chardev:console".to_string());
+    a
 }
 
 /// The QEMU command for a node VM. Serial output goes to `<dir>/console.log`.
