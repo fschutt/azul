@@ -699,7 +699,23 @@ struct Raw {
     marker: Option<String>,
 }
 
-fn read_raw(node_id: u64, sign_pubkey: &str, d: &DataDisk, process: bool) -> Raw {
+/// A disk's I/O error count: the kernel's (`sysfs`) on a server; in process mode, where there is
+/// no device, the shard store's count of failed reads (`store`).
+pub fn io_raw(process: bool, sysfs: Option<u64>, store: Option<u64>) -> Option<u64> {
+    if process {
+        store
+    } else {
+        sysfs
+    }
+}
+
+fn read_raw(
+    node_id: u64,
+    sign_pubkey: &str,
+    d: &DataDisk,
+    process: bool,
+    store_io: Option<u64>,
+) -> Raw {
     let health = match HealthFiles::detect().read(&d.dir) {
         Ok(h) => h,
         Err(e) => {
@@ -709,10 +725,14 @@ fn read_raw(node_id: u64, sign_pubkey: &str, d: &DataDisk, process: bool) -> Raw
     };
     let sysfs = |f: &str| std::fs::read_to_string(format!("/sys/block/{}/{f}", d.dev)).ok();
     let (io_raw, stat, vanished) = if process {
-        (None, None, !d.dir.is_dir())
+        (io_raw(true, None, store_io), None, !d.dir.is_dir())
     } else {
         (
-            sysfs("device/ioerr_cnt").and_then(|t| parse_counter(&t)),
+            io_raw(
+                false,
+                sysfs("device/ioerr_cnt").and_then(|t| parse_counter(&t)),
+                store_io,
+            ),
             sysfs("stat").and_then(|t| BlockStat::parse(&t)),
             !Path::new(&format!("/sys/block/{}", d.dev)).exists(),
         )
@@ -764,6 +784,18 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             .map(|d| !w.get(&d.label).is_some_and(|x| x.loaded))
             .collect()
     };
+    // each shard disk's failed reads, by label: process mode's I/O error counter
+    let store_io: std::collections::HashMap<String, u64> = node
+        .shards
+        .get()
+        .map(|svc| {
+            svc.store
+                .stats()
+                .into_iter()
+                .map(|s| (s.label, s.read.io_errors))
+                .collect()
+        })
+        .unwrap_or_default();
     let (node_id, pk, list) = (node.node_id, sign_pubkey, disks.to_vec());
     let Some(raws) = blocking(move || {
         list.iter()
@@ -774,7 +806,8 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 } else {
                     HistoryFile::default()
                 };
-                (read_raw(node_id, &pk, d, process), file)
+                let io = store_io.get(&d.label).copied();
+                (read_raw(node_id, &pk, d, process, io), file)
             })
             .collect::<Vec<_>>()
     })

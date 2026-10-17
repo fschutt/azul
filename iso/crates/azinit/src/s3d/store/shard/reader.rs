@@ -121,6 +121,9 @@ pub struct ReadStats {
     pub advised: u64,
     /// Reads whose bytes failed their check.
     pub corrupt: u64,
+    /// `pread`s that failed with an I/O error: the disk's own count, which process mode's disk
+    /// monitor reads in place of the kernel's.
+    pub io_errors: u64,
     /// Reads waiting right now.
     pub queued: u64,
 }
@@ -134,6 +137,7 @@ struct Counters {
     merged: AtomicU64,
     advised: AtomicU64,
     corrupt: AtomicU64,
+    io_errors: AtomicU64,
 }
 
 /// One read waiting in the queue.
@@ -319,6 +323,7 @@ impl Reader {
             merged: c.merged.load(Ordering::Relaxed),
             advised: c.advised.load(Ordering::Relaxed),
             corrupt: c.corrupt.load(Ordering::Relaxed),
+            io_errors: c.io_errors.load(Ordering::Relaxed),
             queued: self.queued() as u64,
         }
     }
@@ -510,6 +515,7 @@ fn serve(shared: &Shared, volume: u32, run: Vec<Pending>) {
             }
         }
         Err(e) => {
+            shared.counters.io_errors.fetch_add(1, Ordering::Relaxed);
             log::warn!(target: "azlin::disk", "{}: read v{volume}@{start}: {e}", shared.label);
             for p in run {
                 let copy = io::Error::new(e.kind(), e.to_string());
