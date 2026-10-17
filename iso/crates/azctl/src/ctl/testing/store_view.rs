@@ -220,6 +220,10 @@ pub struct DiskStatus {
     pub index_digest: Option<String>,
     /// Shards on the disk.
     pub shards: u64,
+    /// The shard store counted `shards` itself; a node that does not count them leaves the count
+    /// to the disk monitor's row.
+    #[serde(skip)]
+    pub counted: bool,
     /// Why the disk takes no shards (no valid burn-in marker of this node); None when it does.
     pub burnin: Option<String>,
     /// Shards written to it since the node started.
@@ -336,7 +340,11 @@ pub fn from_store_v1(v: &Value) -> StoreStatus {
             .as_array()
             .map(|a| {
                 a.iter()
-                    .filter_map(|d| serde_json::from_value(d.clone()).ok())
+                    .filter_map(|d| {
+                        let mut disk: DiskStatus = serde_json::from_value(d.clone()).ok()?;
+                        disk.counted = d.get("shards").is_some_and(Value::is_u64);
+                        Some(disk)
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -372,8 +380,7 @@ pub fn from_store_v1(v: &Value) -> StoreStatus {
 /// monitor that reports rows stands for the disk lifecycle.
 pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
     // the shard store's own count (each status request) is newer than the monitor's row (each
-    // look); the row's stands for the disks the store does not report
-    let counted: Vec<String> = st.disks.iter().map(|d| d.label.clone()).collect();
+    // look); the row's stands for the disks the store did not count
     for row in rows {
         let at = match st.disks.iter().position(|d| d.label == row.label) {
             Some(i) => i,
@@ -389,7 +396,7 @@ pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
             if d.id.is_none() {
                 d.id = row.map_disk;
             }
-            if let Some(live) = row.live.filter(|_| !counted.contains(&row.label)) {
+            if let Some(live) = row.live.filter(|_| !d.counted) {
                 d.shards = live;
             }
             // a disk the rules say to drain is drained by the node itself while the map still
@@ -786,6 +793,11 @@ mod tests {
         let d3 = st.disk("azlin-data3").unwrap();
         assert_eq!((d3.state.as_str(), d3.id), ("untested", None));
         assert!(st.has(feature::LIFECYCLE));
+        // a store that counts its shards on each status request is newer than the monitor's look
+        let mut counted =
+            from_store_v1(&json!({"disks": [{"disk": 1, "label": "azlin-data1", "shards": 7}]}));
+        with_disks(&mut counted, &rows, &usage);
+        assert_eq!(counted.disk("azlin-data1").map(|d| d.shards), Some(7));
         // a field of another shape leaves the rest
         let odd =
             from_store_v1(&json!({"map_epoch": null, "meta": 7, "disks": [1, {"label": "a"}]}));
