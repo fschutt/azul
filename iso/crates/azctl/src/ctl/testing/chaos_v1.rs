@@ -1316,6 +1316,46 @@ async fn wait_disk_rows(n: &DevNode, timeout: Duration) -> Result<Vec<(String, S
     }
 }
 
+/// The (label, tag) of every disk in `labels` once the node's disk monitor reports it. A disk a
+/// rescan just added shows at the monitor's next look, so a look is asked for each round (the
+/// rows of the disks the node had before say nothing about the new ones).
+async fn wait_disks_reported(
+    n: &DevNode,
+    labels: &[String],
+    timeout: Duration,
+) -> Result<Vec<(String, String)>, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let v = dh::admin_json(n, "/admin/disks/life").await;
+        let seen: Vec<(String, String)> = v["disks"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|d| {
+                        let tag = d["tag"].as_str().filter(|t| !t.is_empty())?;
+                        Some((d["label"].as_str()?.to_string(), tag.to_string()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let found: Vec<(String, String)> = labels
+            .iter()
+            .filter_map(|l| seen.iter().find(|(s, _)| s == l).cloned())
+            .collect();
+        if found.len() == labels.len() {
+            return Ok(found);
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "{}: the disk monitor reports {seen:?}, not every one of {labels:?}",
+                n.name
+            ));
+        }
+        dh::set_fault(n, json!({"smart_report_now": true})).await?;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
 /// Waits until the burn-in of every disk in `labels` passed; the first one that did not.
 async fn wait_burnins(n: &DevNode, labels: &[String], timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
@@ -3239,7 +3279,7 @@ async fn disks_confirm(r: &Run<'_>, labels: &[String]) -> Result<Value, String> 
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     azctl(&["disk", "rescan", &r.node.name]).await?;
-    let rows = wait_disk_rows(&r.node, Duration::from_secs(180)).await?;
+    let rows = wait_disks_reported(&r.node, labels, Duration::from_secs(180)).await?;
     for label in labels {
         let tag = rows
             .iter()
