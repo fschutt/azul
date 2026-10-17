@@ -70,7 +70,8 @@ const SMALL_MAX: usize = 4 << 20;
 /// Lost chunks one call of [`repair_lost`] brings back at most; the PG engine names the rest
 /// again at its next pass.
 const REPAIR_PER_CALL: usize = 16;
-/// A lost chunk the copy could not give back is asked for again after this long.
+/// A lost chunk the copy could not give back is asked for again after this long even while the
+/// copy stands still ([`ask_again`]).
 pub const REPAIR_AGAIN_SECS: i64 = 600;
 /// Entries [`Offsite::tried`] keeps at most.
 const REPAIR_TRIED_MAX: usize = 4096;
@@ -1198,10 +1199,11 @@ pub struct Asked {
 }
 
 /// Whether a chunk the copy could not give back at `asked` is asked for again at `now`, the
-/// copy's last round having ended at `copy_at`.
+/// copy's last round having ended at `copy_at`: once a round ended since (a chunk written just
+/// before its disks died is in the copy one round later), else after [`REPAIR_AGAIN_SECS`] (a
+/// fetch that failed on the target's side).
 pub fn ask_again(asked: Asked, now: i64, copy_at: i64) -> bool {
-    let _ = copy_at;
-    now.saturating_sub(asked.at) >= REPAIR_AGAIN_SECS
+    copy_at > asked.copy_at || now.saturating_sub(asked.at) >= REPAIR_AGAIN_SECS
 }
 
 /// The PG engine's lost chunks (below 4 of 6, by group) brought back from the copy: the object

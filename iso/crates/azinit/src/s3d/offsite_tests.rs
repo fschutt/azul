@@ -648,8 +648,14 @@ async fn a_round_with_nothing_new_writes_nothing_to_the_target() {
 /// fetch).
 #[test]
 fn a_lost_chunk_is_asked_again_once_the_copy_moved_on() {
-    let asked = Asked { at: 1000, copy_at: 990 };
+    let asked = Asked {
+        at: 1000,
+        copy_at: 990,
+    };
     assert!(!ask_again(asked, 1010, 990), "the copy stood still");
     assert!(ask_again(asked, 1010, 1005), "a round ended since");
-    assert!(ask_again(asked, 1000 + REPAIR_AGAIN_SECS, 990), "long enough");
+    assert!(
+        ask_again(asked, 1000 + REPAIR_AGAIN_SECS, 990),
+        "long enough"
+    );
 }
