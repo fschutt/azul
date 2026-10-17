@@ -3027,16 +3027,46 @@ async fn fill(r: &Run<'_>) -> f64 {
 /// New disk directories reach the map's draft the way the operator's flow takes them: the node
 /// opens them (rescan), reports them with its hardware, and `server confirm` takes them into the
 /// draft. `map apply --dev-skip-burnin` then publishes them (process-mode disks have no burn-in).
+/// New disks join as an operator adds them: the bays filled (new directories here), `disk
+/// rescan`, each disk burned in with its wipe confirmed by its tag (a directory takes seconds),
+/// then `server confirm` puts them into the draft. `map plan` then counts them in, as their
+/// burn-in records are in Turso.
 async fn disks_confirm(r: &Run<'_>, labels: &[String]) -> Result<Value, String> {
     for label in labels {
         let dir = Path::new(&r.node.dir).join(label);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     azctl(&["disk", "rescan", &r.node.name]).await?;
-    // the hardware report goes out with the node's next heartbeats
-    tokio::time::sleep(Duration::from_secs(20)).await;
+    let rows = wait_disk_rows(&r.node, Duration::from_secs(180)).await?;
+    for label in labels {
+        let tag = rows
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, t)| t.clone())
+            .ok_or_else(|| format!("{label}: the disk monitor does not report it"))?;
+        let body = json!({"disk": label, "confirm": tag, "wipe": true});
+        dh::admin_post(&r.node, "/admin/disks/burnin", body)
+            .await
+            .map_err(|e| format!("burn-in of {label}: {e}"))?;
+    }
+    wait_burnins(&r.node, labels, Duration::from_secs(600)).await?;
+    // the hardware report with the burned-in disks goes out with the node's next heartbeats
     let server = r.node.id.to_string();
-    azctl(&["server", "confirm", &server]).await
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let doc = azctl(&["server", "confirm", &server]).await?;
+        let added = find_array(&doc, "added").map_or(0, |a| a.len());
+        if added >= labels.len() {
+            return Ok(doc);
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "`server confirm` added {added} of {} disks: {doc}",
+                labels.len()
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
 }
 
 /// `map apply` for the dev stack's directory disks.
@@ -3084,16 +3114,17 @@ async fn add_bays(r: &Run<'_>, suite: &mut Suite) {
     let before = r.status().await;
     let load = r.cx.load(r.sc.name);
     let mut planned = 0.0f64;
+    let mut epoch = 0u64;
     suite
         .run(
-            "5 disks join the free bays: rescan, `server confirm`, `map plan`, `map apply`",
+            "5 disks join the free bays: rescan, burn-in, `server confirm`, `map plan`, `map apply`",
             || async {
                 let labels: Vec<String> = (12..17).map(|n| format!("azlin-data{n}")).collect();
                 disks_confirm(r, &labels).await?;
                 planned = planned_share(&azctl(&["map", "plan"]).await?);
-                apply().await?;
+                epoch = apply().await?["result"]["epoch"].as_u64().unwrap_or(0);
                 Ok(format!(
-                    "planned to move {:.1} % of the shards",
+                    "epoch {epoch} planned to move {:.1} % of the shards",
                     planned * 100.0
                 ))
             },
@@ -3109,9 +3140,13 @@ async fn add_bays(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run("backfill settles with every PG at 6 of 6", || {
-            sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
-        })
+        .run(
+            "backfill settles: every group in place on the new epoch, every PG at 6 of 6",
+            || async {
+                sv::wait_settled(r.dev(), epoch, Duration::from_secs(900)).await?;
+                sv::wait_pgs(r.dev(), 6, Duration::from_secs(60)).await
+            },
+        )
         .await;
     suite
         .run(

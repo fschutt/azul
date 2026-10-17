@@ -364,6 +364,9 @@ pub fn from_store_v1(v: &Value) -> StoreStatus {
 /// Each disk's shards and state from the disk monitor's rows, its usage from `/admin/disks`; a
 /// monitor that reports rows stands for the disk lifecycle.
 pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
+    // the shard store's own count (each status request) is newer than the monitor's row (each
+    // look); the row's stands for the disks the store does not report
+    let counted: Vec<String> = st.disks.iter().map(|d| d.label.clone()).collect();
     for row in rows {
         let at = match st.disks.iter().position(|d| d.label == row.label) {
             Some(i) => i,
@@ -379,7 +382,7 @@ pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
             if d.id.is_none() {
                 d.id = row.map_disk;
             }
-            if let Some(live) = row.live {
+            if let Some(live) = row.live.filter(|_| !counted.contains(&row.label)) {
                 d.shards = live;
             }
             // a disk the rules say to drain is drained by the node itself while the map still
@@ -435,6 +438,7 @@ pub fn with_pg_health(st: &mut StoreStatus, h: &PgHealth, now: i64) {
     st.repair.bytes_left = h.bytes_left;
     st.repair.bytes_per_sec = h.rate;
     st.repair.shards_repaired = h.repaired;
+    st.repair.bytes_moved = h.bytes_moved;
     st.repair.running = !h.paused && (st.repair.queued > 0 || h.bytes_left > 0);
     st.repair.pgs_at_4_over_1h = if h.at_risk_since.is_some_and(|t| now - t >= 3600) {
         (0..=4).map(at).sum()
@@ -519,6 +523,35 @@ pub async fn disk_labels(n: &DevNode) -> Vec<String> {
 /// Sets one disk's fault through `/admin/fault`.
 pub async fn disk_fault(n: &DevNode, label: &str, fault: Value) -> Result<(), String> {
     super::dev_helpers::set_fault(n, json!({"disk": label, "fault": fault})).await
+}
+
+/// Waits until every node's PG engine reports every group in place (settled: whole, with no
+/// shard left to move) under map epoch `epoch` or later.
+pub async fn wait_settled(dev: &DevView, epoch: u64, timeout: Duration) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let mut waiting = Vec::new();
+        for n in &dev.nodes {
+            match pg_health(n).await {
+                Some(h) if h.settled && h.epoch.is_some_and(|e| e >= epoch) => {}
+                Some(h) => waiting.push(format!(
+                    "{}: epoch {:?}, {} groups to work on, {} bytes left",
+                    n.name,
+                    h.epoch,
+                    h.backlog.values().sum::<u64>(),
+                    h.bytes_left
+                )),
+                None => waiting.push(format!("{}: no report", n.name)),
+            }
+        }
+        if waiting.is_empty() {
+            return Ok(format!("settled under epoch {epoch} or later"));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(waiting.join("; "));
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
 }
 
 /// Waits until no PG of any node is below `min` shards (6: fully healed) and none is lost.
