@@ -416,22 +416,22 @@ pub fn price_point(amount: &Amount) -> Amount {
     // above), and a price point is a grid point inside its own range: 100 crowns is none. The
     // nearest one may lie in the next range, so the grids of the ranges the neighbours fall in
     // are asked too (a range's edge is crossed at most once each way).
-    let mut sizes = vec![a];
+    let mut asked = vec![a];
+    let mut next = vec![a];
     let mut found: Vec<i64> = Vec::new();
-    let mut i = 0;
-    while i < sizes.len() && i < 4 {
-        let (below, above) = around(style, a, sizes[i], unit);
+    while let Some(size) = next.pop() {
+        let (below, above) = around(style, a, size, unit);
         for p in [below, above] {
             if p <= 0 {
                 continue;
             }
             if around(style, p, p, unit).0 == p {
                 found.push(p);
-            } else if !sizes.contains(&p) {
-                sizes.push(p);
+            } else if asked.len() < 4 && !asked.contains(&p) {
+                asked.push(p);
+                next.push(p);
             }
         }
-        i += 1;
     }
     // the nearest, a tie going up
     let minor = found
