@@ -1220,6 +1220,12 @@ pub fn clean_country(v: Option<&str>) -> Option<[u8; 2]> {
 /// (`raw`), never through a float; strings are escaped by serde_json.
 pub(crate) struct JsonObject(String);
 
+impl Default for JsonObject {
+    fn default() -> JsonObject {
+        JsonObject::new()
+    }
+}
+
 impl JsonObject {
     pub fn new() -> JsonObject {
         JsonObject(String::from("{"))
