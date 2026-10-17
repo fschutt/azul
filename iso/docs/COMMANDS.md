@@ -2725,6 +2725,8 @@ Commands:
   accept        Record that a reversal's loss is accepted (§18.2: a reversal costs at most one period)
   stop-mandate  No more period tokens for the event's mandate (the plan's rule for a repeat, §18.2)
   cash          Cash by post (CONTRACT cash v1): read, activate or reject a customer's activation code
+  unsettled     The payments and reversals in another currency still waiting for their euros
+  settle        The euros a payment in another currency became, from the provider's settlement report (dLocal, EBANX: their APIs do not say); the books post it with them
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -2894,6 +2896,39 @@ Options:
   -h, --help             Print help
 ```
 
+#### `azctl payments unsettled`
+
+The payments and reversals in another currency still waiting for their euros
+
+```
+azctl payments unsettled [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl payments settle`
+
+The euros a payment in another currency became, from the provider's settlement report (dLocal, EBANX: their APIs do not say); the books post it with them
+
+```
+azctl payments settle [OPTIONS] --eur <EUR> <ID>
+
+Arguments:
+  <ID>  The payment event (`payments unsettled` lists them)
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --eur <EUR>  The euros, as the report says (`59.50`)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    Show the plan; change nothing
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
 ### `azctl prices`
 
 Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the offline report
@@ -2907,6 +2942,7 @@ Commands:
   compute      The ladder function over the competitor table: every size, the tiers, the margins, the worst case, a what-if and the charts. Changes nothing
   plan         The dry run of a draft against the active version
   apply        Sign a draft as the next version, for new customers from `--from` (default: now)
+  rates        The exchange rates the next signed version freezes its other currencies at: the built-in ECB rates unless stored here. `--ecb` fetches today's from the ECB (only when asked)
   schedule     Move the customers of one version to another's prices from a date, after the notice
   competitors  The signed competitor tables: show, seed, apply a file
   report       Write the offline comparison page (HTML with inline charts, no network)
@@ -2921,8 +2957,10 @@ Options:
 - `prices compute [--floor-fill %] [--floor-margin %] [--cost-per-tb EUR] [--undercut
   200GB:25,2TB:10] [--endings 49,99] [--params FILE] [--competitors V] [--mix 100GB:30,1TB:20]
   [--customers N] [--yearly-permille N] [--fill-permille N] [--offline]`.
-- `prices plan <draft> [--from D]`: exit 1 when the draft cannot be signed.
-- `prices apply <draft> [--from D] [--until D]`, `prices schedule --from-version F --to-version T
+- `prices plan <draft> [--from D] [--currencies all|none|PLN,CHF]`: exit 1 when the draft cannot be signed.
+- `prices rates [--ecb | --set PLN=4.37 [--date D] [--source S] | --reset] [--dry-run]`: the rates a
+  version freezes its other currencies at (PRICES.md §3.3); `--ecb` reads the ECB's file on request only.
+- `prices apply <draft> [--from D] [--until D] [--currencies all|none|PLN,CHF]`, `prices schedule --from-version F --to-version T
   --effective D [--announce D] [--tiers ..] [--note ..]`, `prices draft seed|compute|set|delete`,
   `prices competitors seed|apply --file F`: actions (`--dry-run` plans, `--yes` runs; signing asks
   for the operator's key from the keychain, `azctl map key init` makes it).
@@ -3120,11 +3158,12 @@ Arguments:
   <NAME>  
 
 Options:
-      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
-      --from <FROM>  When new customers start buying from it: now, YYYY-MM-DD or an RFC 3339 time
-      --yes          Answer yes to confirmations (scripted tests against a test account only)
-      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help         Print help
+      --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
+      --from <FROM>              When new customers start buying from it: now, YYYY-MM-DD or an RFC 3339 time
+      --yes                      Answer yes to confirmations (scripted tests against a test account only)
+      --currencies <CURRENCIES>  The currencies its euro rows are frozen into: all (every local currency of the payment methods registry), none, or a list like PLN,CHF
+      --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help                     Print help
 ```
 
 #### `azctl prices apply`
@@ -3140,11 +3179,32 @@ Arguments:
 Options:
       --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
       --from <FROM>    
-      --until <UNTIL>  When it stops pricing new checkouts (the version before takes over)
-      --yes            Answer yes to confirmations (scripted tests against a test account only)
-      --dry-run        
-      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help           Print help
+      --until <UNTIL>            When it stops pricing new checkouts (the version before takes over)
+      --yes                      Answer yes to confirmations (scripted tests against a test account only)
+      --currencies <CURRENCIES>  The currencies its euro rows are frozen into: all, none, or a list like PLN,CHF
+      --dry-run                  
+      --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help                     Print help
+```
+
+#### `azctl prices rates`
+
+The exchange rates the next signed version freezes its other currencies at: the built-in ECB rates unless stored here. `--ecb` fetches today's from the ECB (only when asked)
+
+```
+azctl prices rates [OPTIONS]
+
+Options:
+      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --ecb              
+      --yes              Answer yes to confirmations (scripted tests against a test account only)
+      --set <SET>        A rate of your own, `PLN=4.37` (units per euro); repeatable
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --date <DATE>      The day of the `--set` rates (default: today)
+      --source <SOURCE>  Where the `--set` rates come from
+      --reset            Forget the stored rates: the built-in ones count again
+      --dry-run          
+  -h, --help             Print help
 ```
 
 #### `azctl prices schedule`

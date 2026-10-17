@@ -633,7 +633,7 @@ pub struct MethodOffer {
     /// anonymous route.
     pub needs_identity: Vec<&'static str>,
     /// The part of it the provider's API wants in our request: the app asks the payer for exactly
-    /// these and the checkout passes them on once, keeping none (D37). Empty when the provider's
+    /// these and the checkout passes them on once, keeping none. Empty when the provider's
     /// own page asks.
     pub identity_in_app: Vec<&'static str>,
 }

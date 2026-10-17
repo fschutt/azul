@@ -329,7 +329,7 @@ pub async fn provisional<H: HttpPost>(
     Ok(Provisional { evidence, entry })
 }
 
-/// 403 `blocked_country` for a country Azlin does not sell to (TAX-PLAN.md §8): sanctions,
+/// 403 `blocked_country` for a country Azlin does not sell to: sanctions,
 /// whatever the operator set, and a country outside the EU VAT area the operator blocked. The
 /// checkout reads it from the resolved evidence; the tiers and the options from the declared
 /// country, so the app can say so before anything is ordered.

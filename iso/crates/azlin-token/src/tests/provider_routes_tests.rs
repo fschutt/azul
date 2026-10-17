@@ -858,7 +858,7 @@ fn a_bacs_payment_in_pounds_gets_its_euros_when_gocardless_pays_it_out() {
     assert!(settled.contains(&"5811".to_string()), "{settled:?}");
 }
 
-// ---- the payer's identity: asked by the app, passed through once, kept nowhere (D37) ----
+// ---- the payer's identity: asked by the app, passed through once, kept nowhere ----
 
 /// A server with Stripe, GoCardless and dLocal (Pix switched on) selling the decided ladder
 /// frozen into reais too (1TB a year: 342.90 BRL).

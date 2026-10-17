@@ -1,4 +1,4 @@
-//! Sales in other currencies in the returns (TAX-PLAN.md §5): the euros a return declares for
+//! Sales in other currencies in the returns: the euros a return declares for
 //! them at the rates § 16 (6) UStG names, while the books keep the euros the provider settled.
 //!
 //! - **OSS** (§ 16 (6) S. 4/5 UStG for §§ 18i-18k): the ECB's rate of the last day of the tax
