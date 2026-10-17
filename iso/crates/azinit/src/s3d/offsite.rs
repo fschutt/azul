@@ -941,10 +941,9 @@ pub struct Offsite {
     pub copy: Mutex<Option<CopyState>>,
     /// The running or last restore.
     pub restore: Mutex<Option<serde_json::Value>>,
-    /// Lost chunks the PG engine's repair asked the copy for, and when: each is asked again only
-    /// after [`REPAIR_AGAIN_SECS`], so a chunk the copy lacks is not fetched every pass. At most
-    /// [`REPAIR_TRIED_MAX`] entries.
-    pub tried: Mutex<std::collections::HashMap<[u8; 16], i64>>,
+    /// Lost chunks the PG engine's repair asked the copy for, and when ([`ask_again`]), so a
+    /// chunk the copy lacks is not fetched every pass. At most [`REPAIR_TRIED_MAX`] entries.
+    pub tried: Mutex<std::collections::HashMap<[u8; 16], Asked>>,
 }
 
 /// The node's client for `[offsite]`, when one is configured.
@@ -1190,6 +1189,21 @@ async fn repair_chunk(
     Ok(())
 }
 
+/// When a lost chunk was asked of the copy, and the copy's last round then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    pub at: i64,
+    /// [`CopyState::updated_at`] when it was asked.
+    pub copy_at: i64,
+}
+
+/// Whether a chunk the copy could not give back at `asked` is asked for again at `now`, the
+/// copy's last round having ended at `copy_at`.
+pub fn ask_again(asked: Asked, now: i64, copy_at: i64) -> bool {
+    let _ = copy_at;
+    now.saturating_sub(asked.at) >= REPAIR_AGAIN_SECS
+}
+
 /// The PG engine's lost chunks (below 4 of 6, by group) brought back from the copy: the object
 /// versions that hold them are found in the metadata, each chunk's range is fetched from the
 /// copy and written as six new shards. At most [`REPAIR_PER_CALL`] chunks a call, each asked for
@@ -1201,9 +1215,17 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
         return 0;
     };
     let t = now();
+    let copy_at = node
+        .offsite
+        .copy
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .map(|c| c.updated_at)
+        .unwrap_or(0);
     let wanted: Vec<[u8; 16]> = {
         let mut tried = node.offsite.tried.lock().unwrap_or_else(|p| p.into_inner());
-        tried.retain(|_, at| t.saturating_sub(*at) < REPAIR_AGAIN_SECS);
+        tried.retain(|_, asked| !ask_again(*asked, t, copy_at));
         let wanted: Vec<[u8; 16]> = lost
             .iter()
             .map(|(_, c)| *c)
@@ -1212,7 +1234,7 @@ pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
             .collect();
         for c in &wanted {
             if tried.len() < REPAIR_TRIED_MAX {
-                tried.insert(*c, t);
+                tried.insert(*c, Asked { at: t, copy_at });
             }
         }
         wanted

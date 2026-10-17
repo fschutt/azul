@@ -640,3 +640,16 @@ async fn a_round_with_nothing_new_writes_nothing_to_the_target() {
     assert_eq!(dav.lock().unwrap().files, before);
     assert_eq!(st.last_error, None, "nothing was asked of the target");
 }
+
+/// A lost chunk the copy could not give back is asked for again as soon as the copier finished a
+/// round since: a chunk written moments before its disks died is in the copy one round later,
+/// and the group heals then, not ten minutes on. While the copy stands still it is not fetched
+/// every pass; after [`REPAIR_AGAIN_SECS`] it is asked again anyway (a target that failed one
+/// fetch).
+#[test]
+fn a_lost_chunk_is_asked_again_once_the_copy_moved_on() {
+    let asked = Asked { at: 1000, copy_at: 990 };
+    assert!(!ask_again(asked, 1010, 990), "the copy stood still");
+    assert!(ask_again(asked, 1010, 1005), "a round ended since");
+    assert!(ask_again(asked, 1000 + REPAIR_AGAIN_SECS, 990), "long enough");
+}
