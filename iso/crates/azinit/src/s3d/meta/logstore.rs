@@ -129,7 +129,7 @@ fn open_copy(name: &'static str, path: &Path) -> io::Result<LogCopy> {
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p)?;
     }
-    let conn = Connection::open(path).map_err(io_err)?;
+    let conn = crate::util::sqlite::open(path).map_err(io_err)?;
     conn.busy_timeout(std::time::Duration::from_secs(30))
         .map_err(io_err)?;
     conn.execute_batch(SCHEMA).map_err(io_err)?;

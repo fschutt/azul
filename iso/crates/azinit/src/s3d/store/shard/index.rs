@@ -225,7 +225,7 @@ impl Index {
     }
 
     fn connect(path: &Path, cfg: IndexConfig) -> io::Result<Index> {
-        let conn = Connection::open(path).map_err(db)?;
+        let conn = crate::util::sqlite::open(path).map_err(db)?;
         conn.busy_timeout(Duration::from_secs(30)).map_err(db)?;
         // never memory-mapped: the index may lie on the data disk itself, and a page-in from a
         // disk that vanished cannot fail with an error, only with SIGBUS for the whole node

@@ -314,7 +314,7 @@ impl MetaDb {
         if let Some(p) = path.parent() {
             let _ = std::fs::create_dir_all(p);
         }
-        let conn = Connection::open(path)?;
+        let conn = crate::util::sqlite::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
@@ -324,7 +324,7 @@ impl MetaDb {
     /// A second connection to a meta.db another one writes (WAL): the snapshot builder reads a
     /// consistent copy through it without the state machine's mutex. No schema statements.
     pub fn open_reader(path: &Path) -> Result<MetaDb> {
-        let conn = Connection::open(path)?;
+        let conn = crate::util::sqlite::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         Ok(MetaDb { conn })
     }

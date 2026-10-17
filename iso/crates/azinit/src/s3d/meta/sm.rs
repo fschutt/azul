@@ -146,8 +146,9 @@ pub fn file_blake3(path: &Path) -> std::io::Result<String> {
 /// otherwise (a file that does not open is one problem).
 pub fn quick_check_file(path: &Path) -> Vec<String> {
     let run = || -> rusqlite::Result<Vec<String>> {
-        // a plain open: a read-only one cannot read a WAL database whose -shm file is missing
-        let c = rusqlite::Connection::open(path)?;
+        // read and write, as the node opens it: a read-only open cannot read a WAL database
+        // without its WAL index
+        let c = crate::util::sqlite::open(path)?;
         let mut st = c.prepare("pragma quick_check")?;
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect()
@@ -221,7 +222,7 @@ fn mirror_snapshot(mirror: Option<&Path>, file: &Path, info: &SnapInfo) {
 
 /// The last log index a meta.db file applied, read without opening it for the state machine.
 fn applied_index(db_path: &Path) -> Option<u64> {
-    let c = rusqlite::Connection::open(db_path).ok()?;
+    let c = crate::util::sqlite::open(db_path).ok()?;
     let b: Vec<u8> = c
         .query_row(
             "select value from sm_meta where key = 'last_applied'",
