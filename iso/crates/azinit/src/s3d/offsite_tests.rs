@@ -41,6 +41,13 @@ fn parent(path: &str) -> String {
 async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    // MOVE names its target as a whole URL: its path is what counts here
+    let destination = req
+        .headers()
+        .get("destination")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|u| u.split_once("://").map(|(_, rest)| rest.to_string()))
+        .and_then(|rest| rest.find('/').map(|i| rest[i..].to_string()));
     let range = req
         .headers()
         .get("range")
@@ -105,6 +112,24 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
                 }
                 None => reply(StatusCode::OK, f.clone()),
             },
+        },
+        "MOVE" => match (d.files.remove(&path), destination) {
+            (Some(f), Some(to)) => {
+                let existed = d.files.insert(to, f).is_some();
+                reply(
+                    if existed {
+                        StatusCode::NO_CONTENT
+                    } else {
+                        StatusCode::CREATED
+                    },
+                    vec![],
+                )
+            }
+            (Some(f), None) => {
+                d.files.insert(path, f);
+                reply(StatusCode::BAD_REQUEST, vec![])
+            }
+            (None, _) => reply(StatusCode::NOT_FOUND, vec![]),
         },
         "DELETE" => {
             if d.files.remove(&path).is_some() {
@@ -622,6 +647,45 @@ async fn a_version_whose_read_breaks_off_leaves_nothing_in_the_copy() {
     step(&src, &c, &mut st, 50, 200).await.unwrap();
     assert_eq!(st.unreadable.len(), 1);
     assert!(!dav.lock().unwrap().files.contains_key(&path), "{path}");
+}
+
+/// A version the copy holds whole is never lost to a later copy of it that breaks off. After a
+/// restart the copier went over versions it had copied before (its cursor in the copy stood
+/// behind), and one whose chunk had meanwhile lost three shards broke off mid-upload: the
+/// target kept the stump in place of the good copy, the copier deleted it, and the chunk could
+/// never come back from the copy (chaos offsite-single-chunk-repair: 416, then "not in the
+/// copy", for 300 s).
+#[tokio::test]
+async fn a_copy_that_breaks_off_never_takes_the_place_of_a_whole_one() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let v = src.put("b", b"two", 101);
+    let mut st = CopyState::default();
+    step(&src, &c, &mut st, 50, 200).await.unwrap();
+    let path = object_path("b", "b", v);
+    assert_eq!(
+        c.get(&path, None, 1 << 20).await.unwrap(),
+        Some(Bytes::from_static(b"two"))
+    );
+    // the copier goes over it again with a cursor from before it, and now its read breaks off
+    src.broken.lock().unwrap().insert(v);
+    let mut again = CopyState::default();
+    step(&src, &c, &mut again, 50, 300).await.unwrap();
+    assert_eq!(again.unreadable.len(), 1, "set aside");
+    assert_eq!(
+        c.get(&path, None, 1 << 20).await.unwrap(),
+        Some(Bytes::from_static(b"two")),
+        "the whole copy stays"
+    );
+    assert!(
+        dav.lock()
+            .unwrap()
+            .files
+            .keys()
+            .all(|k| !k.ends_with(".part")),
+        "no stump stays behind"
+    );
 }
 
 /// A round with nothing new writes nothing to the target: the copier can look often (its lag
