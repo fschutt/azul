@@ -777,9 +777,11 @@ impl Readiness {
         (true, "ok".into())
     }
 
-    /// Whether the node takes requests (`/health`, which the load balancer follows).
+    /// Whether the node takes requests (`/health`, which the load balancer follows). A stale
+    /// control cache does not stop it: each write is refused with 503 `unavailable`, the reads
+    /// go on from the cache, as the design's failure table has it for an unreachable Turso.
     pub fn serves(&self) -> (bool, String) {
-        let (ok, why) = self.works();
+        let (ok, why) = self.base();
         if !ok {
             return (false, why);
         }
@@ -787,6 +789,12 @@ impl Readiness {
             return (
                 false,
                 "refilling the slot: the first slot audit is running".into(),
+            );
+        }
+        if !self.fresh {
+            return (
+                true,
+                "serving reads; writes refused: the control cache is stale".into(),
             );
         }
         (true, why)
