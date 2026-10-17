@@ -72,6 +72,19 @@ pub struct Ledger {
     pub bytes_written: AtomicU64,
 }
 
+/// The operation a worker's dice `roll` (0..100) turns into, by the bands of `worker`: below 40
+/// a PUT, 40..60 a GET of its own keys, 60..70 a LIST, 70..80 a DELETE, then CAS and multipart.
+/// Past the write budget a PUT turns into a read; a worker without keys of its own puts one.
+fn op_roll(roll: u64, budget_left: bool, have_keys: bool) -> u64 {
+    if !have_keys {
+        0
+    } else if roll < 40 && !budget_left {
+        40 + roll
+    } else {
+        roll
+    }
+}
+
 impl Ledger {
     /// Accounts `n` bytes and sleeps as long as the generator is above its write rate.
     async fn wrote(&self, n: u64, opts: &LoadOpts, t0: Instant) {
@@ -256,13 +269,8 @@ async fn worker(
     while !stop.load(Ordering::Relaxed) {
         n += 1;
         let started = Instant::now();
-        let roll = rng.below(100);
-        let roll = if roll < 40 && !ledger.budget_left(&opts) && !mine.is_empty() {
-            40 + roll
-        } else {
-            roll
-        };
-        let ok = if roll < 40 || mine.is_empty() {
+        let roll = op_roll(rng.below(100), ledger.budget_left(&opts), !mine.is_empty());
+        let ok = if roll < 40 {
             // PUT
             let key = format!("{prefix}w{w}/{n:06}.bin");
             let size = if (n as usize).is_multiple_of(opts.medium_every) {
@@ -528,5 +536,23 @@ async fn worker(
             ledger.failed_ops.fetch_add(1, Ordering::Relaxed);
         }
         ledger.latency(started.elapsed().as_millis() as u64);
+    }
+}
+
+#[cfg(test)]
+mod op_tests {
+    use super::op_roll;
+
+    /// The write budget bounds what the load writes: past it a worker writes nothing, also once
+    /// its deletes left it without keys of its own (then it lists instead). Within the budget a
+    /// worker without keys puts one, so its reads have something to read.
+    #[test]
+    fn past_the_budget_no_roll_is_a_put() {
+        for roll in 0..100 {
+            assert!(op_roll(roll, false, true) >= 40, "roll {roll} with keys");
+            let r = op_roll(roll, false, false);
+            assert!((60..70).contains(&r), "roll {roll} without keys: {r}");
+            assert!(op_roll(roll, true, false) < 40, "roll {roll}: within the budget it puts");
+        }
     }
 }
