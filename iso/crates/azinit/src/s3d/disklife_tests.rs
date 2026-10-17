@@ -398,14 +398,22 @@ fn a_progress_reports_its_phase_and_share_for_the_page() {
     let _ = Sample::default();
 }
 
-/// On a server the disk monitor reads each disk's I/O errors from the kernel's counter. Process
-/// mode has no device: the shard store's count of failed reads stands in for it, so a disk that
-/// fails reads is drained there too.
+/// A disk's I/O errors are the reads the store asked of it that failed. The kernel's per-device
+/// `ioerr_cnt` is no such count: it counts every SCSI command that ended with an error status,
+/// the health reader's own LOG SENSE or ATA pass-through a disk refuses and the unit attentions
+/// after a reset among them. On the stage 0 VM it grew by 35 on every disk in half an hour of
+/// health reads, and the monitor advised all of them to drain. Process mode, which has no
+/// device, counts the same way.
 #[test]
-fn process_mode_counts_the_store_s_failed_reads_as_the_disk_s_io_errors() {
-    assert_eq!(io_raw(true, None, Some(7)), Some(7));
-    assert_eq!(io_raw(false, Some(3), Some(7)), Some(3));
-    assert_eq!(io_raw(false, None, Some(7)), None);
+fn a_disk_s_io_errors_are_the_store_s_failed_reads_not_the_kernel_s_command_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = disk("azlin-data3", "ZL0003", "t3");
+    d.dir = dir.path().to_path_buf();
+    d.dev = "azlin-no-such-device".into();
+    for process in [true, false] {
+        let raw = read_raw(1, "pk", &d, process, Some(7));
+        assert_eq!(raw.io_raw, Some(7), "process mode: {process}");
+    }
 }
 
 fn blank(dev: &str, serial: &str, model: &str) -> (InvDisk, Option<String>) {
