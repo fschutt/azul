@@ -507,26 +507,44 @@ pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[
     // trial holds the test keys, live the live keys, and the Worker refuses a key in the wrong
     // mode. Which providers run, in which mode, is the PROVIDERS var.
     ("provider_stripe_secret_key", "PROVIDER_STRIPE_SECRET_KEY"),
-    ("provider_stripe_webhook_secret", "PROVIDER_STRIPE_WEBHOOK_SECRET"),
-    ("provider_gocardless_secret_key", "PROVIDER_GOCARDLESS_SECRET_KEY"),
-    ("provider_gocardless_webhook_secret", "PROVIDER_GOCARDLESS_WEBHOOK_SECRET"),
+    (
+        "provider_stripe_webhook_secret",
+        "PROVIDER_STRIPE_WEBHOOK_SECRET",
+    ),
+    (
+        "provider_gocardless_secret_key",
+        "PROVIDER_GOCARDLESS_SECRET_KEY",
+    ),
+    (
+        "provider_gocardless_webhook_secret",
+        "PROVIDER_GOCARDLESS_WEBHOOK_SECRET",
+    ),
     // dLocal signs every request with its secret key over its login, and sends a second key
     // with it; its notifications are signed with the same secret key
     ("provider_dlocal_secret_key", "PROVIDER_DLOCAL_SECRET_KEY"),
-    ("provider_dlocal_webhook_secret", "PROVIDER_DLOCAL_WEBHOOK_SECRET"),
+    (
+        "provider_dlocal_webhook_secret",
+        "PROVIDER_DLOCAL_WEBHOOK_SECRET",
+    ),
     ("provider_dlocal_login", "PROVIDER_DLOCAL_LOGIN"),
     ("provider_dlocal_trans_key", "PROVIDER_DLOCAL_TRANS_KEY"),
     // EBANX takes its integration key in every request's body; its notification URL carries
     // our token (`?token=`), the webhook secret
     ("provider_ebanx_secret_key", "PROVIDER_EBANX_SECRET_KEY"),
-    ("provider_ebanx_webhook_secret", "PROVIDER_EBANX_WEBHOOK_SECRET"),
+    (
+        "provider_ebanx_webhook_secret",
+        "PROVIDER_EBANX_WEBHOOK_SECRET",
+    ),
     // once EBANX moved the account to signed requests: our RSA key (PKCS#8 PEM) and the id
     // EBANX gave its public half; they replace the integration key in the body
     ("provider_ebanx_jws_key", "PROVIDER_EBANX_JWS_KEY"),
     ("provider_ebanx_jws_kid", "PROVIDER_EBANX_JWS_KID"),
     // KOMOJU authenticates with its secret key and signs its webhooks with the endpoint's token
     ("provider_komoju_secret_key", "PROVIDER_KOMOJU_SECRET_KEY"),
-    ("provider_komoju_webhook_secret", "PROVIDER_KOMOJU_WEBHOOK_SECRET"),
+    (
+        "provider_komoju_webhook_secret",
+        "PROVIDER_KOMOJU_WEBHOOK_SECRET",
+    ),
 ];
 
 /// The watcher Worker's secrets: `(key in <env>/watcher.yaml, Worker secret)`. Every one is a

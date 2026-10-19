@@ -79,10 +79,15 @@ impl FakeDLocal {
         ) else {
             return false;
         };
-        let Some(given) = auth.split_once("Signature:").map(|(_, s)| s.trim().to_ascii_lowercase()) else {
+        let Some(given) = auth
+            .split_once("Signature:")
+            .map(|(_, s)| s.trim().to_ascii_lowercase())
+        else {
             return false;
         };
-        login == k.login && trans == k.trans_key && given == util::dlocal_signature(&k.secret_key, login, date, req.body)
+        login == k.login
+            && trans == k.trans_key
+            && given == util::dlocal_signature(&k.secret_key, login, date, req.body)
     }
 
     fn payment_json(&self, p: &Pay, base: &str) -> Value {
@@ -92,7 +97,11 @@ impl FakeDLocal {
             State::Rejected => ("REJECTED", "300", "The payment was rejected."),
             State::Cancelled => ("CANCELLED", "400", "The payment was cancelled."),
         };
-        let kind = match self.registry().and_then(|r| SHAPE.local(r, &p.provider_type)).map(|l| l.method.flow) {
+        let kind = match self
+            .registry()
+            .and_then(|r| SHAPE.local(r, &p.provider_type))
+            .map(|l| l.method.flow)
+        {
             Some(azul_pay_methods::Flow::Voucher) => "TICKET",
             _ => "BANK_TRANSFER",
         };
@@ -109,7 +118,11 @@ impl FakeDLocal {
     }
 
     fn refund_json(p: &Pay, r: &Refund) -> Value {
-        let (status, code) = if r.done { ("SUCCESS", 200) } else { ("PENDING", 100) };
+        let (status, code) = if r.done {
+            ("SUCCESS", 200)
+        } else {
+            ("PENDING", 100)
+        };
         json!({"id": r.id, "payment_id": p.id, "status": status, "status_code": code,
                "amount": hosted::amount_number(r.amount, &p.currency),
                "amount_refunded": hosted::amount_number(r.amount, &p.currency), "currency": p.currency})
@@ -117,15 +130,33 @@ impl FakeDLocal {
 
     fn create(&mut self, cx: &mut Cx<'_>, req: &Request<'_>) -> Response {
         let b = req.json();
-        let text = |k: &str| b.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+        let text = |k: &str| {
+            b.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
         if text("payment_method_flow") != Some("REDIRECT") {
-            return error(400, INVALID_PARAM, "Invalid param: payment_method_flow (this test shape takes REDIRECT)");
+            return error(
+                400,
+                INVALID_PARAM,
+                "Invalid param: payment_method_flow (this test shape takes REDIRECT)",
+            );
         }
         // the payer is required as dLocal requires it; checked to be there, then dropped
         let payer = b.get("payer");
-        let has = |k: &str| payer.and_then(|p| p.get(k)).and_then(Value::as_str).is_some_and(|v| !v.trim().is_empty());
+        let has = |k: &str| {
+            payer
+                .and_then(|p| p.get(k))
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.trim().is_empty())
+        };
         if !(has("name") && has("email") && has("document")) {
-            return error(400, INVALID_PARAM, "Invalid param: payer (name, email and document)");
+            return error(
+                400,
+                INVALID_PARAM,
+                "Invalid param: payer (name, email and document)",
+            );
         }
         let Some(method) = text("payment_method_id").map(str::to_string) else {
             return error(400, INVALID_PARAM, "Invalid param: payment_method_id");
@@ -136,14 +167,23 @@ impl FakeDLocal {
             .and_then(|r| SHAPE.local(r, &method))
             .map(|l| l.route.currencies.contains(&currency));
         match takes {
-            None => return error(400, INVALID_PARAM, "Invalid param: payment_method_id (no documented test data for it here)"),
+            None => {
+                return error(
+                    400,
+                    INVALID_PARAM,
+                    "Invalid param: payment_method_id (no documented test data for it here)",
+                )
+            }
             Some(false) => return error(400, INVALID_PARAM, "Invalid param: currency"),
             Some(true) => {}
         }
         let Some(amount) = hosted::minor_of(b.get("amount"), &currency) else {
             return error(400, INVALID_PARAM, "Invalid param: amount");
         };
-        let Some(order) = text("order_id").filter(|o| o.len() <= 200).map(str::to_string) else {
+        let Some(order) = text("order_id")
+            .filter(|o| o.len() <= 200)
+            .map(str::to_string)
+        else {
             return error(400, INVALID_PARAM, "Invalid param: order_id");
         };
         let p = Pay {
@@ -181,7 +221,11 @@ impl FakeDLocal {
 
     fn refund(&mut self, cx: &mut Cx<'_>, req: &Request<'_>) -> Response {
         let b = req.json();
-        let Some(id) = b.get("payment_id").and_then(Value::as_str).map(str::to_string) else {
+        let Some(id) = b
+            .get("payment_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
             return error(400, INVALID_PARAM, "Invalid param: payment_id");
         };
         let Some(p) = self.pays.get_mut(&id) else {
@@ -207,12 +251,22 @@ impl FakeDLocal {
         let answer = Self::refund_json(p, &r);
         self.refunds.insert(r.id.clone(), id.clone());
         bound(&mut self.refunds);
-        self.steps.push((cx.now + cx.cfg.step_secs, Step::Refunded { pay: id, refund: r.id }));
+        self.steps.push((
+            cx.now + cx.cfg.step_secs,
+            Step::Refunded {
+                pay: id,
+                refund: r.id,
+            },
+        ));
         Response::json(200, answer)
     }
 
     fn read_refund(&self, id: &str) -> Response {
-        let found = self.refunds.get(id).and_then(|pay| self.pays.get(pay)).and_then(|p| Some((p, p.refunds.iter().find(|r| r.id == id)?)));
+        let found = self
+            .refunds
+            .get(id)
+            .and_then(|pay| self.pays.get(pay))
+            .and_then(|p| Some((p, p.refunds.iter().find(|r| r.id == id)?)));
         match found {
             Some((p, r)) => Response::json(200, Self::refund_json(p, r)),
             None => error(404, NOT_FOUND, "Refund not found"),
@@ -244,7 +298,11 @@ impl FakeDLocal {
             _ => None,
         };
         if let Some(t) = decided {
-            let state = if t.outcome == Outcome::Succeeded { State::Paid } else { State::Rejected };
+            let state = if t.outcome == Outcome::Succeeded {
+                State::Paid
+            } else {
+                State::Rejected
+            };
             if let Some(p) = self.pays.get_mut(id) {
                 p.state = state;
             }
@@ -328,7 +386,13 @@ impl FakeProvider for FakeDLocal {
         // a provider by contract offers only the methods named: the ones with documented test data
         let methods: Vec<&str> = self
             .registry()
-            .map(|r| r.routes.iter().filter(|x| x.provider == SHAPE.provider && x.faked()).map(|x| x.method.as_str()).collect())
+            .map(|r| {
+                r.routes
+                    .iter()
+                    .filter(|x| x.provider == SHAPE.provider && x.faked())
+                    .map(|x| x.method.as_str())
+                    .collect()
+            })
             .unwrap_or_default();
         json!({"api": format!("{base}{}", Kind::DLocal.prefix()), "methods": methods, "secret_key": cfg.dlocal.secret_key,
                "webhook_secret": cfg.dlocal.webhook_secret, "login": cfg.dlocal.login,

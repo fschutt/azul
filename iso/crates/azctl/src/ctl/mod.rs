@@ -53,13 +53,13 @@ pub mod ops;
 pub mod out;
 pub mod overflow;
 pub mod payments;
-pub mod settlement;
 pub mod prices;
 pub mod prices_charts;
 pub mod providers;
 pub mod release;
 pub mod secrets;
 pub mod servers;
+pub mod settlement;
 pub mod sites;
 pub mod speed;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
@@ -6505,7 +6505,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     from,
                     currencies,
                 } => {
-                    let p = prices::plan(&ctl, &e, &name, from.as_deref(), currencies.as_deref()).await?;
+                    let p = prices::plan(&ctl, &e, &name, from.as_deref(), currencies.as_deref())
+                        .await?;
                     let ok = p.ok;
                     out::emit(&p, prices::plan_text)?;
                     return Ok(finding(ok));
@@ -6643,9 +6644,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let a = payments::settle(&ctl, id, &eur, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
-                PaymentsCmd::ImportSettlement { provider, file, dry_run } => {
+                PaymentsCmd::ImportSettlement {
+                    provider,
+                    file,
+                    dry_run,
+                } => {
                     live_guard_unless(dry_run, &e, yes)?;
-                    let a = payments::import_settlement(&ctl, &provider, &file, yes, dry_run).await?;
+                    let a =
+                        payments::import_settlement(&ctl, &provider, &file, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
                 PaymentsCmd::Refund {
@@ -6655,8 +6661,22 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
-                    let a = payments::refund(&cfg, &ctl, &e, id, payment.as_deref(), amount.as_deref(), yes, dry_run).await?;
-                    out::emit(&a, |a| action_text(a, |a| format!("{}: asked; the provider's webhook books it\n", a.summary)))?;
+                    let a = payments::refund(
+                        &cfg,
+                        &ctl,
+                        &e,
+                        id,
+                        payment.as_deref(),
+                        amount.as_deref(),
+                        yes,
+                        dry_run,
+                    )
+                    .await?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!("{}: asked; the provider's webhook books it\n", a.summary)
+                        })
+                    })?;
                 }
                 PaymentsCmd::Cash { cmd } => match cmd {
                     CashCmd::List => {

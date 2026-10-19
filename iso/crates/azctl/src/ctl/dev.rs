@@ -1598,12 +1598,32 @@ pub fn spawn_sandbox(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 /// The payment sandbox's stand-ins the dev token server sells through: id, path prefix, test keys.
 fn sandbox_fakes() -> [(&'static str, &'static str, azul_pay_sandbox::Keys); 5] {
     [
-        ("fake-stripe", "stripe", azul_pay_sandbox::Keys::stripe_default()),
-        ("fake-gocardless", "gocardless", azul_pay_sandbox::Keys::gocardless_default()),
-        ("fake-dlocal", "dlocal", azul_pay_sandbox::Keys::dlocal_default()),
-        ("fake-ebanx", "ebanx", azul_pay_sandbox::Keys::ebanx_default()),
+        (
+            "fake-stripe",
+            "stripe",
+            azul_pay_sandbox::Keys::stripe_default(),
+        ),
+        (
+            "fake-gocardless",
+            "gocardless",
+            azul_pay_sandbox::Keys::gocardless_default(),
+        ),
+        (
+            "fake-dlocal",
+            "dlocal",
+            azul_pay_sandbox::Keys::dlocal_default(),
+        ),
+        (
+            "fake-ebanx",
+            "ebanx",
+            azul_pay_sandbox::Keys::ebanx_default(),
+        ),
         // KOMOJU's API is below /api/v1 of its host, as the real one's
-        ("fake-komoju", "komoju/api/v1", azul_pay_sandbox::Keys::komoju_default()),
+        (
+            "fake-komoju",
+            "komoju/api/v1",
+            azul_pay_sandbox::Keys::komoju_default(),
+        ),
     ]
 }
 
@@ -1642,7 +1662,9 @@ pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secre
             api_base: Some(format!("{base}/{prefix}")),
             fields_page: None,
             test_clocks: false,
-            methods: contracted_methods(id).map(|m| m.split(',').map(String::from).collect()).unwrap_or_default(),
+            methods: contracted_methods(id)
+                .map(|m| m.split(',').map(String::from).collect())
+                .unwrap_or_default(),
             login: Some(k.login).filter(|l| !l.is_empty()),
             trans_key: Some(k.trans_key).filter(|t| !t.is_empty()),
             timeout_secs: None,

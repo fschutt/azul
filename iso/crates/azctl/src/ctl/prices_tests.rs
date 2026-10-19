@@ -263,37 +263,78 @@ fn the_report_is_the_pricing_explorer_with_our_table_ladders_and_running_costs()
 use azul_pay_methods::currency::{CurrencyConverter, ECB_DATE};
 
 fn keys_all() -> BTreeSet<String> {
-    ["100GB", "200GB", "500GB", "1TB", "2TB", "5TB", "10TB", "20TB"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
+    [
+        "100GB", "200GB", "500GB", "1TB", "2TB", "5TB", "10TB", "20TB",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
 }
 
 fn plan_of_decided() -> PlanDoc {
     let b = book(&[decided(1, 0)]);
-    plan_doc("decided", &draft("decided"), &b, None, &Sold::default(), &keys_all(), 2026, T0, T0)
+    plan_doc(
+        "decided",
+        &draft("decided"),
+        &b,
+        None,
+        &Sold::default(),
+        &keys_all(),
+        2026,
+        T0,
+        T0,
+    )
 }
 
 #[test]
 fn a_plan_freezes_the_euro_rows_into_the_named_currencies_at_the_given_rates() {
     let currencies = vec!["PLN".to_string(), "CHF".to_string()];
-    let p = frozen_plan(plan_of_decided(), &CurrencyConverter::default(), &currencies);
+    let p = frozen_plan(
+        plan_of_decided(),
+        &CurrencyConverter::default(),
+        &currencies,
+    );
     assert!(p.ok, "{:?}", p.error);
-    let pln = p.ladder.tier("1TB").and_then(|t| t.price("PLN")).cloned().expect("zloty");
+    let pln = p
+        .ladder
+        .tier("1TB")
+        .and_then(|t| t.price("PLN"))
+        .cloned()
+        .expect("zloty");
     assert_eq!((pln.month_cents, pln.year_cents), (2599, 26_199));
     let lines: Vec<&str> = p.rates.iter().map(|r| r.currency.as_str()).collect();
     assert_eq!(lines, ["CHF", "PLN"]);
     let r = p.rates.iter().find(|r| r.currency == "PLN").expect("PLN");
-    assert_eq!((r.per_eur.as_str(), r.date.as_str()), ("4.370000", ECB_DATE));
-    assert!(p.warnings.iter().any(|w| w.contains(ECB_DATE) && w.contains("prices rates")), "{:?}", p.warnings);
-    assert!(plan_text(&p).contains("PLN"), "the plan shows the frozen currencies");
+    assert_eq!(
+        (r.per_eur.as_str(), r.date.as_str()),
+        ("4.370000", ECB_DATE)
+    );
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.contains(ECB_DATE) && w.contains("prices rates")),
+        "{:?}",
+        p.warnings
+    );
+    assert!(
+        plan_text(&p).contains("PLN"),
+        "the plan shows the frozen currencies"
+    );
 }
 
 #[test]
 fn a_currency_without_a_rate_refuses_the_plan() {
-    let p = frozen_plan(plan_of_decided(), &CurrencyConverter::default(), &["XYZ".to_string()]);
+    let p = frozen_plan(
+        plan_of_decided(),
+        &CurrencyConverter::default(),
+        &["XYZ".to_string()],
+    );
     assert!(!p.ok);
-    assert!(p.error.as_deref().is_some_and(|e| e.contains("XYZ")), "{:?}", p.error);
+    assert!(
+        p.error.as_deref().is_some_and(|e| e.contains("XYZ")),
+        "{:?}",
+        p.error
+    );
 }
 
 #[test]
@@ -303,19 +344,39 @@ fn the_currencies_to_freeze_are_all_none_or_a_list() {
     for c in ["PLN", "CHF", "SEK", "JPY", "BRL", "INR"] {
         assert!(all.iter().any(|x| x == c), "{c}: {all:?}");
     }
-    assert!(!all.iter().any(|x| x == "EUR"), "the ladder's own currency is no frozen row");
+    assert!(
+        !all.iter().any(|x| x == "EUR"),
+        "the ladder's own currency is no frozen row"
+    );
     assert_eq!(currencies_of(Some("all"), &conv).expect("all"), all);
     assert!(currencies_of(Some("none"), &conv).expect("none").is_empty());
-    assert_eq!(currencies_of(Some("pln, CHF"), &conv).expect("list"), ["PLN", "CHF"]);
-    assert!(currencies_of(Some("PL"), &conv).is_err(), "not a currency code");
-    assert!(currencies_of(Some("XYZ"), &conv).is_err(), "a currency without a rate");
+    assert_eq!(
+        currencies_of(Some("pln, CHF"), &conv).expect("list"),
+        ["PLN", "CHF"]
+    );
+    assert!(
+        currencies_of(Some("PL"), &conv).is_err(),
+        "not a currency code"
+    );
+    assert!(
+        currencies_of(Some("XYZ"), &conv).is_err(),
+        "a currency without a rate"
+    );
 }
 
 #[test]
 fn a_rate_the_operator_types_reads_as_exact_millionths() {
-    assert_eq!(rate_arg("PLN=4.37").expect("rate"), ("PLN".to_string(), 4_370_000));
-    assert_eq!(rate_arg("jpy=177.82").expect("rate"), ("JPY".to_string(), 177_820_000));
-    for bad in ["PLN=4,37", "PLN=", "PLN", "PLN=-1", "PLN=0", "PLN=1e3", "EUR=1.1"] {
+    assert_eq!(
+        rate_arg("PLN=4.37").expect("rate"),
+        ("PLN".to_string(), 4_370_000)
+    );
+    assert_eq!(
+        rate_arg("jpy=177.82").expect("rate"),
+        ("JPY".to_string(), 177_820_000)
+    );
+    for bad in [
+        "PLN=4,37", "PLN=", "PLN", "PLN=-1", "PLN=0", "PLN=1e3", "EUR=1.1",
+    ] {
         assert!(rate_arg(bad).is_err(), "{bad}");
     }
 }
@@ -330,7 +391,17 @@ fn the_operator_s_stored_rates_replace_the_built_in_ones() {
     }];
     let conv = converter_with(&stored).expect("converter");
     assert_eq!(conv.rate("PLN").map(|r| r.per_eur_micro), Some(4_500_000));
-    assert_eq!(conv.rate("CHF").map(|r| r.date.as_str()), Some(ECB_DATE), "the others stay built in");
-    let bad = vec![StoredRate { per_eur_micro: 0, ..stored[0].clone() }];
-    assert!(converter_with(&bad).is_err(), "a broken stored rate is an error, never skipped");
+    assert_eq!(
+        conv.rate("CHF").map(|r| r.date.as_str()),
+        Some(ECB_DATE),
+        "the others stay built in"
+    );
+    let bad = vec![StoredRate {
+        per_eur_micro: 0,
+        ..stored[0].clone()
+    }];
+    assert!(
+        converter_with(&bad).is_err(),
+        "a broken stored rate is an error, never skipped"
+    );
 }

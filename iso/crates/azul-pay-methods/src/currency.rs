@@ -203,10 +203,12 @@ impl Default for CurrencyConverter {
     fn default() -> Self {
         let mut c = CurrencyConverter::euro_only();
         for (code, per_eur_micro) in ECB_RATES {
-            c.rates.insert(code.to_string(), rate(per_eur_micro, ECB_DATE, ECB_SOURCE));
+            c.rates
+                .insert(code.to_string(), rate(per_eur_micro, ECB_DATE, ECB_SOURCE));
         }
         for o in OTHER_RATES.iter() {
-            c.rates.insert(o.code.to_string(), rate(o.per_eur_micro, o.date, o.source));
+            c.rates
+                .insert(o.code.to_string(), rate(o.per_eur_micro, o.date, o.source));
         }
         c
     }
@@ -224,7 +226,10 @@ impl CurrencyConverter {
     /// A converter that knows the euro only; rates are added with [`CurrencyConverter::with_rate`].
     pub fn euro_only() -> CurrencyConverter {
         let mut rates = BTreeMap::new();
-        rates.insert("EUR".to_string(), rate(MICRO, ECB_DATE, "the euro, the unit of every rate"));
+        rates.insert(
+            "EUR".to_string(),
+            rate(MICRO, ECB_DATE, "the euro, the unit of every rate"),
+        );
         CurrencyConverter { rates }
     }
 
@@ -241,12 +246,15 @@ impl CurrencyConverter {
             return Err(CurrencyError::BadCode(currency.to_string()));
         }
         if currency == "EUR" || per_eur_micro <= 0 {
-            return Err(CurrencyError::BadRate(format!("{currency} at {per_eur_micro} millionths per euro")));
+            return Err(CurrencyError::BadRate(format!(
+                "{currency} at {per_eur_micro} millionths per euro"
+            )));
         }
         if !date_ok(date) {
             return Err(CurrencyError::BadDate(date.to_string()));
         }
-        self.rates.insert(currency.to_string(), rate(per_eur_micro, date, source));
+        self.rates
+            .insert(currency.to_string(), rate(per_eur_micro, date, source));
         Ok(self)
     }
 
@@ -277,8 +285,14 @@ impl CurrencyConverter {
         let into = self
             .rate(to)
             .ok_or_else(|| CurrencyError::UnknownCurrency(to.to_string()))?;
-        let minor = convert_minor(amount.minor, &amount.currency, from.per_eur_micro, to, into.per_eur_micro)
-            .ok_or(CurrencyError::Overflow)?;
+        let minor = convert_minor(
+            amount.minor,
+            &amount.currency,
+            from.per_eur_micro,
+            to,
+            into.per_eur_micro,
+        )
+        .ok_or(CurrencyError::Overflow)?;
         Ok(Amount::new(to, minor))
     }
 
@@ -291,7 +305,13 @@ impl CurrencyConverter {
 /// `minor` units of `from` (whose rate is `from_per_eur_micro` millionths per euro) in the minor
 /// unit of `to`, rounded half away from zero; none when a rate is not positive or the result does
 /// not fit. The one conversion every caller uses, the books' as much as the price list's.
-pub fn convert_minor(minor: i64, from: &str, from_per_eur_micro: i64, to: &str, to_per_eur_micro: i64) -> Option<i64> {
+pub fn convert_minor(
+    minor: i64,
+    from: &str,
+    from_per_eur_micro: i64,
+    to: &str,
+    to_per_eur_micro: i64,
+) -> Option<i64> {
     if from_per_eur_micro <= 0 || to_per_eur_micro <= 0 {
         return None;
     }
@@ -388,8 +408,8 @@ pub enum PriceStyle {
 pub fn price_style(currency: &str) -> PriceStyle {
     const CENTS_90: [&str; 5] = ["BRL", "CHF", "CNY", "HKD", "PEN"];
     const WHOLE_9: [&str; 18] = [
-        "ARS", "CLP", "CZK", "DKK", "EGP", "HUF", "INR", "ISK", "KES", "MXN", "NOK", "PHP", "SEK", "THB", "TRY", "TWD",
-        "UYU", "ZAR",
+        "ARS", "CLP", "CZK", "DKK", "EGP", "HUF", "INR", "ISK", "KES", "MXN", "NOK", "PHP", "SEK",
+        "THB", "TRY", "TWD", "UYU", "ZAR",
     ];
     const WHOLE_ROUND: [&str; 6] = ["COP", "IDR", "JPY", "KRW", "NGN", "VND"];
     if CENTS_90.contains(&currency) {
@@ -410,7 +430,9 @@ pub fn price_point(amount: &Amount) -> Amount {
     if a <= 0 {
         return amount.clone();
     }
-    let unit = 10_i64.checked_pow(minor_digits(&amount.currency)).unwrap_or(100);
+    let unit = 10_i64
+        .checked_pow(minor_digits(&amount.currency))
+        .unwrap_or(100);
     let style = price_style(&amount.currency);
     // Each range of prices has its own grid (crowns: whole units under a hundred, 9-endings
     // above), and a price point is a grid point inside its own range: 100 crowns is none. The
@@ -507,9 +529,13 @@ fn decade_step(a: i64, unit: i64) -> i64 {
 /// `YYYY-MM-DD`.
 fn date_ok(d: &str) -> bool {
     d.len() == 10
-        && d.bytes()
-            .enumerate()
-            .all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+        && d.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
 }
 
 /// One ECB rate as published: its value in millionths and how many decimals the ECB gave it (a
@@ -552,7 +578,8 @@ pub fn parse_ecb(xml: &str) -> Result<Vec<EcbDay>, String> {
         if !currency_ok(code) {
             return Err(format!("the ECB file names the currency `{code}`"));
         }
-        let quote = parse_rate(value).ok_or_else(|| format!("the ECB's {code} rate `{value}` is not a plain number"))?;
+        let quote = parse_rate(value)
+            .ok_or_else(|| format!("the ECB's {code} rate `{value}` is not a plain number"))?;
         let day = days
             .last_mut()
             .ok_or_else(|| format!("the ECB file gives {code} before any day"))?;
@@ -593,9 +620,15 @@ pub fn parse_rate(s: &str) -> Option<EcbQuote> {
     }
     let decimals = u32::try_from(fraction.len()).ok()?;
     let whole: i64 = whole.parse().ok()?;
-    let fraction: i64 = if fraction.is_empty() { 0 } else { fraction.parse().ok()? };
+    let fraction: i64 = if fraction.is_empty() {
+        0
+    } else {
+        fraction.parse().ok()?
+    };
     let scale = 10_i64.checked_pow(6 - decimals)?;
-    let micro = whole.checked_mul(MICRO)?.checked_add(fraction.checked_mul(scale)?)?;
+    let micro = whole
+        .checked_mul(MICRO)?
+        .checked_add(fraction.checked_mul(scale)?)?;
     (micro > 0).then_some(EcbQuote {
         per_eur_micro: micro,
         decimals,

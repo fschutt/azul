@@ -243,10 +243,7 @@ pub async fn report(ops: &Ops) -> anyhow::Result<ConnectionsDoc> {
 
 /// The dev load balancer's own count (`azctl lb`'s admin `/status`).
 async fn dev_lb(http: &reqwest::Client) -> Lb {
-    let url = format!(
-        "http://127.0.0.1:{}/status",
-        dev::port(dev::LB_ADMIN_PORT)
-    );
+    let url = format!("http://127.0.0.1:{}/status", dev::port(dev::LB_ADMIN_PORT));
     let answer = http.get(&url).timeout(Duration::from_secs(3)).send().await;
     match answer {
         Ok(r) if r.status().is_success() => {

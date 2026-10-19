@@ -205,7 +205,10 @@ fn the_open_reversals_of_the_payment_side_reach_the_facts() {
     let mut none = fixture();
     none.reversals = rows(&["n"], vec![]);
     let f = facts_from(&none, NOW, 120, Some(NOW + 3 * DAY));
-    assert_eq!(f.service.open_reversals, 0, "an older database without payments reads as none");
+    assert_eq!(
+        f.service.open_reversals, 0,
+        "an older database without payments reads as none"
+    );
 }
 
 #[test]

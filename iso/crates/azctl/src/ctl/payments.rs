@@ -271,15 +271,24 @@ pub async fn show_doc(ctl: &Ctl, id: i64) -> anyhow::Result<ShowDoc> {
     let objects: Vec<String> = match &provider {
         Some(p) => ctl
             .client
-            .query("select object_id from provider_objects where provider = ? and checkout_id = ?", args![p.clone(), event.checkout_id.clone()])
+            .query(
+                "select object_id from provider_objects where provider = ? and checkout_id = ?",
+                args![p.clone(), event.checkout_id.clone()],
+            )
             .await
             .map(|rows| rows.iter().map(|o| o.str("object_id")).collect())
             .unwrap_or_default(),
         None => Vec::new(),
     };
-    let dashboard = provider.as_deref().and_then(|p| dashboard_url(&ctl.env, p, event.provider_ref.as_deref(), &objects));
+    let dashboard = provider
+        .as_deref()
+        .and_then(|p| dashboard_url(&ctl.env, p, event.provider_ref.as_deref(), &objects));
     // a payment through a provider is refunded there (`payments refund`)
-    if event.kind == "paid" && provider.as_deref().is_some_and(|p| p != "fake" && p != "cash") {
+    if event.kind == "paid"
+        && provider
+            .as_deref()
+            .is_some_and(|p| p != "fake" && p != "cash")
+    {
         actions.push("refund".into());
     }
     Ok(ShowDoc {
@@ -297,7 +306,12 @@ pub async fn show_doc(ctl: &Ctl, id: i64) -> anyhow::Result<ShowDoc> {
 /// to one payment (their test dashboards outside live); dLocal's and EBANX's dashboards have no
 /// documented link to one, so none is made up. The local environment's stand-ins show their
 /// state page.
-pub fn dashboard_url(env: &str, provider: &str, period: Option<&str>, objects: &[String]) -> Option<String> {
+pub fn dashboard_url(
+    env: &str,
+    provider: &str,
+    period: Option<&str>,
+    objects: &[String],
+) -> Option<String> {
     let live = env == "live";
     let pick = |prefix: &str| {
         period
@@ -306,8 +320,18 @@ pub fn dashboard_url(env: &str, provider: &str, period: Option<&str>, objects: &
             .or_else(|| objects.iter().find(|o| o.starts_with(prefix)).cloned())
     };
     match provider {
-        "stripe" => pick("pi_").map(|p| format!("https://dashboard.stripe.com/{}payments/{p}", if live { "" } else { "test/" })),
-        "gocardless" => pick("PM").map(|p| format!("https://manage{}.gocardless.com/payments/{p}", if live { "" } else { "-sandbox" })),
+        "stripe" => pick("pi_").map(|p| {
+            format!(
+                "https://dashboard.stripe.com/{}payments/{p}",
+                if live { "" } else { "test/" }
+            )
+        }),
+        "gocardless" => pick("PM").map(|p| {
+            format!(
+                "https://manage{}.gocardless.com/payments/{p}",
+                if live { "" } else { "-sandbox" }
+            )
+        }),
         p if p.starts_with("fake-") => super::dev::load_dev()
             .ok()
             .and_then(|d| d.pay_sandbox)
@@ -493,8 +517,16 @@ pub fn settle_cents(text: &str) -> Result<i64, String> {
 
 /// A warning when `eur` is under half or over twice what the reference rate makes of `charged`
 /// minor units of `currency`: likely a typo, though the provider's rate and fee are its own.
-pub fn settle_warning(conv: &CurrencyConverter, currency: &str, charged: i64, eur: i64) -> Option<String> {
-    let expected = conv.convert(&Amount::new(currency, charged), "EUR").ok()?.minor;
+pub fn settle_warning(
+    conv: &CurrencyConverter,
+    currency: &str,
+    charged: i64,
+    eur: i64,
+) -> Option<String> {
+    let expected = conv
+        .convert(&Amount::new(currency, charged), "EUR")
+        .ok()?
+        .minor;
     if expected <= 0 {
         return None;
     }
@@ -579,13 +611,20 @@ pub fn unsettled_text(doc: &UnsettledDoc) -> String {
 
 /// `payments settle <id> --eur <amount>`: the euros a payment (or reversal) in another currency
 /// became, from the provider's settlement report, for a provider whose API does not say.
-pub async fn settle(ctl: &Ctl, id: i64, eur_text: &str, yes: bool, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn settle(
+    ctl: &Ctl,
+    id: i64,
+    eur_text: &str,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let eur = settle_cents(eur_text).map_err(|why| out::err(out::REFUSED, why))?;
     let sql = "select f.currency, f.charged_cents, f.eur_cents, e.kind, e.checkout_id \
                from payment_fx f join payment_events e on e.id = f.event_id where f.event_id = ?";
     let rows = ctl.client.query(sql, args![id]).await?;
     let Some(r) = rows.first() else {
-        let why = format!("payment event {id} was charged in euros or does not exist: nothing to settle");
+        let why =
+            format!("payment event {id} was charged in euros or does not exist: nothing to settle");
         return Err(out::err(out::REFUSED, why));
     };
     let (currency, charged) = (r.str("currency"), r.i64("charged_cents"));
@@ -601,7 +640,10 @@ pub async fn settle(ctl: &Ctl, id: i64, eur_text: &str, yes: bool, dry_run: bool
         euros(eur)
     );
     let mut a = Action::new("payments settle", dry_run, summary);
-    a.steps.push(format!("record {} on payment event #{id} (payment_fx), settled today", euros(eur)));
+    a.steps.push(format!(
+        "record {} on payment event #{id} (payment_fx), settled today",
+        euros(eur)
+    ));
     a.steps.push("the next tax run posts it to the journal with these euros; the returns use the ECB's rates (§ 16 (6) UStG)".into());
     if let Some(w) = settle_warning(&CurrencyConverter::default(), &currency, charged, eur) {
         a.warnings.push(w);
@@ -621,7 +663,10 @@ pub async fn settle(ctl: &Ctl, id: i64, eur_text: &str, yes: bool, dry_run: bool
         )
         .await?;
     if n == 0 {
-        return Err(out::err(out::REFUSED, format!("payment event {id} was settled meanwhile")));
+        return Err(out::err(
+            out::REFUSED,
+            format!("payment event {id} was settled meanwhile"),
+        ));
     }
     let detail = format!("#{id} {}", euros(eur));
     ctl.log_done("ctl", "payments-settle", Some(&detail)).await;
@@ -735,7 +780,11 @@ const REFUNDING: [&str; 5] = ["stripe", "gocardless", "dlocal", "ebanx", "komoju
 /// One provider's settings as the token server of `env` has them: the local environment's
 /// stand-ins from the payment sandbox, else the secrets repo's `<env>/token-server` keys (test
 /// keys in trial, live keys in live).
-fn provider_keys(cfg: &config::CtlConfig, env: &str, provider: &str) -> anyhow::Result<Vec<azlin_token::providers::Secrets>> {
+fn provider_keys(
+    cfg: &config::CtlConfig,
+    env: &str,
+    provider: &str,
+) -> anyhow::Result<Vec<azlin_token::providers::Secrets>> {
     if super::dev::is_dev(env) {
         let sandbox = super::dev::load_dev()
             .ok()
@@ -744,18 +793,36 @@ fn provider_keys(cfg: &config::CtlConfig, env: &str, provider: &str) -> anyhow::
         return Ok(super::dev::sandbox_provider_keys(&sandbox));
     }
     let id = provider.trim_start_matches("fake-");
-    anyhow::ensure!(REFUNDING.contains(&id), "{provider}: no adapter refunds through it");
-    let get = |what: &str| super::secrets::get(cfg, &format!("{env}/token-server.provider_{id}_{what}")).ok().filter(|v| !v.trim().is_empty());
+    anyhow::ensure!(
+        REFUNDING.contains(&id),
+        "{provider}: no adapter refunds through it"
+    );
+    let get = |what: &str| {
+        super::secrets::get(cfg, &format!("{env}/token-server.provider_{id}_{what}"))
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    };
     secrets_of(env, id, get).map(|s| vec![s])
 }
 
 /// Provider `id`'s settings from the secrets repo's `<env>/token-server` keys, as `get` reads them
 /// (`provider_<id>_<what>`): the ones the token server is given too.
-pub(crate) fn secrets_of(env: &str, id: &str, get: impl Fn(&str) -> Option<String>) -> anyhow::Result<azlin_token::providers::Secrets> {
+pub(crate) fn secrets_of(
+    env: &str,
+    id: &str,
+    get: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<azlin_token::providers::Secrets> {
     let secret_key = get("secret_key").ok_or_else(|| {
-        out::err(out::NOT_CONFIGURED, format!("no {env}/token-server.provider_{id}_secret_key in the secrets repo"))
+        out::err(
+            out::NOT_CONFIGURED,
+            format!("no {env}/token-server.provider_{id}_secret_key in the secrets repo"),
+        )
     })?;
-    let mode = if env == "live" { azlin_token::providers::Mode::Live } else { azlin_token::providers::Mode::Test };
+    let mode = if env == "live" {
+        azlin_token::providers::Mode::Live
+    } else {
+        azlin_token::providers::Mode::Test
+    };
     Ok(azlin_token::providers::Secrets {
         id: id.to_string(),
         mode,
@@ -792,7 +859,8 @@ pub async fn refund(
     dry_run: bool,
 ) -> anyhow::Result<Action> {
     use azlin_token::providers::{Checkout, Providers};
-    let sql = "select pe.kind, pe.checkout_id, pe.amount_cents, pe.provider_ref as period, c.provider, \
+    let sql =
+        "select pe.kind, pe.checkout_id, pe.amount_cents, pe.provider_ref as period, c.provider, \
                c.provider_ref, c.currency, c.provider_session, c.mandate_ref, c.recurring \
                from payment_events pe join checkouts c on c.id = pe.checkout_id where pe.id = ?";
     let rows = ctl.client.query(sql, args![id]).await?;
@@ -801,32 +869,54 @@ pub async fn refund(
         .ok_or_else(|| out::err(out::NOT_FOUND, format!("no payment event {id}")))?;
     let refuse = |why: String| out::err(out::REFUSED, why);
     if r.str("kind") != "paid" {
-        return Err(refuse(format!("payment event {id} is a {}: only a payment is refunded", r.str("kind"))));
+        return Err(refuse(format!(
+            "payment event {id} is a {}: only a payment is refunded",
+            r.str("kind")
+        )));
     }
     let checkout = r.str("checkout_id");
     let provider = r
         .opt_str("provider")
         .filter(|p| p != "fake" && p != "cash")
-        .ok_or_else(|| refuse(format!("checkout {checkout} was not paid through a provider: refund it by hand")))?;
+        .ok_or_else(|| {
+            refuse(format!(
+                "checkout {checkout} was not paid through a provider: refund it by hand"
+            ))
+        })?;
     let currency = r.opt_str("currency").unwrap_or_else(|| "EUR".into());
     let paid = r.i64("amount_cents");
     let cents = match amount {
-        Some(t) => parse_decimal(t.trim(), &currency).ok_or_else(|| refuse(format!("--amount {t}: not an amount in {currency}")))?,
+        Some(t) => parse_decimal(t.trim(), &currency)
+            .ok_or_else(|| refuse(format!("--amount {t}: not an amount in {currency}")))?,
         None => paid,
     };
     if cents <= 0 || cents > paid {
-        return Err(refuse(format!("a refund of payment event {id} is more than nothing and at most {currency} {}", decimal_text(paid, &currency))));
+        return Err(refuse(format!(
+            "a refund of payment event {id} is more than nothing and at most {currency} {}",
+            decimal_text(paid, &currency)
+        )));
     }
     let keys = provider_keys(cfg, env, &provider)?;
     let providers = Providers::build(keys, super::dev::is_dev(env), "http://127.0.0.1")
-        .map_err(|e| out::err(out::NOT_CONFIGURED, format!("the payment providers of {env}: {e}")))?
+        .map_err(|e| {
+            out::err(
+                out::NOT_CONFIGURED,
+                format!("the payment providers of {env}: {e}"),
+            )
+        })?
         .with_rsa(std::sync::Arc::new(super::acme::NativeRsa));
-    let p = providers
-        .get(&provider)
-        .ok_or_else(|| out::err(out::NOT_CONFIGURED, format!("{env} has no settings for {provider}")))?;
+    let p = providers.get(&provider).ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            format!("{env} has no settings for {provider}"),
+        )
+    })?;
     let objects: Vec<String> = ctl
         .client
-        .query("select object_id from provider_objects where provider = ? and checkout_id = ?", args![provider.clone(), checkout.clone()])
+        .query(
+            "select object_id from provider_objects where provider = ? and checkout_id = ?",
+            args![provider.clone(), checkout.clone()],
+        )
         .await?
         .iter()
         .map(|o| o.str("object_id"))
@@ -836,14 +926,29 @@ pub async fn refund(
         Some(p) => Some(p.trim().to_string()),
         None => p
             .adapter
-            .refund_target(&http, &p.keys, r.opt_str("period").as_deref(), &objects, now())
+            .refund_target(
+                &http,
+                &p.keys,
+                r.opt_str("period").as_deref(),
+                &objects,
+                now(),
+            )
             .await
             .map_err(|e| refuse(format!("which payment to refund: {e}")))?,
     };
-    let target = target.ok_or_else(|| refuse(format!("checkout {checkout} names no {provider} payment yet: name it with --payment")))?;
-    let summary = format!("refund {currency} {} of {provider} payment {target} (checkout {checkout}, event #{id})", decimal_text(cents, &currency));
+    let target = target.ok_or_else(|| {
+        refuse(format!(
+            "checkout {checkout} names no {provider} payment yet: name it with --payment"
+        ))
+    })?;
+    let summary = format!(
+        "refund {currency} {} of {provider} payment {target} (checkout {checkout}, event #{id})",
+        decimal_text(cents, &currency)
+    );
     let mut a = Action::new("payments refund", dry_run, summary.clone());
-    a.steps.push(format!("note the request (refund_requests: once per payment), then ask {provider} for the refund"));
+    a.steps.push(format!(
+        "note the request (refund_requests: once per payment), then ask {provider} for the refund"
+    ));
     a.steps.push(format!("{provider}'s webhook books it: a refund event on {checkout} and its reversal in the journal"));
     a.details = json!({"event": id, "checkout": checkout, "provider": provider, "payment": target, "cents": cents, "currency": currency});
     if dry_run {
@@ -872,23 +977,48 @@ pub async fn refund(
         objects,
         recurring: r.i64("recurring") == 1,
     };
-    if let Err(e) = p.adapter.refund(&http, &p.keys, &view, &target, cents, now()).await {
+    if let Err(e) = p
+        .adapter
+        .refund(&http, &p.keys, &view, &target, cents, now())
+        .await
+    {
         // not asked after all: the operator may try again (the provider's own keys make a
         // repeated request the same refund)
         let undo = "delete from refund_requests where checkout_id = ? and payment = ?";
-        let _ = ctl.client.execute(undo, args![checkout.clone(), target.clone()]).await;
-        return Err(out::err(out::REFUSED, format!("{provider} did not refund: {e}")));
+        let _ = ctl
+            .client
+            .execute(undo, args![checkout.clone(), target.clone()])
+            .await;
+        return Err(out::err(
+            out::REFUSED,
+            format!("{provider} did not refund: {e}"),
+        ));
     }
-    ctl.log_done("ctl", "payments-refund", Some(&format!("#{id} {currency} {}", decimal_text(cents, &currency)))).await;
+    ctl.log_done(
+        "ctl",
+        "payments-refund",
+        Some(&format!(
+            "#{id} {currency} {}",
+            decimal_text(cents, &currency)
+        )),
+    )
+    .await;
     a.finish(json!({"asked": true}));
     Ok(a)
 }
 
 /// `payments import-settlement <ebanx|dlocal> <file>`: the euros of the report's rows into the
 /// books' `payment_fx`, each event once (super::settlement says how a report is read).
-pub async fn import_settlement(ctl: &Ctl, provider: &str, file: &std::path::Path, yes: bool, dry_run: bool) -> anyhow::Result<Action> {
+pub async fn import_settlement(
+    ctl: &Ctl,
+    provider: &str,
+    file: &std::path::Path,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     use super::settlement::{parse_dlocal, parse_ebanx, plan, EventFx};
-    let text = std::fs::read_to_string(file).map_err(|e| out::err(out::USAGE, format!("{}: {e}", file.display())))?;
+    let text = std::fs::read_to_string(file)
+        .map_err(|e| out::err(out::USAGE, format!("{}: {e}", file.display())))?;
     let id = provider.trim().to_ascii_lowercase();
     let rows = match id.as_str() {
         "ebanx" => parse_ebanx(&text),
@@ -898,20 +1028,32 @@ pub async fn import_settlement(ctl: &Ctl, provider: &str, file: &std::path::Path
     .map_err(|why| out::err(out::REFUSED, format!("{}: {why}", file.display())))?;
     // the provider's checkouts (and the local stand-in's) with their reference and objects
     let fake = format!("fake-{id}");
-    let sql = "select e.id, e.kind, f.eur_cents, c.id as checkout, c.provider_ref from payment_fx f \
+    let sql =
+        "select e.id, e.kind, f.eur_cents, c.id as checkout, c.provider_ref from payment_fx f \
                join payment_events e on e.id = f.event_id join checkouts c on c.id = e.checkout_id \
                where c.provider in (?, ?) order by e.id";
-    let found = ctl.client.query(sql, args![id.clone(), fake.clone()]).await?;
+    let found = ctl
+        .client
+        .query(sql, args![id.clone(), fake.clone()])
+        .await?;
     let objects = ctl
         .client
-        .query("select checkout_id, object_id from provider_objects where provider in (?, ?)", args![id.clone(), fake])
+        .query(
+            "select checkout_id, object_id from provider_objects where provider in (?, ?)",
+            args![id.clone(), fake],
+        )
         .await?;
     let events: Vec<EventFx> = found
         .iter()
         .map(|r| {
             let checkout = r.str("checkout");
             let mut names: Vec<String> = r.opt_str("provider_ref").into_iter().collect();
-            names.extend(objects.iter().filter(|o| o.str("checkout_id") == checkout).map(|o| o.str("object_id")));
+            names.extend(
+                objects
+                    .iter()
+                    .filter(|o| o.str("checkout_id") == checkout)
+                    .map(|o| o.str("object_id")),
+            );
             EventFx {
                 event_id: r.i64("id"),
                 kind: r.str("kind"),
@@ -930,15 +1072,26 @@ pub async fn import_settlement(ctl: &Ctl, provider: &str, file: &std::path::Path
     );
     let mut a = Action::new("payments import-settlement", dry_run, summary);
     for (event, cents) in &p.settle {
-        a.steps.push(format!("payment event #{event}: {}", euros(*cents)));
+        a.steps
+            .push(format!("payment event #{event}: {}", euros(*cents)));
     }
     a.warnings.extend(p.differing.iter().cloned());
-    a.warnings.extend(p.unmatched.iter().map(|u| format!("no payment event of ours: {u}")));
+    a.warnings.extend(
+        p.unmatched
+            .iter()
+            .map(|u| format!("no payment event of ours: {u}")),
+    );
     a.details = json!({"settle": p.settle, "already": p.already, "unmatched": p.unmatched, "differing": p.differing});
     if dry_run || p.settle.is_empty() {
         return Ok(a);
     }
-    anyhow::ensure!(config::confirm(&format!("record the euros of {} payment event(s)?", p.settle.len()), yes)?, "cancelled");
+    anyhow::ensure!(
+        config::confirm(
+            &format!("record the euros of {} payment event(s)?", p.settle.len()),
+            yes
+        )?,
+        "cancelled"
+    );
     let day = azlin_proto::time::day_start(now());
     let mut recorded = 0;
     for (event, cents) in &p.settle {
@@ -947,7 +1100,12 @@ pub async fn import_settlement(ctl: &Ctl, provider: &str, file: &std::path::Path
             .execute("update payment_fx set eur_cents = ?, settled_day = ? where event_id = ? and eur_cents is null", args![*cents, day, *event])
             .await?;
     }
-    ctl.log_done("ctl", "payments-import-settlement", Some(&format!("{id}: {recorded} event(s)"))).await;
+    ctl.log_done(
+        "ctl",
+        "payments-import-settlement",
+        Some(&format!("{id}: {recorded} event(s)")),
+    )
+    .await;
     a.finish(json!({"recorded": recorded}));
     Ok(a)
 }

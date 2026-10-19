@@ -19,8 +19,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    call, clean_currency, clean_id, clean_ref, ids, AdapterError, BoxFut, Call, Checkout, Http, Outcome,
-    OutcomeKind, ProviderAdapter, ProviderEvent, RefMeta, Reversal, Secrets, Session,
+    call, clean_currency, clean_id, clean_ref, ids, AdapterError, BoxFut, Call, Checkout, Http,
+    Outcome, OutcomeKind, ProviderAdapter, ProviderEvent, RefMeta, Reversal, Secrets, Session,
     SessionRequest, Surface, SurfaceKind, Verified, WebhookError,
 };
 use crate::Request;
@@ -145,7 +145,16 @@ struct Money {
 }
 
 /// The neutral event of `resource_type`.`action` with these links.
-fn event_of(id: &str, created_at: i64, resource: &str, action: &str, l: &Links, provider_ref: Option<String>, reason: Option<String>, money: Money) -> ProviderEvent {
+fn event_of(
+    id: &str,
+    created_at: i64,
+    resource: &str,
+    action: &str,
+    l: &Links,
+    provider_ref: Option<String>,
+    reason: Option<String>,
+    money: Money,
+) -> ProviderEvent {
     let object = match resource {
         "billing_requests" => l.billing_request.as_deref(),
         "payments" => l.payment.as_deref(),
@@ -155,7 +164,10 @@ fn event_of(id: &str, created_at: i64, resource: &str, action: &str, l: &Links, 
         "instalment_schedules" => l.instalment_schedule.as_deref(),
         _ => None,
     };
-    let mandate = l.mandate_request_mandate.as_deref().or(l.mandate.as_deref());
+    let mandate = l
+        .mandate_request_mandate
+        .as_deref()
+        .or(l.mandate.as_deref());
     ProviderEvent {
         id: id.to_string(),
         created_at,
@@ -174,7 +186,11 @@ fn event_of(id: &str, created_at: i64, resource: &str, action: &str, l: &Links, 
             l.instalment_schedule.as_deref(),
             l.refund.as_deref(),
         ]),
-        payment: clean_id(l.payment.as_deref().or(l.payment_request_payment.as_deref())),
+        payment: clean_id(
+            l.payment
+                .as_deref()
+                .or(l.payment_request_payment.as_deref()),
+        ),
         mandate: clean_id(mandate),
         amount_cents: money.amount,
         currency: money.currency,
@@ -202,7 +218,15 @@ impl GoCardless {
         }
     }
 
-    async fn send(&self, http: &dyn Http, s: &Secrets, method: &'static str, path: &str, body: Option<Value>, key: Option<String>) -> Result<Value, AdapterError> {
+    async fn send(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        method: &'static str,
+        path: &str,
+        body: Option<Value>,
+        key: Option<String>,
+    ) -> Result<Value, AdapterError> {
         let mut headers = vec![("GoCardless-Version", VERSION.to_string())];
         if let Some(k) = key {
             headers.push(("Idempotency-Key", k));
@@ -221,13 +245,28 @@ impl GoCardless {
     }
 
     /// A create through `path`; the resource under `wrapper` in its answer.
-    async fn create(&self, http: &dyn Http, s: &Secrets, path: &str, wrapper: &str, body: Value, key: String) -> Result<Resource, AdapterError> {
-        let made = self.send(http, s, "POST", path, Some(body), Some(key)).await?;
+    async fn create(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        path: &str,
+        wrapper: &str,
+        body: Value,
+        key: String,
+    ) -> Result<Resource, AdapterError> {
+        let made = self
+            .send(http, s, "POST", path, Some(body), Some(key))
+            .await?;
         resource(&made, wrapper)
     }
 
     /// The Billing Request for `req`, or the one an earlier attempt with the same key made.
-    async fn billing_request(&self, http: &dyn Http, s: &Secrets, req: &SessionRequest<'_>) -> Result<Resource, AdapterError> {
+    async fn billing_request(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        req: &SessionRequest<'_>,
+    ) -> Result<Resource, AdapterError> {
         let r = req.provider_ref;
         let name: String = req.description.chars().take(MAX_NAME).collect();
         let mut sub = json!({
@@ -273,11 +312,22 @@ impl GoCardless {
         match call(http, &s.secret_key, c, keep_body).await {
             Ok((_, v)) => resource(&v, "billing_requests"),
             Err(AdapterError::Refused { status: 409, code }) => {
-                let id = code.strip_prefix(CONFLICT).and_then(|id| clean_id(Some(id)));
+                let id = code
+                    .strip_prefix(CONFLICT)
+                    .and_then(|id| clean_id(Some(id)));
                 let Some(id) = id else {
                     return Err(AdapterError::Refused { status: 409, code });
                 };
-                let v = self.send(http, s, "GET", &format!("/billing_requests/{id}"), None, None).await?;
+                let v = self
+                    .send(
+                        http,
+                        s,
+                        "GET",
+                        &format!("/billing_requests/{id}"),
+                        None,
+                        None,
+                    )
+                    .await?;
                 resource(&v, "billing_requests")
             }
             Err(e) => Err(e),
@@ -286,16 +336,41 @@ impl GoCardless {
 
     /// A flow for the Billing Request `brq`; its key names the step, a repeated step gets a
     /// fresh flow (flows are cheap and each one works).
-    async fn flow(&self, http: &dyn Http, s: &Secrets, req: &SessionRequest<'_>, brq: &str, key: String) -> Result<Session, AdapterError> {
+    async fn flow(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        req: &SessionRequest<'_>,
+        brq: &str,
+        key: String,
+    ) -> Result<Session, AdapterError> {
         let body = json!({"billing_request_flows": {
             "redirect_uri": req.success_url,
             "exit_uri": req.cancel_url,
             "links": {"billing_request": brq},
         }});
-        let flow = match self.create(http, s, "/billing_request_flows", "billing_request_flows", body.clone(), key.clone()).await {
+        let flow = match self
+            .create(
+                http,
+                s,
+                "/billing_request_flows",
+                "billing_request_flows",
+                body.clone(),
+                key.clone(),
+            )
+            .await
+        {
             Err(AdapterError::Refused { status: 409, .. }) => {
                 let again = format!("{key}/{}", req.now);
-                self.create(http, s, "/billing_request_flows", "billing_request_flows", body, again).await?
+                self.create(
+                    http,
+                    s,
+                    "/billing_request_flows",
+                    "billing_request_flows",
+                    body,
+                    again,
+                )
+                .await?
             }
             other => other?,
         };
@@ -320,10 +395,18 @@ impl GoCardless {
         })
     }
 
-    async fn cancel_billing_request(&self, http: &dyn Http, s: &Secrets, brq: &str) -> Result<(), AdapterError> {
-        let id = clean_id(Some(brq)).ok_or(AdapterError::Unsupported("not a billing request id"))?;
+    async fn cancel_billing_request(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        brq: &str,
+    ) -> Result<(), AdapterError> {
+        let id =
+            clean_id(Some(brq)).ok_or(AdapterError::Unsupported("not a billing request id"))?;
         let path = format!("/billing_requests/{id}/actions/cancel");
-        self.send(http, s, "POST", &path, Some(json!({"data": {}})), None).await.map(|_| ())
+        self.send(http, s, "POST", &path, Some(json!({"data": {}})), None)
+            .await
+            .map(|_| ())
     }
 }
 
@@ -344,7 +427,8 @@ fn resource(v: &Value, wrapper: &str) -> Result<Resource, AdapterError> {
         .get(wrapper)
         .cloned()
         .ok_or_else(|| AdapterError::Answer(format!("no {wrapper} in the answer")))?;
-    let r: Resource = serde_json::from_value(inner).map_err(|e| AdapterError::Answer(e.to_string()))?;
+    let r: Resource =
+        serde_json::from_value(inner).map_err(|e| AdapterError::Answer(e.to_string()))?;
     if clean_id(r.id.as_deref()).is_none() {
         return Err(AdapterError::Answer(format!("{wrapper} without an id")));
     }
@@ -366,25 +450,44 @@ impl ProviderAdapter for GoCardless {
 
     fn local_origin(&self) -> Option<String> {
         // a local stand-in's flow pages are on its own loopback host
-        self.id
-            .starts_with("fake-")
-            .then(|| super::host_of(&self.api).split(':').next().unwrap_or("").to_string())
+        self.id.starts_with("fake-").then(|| {
+            super::host_of(&self.api)
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
     }
 
-    fn create_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
+    fn create_session<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async move {
             // the method is one of GoCardless's debit routes (the offer checked it); its scheme
             // is the route's provider type, checked where the Billing Request is written
             if !matches!(req.surface, SurfaceKind::Page | SurfaceKind::Browser) {
-                return Err(AdapterError::Unsupported("GoCardless shows its hosted flow"));
+                return Err(AdapterError::Unsupported(
+                    "GoCardless shows its hosted flow",
+                ));
             }
             let br = self.billing_request(http, s, req).await?;
-            let brq = clean_id(br.id.as_deref()).ok_or_else(|| AdapterError::Answer("no billing request id".into()))?;
-            self.flow(http, s, req, &brq, format!("{}/flow", req.provider_ref)).await
+            let brq = clean_id(br.id.as_deref())
+                .ok_or_else(|| AdapterError::Answer("no billing request id".into()))?;
+            self.flow(http, s, req, &brq, format!("{}/flow", req.provider_ref))
+                .await
         })
     }
 
-    fn switch_surface<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
+    fn switch_surface<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a Checkout,
+        req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async move {
             // the same Billing Request: a new flow shows it on the other surface
             let brq = c
@@ -396,11 +499,22 @@ impl ProviderAdapter for GoCardless {
         })
     }
 
-    fn expire_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, session_id: &'a str, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn expire_session<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        session_id: &'a str,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move { self.cancel_billing_request(http, s, session_id).await })
     }
 
-    fn verify_webhook(&self, req: &Request, s: &Secrets, _now: i64) -> Result<Verified, WebhookError> {
+    fn verify_webhook(
+        &self,
+        req: &Request,
+        s: &Secrets,
+        _now: i64,
+    ) -> Result<Verified, WebhookError> {
         if s.webhook_secrets.is_empty() {
             return Err(WebhookError::NotConfigured);
         }
@@ -409,33 +523,60 @@ impl ProviderAdapter for GoCardless {
             .and_then(|h| azlin_proto::hex_decode(h.trim()))
             .ok_or(WebhookError::BadSignature)?;
         let ok = s.webhook_secrets.iter().any(|secret| {
-            azlin_proto::ct_eq(&azlin_proto::hmac_sha256(secret.as_bytes(), &req.body), &given)
+            azlin_proto::ct_eq(
+                &azlin_proto::hmac_sha256(secret.as_bytes(), &req.body),
+                &given,
+            )
         });
         if !ok {
             return Err(WebhookError::BadSignature);
         }
-        let batch: Batch = serde_json::from_slice(&req.body).map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let batch: Batch = serde_json::from_slice(&req.body)
+            .map_err(|e| WebhookError::Malformed(e.to_string()))?;
         if batch.events.len() > MAX_EVENTS {
-            return Err(WebhookError::Malformed(format!("more than {MAX_EVENTS} events")));
+            return Err(WebhookError::Malformed(format!(
+                "more than {MAX_EVENTS} events"
+            )));
         }
         let mut events = Vec::with_capacity(batch.events.len());
         for e in &batch.events {
-            let id = clean_id(Some(&e.id)).ok_or_else(|| WebhookError::Malformed("an event id".into()))?;
+            let id = clean_id(Some(&e.id))
+                .ok_or_else(|| WebhookError::Malformed("an event id".into()))?;
             let created = azlin_proto::time::parse_iso(&e.created_at)
                 .ok_or_else(|| WebhookError::Malformed(format!("{id}: created_at")))?;
             let reference = |m: &Option<RefMeta>| clean_ref(m.as_ref()?.provider_ref.as_deref());
             let provider_ref = reference(&e.resource_metadata).or_else(|| reference(&e.metadata));
-            let reason = clean_id(e.details.reason_code.as_deref()).or_else(|| clean_id(e.details.cause.as_deref()));
+            let reason = clean_id(e.details.reason_code.as_deref())
+                .or_else(|| clean_id(e.details.cause.as_deref()));
             let resource = clean_id(Some(&e.resource_type)).unwrap_or_default();
             let action = clean_id(Some(&e.action)).unwrap_or_default();
-            events.push(event_of(&id, created, &resource, &action, &e.links, provider_ref, reason, Money::default()));
+            events.push(event_of(
+                &id,
+                created,
+                &resource,
+                &action,
+                &e.links,
+                provider_ref,
+                reason,
+                Money::default(),
+            ));
         }
-        Ok(Verified { events, hints: Vec::new() })
+        Ok(Verified {
+            events,
+            hints: Vec::new(),
+        })
     }
 
-    fn fetch<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, object_id: &'a str, _now: i64) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
+    fn fetch<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        object_id: &'a str,
+        _now: i64,
+    ) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
         Box::pin(async move {
-            let id = clean_id(Some(object_id)).ok_or(AdapterError::Unsupported("not an object id"))?;
+            let id =
+                clean_id(Some(object_id)).ok_or(AdapterError::Unsupported("not an object id"))?;
             let (path, wrapper) = if id.starts_with("BRQ") {
                 ("billing_requests", "billing_requests")
             } else if id.starts_with("PM") {
@@ -443,9 +584,13 @@ impl ProviderAdapter for GoCardless {
             } else if id.starts_with("RF") {
                 ("refunds", "refunds")
             } else {
-                return Err(AdapterError::Unsupported("GoCardless reads billing requests, payments and refunds"));
+                return Err(AdapterError::Unsupported(
+                    "GoCardless reads billing requests, payments and refunds",
+                ));
             };
-            let v = self.send(http, s, "GET", &format!("/{path}/{id}"), None, None).await?;
+            let v = self
+                .send(http, s, "GET", &format!("/{path}/{id}"), None, None)
+                .await?;
             let r = resource(&v, wrapper)?;
             let status = clean_id(r.status.as_deref()).unwrap_or_default();
             // the state as the event that would have said so (paid out comes after confirmed)
@@ -460,16 +605,32 @@ impl ProviderAdapter for GoCardless {
                 "payments" => links.payment = Some(id.clone()),
                 _ => links.refund = Some(id.clone()),
             }
-            let created = r.created_at.as_deref().and_then(azlin_proto::time::parse_iso).unwrap_or(0);
-            let provider_ref = clean_ref(r.metadata.as_ref().and_then(|m| m.provider_ref.as_deref()));
+            let created = r
+                .created_at
+                .as_deref()
+                .and_then(azlin_proto::time::parse_iso)
+                .unwrap_or(0);
+            let provider_ref =
+                clean_ref(r.metadata.as_ref().and_then(|m| m.provider_ref.as_deref()));
             let event_id = format!("fetch:{id}:{action}");
-            let paid_out = r.fx.as_ref().filter(|f| f.fx_currency.as_deref() == Some("EUR"));
+            let paid_out =
+                r.fx.as_ref()
+                    .filter(|f| f.fx_currency.as_deref() == Some("EUR"));
             let money = Money {
                 amount: r.amount,
                 currency: clean_currency(r.currency.as_deref()),
                 settled_eur: paid_out.and_then(|f| f.fx_amount).map(i64::abs),
             };
-            Ok(event_of(&event_id, created, wrapper, &action, &links, provider_ref, None, money))
+            Ok(event_of(
+                &event_id,
+                created,
+                wrapper,
+                &action,
+                &links,
+                provider_ref,
+                None,
+                money,
+            ))
         })
     }
 
@@ -481,20 +642,44 @@ impl ProviderAdapter for GoCardless {
                 (OutcomeKind::Declined { reason: reason() }, None, None)
             }
             "payments.created" => (OutcomeKind::Linked, None, None),
-            "payments.confirmed" => (OutcomeKind::Paid { period: ev.payment.clone() }, None, None),
+            "payments.confirmed" => (
+                OutcomeKind::Paid {
+                    period: ev.payment.clone(),
+                },
+                None,
+                None,
+            ),
             // the payout: the euros of a payment in another currency are known now
             "payments.paid_out" => (OutcomeKind::Settled, None, None),
-            "payments.failed" | "payments.cancelled" => {
-                (OutcomeKind::Failed { reason: reason() }, ev.payment.clone(), None)
-            }
+            "payments.failed" | "payments.cancelled" => (
+                OutcomeKind::Failed { reason: reason() },
+                ev.payment.clone(),
+                None,
+            ),
             // the event has no amount: the payment's is read before the reversal is recorded
             "payments.charged_back" => {
-                let amount = ev.amount_cents.is_none().then(|| ev.payment.clone()).flatten();
-                (OutcomeKind::Reversal(Reversal::Chargeback), ev.payment.clone(), amount)
+                let amount = ev
+                    .amount_cents
+                    .is_none()
+                    .then(|| ev.payment.clone())
+                    .flatten();
+                (
+                    OutcomeKind::Reversal(Reversal::Chargeback),
+                    ev.payment.clone(),
+                    amount,
+                )
             }
             "refunds.created" => {
-                let amount = ev.amount_cents.is_none().then(|| ev.object_id.clone()).flatten();
-                (OutcomeKind::Reversal(Reversal::Refund), ev.object_id.clone(), amount)
+                let amount = ev
+                    .amount_cents
+                    .is_none()
+                    .then(|| ev.object_id.clone())
+                    .flatten();
+                (
+                    OutcomeKind::Reversal(Reversal::Refund),
+                    ev.object_id.clone(),
+                    amount,
+                )
             }
             "subscriptions.cancelled" | "mandates.cancelled" | "mandates.expired" => {
                 (OutcomeKind::RecurringCancelled, None, None)
@@ -513,7 +698,13 @@ impl ProviderAdapter for GoCardless {
         Some(o)
     }
 
-    fn cancel_recurring<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn cancel_recurring<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a Checkout,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let sub = c
                 .objects
@@ -522,7 +713,10 @@ impl ProviderAdapter for GoCardless {
                 .and_then(|o| clean_id(Some(o.as_str())))
                 .ok_or(AdapterError::Unsupported("no subscription to cancel"))?;
             let path = format!("/subscriptions/{sub}/actions/cancel");
-            match self.send(http, s, "POST", &path, Some(json!({"data": {}})), None).await {
+            match self
+                .send(http, s, "POST", &path, Some(json!({"data": {}})), None)
+                .await
+            {
                 Ok(_) => Ok(()),
                 // a subscription already cancelled or finished is what was wanted
                 Err(AdapterError::Refused { status: 422, .. }) => Ok(()),
@@ -532,7 +726,14 @@ impl ProviderAdapter for GoCardless {
     }
 
     /// A payment (`PM...`): a month of a plan names its own, a prepaid checkout has one.
-    fn refund_target<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, period: Option<&'a str>, objects: &'a [String], _now: i64) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+    fn refund_target<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        period: Option<&'a str>,
+        objects: &'a [String],
+        _now: i64,
+    ) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
         Box::pin(async move {
             match period {
                 Some(p) if p.starts_with("PM") => Ok(Some(p.to_string())),
@@ -541,11 +742,21 @@ impl ProviderAdapter for GoCardless {
         })
     }
 
-    fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn refund<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a Checkout,
+        payment: &'a str,
+        cents: i64,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
             let pm = clean_id(Some(payment))
                 .filter(|p| p.starts_with("PM"))
-                .ok_or(AdapterError::Unsupported("a GoCardless refund names a payment"))?;
+                .ok_or(AdapterError::Unsupported(
+                    "a GoCardless refund names a payment",
+                ))?;
             // the total refunded on the payment, this one included: we refund once per payment
             let body = json!({"refunds": {
                 "amount": cents,
@@ -554,7 +765,9 @@ impl ProviderAdapter for GoCardless {
                 "metadata": {"provider_ref": c.provider_ref},
             }});
             let key = format!("{}/refund/{pm}/{cents}", c.provider_ref);
-            self.send(http, s, "POST", "/refunds", Some(body), Some(key)).await.map(|_| ())
+            self.send(http, s, "POST", "/refunds", Some(body), Some(key))
+                .await
+                .map(|_| ())
         })
     }
 }

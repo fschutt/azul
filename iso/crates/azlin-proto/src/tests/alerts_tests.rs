@@ -1135,7 +1135,11 @@ fn a_sepa_return_or_chargeback_nobody_decided_on_pages_the_operator() {
     assert_eq!(keys(&f), strings(&["payment-reversal"]));
     let rule = Class::PaymentReversal.rule();
     assert_eq!(rule.severity, Severity::Warning);
-    assert!(rule.todo.contains("payments accept") && rule.todo.contains("stop-mandate"), "{}", rule.todo);
+    assert!(
+        rule.todo.contains("payments accept") && rule.todo.contains("stop-mandate"),
+        "{}",
+        rule.todo
+    );
     // decided (accepted, or the mandate stopped): nothing open, nothing to page
     f.service.open_reversals = 0;
     assert!(keys(&f).is_empty(), "{:?}", keys(&f));

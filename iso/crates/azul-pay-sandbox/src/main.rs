@@ -30,9 +30,15 @@ fn parse(args: &[String]) -> Result<Config, String> {
         if flag == "--help" || flag == "-h" {
             return Err(String::new());
         }
-        let next = args.get(i + 1).ok_or_else(|| format!("{flag} needs a value"))?;
+        let next = args
+            .get(i + 1)
+            .ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
-            "--port" => cfg.port = next.parse().map_err(|_| format!("--port: not a port: {next}"))?,
+            "--port" => {
+                cfg.port = next
+                    .parse()
+                    .map_err(|_| format!("--port: not a port: {next}"))?
+            }
             "--webhook-url" => cfg.webhook_url = next.clone(),
             "--providers" => {
                 let mut list = Vec::new();
@@ -42,7 +48,11 @@ fn parse(args: &[String]) -> Result<Config, String> {
                 cfg.providers = list;
             }
             "--step-secs" => {
-                cfg.step_secs = next.parse().ok().filter(|s: &i64| (1..=3600).contains(s)).ok_or("--step-secs: 1 to 3600")?;
+                cfg.step_secs = next
+                    .parse()
+                    .ok()
+                    .filter(|s: &i64| (1..=3600).contains(s))
+                    .ok_or("--step-secs: 1 to 3600")?;
             }
             "--stripe-secret-key" => cfg.stripe.secret_key = value(next)?,
             "--stripe-webhook-secret" => cfg.stripe.webhook_secret = value(next)?,
@@ -78,7 +88,11 @@ fn main() {
         }
     };
     let providers = cfg.providers.clone();
-    let (stripe, gocardless, hooks) = (cfg.stripe.clone(), cfg.gocardless.clone(), cfg.webhook_url.clone());
+    let (stripe, gocardless, hooks) = (
+        cfg.stripe.clone(),
+        cfg.gocardless.clone(),
+        cfg.webhook_url.clone(),
+    );
     let (dlocal, ebanx, komoju) = (cfg.dlocal.clone(), cfg.ebanx.clone(), cfg.komoju.clone());
     let running = match start(cfg) {
         Ok(r) => r,
@@ -87,7 +101,10 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!("azul-pay-sandbox (TEST ONLY: test cards and test IBANs, this computer only) on {}", running.base_url());
+    println!(
+        "azul-pay-sandbox (TEST ONLY: test cards and test IBANs, this computer only) on {}",
+        running.base_url()
+    );
     println!("  webhooks to {hooks}");
     for kind in providers {
         match kind {

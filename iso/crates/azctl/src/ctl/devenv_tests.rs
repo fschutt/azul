@@ -641,7 +641,9 @@ fn the_dev_token_server_renews_the_nodes_certificates_against_the_mock_ca() {
 #[test]
 fn the_dev_token_server_sells_through_the_payment_sandbox() {
     let args_of = |cmd: &std::process::Command| -> Vec<String> {
-        cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect()
+        cmd.get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect()
     };
     let every = |args: &[String], flag: &str| -> Vec<String> {
         args.windows(2)
@@ -654,36 +656,86 @@ fn the_dev_token_server_sells_through_the_payment_sandbox() {
     let args = args_of(&crate::ctl::dev::token_command(Path::new("/tmp/dev"), &dev));
     assert_eq!(
         every(&args, "--provider"),
-        ["fake-stripe:test", "fake-gocardless:test", "fake-dlocal:test", "fake-ebanx:test", "fake-komoju:test"]
+        [
+            "fake-stripe:test",
+            "fake-gocardless:test",
+            "fake-dlocal:test",
+            "fake-ebanx:test",
+            "fake-komoju:test"
+        ]
     );
     let apis = every(&args, "--provider-api");
-    assert!(apis.contains(&"fake-stripe=http://127.0.0.1:8784/stripe".to_string()), "{apis:?}");
-    assert!(apis.contains(&"fake-gocardless=http://127.0.0.1:8784/gocardless".to_string()), "{apis:?}");
-    assert!(apis.contains(&"fake-dlocal=http://127.0.0.1:8784/dlocal".to_string()), "{apis:?}");
-    assert!(apis.contains(&"fake-ebanx=http://127.0.0.1:8784/ebanx".to_string()), "{apis:?}");
+    assert!(
+        apis.contains(&"fake-stripe=http://127.0.0.1:8784/stripe".to_string()),
+        "{apis:?}"
+    );
+    assert!(
+        apis.contains(&"fake-gocardless=http://127.0.0.1:8784/gocardless".to_string()),
+        "{apis:?}"
+    );
+    assert!(
+        apis.contains(&"fake-dlocal=http://127.0.0.1:8784/dlocal".to_string()),
+        "{apis:?}"
+    );
+    assert!(
+        apis.contains(&"fake-ebanx=http://127.0.0.1:8784/ebanx".to_string()),
+        "{apis:?}"
+    );
     let has = |flag: &str, prefix: &str| every(&args, flag).iter().any(|v| v.starts_with(prefix));
-    assert!(has("--provider-secret", "fake-stripe=sk_test_") && has("--provider-secret", "fake-gocardless=sandbox_"));
-    assert!(has("--provider-webhook-secret", "fake-stripe=whsec_") && has("--provider-webhook-secret", "fake-gocardless="));
+    assert!(
+        has("--provider-secret", "fake-stripe=sk_test_")
+            && has("--provider-secret", "fake-gocardless=sandbox_")
+    );
+    assert!(
+        has("--provider-webhook-secret", "fake-stripe=whsec_")
+            && has("--provider-webhook-secret", "fake-gocardless=")
+    );
     assert!(has("--provider-public", "fake-stripe=pk_test_"));
     // dLocal signs with its login and sends its trans key; both sell the methods the sandbox has
     // documented test data for, which a provider by contract needs named
     assert!(has("--provider-login", "fake-dlocal=") && has("--provider-trans-key", "fake-dlocal="));
-    assert!(has("--provider-secret", "fake-ebanx=") && has("--provider-webhook-secret", "fake-ebanx="));
+    assert!(
+        has("--provider-secret", "fake-ebanx=") && has("--provider-webhook-secret", "fake-ebanx=")
+    );
     let methods = every(&args, "--provider-methods");
-    assert!(methods.contains(&"fake-dlocal=pix,boleto,oxxo".to_string()), "{methods:?}");
-    assert!(methods.contains(&"fake-ebanx=pix,boleto,oxxo".to_string()), "{methods:?}");
+    assert!(
+        methods.contains(&"fake-dlocal=pix,boleto,oxxo".to_string()),
+        "{methods:?}"
+    );
+    assert!(
+        methods.contains(&"fake-ebanx=pix,boleto,oxxo".to_string()),
+        "{methods:?}"
+    );
     // KOMOJU's API is below /api/v1; it sells the methods its test mode documents
-    assert!(apis.contains(&"fake-komoju=http://127.0.0.1:8784/komoju/api/v1".to_string()), "{apis:?}");
-    assert!(methods.iter().any(|m| m.starts_with("fake-komoju=") && m.contains("konbini") && m.contains("paypay")), "{methods:?}");
+    assert!(
+        apis.contains(&"fake-komoju=http://127.0.0.1:8784/komoju/api/v1".to_string()),
+        "{apis:?}"
+    );
+    assert!(
+        methods.iter().any(|m| m.starts_with("fake-komoju=")
+            && m.contains("konbini")
+            && m.contains("paypay")),
+        "{methods:?}"
+    );
     // the return pages are the token server's own in the local stack
     assert_eq!(every(&args, "--pay-base-url"), ["http://127.0.0.1:8081"]);
     // without a sandbox: the v1 checkout only
-    let plain = args_of(&crate::ctl::dev::token_command(Path::new("/tmp/dev"), &env()));
+    let plain = args_of(&crate::ctl::dev::token_command(
+        Path::new("/tmp/dev"),
+        &env(),
+    ));
     assert!(!plain.iter().any(|a| a == "--provider"), "{plain:?}");
     // the sandbox is one of the environment's services, posting its webhooks to the token server
     assert!(crate::ctl::dev::SERVICES.contains(&"sandbox"));
     let sandbox = args_of(&crate::ctl::dev::sandbox_command(&dev));
-    assert_eq!(sandbox.first().map(String::as_str), Some("pay-sandbox"), "{sandbox:?}");
+    assert_eq!(
+        sandbox.first().map(String::as_str),
+        Some("pay-sandbox"),
+        "{sandbox:?}"
+    );
     assert_eq!(every(&sandbox, "--port"), ["8784"]);
-    assert_eq!(every(&sandbox, "--webhook-url"), ["http://127.0.0.1:8081/v1/webhook/{provider}"]);
+    assert_eq!(
+        every(&sandbox, "--webhook-url"),
+        ["http://127.0.0.1:8081/v1/webhook/{provider}"]
+    );
 }
