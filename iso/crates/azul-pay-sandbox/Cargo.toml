@@ -22,3 +22,7 @@ azul-pay-methods = { path = "../azul-pay-methods" }
 serde_json = "1"
 hmac = "0.13"
 sha2 = "0.11"
+# EBANX's notifications are signed RSA-SHA1 and its requests RS256 (JWS): the stand-in signs and checks
+# with the test keys of iso/fixtures/rsa (already in the lock through blind-rsa-signatures)
+rsa = { version = "=0.10.0-rc.18", default-features = false, features = ["std", "encoding"] }
+sha1 = "=0.11.0"

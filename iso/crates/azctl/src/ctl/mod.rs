@@ -53,6 +53,7 @@ pub mod ops;
 pub mod out;
 pub mod overflow;
 pub mod payments;
+pub mod settlement;
 pub mod prices;
 pub mod prices_charts;
 pub mod providers;
@@ -1376,6 +1377,17 @@ pub enum PaymentsCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The euros of every payment, refund and chargeback in a dLocal or EBANX settlement report
+    /// (settled in euros), each event once; a report imported again changes nothing.
+    ImportSettlement {
+        /// ebanx | dlocal
+        provider: String,
+        /// The report (CSV) as the provider sends it.
+        file: std::path::PathBuf,
+        /// Show what it would record; record nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// The euros a payment in another currency became, from the provider's settlement report
     /// (dLocal, EBANX: their APIs do not say); the books post it with them.
     Settle {
@@ -1805,6 +1817,11 @@ pub enum FinanceCmd {
         /// charged at checkout from now on; `CC:0` ends it (repeatable).
         #[arg(long)]
         register: Vec<String>,
+        /// The tax office allowed a currency without an official rate to be declared at the
+        /// euros its provider settled (§ 16 (6) S. 3 UStG): `ARS=<the office's letter: office,
+        /// date, reference>`; from then on checkouts may charge it. `ARS=` withdraws it (repeatable).
+        #[arg(long)]
+        settlement_rate: Vec<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -2706,6 +2723,10 @@ pub enum TestCmd {
         #[arg(long)]
         quick: bool,
     },
+    /// The money flows on the running environment through its payment sandbox: declined cards
+    /// and their reasons, a renewal at the locked price, the operator's refunds, a provider that
+    /// hangs, a sanctioned country, and the books recomputed from the journal's own entries.
+    Money,
     /// The token server's contract with AzDrive's Buy storage on the running environment: the
     /// options and tiers in the buyer's country and currency, sanctions, the country's method
     /// order behind the operator's switches, the payer's details passed through and kept nowhere.
@@ -4251,6 +4272,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 let suite = testing::purchase::run(&view, quick).await;
                 let code = testing::summary(&[suite]);
                 record_suite("test-purchase", "dev", code).await;
+                return Ok(code);
+            }
+            TestCmd::Money => {
+                let view = testing::dev_helpers::DevView::load().map_err(|_| {
+                    anyhow::anyhow!(
+                        "no running environment: `azctl dev up --processes` (or local/up.sh) first"
+                    )
+                })?;
+                let suite = testing::money::run(&view).await;
+                let code = testing::summary(&[suite]);
+                record_suite("test-money", "dev", code).await;
                 return Ok(code);
             }
             TestCmd::Contract => {
@@ -6619,6 +6651,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let a = payments::settle(&ctl, id, &eur, yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
                 }
+                PaymentsCmd::ImportSettlement { provider, file, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let a = payments::import_settlement(&ctl, &provider, &file, yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
                 PaymentsCmd::Refund {
                     id,
                     payment,
@@ -7016,6 +7053,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     sell,
                     block,
                     register,
+                    settlement_rate,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -7025,6 +7063,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         sell,
                         block,
                         register,
+                        settlement_rate,
                     };
                     let a = finance::set_settings(&ctl, &args, yes, dry_run).await?;
                     out::emit(&a, done)?;

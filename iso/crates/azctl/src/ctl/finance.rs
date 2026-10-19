@@ -1931,6 +1931,9 @@ pub struct SettingsArgs {
     /// `CC:rate` (per mille): registered in a jurisdiction outside the EU, its VAT charged at
     /// checkout from now on; `CC:0` ends it.
     pub register: Vec<String>,
+    /// `CUR=<letter>`: the tax office's permission for a currency without an official rate
+    /// (§ 16 (6) S. 3 UStG); `CUR=` withdraws it.
+    pub settlement_rate: Vec<String>,
 }
 
 /// The `(key, value)` pairs of `a`, checked: a day, `ist` / `soll`, countries outside the EU
@@ -1975,6 +1978,23 @@ pub fn settings_changes(a: &SettingsArgs) -> anyhow::Result<Vec<(String, String)
         let key = format!("{}{c}", azlin_token::tax::REGISTERED_PREFIX);
         out.push((key, rate.to_string()));
     }
+    for s in &a.settlement_rate {
+        let bad = || out::err(out::USAGE, format!("{s:?}: CUR=<the tax office's letter> (ARS=Finanzamt X, 2026-11-02, St.-Nr. ...)"));
+        let (code, letter) = s.split_once('=').ok_or_else(bad)?;
+        let code = code.trim().to_ascii_uppercase();
+        if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Err(bad());
+        }
+        if azlin_token::tax::officially_quoted(&code) {
+            let why = format!("{code} has an official rate (the ECB's, the BMF's monthly average): no permission is needed");
+            return Err(out::err(out::REFUSED, why));
+        }
+        let letter = letter.trim();
+        if letter.contains('\n') || letter.chars().count() > 200 {
+            return Err(out::err(out::USAGE, "the letter's reference: one line, up to 200 characters"));
+        }
+        out.push((format!("{}{code}", azlin_token::tax::S3_PERMISSION_PREFIX), letter.to_string()));
+    }
     Ok(out)
 }
 
@@ -2017,6 +2037,11 @@ pub async fn set_settings(
     let sql = "insert into tax_settings(key, value, day) values(?, ?, ?) on conflict(key) do \
                update set value = excluded.value, day = excluded.day";
     for (k, v) in &changes {
+        // a permission withdrawn is gone: the token server sells only with one on record
+        if k.starts_with(azlin_token::tax::S3_PERMISSION_PREFIX) && v.is_empty() {
+            ctl.client.execute("delete from tax_settings where key = ?", args![k.clone()]).await?;
+            continue;
+        }
         ctl.client
             .query(sql, args![k.clone(), v.clone(), day])
             .await?;

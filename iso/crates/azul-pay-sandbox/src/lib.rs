@@ -27,6 +27,7 @@ mod gocardless;
 pub mod guard;
 mod hosted;
 pub mod kit;
+mod komoju;
 mod local;
 mod server;
 mod stripe;
@@ -35,7 +36,7 @@ mod util;
 
 pub use engine::{Core, Cx, Delivery, FakeProvider, Request, Response, Switches};
 pub use server::{start, Running};
-pub use util::{dlocal_signature, form_decode, form_encode, gocardless_signature, stripe_signature};
+pub use util::{dlocal_signature, form_decode, form_encode, gocardless_signature, komoju_signature, stripe_signature};
 
 /// Where the sandbox listens unless told otherwise.
 pub const DEFAULT_PORT: u16 = 8784;
@@ -47,10 +48,11 @@ pub enum Kind {
     GoCardless,
     DLocal,
     Ebanx,
+    Komoju,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Stripe, Kind::GoCardless, Kind::DLocal, Kind::Ebanx];
+    pub const ALL: [Kind; 5] = [Kind::Stripe, Kind::GoCardless, Kind::DLocal, Kind::Ebanx, Kind::Komoju];
 
     /// The id a backend names it by: its webhooks go to the URL template's `{provider}`.
     pub fn id(self) -> &'static str {
@@ -59,6 +61,7 @@ impl Kind {
             Kind::GoCardless => "fake-gocardless",
             Kind::DLocal => "fake-dlocal",
             Kind::Ebanx => "fake-ebanx",
+            Kind::Komoju => "fake-komoju",
         }
     }
 
@@ -69,6 +72,7 @@ impl Kind {
             Kind::GoCardless => "/gocardless",
             Kind::DLocal => "/dlocal",
             Kind::Ebanx => "/ebanx",
+            Kind::Komoju => "/komoju",
         }
     }
 
@@ -79,6 +83,7 @@ impl Kind {
             Kind::GoCardless => "gocardless",
             Kind::DLocal => "dlocal",
             Kind::Ebanx => "ebanx",
+            Kind::Komoju => "komoju",
         }
     }
 
@@ -106,6 +111,12 @@ pub struct Keys {
     pub login: String,
     /// dLocal's `X-Trans-Key`; empty for the others.
     pub trans_key: String,
+    /// EBANX: the JWS key a backend signs its requests with (PKCS#8, base64 DER) and its id; the
+    /// notifications' public key (SPKI, base64 DER) and its fingerprint. Empty for the others.
+    pub jws_key: String,
+    pub jws_kid: String,
+    pub notify_key: String,
+    pub notify_fingerprint: String,
 }
 
 impl Keys {
@@ -116,6 +127,10 @@ impl Keys {
             publishable_key: "pk_test_sandbox".into(),
             login: String::new(),
             trans_key: String::new(),
+            jws_key: String::new(),
+            jws_kid: String::new(),
+            notify_key: String::new(),
+            notify_fingerprint: String::new(),
         }
     }
 
@@ -126,6 +141,10 @@ impl Keys {
             publishable_key: String::new(),
             login: String::new(),
             trans_key: String::new(),
+            jws_key: String::new(),
+            jws_kid: String::new(),
+            notify_key: String::new(),
+            notify_fingerprint: String::new(),
         }
     }
 
@@ -136,6 +155,24 @@ impl Keys {
             publishable_key: String::new(),
             login: "dlocal_sandbox_login".into(),
             trans_key: "dlocal_sandbox_trans_key".into(),
+            jws_key: String::new(),
+            jws_kid: String::new(),
+            notify_key: String::new(),
+            notify_fingerprint: String::new(),
+        }
+    }
+
+    pub fn komoju_default() -> Keys {
+        Keys {
+            secret_key: "komoju_sandbox_secret".into(),
+            webhook_secret: "komoju_sandbox_webhook_token".into(),
+            publishable_key: String::new(),
+            login: String::new(),
+            trans_key: String::new(),
+            jws_key: String::new(),
+            jws_kid: String::new(),
+            notify_key: String::new(),
+            notify_fingerprint: String::new(),
         }
     }
 
@@ -146,6 +183,10 @@ impl Keys {
             publishable_key: String::new(),
             login: String::new(),
             trans_key: String::new(),
+            jws_key: util::b64(util::EBANX_JWS_KEY),
+            jws_kid: util::EBANX_JWS_KID.into(),
+            notify_key: util::b64(util::EBANX_NOTIFY_PUB),
+            notify_fingerprint: util::EBANX_NOTIFY_FINGERPRINT.into(),
         }
     }
 }
@@ -163,6 +204,7 @@ pub struct Config {
     pub gocardless: Keys,
     pub dlocal: Keys,
     pub ebanx: Keys,
+    pub komoju: Keys,
     /// One step of a SEPA debit's compressed timeline in seconds (business days for real).
     pub step_secs: i64,
 }
@@ -177,6 +219,7 @@ impl Default for Config {
             gocardless: Keys::gocardless_default(),
             dlocal: Keys::dlocal_default(),
             ebanx: Keys::ebanx_default(),
+            komoju: Keys::komoju_default(),
             step_secs: 2,
         }
     }

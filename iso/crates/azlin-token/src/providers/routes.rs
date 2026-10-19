@@ -153,7 +153,7 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         .as_ref()
         .map_or_else(|| crate::cash::CURRENCY.to_string(), |l| l.currency.clone());
     let tier_of = ladder.as_ref().and_then(|l| l.tier(&tier));
-    let wanted = asked.or_else(|| local_currency(svc, &country));
+    let wanted = asked.or_else(|| local_currency(svc, &country)).filter(|c| view.sells_in(c));
     let currencies = currencies_for(wanted.as_deref(), &base, |c| match (ladder.as_ref(), tier_of) {
         (_, Some(t)) => t.price(c).is_some(),
         (Some(l), None) => !l.tiers.is_empty() && l.tiers.iter().all(|t| t.price(c).is_some()),
@@ -487,6 +487,14 @@ pub(crate) async fn open_session<H: HttpPost>(svc: &Service<H>, id: &str, choice
         Ok(http) => p.adapter.create_session(http, &p.keys, &req).await.map_err(|e| unavailable(p, "a session was not made", &e)),
         Err(e) => Err(e),
     };
+    // a page on a host that is not the provider's own is never handed to the app
+    let made = made.and_then(|s| match s.surface.url() {
+        Some(url) if !svc.providers.page_host_ok(p, url) => {
+            log_err(&format!("{}: a session's page is on a host that is not the provider's", p.keys.id));
+            Err(unavailable(p, "a session was not made", &AdapterError::Answer("a page on an unexpected host".into())))
+        }
+        _ => Ok(s),
+    });
     let s = match made {
         Ok(s) => s,
         Err(e) => {
@@ -561,6 +569,10 @@ pub async fn surface<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now
         }
         Err(e) => return Err(unavailable(p, "another surface was not made", &e)),
     };
+    if s.surface.url().is_some_and(|url| !svc.providers.page_host_ok(p, url)) {
+        log_err(&format!("{}: a session's page is on a host that is not the provider's", p.keys.id));
+        return Err(unavailable(p, "another surface was not made", &AdapterError::Answer("a page on an unexpected host".into())));
+    }
     let sql = "update checkouts set provider_session = ? where id = ?";
     svc.db.execute(sql, args![s.session_id.clone(), id]).await.map_err(db_err)?;
     link(svc, &p.keys.id, id, &s.objects, now).await?;
@@ -644,7 +656,11 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, provider: &str, req: &Reques
         .providers
         .get(provider)
         .ok_or_else(|| Response::error(404, "not_found", format!("no webhook for {provider}")))?;
-    let verified = match p.adapter.verify_webhook(req, &p.keys, now) {
+    let checked = match p.adapter.verify_webhook(req, &p.keys, now) {
+        Ok(v) => p.adapter.verify_signature(req, &p.keys).await.map(|()| v),
+        Err(e) => Err(e),
+    };
+    let verified = match checked {
         Ok(v) => v,
         Err(e @ (WebhookError::NotConfigured | WebhookError::BadSignature)) => {
             if e == WebhookError::NotConfigured {
@@ -867,7 +883,7 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
             if c.status != "approved" {
                 // the session stays open: the payer may try another card, and the poll says why
                 // this one failed
-                keep_decline(svc, &c, reason, o.reason_text.as_deref(), o.key.as_deref(), None, now).await?;
+                keep_decline(svc, &c, reason, o.reason_text.as_deref(), &o.event_id, None, now).await?;
                 return Ok("open");
             }
             let key = o.key.clone();
@@ -888,7 +904,7 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
                 return Ok("closed");
             }
             let closed = Stmt::new("update checkouts set status = 'declined' where id = ? and status = 'pending'", args![c.id.clone()]);
-            keep_decline(svc, &c, reason, o.reason_text.as_deref(), o.key.as_deref(), Some(closed), now).await?;
+            keep_decline(svc, &c, reason, o.reason_text.as_deref(), &o.event_id, Some(closed), now).await?;
             Ok("declined")
         }
         OutcomeKind::Expired => {
@@ -909,21 +925,20 @@ pub(crate) async fn apply<H: HttpPost>(svc: &Service<H>, p: &Provider, o: &Outco
 
 /// Keeps why an attempt at `c` failed: the checkout's latest decline in shared words with the
 /// provider's code and sentence (the poll and AzCtl say it) and a `declined` payment event, once
-/// per attempt (`attempt`, the provider's id of it); `then` changes the checkout in the same
-/// transaction (closing it).
+/// per attempt (`attempt`: the provider's event about it; Stripe keeps one PaymentIntent across a
+/// session's retries, so the payment's id would hide the second attempt); `then` changes the
+/// checkout in the same transaction (closing it).
 async fn keep_decline<H: HttpPost>(
     svc: &Service<H>,
     c: &Stored,
     code: &str,
     text: Option<&str>,
-    attempt: Option<&str>,
+    attempt: &str,
     then: Option<Stmt>,
     now: i64,
 ) -> Result<(), Response> {
-    if let Some(a) = attempt {
-        if recorded(svc, DECLINE_SEEN, args![c.id.clone(), a]).await? {
-            return Ok(());
-        }
+    if recorded(svc, DECLINE_SEEN, args![c.id.clone(), attempt]).await? {
+        return Ok(());
     }
     let word = super::Decline::of(code).name();
     let said = match text {
@@ -936,7 +951,7 @@ async fn keep_decline<H: HttpPost>(
             "update checkouts set decline_reason = ?, decline_code = ?, decline_text = ? where id = ?",
             args![word, code, text.map(String::from), c.id.clone()],
         ),
-        azlin_proto::stmts::payment_declined(day, &c.id, &said, attempt),
+        azlin_proto::stmts::payment_declined(day, &c.id, &said, Some(attempt)),
     ];
     stmts.extend(then);
     match svc.db.transaction(&stmts).await {

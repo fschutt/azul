@@ -288,6 +288,7 @@ impl Core {
                 Kind::GoCardless => Box::new(crate::gocardless::FakeGoCardless::new()?),
                 Kind::DLocal => Box::new(crate::dlocal::FakeDLocal::new()?),
                 Kind::Ebanx => Box::new(crate::ebanx::FakeEbanx::new()?),
+                Kind::Komoju => Box::new(crate::komoju::FakeKomoju::new()?),
             };
             providers.push(fake);
         }

@@ -10,16 +10,17 @@
 //! A notification (https://docs.ebanx.com/docs/pay-in/management/status-and-retrieval/payment-notifications)
 //! names payment hashes only, so nothing in it is believed: each hash is a hint that is read
 //! back through `/ws/query` with our key, and EBANX's own answer is what counts. Its answer
-//! carries the payer's details; it is parsed into structs without fields for them. EBANX signs
-//! its notifications with RSA over SHA-1, which the Worker would need an RSA verifier for; the
-//! token in the notification URL set in EBANX's Merchant Area keeps strangers from making us
-//! read at all, and the read itself is what makes a forged notification harmless.
+//! carries the payer's details; it is parsed into structs without fields for them. A notification
+//! must carry EBANX's RSA-SHA1 signature of its exact body (`X-Signature-Type: rsa,sha1`,
+//! `X-Signature-Fingerprint`, `X-Signature-Content`, base64) under its published notification
+//! key, checked with the host's RSA, and our token in the notification URL; the read back is
+//! what makes a notification count.
 //!
-//! Requests carry the integration key in the body. EBANX moves its merchants to JWS (RS256 over
-//! the body with a 4096-bit key the merchant registers); that needs an RSA signer in the Worker
-//! and replaces only how [`Ebanx::post`] authenticates.
-//! EBANX tells the euros a payment became in its settlement reports, so its payments get their
-//! euros from the operator (`azctl payments settle`).
+//! Requests authenticate with JWS when our key is set (RS256 over `BASE64URL(header).body`,
+//! detached, `b64: false`, the key id EBANX gave our registered public key: `X-JWS-Signature`),
+//! else with the integration key in the body, which EBANX is retiring.
+//! EBANX tells the euros a payment became in its settlement reports: the operator imports them
+//! (`azctl payments import-settlement ebanx <file>`).
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -28,10 +29,10 @@ use azul_pay_methods::currency::{decimal_text, parse_decimal};
 
 use super::{
     clean_currency, clean_id, clean_ref, ids, AdapterError, BoxFut, Checkout, Http, HttpRequest, JsonObject, Outcome,
-    OutcomeKind, ProviderAdapter, ProviderEvent, Reversal, Secrets, Session, SessionRequest, Surface, SurfaceKind,
-    Verified, WebhookError, USER_AGENT,
+    OutcomeKind, ProviderAdapter, ProviderEvent, Reversal, Rsa, Secrets, Session, SessionRequest, Surface,
+    SurfaceKind, Verified, WebhookError, USER_AGENT,
 };
-use crate::Request;
+use crate::{log_err, Request};
 
 pub const SANDBOX_API: &str = "https://sandbox.ebanxpay.com";
 pub const LIVE_API: &str = "https://api.ebanxpay.com";
@@ -41,6 +42,25 @@ const PAGE_SECS: i64 = 3 * 24 * 3600;
 const MAX_HINTS: usize = 20;
 /// The hint of a chargeback notification: the payment's hash after it.
 const CHARGEBACK: &str = "chargeback:";
+
+/// EBANX's published notification key (http://downloads.ebanx.com/rsa/4ABAD89CF66B99998465470550EB15E3E271A246/ebanx-notifications-public.pem,
+/// read 2026-10-17) and the fingerprint its notifications name it by: the default for `ebanx`;
+/// a rotated key is configuration (`PROVIDER_EBANX_NOTIFY_KEY`, `_NOTIFY_FINGERPRINT`).
+pub const NOTIFY_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv7OuwHGd3/wSQVQVjPNaCLCQbSQW+bP0JIfWztV2/xQ5YZbUm5T7vGhllaHo/wasQ6mS+FZLtIQC/cgyWh67gO8QqDZwfwt5emOgG8pTO+F/qn2ewIu/2ZAPerCPmB3klmbs9EEBg9hQw9wcd8ns7WZVPGp9SycJ8rsLbeQdrsCZFqUAkQa2SBOskYlTutjwAPBApHtCqPWQaene8gDUmvF+bH/Tb3a6svxdcVgZf55iVTbRSN/tY/eLQ+eeQ2qWugXoidPaHLp8N9pUJCkbbEyed8CZrGy5tPAeGgYUUDZw3otssimxu05nd9ayyqzVYIxJpRBWtgRaDtR/99QwWwIDAQAB";
+pub const NOTIFY_FINGERPRINT: &str = "4ABAD89CF66B99998465470550EB15E3E271A246";
+
+/// `X-JWS-Signature` for `body`: `BASE64URL(header)..BASE64URL(signature)`, the header
+/// `{"alg":"RS256","kid":..,"b64":false,"crit":["b64"]}` and the signature over
+/// `BASE64URL(header).body` (RFC 7797's unencoded, detached payload).
+pub fn jws_header(kid: &str) -> String {
+    let header = JsonObject::new()
+        .str("alg", "RS256")
+        .str("kid", kid)
+        .raw("b64", "false")
+        .raw("crit", "[\"b64\"]")
+        .end();
+    azlin_proto::b64url(header.as_bytes())
+}
 
 /// The error code of an EBANX answer (`{"status": "ERROR", "status_code": "BP-R-4", ..}`): the
 /// code only, since the message may repeat what was sent.
@@ -154,6 +174,8 @@ pub struct Ebanx {
     id: &'static str,
     /// The API's base (`https://api.ebanxpay.com`, the sandbox's, or the fake's), no trailing slash.
     api: String,
+    /// The host's RSA: JWS signatures and the notifications' check need it.
+    rsa: Option<std::sync::Arc<dyn Rsa>>,
 }
 
 impl Ebanx {
@@ -161,13 +183,39 @@ impl Ebanx {
         Ebanx {
             id,
             api: api.trim_end_matches('/').to_string(),
+            rsa: None,
         }
     }
 
-    /// One call to `/ws/{op}` with `fields` after our integration key: the answer when EBANX
-    /// says SUCCESS. EBANX answers its errors with HTTP 200 and `status: ERROR`.
+    fn rsa(&self) -> Result<&dyn Rsa, AdapterError> {
+        self.rsa.as_deref().ok_or(AdapterError::Unsupported("EBANX's signatures need the host's RSA"))
+    }
+
+    /// One call to `/ws/{op}` with `fields`, signed with our JWS key where it is set, else after
+    /// our integration key: the answer when EBANX says SUCCESS. EBANX answers its errors with
+    /// HTTP 200 and `status: ERROR`.
     async fn post(&self, http: &dyn Http, s: &Secrets, op: &str, fields: JsonObject) -> Result<Answer, AdapterError> {
-        let body = JsonObject::new().str("integration_key", &s.secret_key).merge(fields).end();
+        let jws = match (s.jws_key.as_deref(), s.jws_kid.as_deref()) {
+            (Some(key), Some(kid)) => Some((key, kid)),
+            (None, None) => None,
+            _ => return Err(AdapterError::Unsupported("EBANX's JWS needs both our key and its key id")),
+        };
+        let mut headers = vec![("User-Agent", USER_AGENT.to_string())];
+        let body = match jws {
+            Some((key, kid)) => {
+                let body = fields.end();
+                let der = super::key_der(key).ok_or(AdapterError::Unsupported("the JWS key is no PKCS#8 key"))?;
+                let header = jws_header(kid);
+                let sig = self
+                    .rsa()?
+                    .sign_sha256(&der, format!("{header}.{body}").as_bytes())
+                    .await
+                    .map_err(|e| AdapterError::Answer(format!("signing: {e}")))?;
+                headers.push(("X-JWS-Signature", format!("{header}..{}", azlin_proto::b64url(&sig))));
+                body
+            }
+            None => JsonObject::new().str("integration_key", &s.secret_key).merge(fields).end(),
+        };
         let url = format!("{}/ws/{op}", self.api);
         let req = HttpRequest {
             method: "POST",
@@ -176,7 +224,7 @@ impl Ebanx {
             body: Some(body.into_bytes()),
             accept: Some("application/json"),
             bearer: None,
-            headers: vec![("User-Agent", USER_AGENT.to_string())],
+            headers,
             timeout: Some(s.timeout()),
         };
         let reply = http.send(req).await.map_err(|e| AdapterError::Transport(e.chars().take(200).collect()))?;
@@ -210,6 +258,12 @@ impl ProviderAdapter for Ebanx {
 
     fn routes_of(&self) -> Option<&'static str> {
         Some("ebanx")
+    }
+
+    /// Its sandbox's Payment Page (`https://sandbox.ebanxpay.com/checkout?hash=`); the live one is
+    /// configuration (EBANX's own host or the merchant's custom subdomain).
+    fn sandbox_page_hosts(&self) -> &'static [&'static str] {
+        &["sandbox.ebanxpay.com"]
     }
 
     fn local_origin(&self) -> Option<String> {
@@ -282,6 +336,45 @@ impl ProviderAdapter for Ebanx {
                 }),
             }
         })
+    }
+
+    /// EBANX's RSA-SHA1 signature of the exact body, under its notification key (the fingerprint
+    /// the headers name must be that key's).
+    fn verify_signature<'a>(&'a self, req: &'a Request, s: &'a Secrets) -> BoxFut<'a, Result<(), WebhookError>> {
+        Box::pin(async move {
+            let (key, fingerprint) = match (s.notify_key.as_deref(), self.id) {
+                (Some(k), _) => (k, s.notify_fingerprint.as_deref().unwrap_or("")),
+                (None, "ebanx") => (NOTIFY_KEY, s.notify_fingerprint.as_deref().unwrap_or(NOTIFY_FINGERPRINT)),
+                (None, _) => return Err(WebhookError::NotConfigured),
+            };
+            let kind = req.header("x-signature-type").unwrap_or("").replace(' ', "").to_ascii_lowercase();
+            if kind != "rsa,sha1" {
+                return Err(WebhookError::BadSignature);
+            }
+            let named = req.header("x-signature-fingerprint").unwrap_or("").trim();
+            if !fingerprint.is_empty() && !named.eq_ignore_ascii_case(fingerprint) {
+                log_err(&format!("{}: a notification signed by key {named}, not {fingerprint}: download EBANX's current key", self.id));
+                return Err(WebhookError::BadSignature);
+            }
+            let sig = req
+                .header("x-signature-content")
+                .and_then(|c| azlin_proto::b64_decode(c.trim()))
+                .ok_or(WebhookError::BadSignature)?;
+            let der = super::key_der(key).ok_or(WebhookError::NotConfigured)?;
+            let rsa = self.rsa.as_deref().ok_or(WebhookError::NotConfigured)?;
+            match rsa.verify_sha1(&der, &req.body, &sig).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(WebhookError::BadSignature),
+                Err(e) => {
+                    log_err(&format!("{}: a notification's signature was not checked: {e}", self.id));
+                    Err(WebhookError::NotConfigured)
+                }
+            }
+        })
+    }
+
+    fn use_rsa(&mut self, rsa: std::sync::Arc<dyn Rsa>) {
+        self.rsa = Some(rsa);
     }
 
     /// Our token in the notification URL, then the hashes as hints: nothing of the notification

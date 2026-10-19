@@ -18,6 +18,7 @@ pub mod dlocal;
 pub mod ebanx;
 pub mod fake;
 pub mod gocardless;
+pub mod komoju;
 pub mod offer;
 pub mod routes;
 pub mod stripe;
@@ -41,6 +42,10 @@ pub(crate) mod dlocal_tests;
 #[cfg(test)]
 #[path = "../tests/ebanx_tests.rs"]
 pub(crate) mod ebanx_tests;
+
+#[cfg(test)]
+#[path = "../tests/komoju_tests.rs"]
+pub(crate) mod komoju_tests;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -120,6 +125,40 @@ pub struct Secrets {
     /// [`DEFAULT_TIMEOUT_SECS`]. A provider that does not answer must not hold the app's checkout
     /// (or the Worker's request) for the transport's own minutes.
     pub timeout_secs: Option<u64>,
+    /// The hosts the provider's own payment pages are on (`PROVIDER_<ID>_PAGE_HOSTS`, a comma
+    /// list; `*.domain` takes its subdomains), for a provider whose live hosts only a live account
+    /// can confirm: a session's page elsewhere is never handed to the app.
+    pub page_hosts: Vec<String>,
+    /// The private key our requests are signed with (EBANX's JWS, `PROVIDER_<ID>_JWS_KEY`: PKCS#8,
+    /// PEM or base64 DER); secret. With [`Secrets::jws_kid`] it replaces the key in the body.
+    pub jws_key: Option<String>,
+    /// The id the provider gave our registered public key (`PROVIDER_<ID>_JWS_KID`).
+    pub jws_kid: Option<String>,
+    /// The provider's public key its notifications are signed with (`PROVIDER_<ID>_NOTIFY_KEY`,
+    /// SPKI PEM or base64 DER) and that key's fingerprint as its headers name it
+    /// (`PROVIDER_<ID>_NOTIFY_FINGERPRINT`); the provider's published one when not set.
+    pub notify_key: Option<String>,
+    pub notify_fingerprint: Option<String>,
+}
+
+/// RSA signatures (RSASSA-PKCS1-v1_5) as the host has them: aws-lc natively, WebCrypto in the
+/// Worker; both constant-time with private keys. EBANX signs its notifications with RSA-SHA1 and
+/// takes requests signed RS256 (JWS); nothing else here needs RSA.
+pub trait Rsa: Shared {
+    /// The signature of `msg` with SHA-256 under the PKCS#8 private key `pkcs8_der`.
+    fn sign_sha256<'a>(&'a self, pkcs8_der: &'a [u8], msg: &'a [u8]) -> BoxFut<'a, Result<Vec<u8>, String>>;
+    /// Whether `sig` is the signature of `msg` with SHA-1 under the SPKI public key `spki_der`.
+    fn verify_sha1<'a>(&'a self, spki_der: &'a [u8], msg: &'a [u8], sig: &'a [u8]) -> BoxFut<'a, Result<bool, String>>;
+}
+
+/// The DER of a key setting: a PEM block (its base64 between the armour lines) or bare base64.
+pub fn key_der(text: &str) -> Option<Vec<u8>> {
+    let inner: String = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+        .collect();
+    azlin_proto::b64_decode(&inner).filter(|d| !d.is_empty())
 }
 
 /// How long a call to a payment provider may take unless its setting says otherwise: their
@@ -220,6 +259,11 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             ),
             None => None,
         };
+        let (jws_key, jws_kid) = (set(&name("JWS_KEY")), set(&name("JWS_KID")));
+        let (notify_key, notify_fingerprint) = (set(&name("NOTIFY_KEY")), set(&name("NOTIFY_FINGERPRINT")));
+        let page_hosts = set(&name("PAGE_HOSTS"))
+            .map(|v| v.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect())
+            .unwrap_or_default();
         out.push(Secrets {
             id,
             mode,
@@ -233,9 +277,46 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             login,
             trans_key,
             timeout_secs,
+            page_hosts,
+            jws_key,
+            jws_kid,
+            notify_key,
+            notify_fingerprint,
         });
     }
     Ok(out)
+}
+
+/// Whether `host` is `pattern` (`pay.dlocal.com`) or under it (`*.ebanxpay.com`).
+fn host_matches(pattern: &str, host: &str) -> bool {
+    match pattern.strip_prefix("*.") {
+        Some(domain) => host.len() > domain.len() + 1 && host.ends_with(domain) && host[..host.len() - domain.len()].ends_with('.'),
+        None => pattern == host,
+    }
+}
+
+/// A page host setting is a host or `*.domain` (lower-case labels, no scheme, port or path), and a
+/// live provider whose pages the registry does not list has them: its payers would otherwise be
+/// sent wherever its answer says.
+fn page_hosts_ok(registry: &Registry, k: &Secrets, adapter: &dyn ProviderAdapter) -> Result<(), String> {
+    let name = format!("PROVIDER_{}_PAGE_HOSTS", env_name(&k.id));
+    for h in &k.page_hosts {
+        let bare = h.strip_prefix("*.").unwrap_or(h);
+        let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !bare.contains('.') || !bare.split('.').all(label_ok) {
+            return Err(format!("{name}: {h:?} is no host (pay.example.com, or *.example.com for its subdomains)"));
+        }
+    }
+    let listed = adapter
+        .routes_of()
+        .and_then(|id| registry.provider(id))
+        .is_some_and(|r| !r.origins.is_empty());
+    if k.mode == Mode::Live && adapter.local_origin().is_none() && !listed && k.page_hosts.is_empty() {
+        return Err(format!(
+            "{name} is not set: the hosts of the live payment pages, which only a live account confirms (notes/USER-TODO.md)"
+        ));
+    }
+    Ok(())
 }
 
 /// Which implementation a provider id runs.
@@ -245,6 +326,7 @@ enum Kind {
     GoCardless,
     DLocal,
     Ebanx,
+    Komoju,
 }
 
 fn kind_of(id: &str) -> Option<Kind> {
@@ -253,19 +335,21 @@ fn kind_of(id: &str) -> Option<Kind> {
         "gocardless" | "fake-gocardless" => Some(Kind::GoCardless),
         "dlocal" | "fake-dlocal" => Some(Kind::DLocal),
         "ebanx" | "fake-ebanx" => Some(Kind::Ebanx),
+        "komoju" | "fake-komoju" => Some(Kind::Komoju),
         _ => None,
     }
 }
 
-/// Whether `key` is a key of `mode` for a provider of `kind`, by its documented prefix. dLocal's
-/// and EBANX's keys have none: their mode is the API they talk to (the sandbox's or the live one).
+/// Whether `key` is a key of `mode` for a provider of `kind`, by its documented prefix. dLocal's,
+/// EBANX's and KOMOJU's keys have none documented: their mode is the account they belong to (the
+/// sandbox's API for the first two, a test merchant's key at KOMOJU).
 fn key_in_mode(kind: Kind, mode: Mode, key: &str) -> bool {
     let prefixes: &[&str] = match (kind, mode) {
         (Kind::Stripe, Mode::Test) => &["sk_test_", "rk_test_"],
         (Kind::Stripe, Mode::Live) => &["sk_live_", "rk_live_"],
         (Kind::GoCardless, Mode::Test) => &["sandbox_"],
         (Kind::GoCardless, Mode::Live) => &["live_"],
-        (Kind::DLocal | Kind::Ebanx, _) => return !key.is_empty(),
+        (Kind::DLocal | Kind::Ebanx | Kind::Komoju, _) => return !key.is_empty(),
     };
     prefixes.iter().any(|p| key.starts_with(p))
 }
@@ -426,6 +510,14 @@ impl Surface {
                         "client_secret": client_secret}),
             Surface::Page { url } => json!({"kind": "page", "url": url}),
             Surface::Browser { url } => json!({"kind": "browser", "url": url}),
+        }
+    }
+
+    /// The provider's page the payer is sent to; none for the fields, which are on our page.
+    pub fn url(&self) -> Option<&str> {
+        match self {
+            Surface::Fields { .. } => None,
+            Surface::Page { url } | Surface::Browser { url } => Some(url),
         }
     }
 }
@@ -1029,6 +1121,11 @@ pub trait ProviderAdapter: Shared {
     fn fields_page(&self) -> Option<&str> {
         None
     }
+    /// The hosts its sandbox's payment pages are on, as its documentation names them: a test
+    /// account's pages need no setting. The live ones are configuration ([`Secrets::page_hosts`]).
+    fn sandbox_page_hosts(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// Whether the adapter can make a session for `surface`: the registry says where a method
     /// may be shown, the adapter what it can build.
     fn can_show(&self, surface: SurfaceKind) -> bool {
@@ -1067,6 +1164,13 @@ pub trait ProviderAdapter: Shared {
     ) -> BoxFut<'a, Result<(), AdapterError>>;
     /// The provider's own webhook scheme.
     fn verify_webhook(&self, req: &Request, s: &Secrets, now: i64) -> Result<Verified, WebhookError>;
+    /// The part of a webhook's check that needs the host's crypto (EBANX's RSA signature), after
+    /// [`ProviderAdapter::verify_webhook`]; nothing to check by default.
+    fn verify_signature<'a>(&'a self, _req: &'a Request, _s: &'a Secrets) -> BoxFut<'a, Result<(), WebhookError>> {
+        Box::pin(async { Ok(()) })
+    }
+    /// The host's RSA, for an adapter that signs or checks with it (EBANX); others ignore it.
+    fn use_rsa(&mut self, _rsa: std::sync::Arc<dyn Rsa>) {}
     /// The status a webhook that does not verify is answered with.
     fn refusal_status(&self) -> u16 {
         401
@@ -1164,6 +1268,7 @@ impl Providers {
         for k in keys {
             let adapter = adapter_for(&k)?;
             activated_ok(&registry, &k, adapter.routes_of())?;
+            page_hosts_ok(&registry, &k, adapter.as_ref())?;
             list.push(Provider { keys: k, adapter });
         }
         Ok(Providers {
@@ -1175,6 +1280,36 @@ impl Providers {
 
     pub fn get(&self, id: &str) -> Option<&Provider> {
         self.list.iter().find(|p| p.keys.id == id)
+    }
+
+    /// The host's RSA, handed to the adapters that sign or check with it.
+    pub fn with_rsa(mut self, rsa: std::sync::Arc<dyn Rsa>) -> Providers {
+        for p in &mut self.list {
+            p.adapter.use_rsa(rsa.clone());
+        }
+        self
+    }
+
+    /// Whether `url` is one of `p`'s own payment pages, the only kind handed to the app: a local
+    /// stand-in's loopback page, a host the registry lists for the provider, one of its
+    /// configured page hosts, or (with test keys) one its sandbox documents; over https except
+    /// on loopback.
+    pub fn page_host_ok(&self, p: &Provider, url: &str) -> bool {
+        let authority = host_of(url);
+        let host = authority.split(':').next().unwrap_or(authority).to_ascii_lowercase();
+        if p.adapter.local_origin().is_some_and(|o| o == host) {
+            return url.starts_with("http://") || url.starts_with("https://");
+        }
+        if !url.starts_with("https://") {
+            return false;
+        }
+        let listed = p
+            .adapter
+            .routes_of()
+            .and_then(|id| self.registry.provider(id))
+            .is_some_and(|r| r.origins.iter().any(|o| o.eq_ignore_ascii_case(&host)));
+        let sandbox = p.keys.mode == Mode::Test && p.adapter.sandbox_page_hosts().iter().any(|h| *h == host);
+        listed || sandbox || p.keys.page_hosts.iter().any(|pattern| host_matches(pattern, &host))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1262,6 +1397,12 @@ fn adapter_for(k: &Secrets) -> Result<Box<dyn ProviderAdapter>, String> {
         "fake-ebanx" => {
             let api = api.ok_or("fake-ebanx: no API address")?;
             Ok(Box::new(ebanx::Ebanx::new("fake-ebanx", api)))
+        }
+        // test and live merchants share KOMOJU's API: the key decides
+        "komoju" => Ok(Box::new(komoju::Komoju::new("komoju", api.unwrap_or(komoju::API)))),
+        "fake-komoju" => {
+            let api = api.ok_or("fake-komoju: no API address")?;
+            Ok(Box::new(komoju::Komoju::new("fake-komoju", api)))
         }
         other => Err(format!("{other}: no adapter for this provider")),
     }

@@ -445,7 +445,9 @@ fn the_sandbox_fakes_the_routes_with_documented_test_data_only() {
                    ("multibanco", "stripe"), ("pix", "stripe"), ("upi", "stripe"), ("bacs_debit", "gocardless")] {
         assert!(route(&r, m, p).faked(), "{m} via {p} has documented test data");
     }
-    assert!(!route(&r, "konbini", "komoju").faked());
+    // KOMOJU's test mode documents the konbini's capture; nothing for its Korean wallets
+    assert!(route(&r, "konbini", "komoju").faked());
+    assert!(!route(&r, "kakao_pay", "komoju").faked());
 }
 
 #[test]

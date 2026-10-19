@@ -216,7 +216,8 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
             }
             flag @ ("--provider-secret" | "--provider-webhook-secret" | "--provider-public"
             | "--provider-api" | "--provider-fields-page" | "--provider-methods" | "--provider-login"
-            | "--provider-trans-key" | "--provider-timeout") => {
+            | "--provider-trans-key" | "--provider-timeout" | "--provider-page-hosts" | "--provider-jws-key"
+            | "--provider-jws-kid" | "--provider-notify-key" | "--provider-notify-fingerprint") => {
                 let v = next()?;
                 let (id, value) = v
                     .split_once('=')
@@ -233,6 +234,14 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                     "--provider-trans-key" => ("TRANS_KEY", true),
                     // seconds one call to the provider may take (default 20)
                     "--provider-timeout" => ("TIMEOUT_SECS", false),
+                    // the hosts of its live payment pages (pay.dlocal.com,*.ebanxpay.com)
+                    "--provider-page-hosts" => ("PAGE_HOSTS", false),
+                    // EBANX: our JWS key (a PKCS#8 file) and the id EBANX gave it, and the key
+                    // its notifications are signed with (an SPKI file) with its fingerprint
+                    "--provider-jws-key" => ("JWS_KEY", true),
+                    "--provider-jws-kid" => ("JWS_KID", false),
+                    "--provider-notify-key" => ("NOTIFY_KEY", true),
+                    "--provider-notify-fingerprint" => ("NOTIFY_FINGERPRINT", false),
                     _ => ("FIELDS_PAGE", false),
                 };
                 // a secret may be a file, as the other secret switches take it
@@ -278,6 +287,7 @@ fn providers(
     let pay_base = o.pay_base_url.as_deref().unwrap_or(base_url);
     let dev_here = dev && azlin_token::dev_allowed(base_url);
     azlin_token::providers::Providers::build(keys, dev_here, pay_base)
+        .map(|p| p.with_rsa(std::sync::Arc::new(crate::ctl::acme::NativeRsa)))
         .map_err(|e| anyhow::anyhow!("payment providers: {e}"))
 }
 

@@ -85,6 +85,9 @@ pub struct PriceView {
     pub dev: bool,
     /// What the tick records as the token server's errors.
     pub problems: Vec<String>,
+    /// The currencies without an official rate the tax office allowed us to declare at their
+    /// settlement (`s3_permission:` settings); the others of that kind are not sold.
+    pub s3_permitted: BTreeSet<String>,
 }
 
 /// The capacity a dev server without a signed map sells against: no limit.
@@ -106,6 +109,12 @@ fn dev_ladder() -> Option<Ladder> {
 }
 
 impl PriceView {
+    /// Whether a checkout may charge `currency`: the euro and the ECB's currencies, and one
+    /// without an official rate once the tax office allowed it (§ 16 (6) S. 3 UStG).
+    pub fn sells_in(&self, currency: &str) -> bool {
+        crate::tax::officially_quoted(currency) || self.s3_permitted.contains(&currency.to_ascii_uppercase())
+    }
+
     /// The ladder new checkouts buy from: the active signed one; on a dev server without one, the
     /// `default` seed as version 0.
     pub fn active(&self, now: i64) -> Option<Ladder> {
@@ -269,6 +278,12 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let body_max = i64::try_from(mapsign::MAX_BODY).unwrap_or(i64::MAX);
     let maps = rows_or_empty(svc, &maps_sql, args![body_max, cluster.clone()]).await?;
     let (sold, slots) = sold_now(svc).await?;
+    let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
+    let permits = rows_or_empty(svc, "select key from tax_settings where key like ?", args![like]).await?;
+    let s3_permitted: BTreeSet<String> = permits
+        .iter()
+        .filter_map(|r| r.str("key").strip_prefix(crate::tax::S3_PERMISSION_PREFIX).map(|c| c.to_ascii_uppercase()))
+        .collect();
 
     let mut problems = Vec::new();
     let mut anchors: Vec<Pin> = Vec::new();
@@ -355,6 +370,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         slots,
         dev: cfg.dev,
         problems,
+        s3_permitted,
     })
 }
 
@@ -560,6 +576,7 @@ pub async fn answer<H: HttpPost>(svc: &Service<H>, req: &crate::Request, now: i6
     });
     let cash = svc.config().cash.is_some();
     let view = view(svc, now).await;
+    let wanted = wanted.filter(|c| view.sells_in(c));
     let mut out = json!({
         "methods": all_methods(cash),
         "retention_addons": [

@@ -19,7 +19,7 @@ use crate::providers::gocardless::GoCardless;
 use crate::providers::stripe::Stripe;
 use crate::providers::{
     form_encode, Checkout, Mode, OutcomeKind, Payer, ProviderAdapter, Reversal, Secrets, Session,
-    SessionRequest, Surface, SurfaceKind,
+    SessionRequest, Surface, SurfaceKind, WebhookError,
 };
 use crate::tests::ready;
 use crate::Request;
@@ -129,6 +129,11 @@ fn stripe_keys() -> Secrets {
         login: None,
         trans_key: None,
         timeout_secs: None,
+        page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
         methods: vec![],
     }
 }
@@ -147,6 +152,11 @@ fn gc_keys() -> Secrets {
         login: None,
         trans_key: None,
         timeout_secs: None,
+        page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
         methods: vec![],
     }
 }
@@ -596,6 +606,11 @@ fn dlocal_keys() -> Secrets {
         login: Some(k.login),
         trans_key: Some(k.trans_key),
         timeout_secs: None,
+        page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
         methods: vec!["pix".into(), "boleto".into()],
     }
 }
@@ -614,6 +629,11 @@ fn ebanx_keys() -> Secrets {
         login: None,
         trans_key: None,
         timeout_secs: None,
+        page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
         methods: vec!["pix".into(), "boleto".into()],
     }
 }
@@ -721,4 +741,109 @@ fn an_ebanx_notification_from_its_stand_in_is_read_back_and_approves_the_pix() {
     assert!(outcomes.contains(&Some(OutcomeKind::Paid { period: None })), "{outcomes:?}");
     let kept = local.state().to_string();
     assert!(!kept.contains("Ana Testpagadora") && !kept.contains("ana.d37"), "{kept}");
+}
+
+// ---- KOMOJU against its stand-in: a konbini in yen, nothing of the payer asked ----
+
+fn komoju_keys() -> Secrets {
+    let k = Config::default().komoju;
+    Secrets {
+        id: "fake-komoju".into(),
+        mode: Mode::Test,
+        secret_key: k.secret_key,
+        webhook_secrets: vec![k.webhook_secret],
+        public: None,
+        api_base: Some(format!("{BASE}/komoju/api/v1")),
+        fields_page: None,
+        test_clocks: false,
+        login: None,
+        trans_key: None,
+        timeout_secs: None,
+        page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
+        methods: vec!["konbini".into(), "paypay".into()],
+    }
+}
+
+#[test]
+fn a_konbini_through_komoju_s_stand_in_is_captured_read_back_and_refunded() {
+    let local = Local::new();
+    let a = crate::providers::komoju::Komoju::new("fake-komoju", &format!("{BASE}/komoju/api/v1"));
+    let req = SessionRequest {
+        method: "konbini",
+        provider_type: "konbini",
+        currency: "JPY",
+        amount_cents: 8900,
+        country: "JP",
+        ..request("konbini", SurfaceKind::Browser, false)
+    };
+    let s = ready(a.create_session(&local, &komoju_keys(), &req)).expect("a session");
+    let Surface::Browser { url } = s.surface.clone() else {
+        panic!("{:?}", s.surface);
+    };
+    let phone = phone_on(&local, &url, "/komoju");
+    let (status, _) = local.submit(&phone, &[("action", "authorize")]);
+    assert_eq!(status, 200);
+    let events = received(&a, &komoju_keys(), &local.due(), T);
+    assert!(events.iter().any(|(_, o)| *o == Some(OutcomeKind::Paid { period: None })), "{events:?}");
+    let read = ready(a.fetch(&local, &komoju_keys(), &s.session_id, T)).expect("read back");
+    assert_eq!((read.kind.as_str(), read.provider_ref.as_deref()), ("payment.captured", Some(REF)));
+    let target = ready(a.refund_target(&local, &komoju_keys(), None, &s.objects, T)).expect("its payment").expect("one");
+    let c = Checkout {
+        provider_ref: REF.into(),
+        currency: "JPY".into(),
+        ..Checkout::default()
+    };
+    ready(a.refund(&local, &komoju_keys(), &c, &target, 8900, T)).expect("refunded");
+    local.at(T + 60);
+    let later = received(&a, &komoju_keys(), &local.due(), T + 60);
+    assert!(later.iter().any(|(_, o)| *o == Some(OutcomeKind::Reversal(Reversal::Refund))), "{later:?}");
+}
+
+#[test]
+fn ebanx_s_stand_in_takes_our_jws_and_signs_its_notifications_as_ebanx_does() {
+    let local = Local::new();
+    let k = Config::default().ebanx;
+    let keys = Secrets {
+        jws_key: Some(k.jws_key.clone()),
+        jws_kid: Some(k.jws_kid.clone()),
+        notify_key: Some(k.notify_key.clone()),
+        notify_fingerprint: Some(k.notify_fingerprint.clone()),
+        ..ebanx_keys()
+    };
+    let mut a = Ebanx::new("fake-ebanx", &format!("{BASE}/ebanx"));
+    a.use_rsa(std::sync::Arc::new(crate::tests::TestRsa));
+    let p = Payer {
+        national_id: None,
+        ..the_payer()
+    };
+    // signed with our JWS key only: the stand-in takes it without an integration key
+    let s = ready(a.create_session(&local, &keys, &brl("pix", &p))).expect("a session the stand-in took by its JWS");
+    let Surface::Browser { url } = s.surface.clone() else {
+        panic!("{:?}", s.surface);
+    };
+    let phone = phone_on(&local, &url, "/ebanx");
+    local.submit(&phone, &[("action", "authorize")]);
+    let deliveries = local.due();
+    assert!(!deliveries.is_empty(), "a notification");
+    for d in deliveries.iter().filter(|d| d.provider == "fake-ebanx") {
+        let req = Request {
+            method: "POST".into(),
+            path: "/v1/webhook/fake-ebanx".into(),
+            query: Some(format!("token={}", k.webhook_secret)),
+            headers: d.headers.clone(),
+            body: d.body.clone(),
+            client_ip: None,
+        };
+        a.verify_webhook(&req, &keys, T).expect("its token");
+        ready(a.verify_signature(&req, &keys)).expect("signed RSA-SHA1 by its notify key");
+        let tampered = Request { body: [d.body.as_slice(), b"&x=1"].concat(), ..req.clone() };
+        assert_eq!(ready(a.verify_signature(&tampered, &keys)), Err(WebhookError::BadSignature));
+    }
+    // a wrong JWS key is refused by the stand-in
+    let other = Secrets { jws_key: Some(azlin_proto::b64(crate::tests::rsa_vectors::NOTIFY_KEY)), ..keys };
+    assert!(ready(a.create_session(&local, &other, &brl("pix", &p))).is_err(), "signed by a key nobody registered");
 }

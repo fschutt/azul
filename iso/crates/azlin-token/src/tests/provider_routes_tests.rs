@@ -63,6 +63,11 @@ fn keys() -> Vec<Secrets> {
             login: None,
             trans_key: None,
             timeout_secs: None,
+            page_hosts: Vec::new(),
+            jws_key: None,
+            jws_kid: None,
+            notify_key: None,
+            notify_fingerprint: None,
             methods: vec![],
         },
         Secrets {
@@ -77,6 +82,11 @@ fn keys() -> Vec<Secrets> {
             login: None,
             trans_key: None,
             timeout_secs: None,
+            page_hosts: Vec::new(),
+            jws_key: None,
+            jws_kid: None,
+            notify_key: None,
+            notify_fingerprint: None,
             methods: vec![],
         },
     ]
@@ -417,6 +427,29 @@ fn an_event_seen_before_changes_nothing() {
 }
 
 #[test]
+fn a_refund_the_operator_asked_for_is_handled_at_once_and_stops_no_mandate() {
+    let approved = row("approved", "stripe", "card", false);
+    let refund = json!({"id": "re_1", "object": "refund", "amount": 5999, "payment_intent": "pi_w1",
+                        "metadata": {"provider_ref": REF}, "status": "succeeded"});
+    let (svc, sent, _) = server(
+        vec![
+            ("where provider = ? and provider_ref", vec![approved.clone()]),
+            ("from provider_objects po join checkouts", vec![approved.clone()]),
+            ("from refund_requests where checkout_id", vec![vec![("asked", json!(1))]]),
+            // an earlier reversal of the same checkout: a repeat would stop its mandate
+            ("select count(*) as n from payment_events pe join checkouts", vec![vec![("n", json!(1))]]),
+        ],
+        vec![],
+    );
+    let r = ready(svc.handle(stripe_hook("refund.created", refund), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let reversal = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)");
+    assert!(reversal.contains(&"refund".to_string()), "{reversal:?}");
+    assert!(reversal.iter().any(|a| a.starts_with("refunded on the operator's request")), "handled, not open: {reversal:?}");
+    assert!(!reversal.iter().any(|a| a.contains("stop issuing")), "an own refund is no repeat: {reversal:?}");
+}
+
+#[test]
 fn a_dispute_finds_its_checkout_through_the_payment_intent_and_reverses_it_once() {
     let approved = row("approved", "stripe", "card", false);
     let dispute = json!({"id": "du_1", "object": "dispute", "amount": 5999, "charge": "ch_1",
@@ -490,7 +523,7 @@ fn a_declined_card_keeps_its_reason_on_the_open_checkout_in_words_every_provider
     let event = args_of(&sent, "insert into payment_events(at, checkout_id, kind, amount_cents, reason, provider_ref)");
     assert!(event.contains(&"declined".to_string()), "{event:?}");
     assert!(event.iter().any(|a| a.starts_with("insufficient_funds") && a.contains("Your card has insufficient funds.")), "{event:?}");
-    assert!(event.contains(&"pi_w1".to_string()), "once per attempt: {event:?}");
+    assert!(event.contains(&"evt_w1".to_string()), "once per attempt, the provider's event about it: {event:?}");
 }
 
 #[test]
@@ -784,6 +817,35 @@ fn the_order_screen_shows_the_vat_rate_the_checkout_books() {
     }
 }
 
+/// A ladder frozen into pesos too: a currency neither the ECB nor the BMF quotes.
+fn peso_ladder() -> azlin_proto::prices::Ladder {
+    let conv = azul_pay_methods::currency::CurrencyConverter::default();
+    azlin_proto::prices::freeze_currencies(&decided(1, 0), &conv, &["ARS".to_string(), "PLN".to_string()]).expect("frozen")
+}
+
+#[test]
+fn a_currency_without_an_official_rate_is_sold_only_with_the_tax_office_s_permission() {
+    // without it: the euros, on the tiers, the options and a checkout
+    let (svc, sent, _) = server_with(peso_ladder(), vec![], vec![]);
+    let r = ready(svc.handle(get("/v1/tiers", "country=AR"), T0));
+    let one = body_of(&r)["tiers"].as_array().and_then(|a| a.iter().find(|t| t["id"] == "1TB").cloned()).expect("1TB");
+    assert_eq!(one["currency"], "EUR", "{one}");
+    let r = ready(svc.handle(get("/v1/checkout/options", "tier=1TB&months=12&country=AR&currency=ARS"), T0));
+    assert_eq!(body_of(&r)["currency"], "EUR", "{}", body_of(&r));
+    let r = ready(svc.handle(checkout(json!({"vat_country": "AR", "country": "AR", "currency": "ARS"})), T0));
+    assert_eq!((r.status, body_of(&r)["currency"].as_str()), (201, Some("EUR")), "{}", body_of(&r));
+    assert!(!args_of(&sent, "insert into checkouts").contains(&"ARS".to_string()));
+    // an ECB currency needs none
+    let r = ready(svc.handle(get("/v1/tiers", "country=PL"), T0));
+    assert_eq!(body_of(&r)["tiers"][0]["currency"], "PLN");
+    // with the permission recorded (`azctl finance settings --settlement-rate ARS:...`): pesos
+    let permitted = vec![("from tax_settings where key like", vec![vec![("key", json!("s3_permission:ARS")), ("value", json!("Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000"))]])];
+    let (svc, _, _) = server_with(peso_ladder(), permitted, vec![]);
+    let r = ready(svc.handle(get("/v1/tiers", "country=AR"), T0));
+    let one = body_of(&r)["tiers"].as_array().and_then(|a| a.iter().find(|t| t["id"] == "1TB").cloned()).expect("1TB");
+    assert_eq!(one["currency"], "ARS", "{one}");
+}
+
 #[test]
 fn a_sanctioned_country_is_refused_on_the_tiers_and_the_options_not_only_at_the_checkout() {
     let (svc, _, _) = server_with(frozen_ladder(), vec![], vec![]);
@@ -1067,6 +1129,30 @@ fn the_payer_s_identity_reaches_the_provider_once_and_is_stored_logged_and_answe
     assert!(carrying[0].1.ends_with("/payments") && carrying[0].2.contains(EMAIL) && carrying[0].2.contains(DOCUMENT));
 }
 
+#[test]
+fn a_hosted_page_on_a_host_nobody_named_is_never_handed_to_the_app() {
+    let session = json!({"id": "D-4-x", "status": "PENDING", "redirect_url": "https://pay.example.net/collect/M-1"});
+    let (svc, sent, _) = server_dlocal(vec![], vec![("/payments", 200, session)]);
+    let r = ready(svc.handle(pix(json!({"name": NAME, "email": EMAIL, "national_id": DOCUMENT})), T0));
+    let body = body_of(&r);
+    assert_eq!((r.status, body["error"].as_str()), (502, Some("provider_unavailable")), "{body}");
+    assert!(!body.to_string().contains("pay.example.net"), "never handed out: {body}");
+    assert!(sqls(&sent).iter().any(|s| s.starts_with("update checkouts set status = 'expired'")), "the checkout ends");
+}
+
+#[test]
+fn a_live_provider_whose_page_hosts_only_a_live_account_confirms_must_have_them_set() {
+    let live = Secrets { mode: Mode::Live, ..crate::providers::dlocal_tests::dlocal_keys() };
+    let err = Providers::build(vec![live.clone()], false, BASE).expect_err("no live page hosts");
+    assert!(err.contains("PROVIDER_DLOCAL_PAGE_HOSTS"), "{err}");
+    let set = Secrets { page_hosts: vec!["pay.dlocal.com".into()], ..live };
+    assert!(Providers::build(vec![set], false, BASE).is_ok());
+    for bad in ["https://pay.dlocal.com/x", "pay.dlocal.com:443", "*", "pay dlocal.com"] {
+        let k = Secrets { page_hosts: vec![bad.into()], ..crate::providers::dlocal_tests::dlocal_keys() };
+        assert!(Providers::build(vec![k], false, BASE).is_err(), "{bad}: a host or *.domain");
+    }
+}
+
 // ---- EBANX: its page asks what our request does not carry; its notification is only a hint ----
 
 /// A server with Stripe, GoCardless and EBANX (Pix switched on) selling the ladder frozen into
@@ -1086,8 +1172,15 @@ fn server_ebanx(
         seen: seen.clone(),
     };
     let mut list = keys();
-    list.push(crate::providers::ebanx_tests::ebanx_keys());
-    let providers = Providers::build(list, false, BASE).expect("the providers");
+    let v = crate::tests::rsa_vectors::NOTIFY_PUB;
+    list.push(Secrets {
+        notify_key: Some(azlin_proto::b64(v)),
+        notify_fingerprint: Some(crate::tests::rsa_vectors::NOTIFY_FINGERPRINT.into()),
+        ..crate::providers::ebanx_tests::ebanx_keys()
+    });
+    let providers = Providers::build(list, false, BASE)
+        .expect("the providers")
+        .with_rsa(Arc::new(crate::tests::TestRsa));
     (svc.with_providers(providers, Some(Box::new(http))), sent, seen)
 }
 
@@ -1136,17 +1229,29 @@ fn an_ebanx_notification_is_read_back_from_ebanx_and_nothing_of_the_payer_is_kep
         vec![("/ws/query", 200, query)],
     );
     let form = format!("operation=payment_status_change&notification_type=update&hash_codes={EBANX_HASH}");
-    let hook = |token: Option<&str>| Request {
+    let signed = crate::tests::rsa_vectors::sign_notification(form.as_bytes());
+    let hook = |token: Option<&str>, signature: &str, fingerprint: &str| Request {
         query: token.map(|t| format!("token={t}")),
-        headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+        headers: vec![
+            ("Content-Type".into(), "application/x-www-form-urlencoded".into()),
+            ("X-Signature-Type".into(), "rsa,sha1".into()),
+            ("X-Signature-Fingerprint".into(), fingerprint.into()),
+            ("X-Signature-Content".into(), signature.into()),
+        ],
         body: form.as_bytes().to_vec(),
         ..post("/v1/webhook/ebanx", "")
     };
-    // without our token nothing is read: a stranger cannot make us ask EBANX
-    let r = ready(svc.handle(hook(Some("guess")), T0));
-    assert_ne!(r.status, 200);
+    let fp = crate::tests::rsa_vectors::NOTIFY_FINGERPRINT;
+    // without our token, without EBANX's signature, or signed by another key: nothing is read, a
+    // stranger cannot make us ask EBANX
+    let forged = crate::tests::rsa_vectors::sign_notification(b"another body");
+    for (token, sig, fingerprint) in [(Some("guess"), signed.as_str(), fp), (Some("ebanx-hook-token"), forged.as_str(), fp),
+                                      (Some("ebanx-hook-token"), "", fp), (Some("ebanx-hook-token"), signed.as_str(), "0000")] {
+        let r = ready(svc.handle(hook(token, sig, fingerprint), T0));
+        assert_eq!(r.status, 401, "{token:?} {fingerprint}: {}", body_of(&r));
+    }
     assert!(seen.lock().unwrap().is_empty());
-    let r = ready(svc.handle(hook(Some("ebanx-hook-token")), T0));
+    let r = ready(svc.handle(hook(Some("ebanx-hook-token"), &signed, fp), T0));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
     let calls = seen.lock().unwrap().clone();

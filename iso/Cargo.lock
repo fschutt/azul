@@ -541,8 +541,10 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "hmac 0.13.0",
+ "rsa 0.10.0-rc.18",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.11.0",
  "thiserror 2.0.21",
 ]
@@ -561,7 +563,9 @@ version = "0.1.0"
 dependencies = [
  "azul-pay-methods",
  "hmac 0.13.0",
+ "rsa 0.10.0-rc.18",
  "serde_json",
+ "sha1",
  "sha2 0.11.0",
 ]
 
