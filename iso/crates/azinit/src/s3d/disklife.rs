@@ -284,10 +284,33 @@ impl BlockStat {
 /// Reads that timed out within the hour before `now` on one disk, from the store's running count
 /// as each look saw it (`seen`: `(at, count)`, oldest first). The count of the last look before
 /// the hour is the baseline; without a look that old, the first one's (what timed out before the
-/// node's first look is left out rather than guessed).
+/// node's first look is left out rather than guessed). A count that went down started again.
 pub fn timeouts_within_hour(seen: &[(i64, u64)], now: i64) -> u64 {
-    let _ = (seen, now);
-    0
+    let start = now.saturating_sub(HOUR_SECS);
+    let from = seen.iter().rposition(|(at, _)| *at <= start).unwrap_or(0);
+    let Some((_, base)) = seen.get(from) else {
+        return 0;
+    };
+    // a count that went down started again (a disk taken back opens a new reader)
+    let (total, _) = seen
+        .iter()
+        .skip(from + 1)
+        .fold((0u64, *base), |(total, last), (_, n)| {
+            (monitor::advance(total, last, *n), *n)
+        });
+    total
+}
+
+/// The read timeouts' window.
+const HOUR_SECS: i64 = 3600;
+
+/// Keeps the looks of the last hour, and the last one before it as its baseline.
+fn keep_hour(seen: &mut Vec<(i64, u64)>, now: i64) {
+    let start = now.saturating_sub(HOUR_SECS);
+    let before = seen.iter().filter(|(at, _)| *at <= start).count();
+    if before > 1 {
+        seen.drain(..before - 1);
+    }
 }
 
 /// A process-mode disk's statistics: no `/sys/block` stands behind a directory, so the store's
@@ -568,6 +591,8 @@ struct Watch {
     gate: Option<String>,
     /// The history was read from the disk.
     loaded: bool,
+    /// The store's count of timed-out reads as each look of the last hour saw it.
+    timeouts: Vec<(i64, u64)>,
 }
 
 /// What a disk keeps about itself in [`HISTORY_FILE`].
@@ -872,6 +897,8 @@ pub async fn run(node: Arc<Node>) {
 struct Raw {
     health: Option<DiskHealth>,
     io_raw: Option<u64>,
+    /// The store's running count of the disk's reads that timed out.
+    timeouts_raw: Option<u64>,
     stat: Option<BlockStat>,
     vanished: bool,
     marker: Option<String>,
@@ -905,6 +932,7 @@ fn read_raw(
         // the reads the store asked of the disk that failed; the kernel's ioerr_cnt also counts
         // every command the disk refused, the health reader's own pass-through among them
         io_raw: store_reads.map(|r| r.io_errors),
+        timeouts_raw: store_reads.map(|r| r.timeouts),
         stat,
         vanished,
         marker: burnin::marker_refusal(&d.dir, node_id, &d.tag, sign_pubkey),
@@ -1150,12 +1178,16 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             if raw.stat.is_some() {
                 e.stat = raw.stat;
             }
+            if let Some(n) = raw.timeouts_raw {
+                e.timeouts.push((t, n));
+                keep_hour(&mut e.timeouts, t);
+            }
             let found = findings(
                 &e.history,
                 &Faults {
                     write_failed,
                     vanished: raw.vanished,
-                    read_timeouts: 0,
+                    read_timeouts: timeouts_within_hour(&e.timeouts, t),
                 },
                 &Limits::default(),
             );

@@ -522,4 +522,10 @@ fn the_read_timeouts_of_the_last_hour_come_from_the_store_s_count() {
         "the first look is the baseline"
     );
     assert_eq!(timeouts_within_hour(&[], 100), 0);
+    let reopened = [(0, 3), (600, 4), (1_200, 1), (1_800, 2)];
+    assert_eq!(
+        timeouts_within_hour(&reopened, 1_800),
+        3,
+        "a new reader's count adds on: 3 -> 4, then 1 and 2 of the new one"
+    );
 }

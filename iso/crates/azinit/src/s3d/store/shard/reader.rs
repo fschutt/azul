@@ -153,6 +153,8 @@ struct Counters {
     advised: AtomicU64,
     corrupt: AtomicU64,
     io_errors: AtomicU64,
+    /// `pread`s past the timeout.
+    timeouts: AtomicU64,
     /// Microseconds the successful `pread`s took, counted finer than the milliseconds reported
     /// so that many short reads add up.
     read_us: AtomicU64,
@@ -204,6 +206,8 @@ struct Shared {
     direct: AtomicBool,
     /// The most reads that may wait.
     queue_max: usize,
+    /// A `pread` that takes longer has timed out.
+    timeout: Duration,
     /// The chaos test hooks of the store.
     faults: Arc<Faults>,
     /// What the reader did.
@@ -239,6 +243,7 @@ impl Reader {
             files: Mutex::new(HashMap::new()),
             direct: AtomicBool::new(cfg.direct),
             queue_max: cfg.queue.max(1),
+            timeout: cfg.timeout,
             faults,
             counters: Counters::default(),
             #[cfg(test)]
@@ -343,7 +348,7 @@ impl Reader {
             corrupt: c.corrupt.load(Ordering::Relaxed),
             io_errors: c.io_errors.load(Ordering::Relaxed),
             read_ms: c.read_us.load(Ordering::Relaxed) / 1000,
-            timeouts: 0,
+            timeouts: c.timeouts.load(Ordering::Relaxed),
             queued: self.queued() as u64,
         }
     }
@@ -522,7 +527,13 @@ fn serve(shared: &Shared, volume: u32, run: Vec<Pending>) {
     c.reads.fetch_add(run.len() as u64, Ordering::Relaxed);
     c.merged
         .fetch_add(run.len().saturating_sub(1) as u64, Ordering::Relaxed);
-    match read_span(shared, volume, start, end) {
+    // the time the disk took, its answer or its error: past the timeout the read timed out
+    let asked = std::time::Instant::now();
+    let read = read_span(shared, volume, start, end);
+    if asked.elapsed() >= shared.timeout {
+        c.timeouts.fetch_add(1, Ordering::Relaxed);
+    }
+    match read {
         Ok((bytes, base)) => {
             for p in run {
                 let answer = cut(&bytes, base, p.offset, p.len).and_then(|b| check(b, &p.check));
