@@ -770,8 +770,8 @@ pub(crate) fn secrets_of(env: &str, id: &str, get: impl Fn(&str) -> Option<Strin
         trans_key: get("trans_key"),
         timeout_secs: None,
         page_hosts: Vec::new(),
-        jws_key: None,
-        jws_kid: None,
+        jws_key: get("jws_key"),
+        jws_kid: get("jws_kid"),
         notify_key: None,
         notify_fingerprint: None,
     })

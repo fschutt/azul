@@ -14,14 +14,16 @@ npx wrangler secret put CASH_KEY         # cash by post: the activation codes' M
 npx wrangler secret put CASH_MAIL_TO     # cash by post: {"name": "...", "lines": ["...", "..."]}
 npx wrangler secret put ACME_ACCOUNT_KEY # the nodes' certificates: the ACME account key (azctl cert setup)
 npx wrangler secret put CHALLENGE_ZONE_TOKEN  # Cloudflare token, DNS edit on the challenge zone only
-npx wrangler secret put PROVIDER_STRIPE_SECRET_KEY      # and _WEBHOOK_SECRET; likewise GOCARDLESS, DLOCAL, EBANX
+npx wrangler secret put PROVIDER_STRIPE_SECRET_KEY      # and _WEBHOOK_SECRET; likewise GOCARDLESS, DLOCAL, EBANX, KOMOJU
+npx wrangler secret put PROVIDER_EBANX_JWS_KEY          # and _JWS_KID, once EBANX takes signed requests
 npx wrangler deploy --env trial
 ```
 
 Besides the secrets, the vars in `wrangler.toml` must be set per environment: `MAP_KEYS` (the operator's map key
 anchors, `azctl map key show`; without them a production Worker sells nothing), `CLUSTER`, `PROVIDERS` and the
 providers' public values ([iso/docs/PAYMENTS-SETUP.md](../../docs/PAYMENTS-SETUP.md)), `BASE_URL`, `ISSUER_YEAR`,
-`CHALLENGE_ZONE`. Nothing has been deployed yet, and the provider code is merged but not compiled.
+`CHALLENGE_ZONE`. Nothing has been deployed yet; the provider code is compiled and runs in workerd on the local
+stack (`local/fullsim.sh --worker-token`), against the payment sandbox only.
 
 `azctl secrets push token-server --env <env>` installs every secret above from `<env>/token-server.yaml`
 (`webhook_secret` is the provider's endpoint secret: `x-provider-signature` is the HMAC-SHA256 of the
