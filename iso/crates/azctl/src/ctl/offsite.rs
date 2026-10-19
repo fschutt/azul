@@ -43,7 +43,7 @@ pub async fn upload_export(
     env: &str,
     to: Option<String>,
     name: &str,
-    bytes: Vec<u8>,
+    export: Vec<u8>,
     now: i64,
 ) -> anyhow::Result<(String, Vec<String>)> {
     use azinit::s3d::offsite::{shown_url, DavClient};
@@ -54,7 +54,7 @@ pub async fn upload_export(
         .await
         .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
     let at = format!("{BACKUPS}{name}");
-    dav.put_bytes(&at, bytes::Bytes::from(bytes))
+    dav.put_bytes(&at, bytes::Bytes::from(export))
         .await
         .map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
     let names = dav
