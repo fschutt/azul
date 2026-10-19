@@ -73,6 +73,8 @@ pub struct PriceView {
     pub refused: Vec<RowRefusal>,
     /// The usable capacity of the newest signed map this server took; none without one.
     pub capacity: Option<Capacity>,
+    /// That map's cluster, epoch and hash: what a client's requests name (`x-azlin-map`).
+    pub map: Option<MapMemory>,
     /// Why map rows did not count.
     pub map_refused: Vec<String>,
     /// Whether any operator key is trusted at all.
@@ -364,6 +366,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         book,
         refused,
         capacity: st.capacity.clone(),
+        map: st.map_memory.clone(),
         map_refused,
         trusted: !trust.trusted.is_empty(),
         sold,
