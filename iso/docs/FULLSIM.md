@@ -85,9 +85,21 @@ iso/target/debug/azctl --env dev check                   # every shard of a samp
 iso/target/debug/azctl --env dev connections             # drives, devices, the drive pools
 ```
 
-A window AzDrive keeps its secrets in the login keychain (service `com.azul.keyring`): run one
-window AzDrive at a time against the stack, and use the scripted run below for the second
-computer.
+A window AzDrive keeps its secrets (drive sessions, unfinished checkouts) in the file
+`AZ_KEYRING_FILE` names - the env file sets it to the profile's `keyring.json` - and never in the
+login keychain your own apps use. A second AzDrive, the "other computer", gets a file and a data
+folder of its own:
+
+```sh
+AZ_KEYRING_FILE=/tmp/azdrive-two/keyring.json target/release/AzDrive --data-dir /tmp/azdrive-two
+```
+
+There: + Add drive... > "Pick up a paid drive with a claim code", then the drive's menu > "Unlock
+with the recovery code". AzDrive prints the claim code only for a cash purchase; the scripted run
+below reads a card purchase's from the first profile's keyring file while the checkout is open
+and does this part for you.
+(An azul older than the keyring-file change, df7161f9d, keeps a window app's secrets in the login
+keychain: run one window AzDrive at a time then.)
 
 ## The whole flow, scripted
 
