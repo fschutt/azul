@@ -125,8 +125,10 @@ chunk 708f966d86a06d78c788f481cc6f0be9  pg     6  on n1: 6 of 6 shards  (parity 
 every chunk 4 data and 2 parity shards on 6 different disks (`local/shards.py new`, from `azctl
 check --deep`: the server reads each shard where it lies, checks it against its hash and
 recomputes the parity), and the payment and the journal entry. `--card 4000002500003155` pays
-with 3-D Secure, `--decline-first` tries the declined card first. Logs, screenshots and
-`result.json` stay in `local/state/fullsim-drive/<time>/`.
+with 3-D Secure, `--decline-first` tries the declined card first, `--pay blik` buys as a payer in
+Poland does (the tiers in zloty, the BLIK page in the popover, the sandbox's test code `123456`
+approved on its fake phone). Logs, screenshots and `result.json` stay in
+`local/state/fullsim-drive/<time>/`.
 
 ## A disk dies under an upload
 
@@ -168,6 +170,19 @@ azctl --env dev finance journal               # each sale and each reversal, the
 azctl --env dev alerts list                   # payment-reversal is open for exactly those
 azctl --env dev payments refund <event> --yes # an operator's refund of an AzDrive purchase
 ```
+
+An operator's refund of the drive AzDrive just bought, end to end:
+
+```sh
+local/fullsim-drive.sh --bin ../azul/target/release/AzDrive --refund
+```
+
+buys and fills the drive as above, then refunds its payment (`azctl payments refund`): the
+provider's webhook books the refund on the checkout already handled - an operator's own refund is
+no reversal for anyone to accept, and no payment-reversal alert opens for it - the journal shows
+the reversal, and `azctl test money` runs the stack's money flows (declined cards and their
+reasons, a renewal at the locked price, refunds, a provider that hangs, a sanctioned country, the
+books recomputed from the journal).
 
 The watcher evaluates its rules every five minutes, as in production (the loop beside its
 Worker: `local/workers.sh status watcher`); `curl -s '127.0.0.1:8783/__scheduled?cron=*/5+*+*+*+*'`
