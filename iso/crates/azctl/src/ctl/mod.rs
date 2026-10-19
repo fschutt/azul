@@ -6082,6 +6082,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         block,
                         slot,
                         boot,
+                        offsite: None,
                     };
                     let a = servers::add(&cfg, &ctl, &e, spec, yes, dry_run).await?;
                     out::emit(&a, |a| {

@@ -206,7 +206,20 @@ pub struct EnvConfig {
     /// servers without Hetzner's firewall in front (the 10G uplink). Off by default.
     #[serde(default)]
     pub node_firewall: bool,
+    /// How many days `backup export --offsite` keeps the older exports in the off-site copy (and
+    /// in `--dir`); none: [`DEFAULT_BACKUP_KEEP_DAYS`].
+    #[serde(default)]
+    pub backup_keep_days: Option<u32>,
+    /// When `backup schedule`'s daily export runs, `HH:MM` on this computer's clock; none:
+    /// [`DEFAULT_BACKUP_AT`].
+    #[serde(default)]
+    pub backup_at: Option<String>,
 }
+
+/// How long the off-site copy keeps an export by default.
+pub const DEFAULT_BACKUP_KEEP_DAYS: u32 = 30;
+/// When the daily export runs by default.
+pub const DEFAULT_BACKUP_AT: (u8, u8) = (3, 30);
 
 /// What a provisioned node asks unless `dns` says otherwise: Hetzner's resolver (inside Hetzner's
 /// network), Quad9 and Cloudflare - three operators, so one operator's outage leaves two (PLAN §4.8
@@ -292,6 +305,18 @@ impl CtlConfig {
             self.env_config(env).domain.as_deref(),
             env,
         )
+    }
+
+    /// The days the off-site copy keeps `env`'s older exports.
+    pub fn backup_keep_days(&self, env: &str) -> u32 {
+        let _ = env;
+        0
+    }
+
+    /// When `env`'s daily export runs (hour, minute).
+    pub fn backup_at(&self, env: &str) -> (u8, u8) {
+        let _ = env;
+        (0, 0)
     }
 
     /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`,
@@ -634,6 +659,25 @@ mod tests {
             domain_from(None, cfg.env_config("trial").domain.as_deref(), "trial"),
             "s3-trial.azlin.io"
         );
+    }
+
+    #[test]
+    fn the_backups_keep_their_days_and_run_at_their_hour_as_configured() {
+        let mut cfg = CtlConfig::default();
+        assert_eq!(cfg.backup_keep_days("trial"), DEFAULT_BACKUP_KEEP_DAYS);
+        assert_eq!(cfg.backup_at("trial"), DEFAULT_BACKUP_AT);
+        cfg.set("envs.trial.backup_keep_days", "90").unwrap();
+        cfg.set("envs.trial.backup_at", "04:05").unwrap();
+        assert_eq!(cfg.backup_keep_days("trial"), 90);
+        assert_eq!(cfg.backup_at("trial"), (4, 5));
+        assert_eq!(cfg.backup_keep_days("live"), DEFAULT_BACKUP_KEEP_DAYS);
+        assert!(
+            cfg.set("envs.trial.backup_keep_days", "0").is_err(),
+            "an export is kept a day at least"
+        );
+        for bad in ["25:00", "4", "04:60", "x"] {
+            assert!(cfg.set("envs.trial.backup_at", bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

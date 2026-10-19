@@ -426,6 +426,35 @@ pub fn file_name(env: &str, now: i64) -> String {
     format!("turso-{env}-{}.azlb", azlin_proto::time::ymd(now))
 }
 
+/// The day (its first second, UTC) an export of `env` named `name` was made; none for any
+/// other file.
+pub fn export_day(env: &str, name: &str) -> Option<i64> {
+    let _ = (env, name);
+    None
+}
+
+/// The exports of `env` among `names` older than `keep_days` at `now`.
+pub fn expired(env: &str, names: &[String], now: i64, keep_days: u32) -> Vec<String> {
+    let _ = (env, names, now, keep_days);
+    Vec::new()
+}
+
+/// The daily `backup export --offsite` job.
+pub fn schedule_files(
+    azctl: &str,
+    env: &str,
+    at: (u8, u8),
+    dir: &str,
+    log_dir: &str,
+) -> anyhow::Result<super::cert::ScheduleFiles> {
+    let _ = (azctl, env, at, dir, log_dir);
+    Ok(super::cert::ScheduleFiles {
+        launchd: (String::new(), String::new()),
+        systemd_service: (String::new(), String::new()),
+        systemd_timer: (String::new(), String::new()),
+    })
+}
+
 #[cfg(test)]
 #[path = "backup_tests.rs"]
 mod tests;

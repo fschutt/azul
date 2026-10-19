@@ -297,6 +297,31 @@ fn every_command_the_boot_instructions_name_parses() {
     }
 }
 
+/// `server add --offsite` writes the one-server stage's off-site target into node.toml, and its
+/// plan names the target without its password.
+#[test]
+fn server_add_with_offsite_writes_the_target_into_node_toml() {
+    let mut spec = servers::AddSpec {
+        name: "ams1-s1".into(),
+        out_dir: "/tmp/n".into(),
+        ..Default::default()
+    };
+    let plain = servers::add_steps(&spec, "trial");
+    assert!(!plain.iter().any(|s| s.contains("[offsite]")), "{plain:?}");
+    spec.offsite = Some(azlin_proto::node_toml::OffsiteToml {
+        url: Some("https://dav.example.net/azlin/".into()),
+        user: Some("u1".into()),
+        password: Some("pw-secret".into()),
+    });
+    let steps = servers::add_steps(&spec, "trial");
+    let step = steps.iter().find(|s| s.contains("[offsite]"));
+    assert!(
+        step.is_some_and(|s| s.contains("https://dav.example.net/azlin/")),
+        "{steps:?}"
+    );
+    assert!(!steps.iter().any(|s| s.contains("pw-secret")), "{steps:?}");
+}
+
 #[test]
 fn the_boot_instructions_bring_node_toml_on_an_azlinesp_volume() {
     let spec = servers::AddSpec {

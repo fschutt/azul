@@ -113,6 +113,10 @@ pub struct AddSpec {
     pub boot: String,
     /// Where node.toml and boot.txt go.
     pub out_dir: PathBuf,
+    /// The one-server stage's off-site copy for node.toml's `[offsite]` (`--offsite`: the secrets
+    /// repo's `<env>/offsite.url`, `.user`, `.password`).
+    #[serde(skip)]
+    pub offsite: Option<azlin_proto::node_toml::OffsiteToml>,
 }
 
 /// Where the operator finds the ISO to boot from, as boot.txt names it: the release the fleet
@@ -150,7 +154,7 @@ pub fn boot_instructions(spec: &AddSpec, server: u32, node_toml: &Path, iso_url:
 }
 
 /// The steps `server add` takes, as its plan shows them.
-fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
+pub fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
     let mut s = Vec::new();
     match &spec.block {
         Some(b) => s.push(format!("register node {} in block {b}", spec.name)),
