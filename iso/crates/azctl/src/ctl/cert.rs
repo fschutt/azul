@@ -259,10 +259,10 @@ fn first_der(pem: &str) -> Option<Vec<u8>> {
 /// The state of every block's certificate at `now` (`rows`: block id -> chain PEM; `own`: the
 /// blocks [`served_by_own`] found).
 pub fn states(blocks: &[Block], rows: &[(i64, String)], own: &[i64], now: i64) -> Vec<CertState> {
-    let _ = own;
     blocks
         .iter()
         .map(|b| {
+            let own = own.contains(&b.id);
             let validity = rows
                 .iter()
                 .find(|(id, _)| *id == b.id)
@@ -274,16 +274,16 @@ pub fn states(blocks: &[Block], rows: &[(i64, String)], own: &[i64], now: i64) -
                     not_before: Some(nb),
                     not_after: Some(na),
                     days_left: Some((na - now).div_euclid(86_400)),
-                    due: acme::renewal_due(nb, na, now),
-                    own: false,
+                    due: !own && acme::renewal_due(nb, na, now),
+                    own,
                 },
                 None => CertState {
                     block: b.name.clone(),
                     not_before: None,
                     not_after: None,
                     days_left: None,
-                    due: true,
-                    own: false,
+                    due: !own,
+                    own,
                 },
             }
         })
@@ -297,12 +297,12 @@ pub fn spread_plan(st: &[CertState]) -> Option<(usize, Vec<usize>)> {
     let (source, _) = st
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.not_after.is_some() && !s.due)
+        .filter(|(_, s)| s.not_after.is_some() && !s.due && !s.own)
         .max_by_key(|(_, s)| s.not_after)?;
     let targets: Vec<usize> = st
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.not_after.is_none())
+        .filter(|(_, s)| s.not_after.is_none() && s.due)
         .map(|(i, _)| i)
         .collect();
     (!targets.is_empty()).then_some((source, targets))
@@ -370,7 +370,7 @@ async fn current_domain(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<(i64, Str
 pub async fn domain_states(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<CertState>> {
     let blocks = ctl.blocks().await?;
     let rows = current_domain(ctl, domain).await?;
-    Ok(states(&blocks, &rows, &[], now()))
+    Ok(states(&blocks, &rows, &served(ctl, domain).await?, now()))
 }
 
 /// `cert status`.
@@ -465,24 +465,29 @@ pub fn retire_blockers(nodes: &[NodeCertState], now: i64) -> Vec<String> {
     if nodes.is_empty() {
         return vec!["no node in Turso: nothing shows the own certificates work".to_string()];
     }
-    let mut out = Vec::new();
-    for n in nodes {
-        let mut why = Vec::new();
-        match n.not_after {
-            None => why.push("no own certificate".to_string()),
-            Some(na) if na.saturating_sub(now) < azlin_proto::alerts::CERT_WARN_SECS => {
-                why.push("its own certificate ends within 14 days".to_string())
-            }
-            Some(_) => {}
+    nodes
+        .iter()
+        .filter_map(|n| {
+            let why = node_blockers(n, now);
+            (!why.is_empty()).then(|| format!("{}: {}", n.node, why.join(", ")))
+        })
+        .collect()
+}
+
+/// Why one node still needs the shared certificate at `now`; empty: it serves its own.
+fn node_blockers(n: &NodeCertState, now: i64) -> Vec<String> {
+    let mut why = Vec::new();
+    match n.not_after {
+        None => why.push("no own certificate".to_string()),
+        Some(na) if na.saturating_sub(now) < azlin_proto::alerts::CERT_WARN_SECS => {
+            why.push("its own certificate ends within 14 days".to_string())
         }
-        if n.failing {
-            why.push("its renewal fails".to_string());
-        }
-        if !why.is_empty() {
-            out.push(format!("{}: {}", n.node, why.join(", ")));
-        }
+        Some(_) => {}
     }
-    out
+    if n.failing {
+        why.push("its renewal fails".to_string());
+    }
+    why
 }
 
 /// The blocks whose every node serves its own certificate for `domain` at `now` (valid for two
@@ -493,8 +498,47 @@ pub fn served_by_own(
     domain: &str,
     now: i64,
 ) -> Vec<i64> {
-    let _ = (nodes, own_domains, domain, now);
-    Vec::new()
+    if !own_domains.iter().any(|d| d == domain) {
+        return Vec::new();
+    }
+    let mut blocks: Vec<i64> = nodes.iter().map(|n| n.block_id).collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    blocks.retain(|b| {
+        nodes
+            .iter()
+            .filter(|n| n.block_id == *b)
+            .all(|n| node_blockers(n, now).is_empty())
+    });
+    blocks
+}
+
+/// The domains the nodes get their own certificates in (the signed `node_config` key
+/// `tls_domains` that `cert setup` sets); none before it.
+async fn own_domains(ctl: &Ctl) -> anyhow::Result<Vec<String>> {
+    use azlin_proto::acme::node::{parse_domains, TLS_DOMAINS_KEY};
+    match ctl
+        .client
+        .query(
+            "select value from node_config where key = ?",
+            args![TLS_DOMAINS_KEY],
+        )
+        .await
+    {
+        Ok(rows) => Ok(rows
+            .first()
+            .map(|r| parse_domains(&r.str("value")))
+            .unwrap_or_default()),
+        Err(e) if e.to_string().contains("no such") => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The blocks whose nodes all serve their own certificate for `domain` now.
+async fn served(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<i64>> {
+    let nodes = current_nodes(ctl).await?;
+    let own = own_domains(ctl).await?;
+    Ok(served_by_own(&nodes, &own, domain, now()))
 }
 
 /// The nodes' own certificates and orders as Turso holds them now.
@@ -590,28 +634,32 @@ pub struct DomainStatus {
 pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result<StatusDoc> {
     let (blocks, rows) = current(ctl).await?;
     let domain = cfg.domain(env);
+    let nodes = current_nodes(ctl).await?;
+    let own = own_domains(ctl).await?;
     let failover = match super::providers::failover_zone(cfg, env) {
         Some(_) => {
             let fdomain = super::providers::failover_domain(cfg, env);
             let rows = current_domain(ctl, &fdomain).await?;
+            let served = served_by_own(&nodes, &own, &fdomain, now());
             Some(DomainStatus {
                 names: cert_names(&fdomain),
-                blocks: states(&blocks, &rows, &[], now()),
+                blocks: states(&blocks, &rows, &served, now()),
                 domain: fdomain,
             })
         }
         None => None,
     };
+    let served = served_by_own(&nodes, &own, &domain, now());
     let schedule = std::env::var("HOME")
         .ok()
         .map(|home| schedule_state(&home, env, cfg!(target_os = "macos"), Path::exists));
     Ok(StatusDoc {
         names: cert_names(&domain),
         domain,
-        blocks: states(&blocks, &rows, &[], now()),
+        blocks: states(&blocks, &rows, &served, now()),
         failover,
         schedule,
-        nodes: current_nodes(ctl).await?,
+        nodes,
     })
 }
 
@@ -650,14 +698,22 @@ pub fn status_text(d: &StatusDoc) -> String {
 }
 
 fn block_lines(out: &mut String, blocks: &[CertState], issue: &str) {
+    const OWN: &str = "not needed: every node serves its own";
     for b in blocks {
         let line = match (b.not_after, b.days_left) {
             (Some(na), Some(days)) => format!(
                 "  {:<8} valid until {} ({days} days){}\n",
                 b.block,
                 azlin_proto::time::rfc3339(na),
-                if b.due { ", renewal due" } else { "" }
+                if b.own {
+                    format!(", {OWN}")
+                } else if b.due {
+                    ", renewal due".to_string()
+                } else {
+                    String::new()
+                }
             ),
+            _ if b.own => format!("  {:<8} none, {OWN}\n", b.block),
             _ => format!("  {:<8} none: {issue}\n", b.block),
         };
         out.push_str(&line);
@@ -721,7 +777,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
     let domain = cfg.domain(env);
     let names = cert_names(&domain);
     let (blocks, rows) = current(ctl).await?;
-    let st = states(&blocks, &rows, &[], now());
+    let st = states(&blocks, &rows, &served(ctl, &domain).await?, now());
     let mut due: Vec<String> = st
         .iter()
         .filter(|s| s.due)
@@ -933,7 +989,7 @@ async fn issue_failover(
     };
     let blocks = ctl.blocks().await?;
     let rows = current_domain(ctl, &fdomain).await?;
-    let st = states(&blocks, &rows, &[], now());
+    let st = states(&blocks, &rows, &served(ctl, &fdomain).await?, now());
     let due: Vec<String> = st
         .iter()
         .filter(|s| s.due)

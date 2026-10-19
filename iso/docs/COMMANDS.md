@@ -4953,7 +4953,10 @@ Options:
 ```
 
 Exits 1 when a block's certificate is due (or missing), the failover domain's included when its
-zone is configured.
+zone is configured. A block whose nodes all serve their own certificate for the domain (each valid
+for two more weeks, its renewal not failing) needs no shared one: it is not due, and `cert renew`
+neither orders nor copies one for it, so the shared certificate stays gone after
+`cert retire-shared`.
 
 #### `azctl cert schedule`
 

@@ -950,9 +950,12 @@ A key holding `secret` or `sealed` shows only its size. `signed` false: the node
 
 ### `cert status`
 
-`{"domain","names","blocks":[{"block","not_before","not_after","days_left","due"}],"failover":{...}
-(D36, when configured),"schedule":{"installed":bool,"file":path} (the daily renewal job of this
-computer, `cert schedule`; null without a HOME)}`.
+`{"domain","names","blocks":[{"block","not_before","not_after","days_left","due","own"}],
+"failover":{...} (D36, when configured),"schedule":{"installed":bool,"file":path} (the daily
+renewal job of this computer, `cert schedule`; null without a HOME),"nodes":[{"node","block_id",
+"not_after","days_left","phase","failing","error"}] (each node's own certificate)}`. `own`: every
+node of the block serves its own certificate for these names, so the shared one is not needed and
+`due` is false.
 
 ### `site list` / `site create` / `site set` / `site prefer`
 

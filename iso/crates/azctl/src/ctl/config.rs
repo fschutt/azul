@@ -283,9 +283,9 @@ impl CtlConfig {
     }
 
     /// The public domain of the environment's blocks and nodes (`b1.<domain>`, `n1.<domain>`):
-    /// `AZLIN_DOMAIN` wins (CI, a local stack), then the environment's `domain`, then live's
-    /// `s3.azlin.io` or every other environment's `s3-trial.azlin.io`. One answer for every command
-    /// (`node provision`, `overflow up`, `lb sync`, `dns rdns`).
+    /// `AZLIN_DOMAIN` wins (CI, a local stack), then the environment's `domain`, then the built-in
+    /// [`default_domain`]. One answer for every command (`node provision`, `overflow up`,
+    /// `lb sync`, `dns rdns`, `cert status`).
     pub fn domain(&self, env: &str) -> String {
         domain_from(
             std::env::var("AZLIN_DOMAIN").ok().as_deref(),
@@ -363,12 +363,14 @@ fn domain_from(var: Option<&str>, configured: Option<&str>, env: &str) -> String
         .unwrap_or_else(|| default_domain(env).to_string())
 }
 
-/// The built-in public domain of an environment: live's, or the trial's for every other one.
+/// The built-in public domain of an environment: live's, the local stack's test domain (where its
+/// nodes get their own certificates, so no production name shows in a local log), or the trial's
+/// for every other one.
 pub fn default_domain(env: &str) -> &'static str {
-    if env == "live" {
-        "s3.azlin.io"
-    } else {
-        "s3-trial.azlin.io"
+    match env {
+        "live" => "s3.azlin.io",
+        super::dev::DEV_ENV => super::testing::acme_mock::LOCAL_DOMAIN,
+        _ => "s3-trial.azlin.io",
     }
 }
 
