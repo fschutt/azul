@@ -17,6 +17,7 @@ pub(super) fn cfg() -> ShardConfig {
             threads: 2,
             queue: 64,
             direct: false,
+            ..ReadConfig::default()
         },
         index: IndexConfig { cache_kib: 1024 },
         // these tests are about the store; the gate has its own below

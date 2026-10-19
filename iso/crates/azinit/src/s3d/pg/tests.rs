@@ -59,6 +59,7 @@ pub(crate) fn store12(dir: &Path, volume_bytes: u64) -> Arc<ShardStore> {
             threads: 1,
             queue: 64,
             direct: false,
+            ..ReadConfig::default()
         },
         index: IndexConfig { cache_kib: 512 },
         // the gate has tests of its own

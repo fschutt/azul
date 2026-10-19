@@ -23,6 +23,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use azlin_proto::needle::{
     shard_payload_at, ShardHeader, ALIGN, BLOCK, BLOCK_HASH_LEN, MAX_SHARD_LEN, SHARD_HEADER_LEN,
@@ -52,7 +53,14 @@ pub struct ReadConfig {
     pub queue: usize,
     /// Read with `O_DIRECT` (Linux), past the page cache.
     pub direct: bool,
+    /// A `pread` that takes longer counts as timed out ([`READ_TIMEOUT`]).
+    pub timeout: Duration,
 }
+
+/// A read that takes longer than this has timed out, whatever it brought back: the kernel gives
+/// up on a SCSI command after 30 seconds, and a disk that answers that late is as good as gone
+/// for the read waiting on it.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Default for ReadConfig {
     fn default() -> ReadConfig {
@@ -60,6 +68,7 @@ impl Default for ReadConfig {
             threads: 4,
             queue: 64,
             direct: false,
+            timeout: READ_TIMEOUT,
         }
     }
 }
@@ -127,6 +136,9 @@ pub struct ReadStats {
     /// The milliseconds the `pread`s took, as the kernel counts the time spent reading in
     /// `/sys/block/<d>/stat`: process mode's disk monitor judges a disk's read times by it.
     pub read_ms: u64,
+    /// `pread`s that took longer than the reader's timeout, answered or failed: the disk
+    /// monitor's read timeouts.
+    pub timeouts: u64,
     /// Reads waiting right now.
     pub queued: u64,
 }
@@ -331,6 +343,7 @@ impl Reader {
             corrupt: c.corrupt.load(Ordering::Relaxed),
             io_errors: c.io_errors.load(Ordering::Relaxed),
             read_ms: c.read_us.load(Ordering::Relaxed) / 1000,
+            timeouts: 0,
             queued: self.queued() as u64,
         }
     }

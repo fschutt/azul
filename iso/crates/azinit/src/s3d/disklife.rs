@@ -281,6 +281,15 @@ impl BlockStat {
     }
 }
 
+/// Reads that timed out within the hour before `now` on one disk, from the store's running count
+/// as each look saw it (`seen`: `(at, count)`, oldest first). The count of the last look before
+/// the hour is the baseline; without a look that old, the first one's (what timed out before the
+/// node's first look is left out rather than guessed).
+pub fn timeouts_within_hour(seen: &[(i64, u64)], now: i64) -> u64 {
+    let _ = (seen, now);
+    0
+}
+
 /// A process-mode disk's statistics: no `/sys/block` stands behind a directory, so the store's
 /// own count of its reads and the milliseconds they took stand in for the kernel's.
 pub fn store_stat(r: &ReadStats) -> BlockStat {

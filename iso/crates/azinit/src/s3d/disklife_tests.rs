@@ -497,3 +497,29 @@ fn process_mode_s_read_times_are_the_store_s() {
     };
     assert_eq!(read_ms(store_stat(&prev), store_stat(&now)), Some(400));
 }
+
+/// The disk monitor takes a disk out after a few reads timed out within an hour; the hour is
+/// counted from the store's running count as each look saw it, and the read timeouts reached
+/// the rules as 0 whatever the store counted.
+#[test]
+fn the_read_timeouts_of_the_last_hour_come_from_the_store_s_count() {
+    let seen = [(0, 0), (1_000, 2), (3_000, 5), (4_000, 6)];
+    assert_eq!(timeouts_within_hour(&seen, 4_000), 6, "all within the hour");
+    assert_eq!(
+        timeouts_within_hour(&seen, 5_000),
+        4,
+        "the two before 1400 are older"
+    );
+    assert_eq!(
+        timeouts_within_hour(&seen, 10_000),
+        0,
+        "none in the last hour"
+    );
+    let late = [(3_000, 4), (3_500, 5)];
+    assert_eq!(
+        timeouts_within_hour(&late, 3_500),
+        1,
+        "the first look is the baseline"
+    );
+    assert_eq!(timeouts_within_hour(&[], 100), 0);
+}
