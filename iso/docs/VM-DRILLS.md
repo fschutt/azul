@@ -5,7 +5,7 @@ on the Linux PC (x86_64, 16 GB, KVM), in one command, from a fresh clone of azul
 
 ```sh
 git clone <azul-apps> && cd azul-apps
-local/vm-drills.sh                    # every drill in order, about 4 hours
+local/vm-drills.sh                    # every drill in order, about 5 hours
 local/vm-drills.sh --only pull,errors # some of them
 local/vm-drills.sh --list
 ```
@@ -45,6 +45,7 @@ The script asks for the sudo password once (`sudo -v`).
 | `pull` | `disk.sh pull n1 azlin-data5` under the soak, then `disk.sh plug` and `azctl disk rescan n1` | the probe fails the disk within 60 s, no crash; every PG back at 6 of 6; the rescan takes the disk back under its map id (init lets go of the dead mount and mounts the disk again); it serves again; every PG at 6 of 6 and settled (the copies made meanwhile deleted); the node's log says it took the disk back; the soak checker clean | 30 min |
 | `errors` | `disk.sh errors n1 azlin-data3 2048 read` (QEMU blkdebug: EIO on the reads of the disk's volumes; the VM restarts), two looks of the disk monitor | the node boots with the erroring disk; no disk without errors is advised to drain (before the fix, ten of eleven were); no server-wide page for one disk's errors; the soak checker clean | 25 min |
 | `throttle` | `disk.sh throttle n1 azlin-data7 1048576` for two minutes | the node stays healthy; the soak checker clean | 5 min |
+| `latency` | `disk.sh throttle n1 azlin-data9 0 4` (four I/Os a second: its reads wait in the guest's kernel) under the soak; the disk monitor looks every 8 s through the node's test hook | the monitor advises draining the disk for being slower than its siblings after its run of outlier samples (the process stack's `drain-on-latency` with real latency instead of an injected delay); the disk drains to no live shard; every PG at 6 of 6; the soak checker clean | 40 min |
 | `stage1` | `drills/growth.sh --to 1`: `azctl dev add-server --dc dc2` and `dc3`, `server adopt`, `server confirm`, `map rule three-dcs-one-server`, `map apply`, net.sh links of 10 Gbit/s and 2 ms | every node at the new epoch; every PG at 6 of 6; the bytes moved within 10 % of `map plan`'s; the layout survives a dead disk; the soak checker clean | 40 min |
 | `netem` | the links growth.sh made; a one-way cut dc1 -> dc3 for a minute, then heal | net.sh shows the datacenters; tc's netem is on `lo`; every PG at 6 of 6 after the heal | 10 min |
 | `dcloss` | `drills/dc-loss.sh dc3 --minutes 8` | the watcher opens `dc-loss`; nothing below 4 of 6 on the other servers; after the return the substitutes move home and every PG is at 6 of 6; the soak checker clean | 20 min |
@@ -60,3 +61,9 @@ Turso at once, the filled bays taking their share, the power cut while writes ar
 snapshot damaged on one device. The VM drills add what only a kernel shows: an XFS that shuts down
 under a pulled SCSI disk and its mount let go of, blkdebug's EIO, QEMU's throttle, real links
 between datacenters, kexec.
+
+`smr-disk-refused` has no VM drill: a VM's disks are QEMU's, so the node reports them as virtual
+and admission takes them at full weight whatever model they name (what QEMU says about rotation
+and TRIM says nothing about the media). The process stack proves the refusal with a disk that names
+a known SMR model (`azctl test chaos --store --processes --only smr-disk-refused`), the unit tests
+of `admit_model` cover every rule, and the first real server shows it at `server confirm`.
