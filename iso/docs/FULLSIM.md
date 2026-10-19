@@ -130,6 +130,18 @@ Poland does (the tiers in zloty, the BLIK page in the popover, the sandbox's tes
 approved on its fake phone). Logs, screenshots and `result.json` stay in
 `local/state/fullsim-drive/<time>/`.
 
+## Thousands of small files
+
+```sh
+local/fullsim-drive.sh --bin ../azul/target/release/AzDrive --pack-files 5000
+```
+
+An encrypted drive packs small files into shared pack objects. The run copies 5,000 small files
+into the drive (half under `keep/`, half under `drop/`) and checks the bucket holds far fewer
+objects than files; the second profile reads them all back, deletes `drop/`, starts again and
+idles through a maintenance round (`--maintain-wait`, 120 s: sparse packs repacked, emptied ones
+retired), then reads `keep/` back once more - byte for byte.
+
 ## A disk dies under an upload
 
 ```sh
