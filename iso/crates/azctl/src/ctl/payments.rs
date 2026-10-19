@@ -746,11 +746,17 @@ fn provider_keys(cfg: &config::CtlConfig, env: &str, provider: &str) -> anyhow::
     let id = provider.trim_start_matches("fake-");
     anyhow::ensure!(REFUNDING.contains(&id), "{provider}: no adapter refunds through it");
     let get = |what: &str| super::secrets::get(cfg, &format!("{env}/token-server.provider_{id}_{what}")).ok().filter(|v| !v.trim().is_empty());
+    secrets_of(env, id, get).map(|s| vec![s])
+}
+
+/// Provider `id`'s settings from the secrets repo's `<env>/token-server` keys, as `get` reads them
+/// (`provider_<id>_<what>`): the ones the token server is given too.
+pub(crate) fn secrets_of(env: &str, id: &str, get: impl Fn(&str) -> Option<String>) -> anyhow::Result<azlin_token::providers::Secrets> {
     let secret_key = get("secret_key").ok_or_else(|| {
         out::err(out::NOT_CONFIGURED, format!("no {env}/token-server.provider_{id}_secret_key in the secrets repo"))
     })?;
     let mode = if env == "live" { azlin_token::providers::Mode::Live } else { azlin_token::providers::Mode::Test };
-    Ok(vec![azlin_token::providers::Secrets {
+    Ok(azlin_token::providers::Secrets {
         id: id.to_string(),
         mode,
         secret_key,
@@ -768,7 +774,7 @@ fn provider_keys(cfg: &config::CtlConfig, env: &str, provider: &str) -> anyhow::
         jws_kid: None,
         notify_key: None,
         notify_fingerprint: None,
-    }])
+    })
 }
 
 /// `payments refund <event>`: refunds the payment of a `paid` event (all of it, or `--amount` in

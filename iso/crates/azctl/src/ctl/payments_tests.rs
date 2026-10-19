@@ -13,6 +13,27 @@ fn a_stripe_or_gocardless_payment_links_to_the_dashboard_of_the_environment_s_mo
     assert_eq!(dashboard_url("live", "gocardless", None, &gc).as_deref(), Some("https://manage.gocardless.com/payments/PM1"));
 }
 
+/// `payments refund` asks the provider with the token server's own settings: an EBANX account
+/// moved to signed requests refunds with the JWS key and its id from the secrets repo, not with
+/// the integration key in the body the account no longer takes.
+#[test]
+fn a_refund_signs_with_the_jws_key_the_token_server_has() {
+    let repo = |what: &str| match what {
+        "secret_key" => Some("integration".to_string()),
+        "webhook_secret" => Some("token-of-16-chars".to_string()),
+        "jws_key" => Some("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----".to_string()),
+        "jws_kid" => Some("kid-1".to_string()),
+        _ => None,
+    };
+    let s = secrets_of("trial", "ebanx", repo).expect("settings");
+    assert_eq!(s.secret_key, "integration");
+    assert_eq!(s.jws_kid.as_deref(), Some("kid-1"));
+    assert!(s.jws_key.as_deref().is_some_and(|k| k.contains("PRIVATE KEY")), "{:?}", s.jws_key);
+    assert!(matches!(s.mode, azlin_token::providers::Mode::Test));
+    let none = secrets_of("live", "ebanx", |_: &str| None::<String>);
+    assert!(none.is_err(), "no secret key, no refund");
+}
+
 #[test]
 fn a_provider_without_a_documented_link_to_one_payment_gets_none_made_up() {
     let objects = vec!["D-4-abc".to_string()];

@@ -1756,6 +1756,28 @@ mod tests {
         }
     }
 
+    /// EBANX takes requests signed with our private key (JWS) in place of the integration key in
+    /// the body: the key and the id EBANX gave its public half are pushed with the token server's
+    /// other provider secrets, and the template names both.
+    #[test]
+    fn the_token_server_gets_ebanx_s_jws_key_and_its_id_as_secrets() {
+        let template = TEMPLATES
+            .iter()
+            .find(|(_, f, _)| *f == "token-server.yaml")
+            .map(|(_, _, t)| *t)
+            .unwrap_or_default();
+        for (key, var) in [
+            ("provider_ebanx_jws_key", "PROVIDER_EBANX_JWS_KEY"),
+            ("provider_ebanx_jws_kid", "PROVIDER_EBANX_JWS_KID"),
+        ] {
+            assert!(
+                TOKEN_SERVER_SECRETS.contains(&(key, var)),
+                "{key} -> {var}: {TOKEN_SERVER_SECRETS:?}"
+            );
+            assert!(template.contains(&format!("{key}:")), "{template}");
+        }
+    }
+
     #[test]
     fn the_token_server_gets_the_acme_account_key_and_the_challenge_zone_token_as_secrets() {
         for (key, var) in [
