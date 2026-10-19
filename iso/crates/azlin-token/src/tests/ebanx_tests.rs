@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::providers::ebanx::{self, Ebanx};
 use crate::providers::{
-    AdapterError, Checkout, Mode, OutcomeKind, Payer, ProviderAdapter, Reversal, Secrets, SessionRequest, Surface,
+    AdapterError, Checkout, Mode, OutcomeKind, Payer, ProviderAdapter, Reversal, Rsa, Secrets, SessionRequest, Surface,
     SurfaceKind, WebhookError,
 };
 use crate::tests::ready;
@@ -57,6 +57,10 @@ impl AcmeHttp for Recorder {
     }
 }
 
+fn header(h: &[(String, String)], name: &str) -> String {
+    h.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).unwrap_or_default()
+}
+
 pub(crate) fn ebanx_keys() -> Secrets {
     Secrets {
         id: "ebanx".into(),
@@ -72,6 +76,10 @@ pub(crate) fn ebanx_keys() -> Secrets {
         trans_key: None,
         timeout_secs: None,
         page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
     }
 }
 
@@ -303,4 +311,40 @@ fn ebanx_charges_no_later_period_by_itself_and_shows_its_page_in_the_browser_onl
     assert!(a.can_show(SurfaceKind::Browser));
     assert!(!a.can_show(SurfaceKind::Page) && !a.can_show(SurfaceKind::Fields));
     assert_eq!(a.routes_of(), Some("ebanx"));
+}
+
+#[test]
+fn with_our_jws_key_a_request_is_signed_rs256_detached_and_carries_no_integration_key() {
+    use std::sync::Arc;
+    let keys = Secrets {
+        jws_key: Some(azlin_proto::b64(crate::tests::rsa_vectors::JWS_KEY)),
+        jws_kid: Some("sandbox-kid".into()),
+        ..ebanx_keys()
+    };
+    /// Keeps the one request's body and headers.
+    #[derive(Default)]
+    struct Kept(std::sync::Mutex<Vec<(String, Vec<(String, String)>)>>);
+    impl AcmeHttp for Kept {
+        fn send<'a>(&'a self, req: HttpRequest<'a>) -> BoxFut<'a, Result<Reply, String>> {
+            let body = String::from_utf8_lossy(req.body.as_deref().unwrap_or_default()).into_owned();
+            self.0.lock().unwrap().push((body, req.headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()));
+            let answer = serde_json::to_vec(&json!({"status": "SUCCESS", "payment": {"hash": "h1", "status": "CO"}})).unwrap();
+            Box::pin(async move { Ok(Reply { status: 200, headers: vec![], body: answer }) })
+        }
+    }
+    let http = Kept::default();
+    let mut a = Ebanx::new("ebanx", ebanx::SANDBOX_API);
+    a.use_rsa(Arc::new(crate::tests::TestRsa));
+    ready(a.fetch(&http, &keys, "5ef6208cc0ae84cee0a3850148e1417a0a2e70495c6b2807", T)).ok();
+    let (body, headers) = http.0.lock().unwrap()[0].clone();
+    assert!(!body.contains("integration_key") && !body.contains("ebanx-integration-key"), "{body}");
+    let jws = header(&headers, "X-JWS-Signature");
+    let (h, sig) = jws.split_once("..").expect("BASE64URL(header)..BASE64URL(signature)");
+    let decoded = String::from_utf8(azlin_proto::b64url_decode(h).unwrap()).unwrap();
+    assert_eq!(decoded, r#"{"alg":"RS256","kid":"sandbox-kid","b64":false,"crit":["b64"]}"#);
+    let want = ready(crate::tests::TestRsa.sign_sha256(crate::tests::rsa_vectors::JWS_KEY, format!("{h}.{body}").as_bytes())).unwrap();
+    assert_eq!(sig, azlin_proto::b64url(&want), "RS256 over the header and the exact body");
+    // a key without its id (or the other way round) is no setting
+    let half = Secrets { jws_kid: None, ..keys };
+    assert!(matches!(ready(a.fetch(&http, &half, "h1", T)), Err(AdapterError::Unsupported(_))));
 }

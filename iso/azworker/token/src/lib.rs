@@ -227,6 +227,48 @@ impl Es256 for WebCryptoKey {
     }
 }
 
+/// RSA in WebCrypto (RSASSA-PKCS1-v1_5): EBANX's JWS signatures (SHA-256, our PKCS#8 key) and the
+/// check of its notifications (SHA-1, its SPKI key). Keys are imported per use, not extractable.
+struct WebCryptoRsa;
+
+impl WebCryptoRsa {
+    async fn import(format: &str, der: &[u8], hash: &str, usage: &str) -> std::result::Result<JsValue, String> {
+        let args = js_sys::Array::new();
+        args.push(&JsValue::from_str(format));
+        args.push(&js_sys::Uint8Array::from(der).into());
+        args.push(&algorithm(&[("name", "RSASSA-PKCS1-v1_5"), ("hash", hash)])?);
+        args.push(&JsValue::FALSE);
+        args.push(&js_sys::Array::of1(&JsValue::from_str(usage)).into());
+        subtle_call("importKey", &args).await
+    }
+}
+
+impl azlin_token::providers::Rsa for WebCryptoRsa {
+    fn sign_sha256<'a>(&'a self, pkcs8_der: &'a [u8], msg: &'a [u8]) -> BoxFut<'a, std::result::Result<Vec<u8>, String>> {
+        Box::pin(async move {
+            let key = Self::import("pkcs8", pkcs8_der, "SHA-256", "sign").await?;
+            let args = js_sys::Array::new();
+            args.push(&algorithm(&[("name", "RSASSA-PKCS1-v1_5")])?);
+            args.push(&key);
+            args.push(&js_sys::Uint8Array::from(msg).into());
+            let sig = subtle_call("sign", &args).await?;
+            Ok(js_sys::Uint8Array::new(&sig).to_vec())
+        })
+    }
+
+    fn verify_sha1<'a>(&'a self, spki_der: &'a [u8], msg: &'a [u8], sig: &'a [u8]) -> BoxFut<'a, std::result::Result<bool, String>> {
+        Box::pin(async move {
+            let key = Self::import("spki", spki_der, "SHA-1", "verify").await?;
+            let args = js_sys::Array::new();
+            args.push(&algorithm(&[("name", "RSASSA-PKCS1-v1_5")])?);
+            args.push(&key);
+            args.push(&js_sys::Uint8Array::from(sig).into());
+            args.push(&js_sys::Uint8Array::from(msg).into());
+            Ok(subtle_call("verify", &args).await?.as_bool().unwrap_or(false))
+        })
+    }
+}
+
 /// The renewal of the nodes' certificates from the Worker's secrets and vars (module docs); none
 /// when it is not configured, said once per isolate when only part of it is.
 fn renewer(env: &Env) -> Option<Renewer> {
@@ -355,7 +397,9 @@ fn providers(env: &Env, cfg: &Config) -> Result<azlin_token::providers::Provider
     let pay_base = var(env, "PAY_BASE_URL")
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| cfg.base_url.clone());
-    azlin_token::providers::Providers::build(keys, dev, &pay_base).map_err(fail)
+    azlin_token::providers::Providers::build(keys, dev, &pay_base)
+        .map(|p| p.with_rsa(std::sync::Arc::new(WebCryptoRsa)))
+        .map_err(fail)
 }
 
 fn now() -> i64 {

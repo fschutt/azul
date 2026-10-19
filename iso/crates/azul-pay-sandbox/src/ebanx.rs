@@ -180,13 +180,36 @@ impl FakeEbanx {
         success(answer)
     }
 
+    /// Whether `jws` (`BASE64URL(header)..BASE64URL(signature)`) signs `body` RS256 under the
+    /// registered key, its header naming that key's id, `b64: false` and `crit: ["b64"]`.
+    fn jws_ok(jws: &str, body: &[u8]) -> bool {
+        let Some((h, sig)) = jws.trim().split_once("..") else {
+            return false;
+        };
+        let header: Value = util::b64url_decode(h).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+        let shape = header["alg"] == "RS256" && header["kid"] == util::EBANX_JWS_KID && header["b64"] == false && header["crit"] == json!(["b64"]);
+        let mut input = format!("{h}.").into_bytes();
+        input.extend_from_slice(body);
+        shape && util::b64url_decode(sig).is_some_and(|s| util::rsa_sha256_ok(util::EBANX_JWS_PUB, &input, &s))
+    }
+
     fn api(&mut self, cx: &mut Cx<'_>, req: &Request<'_>, op: &str) -> Response {
         if req.method != "POST" {
             return Response::not_found();
         }
         let b = req.json();
-        if b.get("integration_key").and_then(Value::as_str) != Some(cx.cfg.ebanx.secret_key.as_str()) {
-            return refused("DA-1", "Invalid integration key");
+        // a merchant authenticates with JWS (RS256 over BASE64URL(header).body, its registered
+        // key) or with the integration key EBANX is retiring
+        match req.header("x-jws-signature") {
+            Some(jws) => {
+                if !Self::jws_ok(jws, req.body) {
+                    return refused("DA-6", "Invalid JWS signature");
+                }
+            }
+            None if b.get("integration_key").and_then(Value::as_str) != Some(cx.cfg.ebanx.secret_key.as_str()) => {
+                return refused("DA-1", "Invalid integration key");
+            }
+            None => {}
         }
         match op {
             "request" => self.request(cx, &b),
@@ -272,8 +295,18 @@ impl FakeProvider for FakeEbanx {
         0
     }
 
-    fn sign(&self, _cfg: &Config, _body: &[u8], _now: i64) -> (&'static str, String) {
-        ("X-Test-Notification", "unsigned: read the payment back through /ws/query".into())
+    /// EBANX's RSA-SHA1 signature of the notification's exact body.
+    fn sign(&self, _cfg: &Config, body: &[u8], _now: i64) -> (&'static str, String) {
+        ("X-Signature-Content", util::rsa_sha1_sign(util::EBANX_NOTIFY_KEY, body).unwrap_or_default())
+    }
+
+    fn signed_headers(&self, cfg: &Config, body: &[u8], now: i64) -> Vec<(String, String)> {
+        let (name, value) = self.sign(cfg, body, now);
+        vec![
+            ("X-Signature-Type".into(), "rsa,sha1".into()),
+            ("X-Signature-Fingerprint".into(), util::EBANX_NOTIFY_FINGERPRINT.into()),
+            (name.into(), value),
+        ]
     }
 
     fn content_type(&self) -> &'static str {
@@ -290,9 +323,13 @@ impl FakeProvider for FakeEbanx {
             .registry()
             .map(|r| r.routes.iter().filter(|x| x.provider == SHAPE.provider && x.faked()).map(|x| x.method.as_str()).collect())
             .unwrap_or_default();
+        // the test keys a backend is configured with: the notifications' public key and our JWS
+        // key with its id (a real merchant makes its key pair and registers the public half)
         json!({"api": format!("{base}{}", Kind::Ebanx.prefix()), "methods": methods, "secret_key": cfg.ebanx.secret_key,
                "webhook_secret": cfg.ebanx.webhook_secret,
-               "notification_url": "the webhook URL with ?token=<webhook_secret>"})
+               "notification_url": "the webhook URL with ?token=<webhook_secret>",
+               "notify_key": cfg.ebanx.notify_key, "notify_fingerprint": cfg.ebanx.notify_fingerprint,
+               "jws_key": cfg.ebanx.jws_key, "jws_kid": cfg.ebanx.jws_kid})
     }
 
     fn summary(&self) -> Value {

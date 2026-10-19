@@ -656,7 +656,11 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, provider: &str, req: &Reques
         .providers
         .get(provider)
         .ok_or_else(|| Response::error(404, "not_found", format!("no webhook for {provider}")))?;
-    let verified = match p.adapter.verify_webhook(req, &p.keys, now) {
+    let checked = match p.adapter.verify_webhook(req, &p.keys, now) {
+        Ok(v) => p.adapter.verify_signature(req, &p.keys).await.map(|()| v),
+        Err(e) => Err(e),
+    };
+    let verified = match checked {
         Ok(v) => v,
         Err(e @ (WebhookError::NotConfigured | WebhookError::BadSignature)) => {
             if e == WebhookError::NotConfigured {

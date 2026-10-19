@@ -129,6 +129,36 @@ pub struct Secrets {
     /// list; `*.domain` takes its subdomains), for a provider whose live hosts only a live account
     /// can confirm: a session's page elsewhere is never handed to the app.
     pub page_hosts: Vec<String>,
+    /// The private key our requests are signed with (EBANX's JWS, `PROVIDER_<ID>_JWS_KEY`: PKCS#8,
+    /// PEM or base64 DER); secret. With [`Secrets::jws_kid`] it replaces the key in the body.
+    pub jws_key: Option<String>,
+    /// The id the provider gave our registered public key (`PROVIDER_<ID>_JWS_KID`).
+    pub jws_kid: Option<String>,
+    /// The provider's public key its notifications are signed with (`PROVIDER_<ID>_NOTIFY_KEY`,
+    /// SPKI PEM or base64 DER) and that key's fingerprint as its headers name it
+    /// (`PROVIDER_<ID>_NOTIFY_FINGERPRINT`); the provider's published one when not set.
+    pub notify_key: Option<String>,
+    pub notify_fingerprint: Option<String>,
+}
+
+/// RSA signatures (RSASSA-PKCS1-v1_5) as the host has them: aws-lc natively, WebCrypto in the
+/// Worker; both constant-time with private keys. EBANX signs its notifications with RSA-SHA1 and
+/// takes requests signed RS256 (JWS); nothing else here needs RSA.
+pub trait Rsa: Shared {
+    /// The signature of `msg` with SHA-256 under the PKCS#8 private key `pkcs8_der`.
+    fn sign_sha256<'a>(&'a self, pkcs8_der: &'a [u8], msg: &'a [u8]) -> BoxFut<'a, Result<Vec<u8>, String>>;
+    /// Whether `sig` is the signature of `msg` with SHA-1 under the SPKI public key `spki_der`.
+    fn verify_sha1<'a>(&'a self, spki_der: &'a [u8], msg: &'a [u8], sig: &'a [u8]) -> BoxFut<'a, Result<bool, String>>;
+}
+
+/// The DER of a key setting: a PEM block (its base64 between the armour lines) or bare base64.
+pub fn key_der(text: &str) -> Option<Vec<u8>> {
+    let inner: String = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("-----"))
+        .collect();
+    azlin_proto::b64_decode(&inner).filter(|d| !d.is_empty())
 }
 
 /// How long a call to a payment provider may take unless its setting says otherwise: their
@@ -229,6 +259,8 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             ),
             None => None,
         };
+        let (jws_key, jws_kid) = (set(&name("JWS_KEY")), set(&name("JWS_KID")));
+        let (notify_key, notify_fingerprint) = (set(&name("NOTIFY_KEY")), set(&name("NOTIFY_FINGERPRINT")));
         let page_hosts = set(&name("PAGE_HOSTS"))
             .map(|v| v.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect())
             .unwrap_or_default();
@@ -246,6 +278,10 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
             trans_key,
             timeout_secs,
             page_hosts,
+            jws_key,
+            jws_kid,
+            notify_key,
+            notify_fingerprint,
         });
     }
     Ok(out)
@@ -1128,6 +1164,13 @@ pub trait ProviderAdapter: Shared {
     ) -> BoxFut<'a, Result<(), AdapterError>>;
     /// The provider's own webhook scheme.
     fn verify_webhook(&self, req: &Request, s: &Secrets, now: i64) -> Result<Verified, WebhookError>;
+    /// The part of a webhook's check that needs the host's crypto (EBANX's RSA signature), after
+    /// [`ProviderAdapter::verify_webhook`]; nothing to check by default.
+    fn verify_signature<'a>(&'a self, _req: &'a Request, _s: &'a Secrets) -> BoxFut<'a, Result<(), WebhookError>> {
+        Box::pin(async { Ok(()) })
+    }
+    /// The host's RSA, for an adapter that signs or checks with it (EBANX); others ignore it.
+    fn use_rsa(&mut self, _rsa: std::sync::Arc<dyn Rsa>) {}
     /// The status a webhook that does not verify is answered with.
     fn refusal_status(&self) -> u16 {
         401
@@ -1237,6 +1280,14 @@ impl Providers {
 
     pub fn get(&self, id: &str) -> Option<&Provider> {
         self.list.iter().find(|p| p.keys.id == id)
+    }
+
+    /// The host's RSA, handed to the adapters that sign or check with it.
+    pub fn with_rsa(mut self, rsa: std::sync::Arc<dyn Rsa>) -> Providers {
+        for p in &mut self.list {
+            p.adapter.use_rsa(rsa.clone());
+        }
+        self
     }
 
     /// Whether `url` is one of `p`'s own payment pages, the only kind handed to the app: a local

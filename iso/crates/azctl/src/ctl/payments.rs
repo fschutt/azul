@@ -764,6 +764,10 @@ fn provider_keys(cfg: &config::CtlConfig, env: &str, provider: &str) -> anyhow::
         trans_key: get("trans_key"),
         timeout_secs: None,
         page_hosts: Vec::new(),
+        jws_key: None,
+        jws_kid: None,
+        notify_key: None,
+        notify_fingerprint: None,
     }])
 }
 
@@ -809,7 +813,8 @@ pub async fn refund(
     }
     let keys = provider_keys(cfg, env, &provider)?;
     let providers = Providers::build(keys, super::dev::is_dev(env), "http://127.0.0.1")
-        .map_err(|e| out::err(out::NOT_CONFIGURED, format!("the payment providers of {env}: {e}")))?;
+        .map_err(|e| out::err(out::NOT_CONFIGURED, format!("the payment providers of {env}: {e}")))?
+        .with_rsa(std::sync::Arc::new(super::acme::NativeRsa));
     let p = providers
         .get(&provider)
         .ok_or_else(|| out::err(out::NOT_CONFIGURED, format!("{env} has no settings for {provider}")))?;
