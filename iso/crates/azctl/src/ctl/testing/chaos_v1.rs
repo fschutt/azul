@@ -3853,10 +3853,11 @@ async fn admission(r: &Run<'_>, suite: &mut Suite) {
                         match r.status().await.disk(&busy) {
                             Some(d) if d.shards > 0 => {}
                             other => {
-                                return Ok(format!(
-                                    "emptied: {}",
-                                    other.map_or("not in the store".to_string(), |d| d.state)
-                                ))
+                                let state = other.map_or_else(
+                                    || "not in the store".to_string(),
+                                    |d| d.state.clone(),
+                                );
+                                return Ok(format!("emptied: {state}"));
                             }
                         }
                         if Instant::now() > deadline {

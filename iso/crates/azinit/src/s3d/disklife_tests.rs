@@ -403,7 +403,11 @@ fn a_disk_s_io_errors_are_the_store_s_failed_reads_not_the_kernel_s_command_erro
     d.dir = dir.path().to_path_buf();
     d.dev = "azlin-no-such-device".into();
     for process in [true, false] {
-        let raw = read_raw(1, "pk", &d, process, Some(7));
+        let reads = ReadStats {
+            io_errors: 7,
+            ..Default::default()
+        };
+        let raw = read_raw(1, "pk", &d, process, Some(reads));
         assert_eq!(raw.io_raw, Some(7), "process mode: {process}");
     }
 }

@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use super::build::out_dir;
 
@@ -278,6 +277,7 @@ pub fn monitor(_sock: &Path, _cmd: &str) -> std::io::Result<()> {
 pub fn monitor(sock: &Path, cmd: &str) -> std::io::Result<()> {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
+    use std::time::Duration;
     let mut s = UnixStream::connect(sock)?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
     s.set_read_timeout(Some(Duration::from_millis(500)))?;
