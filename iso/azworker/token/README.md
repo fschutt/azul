@@ -22,8 +22,8 @@ npx wrangler deploy --env trial
 Besides the secrets, the vars in `wrangler.toml` must be set per environment: `MAP_KEYS` (the operator's map key
 anchors, `azctl map key show`; without them a production Worker sells nothing), `CLUSTER`, `PROVIDERS` and the
 providers' public values ([iso/docs/PAYMENTS-SETUP.md](../../docs/PAYMENTS-SETUP.md)), `BASE_URL`, `ISSUER_YEAR`,
-`CHALLENGE_ZONE`. Nothing has been deployed yet; the provider code is compiled and runs in workerd on the local
-stack (`local/fullsim.sh --worker-token`), against the payment sandbox only.
+`CHALLENGE_ZONE`. Nothing has been deployed yet; the provider code compiles for wasm32, and locally the Worker
+runs in workerd (`local/fullsim.sh --worker-token`) against the payment sandbox only.
 
 `azctl secrets push token-server --env <env>` installs every secret above from `<env>/token-server.yaml`
 (`webhook_secret` is the provider's endpoint secret: `x-provider-signature` is the HMAC-SHA256 of the
