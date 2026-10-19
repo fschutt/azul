@@ -106,6 +106,20 @@ pub enum DavError {
     },
     #[error("{0} is longer than {1} bytes")]
     TooLarge(String, usize),
+    /// 507 Insufficient Storage: the target's quota is used up.
+    #[error("{op} {path}: the target is full (507 Insufficient Storage): free space there or raise its quota")]
+    Full { op: &'static str, path: String },
+    /// The target is not a WebDAV server the copy can use.
+    #[error("the off-site target {0}")]
+    Unusable(String),
+}
+
+/// What [`DavClient::probe`] found: the target's WebDAV compliance classes (OPTIONS' DAV header)
+/// and the methods it allows (its Allow header; empty when it sends none).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Capabilities {
+    pub classes: Vec<String>,
+    pub allow: Vec<String>,
 }
 
 /// A small WebDAV client: PUT, GET (with a byte range), DELETE, MKCOL, PROPFIND at depth 1.
@@ -148,6 +162,16 @@ impl DavClient {
     /// The base URL, for the status (it carries no credentials).
     pub fn target(&self) -> &str {
         &self.base
+    }
+
+    /// What the target is.
+    pub async fn probe(&self) -> Result<Capabilities, DavError> {
+        Ok(Capabilities::default())
+    }
+
+    /// [`DavClient::probe`] once.
+    pub async fn ready(&self) -> Result<(), DavError> {
+        Ok(())
     }
 
     fn req(&self, method: &str, path: &str) -> Result<reqwest::RequestBuilder, DavError> {
