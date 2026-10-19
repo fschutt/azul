@@ -561,7 +561,11 @@ async fn a_substitute_s_shard_goes_home_and_its_copy_is_deleted_after() {
         Some(&c.shards[5][..])
     );
     let held = s.store.peek(sub, vec![skey(&c, 5)]).await.unwrap();
-    assert!(matches!(held[0], Held::Dead { .. }), "the copy is gone");
+    assert_eq!(
+        held[0],
+        Held::Absent,
+        "the copy is gone, and no tombstone says the chunk was deleted"
+    );
 }
 
 #[tokio::test]
