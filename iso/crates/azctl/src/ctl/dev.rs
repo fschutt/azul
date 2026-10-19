@@ -19,6 +19,44 @@ pub const TOKEN_PORT: u16 = 8081;
 pub const LB_PORT: u16 = 9000;
 pub const LB_ADMIN_PORT: u16 = 9090;
 
+/// The port base of the default environment: its control plane's port. Every port of an
+/// environment keeps its distance to the base, so a second environment (its own
+/// `AZLIN_DEV_STATE`) runs next to the first on another base.
+pub const DEFAULT_PORT_BASE: u16 = SQLD_PORT;
+/// The variable naming the port base. `dev up` records the base in the state dir, so later
+/// commands on that state dir find it without the variable.
+pub const PORT_BASE_ENV: &str = "AZLIN_DEV_PORT_BASE";
+const PORT_BASE_FILE: &str = "port-base";
+/// How far the stack's ports reach below and above the base: local/'s iroh relay at 3340 is the
+/// lowest, the fault proxy's listeners from 18001 (with room for a thousand nodes) the highest.
+const PORTS_BELOW_BASE: u16 = DEFAULT_PORT_BASE - 3340;
+const PORTS_ABOVE_BASE: u16 = PROXY_BASE_PORT + 1000 - DEFAULT_PORT_BASE;
+
+/// A port base as given (`AZLIN_DEV_PORT_BASE`, the state dir's record): a number that leaves
+/// every port of the stack between 1024 and 65535.
+pub fn port_base_of(text: &str) -> anyhow::Result<u16> {
+    let _ = (text, PORTS_BELOW_BASE, PORTS_ABOVE_BASE);
+    Ok(DEFAULT_PORT_BASE)
+}
+
+/// `default`, a port of the environment on the default base, on `base`.
+pub fn on_base(base: u16, default: u16) -> u16 {
+    let _ = base;
+    default
+}
+
+/// Records `base` as the port base of the environment in `dir`.
+pub fn record_port_base(dir: &Path, base: u16) -> anyhow::Result<()> {
+    let _ = (dir, base, PORT_BASE_FILE);
+    Ok(())
+}
+
+/// The port base recorded for the environment in `dir`, if any.
+pub fn recorded_port_base(dir: &Path) -> anyhow::Result<Option<u16>> {
+    let _ = dir;
+    Ok(None)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DevJson {
     pub mode: String,
@@ -2172,6 +2210,42 @@ pub fn is_dev(env: &str) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A second environment runs next to the first on another port base: every port keeps its
+    /// distance to the base, the default base keeps the ports every script and doc names, a base
+    /// that would push a port out of range is refused, and the state dir remembers its base.
+    #[test]
+    fn a_port_base_moves_every_port_and_the_default_keeps_them() {
+        let ports = [
+            SQLD_PORT,
+            TOKEN_PORT,
+            LB_PORT,
+            LB_ADMIN_PORT,
+            PROXY_ADMIN_PORT,
+            PROXY_BASE_PORT,
+            9001,
+            9101,
+            17001,
+            8797,
+            8798,
+            super::super::testing::acme_mock::ACME_PORT,
+            azul_pay_sandbox::DEFAULT_PORT,
+        ];
+        for p in ports {
+            assert_eq!(on_base(DEFAULT_PORT_BASE, p), p);
+            assert_eq!(on_base(18080, p), p + 10_000);
+        }
+        assert_eq!(on_base(18080, SQLD_PORT), 18080);
+        assert_eq!(port_base_of(" 18080\n").unwrap(), 18080);
+        assert_eq!(port_base_of("8080").unwrap(), DEFAULT_PORT_BASE);
+        for bad in ["", "x", "80", "5000", "60000", "-1", "18080x"] {
+            assert!(port_base_of(bad).is_err(), "{bad:?} is no port base");
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(recorded_port_base(dir.path()).unwrap(), None);
+        record_port_base(dir.path(), 18080).unwrap();
+        assert_eq!(recorded_port_base(dir.path()).unwrap(), Some(18080));
+    }
 
     /// A node that `test chaos` started is its child: once it exits it stays a zombie until
     /// reaped, and `kill -0` still answers for it. It has stopped all the same.
