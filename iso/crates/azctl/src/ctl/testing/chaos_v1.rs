@@ -2361,8 +2361,19 @@ async fn seed_step(
     count: usize,
     size: usize,
 ) -> Vec<(String, [u8; 32])> {
+    seed_step_in(r, suite, "seed", count, size).await
+}
+
+/// Seeds objects under the scenario's `part/` and records the step.
+async fn seed_step_in(
+    r: &Run<'_>,
+    suite: &mut Suite,
+    part: &str,
+    count: usize,
+    size: usize,
+) -> Vec<(String, [u8; 32])> {
     let started = Instant::now();
-    let prefix = format!("chaos-store/{}/seed/", r.sc.name);
+    let prefix = format!("chaos-store/{}/{part}/", r.sc.name);
     let seeded = r.seed(&prefix, count, size).await;
     let what = format!("write {count} objects of {size} B");
     match seeded {
@@ -2521,7 +2532,11 @@ async fn wrong_parity(r: &Run<'_>, suite: &mut Suite) {
 }
 
 async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
-    let objs = seed_step(r, suite, 24, 4 * 1024 * 1024 + 1).await;
+    // the faults below take the oldest and the newest shard of a disk: the wrong-parity chunk is
+    // written between two halves of the seed, so none of them lands on it and hides the wrong
+    // parity the check is asked to find (the newest shard was the wrong-parity chunk's whenever
+    // the disk held one of its shards)
+    let mut objs = seed_step(r, suite, 12, 4 * 1024 * 1024 + 1).await;
     suite
         .run("a clean store: `azctl check` finds nothing", || async {
             let found = check_findings(r).await?;
@@ -2544,6 +2559,7 @@ async fn check_finds_every_fault(r: &Run<'_>, suite: &mut Suite) {
             }
         })
         .await;
+    objs.extend(seed_step_in(r, suite, "seed-after", 12, 4 * 1024 * 1024 + 1).await);
     suite
         .run(&format!("stop {}", r.node.name), || r.stop())
         .await;
