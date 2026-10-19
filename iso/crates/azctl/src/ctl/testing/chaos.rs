@@ -3112,7 +3112,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     let v: serde_json::Value = cx
                         .target
                         .http
-                        .get(format!("http://127.0.0.1:{}/status", dev::LB_ADMIN_PORT))
+                        .get(format!("http://127.0.0.1:{}/status", dev::lb_admin_port()))
                         .send()
                         .await
                         .map_err(|e| e.to_string())?

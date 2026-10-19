@@ -2143,9 +2143,10 @@ fn copy_tree(from: &Path, to: &Path) -> Result<u64, String> {
 // ---- the off-site target (local/mockdav.py) ------------------------------------------------
 
 /// The admin address of the WebDAV stand-in for the Storage Box: `AZLIN_DEV_DAV_ADMIN`, else
-/// 127.0.0.1:8798 (`local/mockdav.py --admin`).
+/// the dev stack's (`local/mockdav.py --admin`, 127.0.0.1:8798 unshifted).
 fn dav_admin() -> String {
-    std::env::var("AZLIN_DEV_DAV_ADMIN").unwrap_or_else(|_| "127.0.0.1:8798".into())
+    std::env::var("AZLIN_DEV_DAV_ADMIN")
+        .unwrap_or_else(|_| format!("127.0.0.1:{}", dev::dav_ports().1))
 }
 
 /// Sets the WebDAV stand-in's faults: `{"latency_ms": 3000}`, `{"status": 503}`, `{}` to clear.
