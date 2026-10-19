@@ -2378,6 +2378,10 @@ async fn seed_step(
 }
 
 async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
+    // a chunk loses three of its six shards on three given disks one time in eleven: 400 committed
+    // one-chunk objects make sure some of them do (none would one time in 10^16), whatever the
+    // load managed to write on a busy machine
+    let objs = seed_step(r, suite, 400, 1024).await;
     let load = r.cx.load(r.sc.name);
     tokio::time::sleep(r.cx.hold(8)).await;
     // repair is paused, so the three failures overlap as they would within one rebuild
@@ -2425,6 +2429,9 @@ async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
             "the PG engine brings the lost chunks back from the off-site copy",
             || no_lost_groups(r, Duration::from_secs(600)),
         )
+        .await;
+    suite
+        .run("every seeded object reads back", || r.reads_back(&objs))
         .await;
     // three disks at once lose chunks: the scenario pages (chunks-lost) by design, and a read of
     // a lost chunk fails until the copy has given it back (the scenario's own expectation), so
