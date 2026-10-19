@@ -2060,6 +2060,26 @@ async fn stage0(s: &mut Suite, dev: &DevView) {
     check(s, "finance costs", &["finance", "costs"], 0, "EUR").await;
 }
 
+/// Waits up to three minutes until every node serves its own certificate, valid for two weeks
+/// more and its renewal not failing: what `cert retire-shared` checks.
+async fn own_certificates(dev: &DevView) -> Result<String, String> {
+    let ctl = dev::dev_ctl(&dev.dev);
+    let until = std::time::Instant::now() + Duration::from_secs(180);
+    loop {
+        let nodes = super::super::cert::current_nodes(&ctl)
+            .await
+            .map_err(|e| e.to_string())?;
+        let blockers = super::super::cert::retire_blockers(&nodes, azinit::util::now());
+        if blockers.is_empty() {
+            return Ok(format!("{} node(s)", nodes.len()));
+        }
+        if std::time::Instant::now() >= until {
+            return Err(blockers.join("; "));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
 /// TRIAL17: the commands of RUNBOOKS "The first SX65" that run without Let's Encrypt, Turso
 /// Cloud or Hetzner - the plans, the refusals, and a certificate brought along.
 async fn first_server(s: &mut Suite, dev: &DevView) {
@@ -2086,12 +2106,18 @@ async fn first_server(s: &mut Suite, dev: &DevView) {
         "turso_api_token",
     )
     .await;
+    // the token server orders every node its own certificate from the mock CA; once each node
+    // serves one, no block needs the shared certificate
+    s.run("every node serves its own certificate", || async {
+        own_certificates(dev).await
+    })
+    .await;
     check(
         s,
-        "cert status: a block without a certificate is due (exit 1)",
+        "cert status: no block needs the shared certificate while every node serves its own",
         &["cert", "status"],
-        1,
-        "cert issue",
+        0,
+        "every node serves its own",
     )
     .await;
     check(
@@ -2105,10 +2131,7 @@ async fn first_server(s: &mut Suite, dev: &DevView) {
     // a certificate brought along (certbot's, here a self-signed one): sealed for every block
     let dir = std::env::temp_dir().join(format!("azlin-cli-cert-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
-    let names = vec![
-        "*.s3-trial.azlin.io".to_string(),
-        "s3-trial.azlin.io".to_string(),
-    ];
+    let names = super::super::cert::cert_names(super::acme_mock::LOCAL_DOMAIN);
     let made = rcgen::generate_simple_self_signed(names).map(|c| {
         let cert = dir.join("chain.pem");
         let key = dir.join("key.pem");

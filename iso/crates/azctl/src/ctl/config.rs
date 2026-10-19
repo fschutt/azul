@@ -635,6 +635,15 @@ mod tests {
     }
 
     #[test]
+    fn the_local_stack_names_its_blocks_and_nodes_under_its_test_domain() {
+        // where its nodes get their own certificates: no production name in a local log
+        assert_eq!(
+            domain_from(None, None, crate::ctl::dev::DEV_ENV),
+            crate::ctl::testing::acme_mock::LOCAL_DOMAIN
+        );
+    }
+
+    #[test]
     fn the_configured_domain_wins_over_the_default_and_azlin_domain_over_both() {
         assert_eq!(
             domain_from(None, Some("s3.local.test"), "dev"),

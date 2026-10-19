@@ -245,6 +245,9 @@ pub struct CertState {
     pub days_left: Option<i64>,
     /// Two thirds of its life are over (or there is none): `cert renew` issues.
     pub due: bool,
+    /// Every node of the block serves its own certificate for these names: the shared one is not
+    /// needed, and a missing or old one is not due.
+    pub own: bool,
 }
 
 /// The first certificate of a PEM chain, DER.
@@ -253,8 +256,10 @@ fn first_der(pem: &str) -> Option<Vec<u8>> {
     first.ok().map(|c| c.to_vec())
 }
 
-/// The state of every block's certificate at `now` (`rows`: block id -> chain PEM).
-pub fn states(blocks: &[Block], rows: &[(i64, String)], now: i64) -> Vec<CertState> {
+/// The state of every block's certificate at `now` (`rows`: block id -> chain PEM; `own`: the
+/// blocks [`served_by_own`] found).
+pub fn states(blocks: &[Block], rows: &[(i64, String)], own: &[i64], now: i64) -> Vec<CertState> {
+    let _ = own;
     blocks
         .iter()
         .map(|b| {
@@ -270,6 +275,7 @@ pub fn states(blocks: &[Block], rows: &[(i64, String)], now: i64) -> Vec<CertSta
                     not_after: Some(na),
                     days_left: Some((na - now).div_euclid(86_400)),
                     due: acme::renewal_due(nb, na, now),
+                    own: false,
                 },
                 None => CertState {
                     block: b.name.clone(),
@@ -277,6 +283,7 @@ pub fn states(blocks: &[Block], rows: &[(i64, String)], now: i64) -> Vec<CertSta
                     not_after: None,
                     days_left: None,
                     due: true,
+                    own: false,
                 },
             }
         })
@@ -363,7 +370,7 @@ async fn current_domain(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<(i64, Str
 pub async fn domain_states(ctl: &Ctl, domain: &str) -> anyhow::Result<Vec<CertState>> {
     let blocks = ctl.blocks().await?;
     let rows = current_domain(ctl, domain).await?;
-    Ok(states(&blocks, &rows, now()))
+    Ok(states(&blocks, &rows, &[], now()))
 }
 
 /// `cert status`.
@@ -385,6 +392,8 @@ pub struct StatusDoc {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct NodeCertState {
     pub node: String,
+    /// The node's block.
+    pub block_id: i64,
     /// None: the node has no certificate of its own yet (the shared one serves).
     pub not_after: Option<i64>,
     pub days_left: Option<i64>,
@@ -411,6 +420,7 @@ pub fn node_states(
             let order = orders.iter().find(|(id, ..)| *id == n.id);
             NodeCertState {
                 node: n.name.clone(),
+                block_id: n.block_id,
                 not_after,
                 days_left: not_after.map(|na| na.saturating_sub(now).div_euclid(86_400)),
                 phase: order.map(|o| o.1.clone()),
@@ -475,8 +485,20 @@ pub fn retire_blockers(nodes: &[NodeCertState], now: i64) -> Vec<String> {
     out
 }
 
+/// The blocks whose every node serves its own certificate for `domain` at `now` (valid for two
+/// weeks more, its renewal not failing): `own_domains` is what the nodes get certificates in.
+pub fn served_by_own(
+    nodes: &[NodeCertState],
+    own_domains: &[String],
+    domain: &str,
+    now: i64,
+) -> Vec<i64> {
+    let _ = (nodes, own_domains, domain, now);
+    Vec::new()
+}
+
 /// The nodes' own certificates and orders as Turso holds them now.
-async fn current_nodes(ctl: &Ctl) -> anyhow::Result<Vec<NodeCertState>> {
+pub async fn current_nodes(ctl: &Ctl) -> anyhow::Result<Vec<NodeCertState>> {
     let nodes = ctl.nodes(None).await?;
     let missing = |e: &azlin_proto::hrana::HranaError| e.to_string().contains("no such");
     let certs: Vec<(i64, i64)> = match ctl
@@ -574,7 +596,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result
             let rows = current_domain(ctl, &fdomain).await?;
             Some(DomainStatus {
                 names: cert_names(&fdomain),
-                blocks: states(&blocks, &rows, now()),
+                blocks: states(&blocks, &rows, &[], now()),
                 domain: fdomain,
             })
         }
@@ -586,7 +608,7 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result
     Ok(StatusDoc {
         names: cert_names(&domain),
         domain,
-        blocks: states(&blocks, &rows, now()),
+        blocks: states(&blocks, &rows, &[], now()),
         failover,
         schedule,
         nodes: current_nodes(ctl).await?,
@@ -699,7 +721,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
     let domain = cfg.domain(env);
     let names = cert_names(&domain);
     let (blocks, rows) = current(ctl).await?;
-    let st = states(&blocks, &rows, now());
+    let st = states(&blocks, &rows, &[], now());
     let mut due: Vec<String> = st
         .iter()
         .filter(|s| s.due)
@@ -911,7 +933,7 @@ async fn issue_failover(
     };
     let blocks = ctl.blocks().await?;
     let rows = current_domain(ctl, &fdomain).await?;
-    let st = states(&blocks, &rows, now());
+    let st = states(&blocks, &rows, &[], now());
     let due: Vec<String> = st
         .iter()
         .filter(|s| s.due)
@@ -1398,6 +1420,7 @@ mod tests {
             not_after,
             days_left: not_after.map(|_| 50),
             due,
+            own: false,
         }
     }
 
@@ -1444,13 +1467,13 @@ mod tests {
         let pem = p.self_signed(&key).unwrap().pem();
         let day = 86_400;
         let (nb, na) = (1_790_812_800, 1_798_588_800);
-        let early = states(&blocks, &[(1, pem.clone())], nb + 10 * day);
+        let early = states(&blocks, &[(1, pem.clone())], &[], nb + 10 * day);
         assert_eq!(early[0].not_after, Some(na));
         assert_eq!(early[0].not_before, Some(nb));
         assert_eq!(early[0].days_left, Some(80));
         assert!(!early[0].due);
         assert!(early[1].due && early[1].not_after.is_none(), "b2 has none");
-        let late = states(&blocks, &[(1, pem)], nb + 61 * day);
+        let late = states(&blocks, &[(1, pem)], &[], nb + 61 * day);
         assert!(late[0].due, "60 of 90 days are over");
     }
 
@@ -1472,6 +1495,78 @@ mod tests {
             target: None,
             datacenter: None,
         }
+    }
+
+    #[test]
+    fn a_block_whose_nodes_all_serve_their_own_certificate_needs_no_shared_one() {
+        let day = 86_400;
+        let now = 1_790_000_000;
+        let domain = "s3-trial.azlin.io";
+        let domains = vec![domain.to_string()];
+        let (k1, k2, k3) = (BoxKey::generate(), BoxKey::generate(), BoxKey::generate());
+        let blocks = vec![block(1, &k1), block(2, &k2), block(3, &k3)];
+        // b1's two nodes serve their own for two months, n3 of b2 has none yet, b3 has no node
+        let mut nodes = vec![node_row(1, "n1"), node_row(2, "n2"), node_row(3, "n3")];
+        nodes[2].block_id = 2;
+        let certs = vec![(1, now + 60 * day), (2, now + 60 * day)];
+        let own = node_states(&nodes, &certs, &[], now);
+        let served = served_by_own(&own, &domains, domain, now);
+        assert_eq!(served, vec![1]);
+        let st = states(&blocks, &[], &served, now);
+        assert!(
+            st[0].own && !st[0].due,
+            "b1 needs no shared one: {:?}",
+            st[0]
+        );
+        assert!(!st[1].own && st[1].due, "n3 still needs the shared one");
+        assert!(
+            !st[2].own && st[2].due,
+            "a block without nodes shows nothing"
+        );
+        // the nodes have certificates in the domains they get them in, no other
+        assert!(served_by_own(&own, &domains, "azlin-dns-failover.com", now).is_empty());
+        // a node whose own certificate ends within two weeks, or whose renewal fails, needs the
+        // shared one again
+        let ending = node_states(
+            &nodes[..2],
+            &[(1, now + 60 * day), (2, now + 5 * day)],
+            &[],
+            now,
+        );
+        assert!(served_by_own(&ending, &domains, domain, now).is_empty());
+        let failing = node_states(&nodes[..2], &certs, &[(2, "failed".into(), 0, None)], now);
+        assert!(served_by_own(&failing, &domains, domain, now).is_empty());
+        // nor is an old shared certificate of b1 renewed
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut p = rcgen::CertificateParams::new(vec![format!("*.{domain}")]).unwrap();
+        p.not_before = rcgen::date_time_ymd(2026, 10, 1);
+        p.not_after = rcgen::date_time_ymd(2026, 12, 30);
+        let pem = p.self_signed(&key).unwrap().pem();
+        let old = states(&blocks, &[(1, pem)], &served, 1_790_812_800 + 61 * day);
+        assert!(old[0].not_after.is_some() && !old[0].due, "{:?}", old[0]);
+        // the daily renewal does not copy one to it either: after `cert retire-shared` the shared
+        // certificate stays gone
+        let renewal = vec![
+            state("b1", Some(1_799_000_000), false),
+            CertState {
+                own: true,
+                ..state("b2", None, false)
+            },
+            state("b3", None, true),
+        ];
+        assert_eq!(spread_plan(&renewal), Some((0, vec![2])));
+        // `cert status` says why and exits 0
+        let doc = StatusDoc {
+            domain: domain.into(),
+            names: cert_names(domain),
+            blocks: st[..1].to_vec(),
+            failover: None,
+            schedule: None,
+            nodes: own,
+        };
+        assert!(doc.all_fresh());
+        let text = status_text(&doc);
+        assert!(text.contains("every node serves its own"), "{text}");
     }
 
     #[test]

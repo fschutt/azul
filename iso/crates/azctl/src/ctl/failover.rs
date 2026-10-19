@@ -306,6 +306,7 @@ mod tests {
                 not_after: None,
                 days_left: None,
                 due: true,
+                own: false,
             }],
         }
     }
