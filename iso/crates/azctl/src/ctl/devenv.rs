@@ -215,12 +215,14 @@ pub fn up_plan(
     );
     a.steps.push(format!(
         "sqld on 127.0.0.1:{} (the control plane, standing in for Turso)",
-        dev::SQLD_PORT
+        dev::port(dev::SQLD_PORT)
     ));
     a.steps.push(format!(
-        "block b1 ({k}+{m}) with nodes n1 to n{n}: S3 on 127.0.0.1:9001-{}, admin on 9101-{}",
-        9000 + n,
-        9100 + n
+        "block b1 ({k}+{m}) with nodes n1 to n{n}: S3 on 127.0.0.1:{}-{}, admin on {}-{}",
+        dev::port(9001),
+        u32::from(dev::port(9000)) + n,
+        dev::port(9101),
+        u32::from(dev::port(9100)) + n
     ));
     if stage0 {
         a.steps.push(format!(
@@ -232,12 +234,12 @@ pub fn up_plan(
         .push("the test buckets d-devtest and d-devcanary, the ops and release buckets".into());
     a.steps.push(format!(
         "the load balancer on 127.0.0.1:{} (the S3 endpoint)",
-        dev::LB_PORT
+        dev::port(dev::LB_PORT)
     ));
     if !opts.no_token {
         a.steps.push(format!(
             "the token server on 127.0.0.1:{} (development sign-ups, no payment)",
-            dev::TOKEN_PORT
+            dev::port(dev::TOKEN_PORT)
         ));
     }
     a.steps
@@ -960,7 +962,7 @@ pub fn apps_config() -> AppsConfig {
 fn local_token_url() -> String {
     dev::load_dev()
         .map(|d| d.token_url)
-        .unwrap_or_else(|_| format!("http://127.0.0.1:{}", dev::TOKEN_PORT))
+        .unwrap_or_else(|_| format!("http://127.0.0.1:{}", dev::port(dev::TOKEN_PORT)))
 }
 
 fn apps_config_text(a: &AppsConfig) -> String {

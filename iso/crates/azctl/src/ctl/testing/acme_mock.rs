@@ -147,7 +147,7 @@ pub fn mock(
 /// `azctl acme-mock [--listen 127.0.0.1:8785] [--state DIR] [--zone acme.azlin.test]
 /// [--zone-token FILE|VALUE] [--lifetime-secs N]`.
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
-    let mut listen = format!("127.0.0.1:{ACME_PORT}");
+    let mut listen = format!("127.0.0.1:{}", crate::ctl::dev::port(ACME_PORT));
     let mut state: Option<std::path::PathBuf> = None;
     let mut zone = ZONE.to_string();
     let mut token: Option<String> = None;

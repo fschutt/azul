@@ -2997,7 +2997,13 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     if let Some(e) = &cli.env {
         out::set_env(e);
     }
-    match run(cli.cmd, cli.env, cli.yes).await {
+    // a dev port base out of range, or not the running environment's, is refused before a command
+    // talks to a stack on the wrong ports
+    let ran = match dev::check_port_base() {
+        Ok(()) => run(cli.cmd, cli.env, cli.yes).await,
+        Err(e) => Err(e),
+    };
+    match ran {
         Ok(code) => {
             if out::json() && !out::emitted() {
                 out::emit(&json!({ "exit": code }), |_| String::new())?;
