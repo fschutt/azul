@@ -714,7 +714,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     // the nodes' own certificates: the mock CA's root for their [tls] extra_roots (register_node
     // reads it), and their names under a test domain (signed tls_domains), ordered by the token
     // server from the mock
-    super::testing::acme_mock::TestCa::load_or_make(Some(dir.as_path()))?;
+    super::testing::acme_mock::make_root(&dir)?;
     ctl.node_config_set(
         azlin_proto::acme::node::TLS_DOMAINS_KEY,
         super::testing::acme_mock::LOCAL_DOMAIN,
