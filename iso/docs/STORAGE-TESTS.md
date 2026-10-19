@@ -32,7 +32,7 @@ words. Every v1 scenario is a test written before its code: red until its phase 
 | `crates/azctl/src/ctl/vm.rs` | drill disks hang off virtio-scsi as `d<i>` / `sd<i>`, with blkdebug when the drill leaves rules |
 | `crates/azctl/src/ctl/testing/sim_store.rs` | a seed replays to the same trace; stage 0 and three datacenters keep every acknowledged object through their faults |
 | `crates/azctl/src/ctl/testing/soak.rs` | the monkey's menu names the events each fault must leave; the report's text |
-| `local/test_mockdav.py` | the WebDAV stand-in of the off-site target: collections, ranges, auth, the root, faults (`python3 local/test_mockdav.py`) |
+| `local/test_mockdav.py` | the WebDAV stand-in of the off-site target: collections, ranges, auth, the root, faults, and the strict RFC 4918 answers (OPTIONS class 1, no Depth: infinity, 409 for a missing parent, 415 for a MKCOL body) (`python3 local/test_mockdav.py`) |
 
 ## 2. The simulation: `azctl test sim --store`
 
@@ -395,7 +395,7 @@ cargo test -p azinit -- s3d::store                        # the fault layer and 
 cargo test -p azinit -- s3d::ingest                       # incl. the wrong parity shard caught by its hash
 cargo test -p azlin-proto -- alerts                       # the canary rules among the others
 cargo test -p azctl --features dev -- canary sim_store soak vm::tests store_view chaos_v1
-python3 ../local/test_mockdav.py                          # 5 tests OK
+python3 ../local/test_mockdav.py                          # 6 tests OK
 target/debug/azctl test sim --store --stage 0 --seeds 50  # every seed ok, the replay ok
 target/debug/azctl test sim --store --stage 1 --seeds 50  # every seed ok
 target/debug/azctl dev down --wipe                        # so the next command starts stage 0 itself (dev up stage 0)

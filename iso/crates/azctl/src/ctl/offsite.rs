@@ -1,6 +1,7 @@
 //! `azctl offsite`: the one-server stage's off-site copy, through the leader's admin endpoint
 //! (`status`, `repair` of an object's lost chunks from the copy, `restore` of a new server from
-//! the copy), and the operator's own way to the copy for `backup export --offsite`.
+//! the copy), and the operator's own way to the copy for `backup export --offsite`. The copy is
+//! any WebDAV server; the client probes it before it writes.
 
 use std::time::Duration;
 
@@ -29,6 +30,44 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
         user,
         password,
     })
+}
+
+/// Where the Turso exports go in the copy.
+const BACKUPS: &str = "backups/";
+
+/// `backup export --offsite`: the export into the copy's `backups/` (after the probe: the target
+/// is a WebDAV server, its base made), then the environment's exports older than its days out of
+/// it, the newest always kept. The export's URL and the names deleted.
+pub async fn upload_export(
+    cfg: &CtlConfig,
+    env: &str,
+    to: Option<String>,
+    name: &str,
+    bytes: Vec<u8>,
+    now: i64,
+) -> anyhow::Result<(String, Vec<String>)> {
+    use azinit::s3d::offsite::{shown_url, DavClient};
+    let target = target(cfg, env, to)?;
+    let dav = DavClient::new(&target, reqwest::Client::new()).map_err(|e| anyhow::anyhow!(e))?;
+    let shown = shown_url(dav.target());
+    dav.ready()
+        .await
+        .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let at = format!("{BACKUPS}{name}");
+    dav.put_bytes(&at, bytes::Bytes::from(bytes))
+        .await
+        .map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
+    let names = dav
+        .list(BACKUPS)
+        .await
+        .map_err(|e| anyhow::anyhow!("{BACKUPS}: {e}"))?;
+    let gone = super::backup::expired(env, &names, now, cfg.backup_keep_days(env));
+    for n in &gone {
+        dav.delete(&format!("{BACKUPS}{n}"))
+            .await
+            .map_err(|e| anyhow::anyhow!("{BACKUPS}{n}: {e}"))?;
+    }
+    Ok((format!("{shown}{at}"), gone))
 }
 
 /// `offsite status --node N`: the copier's state on that node.

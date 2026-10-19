@@ -2142,7 +2142,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<u64, String> {
 
 // ---- the off-site target (local/mockdav.py) ------------------------------------------------
 
-/// The admin address of the WebDAV stand-in for the Storage Box: `AZLIN_DEV_DAV_ADMIN`, else
+/// The admin address of the WebDAV stand-in for the off-site target: `AZLIN_DEV_DAV_ADMIN`, else
 /// the dev stack's (`local/mockdav.py --admin`, 127.0.0.1:8798 unshifted).
 fn dav_admin() -> String {
     std::env::var("AZLIN_DEV_DAV_ADMIN")
@@ -4397,6 +4397,24 @@ async fn offsite_target(r: &Run<'_>, suite: &mut Suite) {
             wait_lag(r, |lag| lag > 20, Duration::from_secs(300))
         })
         .await;
+    if r.sc.name == "offsite-target-full" {
+        // a full target is named so, not left to look like a network fault
+        suite
+            .run("the copier's error names the target full", || async {
+                let err = r
+                    .status()
+                    .await
+                    .offsite
+                    .and_then(|o| o.last_error)
+                    .unwrap_or_default();
+                if err.contains("full") {
+                    Ok(err)
+                } else {
+                    Err(format!("its last error: {err:?}"))
+                }
+            })
+            .await;
+    }
     worst_moment(r, suite).await;
     suite
         .run("the target is healthy again", || dav_fault(json!({})))

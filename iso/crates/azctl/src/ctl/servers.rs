@@ -168,6 +168,12 @@ pub fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
         spec.out_dir.display(),
         spec.cluster
     ));
+    if let Some(url) = spec.offsite.as_ref().and_then(|o| o.url.as_deref()) {
+        s.push(format!(
+            "write [offsite] into node.toml: the one-server stage copies to {} ({env}/offsite.* of the secrets repo)",
+            azinit::s3d::offsite::shown_url(url)
+        ));
+    }
     if spec.ipmi_user.is_some() || spec.ipmi_password.is_some() {
         s.push(format!(
             "store the IPMI login in the secrets repo ({env}/ipmi.{}_user, _password)",
@@ -283,6 +289,9 @@ pub async fn add(
     progress.next(format!("azctl server add --name {} ... again is refused; finish by hand: node.toml, secrets, draft", spec.name));
     toml.map.keys = vec![map_key.anchor()];
     toml.map.cluster = spec.cluster.clone();
+    if let Some(o) = &spec.offsite {
+        toml.offsite = o.clone();
+    }
     std::fs::create_dir_all(&spec.out_dir)?;
     let toml_path = spec.out_dir.join("node.toml");
     write_private(&toml_path, toml.to_toml().as_bytes())?;

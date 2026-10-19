@@ -309,14 +309,18 @@ impl CtlConfig {
 
     /// The days the off-site copy keeps `env`'s older exports.
     pub fn backup_keep_days(&self, env: &str) -> u32 {
-        let _ = env;
-        0
+        self.env_config(env)
+            .backup_keep_days
+            .unwrap_or(DEFAULT_BACKUP_KEEP_DAYS)
     }
 
     /// When `env`'s daily export runs (hour, minute).
     pub fn backup_at(&self, env: &str) -> (u8, u8) {
-        let _ = env;
-        (0, 0)
+        self.env_config(env)
+            .backup_at
+            .as_deref()
+            .and_then(hour_minute)
+            .unwrap_or(DEFAULT_BACKUP_AT)
     }
 
     /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`,
@@ -348,6 +352,21 @@ impl CtlConfig {
                     "admin_from" => e.admin_from = list(value),
                     "dns" => e.dns = list(value),
                     "ntp" => e.ntp = list(value),
+                    "backup_keep_days" => {
+                        e.backup_keep_days = match value.trim().parse::<u32>() {
+                            Ok(n) if n >= 1 => Some(n),
+                            _ => anyhow::bail!(
+                                "envs.{env}.backup_keep_days is a number of days, 1 or more, not {value:?}"
+                            ),
+                        }
+                    }
+                    "backup_at" => {
+                        anyhow::ensure!(
+                            hour_minute(value).is_some(),
+                            "envs.{env}.backup_at is a time of day as HH:MM, not {value:?}"
+                        );
+                        e.backup_at = some(value.trim());
+                    }
                     "node_firewall" => {
                         e.node_firewall = match value.trim() {
                             "true" | "on" | "yes" | "1" => true,
@@ -364,6 +383,16 @@ impl CtlConfig {
         }
         Ok(())
     }
+}
+
+/// `HH:MM` as (hour, minute); none for anything else.
+pub fn hour_minute(v: &str) -> Option<(u8, u8)> {
+    let (h, m) = v.trim().split_once(':')?;
+    if h.len() != 2 || m.len() != 2 {
+        return None;
+    }
+    let (h, m): (u8, u8) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
 }
 
 fn some(v: &str) -> Option<String> {

@@ -934,9 +934,13 @@ restore's totals (a `failed` entry is a finding, exit 1).
 ```
 
 A table whose reloaded rows do not give the digest recorded at the export is a finding (exit 1).
-`backup export [--out F] [--offsite]` answers `{"file":"turso-live-2026-10-15.azlb","tables":61,"rows":5120,
-"bytes":402113,"offsite":"https://.../backups/turso-live-2026-10-15.azlb"}`; `backup restore --from F
---into-env E [--force]` answers `{"into_env":"drill","rows":5120,"tables":61}`.
+`backup export [--out F | --dir D] [--offsite]` answers `{"file":"turso-live-2026-10-15.azlb","tables":61,
+"rows":5120,"bytes":402113,"offsite":"https://.../backups/turso-live-2026-10-15.azlb","pruned":[],
+"pruned_offsite":["turso-live-2026-09-14.azlb"]}` (`pruned`: the exports older than
+`envs.<env>.backup_keep_days` deleted from `--dir`, `pruned_offsite` from the copy; the newest always
+stays); `backup schedule [--dry-run]` is a plan (`details.files`, `details.load`, `details.at`,
+`details.keep_days`); `backup restore --from F --into-env E [--force]` answers
+`{"into_env":"drill","rows":5120,"tables":61}`.
 
 ### `node-config` (no arguments)
 

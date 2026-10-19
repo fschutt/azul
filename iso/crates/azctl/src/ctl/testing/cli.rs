@@ -2032,6 +2032,27 @@ async fn stage0(s: &mut Suite, dev: &DevView) {
     )
     .await;
     let _ = std::fs::remove_file(&out);
+    // off site: the stand-in answers as strictly as RFC 4918 lets a server, and the base is made
+    let dir = std::env::temp_dir().join(format!("azlin-cli-backups-{}", std::process::id()));
+    let folder = dir.display().to_string();
+    let dav = format!("http://127.0.0.1:{}/cli-backups/", dev::dav_ports().0);
+    check(
+        s,
+        "backup export --offsite --dir: the target probed, the export copied",
+        &[
+            "backup",
+            "export",
+            "--offsite",
+            "--to",
+            &dav,
+            "--dir",
+            &folder,
+        ],
+        0,
+        "copied to",
+    )
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
     check(s, "prices show", &["prices", "show"], 0, "capacity").await;
     check(
         s,

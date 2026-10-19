@@ -176,7 +176,9 @@ item 7 are still open.
      (`turso auth api-tokens mint`): node tokens are minted with it, never from the local seed.
    - Cloudflare: the zone of `azlin.io`, a token with DNS edit; for TLS a delegated challenge zone and
      a token that may write only that zone (step 7).
-   - The off-site target: a WebDAV account at another provider than the server's (monetization5 §9.3).
+   - The off-site target: a WebDAV account at another provider than the server's (monetization5 §9.3);
+     any server that speaks WebDAV class 1 will do ([OFFSITE.md](OFFSITE.md) says what it needs and how
+     to try one).
 
    ```sh
    azctl init --env trial          # Turso URL (`turso db show azlin-trial`), the ctl token
@@ -197,8 +199,9 @@ item 7 are still open.
    `--dry-run`. It writes `node.toml` (with the map key's anchor) and `boot.txt` into
    `<config>/trial/servers/s1/`, keeps the IPMI login in the secrets repo, seals the provider details and the
    costs (for the books), and adds the server to the map draft.
-4. **The off-site copy:** fill `[offsite]` in that `node.toml` (`url`, `user`, `password`; the password
-   lives only there, never in Turso).
+4. **The off-site copy:** add `--offsite` to `server add` and it writes `[offsite]` into that `node.toml`
+   from the secrets repo's `trial/offsite.*` (`url`, `user`, `password`; the password lives there and in
+   node.toml, never in Turso). Without it, fill `[offsite]` by hand.
 5. **Boot it** as `boot.txt` says: node.toml onto a small FAT volume labelled `AZLINESP`, the ISO and that
    volume as the iDRAC's virtual media, boot once from the virtual CD. Within minutes `azctl server status
    s1` shows the hardware report and the configuration check (HBA mode, CMR disks, the SSD, 10 Gbit/s,
@@ -270,10 +273,14 @@ minutes behind; `offsite-lag` pages when it falls behind.
 
 ```sh
 azctl offsite status --node n1
-azctl backup export --offsite               # every Turso table, encrypted to the secrets repo's recipients; run it daily
+azctl backup export --offsite               # every Turso table, encrypted to the secrets repo's recipients
+azctl backup schedule                       # the same every day at envs.<env>.backup_at (03:30), into <config>/backups/<env>
 azctl backup drill --from <file>            # restores into a scratch database and compares
 azctl offsite repair --node n1 --bucket <b> --key <k>   # an object whose chunks no longer read, from the copy
 ```
+
+Each export older than `envs.<env>.backup_keep_days` (30 by default) leaves the copy and the
+schedule's folder when the next one is made; the newest always stays.
 
 ## Losing the server
 

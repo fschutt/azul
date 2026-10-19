@@ -572,7 +572,7 @@ pub static RULES: [Rule; 42] = [
         subject: SubjectKind::Node,
         title: "node {node} (block {block}): the off-site copy is more than an hour behind",
         cleared: "",
-        todo: "A disaster now would lose more than the last hour of writes. `azctl offsite status --node {node}` shows the lag and the last error (the Storage Box unreachable, full, or its password changed).",
+        todo: "A disaster now would lose more than the last hour of writes. `azctl offsite status --node {node}` shows the lag and the last error (the WebDAV target unreachable, full, or its password changed).",
         when: "the node reported the off-site copy more than an hour behind in the last 24 hours",
         dedup_secs: 6 * HOUR,
         clear_secs: 0,

@@ -761,7 +761,7 @@ async fn a_copy_that_breaks_off_never_takes_the_place_of_a_whole_one() {
 }
 
 /// A round with nothing new writes nothing to the target: the copier can look often (its lag
-/// is the window a disaster loses) without a request to the Storage Box every few seconds.
+/// is the window a disaster loses) without a request to the target every few seconds.
 #[tokio::test]
 async fn a_round_with_nothing_new_writes_nothing_to_the_target() {
     let (url, dav) = dav_server().await;
@@ -907,12 +907,15 @@ async fn a_collection_removed_behind_the_clients_back_is_made_again() {
     c.put_bytes("objects/ab/2.obj", Bytes::from_static(b"2"))
         .await
         .unwrap();
-    remove_tree(&mut dav.lock().unwrap(), "/copy/");
+    // the base itself: the round that meets the conflict fails, the next one makes it again
     let src = Mem::new();
     src.put("a", b"one", 100);
     let mut st = CopyState::default();
-    assert!(round(&src, &c, &mut st, 200).await.is_err());
-    round(&src, &c, &mut st, 300).await.unwrap();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    remove_tree(&mut dav.lock().unwrap(), "/copy/");
+    src.put("b", b"two", 300);
+    assert!(round(&src, &c, &mut st, 400).await.is_err());
+    round(&src, &c, &mut st, 500).await.unwrap();
     assert!(dav.lock().unwrap().files.contains_key("/copy/cursor.json"));
 }
 
