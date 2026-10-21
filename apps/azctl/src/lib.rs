@@ -668,6 +668,10 @@ pub enum Act {
     DisksOf(String),
     /// A DataTable's context menu: `what` on the row the cursor is on.
     TableRow { table: &'static str, what: RowAct },
+    /// Keys & secrets: the repository typed becomes azctl's secrets repo.
+    SetSecretsRepo,
+    /// Keys & secrets: a local secrets repo, planned.
+    PlanSecretsInit,
     /// A disk box's window: the node's disks read.
     DiskStatusOf(String),
     /// A disk box's window: the node's rebalance planned.
@@ -1744,6 +1748,21 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanAdminRotate(node) => plan(app, s, info, actions::node_admin_rotate(&node)),
         Act::PlanAdminRotateAll => plan(app, s, info, Ok(actions::node_admin_rotate_all())),
         Act::PlanAnchorAll => plan(app, s, info, Ok(actions::secrets_anchor_all())),
+        Act::PlanSecretsInit => plan(app, s, info, Ok(actions::secrets_init_local())),
+        Act::SetSecretsRepo => {
+            let repo = s.forms.get(Field::SecretsRepo).trim().to_string();
+            if repo.is_empty() {
+                s.say(t("azctl-notice-repo-empty"));
+            } else {
+                submit_on(app, s, info, actions::config_set("secrets.repo", &repo), "config set", Page::Keys);
+                // the secrets and the configuration are read again with the repo just set
+                for key in ["secrets-status", "secrets-list", "config"] {
+                    if let Some(sl) = s.slots.get_mut(key) {
+                        sl.fetched_at = None;
+                    }
+                }
+            }
+        }
         Act::PlanIssuerKeys => {
             let year = s.forms.get(Field::IssuerYear).to_string();
             plan(app, s, info, actions::issuer_keys(&year));

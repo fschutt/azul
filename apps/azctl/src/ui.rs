@@ -67,8 +67,8 @@ extern "C" fn on_tip_leave(_data: RefAny, mut info: CallbackInfo) -> Update {
 /// `anchor` with a tooltip in the words of `key`: the OS tooltip window on hover, nothing in
 /// the page.
 #[must_use]
-pub fn tip(anchor: Dom, key: &str) -> Dom {
-    let words = RefAny::new(TipText(t(key)));
+pub fn tip_words(anchor: Dom, words: String) -> Dom {
+    let words = RefAny::new(TipText(words));
     div(look::TIP_WRAP)
         .with_child(anchor)
         .with_callback(
@@ -77,6 +77,12 @@ pub fn tip(anchor: Dom, key: &str) -> Dom {
             on_tip_enter,
         )
         .with_callback(EventFilter::Hover(HoverEventFilter::MouseLeave), words, on_tip_leave)
+}
+
+/// A tooltip (`key`: a key of the resources) on `anchor`.
+#[must_use]
+pub fn tip(anchor: Dom, key: &str) -> Dom {
+    tip_words(anchor, t(key))
 }
 
 /// An (i) icon whose tooltip explains the thing it stands by, in the words of `key`.
@@ -697,7 +703,14 @@ pub fn error_banner(what: &str, f: &Failure) -> Dom {
         look::BANNER_TITLE,
     )];
     if f.kind != "no_environment" {
-        lines.push(para(f.message.clone(), "overflow-wrap: anywhere;"));
+        // the commands azctl quotes stay out of the line: the page offers the action
+        let plain = crate::model::plain_message(&f.message);
+        let line = para(plain.clone(), "overflow-wrap: anywhere;");
+        lines.push(if plain == f.message {
+            line
+        } else {
+            tip_words(line, f.message.clone())
+        });
     }
     // a run that stopped halfway: what it had changed, and what finishes it
     if !f.completed.is_empty() {

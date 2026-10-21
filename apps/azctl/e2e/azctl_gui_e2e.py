@@ -772,6 +772,19 @@ def fake_body(args, logs, out):
         sub(app, "keys", "repo", "Secrets repo")
         must_show(app, "Not set up", "no secrets repo")
         app.screenshot(os.path.join(out, "08b-keys-repo.png"))
+        # the set-up: the repository typed and used (azctl's configuration), a local one planned
+        app.text_input(P + "secrets-repo", "/Users/me/azlin-secrets")
+        app.click(selector=P + "secrets-repo-use")
+        app.until("the repository set",
+                  lambda: called(fake_log, "config", "set", "secrets.repo", "/Users/me/azlin-secrets"))
+        app.click(selector=P + "secrets-repo-init")
+        window = plan_window(app, "secrets init")
+        app.screenshot(os.path.join(out, "08c-plan-secrets-init.png"))
+        app.click_exact("Cancel", window=window)
+        app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "secrets init")
+        if called(fake_log, "secrets", "init", "--yes"):
+            raise Failure("Cancel still ran `secrets init --yes`")
+        app.log("secrets repo: set from the form, a local repo planned and cancelled")
 
         # ---- 4. a paid action: plan, Cancel runs nothing, Confirm runs it ----
         page(app, "capacity", "LOADED capacity")

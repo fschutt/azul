@@ -218,6 +218,7 @@ fn every_action_has_its_command_path() {
         (ActionKind::AuthorityRespond, "authority respond"),
         (ActionKind::NodeAdminRotate, "secrets rotate"),
         (ActionKind::SecretsAnchor, "secrets anchor"),
+        (ActionKind::SecretsInit, "secrets init"),
         (ActionKind::FinanceFiled, "finance filed"),
         (ActionKind::FinancePost, "finance post"),
         (ActionKind::FinanceYearend, "finance yearend"),

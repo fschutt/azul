@@ -66,6 +66,7 @@ ACTIONS = [
     (("node", "provision"), "node-provision"),
     (("overflow", "up"), "overflow-up"),
     (("secrets", "rotate"), "secrets-rotate"),
+    (("secrets", "init"), "secrets-init"),
     (("secrets", "issuer-keys"), "issuer-keys"),
     (("reports", "decide"), "reports-decide"),
     (("revoke",), "revoke"),

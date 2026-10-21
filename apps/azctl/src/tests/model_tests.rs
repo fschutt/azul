@@ -746,3 +746,16 @@ fn a_drive_s_ban_shows_and_its_actions_plan_first() {
     let plan = fixture!("drives-delete-objects-plan.json");
     assert!(!plan.contains(".mkv") && !plan.contains("name"), "no file names: the operator never sees them");
 }
+
+#[test]
+fn a_message_quoting_commands_keeps_its_words_and_loses_the_commands() {
+    assert_eq!(
+        plain_message(
+            "no secrets repo: `azctl config set secrets.repo <git-url|path>` or `azctl secrets init --local`"
+        ),
+        "no secrets repo"
+    );
+    assert_eq!(plain_message("the key is missing (run `azctl keys make`)"), "the key is missing");
+    assert_eq!(plain_message("`azctl` is too old"), "azctl is too old", "no words before: the backticks go");
+    assert_eq!(plain_message("connection refused"), "connection refused");
+}

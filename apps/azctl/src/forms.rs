@@ -193,6 +193,8 @@ pub enum Field {
     CostLife,
     /// `--vat`: reverse-charge, domestic-19, domestic-7 or none.
     CostVat,
+    /// The secrets repo to use (Keys & secrets): a git URL or a path.
+    SecretsRepo,
 }
 
 /// Every on / off choice of the pages.

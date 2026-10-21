@@ -336,3 +336,7 @@ pub const HALFWAY: &str = "halfway";
 pub const DISKS_FILTER: &str = "disks-filter";
 pub const DISKS_VIEW: &str = "disks-view";
 pub const DISK_BOXES: &str = "disk-boxes";
+pub const SECRETS_REPO: &str = "secrets-repo";
+pub const SECRETS_REPO_USE: &str = "secrets-repo-use";
+pub const SECRETS_REPO_INIT: &str = "secrets-repo-init";
+pub const SECRETS_REPO_GO: &str = "secrets-repo-go";

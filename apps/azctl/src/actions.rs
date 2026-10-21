@@ -89,6 +89,8 @@ pub enum ActionKind {
     DiskBurninAbort,
     /// `disk compact <id>`: the disk out of service while its volumes are rewritten, then back.
     DiskCompact,
+    /// `secrets init --local`: a secrets repo on this computer.
+    SecretsInit,
 }
 
 impl ActionKind {
@@ -145,6 +147,7 @@ impl ActionKind {
             ActionKind::DiskBurnin => "disk burnin",
             ActionKind::DiskBurninAbort => "disk burnin-abort",
             ActionKind::DiskCompact => "disk compact",
+            ActionKind::SecretsInit => "secrets init",
         }
     }
 
@@ -843,6 +846,19 @@ pub fn secrets_anchor(node: &str) -> Result<ActionRequest, String> {
 #[must_use]
 pub fn secrets_anchor_all() -> ActionRequest {
     ActionRequest::new(ActionKind::SecretsAnchor, words(&["secrets", "anchor", "--all"]))
+}
+
+/// `secrets init --local`: a new, empty secrets repo on this computer (planned, then confirmed).
+#[must_use]
+pub fn secrets_init_local() -> ActionRequest {
+    ActionRequest::new(ActionKind::SecretsInit, words(&["secrets", "init", "--local"]))
+}
+
+/// `config set <key> <value>`: a setting of azctl's own configuration. No confirm: it deletes
+/// nothing, and the setting shows on Settings.
+#[must_use]
+pub fn config_set(key: &str, value: &str) -> Vec<String> {
+    words(&["config", "set", key, value])
 }
 
 /// `dev down --wipe`: Teardown with "wipe data" (planned, then confirmed).

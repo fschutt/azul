@@ -2066,8 +2066,64 @@ fn keys(s: &AzCtl, app: &RefAny) -> Dom {
     col
 }
 
-/// The secrets repo: its files per environment.
+/// No secrets repo yet: the repository to use, or a local one made on this computer.
+fn repo_setup(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    col.add_child(ui::card_help(
+        "azctl-keys-repo-setup",
+        "azctl-keys-repo-setup-tip",
+        vec![badge(tr("azctl-err-not-configured"), Tone::Warn)],
+        vcol(
+            "min-width: 0px;",
+            vec![
+                form_row(vec![
+                    field(
+                        "azctl-keys-repo-field",
+                        Field::SecretsRepo,
+                        s,
+                        app,
+                        ids::SECRETS_REPO,
+                        "git@host:azlin-secrets.git",
+                        340.0,
+                    ),
+                    ui::tip(
+                        primary("azctl-keys-repo-use", ids::SECRETS_REPO_USE, app, Act::SetSecretsRepo),
+                        "azctl-keys-repo-use-tip",
+                    ),
+                ]),
+                hrow(
+                    "gap: 8px; align-items: center; padding-top: 6px;",
+                    vec![
+                        quiet(tr("azctl-keys-repo-or")),
+                        ui::tip(
+                            button(
+                                "azctl-keys-repo-create-local",
+                                ids::SECRETS_REPO_INIT,
+                                app,
+                                Act::PlanSecretsInit,
+                            ),
+                            "azctl-keys-repo-create-local-tip",
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ));
+}
+
+/// The secrets repo: its files per environment; the set-up when there is none.
 fn secrets_repo(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let not_set_up = s
+        .slots
+        .get("secrets-list")
+        .and_then(|sl| sl.error.as_ref())
+        .is_some_and(|f| f.kind == "not_configured")
+        || matches!(
+            s.doc("secrets-status").map(|d| &d.body),
+            Some(Body::SecretsStatus(st)) if st.repo.is_none()
+        );
+    if not_set_up {
+        repo_setup(col, s, app);
+    }
     let mut repo = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::REPO_FILES));
     match slot(s, "secrets-list", "azctl-keys-repo-slot", &mut repo).map(|d| &d.body) {
         Some(Body::SecretsList(l)) => {
@@ -2381,8 +2437,14 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
             app,
         ),
     ));
-    if let Some(e) = &st.repo_error {
-        col.add_child(quiet(t_args("azctl-keys-repo-error", &[("error", Arg::from(e))])));
+    if st.repo.is_none() {
+        col.add_child(hrow(
+            "gap: 8px; align-items: center; padding-top: 4px;",
+            vec![
+                badge(tr("azctl-keys-repo-not-set-up"), Tone::Warn),
+                button("azctl-keys-repo-set-up", ids::SECRETS_REPO_GO, app, Act::Section(Page::Keys, 1)),
+            ],
+        ));
     }
 }
 
