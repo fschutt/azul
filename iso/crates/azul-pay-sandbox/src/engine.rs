@@ -451,15 +451,28 @@ impl Core {
         let digits = |k: &str, max: usize| {
             v.get(k)
                 .and_then(Value::as_str)
-                .filter(|t| !t.is_empty() && t.len() <= max && t.bytes().all(|b| b.is_ascii_digit()))
+                .filter(|t| {
+                    !t.is_empty() && t.len() <= max && t.bytes().all(|b| b.is_ascii_digit())
+                })
                 .map(str::to_string)
         };
-        match (digits("card_number", 19), digits("exp", 4), digits("cvc", 4)) {
+        match (
+            digits("card_number", 19),
+            digits("exp", 4),
+            digits("cvc", 4),
+        ) {
             (Some(card_number), Some(exp), Some(cvc)) if exp.len() == 4 => {
-                self.switches.fill_next = Some(Fill { card_number, exp, cvc });
+                self.switches.fill_next = Some(Fill {
+                    card_number,
+                    exp,
+                    cvc,
+                });
                 Response::json(200, json!({"switches": self.switches_json()}))
             }
-            _ => Response::json(400, json!({"error": "bad_fill", "message": "card_number, exp (MMYY) and cvc: digits only"})),
+            _ => Response::json(
+                400,
+                json!({"error": "bad_fill", "message": "card_number, exp (MMYY) and cvc: digits only"}),
+            ),
         }
     }
 
