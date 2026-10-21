@@ -38,6 +38,11 @@ ignore = [
     { id = "RUSTSEC-2026-0347", reason = "buffered data sent to the outer server after an ECH rejection. Nothing here enables EchMode::Enable. Fixed in 0.23.46 (cooldown to 2026-10-28)." },
     { id = "RUSTSEC-2026-0348", reason = "brotli certificate decompression allocates before authentication. Only with rustls' non-default brotli feature, which this tree does not enable. Fixed in 0.23.46 (cooldown to 2026-10-28)." },
     { id = "RUSTSEC-2026-0349", reason = "an unauthenticated ServerHello downgrades a later hybrid key exchange. Needs a hybrid group to lose; the pinned aws-lc-rs provider offers X25519MLKEM768, so REVIEW THIS ONE at the bump rather than assuming it is moot. Fixed in 0.23.46 (cooldown to 2026-10-28)." },
+    # Unmaintained, no vulnerability and no fixed release. Each is reviewed at the weekly run; the
+    # way out is named.
+    { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained (archived). Only azctl, through age -> i18n-embed-fl -> i18n-config, which reads age's own embedded i18n.toml at build time; no input of ours is parsed by it. Goes when age moves off i18n-embed-fl." },
+    { id = "RUSTSEC-2024-0384", reason = "instant unmaintained. Pulled by parking_lot 0.11: azctl through age -> i18n-embed, azinit only as a dev-dependency (reed-solomon-erasure, the EC test's independent witness). On native targets instant is std::time::Instant. Goes with parking_lot 0.12 upstream." },
+    { id = "RUSTSEC-2024-0436", reason = "paste unmaintained (archived): a proc-macro used at compile time by netlink-packet-core (netdev, netwatch; the iroh feature's network monitor). Runs no code in the image beyond its expansion. Goes when netlink-packet-core moves to pastey." },
 
     # rsa 0.9.10 (via jsonwebtoken) and 0.10.0-rc.18 (via blind-rsa-signatures). No fixed release
     # exists for either. The two paths are NOT equivalent and the second is the one to watch:
@@ -83,6 +88,10 @@ exceptions = []
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# The workspace's own crates depend on each other by path with no version (they are never
+# published: `publish = false` in the workspace). A path is pinned by the commit; the wildcard
+# rule is about registry versions, which stay denied.
+allow-wildcard-paths = true
 highlight = "all"
 allow = []
 deny = [
