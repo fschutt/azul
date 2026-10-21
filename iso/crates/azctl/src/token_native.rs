@@ -430,7 +430,9 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(5)).await;
-            svc_bg.tick(azinit::util::now()).await;
+            svc_bg
+                .tick(azinit::util::now(), &azlin_token::SchedulerToken::scheduler())
+                .await;
         }
     });
     loop {

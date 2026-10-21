@@ -136,6 +136,20 @@ impl Response {
     pub fn error(status: u16, code: &str, message: impl Into<String>) -> Response {
         Response::json(status, json!({"error": code, "message": message.into()}))
     }
+    /// An answer of the contract (azlin-contract's types) as its JSON.
+    pub fn answer<T: Serialize>(status: u16, answer: &T) -> Response {
+        match serde_json::to_value(answer) {
+            Ok(v) => Response::json(status, v),
+            Err(e) => Response::error(500, "internal", e.to_string()),
+        }
+    }
+    /// An order refused as the contract words it (`error` and its details), at its status, with
+    /// an English sentence for logs and old apps (the apps show their own text per refusal).
+    pub fn refused(refusal: azlin_contract::CheckoutRefusal, message: impl Into<String>) -> Response {
+        let mut v = serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
+        v["message"] = json!(message.into());
+        Response::json(refusal.status(), v)
+    }
     pub fn text(status: u16, body: &str, content_type: &str) -> Response {
         Response {
             status,
@@ -602,6 +616,20 @@ pub struct Service<H: HttpPost> {
     pub provider_http: Option<Box<dyn providers::Http>>,
 }
 
+/// What only the scheduler holds: the hosts' periodic loops (the native server's 5-second loop,
+/// the Worker's cron) and a development server's `POST /v1/dev/tick`, which asks for one tick
+/// now. [`Service::tick`] takes it, so a route handler that would run the periodic work on the
+/// way to its answer has to make one, where a review sees it.
+pub struct SchedulerToken(());
+
+impl SchedulerToken {
+    /// For the hosts' scheduled loops only - never on a request's way.
+    #[must_use]
+    pub fn scheduler() -> SchedulerToken {
+        SchedulerToken(())
+    }
+}
+
 /// The most client addresses the in-memory rate limit remembers (RCONTROL17 RC10); past it the
 /// oldest windows are dropped first.
 pub const RATE_MAP_MAX: usize = 10_000;
@@ -832,8 +860,10 @@ impl<H: HttpPost> Service<H> {
 
     /// Periodic work: delayed checkout approvals, recovery-key lockdowns past 48 h, the tax
     /// journal (TAX-PLAN §11), sealed signups past their 30 days, the drive pool (D37), its own
-    /// events past theirs.
-    pub async fn tick(&self, now: i64) {
+    /// events past theirs, the reports, the upkeep, the certificates, the providers' reconcile.
+    /// Only the scheduler runs it ([`SchedulerToken`]): a request that ran it would wait for
+    /// all of it, outbound calls included.
+    pub async fn tick(&self, now: i64, _scheduler: &SchedulerToken) {
         let mut problems: Vec<Problem> = Vec::new();
         let mut fail = |what: String| problems.push(Problem::new(EVENT_TICK, what));
         let due: Vec<String> = {
@@ -1070,8 +1100,9 @@ impl<H: HttpPost> Service<H> {
                     .fail_next_debit = on;
                 Ok(Response::json(200, json!({"fail_next_debit": on})))
             }
+            // A development server's scheduler on demand (the local stack, the tests).
             ("POST", ["v1", "dev", "tick"]) if self.config().dev => {
-                self.tick(now).await;
+                self.tick(now, &SchedulerToken::scheduler()).await;
                 Ok(Response::json(200, json!({"ok": true})))
             }
             _ => Err(Response::error(
@@ -1567,7 +1598,7 @@ mod tests {
     #[test]
     fn the_token_server_s_own_events_go_after_30_days() {
         let (svc, seen) = scripted(vec![]);
-        ready(svc.tick(1_791_255_600));
+        ready(svc.tick(1_791_255_600, &SchedulerToken::scheduler()));
         let seen = seen.lock().unwrap().clone();
         let purged = seen
             .iter()
