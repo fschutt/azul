@@ -56,8 +56,10 @@ ignore = [
     # rsa 0.9.10 (via jsonwebtoken) and 0.10.0-rc.18 (via blind-rsa-signatures). No fixed release
     # exists for either. The two paths are NOT equivalent and the second is the one to watch:
     #
-    #  - jsonwebtoken: verification only (the control-plane JWT), a public-key operation, so the
-    #    Marvin timing side channel has no private key to recover.
+    #  - jsonwebtoken: azctl's, verification only (ctl/control.rs reads the control-plane JWT), a
+    #    public-key operation, so the Marvin timing side channel has no private key to recover.
+    #    The node (azinit) has no rsa in its graph at all: it declared jsonwebtoken without using
+    #    it, and no longer declares it.
     #  - blind-rsa-signatures: the issuer SIGNS client-supplied blinded messages with the private
     #    key (azlin-token/src/blind.rs:246). That is the operation Marvin targets. It is mitigated
     #    by construction rather than by luck: the key is `SecretKey<Sha384, PSS, Randomized>`
@@ -68,7 +70,7 @@ ignore = [
     # Kept as an ignore rather than a blocker because no upgrade exists, and recorded as audit
     # N-19 so it is re-read at every weekly run. Two things would change the verdict: the crate
     # moving off the Randomized variant, or `rsa` publishing a constant-time release.
-    { id = "RUSTSEC-2023-0071", reason = "Marvin timing side channel in RSA private-key operations. jsonwebtoken verifies only (public key). blind-rsa-signatures signs with the Randomized (blinded) variant, which is the standard mitigation for this attack; no fixed rsa release exists. Audit N-19: re-read weekly." },
+    { id = "RUSTSEC-2023-0071", reason = "Marvin timing side channel in RSA private-key operations. Not in the node's graph. azctl's jsonwebtoken verifies only (public key). The token server's blind-rsa-signatures signs with the Randomized (blinded) variant, which is the standard mitigation for this attack; no fixed rsa release exists. Audit N-19: re-read weekly." },
 ]
 
 [licenses]
