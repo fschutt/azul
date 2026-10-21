@@ -413,7 +413,7 @@ mod tests {
 
     #[test]
     fn a_release_signature_names_its_version_and_verifies_for_that_version_only() {
-        let sums = b"aaaa  sx65.img.zst\n";
+        let sums = b"aaaa  cloud-x86.img.zst\n";
         let key = crate::keys::Seed::generate().identity();
         let pk = vec![crate::b64(key.verifying_key().as_bytes())];
         let sig = sign_release(&key, "v2", sums);
@@ -425,7 +425,7 @@ mod tests {
             verify_release(&pk, "v9", sums, &sig).is_err(),
             "old bytes as a new version"
         );
-        assert!(verify_release(&pk, "v2", b"bbbb  sx65.img.zst\n", &sig).is_err());
+        assert!(verify_release(&pk, "v2", b"bbbb  cloud-x86.img.zst\n", &sig).is_err());
         let other = vec![crate::b64(
             crate::keys::Seed::generate()
                 .identity()

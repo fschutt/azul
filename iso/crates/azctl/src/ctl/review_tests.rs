@@ -159,10 +159,10 @@ fn a_replace_plan_is_its_own_document_and_removes_the_old_node_before_the_new_on
 fn a_provision_plan_lists_what_would_make_the_run_refuse() {
     use super::fleet::refusals;
     let mut refusing = out::Action::new("node provision", true, "...");
-    refusing.details = json!({"refuses": ["no published sx65.img: `azctl release publish <tag>`, or --image-url"]});
+    refusing.details = json!({"refuses": ["no published cloud-x86.img: `azctl release publish <tag>`, or --image-url"]});
     assert_eq!(
         refusals(&refusing),
-        vec!["no published sx65.img: `azctl release publish <tag>`, or --image-url".to_string()]
+        vec!["no published cloud-x86.img: `azctl release publish <tag>`, or --image-url".to_string()]
     );
     let mut fine = out::Action::new("node provision", true, "...");
     fine.details = json!({"refuses": []});
@@ -217,16 +217,16 @@ fn a_provision_that_stops_after_the_registration_is_finished_by_a_move_onto_the_
 fn an_order_that_stops_after_some_servers_names_the_order_for_the_rest() {
     assert_eq!(
         super::providers::order_rest_command(
-            "sx65-2",
+            "ex-hdd12",
             &["fsn1".to_string(), "nbg1".to_string()],
             2,
             true
         ),
-        "azctl block order --type sx65-2 --count 2 --locations fsn1,nbg1 --uplink-10g"
+        "azctl block order --type ex-hdd12 --count 2 --locations fsn1,nbg1 --uplink-10g"
     );
     assert_eq!(
-        super::providers::order_rest_command("sx65-2", &[], 1, false),
-        "azctl block order --type sx65-2 --count 1"
+        super::providers::order_rest_command("ex-hdd12", &[], 1, false),
+        "azctl block order --type ex-hdd12 --count 1"
     );
 }
 
@@ -283,7 +283,7 @@ fn a_node_move_plan_is_a_document_with_every_step_in_order() {
         &move_opts(true),
         "b1",
         2,
-        "sx65",
+        "cloud-x86",
         &boot,
         Some("/c/nodes/n3.toml"),
     );
@@ -314,7 +314,7 @@ fn a_node_move_plan_without_the_nodes_toml_says_the_run_refuses() {
         device: "/dev/sda".into(),
         data: true,
     };
-    let a = super::sites::move_plan(&move_opts(true), "b1", 2, "sx65", &boot, None);
+    let a = super::sites::move_plan(&move_opts(true), "b1", 2, "cloud-x86", &boot, None);
     assert!(
         a.warnings
             .iter()

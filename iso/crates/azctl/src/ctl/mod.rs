@@ -92,6 +92,12 @@ use self::config::CtlConfig;
 use self::control::Ctl;
 use self::out::Action;
 
+/// The values every image `--target` takes: [`vm::Target::NAMES`], so the help lists exactly
+/// what the code accepts.
+fn image_targets() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new(vm::Target::NAMES)
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "azctl",
@@ -1917,8 +1923,8 @@ pub enum SiteCmd {
         provider: String,
         #[arg(long)]
         location: Option<String>,
-        /// The image target for servers at this site (sx65, cloud-x86, generic-x86, ...).
-        #[arg(long, default_value = "sx65")]
+        /// The image target for servers at this site.
+        #[arg(long, value_parser = image_targets())]
         target: String,
         /// Placement preference for new buckets (0 = never).
         #[arg(long, default_value_t = 100)]
@@ -1933,7 +1939,7 @@ pub enum SiteCmd {
         name: String,
         #[arg(long)]
         weight: Option<i64>,
-        #[arg(long)]
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         #[arg(long)]
         provider: Option<String>,
@@ -2355,7 +2361,8 @@ pub enum BlockCmd {
     },
     /// Order servers at Hetzner (§7.9): lists matching products, asks, orders, waits.
     Order {
-        #[arg(long = "type", default_value = "sx65-2")]
+        /// The provider's server type (Robot product, e.g. what `block order --dry-run` lists).
+        #[arg(long = "type")]
         server_type: String,
         #[arg(long, value_delimiter = ',')]
         locations: Vec<String>,
@@ -2429,8 +2436,9 @@ pub enum NodeCmd {
         /// The site the server stands at (its target is the default image).
         #[arg(long)]
         site: Option<String>,
-        /// The image to write (default: the site's, else sx65 / cloud-x86).
-        #[arg(long)]
+        /// The image to write (default: the site's or the node's, cloud-x86 for --cloud; a bare-metal
+        /// server needs one named, and none exists yet).
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         /// The disk the image goes to (required for a Robot server: `lsblk` in the rescue system;
         /// /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda.
@@ -2459,7 +2467,7 @@ pub enum NodeCmd {
         location: String,
         #[arg(long)]
         site: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         #[arg(long)]
         ip: Option<String>,
@@ -2494,7 +2502,7 @@ pub enum NodeCmd {
         node: String,
         #[arg(long)]
         site: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         #[arg(long)]
         datacenter: Option<String>,
@@ -2561,7 +2569,7 @@ pub enum NodeCmd {
         token: Option<String>,
         #[arg(long)]
         site: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
     },
     List,
@@ -2648,8 +2656,8 @@ pub enum DevCmd {
         /// The last node reports this release (canary routing, D53).
         #[arg(long)]
         canary_release: Option<String>,
-        /// VM mode: the kernel target (cloud-x86, sx65, qemu-arm64).
-        #[arg(long)]
+        /// VM mode: the kernel target.
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         /// The plan: what starts on which ports (nothing starts).
         #[arg(long)]
@@ -2902,7 +2910,7 @@ pub enum TestCmd {
     },
     /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
     Kernel {
-        /// cloud-x86, sx65, qemu-arm64 or all (default: every kernel present in out/).
+        /// A kernel target or `all` (default: every kernel present in out/).
         #[arg(long)]
         target: Vec<String>,
         #[arg(long)]
@@ -4359,7 +4367,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 return Ok(code);
             }
             TestCmd::Kernel { target, keep } => {
-                let all = ["cloud-x86", "sx65", "qemu-arm64"];
+                let all = vm::Target::NAMES;
                 let wanted: Vec<String> = if target.is_empty() || target.iter().any(|t| t == "all")
                 {
                     all.iter()

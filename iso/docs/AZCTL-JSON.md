@@ -170,7 +170,7 @@ Cloudflare's DNS-only balancer keeps none).
    "used_bytes":123456,"total_bytes":206158430208,"sellable_bytes":109951162777,
    "quota_sold_bytes":400000000000,"growth_bytes_per_day":0.0,"order_by":null,"level":"ok","flag":"ok"}],
  "suggestions":[{"block":"b1","level":"order","message":"ORDER THE NEXT BLOCK (50 %)",
-   "command":["block","order","--type","sx65-2","--count","3"]}]}
+   "command":["block","order","--count","3"]}]}
 ```
 
 - `order_by`: `"YYYY-MM-DD"` (when the fill reaches the order threshold at the growth of the last 14
@@ -612,7 +612,7 @@ promoted:<v>; `last_error`: init's newest warning; `dropped`: lines lost before 
 {"contract":1,"command":"rollout status","env":"dev","at":1759900000,"halted":false,
  "blocks":[{"name":"b1","nodes":[{"name":"n1","running":"v0.1.0","desired":null,"pending":false}]}],
  "recent":[{"at":1759800000,"action":"rollout","detail":"b1 n3: v0.1.0 -> v0.2.0"}],
- "releases":[{"version":"v0.2.0","created_at":1759700000,"targets":["sx65.img","cloud-x86.img"]}]}
+ "releases":[{"version":"v0.2.0","created_at":1759700000,"targets":["cloud-x86.img"]}]}
 ```
 
 `releases`: the published versions, newest first (what `rollout start` and `rollback` accept).
@@ -682,7 +682,7 @@ Fails with `not_configured` when there is no secrets repo.
 
 ```json
 {"contract":1,"command":"hetzner status","env":"dev","at":1759900000,
- "robot":[{"server_number":2345001,"ip":"203.0.113.10","product":"SX65","dc":"FSN1-DC8","status":"ready","cancelled":false,"ours":"n1"}],
+ "robot":[{"server_number":2345001,"ip":"203.0.113.10","product":"EX-HDD","dc":"FSN1-DC8","status":"ready","cancelled":false,"ours":"n1"}],
  "cloud":[{"id":42,"ip":"203.0.113.20","type":"cx32","location":"fsn1","status":"running","ours":null}],
  "robot_error":null,"cloud_error":null,"calls":2}
 ```
@@ -1280,7 +1280,7 @@ Each answers with the action document; `details` and `result` per command:
 
 | command | details | result |
 |---|---|---|
-| `block order --type sx65-2 --count 3 [--locations fsn1] [--uplink-10g]` | `{"server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
+| `block order --type <server type> --count 3 [--locations fsn1] [--uplink-10g]` | `{"server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
 | `node provision <server> --block b --slot s [--cloud cx32 --location fsn1] [--ip ..] [--site ..] [--target ..]` | `{"block","slot","name","hostname","server":{"provider":"hetzner-robot"/"hetzner-cloud","id"/"name","type","location","ip"},"site","target","image_url","data_disks":[..],"slot_taken_by":string or null,"refuses":[string]}` (`refuses`: what makes the run refuse, empty when it can go) | `{"node_id","node_toml":path,"healthy":bool}` |
 | `node move <node> <new-server> --boot-disk .. [--cloud cx32] [--ip ..] [--keep-data] [--cancel-old]` | `{"node","block","slot","new_server","cloud","location","target","site","boot_disk":{"device","data_partition"},"keep_data","node_toml":path or null,"cancel_old"}`; no node.toml on this computer: a warning, the run refuses; a stop before the nodes row changes undrains the node again | `{"node","ip","healthy":true,"old_server_cancelled":bool}` |
 | `node replace <old> <new-server> --boot-disk .. [--cancel-old]` | `{"old","block","slot","new_server","cancel_old","provision":{the provision plan's details, the old slot counted free}}`; the first step removes the old node (one transaction); a refusing provision plan refuses before anything changes | `{"removed","node","provision":{the provision result},"old_server_cancelled":bool}` |

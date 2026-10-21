@@ -2,7 +2,7 @@
 //! (token auth)"): Hetzner's firewall in front of every node, not netfilter in the image (§8.1
 //! leaves netfilter out).
 //!
-//! - **Robot (dedicated, the SX65):** `POST /firewall/{server}`, stateless, at most 10 input rules,
+//! - **Robot (dedicated):** `POST /firewall/{server}`, stateless, at most 10 input rules,
 //!   IPv4 filtering only, first match wins, everything else dropped; not available with the 10G
 //!   uplink. Replies to the node's own connections (HTTPS to Turso, downloads, DNS, NTP) need rules
 //!   of their own. The nodes listen on IPv4 only (`0.0.0.0`), so unfiltered IPv6 reaches no port.

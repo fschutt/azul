@@ -33,10 +33,9 @@ that 6.18 does not know, or knows under another name, stops the build with
   watchdog. All present in 6.18. Expected change: none.
 - `kernel/qemu-arm64.config` (20 lines): PL011, PL031, PL061, PSCI, the generic PCI host,
   virtio-mmio. All present in 6.18. Expected change: none.
-- `kernel/sx65.config` (53 lines): the Ryzen 7 3700X (Zen 2) and the B565D4-V1L board.
-  `EDAC_AMD64`, `SENSORS_K10TEMP`, `SP5100_TCO`, AHCI, NVMe, `IGB` (Intel I210), `E1000E`,
-  `IXGBE`, `I40E`, the VGA and EFI framebuffer consoles. Zen 2 and the I210 are years older
-  than 6.18; every one of these drivers is in 6.18. Expected change: none.
+- No bare-metal fragment exists: the Hetzner one (AMD-only) was removed, and the T640's comes
+  with its hardware profile. It is written against the series in use, so 6.18 or 7.2 is the
+  same work for it.
 
 The one place a difference is plausible is where 7.x renamed or split an option that a
 fragment names. The build's check finds that on the first run; the fix is the fragment line.
@@ -45,7 +44,7 @@ fragment names. The build's check finds that on the first run; the fix is the fr
 
 - One kernel build per target (`azctl build --kernels --images --target <t>`) and one boot
   round (`azctl test kernel --target <t>`, 5 of 5 expected) on the Linux build host, for
-  `cloud-x86`, `qemu-arm64` and `sx65`. The SX65 needs a real machine for the driver check,
+  `cloud-x86` and `qemu-arm64`; a bare-metal target, once it exists, needs a real machine for the driver check,
   which `kernel/probes/README.md` already asks for.
 - `r-build-01-kernel-config` (51 checks) re-run against the built 6.18 configs.
 - The `KEXEC_FILE` hand-over across series: a node on 7.2 kexecs into a 6.18 kernel once. That

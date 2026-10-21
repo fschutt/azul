@@ -106,8 +106,8 @@ override them (CI).
 `azctl build --kernels --images` (Linux, or inside the Debian container on macOS) produces per target the
 kernel with the static `azinit` (and a static `mkfs.xfs`) as its initramfs, the Limine hybrid ISO (BIOS +
 UEFI), the raw GPT disk image for `dd` (BIOS boot partition, ESP `AZLINESP` with slots A/B and
-`limine.conf`) and blank data disks. The targets are `qemu-arm64` (the local VMs), `cloud-x86` and `sx65`
-(Hetzner's); the stage-0 server has no target yet ([NEXT.md](NEXT.md)). `init` (PID 1) mounts, logs to kmsg
+`limine.conf`) and blank data disks. The targets are `qemu-arm64` (the local VMs) and `cloud-x86`
+(Hetzner Cloud's); no bare-metal target exists, and the stage-0 server has none yet ([NEXT.md](NEXT.md)). `init` (PID 1) mounts, logs to kmsg
 and Turso, reads `node.toml` from fw_cfg, the ESP or a cloud metadata service, runs DHCP or a static setup,
 SNTP, mounts the `azlin-data*` XFS disks (and formats a blank disk when s3d asks), kicks the watchdog and
 supervises `s3d` as uid 1000; the power button or SIGTERM drains and powers off.

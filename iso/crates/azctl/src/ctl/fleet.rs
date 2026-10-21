@@ -50,7 +50,7 @@ pub struct ProvisionOpts {
 }
 
 /// The disk the image goes to (§7.5), and whether the rest of it becomes the data partition
-/// `azlin-data0`: an SX65-2 has four 16 TB HDDs and no NVMe, so its boot disk is one of them.
+/// `azlin-data0`: a server whose disks are all HDDs boots from one of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootDisk {
     pub device: String,
@@ -70,7 +70,7 @@ pub fn boot_disk(server: &Server, given: Option<&str>, no_data: bool) -> anyhow:
                 out::REFUSED,
                 format!(
                     "server #{n}: name the disk the image goes to with --boot-disk (`azctl node \
-                     rescue`, then `lsblk` there: an SX65-2's disks are /dev/sda..sdd, all HDDs; \
+                     rescue`, then `lsblk` there; \
                      /dev/disk/by-id/... names stay the same across boots)"
                 ),
             ))
@@ -465,11 +465,26 @@ pub async fn server_net(
     node_net(server, ip, ipv6, &gateway)
 }
 
-pub fn image_for(server: &Server) -> &'static str {
+/// The image a server of this kind boots when nothing names one: `cloud-x86` on a Cloud server.
+/// None for a bare-metal one: no bare-metal image target exists yet, and guessing one would
+/// write an image that cannot boot the machine.
+pub fn image_for(server: &Server) -> Option<&'static str> {
     match server {
-        Server::Robot(_) => "sx65",
-        Server::Cloud(_) => "cloud-x86",
+        Server::Robot(_) => None,
+        Server::Cloud(_) => Some("cloud-x86"),
     }
+}
+
+/// The refusal when a bare-metal server has no image target to boot.
+pub fn no_bare_metal_target() -> anyhow::Error {
+    out::err(
+        out::REFUSED,
+        format!(
+            "no bare-metal image target exists yet ({} are the targets): name one with --target \
+             once the server's hardware profile is built, or provision a Cloud server with --cloud",
+            super::vm::Target::NAMES.join(", ")
+        ),
+    )
 }
 
 /// The newest published image of `target`: the release row `<target>.img` that `release publish`
@@ -904,7 +919,8 @@ async fn provision_steps(
         .target
         .clone()
         .or_else(|| site.as_ref().map(|s| s.target.clone()))
-        .unwrap_or_else(|| image_for(&planned).to_string());
+        .or_else(|| image_for(&planned).map(String::from))
+        .ok_or_else(no_bare_metal_target)?;
     let image = image_ref(
         ctl,
         &block,

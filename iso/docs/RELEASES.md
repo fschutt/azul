@@ -1,7 +1,7 @@
 # Releases: build, sign, publish, roll out
 
 A release is a set of artifacts in `out/` (`azinit-x86_64`, `azinit-aarch64`, the kernels
-`cloud-x86.bzImage`, `sx65.bzImage`, `qemu-arm64.Image`, the ISOs and disk images, the host binaries),
+`cloud-x86.bzImage`, `qemu-arm64.Image`, the ISOs and disk images, the host binaries),
 a `SHA256SUMS` over them, a signature of `SHA256SUMS`, and one `releases` row per target in Turso with
 the download URL. Nodes trust a release by its signature, never by where it came from (D27, D34).
 

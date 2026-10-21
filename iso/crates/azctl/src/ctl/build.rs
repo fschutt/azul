@@ -612,7 +612,7 @@ pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(),
 fn image_target_arch(target: &str) -> Option<&'static str> {
     match target {
         "qemu-arm64" => Some("aarch64"),
-        "cloud-x86" | "sx65" => Some("x86_64"),
+        "cloud-x86" => Some("x86_64"),
         _ => None,
     }
 }
@@ -771,7 +771,7 @@ pub fn write_sums(out: &Path, iso: &Path, sde: i64) -> anyhow::Result<()> {
 }
 
 fn target_of(file: &str) -> String {
-    for t in ["qemu-arm64", "cloud-x86", "sx65"] {
+    for t in super::vm::Target::NAMES {
         if file.starts_with(t) {
             return t.into();
         }
@@ -904,7 +904,6 @@ mod tests {
     fn an_image_target_names_the_azinit_its_kernel_embeds() {
         assert_eq!(image_target_arch("qemu-arm64"), Some("aarch64"));
         assert_eq!(image_target_arch("cloud-x86"), Some("x86_64"));
-        assert_eq!(image_target_arch("sx65"), Some("x86_64"));
         assert_eq!(image_target_arch("aarch64"), None);
     }
 }

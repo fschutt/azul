@@ -310,7 +310,7 @@ mod tests {
     #[test]
     fn the_write_slots_follow_the_memory() {
         assert_eq!(write_slots(768 << 20), 12, "a 768 MB dev VM");
-        assert_eq!(write_slots(64 << 30), 256, "an SX65, capped");
+        assert_eq!(write_slots(64 << 30), 256, "64 GiB, capped");
         assert_eq!(write_slots(0), 8, "never fewer than 8");
         let info = "MemTotal:       16314204 kB\nMemFree:  1 kB\n";
         assert_eq!(parse_mem_total(info), Some(16_314_204 * 1024));

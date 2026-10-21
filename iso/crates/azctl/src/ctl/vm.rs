@@ -14,26 +14,29 @@ pub const SLIRP_HOST: &str = "10.0.2.2";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     CloudX86,
-    Sx65,
     QemuArm64,
 }
 
 impl Target {
-    /// Every target's name, in one list: the help of every `--target` and [`Target::parse`] read it.
-    pub const NAMES: [&'static str; 3] = ["cloud-x86", "sx65", "qemu-arm64"];
+    /// Every target's name, in one list: the help of every `--target` and [`Target::parse`] read
+    /// it, so the help never offers what the code refuses. No bare-metal target exists yet: the
+    /// first comes with the hardware profile of the server actually rented.
+    pub const NAMES: [&'static str; 2] = ["cloud-x86", "qemu-arm64"];
+
+    /// Every target, in [`Target::NAMES`]' order.
+    pub const ALL: [Target; 2] = [Target::CloudX86, Target::QemuArm64];
 
     pub fn parse(s: &str) -> anyhow::Result<Target> {
-        Ok(match s {
-            "cloud-x86" => Target::CloudX86,
-            "sx65" => Target::Sx65,
-            "qemu-arm64" => Target::QemuArm64,
-            other => anyhow::bail!("unknown target {other} (cloud-x86, sx65, qemu-arm64)"),
-        })
+        Target::ALL
+            .into_iter()
+            .find(|t| t.name() == s)
+            .ok_or_else(|| {
+                anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", "))
+            })
     }
     pub fn name(&self) -> &'static str {
         match self {
             Target::CloudX86 => "cloud-x86",
-            Target::Sx65 => "sx65",
             Target::QemuArm64 => "qemu-arm64",
         }
     }
@@ -49,7 +52,6 @@ impl Target {
         let out = out_dir()?;
         let p = match self {
             Target::CloudX86 => out.join("cloud-x86.bzImage"),
-            Target::Sx65 => out.join("sx65.bzImage"),
             Target::QemuArm64 => out.join("qemu-arm64.Image"),
         };
         anyhow::ensure!(
@@ -64,7 +66,6 @@ impl Target {
         match self {
             Target::QemuArm64 => "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64 azlin.slot=a",
             Target::CloudX86 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86 azlin.slot=a",
-            Target::Sx65 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off azlin.target=sx65 azlin.slot=a",
         }
     }
     pub fn qemu(&self) -> &'static str {
@@ -77,8 +78,7 @@ impl Target {
 
 /// `kvm` on Linux with /dev/kvm, `hvf` on macOS for the native target, else `tcg`.
 pub fn accel(t: &Target) -> &'static str {
-    let native =
-        *t == Target::native() || (*t == Target::Sx65 && std::env::consts::ARCH == "x86_64");
+    let native = *t == Target::native();
     if cfg!(target_os = "linux") && native && Path::new("/dev/kvm").exists() {
         "kvm"
     } else if cfg!(target_os = "macos") && native {

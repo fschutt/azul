@@ -177,7 +177,7 @@ const COMPILED_PREFIXES: &[&str] = &[
 fn compiled_files() -> Vec<String> {
     let Ok(out) = out_dir() else { return vec![] };
     let mut files = Vec::new();
-    for t in ["cloud-x86", "sx65", "qemu-arm64"] {
+    for t in super::vm::Target::NAMES {
         if let Ok(text) = std::fs::read_to_string(out.join(format!("{t}.files.txt"))) {
             files.extend(text.lines().map(String::from));
         }

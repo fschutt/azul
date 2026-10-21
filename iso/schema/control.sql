@@ -22,7 +22,7 @@ create table if not exists nodes (
   ipv4 text, ipv6 text,                 -- for the node list of §7.11 (layer 4)
   desired_release text,                 -- M7
   site text,                            -- §7.14: where the server is (a sites row); null = unknown
-  target text,                          -- the image this hardware boots (sx65, cloud-x86, generic-x86, ...)
+  target text,                          -- the image this hardware boots (an azctl vm::Target name: cloud-x86, qemu-arm64)
   datacenter text,                      -- the building (Hetzner `dc`, e.g. FSN1-DC14): the failure domain
   created_at integer not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
@@ -32,7 +32,7 @@ create table if not exists sites (      -- §7.14: a Hetzner location or our own
   name text primary key,
   provider text not null default 'hetzner-robot',  -- hetzner-robot | hetzner-cloud | own
   location text,                        -- fsn1, or where the rack stands
-  target text not null default 'sx65',  -- the default image for servers at this site
+  target text not null default '',      -- the default image for servers at this site (empty: none)
   weight integer not null default 100,  -- placement preference for new buckets (0 = never)
   draining integer not null default 0,  -- 1: no new buckets here; `site drain --move` moves the old ones away
   notes text, created_at integer not null);

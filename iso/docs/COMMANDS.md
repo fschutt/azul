@@ -282,11 +282,11 @@ Options:
 Order servers at Hetzner (§7.9): lists matching products, asks, orders, waits
 
 ```
-azctl block order [OPTIONS]
+azctl block order [OPTIONS] --type <SERVER_TYPE>
 
 Options:
       --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
-      --type <SERVER_TYPE>     [default: sx65-2]
+      --type <SERVER_TYPE>     The provider's server type (Robot product, e.g. what `block order --dry-run` lists)
       --locations <LOCATIONS>  
       --yes                    Answer yes to confirmations (scripted tests against a test account only)
       --count <COUNT>          [default: 3]
@@ -403,7 +403,7 @@ Options:
       --data-disk <DATA_DISK>        
       --ssh-key <SSH_KEY>            
       --site <SITE>                  The site the server stands at (its target is the default image)
-      --target <TARGET>              The image to write (default: the site's, else sx65 / cloud-x86)
+      --target <TARGET>              The image to write (default: the site's or the node's, cloud-x86 for --cloud; a bare-metal server needs one named, and none exists yet) [possible values: cloud-x86, qemu-arm64]
       --boot-disk <BOOT_DISK>        The disk the image goes to (required for a Robot server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
       --no-boot-disk-data            The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
       --image-sha256 <IMAGE_SHA256>  The SHA-256 of --image-url's file (a published release brings its own)
@@ -435,7 +435,7 @@ Options:
       --yes                          Answer yes to confirmations (scripted tests against a test account only)
       --json                         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --site <SITE>                  
-      --target <TARGET>              
+      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
       --ip <IP>                      
       --ipv6 <IPV6>                  
       --image-url <IMAGE_URL>        
@@ -463,7 +463,7 @@ Arguments:
 Options:
       --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
       --site <SITE>              
-      --target <TARGET>          
+      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
       --yes                      Answer yes to confirmations (scripted tests against a test account only)
       --datacenter <DATACENTER>  
       --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -565,7 +565,7 @@ Options:
       --data-dir <DATA_DIR>          
       --token <TOKEN>                A Turso token for the node (Turso Cloud), or `-` to read it from stdin; local sqld tokens are minted by ctl
       --site <SITE>                  
-      --target <TARGET>              
+      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
   -h, --help                         Print help
 ```
 
@@ -834,7 +834,9 @@ Options:
       --canary-release <CANARY_RELEASE>
           The last node reports this release (canary routing, D53)
       --target <TARGET>
-          VM mode: the kernel target (cloud-x86, sx65, qemu-arm64)
+          VM mode: the kernel target
+
+          [possible values: cloud-x86, qemu-arm64]
       --dry-run
           The plan: what starts on which ports (nothing starts)
   -h, --help
@@ -1340,7 +1342,7 @@ azctl test kernel [OPTIONS]
 
 Options:
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
-      --target <TARGET>  cloud-x86, sx65, qemu-arm64 or all (default: every kernel present in out/)
+      --target <TARGET>  A kernel target or `all` (default: every kernel present in out/)
       --keep             
       --yes              Answer yes to confirmations (scripted tests against a test account only)
       --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -1594,7 +1596,7 @@ Options:
 Register a site: a Hetzner location or our own rack, with the image its servers boot
 
 ```
-azctl site create [OPTIONS] --name <NAME>
+azctl site create [OPTIONS] --name <NAME> --target <TARGET>
 
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
@@ -1603,7 +1605,7 @@ Options:
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --location <LOCATION>  
-      --target <TARGET>      The image target for servers at this site (sx65, cloud-x86, generic-x86, ...) [default: sx65]
+      --target <TARGET>      The image target for servers at this site [possible values: cloud-x86, qemu-arm64]
       --weight <WEIGHT>      Placement preference for new buckets (0 = never) [default: 100]
       --notes <NOTES>        
   -h, --help                 Print help
@@ -1646,7 +1648,7 @@ Arguments:
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
       --weight <WEIGHT>      
-      --target <TARGET>      
+      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --provider <PROVIDER>  

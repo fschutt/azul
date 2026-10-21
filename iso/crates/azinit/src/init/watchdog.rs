@@ -1,4 +1,4 @@
-//! The hardware watchdog (`sp5100_tco` on the SX65, `i6300esb` in QEMU). If nobody kicks it, the
+//! The hardware watchdog (the platform's TCO device on bare metal, `i6300esb` in QEMU). If nobody kicks it, the
 //! hardware resets the machine. It is the last defence against a node that hangs.
 //!
 //! - It is opened right after the early mounts, with its timeout set to [`HW_TIMEOUT_SECS`].
@@ -16,7 +16,7 @@
 //!   minutes later means the kernel is in trouble, and then a reset is the way out.
 //!
 //! This assumes that the timer keeps counting across a kexec and that the driver's probe in the
-//! new kernel does not stop it; that still needs checking on the SX65 and in QEMU. A full reset (a
+//! new kernel does not stop it; that still needs checking on the hardware and in QEMU. A full reset (a
 //! restart) resets the timer.
 
 use std::io::Write;
