@@ -803,6 +803,7 @@ def fake_body(args, logs, out):
             raise Failure("node provision: the form's server and block are not in %s" % prov)
 
         page(app, "keys", "LOADED secrets-status")
+        app.click_within(P + "keys-tab", "Keys")
         app.click(selector=P + "rotate-master")
         window = plan_window(app, "secrets rotate")
         app.click_exact("Confirm", window=window)
@@ -1173,6 +1174,7 @@ def real_body(args, logs, out):
         app.screenshot(os.path.join(out, "r-network.png"))
         # a plan, never a run: declined
         page(app, "keys", "LOADED secrets-status")
+        app.click_within(P + "keys-tab", "Keys")
         app.click(selector=P + "rotate-master")
         window = plan_window(app, "secrets rotate")
         app.click_exact("Cancel", window=window)
