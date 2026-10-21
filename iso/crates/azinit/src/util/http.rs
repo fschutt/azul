@@ -96,6 +96,17 @@ pub fn try_build_client_with(
     builder(timeout, dns).build().map_err(|e| e.to_string())
 }
 
+/// [`try_build_client_with`] trusting the roots `policy` names (the control plane: Amazon's).
+pub fn try_build_client_trusting(
+    timeout: Duration,
+    dns: Option<&NodeResolver>,
+    policy: &super::trust::TrustPolicy,
+) -> Result<reqwest::Client, String> {
+    super::trust::apply(builder(timeout, dns), policy)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 /// [`build_client_pinned`] that returns the builder's error.
 pub fn try_build_client_pinned(
     timeout: Duration,

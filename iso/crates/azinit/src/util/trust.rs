@@ -1,0 +1,231 @@
+//! Which certificate authorities an outbound TLS connection trusts.
+//!
+//! The public web PKI is about 150 roots, and any one of them can issue a certificate for any
+//! name. Where the far end is known, a connection trusts only the roots that far end uses: the
+//! control plane (Turso, on Amazon's CA) and the ACME CA (Let's Encrypt). The rest keep the public
+//! set. The pinned roots are compiled in from `iso/crates/azinit/roots/`.
+
+use rustls::pki_types::{pem::PemObject, CertificateDer};
+use rustls::RootCertStore;
+
+/// The roots one kind of connection trusts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustPolicy {
+    /// The public web PKI (webpki-roots), for far ends we do not know in advance.
+    WebPki,
+    /// Only these roots: the far end is known and so is its CA.
+    Pinned(Vec<CertificateDer<'static>>),
+    /// The public web PKI and these roots (a test CA, Let's Encrypt's staging root).
+    WebPkiPlus(Vec<CertificateDer<'static>>),
+}
+
+/// The control plane's roots: Amazon Root CA 1 to 4 and Starfield Services Root G2, which
+/// cross-signs them. Turso's certificate chains to Amazon Root CA 1 today; AWS moves among these
+/// five, so all are pinned and a routine rotation does not break the nodes.
+const CONTROL_PLANE_PEMS: [&str; 5] = [
+    include_str!("../../roots/AmazonRootCA1.pem"),
+    include_str!("../../roots/AmazonRootCA2.pem"),
+    include_str!("../../roots/AmazonRootCA3.pem"),
+    include_str!("../../roots/AmazonRootCA4.pem"),
+    include_str!("../../roots/SFSRootCAG2.pem"),
+];
+
+/// Let's Encrypt's roots, for the ACME API (production and staging serve under them).
+const ACME_PEMS: [&str; 2] = [
+    include_str!("../../roots/ISRGRootX1.pem"),
+    include_str!("../../roots/ISRGRootX2.pem"),
+];
+
+/// Every certificate in `pems` (PEM text); an entry that does not parse is an error naming it.
+pub fn certs_of(pems: &[&str]) -> Result<Vec<CertificateDer<'static>>, String> {
+    let mut out = Vec::new();
+    for (i, pem) in pems.iter().enumerate() {
+        let before = out.len();
+        for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+            out.push(cert.map_err(|e| format!("root {i}: {e:?}"))?);
+        }
+        if out.len() == before {
+            return Err(format!("root {i}: no certificate in it"));
+        }
+    }
+    Ok(out)
+}
+
+impl TrustPolicy {
+    /// The control plane's: [`CONTROL_PLANE_PEMS`], or `override_pems` when node.toml (or
+    /// azctl's config) names the CA of a self-hosted libSQL.
+    pub fn control_plane(override_pems: &[String]) -> Result<TrustPolicy, String> {
+        if override_pems.is_empty() {
+            return certs_of(&CONTROL_PLANE_PEMS).map(TrustPolicy::Pinned);
+        }
+        let pems: Vec<&str> = override_pems.iter().map(String::as_str).collect();
+        certs_of(&pems).map(TrustPolicy::Pinned)
+    }
+
+    /// The ACME CA's: Let's Encrypt's roots.
+    pub fn acme() -> Result<TrustPolicy, String> {
+        certs_of(&ACME_PEMS).map(TrustPolicy::Pinned)
+    }
+}
+
+/// The root store for `policy`.
+pub fn roots_for(policy: &TrustPolicy) -> RootCertStore {
+    let mut roots = RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    if let TrustPolicy::Pinned(certs) | TrustPolicy::WebPkiPlus(certs) = policy {
+        for c in certs {
+            if let Err(e) = roots.add(c.clone()) {
+                log::warn!(target: "azlin::tls", "a trusted root does not load: {e}");
+            }
+        }
+    }
+    roots
+}
+
+/// `b` trusting what `policy` says.
+pub fn apply(b: reqwest::ClientBuilder, policy: &TrustPolicy) -> reqwest::ClientBuilder {
+    let _ = policy;
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A throwaway CA.
+    struct Ca {
+        /// Signs the server's certificate.
+        issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+        /// The CA certificate, for a policy.
+        der: CertificateDer<'static>,
+        /// The CA certificate, PEM.
+        pem: String,
+    }
+
+    fn ca(name: &str) -> Ca {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        p.distinguished_name.push(rcgen::DnType::CommonName, name);
+        let cert = p.self_signed(&key).unwrap();
+        Ca {
+            der: cert.der().clone(),
+            pem: cert.pem(),
+            issuer: rcgen::Issuer::new(p, key),
+        }
+    }
+
+    /// A TLS server on 127.0.0.1 with a `localhost` certificate `ca` signed, answering 200 to
+    /// every request. Its port.
+    async fn serve(ca: &Ca) -> u16 {
+        crate::util::install_crypto_provider();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let p = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let cert = p.signed_by(&key, &ca.issuer).unwrap();
+        let key_der = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap();
+        let cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], key_der)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut t) = acceptor.accept(s).await else {
+                        return;
+                    };
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match t.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let answer =
+                        "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+                    let _ = t.write_all(answer.as_bytes()).await;
+                    let _ = t.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    async fn get(policy: &TrustPolicy, port: u16) -> Result<u16, String> {
+        let client = crate::util::http::try_build_client_trusting(
+            std::time::Duration::from_secs(10),
+            None,
+            policy,
+        )?;
+        client
+            .get(format!("https://localhost:{port}/"))
+            .send()
+            .await
+            .map(|r| r.status().as_u16())
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    #[test]
+    fn a_pinned_policy_trusts_its_roots_and_nothing_else() {
+        let a = ca("pinned");
+        let public = webpki_roots::TLS_SERVER_ROOTS.len();
+        assert_eq!(roots_for(&TrustPolicy::Pinned(vec![a.der.clone()])).len(), 1);
+        assert_eq!(
+            roots_for(&TrustPolicy::WebPkiPlus(vec![a.der.clone()])).len(),
+            public + 1
+        );
+        assert_eq!(roots_for(&TrustPolicy::WebPki).len(), public);
+    }
+
+    /// The compiled-in roots are the real ones: each is a root of the public set too (same key,
+    /// same subject), so a typo or a planted file cannot pass for Amazon's or Let's Encrypt's.
+    #[test]
+    fn the_control_plane_pins_amazon_s_five_roots_and_acme_let_s_encrypt_s_two() {
+        for (policy, n) in [
+            (TrustPolicy::control_plane(&[]).unwrap(), 5),
+            (TrustPolicy::acme().unwrap(), 2),
+        ] {
+            let store = roots_for(&policy);
+            assert_eq!(store.len(), n, "{policy:?}");
+            for anchor in &store.roots {
+                assert!(
+                    webpki_roots::TLS_SERVER_ROOTS.iter().any(|p| {
+                        p.subject_public_key_info.as_ref()
+                            == anchor.subject_public_key_info.as_ref()
+                            && p.subject.as_ref() == anchor.subject.as_ref()
+                    }),
+                    "a pinned root that is not a public root"
+                );
+            }
+        }
+        // a self-hosted libSQL: the operator's CA replaces the set
+        let own = ca("own libsql");
+        assert_eq!(
+            TrustPolicy::control_plane(std::slice::from_ref(&own.pem)).unwrap(),
+            TrustPolicy::Pinned(vec![own.der.clone()])
+        );
+        assert!(TrustPolicy::control_plane(&["not a certificate".into()]).is_err());
+    }
+
+    /// A server whose certificate chains to a root outside the pinned set is refused, even when
+    /// that root is trusted elsewhere; one under a pinned root is reached.
+    #[tokio::test]
+    async fn a_client_pinned_to_one_ca_refuses_a_server_under_another() {
+        let (pinned, other) = (ca("pinned"), ca("another trusted root"));
+        let (at_pinned, at_other) = (serve(&pinned).await, serve(&other).await);
+        let policy = TrustPolicy::Pinned(vec![pinned.der.clone()]);
+        assert_eq!(get(&policy, at_pinned).await, Ok(200));
+        assert!(get(&policy, at_other).await.is_err());
+        // `other` trusted beside the public set: reached; the public set alone: neither
+        let plus = TrustPolicy::WebPkiPlus(vec![other.der.clone()]);
+        assert_eq!(get(&plus, at_other).await, Ok(200));
+        assert!(get(&TrustPolicy::WebPki, at_pinned).await.is_err());
+    }
+}

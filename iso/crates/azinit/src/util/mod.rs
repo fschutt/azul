@@ -9,6 +9,7 @@ pub mod logrec;
 pub mod safe_fs;
 pub mod scrub;
 pub mod sqlite;
+pub mod trust;
 #[cfg(target_os = "linux")]
 pub mod sys_raw;
 
