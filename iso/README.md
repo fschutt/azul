@@ -70,7 +70,8 @@ The answer carries `drive` (for `drives.json`), `credentials` (for the keyring),
 `drive_token`. `azctl token --long-lived` returns a long-lived key with `{"type":"keyring"}` instead, for
 today's AzDrive (§10.1). `--base-url <url>` is the address clients reach the server at (`pay_url`, a
 drive's `account_url`; default `http://<--listen>`, which `dev up` passes), `--issuer-year <yyyy>` the year
-of new issuer keys - the Worker's `BASE_URL` and `ISSUER_YEAR` vars.
+of new issuer keys - the Worker's `BASE_URL` and `ISSUER_YEAR` vars. `--issuer-keys <file>` gives it the
+blind-RSA issuer keys `azctl token keys --file` made (the Worker's `ISSUER_KEYS`); the server never makes one.
 
 ## The CLI
 
