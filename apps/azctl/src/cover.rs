@@ -486,8 +486,8 @@ fn cert_rows(prefix: &str, blocks: &[CertState]) -> Vec<Row> {
                 prefix.to_string(),
                 b.block.clone(),
                 at(b.not_after),
-                b.days_left.map_or_else(|| "none".to_string(), |d| format!("{d} days")),
-                if b.due { "renewal due" } else { "ok" }.to_string(),
+                b.days_left.map_or_else(|| t("azctl-word-none"), |d| t_args("azctl-finance-days", &[("n", Arg::from(d))])),
+                t(if b.due { "azctl-keys-renewal-due" } else { "azctl-word-ok" }),
             ])
         })
         .collect()
@@ -495,79 +495,91 @@ fn cert_rows(prefix: &str, blocks: &[CertState]) -> Vec<Row> {
 
 pub fn certs(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "cert-status", "the certificates", &mut body).map(|d| &d.body) {
+    match slot(s, "cert-status", "azctl-keys-certs-slot", &mut body).map(|d| &d.body) {
         Some(Body::CertStatus(c)) => {
             let mut rows = cert_rows(&c.domain, &c.blocks);
             if let Some(f) = &c.failover {
-                rows.extend(cert_rows(&format!("{} (failover)", f.domain), &f.blocks));
+                rows.extend(cert_rows(
+                    &t_args("azctl-keys-failover-domain", &[("domain", Arg::from(&f.domain))]),
+                    &f.blocks,
+                ));
             }
             body.add_child(table(
                 "certs-table",
-                &[("Domain", 30.0), ("Block", 12.0), ("Valid until", 26.0), ("Left", 14.0), ("", 18.0)],
+                &[
+                    ("azctl-keys-col-domain", 30.0),
+                    ("azctl-overview-col-block", 12.0),
+                    ("azctl-keys-col-valid-until", 26.0),
+                    ("azctl-keys-col-left", 14.0),
+                    ("", 18.0),
+                ],
                 rows,
                 app,
             ));
-            body.add_child(quiet("The keys are sealed to each block: only their dates show."));
             let mut job = Vec::new();
             match &c.schedule {
                 Some(sch) if sch.installed => {
-                    job.push(badge("daily renewal installed", Tone::Ok));
+                    job.push(badge(tr("azctl-keys-renewal-installed"), Tone::Ok));
                     job.push(quiet(sch.file.clone()));
                 }
                 Some(_) => {
-                    job.push(badge("no daily renewal on this computer", Tone::Warn));
-                    job.push(primary(
-                        "Schedule the daily renewal",
-                        ids::CERT_SCHEDULE,
-                        app,
-                        Act::PlanCertSchedule,
+                    job.push(badge(tr("azctl-keys-no-renewal"), Tone::Warn));
+                    job.push(crate::ui::tip(
+                        primary("azctl-keys-schedule", ids::CERT_SCHEDULE, app, Act::PlanCertSchedule),
+                        "azctl-keys-schedule-tip",
                     ));
                 }
-                None => job.push(quiet("The renewal job cannot be looked for (no home folder).")),
+                None => job.push(quiet(tr("azctl-keys-renewal-unknown"))),
             }
             body.add_child(form_row(job));
         }
-        _ => body.add_child(pending(s, "cert-status", "certificates")),
+        _ => body.add_child(pending(s, "cert-status", "azctl-keys-certs-slot")),
     }
-    col.add_child(card("Certificates", body).with_id(ids::id(ids::CERTS)));
+    col.add_child(
+        card_help("azctl-keys-certs", "azctl-keys-certs-tip", Vec::new(), body).with_id(ids::id(ids::CERTS)),
+    );
 }
 
 pub fn node_tokens(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let Some(Body::SecretsStatus(st)) = s.doc("secrets-status").map(|d| &d.body) else {
+        col.add_child(pending(s, "secrets-status", "azctl-keys-status-slot"));
         return;
     };
     node_tokens_of(col, st, app);
 }
 
 fn node_tokens_of(col: &mut Dom, st: &SecretsStatusDoc, app: &RefAny) {
-    if st.node_tokens.is_empty() {
-        return;
-    }
     let rows = st
         .node_tokens
         .iter()
-        .map(|t| {
+        .map(|n| {
             Row::texts(vec![
-                t.node.clone(),
-                at(t.in_use_until),
-                at(t.next_until),
-                t.days_left.map_or_else(|| "not reported".to_string(), |d| format!("{d} days")),
+                n.node.clone(),
+                at(n.in_use_until),
+                at(n.next_until),
+                n.days_left.map_or_else(|| t("azctl-keys-not-reported"), |d| t_args("azctl-finance-days", &[("n", Arg::from(d))])),
             ])
         })
         .collect();
-    let soon = st.node_tokens.iter().filter(|t| t.days_left.is_some_and(|d| d < 7)).count();
+    let soon = st.node_tokens.iter().filter(|n| n.days_left.is_some_and(|d| d < 7)).count();
     let head = if soon > 0 {
-        vec![badge(format!("{soon} ending within 7 days"), Tone::Bad)]
+        vec![badge(t_args("azctl-keys-ending-soon", &[("n", Arg::from(soon))]), Tone::Bad)]
     } else {
-        vec![badge("none ending within 7 days", Tone::Ok)]
+        vec![badge(tr("azctl-keys-none-ending"), Tone::Ok)]
     };
     col.add_child(
-        card_with(
-            "The nodes' Turso tokens",
+        card_help(
+            "azctl-keys-node-tokens",
+            "azctl-keys-node-tokens-tip",
             head,
             table(
                 "node-tokens-table",
-                &[("Node", 16.0), ("In use until", 30.0), ("Renewal sealed until", 30.0), ("Left", 24.0)],
+                &[
+                    ("azctl-overview-col-node", 16.0),
+                    ("azctl-keys-col-in-use-until", 30.0),
+                    ("azctl-keys-col-renewal-until", 30.0),
+                    ("azctl-keys-col-left", 24.0),
+                ],
                 rows,
                 app,
             ),

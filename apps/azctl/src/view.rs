@@ -1642,16 +1642,28 @@ fn selftest_targets(col: &mut Dom, t: &SelfTestDoc, app: &RefAny) {
 
 // ==== Keys & secrets ====
 
+/// The Keys & secrets page: Keys (the token master, the generations, what the nodes trust,
+/// the admin tokens, the issuer keys, the S3 keys), Secrets repo, Certificates or Node tokens.
 fn keys(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SECRETS));
-    match slot(s, "secrets-status", "the keys' ages", &mut col).map(|d| &d.body) {
-        Some(Body::SecretsStatus(st)) => secrets_cards(&mut col, s, app, st),
-        _ => col.add_child(pending(s, "secrets-status", "keys")),
+    match s.filters.section(Page::Keys) {
+        1 => secrets_repo(&mut col, s, app),
+        2 => crate::cover::certs(&mut col, s, app),
+        3 => crate::cover::node_tokens(&mut col, s, app),
+        _ => match slot(s, "secrets-status", "azctl-keys-status-slot", &mut col).map(|d| &d.body) {
+            Some(Body::SecretsStatus(st)) => secrets_cards(&mut col, s, app, st),
+            _ => col.add_child(pending(s, "secrets-status", "azctl-keys-status-slot")),
+        },
     }
+    col
+}
+
+/// The secrets repo: its files per environment.
+fn secrets_repo(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut repo = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::REPO_FILES));
-    match slot(s, "secrets-list", "the secrets repo", &mut repo).map(|d| &d.body) {
+    match slot(s, "secrets-list", "azctl-keys-repo-slot", &mut repo).map(|d| &d.body) {
         Some(Body::SecretsList(l)) => {
-            repo.add_child(quiet(format!("Repository: {}", l.repo)));
+            repo.add_child(quiet(t_args("azctl-keys-repository", &[("path", Arg::from(&l.repo))])));
             let rows = l
                 .files
                 .iter()
@@ -1665,60 +1677,53 @@ fn keys(s: &AzCtl, app: &RefAny) -> Dom {
                 .collect();
             repo.add_child(table(
                 "repo-files-table",
-                &[("File", 45.0), ("Env", 15.0), ("Changed", 40.0)],
+                &[
+                    ("azctl-keys-col-file", 45.0),
+                    ("azctl-keys-col-env", 15.0),
+                    ("azctl-keys-col-changed", 40.0),
+                ],
                 rows,
                 app,
             ));
         }
         _ => {
             if !s.fetching("secrets-list") && !s.slots.contains_key("secrets-list") {
-                repo.add_child(quiet("Not fetched yet."));
+                repo.add_child(quiet(tr("azctl-frame-not-fetched")));
             }
         }
     }
-    col.add_child(card("Secrets repo (age-encrypted, per environment)", repo));
-    crate::cover::certs(&mut col, s, app);
-    crate::cover::node_tokens(&mut col, s, app);
-    col
+    col.add_child(ui::card_help("azctl-keys-repo", "azctl-keys-repo-tip", Vec::new(), repo));
 }
 
 fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) {
-    col.add_child(quiet(format!("Keychain: {}", st.keychain)));
+    col.add_child(quiet(t_args("azctl-keys-keychain", &[("path", Arg::from(&st.keychain))])));
     let mut master = vcol(
         "",
         vec![facts(vec![
-            ("Present", yes_no(st.token_master.present)),
+            ("azctl-keys-present", yes_no(st.token_master.present)),
             (
-                "Generation in the keychain",
+                "azctl-keys-generation",
                 st.token_master
                     .generation
                     .map_or_else(|| "-".to_string(), |g| format!("g{g}")),
             ),
-            ("Rotated", when(st.token_master.rotated_at)),
-            ("JWT seed", yes_no(st.jwt_seed.present)),
+            ("azctl-keys-rotated", when(st.token_master.rotated_at)),
+            ("azctl-keys-jwt-seed", yes_no(st.jwt_seed.present)),
         ])],
     );
     if st.token_master.pending {
         master.add_child(hrow(
             "gap: 6px; padding-top: 4px;",
             vec![
-                badge("rotation unfinished", Tone::Warn),
-                quiet("The next rotation finishes it: the new master waits in the keychain."),
+                badge(tr("azctl-keys-rotation-unfinished"), Tone::Warn),
+                ui::info("azctl-keys-rotation-unfinished-tip"),
             ],
         ));
     }
-    master.add_child(form_row(vec![primary(
-        "Rotate the token master",
-        ids::ROTATE_MASTER,
-        app,
-        Act::PlanRotate,
+    master.add_child(form_row(vec![ui::tip(
+        primary("azctl-keys-rotate", ids::ROTATE_MASTER, app, Act::PlanRotate),
+        "azctl-keys-rotate-tip",
     )]));
-    master.add_child(quiet(
-        "A rotation makes the next generation, vouched for by the current one: every node \
-         accepts it within one poll and the token server mints with it at once. Credentials of \
-         the old generation keep working for the overlap (13 h), then the nodes drop them. The \
-         plan lists every step; nothing changes until you confirm.",
-    ));
     let blocks = st
         .block_secrets
         .iter()
@@ -1736,16 +1741,18 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
         })
         .collect();
     col.add_child(card_row(vec![
-        card("Token master", master),
-        card(
-            "Block secrets",
+        ui::card_help("azctl-keys-token-master", "azctl-keys-token-master-tip", Vec::new(), master),
+        ui::card_help(
+            "azctl-keys-block-secrets",
+            "azctl-keys-block-secrets-tip",
+            Vec::new(),
             table(
                 "block-secrets",
                 &[
-                    ("Block", 16.0),
-                    ("Sealed epochs", 26.0),
-                    ("Generations", 22.0),
-                    ("Valid until", 36.0),
+                    ("azctl-overview-col-block", 16.0),
+                    ("azctl-keys-col-sealed-epochs", 26.0),
+                    ("azctl-keys-col-generations", 22.0),
+                    ("azctl-keys-col-valid-until", 36.0),
                 ],
                 blocks,
                 app,
@@ -1761,9 +1768,9 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
                 text(format!("g{}", g.gen)),
                 text(g.key_id.clone()),
                 text(match (g.vouched_by, g.vouch_ok) {
-                    (None, _) => "the root".to_string(),
-                    (Some(v), Some(true)) => format!("g{v}, verified"),
-                    (Some(v), Some(false)) => format!("g{v}, DOES NOT VERIFY"),
+                    (None, _) => t("azctl-keys-the-root"),
+                    (Some(v), Some(true)) => t_args("azctl-keys-vouched-verified", &[("gen", Arg::from(v))]),
+                    (Some(v), Some(false)) => t_args("azctl-keys-vouched-not", &[("gen", Arg::from(v))]),
                     (Some(v), None) => format!("g{v}"),
                 }),
                 text(when(Some(g.activated_at))),
@@ -1782,7 +1789,7 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
             cells: vec![
                 text(n.node.clone()),
                 if n.error.is_some() {
-                    badge("no answer", Tone::Bad)
+                    badge(tr("azctl-keys-no-answer"), Tone::Bad)
                 } else {
                     trust_badge(&n.mode)
                 },
@@ -1804,54 +1811,39 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
         })
         .collect();
     col.add_child(card_row(vec![
-        card(
-            "Token-master generations",
-            vcol(
-                "",
-                vec![
-                    table(
-                        ids::GENERATIONS,
-                        &[
-                            ("Gen", 8.0),
-                            ("Key", 14.0),
-                            ("Vouched by", 22.0),
-                            ("Activated", 20.0),
-                            ("Retires", 20.0),
-                            ("State", 16.0),
-                        ],
-                        generations,
-                        app,
-                    ),
-                    quiet(
-                        "Only the newest generation vouches for the next; a generation whose \
-                         vouch does not verify is refused by every node.",
-                    ),
+        ui::card_help(
+            "azctl-keys-generations",
+            "azctl-keys-generations-tip",
+            Vec::new(),
+            table(
+                ids::GENERATIONS,
+                &[
+                    ("azctl-keys-col-gen", 8.0),
+                    ("azctl-keys-col-key", 14.0),
+                    ("azctl-keys-col-vouched-by", 22.0),
+                    ("azctl-keys-col-activated", 20.0),
+                    ("azctl-keys-col-retires", 20.0),
+                    ("azctl-keys-col-state", 16.0),
                 ],
+                generations,
+                app,
             ),
         ),
-        card(
-            "What the nodes trust",
-            vcol(
-                "",
-                vec![
-                    table(
-                        ids::NODE_TRUST,
-                        &[
-                            ("Node", 12.0),
-                            ("Mode", 16.0),
-                            ("Trusted", 18.0),
-                            ("Newest", 12.0),
-                            ("Refused, or why it did not answer", 42.0),
-                        ],
-                        trust,
-                        app,
-                    ),
-                    quiet(
-                        "anchored: node.toml names the generation; pinned and tofu: trusted on \
-                         first sight and kept on the node's disk; legacy: no generation known \
-                         yet. After a rotation that followed a leak, anchor every node.",
-                    ),
+        ui::card_help(
+            "azctl-keys-trust",
+            "azctl-keys-trust-tip",
+            Vec::new(),
+            table(
+                ids::NODE_TRUST,
+                &[
+                    ("azctl-overview-col-node", 12.0),
+                    ("azctl-keys-col-mode", 16.0),
+                    ("azctl-keys-col-trusted", 18.0),
+                    ("azctl-keys-col-newest", 12.0),
+                    ("azctl-keys-col-refused", 42.0),
                 ],
+                trust,
+                app,
             ),
         ),
     ]));
@@ -1865,22 +1857,22 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
         .iter()
         .map(|n| {
             let mut token = vec![if n.present {
-                badge("in the keychain", Tone::Ok)
+                badge(tr("azctl-keys-in-keychain"), Tone::Ok)
             } else {
-                badge("missing", Tone::Warn)
+                badge(tr("azctl-word-missing"), Tone::Warn)
             }];
             if n.pending {
-                token.push(badge("pending", Tone::Warn));
+                token.push(badge(tr("azctl-word-pending"), Tone::Warn));
             }
             let action = if n.present {
                 button(
-                    "Rotate",
+                    "azctl-keys-rotate",
                     &format!("{}-{}", ids::ADMIN_ROTATE, n.node),
                     app,
                     Act::PlanAdminRotate(n.node.clone()),
                 )
             } else {
-                quiet("hard reset only")
+                quiet(tr("azctl-keys-hard-reset-only"))
             };
             Row {
                 label: format!(
@@ -1896,55 +1888,59 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
         })
         .collect();
     col.add_child(card_row(vec![
-        card(
-            "Node admin tokens",
+        ui::card_help(
+            "azctl-keys-admin-tokens",
+            "azctl-keys-admin-tokens-tip",
+            Vec::new(),
             vcol(
                 "",
                 vec![
                     table(
                         ids::ADMIN_TOKENS,
-                        &[("Node", 24.0), ("Token", 46.0), ("", 30.0)],
+                        &[
+                            ("azctl-overview-col-node", 24.0),
+                            ("azctl-keys-col-token", 46.0),
+                            ("", 30.0),
+                        ],
                         admins,
                         app,
                     ),
                     form_row(vec![
-                        primary(
-                            "Rotate every node's admin token",
-                            ids::ADMIN_ROTATE_ALL,
-                            app,
-                            Act::PlanAdminRotateAll,
+                        ui::tip(
+                            primary("azctl-keys-rotate-all", ids::ADMIN_ROTATE_ALL, app, Act::PlanAdminRotateAll),
+                            "azctl-keys-rotate-all-tip",
                         ),
-                        button(
-                            "Anchor every node on this generation",
-                            ids::ANCHOR_ALL,
-                            app,
-                            Act::PlanAnchorAll,
+                        ui::tip(
+                            button("azctl-keys-anchor-all", ids::ANCHOR_ALL, app, Act::PlanAnchorAll),
+                            "azctl-keys-anchor-all-tip",
                         ),
                     ]),
-                    quiet(
-                        "An admin token rotates through its node, authorised by the current \
-                         token in the keychain; Turso never carries one. A node that does not \
-                         confirm keeps its old token, and so does the keychain. Without the \
-                         current token: the node's hard reset (moving it onto its own server \
-                         and keeping its data).",
-                    ),
                 ],
             ),
         ),
-        card_with(
-            "Blind-RSA issuer keys",
+        ui::card_help(
+            "azctl-keys-issuer-keys",
+            "azctl-keys-issuer-keys-tip",
             vec![if st.issuer_year_complete {
-                badge(format!("{} complete", st.issuer_year), Tone::Ok)
+                badge(t_args("azctl-keys-year-complete", &[("year", Arg::from(st.issuer_year))]), Tone::Ok)
             } else {
-                badge(format!("{} incomplete", st.issuer_year), Tone::Warn)
+                badge(t_args("azctl-keys-year-incomplete", &[("year", Arg::from(st.issuer_year))]), Tone::Warn)
             }],
             vcol(
                 "",
                 vec![
-                    table("issuer-keys", &[("Tier", 60.0), ("Year", 40.0)], issuers, app),
+                    table(
+                        "issuer-keys",
+                        &[("azctl-keys-col-tier", 60.0), ("azctl-keys-col-year", 40.0)],
+                        issuers,
+                        app,
+                    ),
                     form_row(vec![
-                        field("Year", Field::IssuerYear, s, app, ids::ISSUER_YEAR, "this year", 90.0),
-                        primary("Plan issuer keys", ids::ISSUER_PLAN, app, Act::PlanIssuerKeys),
+                        field("azctl-keys-year", Field::IssuerYear, s, app, ids::ISSUER_YEAR, "azctl-keys-this-year", 90.0),
+                        ui::tip(
+                            primary("azctl-keys-issue", ids::ISSUER_PLAN, app, Act::PlanIssuerKeys),
+                            "azctl-keys-issue-tip",
+                        ),
                     ]),
                 ],
             ),
@@ -1956,23 +1952,23 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
         .iter()
         .map(|k| Row::texts(vec![k.id.clone(), k.bucket.clone(), when(Some(k.expires_at))]))
         .collect();
-    col.add_child(card(
-        &format!("Long-lived S3 keys ({} active)", st.access_keys.active),
-        vcol(
-            "",
-            vec![
-                quiet("Expiring within 14 days:"),
-                table(
-                    "expiring-keys",
-                    &[("Key", 35.0), ("Bucket", 25.0), ("Expires", 40.0)],
-                    expiring,
-                    app,
-                ),
+    col.add_child(ui::card_help(
+        &t_args("azctl-keys-s3-keys", &[("n", Arg::from(st.access_keys.active))]),
+        "azctl-keys-s3-keys-tip",
+        Vec::new(),
+        table(
+            "expiring-keys",
+            &[
+                ("azctl-keys-col-key-id", 35.0),
+                ("azctl-keys-col-bucket", 25.0),
+                ("azctl-keys-col-expires", 40.0),
             ],
+            expiring,
+            app,
         ),
     ));
     if let Some(e) = &st.repo_error {
-        col.add_child(quiet(format!("Secrets repo: {e}")));
+        col.add_child(quiet(t_args("azctl-keys-repo-error", &[("error", Arg::from(e))])));
     }
 }
 
@@ -1989,9 +1985,9 @@ fn generations_words(gens: &[i64]) -> String {
 
 fn generation_badge(state: &str) -> Dom {
     match state {
-        "active" => badge("active", Tone::Ok),
-        "retiring" => badge("retiring", Tone::Warn),
-        "refused" => badge("refused", Tone::Bad),
+        "active" => badge(tr("azctl-keys-active"), Tone::Ok),
+        "retiring" => badge(tr("azctl-keys-retiring"), Tone::Warn),
+        "refused" => badge(tr("azctl-keys-refused"), Tone::Bad),
         "" => quiet("-"),
         other => badge(other.to_string(), Tone::Muted),
     }
@@ -2002,7 +1998,7 @@ fn trust_badge(mode: &str) -> Dom {
         "anchored" | "pinned" => badge(mode.to_string(), Tone::Ok),
         "tofu" => badge("tofu", Tone::Warn),
         // a release build without an anchor trusts nothing until anchored (AZLINSEC17 fix 6)
-        "unanchored" => badge("unanchored", Tone::Bad),
+        "unanchored" => badge(tr("azctl-keys-unanchored"), Tone::Bad),
         "" => quiet("-"),
         other => badge(other.to_string(), Tone::Muted),
     }

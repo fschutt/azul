@@ -499,14 +499,16 @@ def coverage(app, fake_log, out):
     # job is planned and Cancel installs nothing
     page(app, "keys", "LOADED secrets-status")
     app.until("the certificates", lambda: count(app, "LOADED cert-status", "keys") > 0)
-    must_show(app, "Certificates", "azlin-dns-failover.com (failover)", "The nodes' Turso tokens",
-              "1 ending within 7 days")
+    app.click_within(P + "keys-tab", "Certificates")
+    must_show(app, "Certificates", "azlin-dns-failover.com (failover)")
     window = next_plan_window(app, "cert schedule",
                               lambda: app.click(selector=P + "cert-schedule"))
     app.click_exact("Cancel", window=window)
     app.until("the decline", lambda: app.last("AZCTL_DECLINED") == "cert schedule")
     if called(fake_log, "cert", "schedule", "--yes"):
         raise Failure("Cancel still ran `cert schedule --yes`")
+    app.click_within(P + "keys-tab", "Node tokens")
+    must_show(app, "The nodes' Turso tokens", "1 ending within 7 days")
     # Network: the failover domain's state; the switch is planned, and runs after Confirm
     page(app, "network")
     app.until("the failover domain", lambda: count(app, "LOADED failover", "network") > 0)
@@ -750,8 +752,12 @@ def fake_body(args, logs, out):
 
         # ---- 3. an error document with its hint ----
         page(app, "keys", "LOADED secrets-status", "ERROR not_configured")
-        must_show(app, "Not set up", "no secrets repo", "8, 9, 10", "in the keychain")
+        must_show(app, "8, 9, 10", "in the keychain")
         app.screenshot(os.path.join(out, "08-keys.png"))
+        # the error document of `secrets list` shows on the Secrets repo sub-page
+        app.click_within(P + "keys-tab", "Secrets repo")
+        must_show(app, "Not set up", "no secrets repo")
+        app.screenshot(os.path.join(out, "08b-keys-repo.png"))
 
         # ---- 4. a paid action: plan, Cancel runs nothing, Confirm runs it ----
         page(app, "capacity", "LOADED capacity")
@@ -821,6 +827,7 @@ def fake_body(args, logs, out):
 
         # ---- 5b. an admin token (Keys); a payment event and an authority request (Customers) ----
         page(app, "keys", "LOADED secrets-status")
+        app.click_within(P + "keys-tab", "Keys")
         must_show(app, "03ab77e1", "refused", "anchored", "pending")
         window = next_plan_window(app, "secrets rotate",
                                   lambda: app.click(selector=P + "admin-rotate-n1"))
