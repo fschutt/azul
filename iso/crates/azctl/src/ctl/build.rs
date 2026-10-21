@@ -535,10 +535,15 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
             }
             let mut env3 = env2.clone();
-            if let Some(url) = std::env::var("AZLIN_CONTROL_URL")
+            let control_url = std::env::var("AZLIN_CONTROL_URL")
                 .ok()
-                .filter(|s| !s.is_empty())
-            {
+                .filter(|s| !s.is_empty());
+            release_keys_ok(
+                std::env::var("AZLIN_RELEASE_PUBKEY").ok().as_deref(),
+                control_url.is_some(),
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
+            if let Some(url) = control_url {
                 env3.push(("AZLIN_CONTROL_URL".into(), url));
             }
             run(&mut cmd, &iso, &env3)?;
@@ -577,7 +582,28 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
 /// and the next: the image trusts only what it was built with, so a rotation without a second key
 /// already in the field means trusting the first one to sign its own replacement.
 pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(), String> {
-    let _ = (pubkeys, release_build);
+    if !release_build {
+        return Ok(());
+    }
+    let mut keys: Vec<&str> = Vec::new();
+    for k in pubkeys.unwrap_or("").split(',').map(str::trim) {
+        if k.is_empty() {
+            continue;
+        }
+        azlin_proto::keys::ed::verifying_key_from_b64(k)
+            .map_err(|e| format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}"))?;
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    if keys.len() < 2 {
+        return Err(format!(
+            "AZLIN_RELEASE_PUBKEY names {} distinct release key(s); a release build carries the \
+             current and the next one (`azctl release keygen` on an offline machine for the next; \
+             only its public half goes into the variable)",
+            keys.len()
+        ));
+    }
     Ok(())
 }
 
