@@ -25,6 +25,9 @@ pub struct Opts {
     pub base_url: Option<String>,
     /// `--issuer-year`: the year of new issuer keys (the Worker's `ISSUER_YEAR`).
     pub issuer_year: Option<i64>,
+    /// `--issuer-keys`: a file `azctl token keys --file` wrote (`{"<tier>/<year>": "<PEM>"}`, the
+    /// Worker's `ISSUER_KEYS`). The server never makes an issuer key itself.
+    pub issuer_keys: Option<std::path::PathBuf>,
     /// `--webhook-secret`: a file or the value itself, the payment provider's webhook secret
     /// (`token-webhook-secret`, the Worker's `WEBHOOK_SECRET`); without it every webhook is refused.
     pub webhook_secret: Option<String>,
@@ -70,6 +73,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         long_lived: false,
         base_url: None,
         issuer_year: None,
+        issuer_keys: None,
         webhook_secret: None,
         cash_key: None,
         cash_mail_to: None,
@@ -141,6 +145,10 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
             }
             "--cash-mail-to" => {
                 o.cash_mail_to = Some(file_or_value(&next()?)).filter(|s| !s.is_empty());
+                i += 1;
+            }
+            "--issuer-keys" => {
+                o.issuer_keys = Some(std::path::PathBuf::from(next()?));
                 i += 1;
             }
             "--issuer-year" => {
@@ -291,6 +299,14 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     if let Some(year) = o.issuer_year {
         config.year = year;
     }
+    if let Some(file) = &o.issuer_keys {
+        let keys: std::collections::BTreeMap<String, String> =
+            serde_json::from_slice(&std::fs::read(file).map_err(|e| {
+                anyhow::anyhow!("--issuer-keys {}: {e}", file.display())
+            })?)
+            .map_err(|e| anyhow::anyhow!("--issuer-keys {}: {e}", file.display()))?;
+        config.issuer_keys.extend(keys);
+    }
     config.webhook_secret = o.webhook_secret.clone();
     if config.webhook_secret.is_none() {
         log::warn!("no --webhook-secret: every payment provider webhook is refused");
@@ -411,6 +427,39 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
 /// years' keys stay in it for the tokens they signed. The year defaults to the current UTC year. With
 /// `--json` (iso/docs/AZCTL-JSON.md) the document names the keys and which are new, never a private
 /// key: those stay in the file.
+/// Makes the issuer keys `tiers` lack for `year` in `file` (created, or extended; the earlier
+/// keys stay for the tokens they signed). The keys, and the ids of the new ones.
+pub fn ensure_keys_file(
+    file: Option<&std::path::Path>,
+    tiers: &[String],
+    year: i64,
+) -> anyhow::Result<(std::collections::BTreeMap<String, String>, Vec<String>)> {
+    let mut keys: std::collections::BTreeMap<String, String> = match file {
+        Some(f) if f.exists() => serde_json::from_slice(&std::fs::read(f)?)?,
+        _ => Default::default(),
+    };
+    let mut new = Vec::new();
+    for tier in tiers {
+        let id = format!("{tier}/{year}");
+        if keys.contains_key(&id) {
+            continue;
+        }
+        let issuer = azlin_token::blind::Issuer::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
+        keys.insert(
+            id.clone(),
+            issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))?,
+        );
+        new.push(id);
+    }
+    if let Some(f) = file {
+        if let Some(dir) = f.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(f, serde_json::to_string(&keys)?)?;
+    }
+    Ok((keys, new))
+}
+
 fn keys(args: &[String]) -> anyhow::Result<i32> {
     let mut file = None;
     let mut year = azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0;
@@ -440,30 +489,8 @@ fn keys(args: &[String]) -> anyhow::Result<i32> {
         }
         i += 2;
     }
-    let mut keys: std::collections::BTreeMap<String, String> = match &file {
-        Some(f) if f.exists() => serde_json::from_slice(&std::fs::read(f)?)?,
-        _ => Default::default(),
-    };
-    let mut new = Vec::new();
-    for tier in &tiers {
-        let id = format!("{tier}/{year}");
-        if keys.contains_key(&id) {
-            continue;
-        }
-        let issuer = azlin_token::blind::Issuer::generate().map_err(|e| anyhow::anyhow!("{e}"))?;
-        keys.insert(
-            id.clone(),
-            issuer.to_pem().map_err(|e| anyhow::anyhow!("{e}"))?,
-        );
-        new.push(id);
-    }
+    let (keys, new) = ensure_keys_file(file.as_deref(), &tiers, year)?;
     let text = serde_json::to_string(&keys)?;
-    if let Some(f) = &file {
-        if let Some(dir) = f.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(f, &text)?;
-    }
     if json {
         let doc = keys_document(&keys, &new, file.as_deref(), year);
         println!(

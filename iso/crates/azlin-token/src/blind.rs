@@ -45,11 +45,11 @@ impl Issuer {
     }
 }
 
-/// The issuer for a tier and year. A native server creates it on first use and keeps it in
-/// `token.json`. A Worker never does: a key made in one isolate would be unknown to the others,
-/// so what one signed another could not finalize; it answers 503 `issuer_key_missing` until the
-/// key is pushed (`azctl token keys`, `azctl secrets push token-server`), and the tier is not
-/// sold meanwhile ([`tiers::sellable`]).
+/// The issuer for a tier and year. Issuer keys are made by `azctl token keys` and given to the
+/// server (the Worker's `ISSUER_KEYS` secret, the native server's `--issuer-keys`), never made
+/// for a request: `GET /v1/tokens/keys` is unauthenticated. A missing one answers 503
+/// `issuer_key_missing` until the key is pushed, and the tier is not sold meanwhile
+/// ([`tiers::sellable`]).
 fn issuer_for<H: HttpPost>(
     svc: &Service<H>,
     tier: &str,
@@ -66,28 +66,8 @@ fn issuer_for<H: HttpPost>(
             ));
         }
     }
-    if svc.config().state_dir.is_none() {
-        let why = format!("no issuer key {key} on this server yet");
-        return Err(Response::error(503, "issuer_key_missing", why));
-    }
-    let issuer = Issuer::generate().map_err(|e| Response::error(500, "internal", e))?;
-    let pem = issuer
-        .to_pem()
-        .map_err(|e| Response::error(500, "internal", e))?;
-    let public = issuer
-        .public_pem()
-        .map_err(|e| Response::error(500, "internal", e))?;
-    {
-        let mut cfg = svc.cfg.lock().unwrap_or_else(|p| p.into_inner());
-        cfg.issuer_keys.insert(key.clone(), pem);
-        let _ = cfg.save();
-    }
-    svc.state
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .issuer_keys
-        .insert(key.clone(), issuer);
-    Ok((key, public))
+    let why = format!("no issuer key {key} on this server yet");
+    Err(Response::error(503, "issuer_key_missing", why))
 }
 
 /// `GET /v1/tokens/keys`: the public keys per tier and year (for AzDrive to verify what it

@@ -1445,7 +1445,17 @@ pub fn spawn_acme(dir: &Path) -> anyhow::Result<()> {
     spawn(dir, "acme", cmd).map(|_| ())
 }
 
+/// The dev token server's issuer keys, made the way `azctl token keys --file` makes them for a
+/// Worker: the server itself never makes one.
+pub const ISSUER_KEYS_FILE: &str = "token-issuer-keys.json";
+
 pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
+    let year = azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0;
+    crate::token_native::ensure_keys_file(
+        Some(&dir.join(ISSUER_KEYS_FILE)),
+        &azlin_token::tiers::known_tier_ids(),
+        year,
+    )?;
     spawn(dir, "token", token_command(dir, dev)).map(|_| ())
 }
 
@@ -1468,6 +1478,8 @@ pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
         .arg(dir.join("token-master"))
         .arg("--webhook-secret")
         .arg(dir.join(WEBHOOK_SECRET_FILE))
+        .arg("--issuer-keys")
+        .arg(dir.join(ISSUER_KEYS_FILE))
         .arg("--cash-key")
         .arg(dir.join(CASH_KEY_FILE))
         .arg("--cash-mail-to")
