@@ -29,8 +29,8 @@ use crate::pages::{Fetch, Filters};
 use crate::servers::{check_rows, CheckRow};
 use crate::l10n::{count, t, t_args, tr, Arg};
 use crate::ui::{
-    badge, button, card_help, facts, hrow, meter, note, primary, quiet, table, text, tip, unable,
-    vcol, Row, Tone,
+    badge, button, card_help, card_with, facts, hrow, meter, note, primary, quiet, table, text, tip,
+    unable, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{ids, Act, AzCtl};
@@ -838,6 +838,8 @@ fn inputs_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                             ],
                             pick: None,
                             picked: false,
+                            values: Vec::new(),
+                            menu: Vec::new(),
                         }
                     })
                     .collect();
