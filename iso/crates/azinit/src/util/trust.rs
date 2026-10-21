@@ -66,6 +66,12 @@ impl TrustPolicy {
     pub fn acme() -> Result<TrustPolicy, String> {
         certs_of(&ACME_PEMS).map(TrustPolicy::Pinned)
     }
+
+    /// The iroh relays' and n0's DNS (pkarr) servers'.
+    pub fn relays(override_pems: &[String]) -> Result<TrustPolicy, String> {
+        let _ = override_pems;
+        Ok(TrustPolicy::WebPki)
+    }
 }
 
 /// The root store for `policy`. A pinned store starts empty: nothing of the public set is in it.
@@ -238,6 +244,24 @@ mod tests {
             TrustPolicy::Pinned(vec![own.der.clone()])
         );
         assert!(TrustPolicy::control_plane(&["not a certificate".into()]).is_err());
+    }
+
+    /// iroh's relays and n0's DNS are served under Let's Encrypt (checked 2026-10-21:
+    /// euc1-1.relay.n0.iroh.link -> YE1 -> Root YE, cross-signed by ISRG Root X2): those four
+    /// roots, X1, X2, YE and YR, or the ones node.toml `[iroh] relay_roots` names for a block's own
+    /// relay.
+    #[test]
+    fn the_relays_are_trusted_under_let_s_encrypt_s_roots_or_the_operator_s() {
+        let TrustPolicy::Pinned(certs) = TrustPolicy::relays(&[]).unwrap() else {
+            panic!("pinned");
+        };
+        assert_eq!(certs.len(), 4);
+        assert_eq!(roots_for(&TrustPolicy::relays(&[]).unwrap()).len(), 4);
+        let own = ca("our relay");
+        assert_eq!(
+            TrustPolicy::relays(std::slice::from_ref(&own.pem)).unwrap(),
+            TrustPolicy::Pinned(vec![own.der.clone()])
+        );
     }
 
     /// A server whose certificate chains to a root outside the pinned set is refused, even when

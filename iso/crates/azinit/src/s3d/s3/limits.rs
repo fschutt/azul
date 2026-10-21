@@ -62,6 +62,13 @@ impl ConnLimits {
         Some(ConnSlot { limits: self, addr })
     }
 
+    /// A slot for an S3-over-iroh connection from the endpoint `id` (its authenticated public
+    /// key), counted with the TCP ones.
+    pub fn try_open_peer(&self, id: [u8; 32]) -> Option<ConnSlot<'_>> {
+        let _ = id;
+        None
+    }
+
     /// Open connections now.
     pub fn open(&self) -> usize {
         self.open.load(Ordering::Relaxed)
@@ -224,6 +231,25 @@ pub fn writes() -> &'static Arc<tokio::sync::Semaphore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The iroh path is the same public S3 endpoint as TCP: one peer (its endpoint id) has the
+    /// per-client cap, and both paths count against one node total.
+    #[test]
+    fn an_iroh_peer_has_the_per_client_cap_inside_the_node_s_total() {
+        let l = ConnLimits::new(3, 2);
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        let a1 = l.try_open_peer(a).expect("first");
+        let _a2 = l.try_open_peer(a).expect("second");
+        assert!(l.try_open_peer(a).is_none(), "a third from one peer");
+        let _b1 = l.try_open_peer(b).expect("another peer");
+        assert!(
+            l.try_open("203.0.113.9".parse().unwrap()).is_none(),
+            "the node's total counts both paths"
+        );
+        drop(a1);
+        assert_eq!(l.open(), 2);
+        assert!(l.try_open_peer(a).is_some(), "a closed connection frees its slot");
+    }
 
     /// The warning goes to `node_events` in Turso, which keeps no client address: a count of
     /// refusals is the operational signal, and it needs no address.
