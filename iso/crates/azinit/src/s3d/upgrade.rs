@@ -793,25 +793,27 @@ mod tests {
     #[test]
     fn a_kexec_command_line_holds_each_key_once() {
         let builtin = "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86";
-        let mut line = format!("{builtin} console=tty0 azlin.slot=a");
-        let first = line.len();
+        // what the kernel shows in /proc/cmdline: its built-in line, then the one it was handed
+        let mut proc_cmdline = format!("{builtin} console=tty0 azlin.slot=a");
+        let mut lengths = Vec::new();
+        let mut handed = String::new();
         for i in 0..40 {
             let next = if i % 2 == 0 { "b" } else { "a" };
-            line = format!("{builtin} {}", kexec_cmdline(&line, next));
+            handed = kexec_cmdline(&proc_cmdline, next);
+            lengths.push(handed.len());
+            proc_cmdline = format!("{builtin} {handed}");
         }
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        assert_eq!(
-            tokens.iter().filter(|t| t.starts_with("azlin.slot=")).count(),
-            1,
-            "{line}"
-        );
-        assert_eq!(
-            tokens.iter().filter(|t| t.starts_with("azlin.target=")).count(),
-            1
-        );
+        let tokens: Vec<&str> = handed.split_whitespace().collect();
+        for key in ["azlin.slot=", "azlin.target="] {
+            let n = tokens.iter().filter(|t| t.starts_with(key)).count();
+            assert_eq!(n, 1, "{key}: {handed}");
+        }
         assert!(tokens.contains(&"console=tty0") && tokens.contains(&"console=ttyS0,115200"));
-        assert!(line.len() <= first + builtin.len(), "{} bytes: {line}", line.len());
-        assert_eq!(cmdline_value_in(&line, "azlin.slot").as_deref(), Some("a"));
+        assert!(
+            lengths.windows(2).all(|w| w[0] == w[1]),
+            "the handed line does not grow: {lengths:?}"
+        );
+        assert_eq!(cmdline_value_in(&handed, "azlin.slot").as_deref(), Some("a"));
     }
 
     fn cmdline_value_in(line: &str, key: &str) -> Option<String> {

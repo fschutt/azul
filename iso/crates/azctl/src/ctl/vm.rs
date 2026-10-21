@@ -330,13 +330,26 @@ mod tests {
             assert!(Target::parse(retired).is_err(), "{retired}");
         }
         let parse = |args: &[&str]| {
-            crate::ctl::Cli::try_parse_from(std::iter::once("azctl").chain(args.iter().copied()))
+            let argv: Vec<String> = std::iter::once("azctl")
+                .chain(args.iter().copied())
+                .map(String::from)
+                .collect();
+            crate::ctl::Cli::try_parse_from(argv).is_ok()
         };
         let create = ["site", "create", "--name", "x", "--provider", "own"];
-        let with = |t: &str| [&create[..], &["--target", t]].concat();
-        assert!(parse(&with("generic-x86")).is_err(), "refused at parse time");
-        assert!(parse(&create).is_err(), "site create needs --target");
-        assert!(parse(&with("cloud-x86")).is_ok());
+        let with = |t: &str| -> Vec<String> {
+            create
+                .iter()
+                .map(|a| a.to_string())
+                .chain(["--target".to_string(), t.to_string()])
+                .collect()
+        };
+        let refs = |v: &Vec<String>| -> bool {
+            parse(&v.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        assert!(!refs(&with("generic-x86")), "refused at parse time");
+        assert!(!parse(&create), "site create needs --target");
+        assert!(refs(&with("cloud-x86")));
         let docs = include_str!("../../../../docs/COMMANDS.md");
         for retired in ["sx65", "generic-x86"] {
             assert!(!docs.contains(retired), "COMMANDS.md still names {retired}");
