@@ -10,7 +10,6 @@ use azul::{
     },
     dom::TabIndex,
     prelude::*,
-    window::LogicalPosition,
     str::String as AzString,
     vec::StringVec,
     widgets::{
@@ -216,14 +215,51 @@ pub fn facts(rows: Vec<(&str, String)>) -> Dom {
     col
 }
 
-/// A big number under its caption.
+/// Labels (keys of the resources) and their values as DOM: a badge, a count that stands out.
 #[must_use]
-pub fn big(caption: &str, value: String, detail: String) -> Dom {
+pub fn facts_dom(rows: Vec<(&str, Dom)>) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    for (label, value) in rows {
+        col.add_child(
+            div(look::FACT_ROW)
+                .with_child(para(tr(label), look::FACT_LABEL))
+                .with_child(div(look::FACT_VALUE).with_child(value)),
+        );
+    }
+    col
+}
+
+/// A count: plain when it is nothing, in `tone` when there is something to look at.
+#[must_use]
+pub fn count_badge(n: i64, tone: Tone) -> Dom {
+    if n == 0 {
+        text("0")
+    } else {
+        badge(n.to_string(), tone)
+    }
+}
+
+/// A big number under its caption, with its facts in rows under it.
+#[must_use]
+pub fn tile(caption: AzString, value: String, rows: Vec<(&str, Dom)>) -> Dom {
     vcol(
         "min-width: 0px;",
         vec![
             para(value, look::BIG),
-            para(tr(caption), "font-weight: 600;"),
+            para(caption, "font-weight: 600; padding-bottom: 4px;"),
+            facts_dom(rows),
+        ],
+    )
+}
+
+/// A big number under its caption.
+#[must_use]
+pub fn big(caption: AzString, value: String, detail: String) -> Dom {
+    vcol(
+        "min-width: 0px;",
+        vec![
+            para(value, look::BIG),
+            para(caption, "font-weight: 600;"),
             para(detail, look::QUIET),
         ],
     )
