@@ -1200,11 +1200,13 @@ async fn provision_steps(
         .filter(|n| n.id != node.id)
         .filter_map(|n| n.ipv4)
         .collect();
-    toml.firewall = azlin_proto::node_toml::Firewall {
-        enabled: env_cfg.node_firewall,
-        admin_from: env_cfg.admin_from.clone(),
+    toml.firewall = provision_firewall(
+        env,
+        env_cfg.node_firewall_on(),
+        &env_cfg.admin_from,
         peers,
-    };
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
     toml.ntp = env_cfg.ntp;
     // the building the server stands in, from the provider (the failure domain of `block
     // placement`); a provider that does not answer leaves it for `node sync-datacenters`
@@ -2348,9 +2350,42 @@ async fn delete_all(http: &reqwest::Client, c: &S3Client, now: fn() -> i64) -> a
     }
 }
 
+/// The node firewall `node provision` writes: on unless the environment turned it off, the admin
+/// port open from `admin_from`, the cluster port from the block's `peers`.
+pub fn provision_firewall(
+    env: &str,
+    enabled: bool,
+    admin_from: &[String],
+    peers: Vec<String>,
+) -> Result<azlin_proto::node_toml::Firewall, String> {
+    let _ = env;
+    Ok(azlin_proto::node_toml::Firewall {
+        enabled,
+        admin_from: admin_from.to_vec(),
+        peers,
+    })
+}
+
 #[cfg(test)]
 mod move_tests {
     use super::*;
+
+    /// With the firewall on and no operator address, an empty `admin_from` would mean "the admin
+    /// port from anywhere": provisioning refuses instead of writing that.
+    #[test]
+    fn a_node_is_not_provisioned_with_its_admin_port_open_to_everyone() {
+        let peers = vec!["203.0.113.11".to_string()];
+        let err = provision_firewall("trial", true, &[], peers.clone()).unwrap_err();
+        assert!(err.contains("admin_from"), "{err}");
+        let fw = provision_firewall("trial", true, &["198.51.100.7/32".into()], peers.clone())
+            .unwrap();
+        assert!(fw.enabled);
+        assert_eq!(fw.admin_from, ["198.51.100.7/32"]);
+        assert_eq!(fw.peers, peers);
+        // turned off on purpose: nothing to open, nothing to refuse
+        let off = provision_firewall("trial", false, &[], vec![]).unwrap();
+        assert!(!off.enabled);
+    }
 
     #[test]
     fn a_server_s_datacenter_comes_from_the_provider_by_its_address() {

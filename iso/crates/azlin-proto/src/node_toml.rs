@@ -522,7 +522,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_toml_from_before_has_no_firewall_and_no_vswitch_and_both_sections_round_trip() {
+    fn a_node_toml_without_a_firewall_section_has_it_on_and_both_sections_round_trip() {
         let mut n = NodeToml {
             node_id: 3,
             seed: Seed::generate(),
@@ -554,9 +554,10 @@ mod tests {
         let old = text.split("[firewall]").next().unwrap();
         let back = NodeToml::parse(old).unwrap();
         assert!(
-            !back.firewall.enabled,
-            "a node.toml from before: the firewall is off"
+            back.firewall.enabled,
+            "no [firewall] section: the firewall is on (the safe default; the local stack turns it off)"
         );
+        assert!(Firewall::default().enabled);
         assert_eq!(back.vswitch, None, "and no vSwitch");
         n.firewall = Firewall {
             enabled: true,
