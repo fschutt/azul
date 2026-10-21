@@ -19,6 +19,9 @@ pub enum Target {
 }
 
 impl Target {
+    /// Every target's name, in one list: the help of every `--target` and [`Target::parse`] read it.
+    pub const NAMES: [&'static str; 3] = ["cloud-x86", "sx65", "qemu-arm64"];
+
     pub fn parse(s: &str) -> anyhow::Result<Target> {
         Ok(match s {
             "cloud-x86" => Target::CloudX86,
@@ -289,6 +292,56 @@ pub fn qemu_available(t: &Target) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The help never offers a target the code refuses, and the code refuses the retired ones
+    /// before anything is stored: every `--target` lists exactly [`Target::NAMES`], each parses,
+    /// `site create` needs one, and the generated command reference names no other.
+    #[test]
+    fn every_target_the_help_names_parses_and_no_other_does() {
+        use clap::{CommandFactory, Parser};
+        let cli = crate::ctl::Cli::command();
+        for path in [
+            &["site", "create"][..],
+            &["site", "set"],
+            &["node", "provision"],
+            &["node", "move"],
+            &["node", "set-site"],
+            &["node", "add"],
+        ] {
+            let mut c = &cli;
+            for p in path {
+                c = c.find_subcommand(p).unwrap_or_else(|| panic!("{path:?}"));
+            }
+            let arg = c
+                .get_arguments()
+                .find(|a| a.get_id() == "target")
+                .unwrap_or_else(|| panic!("{path:?} has --target"));
+            let shown: Vec<String> = arg
+                .get_possible_values()
+                .iter()
+                .map(|v| v.get_name().to_string())
+                .collect();
+            assert_eq!(shown, Target::NAMES, "{path:?}");
+        }
+        for n in Target::NAMES {
+            assert_eq!(Target::parse(n).unwrap().name(), n);
+        }
+        for retired in ["sx65", "generic-x86"] {
+            assert!(Target::parse(retired).is_err(), "{retired}");
+        }
+        let parse = |args: &[&str]| {
+            crate::ctl::Cli::try_parse_from(std::iter::once("azctl").chain(args.iter().copied()))
+        };
+        let create = ["site", "create", "--name", "x", "--provider", "own"];
+        let with = |t: &str| [&create[..], &["--target", t]].concat();
+        assert!(parse(&with("generic-x86")).is_err(), "refused at parse time");
+        assert!(parse(&create).is_err(), "site create needs --target");
+        assert!(parse(&with("cloud-x86")).is_ok());
+        let docs = include_str!("../../../../docs/COMMANDS.md");
+        for retired in ["sx65", "generic-x86"] {
+            assert!(!docs.contains(retired), "COMMANDS.md still names {retired}");
+        }
+    }
 
     /// A VM's console log goes on over a restart (a crash, a drill's restart) instead of
     /// starting empty, so what led up to it is still there to read.
