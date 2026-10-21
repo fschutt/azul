@@ -250,7 +250,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 40] = [
+pub static RULES: [Rule; 41] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
