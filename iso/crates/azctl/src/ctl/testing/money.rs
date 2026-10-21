@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::dev_helpers::DevView;
-use super::purchase::{azctl, expect, signup, tick, Purchase, Stack};
+use super::purchase::{azctl, azctl_doc, expect, signup, tick, Purchase, Stack};
 use super::Suite;
 
 /// The money a payer's month or year is: what the suite buys.
@@ -272,7 +272,7 @@ pub async fn run(view: &DevView) -> Suite {
         let (_, public) = azlin_proto::claim::generate();
         let order = json!({"tier": TIER, "months": 12, "provider": "fake-stripe", "method": "card", "surface": "page",
                            "claim_key": azlin_proto::b64(&public), "withdrawal_consent": true, "vat_country": "DE", "country": "DE"});
-        let (status, v) = st.json(st.http.post(format!("{}/v1/checkout", st.token)).json(&order).timeout(PROVIDER_TIMEOUT + SLACK * 4)).await?;
+        let (status, v) = st.json_within(st.http.post(format!("{}/v1/checkout", st.token)).json(&order), PROVIDER_TIMEOUT + SLACK * 4).await?;
         let took = started.elapsed();
         expect(status == 502 && v["error"] == "provider_unavailable", format!("{status}: {v}"))?;
         expect(took >= PROVIDER_TIMEOUT && took <= PROVIDER_TIMEOUT + SLACK, format!("given up after {took:?}, its limit {PROVIDER_TIMEOUT:?}"))?;
@@ -356,7 +356,25 @@ pub async fn run(view: &DevView) -> Suite {
                 .filter(|e| e["scheme"] == "domestic")
                 .map(|e| cents(e, "vat_cents"))
                 .sum();
-            let ustva = azctl(&["finance", "ustva", &month])?;
+            // the running month's return is not ready to file (its period has not ended), which
+            // its dry run reports as a finding; the figures are what this check compares
+            let ustva = azctl_doc(&["finance", "ustva", &month])?;
+            // and nothing else stops it: the dev environment's company has no tax number either
+            let errors: Vec<&str> = ustva["checks"]
+                .as_array()
+                .map(|c| {
+                    c.iter()
+                        .filter(|c| c["level"] == "error")
+                        .filter_map(|c| c["text"].as_str())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let expected =
+                |t: &&str| t.contains("file it afterwards") || t.contains("no tax number");
+            expect(
+                errors.iter().all(expected),
+                format!("the dry run of {month} also says: {errors:?}"),
+            )?;
             let figures = &ustva["figures"];
             expect(
                 figures["kz81_euros"].as_i64() == Some(kz81),

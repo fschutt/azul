@@ -56,12 +56,20 @@ pub(super) struct Purchase {
 }
 
 impl Stack {
+    /// `r`'s status and JSON body, the answer given up after 20 s.
     pub(super) async fn json(&self, r: reqwest::RequestBuilder) -> Result<(u16, Value), String> {
-        let r = r
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
+        self.json_within(r, Duration::from_secs(20)).await
+    }
+
+    /// `r`'s status and JSON body, the answer given up after `limit`. A check that waits on
+    /// the token server's own timeout needs a longer one than [`Stack::json`]'s: reqwest takes
+    /// the last timeout set on a request, so one set before `json` would be overwritten.
+    pub(super) async fn json_within(
+        &self,
+        r: reqwest::RequestBuilder,
+        limit: Duration,
+    ) -> Result<(u16, Value), String> {
+        let r = r.timeout(limit).send().await.map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
         let body = r.bytes().await.map_err(|e| e.to_string())?;
         Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
@@ -293,15 +301,29 @@ impl Stack {
     }
 }
 
-/// `azctl --env dev --json --yes <args>`: its document, or why it failed.
+/// `azctl --env dev --json --yes <args>`: its document, or why it failed (an exit other than 0,
+/// a finding included).
 pub(super) fn azctl(args: &[&str]) -> Result<Value, String> {
+    azctl_run(args, false)
+}
+
+/// `azctl --env dev --json --yes <args>`: its document, also when it exits 1 with a finding (a
+/// document without a top-level `error`, iso/docs/AZCTL-JSON.md). For a check that reads the
+/// figures of a command whose findings are about something else: the UStVA of the running month
+/// is never ready to file, and its dry run says so.
+pub(super) fn azctl_doc(args: &[&str]) -> Result<Value, String> {
+    azctl_run(args, true)
+}
+
+fn azctl_run(args: &[&str], findings_ok: bool) -> Result<Value, String> {
     let out = std::process::Command::new(dev::self_exe())
         .args(["--env", dev::DEV_ENV, "--json", "--yes"])
         .args(args)
         .output()
         .map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    if out.status.success() {
+    let finding = out.status.code() == Some(1) && v.is_object() && v.get("error").is_none();
+    if out.status.success() || (findings_ok && finding) {
         Ok(v)
     } else {
         Err(format!(
