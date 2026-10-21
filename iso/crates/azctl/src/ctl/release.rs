@@ -28,7 +28,17 @@ pub const RELEASE_PUBKEYS: Option<&str> = option_env!("AZLIN_RELEASE_PUBKEY");
 /// Phase 0's throwaway dev key pair (public half); the private half is generated into the dev state by
 /// `release sign <tag> --dev` and never committed.
 pub fn trusted_pubkeys() -> Vec<String> {
-    let mut v: Vec<String> = RELEASE_PUBKEYS
+    let dev = dev_key()
+        .ok()
+        .map(|k| azlin_proto::b64(k.verifying_key().as_bytes()));
+    trusted_keys_from(RELEASE_PUBKEYS, dev, cfg!(feature = "dev"))
+}
+
+/// The release keys of `compiled` (`AZLIN_RELEASE_PUBKEY`, comma-separated) and the local
+/// `dev` key.
+pub fn trusted_keys_from(compiled: Option<&str>, dev: Option<String>, dev_build: bool) -> Vec<String> {
+    let _ = dev_build;
+    let mut v: Vec<String> = compiled
         .map(|s| {
             s.split(',')
                 .map(|k| k.trim().to_string())
@@ -36,12 +46,7 @@ pub fn trusted_pubkeys() -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(dev) = dev_key()
-        .ok()
-        .map(|k| azlin_proto::b64(k.verifying_key().as_bytes()))
-    {
-        v.push(dev);
-    }
+    v.extend(dev);
     v
 }
 
@@ -1312,4 +1317,26 @@ pub async fn rollout(
     say!("rollout of {version} complete");
     a.finish(json!({ "set": set, "complete": true }));
     Ok(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trusted_keys_from;
+
+    /// The local dev key signs test releases on a developer's machine. Only a dev build trusts it:
+    /// a release-configured azctl that also trusted whatever key sits in its state directory
+    /// would verify and publish a release signed by any process that wrote that file.
+    #[test]
+    fn only_a_dev_build_trusts_the_local_dev_key() {
+        let dev = Some("devkey".to_string());
+        assert_eq!(
+            trusted_keys_from(Some("k1, k2"), dev.clone(), false),
+            ["k1", "k2"]
+        );
+        assert_eq!(
+            trusted_keys_from(Some("k1"), dev.clone(), true),
+            ["k1", "devkey"]
+        );
+        assert!(trusted_keys_from(None, dev, false).is_empty());
+    }
 }
