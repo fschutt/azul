@@ -17,12 +17,15 @@ use super::dev_helpers as dh;
 use super::Suite;
 use crate::ctl::control::Ctl;
 use crate::ctl::dev::DevNode;
-use crate::ctl::testing::acme_mock::LOCAL_DOMAIN;
+use crate::ctl::testing::acme_mock::{ACME_PORT, LOCAL_DOMAIN};
 
 const DAY: i64 = 86_400;
 
 fn mock_url(path: &str) -> String {
-    format!("http://127.0.0.1:{}{path}", crate::ctl::dev::acme_port())
+    format!(
+        "http://127.0.0.1:{}{path}",
+        crate::ctl::dev::port(ACME_PORT)
+    )
 }
 
 /// Switches the mock CA's faults (`down`, `corrupt_dns`, `pending`; the rest off).

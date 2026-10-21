@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 use crate::providers::dlocal::{self, DLocal};
 use crate::providers::{
-    AdapterError, Checkout, Mode, OutcomeKind, Payer, ProviderAdapter, Reversal, Secrets, SessionRequest, Surface,
-    SurfaceKind, WebhookError,
+    AdapterError, Checkout, Mode, OutcomeKind, Payer, ProviderAdapter, Reversal, Secrets,
+    SessionRequest, Surface, SurfaceKind, WebhookError,
 };
 use crate::tests::ready;
 use crate::Request;
@@ -44,9 +44,23 @@ impl Recorder {
 impl AcmeHttp for Recorder {
     fn send<'a>(&'a self, req: HttpRequest<'a>) -> BoxFut<'a, Result<Reply, String>> {
         let body = String::from_utf8_lossy(req.body.as_deref().unwrap_or_default()).into_owned();
-        let headers = req.headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        self.seen.lock().unwrap().push((req.method.to_string(), req.url.to_string(), body, headers));
-        let (status, answer) = self.answers.lock().unwrap().pop_front().unwrap_or((500, json!({})));
+        let headers = req
+            .headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        self.seen.lock().unwrap().push((
+            req.method.to_string(),
+            req.url.to_string(),
+            body,
+            headers,
+        ));
+        let (status, answer) = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or((500, json!({})));
         Box::pin(async move {
             Ok(Reply {
                 status,
@@ -58,7 +72,10 @@ impl AcmeHttp for Recorder {
 }
 
 fn header(h: &[(String, String)], name: &str) -> String {
-    h.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).unwrap_or_default()
+    h.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
 }
 
 pub(crate) fn dlocal_keys() -> Secrets {
@@ -122,25 +139,43 @@ fn adapter() -> DLocal {
 
 #[test]
 fn a_dlocal_payment_is_signed_and_carries_the_payer_only_in_its_one_request() {
-    let http = Recorder::answering(vec![(200, json!({"id": "D-4-pq1", "status": "PENDING",
-        "redirect_url": "https://sandbox.dlocal.com/collect/pay/pay/M-1"}))]);
+    let http = Recorder::answering(vec![(
+        200,
+        json!({"id": "D-4-pq1", "status": "PENDING",
+        "redirect_url": "https://sandbox.dlocal.com/collect/pay/pay/M-1"}),
+    )]);
     let p = payer();
-    let s = ready(adapter().create_session(&http, &dlocal_keys(), &request(Some(&p)))).expect("a session");
+    let s = ready(adapter().create_session(&http, &dlocal_keys(), &request(Some(&p))))
+        .expect("a session");
     assert_eq!(s.session_id, "D-4-pq1");
-    assert_eq!(s.surface, Surface::Browser { url: "https://sandbox.dlocal.com/collect/pay/pay/M-1".into() });
+    assert_eq!(
+        s.surface,
+        Surface::Browser {
+            url: "https://sandbox.dlocal.com/collect/pay/pay/M-1".into()
+        }
+    );
     assert!(s.objects.contains(&"D-4-pq1".to_string()));
     let seen = http.seen();
     assert_eq!(seen.len(), 1);
     let (method, url, body, headers) = &seen[0];
-    assert_eq!((method.as_str(), url.as_str()), ("POST", "https://sandbox.dlocal.com/payments"));
+    assert_eq!(
+        (method.as_str(), url.as_str()),
+        ("POST", "https://sandbox.dlocal.com/payments")
+    );
     assert_eq!(header(headers, "X-Login"), "dlocal-login");
     assert_eq!(header(headers, "X-Trans-Key"), "dlocal-trans");
     assert_eq!(header(headers, "X-Version"), "2.1");
     let date = header(headers, "X-Date");
     assert_eq!(date, "2026-10-06T03:00:00.000Z");
-    let want = format!("V2-HMAC-SHA256, Signature: {}", dlocal::signature("dlocal-secret", "dlocal-login", &date, body.as_bytes()));
+    let want = format!(
+        "V2-HMAC-SHA256, Signature: {}",
+        dlocal::signature("dlocal-secret", "dlocal-login", &date, body.as_bytes())
+    );
     assert_eq!(header(headers, "Authorization"), want);
-    assert!(body.contains("\"amount\":342.90") || body.contains("\"amount\":342.9"), "the exact decimal: {body}");
+    assert!(
+        body.contains("\"amount\":342.90") || body.contains("\"amount\":342.9"),
+        "the exact decimal: {body}"
+    );
     let j: Value = serde_json::from_str(body).expect("JSON");
     assert_eq!(j["currency"], "BRL");
     assert_eq!(j["country"], "BR");
@@ -148,16 +183,23 @@ fn a_dlocal_payment_is_signed_and_carries_the_payer_only_in_its_one_request() {
     assert_eq!(j["payment_method_flow"], "REDIRECT");
     assert_eq!(j["order_id"], REF);
     assert_eq!(j["callback_url"], "https://pay.azlin.io/return/ok");
-    assert_eq!(j["payer"], json!({"name": "Ana Testpagadora", "email": "ana.d37@example.test", "document": "53033315550"}));
+    assert_eq!(
+        j["payer"],
+        json!({"name": "Ana Testpagadora", "email": "ana.d37@example.test", "document": "53033315550"})
+    );
     // what comes back and a payer's Debug name nothing of the payer
     let shown = format!("{s:?}{p:?}");
-    assert!(!shown.contains("Ana") && !shown.contains("example.test") && !shown.contains("53033315550"), "{shown}");
+    assert!(
+        !shown.contains("Ana") && !shown.contains("example.test") && !shown.contains("53033315550"),
+        "{shown}"
+    );
 }
 
 #[test]
 fn a_dlocal_route_makes_no_request_without_the_payer_s_identity() {
     let http = Recorder::answering(vec![]);
-    let err = ready(adapter().create_session(&http, &dlocal_keys(), &request(None))).expect_err("refused");
+    let err = ready(adapter().create_session(&http, &dlocal_keys(), &request(None)))
+        .expect_err("refused");
     assert!(matches!(err, AdapterError::Unsupported(_)), "{err}");
     assert!(http.seen().is_empty());
 }
@@ -173,7 +215,10 @@ fn notification(object: &Value, date: &str) -> Request {
         query: None,
         headers: vec![
             ("X-Date".into(), date.into()),
-            ("Authorization".into(), format!("V2-HMAC-SHA256, Signature: {sig}")),
+            (
+                "Authorization".into(),
+                format!("V2-HMAC-SHA256, Signature: {sig}"),
+            ),
         ],
         body,
         client_ip: None,
@@ -192,18 +237,39 @@ pub(crate) fn paid(order_id: &str) -> Value {
 #[test]
 fn a_dlocal_notification_counts_only_when_signed_and_keeps_nothing_of_the_payer() {
     let a = adapter();
-    let v = a.verify_webhook(&notification(&paid(REF), "2026-10-06T03:00:00.000Z"), &dlocal_keys(), T).expect("verifies");
+    let v = a
+        .verify_webhook(
+            &notification(&paid(REF), "2026-10-06T03:00:00.000Z"),
+            &dlocal_keys(),
+            T,
+        )
+        .expect("verifies");
     let ev = v.events.first().expect("one event");
     let shown = format!("{ev:?}");
-    assert!(!shown.contains("Ana") && !shown.contains("example.test") && !shown.contains("53033315550"), "{shown}");
+    assert!(
+        !shown.contains("Ana") && !shown.contains("example.test") && !shown.contains("53033315550"),
+        "{shown}"
+    );
     assert_eq!(ev.id, "D-4-pq1.PAID");
-    assert_eq!(ev.created_at, T, "the time of this delivery, which dLocal retries for days");
-    assert_eq!((ev.amount_cents, ev.currency.as_deref()), (Some(34_290), Some("BRL")));
+    assert_eq!(
+        ev.created_at, T,
+        "the time of this delivery, which dLocal retries for days"
+    );
+    assert_eq!(
+        (ev.amount_cents, ev.currency.as_deref()),
+        (Some(34_290), Some("BRL"))
+    );
     assert_eq!(ev.provider_ref.as_deref(), Some(REF));
-    assert_eq!(a.map(ev).expect("an outcome").kind, OutcomeKind::Paid { period: None });
+    assert_eq!(
+        a.map(ev).expect("an outcome").kind,
+        OutcomeKind::Paid { period: None }
+    );
     let mut forged = notification(&paid(REF), "2026-10-06T03:00:00.000Z");
     forged.body = serde_json::to_vec(&json!({"id": "D-4-pq1", "status": "PAID", "amount": 0.01, "currency": "BRL", "order_id": REF})).unwrap();
-    assert_eq!(a.verify_webhook(&forged, &dlocal_keys(), T).err(), Some(WebhookError::BadSignature));
+    assert_eq!(
+        a.verify_webhook(&forged, &dlocal_keys(), T).err(),
+        Some(WebhookError::BadSignature)
+    );
 }
 
 #[test]
@@ -212,28 +278,55 @@ fn dlocal_s_statuses_map_to_what_the_payment_side_records() {
     let kind = |status: &str| {
         let mut o = paid(REF);
         o["status"] = json!(status);
-        let v = a.verify_webhook(&notification(&o, "2026-10-06T03:00:00.000Z"), &dlocal_keys(), T).expect("verifies");
+        let v = a
+            .verify_webhook(
+                &notification(&o, "2026-10-06T03:00:00.000Z"),
+                &dlocal_keys(),
+                T,
+            )
+            .expect("verifies");
         a.map(&v.events[0]).map(|o| o.kind)
     };
     assert_eq!(kind("PENDING"), Some(OutcomeKind::Pending));
-    assert!(matches!(kind("REJECTED"), Some(OutcomeKind::Declined { .. })));
-    assert!(matches!(kind("CANCELLED"), Some(OutcomeKind::Declined { .. })));
+    assert!(matches!(
+        kind("REJECTED"),
+        Some(OutcomeKind::Declined { .. })
+    ));
+    assert!(matches!(
+        kind("CANCELLED"),
+        Some(OutcomeKind::Declined { .. })
+    ));
     assert_eq!(kind("EXPIRED"), Some(OutcomeKind::Expired));
     let refund = json!({"id": "REF42342", "payment_id": "D-4-pq1", "status": "SUCCESS", "status_code": 200,
                         "amount": 100.00, "currency": "BRL", "amount_refunded": 100.00});
-    let v = a.verify_webhook(&notification(&refund, "2026-10-06T03:00:00.000Z"), &dlocal_keys(), T).expect("verifies");
+    let v = a
+        .verify_webhook(
+            &notification(&refund, "2026-10-06T03:00:00.000Z"),
+            &dlocal_keys(),
+            T,
+        )
+        .expect("verifies");
     let o = a.map(&v.events[0]).expect("a refund");
     assert_eq!(o.kind, OutcomeKind::Reversal(Reversal::Refund));
     assert_eq!(o.key.as_deref(), Some("REF42342"));
     assert_eq!(o.amount_cents, Some(10_000));
-    assert!(o.objects.contains(&"D-4-pq1".to_string()), "found through its payment");
+    assert!(
+        o.objects.contains(&"D-4-pq1".to_string()),
+        "found through its payment"
+    );
 }
 
 #[test]
 fn a_dlocal_refund_and_a_read_back_are_signed_requests() {
     let http = Recorder::answering(vec![
-        (200, json!({"id": "REF1", "payment_id": "D-4-pq1", "status": "PENDING", "amount": 100.00, "currency": "BRL"})),
-        (200, json!({"id": "D-4-pq1", "status": "PAID", "amount": 342.90, "currency": "BRL", "order_id": REF})),
+        (
+            200,
+            json!({"id": "REF1", "payment_id": "D-4-pq1", "status": "PENDING", "amount": 100.00, "currency": "BRL"}),
+        ),
+        (
+            200,
+            json!({"id": "D-4-pq1", "status": "PAID", "amount": 342.90, "currency": "BRL", "order_id": REF}),
+        ),
     ]);
     let a = adapter();
     let c = Checkout {
@@ -247,15 +340,32 @@ fn a_dlocal_refund_and_a_read_back_are_signed_requests() {
     assert_eq!(ev.provider_ref.as_deref(), Some(REF));
     let seen = http.seen();
     let (method, url, body, headers) = &seen[0];
-    assert_eq!((method.as_str(), url.as_str()), ("POST", "https://sandbox.dlocal.com/refunds"));
+    assert_eq!(
+        (method.as_str(), url.as_str()),
+        ("POST", "https://sandbox.dlocal.com/refunds")
+    );
     let j: Value = serde_json::from_str(body).expect("JSON");
-    assert_eq!((j["payment_id"].as_str(), j["currency"].as_str()), (Some("D-4-pq1"), Some("BRL")));
-    assert!(body.contains("\"amount\":100.00") || body.contains("\"amount\":100.0") || body.contains("\"amount\":100"), "{body}");
+    assert_eq!(
+        (j["payment_id"].as_str(), j["currency"].as_str()),
+        (Some("D-4-pq1"), Some("BRL"))
+    );
+    assert!(
+        body.contains("\"amount\":100.00")
+            || body.contains("\"amount\":100.0")
+            || body.contains("\"amount\":100"),
+        "{body}"
+    );
     assert!(header(headers, "Authorization").starts_with("V2-HMAC-SHA256, Signature: "));
     let (method, url, body, headers) = &seen[1];
-    assert_eq!((method.as_str(), url.as_str(), body.as_str()), ("GET", "https://sandbox.dlocal.com/payments/D-4-pq1", ""));
+    assert_eq!(
+        (method.as_str(), url.as_str(), body.as_str()),
+        ("GET", "https://sandbox.dlocal.com/payments/D-4-pq1", "")
+    );
     let date = header(headers, "X-Date");
-    let want = format!("V2-HMAC-SHA256, Signature: {}", dlocal::signature("dlocal-secret", "dlocal-login", &date, b""));
+    let want = format!(
+        "V2-HMAC-SHA256, Signature: {}",
+        dlocal::signature("dlocal-secret", "dlocal-login", &date, b"")
+    );
     assert_eq!(header(headers, "Authorization"), want);
 }
 
@@ -264,6 +374,9 @@ fn dlocal_charges_no_later_period_by_itself_and_shows_its_page_in_the_browser_on
     let a = adapter();
     assert!(!a.recurs(), "a monthly plan is not offered through it");
     assert!(a.can_show(SurfaceKind::Browser));
-    assert!(!a.can_show(SurfaceKind::Page) && !a.can_show(SurfaceKind::Fields), "dLocal's pages may not be framed");
+    assert!(
+        !a.can_show(SurfaceKind::Page) && !a.can_show(SurfaceKind::Fields),
+        "dLocal's pages may not be framed"
+    );
     assert_eq!(a.routes_of(), Some("dlocal"));
 }

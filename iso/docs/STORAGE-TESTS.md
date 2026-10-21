@@ -96,7 +96,7 @@ tests/chaos-catalogue.sh store 0 1                   # every scenario in its own
 ```
 
 The full round runs every scenario of both catalogues in its own environment, so none starts on
-what another one left (beside a running stack: `AZLIN_DEV_PORT_SHIFT=20000` moves every port of the
+what another one left (beside a running stack: `AZLIN_DEV_PORT_BASE=28080` moves every port of the
 round's environments, `STATE=` their state directory): `tests/chaos-catalogue.sh <store|block> <share> <shares>` (from `iso/`; a
 summary line per scenario, the exit code the number that did not pass). CI runs it in six shares
 per catalogue side by side: `gh workflow run iso.yml --ref <branch> -f round=chaos` (the round

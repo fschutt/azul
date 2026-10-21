@@ -18,9 +18,9 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    clean_currency, clean_id, clean_ref, ids, AdapterError, BoxFut, Checkout, Http, HttpRequest, JsonObject, Outcome,
-    OutcomeKind, ProviderAdapter, ProviderEvent, Reversal, Secrets, Session, SessionRequest, Surface, SurfaceKind,
-    Verified, WebhookError, USER_AGENT,
+    clean_currency, clean_id, clean_ref, ids, AdapterError, BoxFut, Checkout, Http, HttpRequest,
+    JsonObject, Outcome, OutcomeKind, ProviderAdapter, ProviderEvent, Reversal, Secrets, Session,
+    SessionRequest, Surface, SurfaceKind, Verified, WebhookError, USER_AGENT,
 };
 use crate::Request;
 
@@ -39,7 +39,11 @@ pub fn signature(secret: &str, body: &[u8]) -> String {
 /// The error code of a KOMOJU error (`{"error": {"code": "invalid_parameter", ..}}`): the code
 /// only, since the message may repeat what was sent.
 fn code_of(body: &Value) -> Option<String> {
-    clean_id(body.get("error").and_then(|e| e.get("code")).and_then(Value::as_str))
+    clean_id(
+        body.get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(Value::as_str),
+    )
 }
 
 /// A payment as we read it: no field for the customer, the e-mail or the card, so they are
@@ -112,21 +116,38 @@ fn event_of(id: &str, created_at: i64, kind: &str, p: &Payment) -> ProviderEvent
     let refund = p.refunds.last();
     let refund_id = refund.and_then(|r| clean_id(r.id.as_deref()));
     let refunding = kind.starts_with("payment.refund");
-    let amount = if refunding { refund.and_then(|r| r.amount) } else { p.amount };
-    let object = if refunding { refund_id.clone().or_else(|| payment.clone()) } else { payment.clone() };
+    let amount = if refunding {
+        refund.and_then(|r| r.amount)
+    } else {
+        p.amount
+    };
+    let object = if refunding {
+        refund_id.clone().or_else(|| payment.clone())
+    } else {
+        payment.clone()
+    };
     ProviderEvent {
         id: id.to_string(),
         created_at,
         kind: kind.to_string(),
         object_id: object,
-        provider_ref: clean_ref(p.metadata.as_ref().and_then(|m| m.provider_ref.as_deref())).or_else(|| clean_ref(p.external_order_num.as_deref())),
-        objects: ids([payment.as_deref(), clean_id(p.session.as_deref()).as_deref(), refund_id.as_deref()]),
+        provider_ref: clean_ref(p.metadata.as_ref().and_then(|m| m.provider_ref.as_deref()))
+            .or_else(|| clean_ref(p.external_order_num.as_deref())),
+        objects: ids([
+            payment.as_deref(),
+            clean_id(p.session.as_deref()).as_deref(),
+            refund_id.as_deref(),
+        ]),
         payment,
         mandate: None,
         amount_cents: amount,
         currency: clean_currency(p.currency.as_deref()),
         settled_eur: None,
-        reason: clean_id(p.payment_details.as_ref().and_then(|d| d.failure_reason.as_deref())),
+        reason: clean_id(
+            p.payment_details
+                .as_ref()
+                .and_then(|d| d.failure_reason.as_deref()),
+        ),
         reason_text: None,
         country: None,
         unpaid: false,
@@ -149,9 +170,23 @@ impl Komoju {
     }
 
     /// One call: Basic authentication, the pinned version, a POST's idempotency key.
-    async fn send(&self, http: &dyn Http, s: &Secrets, method: &'static str, path: &str, body: Option<String>, key: Option<String>) -> Result<Value, AdapterError> {
+    async fn send(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        method: &'static str,
+        path: &str,
+        body: Option<String>,
+        key: Option<String>,
+    ) -> Result<Value, AdapterError> {
         let mut headers = vec![
-            ("Authorization", format!("Basic {}", azlin_proto::b64(format!("{}:", s.secret_key).as_bytes()))),
+            (
+                "Authorization",
+                format!(
+                    "Basic {}",
+                    azlin_proto::b64(format!("{}:", s.secret_key).as_bytes())
+                ),
+            ),
             ("X-KOMOJU-API-VERSION", VERSION.to_string()),
             ("User-Agent", USER_AGENT.to_string()),
         ];
@@ -170,11 +205,16 @@ impl Komoju {
             headers,
             timeout: Some(s.timeout()),
         };
-        let reply = http.send(req).await.map_err(|e| AdapterError::Transport(e.chars().take(200).collect()))?;
+        let reply = http
+            .send(req)
+            .await
+            .map_err(|e| AdapterError::Transport(e.chars().take(200).collect()))?;
         let v: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
         match reply.status {
             200..=299 => Ok(v),
-            429 | 500..=599 => Err(AdapterError::Unavailable { status: reply.status }),
+            429 | 500..=599 => Err(AdapterError::Unavailable {
+                status: reply.status,
+            }),
             status => Err(AdapterError::Refused {
                 status,
                 code: code_of(&v).unwrap_or_else(|| "unknown".into()),
@@ -183,8 +223,15 @@ impl Komoju {
     }
 
     /// The payment `id` (a 404 for an id that is no payment).
-    async fn payment(&self, http: &dyn Http, s: &Secrets, id: &str) -> Result<Payment, AdapterError> {
-        let v = self.send(http, s, "GET", &format!("/payments/{id}"), None, None).await?;
+    async fn payment(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        id: &str,
+    ) -> Result<Payment, AdapterError> {
+        let v = self
+            .send(http, s, "GET", &format!("/payments/{id}"), None, None)
+            .await?;
         serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))
     }
 }
@@ -199,9 +246,13 @@ impl ProviderAdapter for Komoju {
     }
 
     fn local_origin(&self) -> Option<String> {
-        self.id
-            .starts_with("fake-")
-            .then(|| super::host_of(&self.api).split(':').next().unwrap_or("").to_string())
+        self.id.starts_with("fake-").then(|| {
+            super::host_of(&self.api)
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
     }
 
     /// The hosted page of a test merchant (`https://komoju.com/sessions/...`); the live one is
@@ -218,16 +269,29 @@ impl ProviderAdapter for Komoju {
         false
     }
 
-    fn create_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
+    fn create_session<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async move {
             if req.surface != SurfaceKind::Browser {
-                return Err(AdapterError::Unsupported("KOMOJU's hosted page opens in the browser only"));
+                return Err(AdapterError::Unsupported(
+                    "KOMOJU's hosted page opens in the browser only",
+                ));
             }
             let method = req.provider_type;
-            if method.is_empty() || !method.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            if method.is_empty()
+                || !method
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
                 return Err(AdapterError::Unsupported("not a KOMOJU payment type"));
             }
-            let meta = JsonObject::new().str("provider_ref", req.provider_ref).end();
+            let meta = JsonObject::new()
+                .str("provider_ref", req.provider_ref)
+                .end();
             let types = serde_json::to_string(&[method]).unwrap_or_default();
             let ttl = (req.expires_at - req.now).clamp(60, SESSION_SECS);
             let body = JsonObject::new()
@@ -239,11 +303,28 @@ impl ProviderAdapter for Komoju {
                 .raw("metadata", &meta)
                 .raw("expires_in_seconds", &ttl.to_string())
                 .end();
-            let v = self.send(http, s, "POST", "/sessions", Some(body), Some(format!("{}/session", req.provider_ref))).await?;
-            let o: SessionObj = serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
-            let id = clean_id(o.id.as_deref()).ok_or_else(|| AdapterError::Answer("a session without an id".into()))?;
-            let url = o.session_url.ok_or_else(|| AdapterError::Answer("no session_url".into()))?;
-            let expires_at = o.expires_at.as_deref().and_then(azlin_proto::time::parse_iso).unwrap_or(req.now + ttl);
+            let v = self
+                .send(
+                    http,
+                    s,
+                    "POST",
+                    "/sessions",
+                    Some(body),
+                    Some(format!("{}/session", req.provider_ref)),
+                )
+                .await?;
+            let o: SessionObj =
+                serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
+            let id = clean_id(o.id.as_deref())
+                .ok_or_else(|| AdapterError::Answer("a session without an id".into()))?;
+            let url = o
+                .session_url
+                .ok_or_else(|| AdapterError::Answer("no session_url".into()))?;
+            let expires_at = o
+                .expires_at
+                .as_deref()
+                .and_then(azlin_proto::time::parse_iso)
+                .unwrap_or(req.now + ttl);
             Ok(Session {
                 session_id: id.clone(),
                 surface: Surface::Browser { url },
@@ -253,14 +334,41 @@ impl ProviderAdapter for Komoju {
         })
     }
 
-    fn switch_surface<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
-        Box::pin(async { Err(AdapterError::Unsupported("KOMOJU's hosted page has one surface, the browser")) })
+    fn switch_surface<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a Checkout,
+        _req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
+        Box::pin(async {
+            Err(AdapterError::Unsupported(
+                "KOMOJU's hosted page has one surface, the browser",
+            ))
+        })
     }
 
-    fn expire_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, session_id: &'a str, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn expire_session<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        session_id: &'a str,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
-            let id = clean_id(Some(session_id)).ok_or(AdapterError::Unsupported("not a session id"))?;
-            match self.send(http, s, "POST", &format!("/sessions/{id}/cancel"), Some("{}".into()), Some(format!("{id}/cancel"))).await {
+            let id =
+                clean_id(Some(session_id)).ok_or(AdapterError::Unsupported("not a session id"))?;
+            match self
+                .send(
+                    http,
+                    s,
+                    "POST",
+                    &format!("/sessions/{id}/cancel"),
+                    Some("{}".into()),
+                    Some(format!("{id}/cancel")),
+                )
+                .await
+            {
                 Ok(_) => Ok(()),
                 Err(e) if e.retryable() => Err(e),
                 // a completed session cannot be cancelled: its payment's webhook decides
@@ -272,7 +380,12 @@ impl ProviderAdapter for Komoju {
         })
     }
 
-    fn verify_webhook(&self, req: &Request, s: &Secrets, now: i64) -> Result<Verified, WebhookError> {
+    fn verify_webhook(
+        &self,
+        req: &Request,
+        s: &Secrets,
+        now: i64,
+    ) -> Result<Verified, WebhookError> {
         if s.webhook_secrets.is_empty() {
             return Err(WebhookError::NotConfigured);
         }
@@ -280,20 +393,27 @@ impl ProviderAdapter for Komoju {
             .header("x-komoju-signature")
             .map(|h| h.trim().to_ascii_lowercase())
             .ok_or(WebhookError::BadSignature)?;
-        let ok = s
-            .webhook_secrets
-            .iter()
-            .any(|secret| azlin_proto::ct_eq(signature(secret, &req.body).as_bytes(), given.as_bytes()));
+        let ok = s.webhook_secrets.iter().any(|secret| {
+            azlin_proto::ct_eq(signature(secret, &req.body).as_bytes(), given.as_bytes())
+        });
         if !ok {
             return Err(WebhookError::BadSignature);
         }
-        let e: Envelope = serde_json::from_slice(&req.body).map_err(|e| WebhookError::Malformed(e.to_string()))?;
-        let id = clean_id(Some(&e.id)).ok_or_else(|| WebhookError::Malformed("an event id".into()))?;
+        let e: Envelope = serde_json::from_slice(&req.body)
+            .map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let id =
+            clean_id(Some(&e.id)).ok_or_else(|| WebhookError::Malformed("an event id".into()))?;
         // `ping` (the endpoint's test) and what is not about a payment change nothing
-        if !e.kind.starts_with("payment.") || e.data.resource.as_deref().is_some_and(|r| r != "payment") {
+        if !e.kind.starts_with("payment.")
+            || e.data.resource.as_deref().is_some_and(|r| r != "payment")
+        {
             return Ok(Verified::default());
         }
-        let created = e.created_at.as_deref().and_then(azlin_proto::time::parse_iso).unwrap_or(now);
+        let created = e
+            .created_at
+            .as_deref()
+            .and_then(azlin_proto::time::parse_iso)
+            .unwrap_or(now);
         Ok(Verified {
             events: vec![event_of(&id, created, &e.kind, &e.data)],
             hints: Vec::new(),
@@ -301,12 +421,23 @@ impl ProviderAdapter for Komoju {
     }
 
     /// A session (the reconcile's read: its payment once there is one) or a payment.
-    fn fetch<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, object_id: &'a str, now: i64) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
+    fn fetch<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        object_id: &'a str,
+        now: i64,
+    ) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
         Box::pin(async move {
-            let id = clean_id(Some(object_id)).ok_or(AdapterError::Unsupported("not an object id"))?;
-            match self.send(http, s, "GET", &format!("/sessions/{id}"), None, None).await {
+            let id =
+                clean_id(Some(object_id)).ok_or(AdapterError::Unsupported("not an object id"))?;
+            match self
+                .send(http, s, "GET", &format!("/sessions/{id}"), None, None)
+                .await
+            {
                 Ok(v) => {
-                    let o: SessionObj = serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
+                    let o: SessionObj = serde_json::from_value(v)
+                        .map_err(|e| AdapterError::Answer(e.to_string()))?;
                     let status = o.status.clone().unwrap_or_default();
                     let mut p = o.payment.unwrap_or_default();
                     p.session = p.session.or(o.id.clone());
@@ -334,10 +465,21 @@ impl ProviderAdapter for Komoju {
             "payment.captured" => (OutcomeKind::Paid { period: None }, None),
             // a voucher issued or a redirect started: the money is not there yet
             "payment.authorized" | "payment.pending" => (OutcomeKind::Pending, None),
-            "payment.failed" => (OutcomeKind::Failed { reason: reason() }, ev.object_id.clone()),
-            "payment.cancelled" => (OutcomeKind::Declined { reason: "cancelled".into() }, None),
+            "payment.failed" => (
+                OutcomeKind::Failed { reason: reason() },
+                ev.object_id.clone(),
+            ),
+            "payment.cancelled" => (
+                OutcomeKind::Declined {
+                    reason: "cancelled".into(),
+                },
+                None,
+            ),
             "payment.expired" => (OutcomeKind::Expired, None),
-            "payment.refund.created" | "payment.refunded" => (OutcomeKind::Reversal(Reversal::Refund), ev.object_id.clone()),
+            "payment.refund.created" | "payment.refunded" => (
+                OutcomeKind::Reversal(Reversal::Refund),
+                ev.object_id.clone(),
+            ),
             _ => return None,
         };
         let mut o = Outcome::of(ev, kind);
@@ -345,14 +487,27 @@ impl ProviderAdapter for Komoju {
         Some(o)
     }
 
-    fn cancel_recurring<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn cancel_recurring<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a Checkout,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         // nothing recurs at KOMOJU here: there is nothing to end
         Box::pin(async { Ok(()) })
     }
 
     /// The checkout's one payment: its objects are its session, its payment and its refunds, all
     /// ids without a prefix, so each is asked whether it is a payment.
-    fn refund_target<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, period: Option<&'a str>, objects: &'a [String], _now: i64) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+    fn refund_target<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        period: Option<&'a str>,
+        objects: &'a [String],
+        _now: i64,
+    ) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
         Box::pin(async move {
             if let Some(p) = period {
                 return Ok(Some(p.to_string()));
@@ -369,15 +524,33 @@ impl ProviderAdapter for Komoju {
         })
     }
 
-    fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn refund<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a Checkout,
+        payment: &'a str,
+        cents: i64,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
-            let id = clean_id(Some(payment)).ok_or(AdapterError::Unsupported("a KOMOJU refund names a payment"))?;
+            let id = clean_id(Some(payment))
+                .ok_or(AdapterError::Unsupported("a KOMOJU refund names a payment"))?;
             let body = JsonObject::new()
                 .raw("amount", &cents.to_string())
                 .str("description", "Azlin Storage refund")
                 .end();
             let key = format!("{}/refund/{id}/{cents}", c.provider_ref);
-            self.send(http, s, "POST", &format!("/payments/{id}/refund"), Some(body), Some(key)).await.map(|_| ())
+            self.send(
+                http,
+                s,
+                "POST",
+                &format!("/payments/{id}/refund"),
+                Some(body),
+                Some(key),
+            )
+            .await
+            .map(|_| ())
         })
     }
 }

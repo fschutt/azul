@@ -39,7 +39,10 @@ impl EcbDays {
         let mut out = EcbDays::default();
         for d in days {
             let day = Day::parse(&d.date).ok_or_else(|| format!("the ECB day `{}`", d.date))?;
-            out.days.entry(day).or_default().extend(d.rates.iter().map(|(c, q)| (c.clone(), *q)));
+            out.days
+                .entry(day)
+                .or_default()
+                .extend(d.rates.iter().map(|(c, q)| (c.clone(), *q)));
         }
         Ok(out)
     }
@@ -112,7 +115,10 @@ pub fn vat_view(entries: &[Entry], ecb: &EcbDays) -> VatView {
             let period = e.corrects_period.unwrap_or(e.quarter);
             let last = period.last_day();
             match ecb.on_or_after(last, cur) {
-                Some((day, q)) => (Some(q.per_eur_micro), Some(("ecb_period_end", day.to_string(), q.per_eur_micro))),
+                Some((day, q)) => (
+                    Some(q.per_eur_micro),
+                    Some(("ecb_period_end", day.to_string(), q.per_eur_micro)),
+                ),
                 None => {
                     view.missing.push(format!(
                         "entry {}: no ECB rate for {cur} on {last} or the days after (OSS {period})",
@@ -124,9 +130,15 @@ pub fn vat_view(entries: &[Entry], ecb: &EcbDays) -> VatView {
             }
         } else {
             match ecb.monthly(e.month, cur) {
-                Some(q) => (Some(q.per_eur_micro), Some(("bmf_monthly_average", e.month.to_string(), q.per_eur_micro))),
+                Some(q) => (
+                    Some(q.per_eur_micro),
+                    Some(("bmf_monthly_average", e.month.to_string(), q.per_eur_micro)),
+                ),
                 None if published(ecb, cur) => {
-                    view.missing.push(format!("entry {}: no ECB rates for {cur} in {}", e.seq, e.month));
+                    view.missing.push(format!(
+                        "entry {}: no ECB rates for {cur} in {}",
+                        e.seq, e.month
+                    ));
                     view.entries.push(e.clone());
                     continue;
                 }
@@ -140,12 +152,18 @@ pub fn vat_view(entries: &[Entry], ecb: &EcbDays) -> VatView {
             continue;
         };
         let Some(gross) = convert_minor(charged.gross, cur, rate, "EUR", MICRO) else {
-            view.missing.push(format!("entry {}: {cur} {} does not convert", e.seq, charged.gross));
+            view.missing.push(format!(
+                "entry {}: {cur} {} does not convert",
+                e.seq, charged.gross
+            ));
             view.entries.push(e.clone());
             continue;
         };
         if let Some((rule, at, per_eur_micro)) = used {
-            let seen = view.rates.iter().any(|r| r.currency == cur && r.rule == rule && r.at == at);
+            let seen = view
+                .rates
+                .iter()
+                .any(|r| r.currency == cur && r.rule == rule && r.at == at);
             if !seen {
                 view.rates.push(UsedRate {
                     currency: cur.to_string(),
@@ -168,5 +186,6 @@ pub fn vat_view(entries: &[Entry], ecb: &EcbDays) -> VatView {
 /// Whether the ECB publishes `currency` (and so the BMF averages it): such a currency needs its
 /// rates, one it never quotes has none to need.
 fn published(ecb: &EcbDays, currency: &str) -> bool {
-    ECB_RATES.iter().any(|(c, _)| *c == currency) || ecb.days.values().any(|rates| rates.contains_key(currency))
+    ECB_RATES.iter().any(|(c, _)| *c == currency)
+        || ecb.days.values().any(|rates| rates.contains_key(currency))
 }

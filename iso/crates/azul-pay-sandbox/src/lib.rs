@@ -18,7 +18,10 @@
 //! page may be framed from elsewhere, and a release build refuses to start it. See README.md.
 
 #![forbid(unsafe_code)]
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 mod dlocal;
 mod ebanx;
@@ -36,7 +39,10 @@ mod util;
 
 pub use engine::{Core, Cx, Delivery, FakeProvider, Request, Response, Switches};
 pub use server::{start, Running};
-pub use util::{dlocal_signature, form_decode, form_encode, gocardless_signature, komoju_signature, stripe_signature};
+pub use util::{
+    dlocal_signature, form_decode, form_encode, gocardless_signature, komoju_signature,
+    stripe_signature,
+};
 
 /// Where the sandbox listens unless told otherwise.
 pub const DEFAULT_PORT: u16 = 8784;
@@ -52,7 +58,13 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Stripe, Kind::GoCardless, Kind::DLocal, Kind::Ebanx, Kind::Komoju];
+    pub const ALL: [Kind; 5] = [
+        Kind::Stripe,
+        Kind::GoCardless,
+        Kind::DLocal,
+        Kind::Ebanx,
+        Kind::Komoju,
+    ];
 
     /// The id a backend names it by: its webhooks go to the URL template's `{provider}`.
     pub fn id(self) -> &'static str {
@@ -241,7 +253,10 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::NotLoopback(why) => write!(f, "{why}"),
-            Error::Release => write!(f, "the payment sandbox is a test tool and does not run in a release build"),
+            Error::Release => write!(
+                f,
+                "the payment sandbox is a test tool and does not run in a release build"
+            ),
             Error::Bind(why) => write!(f, "the sandbox's port: {why}"),
             Error::Registry(why) => write!(f, "the payment methods registry: {why}"),
         }

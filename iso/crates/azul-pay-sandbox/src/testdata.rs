@@ -31,7 +31,8 @@ pub const IBANS: &[(&str, Debit)] = &[
 ];
 
 /// The message for an IBAN that is not one of [`IBANS`].
-pub const TEST_IBANS_ONLY: &str = "This sandbox only accepts test IBANs, for example DE89 3704 0044 0532 0130 00.";
+pub const TEST_IBANS_ONLY: &str =
+    "This sandbox only accepts test IBANs, for example DE89 3704 0044 0532 0130 00.";
 
 /// What `iban` (compact) does; none for an IBAN that is not a test IBAN.
 pub fn debit_of(iban: &str) -> Option<Debit> {

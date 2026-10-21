@@ -146,9 +146,18 @@ pub struct Secrets {
 /// takes requests signed RS256 (JWS); nothing else here needs RSA.
 pub trait Rsa: Shared {
     /// The signature of `msg` with SHA-256 under the PKCS#8 private key `pkcs8_der`.
-    fn sign_sha256<'a>(&'a self, pkcs8_der: &'a [u8], msg: &'a [u8]) -> BoxFut<'a, Result<Vec<u8>, String>>;
+    fn sign_sha256<'a>(
+        &'a self,
+        pkcs8_der: &'a [u8],
+        msg: &'a [u8],
+    ) -> BoxFut<'a, Result<Vec<u8>, String>>;
     /// Whether `sig` is the signature of `msg` with SHA-1 under the SPKI public key `spki_der`.
-    fn verify_sha1<'a>(&'a self, spki_der: &'a [u8], msg: &'a [u8], sig: &'a [u8]) -> BoxFut<'a, Result<bool, String>>;
+    fn verify_sha1<'a>(
+        &'a self,
+        spki_der: &'a [u8],
+        msg: &'a [u8],
+        sig: &'a [u8],
+    ) -> BoxFut<'a, Result<bool, String>>;
 }
 
 /// The DER of a key setting: a PEM block (its base64 between the armour lines) or bare base64.
@@ -171,7 +180,11 @@ pub const MAX_TIMEOUT_SECS: u64 = 120;
 impl Secrets {
     /// The time one call to this provider may take.
     pub fn timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(self.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS))
+        std::time::Duration::from_secs(
+            self.timeout_secs
+                .unwrap_or(DEFAULT_TIMEOUT_SECS)
+                .clamp(1, MAX_TIMEOUT_SECS),
+        )
     }
 }
 
@@ -212,23 +225,32 @@ pub fn env_name(id: &str) -> String {
 /// native server's switches). No `PROVIDERS`: none. A provider without its secret key or webhook
 /// secret is an error: it could take money and never hear of it.
 pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets>, String> {
-    let set = |name: &str| get(name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let set = |name: &str| {
+        get(name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
     let mut out = Vec::new();
     let Some(list) = set("PROVIDERS") else {
         return Ok(out);
     };
     for item in list.split(',').map(str::trim).filter(|i| !i.is_empty()) {
-        let (id, mode) = item
-            .split_once(':')
-            .ok_or_else(|| format!("PROVIDERS: {item} names no mode (stripe:test or stripe:live)"))?;
+        let (id, mode) = item.split_once(':').ok_or_else(|| {
+            format!("PROVIDERS: {item} names no mode (stripe:test or stripe:live)")
+        })?;
         let id = id.trim().to_ascii_lowercase();
         let mode = match mode.trim() {
             "test" => Mode::Test,
             "live" => Mode::Live,
-            other => return Err(format!("PROVIDERS: {id}: the mode is test or live, not {other}")),
+            other => {
+                return Err(format!(
+                    "PROVIDERS: {id}: the mode is test or live, not {other}"
+                ))
+            }
         };
         let name = |what: &str| format!("PROVIDER_{}_{what}", env_name(&id));
-        let secret_key = set(&name("SECRET_KEY")).ok_or_else(|| format!("{} is not set", name("SECRET_KEY")))?;
+        let secret_key =
+            set(&name("SECRET_KEY")).ok_or_else(|| format!("{} is not set", name("SECRET_KEY")))?;
         let webhook_secrets: Vec<String> = set(&name("WEBHOOK_SECRET"))
             .map(|v| {
                 v.split(',')
@@ -246,7 +268,12 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
         let clocks = set(&name("TEST_CLOCKS"));
         let test_clocks = clocks.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let methods = set(&name("METHODS"))
-            .map(|v| v.split(',').map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect())
+            .map(|v| {
+                v.split(',')
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
         let login = set(&name("LOGIN"));
         let trans_key = set(&name("TRANS_KEY"));
@@ -255,14 +282,25 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
                 v.parse::<u64>()
                     .ok()
                     .filter(|s| (1..=MAX_TIMEOUT_SECS).contains(s))
-                    .ok_or_else(|| format!("{}: whole seconds from 1 to {MAX_TIMEOUT_SECS}", name("TIMEOUT_SECS")))?,
+                    .ok_or_else(|| {
+                        format!(
+                            "{}: whole seconds from 1 to {MAX_TIMEOUT_SECS}",
+                            name("TIMEOUT_SECS")
+                        )
+                    })?,
             ),
             None => None,
         };
         let (jws_key, jws_kid) = (set(&name("JWS_KEY")), set(&name("JWS_KID")));
-        let (notify_key, notify_fingerprint) = (set(&name("NOTIFY_KEY")), set(&name("NOTIFY_FINGERPRINT")));
+        let (notify_key, notify_fingerprint) =
+            (set(&name("NOTIFY_KEY")), set(&name("NOTIFY_FINGERPRINT")));
         let page_hosts = set(&name("PAGE_HOSTS"))
-            .map(|v| v.split(',').map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).collect())
+            .map(|v| {
+                v.split(',')
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .filter(|h| !h.is_empty())
+                    .collect()
+            })
             .unwrap_or_default();
         out.push(Secrets {
             id,
@@ -290,7 +328,11 @@ pub fn keys_from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Secrets
 /// Whether `host` is `pattern` (`pay.dlocal.com`) or under it (`*.ebanxpay.com`).
 fn host_matches(pattern: &str, host: &str) -> bool {
     match pattern.strip_prefix("*.") {
-        Some(domain) => host.len() > domain.len() + 1 && host.ends_with(domain) && host[..host.len() - domain.len()].ends_with('.'),
+        Some(domain) => {
+            host.len() > domain.len() + 1
+                && host.ends_with(domain)
+                && host[..host.len() - domain.len()].ends_with('.')
+        }
         None => pattern == host,
     }
 }
@@ -298,20 +340,35 @@ fn host_matches(pattern: &str, host: &str) -> bool {
 /// A page host setting is a host or `*.domain` (lower-case labels, no scheme, port or path), and a
 /// live provider whose pages the registry does not list has them: its payers would otherwise be
 /// sent wherever its answer says.
-fn page_hosts_ok(registry: &Registry, k: &Secrets, adapter: &dyn ProviderAdapter) -> Result<(), String> {
+fn page_hosts_ok(
+    registry: &Registry,
+    k: &Secrets,
+    adapter: &dyn ProviderAdapter,
+) -> Result<(), String> {
     let name = format!("PROVIDER_{}_PAGE_HOSTS", env_name(&k.id));
     for h in &k.page_hosts {
         let bare = h.strip_prefix("*.").unwrap_or(h);
-        let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        let label_ok = |l: &str| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        };
         if !bare.contains('.') || !bare.split('.').all(label_ok) {
-            return Err(format!("{name}: {h:?} is no host (pay.example.com, or *.example.com for its subdomains)"));
+            return Err(format!(
+                "{name}: {h:?} is no host (pay.example.com, or *.example.com for its subdomains)"
+            ));
         }
     }
     let listed = adapter
         .routes_of()
         .and_then(|id| registry.provider(id))
         .is_some_and(|r| !r.origins.is_empty());
-    if k.mode == Mode::Live && adapter.local_origin().is_none() && !listed && k.page_hosts.is_empty() {
+    if k.mode == Mode::Live
+        && adapter.local_origin().is_none()
+        && !listed
+        && k.page_hosts.is_empty()
+    {
         return Err(format!(
             "{name} is not set: the hosts of the live payment pages, which only a live account confirms (notes/USER-TODO.md)"
         ));
@@ -368,25 +425,37 @@ pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
         }
         let fake = id.starts_with("fake-");
         if fake && !dev {
-            return Err(format!("{id} is a local stand-in: only on a server at a loopback address"));
+            return Err(format!(
+                "{id} is a local stand-in: only on a server at a loopback address"
+            ));
         }
         if fake && k.api_base.is_none() {
-            return Err(format!("{id}: the stand-in's address is not set (PROVIDER_{}_API)", env_name(id)));
+            return Err(format!(
+                "{id}: the stand-in's address is not set (PROVIDER_{}_API)",
+                env_name(id)
+            ));
         }
         if fake && k.mode == Mode::Live {
             return Err(format!("{id}: a stand-in has test keys only"));
         }
         if !fake && k.api_base.is_some() && !dev {
-            return Err(format!("{id}: the provider's API address is its own outside the local stack"));
+            return Err(format!(
+                "{id}: the provider's API address is its own outside the local stack"
+            ));
         }
         if k.mode == Mode::Live && dev {
             return Err(format!("{id}: a live key on a dev server"));
         }
         if k.secret_key.is_empty() || !key_in_mode(kind, k.mode, &k.secret_key) {
-            return Err(format!("{id}: the secret key is not a {} key", k.mode.name()));
+            return Err(format!(
+                "{id}: the secret key is not a {} key",
+                k.mode.name()
+            ));
         }
         if k.webhook_secrets.is_empty() || k.webhook_secrets.iter().any(|s| s.is_empty()) {
-            return Err(format!("{id}: no webhook secret: every event of it would be refused"));
+            return Err(format!(
+                "{id}: no webhook secret: every event of it would be refused"
+            ));
         }
         if kind == Kind::Stripe {
             if k.webhook_secrets.iter().any(|s| !s.starts_with("whsec_")) {
@@ -401,11 +470,22 @@ pub fn check_keys(keys: &[Secrets], dev: bool) -> Result<(), String> {
             let name = env_name(id);
             return Err(format!("{id}: dLocal signs with its login and trans key (PROVIDER_{name}_LOGIN, PROVIDER_{name}_TRANS_KEY)"));
         }
-        if kind == Kind::Ebanx && k.webhook_secrets.iter().any(|t| t.len() < 16 || !t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')) {
-            return Err(format!("{id}: the notification URL's token is 16 or more letters, digits, - or _"));
+        if kind == Kind::Ebanx
+            && k.webhook_secrets.iter().any(|t| {
+                t.len() < 16
+                    || !t
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+        {
+            return Err(format!(
+                "{id}: the notification URL's token is 16 or more letters, digits, - or _"
+            ));
         }
         if k.webhook_secrets.len() > 2 {
-            return Err(format!("{id}: at most two webhook secrets (the old and the new one)"));
+            return Err(format!(
+                "{id}: at most two webhook secrets (the old and the new one)"
+            ));
         }
     }
     Ok(())
@@ -482,7 +562,9 @@ pub enum Surface {
 impl std::fmt::Debug for Surface {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Surface::Fields { page, .. } => write!(f, "Fields {{ page: {page:?}, keys: <redacted> }}"),
+            Surface::Fields { page, .. } => {
+                write!(f, "Fields {{ page: {page:?}, keys: <redacted> }}")
+            }
             // a hosted page's URL may carry a session's secret in its fragment
             Surface::Page { url } => write!(f, "Page {{ {} }}", host_of(url)),
             Surface::Browser { url } => write!(f, "Browser {{ {} }}", host_of(url)),
@@ -590,12 +672,25 @@ impl Payer {
                 n <= 254
                     && value.matches('@').count() == 1
                     && !value.chars().any(|c| c.is_whitespace() || c.is_control())
-                    && parts.is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.'))
+                    && parts.is_some_and(|(local, domain)| {
+                        !local.is_empty()
+                            && domain.contains('.')
+                            && !domain.starts_with('.')
+                            && !domain.ends_with('.')
+                    })
             }
             "national_id" | "tax_id" => {
-                (1..=30).contains(&n) && value.chars().all(|c| c.is_ascii_alphanumeric() || " .-/".contains(c))
+                (1..=30).contains(&n)
+                    && value
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || " .-/".contains(c))
             }
-            "phone" => (4..=20).contains(&n) && value.chars().all(|c| c.is_ascii_digit() || " +-()".contains(c)),
+            "phone" => {
+                (4..=20).contains(&n)
+                    && value
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || " +-()".contains(c))
+            }
             _ => false,
         }
     }
@@ -609,12 +704,27 @@ impl Payer {
             Some(Value::Object(m)) => m.clone(),
             Some(_) => return Err(PayerError::Invalid(vec!["payer".into()])),
         };
-        let unexpected: Vec<String> = given.keys().filter(|k| !wanted.contains(&k.as_str())).cloned().collect();
+        let unexpected: Vec<String> = given
+            .keys()
+            .filter(|k| !wanted.contains(&k.as_str()))
+            .cloned()
+            .collect();
         if !unexpected.is_empty() {
             return Err(PayerError::Unexpected(unexpected));
         }
-        let text = |k: &str| given.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
-        let missing: Vec<String> = wanted.iter().copied().filter(|w| text(w).is_none()).map(String::from).collect();
+        let text = |k: &str| {
+            given
+                .get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
+        let missing: Vec<String> = wanted
+            .iter()
+            .copied()
+            .filter(|w| text(w).is_none())
+            .map(String::from)
+            .collect();
         if !missing.is_empty() {
             return Err(PayerError::Required(missing));
         }
@@ -921,24 +1031,70 @@ impl Decline {
         match code.trim() {
             "insufficient_funds" | "AM04" | "302" | "319" => Decline::InsufficientFunds,
             "expired_card" | "309" => Decline::ExpiredCard,
-            "incorrect_cvc" | "invalid_cvc" | "incorrect_number" | "invalid_number" | "invalid_expiry_month"
-            | "invalid_expiry_year" | "incorrect_zip" | "invalid_bank_details" | "AC01" | "314" | "315" | "324" => {
-                Decline::IncorrectDetails
-            }
-            "authentication_required" | "payment_intent_authentication_failure" | "authentication_not_handled" | "320"
-            | "330" | "341" => Decline::AuthenticationFailed,
-            "lost_card" | "stolen_card" | "fraudulent" | "pickup_card" | "merchant_blacklist" | "303" | "304" | "310"
-            | "311" | "313" | "317" => Decline::Suspected,
-            "card_velocity_exceeded" | "withdrawal_count_limit_exceeded" | "305" | "325" | "344" => Decline::LimitExceeded,
-            "processing_error" | "try_again_later" | "issuer_not_available" | "reenter_transaction" | "321" | "327"
-            | "102" | "800" => Decline::TryAgain,
-            "bank_account_closed" | "bank_account_transferred" | "account_closed" | "AC04" | "AC06" | "MD07" | "308"
+            "incorrect_cvc"
+            | "invalid_cvc"
+            | "incorrect_number"
+            | "invalid_number"
+            | "invalid_expiry_month"
+            | "invalid_expiry_year"
+            | "incorrect_zip"
+            | "invalid_bank_details"
+            | "AC01"
+            | "314"
+            | "315"
+            | "324" => Decline::IncorrectDetails,
+            "authentication_required"
+            | "payment_intent_authentication_failure"
+            | "authentication_not_handled"
+            | "320"
+            | "330"
+            | "341" => Decline::AuthenticationFailed,
+            "lost_card" | "stolen_card" | "fraudulent" | "pickup_card" | "merchant_blacklist"
+            | "303" | "304" | "310" | "311" | "313" | "317" => Decline::Suspected,
+            "card_velocity_exceeded"
+            | "withdrawal_count_limit_exceeded"
+            | "305"
+            | "325"
+            | "344" => Decline::LimitExceeded,
+            "processing_error"
+            | "try_again_later"
+            | "issuer_not_available"
+            | "reenter_transaction"
+            | "321"
+            | "327"
+            | "102"
+            | "800" => Decline::TryAgain,
+            "bank_account_closed"
+            | "bank_account_transferred"
+            | "account_closed"
+            | "AC04"
+            | "AC06"
+            | "MD07"
+            | "308"
             | "326" => Decline::AccountClosed,
-            "refer_to_payer" | "mandate_cancelled" | "mandate_expired" | "authorisation_disputed" | "MS02" | "MS03"
-            | "MD01" | "MD06" | "AG01" | "SL01" | "RR04" | "301" | "306" | "312" => Decline::BankRefused,
+            "refer_to_payer"
+            | "mandate_cancelled"
+            | "mandate_expired"
+            | "authorisation_disputed"
+            | "MS02"
+            | "MS03"
+            | "MD01"
+            | "MD06"
+            | "AG01"
+            | "SL01"
+            | "RR04"
+            | "301"
+            | "306"
+            | "312" => Decline::BankRefused,
             "cancelled" | "customer_cancelled" | "331" | "340" => Decline::Cancelled,
-            "generic_decline" | "card_declined" | "do_not_honor" | "not_permitted" | "transaction_not_allowed"
-            | "card_not_supported" | "payment_method_provider_decline" | "300" => Decline::CardDeclined,
+            "generic_decline"
+            | "card_declined"
+            | "do_not_honor"
+            | "not_permitted"
+            | "transaction_not_allowed"
+            | "card_not_supported"
+            | "payment_method_provider_decline"
+            | "300" => Decline::CardDeclined,
             _ => Decline::Other,
         }
     }
@@ -988,12 +1144,18 @@ pub enum OutcomeKind {
     Pending,
     /// Money arrived: for a recurring plan one more month, counted once per `period` (the
     /// provider's invoice or payment); for a prepaid one the settlement of what was approved.
-    Paid { period: Option<String> },
+    Paid {
+        period: Option<String>,
+    },
     /// A payment failed: nothing on an open checkout (the payer may try again), a SEPA return on
     /// an approved one.
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
     /// The provider's session is over without a payment.
-    Declined { reason: String },
+    Declined {
+        reason: String,
+    },
     /// The session ran out.
     Expired,
     Reversal(Reversal),
@@ -1098,7 +1260,10 @@ pub enum AdapterError {
 impl AdapterError {
     /// Whether the same call may work later.
     pub fn retryable(&self) -> bool {
-        matches!(self, AdapterError::Transport(_) | AdapterError::Unavailable { .. })
+        matches!(
+            self,
+            AdapterError::Transport(_) | AdapterError::Unavailable { .. }
+        )
     }
 }
 
@@ -1163,10 +1328,19 @@ pub trait ProviderAdapter: Shared {
         now: i64,
     ) -> BoxFut<'a, Result<(), AdapterError>>;
     /// The provider's own webhook scheme.
-    fn verify_webhook(&self, req: &Request, s: &Secrets, now: i64) -> Result<Verified, WebhookError>;
+    fn verify_webhook(
+        &self,
+        req: &Request,
+        s: &Secrets,
+        now: i64,
+    ) -> Result<Verified, WebhookError>;
     /// The part of a webhook's check that needs the host's crypto (EBANX's RSA signature), after
     /// [`ProviderAdapter::verify_webhook`]; nothing to check by default.
-    fn verify_signature<'a>(&'a self, _req: &'a Request, _s: &'a Secrets) -> BoxFut<'a, Result<(), WebhookError>> {
+    fn verify_signature<'a>(
+        &'a self,
+        _req: &'a Request,
+        _s: &'a Secrets,
+    ) -> BoxFut<'a, Result<(), WebhookError>> {
         Box::pin(async { Ok(()) })
     }
     /// The host's RSA, for an adapter that signs or checks with it (EBANX); others ignore it.
@@ -1296,7 +1470,11 @@ impl Providers {
     /// on loopback.
     pub fn page_host_ok(&self, p: &Provider, url: &str) -> bool {
         let authority = host_of(url);
-        let host = authority.split(':').next().unwrap_or(authority).to_ascii_lowercase();
+        let host = authority
+            .split(':')
+            .next()
+            .unwrap_or(authority)
+            .to_ascii_lowercase();
         if p.adapter.local_origin().is_some_and(|o| o == host) {
             return url.starts_with("http://") || url.starts_with("https://");
         }
@@ -1308,8 +1486,14 @@ impl Providers {
             .routes_of()
             .and_then(|id| self.registry.provider(id))
             .is_some_and(|r| r.origins.iter().any(|o| o.eq_ignore_ascii_case(&host)));
-        let sandbox = p.keys.mode == Mode::Test && p.adapter.sandbox_page_hosts().iter().any(|h| *h == host);
-        listed || sandbox || p.keys.page_hosts.iter().any(|pattern| host_matches(pattern, &host))
+        let sandbox =
+            p.keys.mode == Mode::Test && p.adapter.sandbox_page_hosts().iter().any(|h| *h == host);
+        listed
+            || sandbox
+            || p.keys
+                .page_hosts
+                .iter()
+                .any(|pattern| host_matches(pattern, &host))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1335,7 +1519,10 @@ fn activated_ok(registry: &Registry, k: &Secrets, routes_of: Option<&str>) -> Re
         let carried = routes_of.is_some_and(|p| registry.routes_of(m).any(|r| r.provider == p));
         if !carried {
             let var = format!("PROVIDER_{}_METHODS", env_name(&k.id));
-            return Err(format!("{}: {var} names {m}, a method the payment methods registry has no route of for it", k.id));
+            return Err(format!(
+                "{}: {var} names {m}, a method the payment methods registry has no route of for it",
+                k.id
+            ));
         }
     }
     Ok(())
@@ -1356,25 +1543,39 @@ fn adapter_for(k: &Secrets) -> Result<Box<dyn ProviderAdapter>, String> {
         // until it exists; without one Stripe is offered on its hosted page
         "stripe" => {
             let page = k.fields_page.as_deref();
-            Ok(Box::new(stripe::Stripe::new("stripe", api.unwrap_or(stripe::API), page)))
+            Ok(Box::new(stripe::Stripe::new(
+                "stripe",
+                api.unwrap_or(stripe::API),
+                page,
+            )))
         }
         // the sandbox serves its own fields page beside its API
         "fake-stripe" => {
             let api = api.ok_or("fake-stripe: no API address")?;
             let own = format!("{}/fields/fake-stripe/v1", origin_of(api));
             let page = k.fields_page.clone().unwrap_or(own);
-            Ok(Box::new(stripe::Stripe::new("fake-stripe", api, Some(&page))))
+            Ok(Box::new(stripe::Stripe::new(
+                "fake-stripe",
+                api,
+                Some(&page),
+            )))
         }
         "gocardless" => {
             let own = match k.mode {
                 Mode::Test => gocardless::SANDBOX_API,
                 Mode::Live => gocardless::LIVE_API,
             };
-            Ok(Box::new(gocardless::GoCardless::new("gocardless", api.unwrap_or(own))))
+            Ok(Box::new(gocardless::GoCardless::new(
+                "gocardless",
+                api.unwrap_or(own),
+            )))
         }
         "fake-gocardless" => {
             let api = api.ok_or("fake-gocardless: no API address")?;
-            Ok(Box::new(gocardless::GoCardless::new("fake-gocardless", api)))
+            Ok(Box::new(gocardless::GoCardless::new(
+                "fake-gocardless",
+                api,
+            )))
         }
         "dlocal" => {
             let own = match k.mode {
@@ -1399,7 +1600,10 @@ fn adapter_for(k: &Secrets) -> Result<Box<dyn ProviderAdapter>, String> {
             Ok(Box::new(ebanx::Ebanx::new("fake-ebanx", api)))
         }
         // test and live merchants share KOMOJU's API: the key decides
-        "komoju" => Ok(Box::new(komoju::Komoju::new("komoju", api.unwrap_or(komoju::API)))),
+        "komoju" => Ok(Box::new(komoju::Komoju::new(
+            "komoju",
+            api.unwrap_or(komoju::API),
+        ))),
         "fake-komoju" => {
             let api = api.ok_or("fake-komoju: no API address")?;
             Ok(Box::new(komoju::Komoju::new("fake-komoju", api)))
@@ -1415,7 +1619,9 @@ pub fn form_encode<K: AsRef<str>, V: AsRef<str>>(pairs: &[(K, V)]) -> String {
     fn enc(s: &str, out: &mut String) {
         for b in s.bytes() {
             match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    out.push(b as char)
+                }
                 b' ' => out.push('+'),
                 _ => out.push_str(&format!("%{b:02X}")),
             }
@@ -1472,13 +1678,16 @@ pub fn clean_id(v: Option<&str>) -> Option<String> {
     let v = v?.trim();
     let ok = !v.is_empty()
         && v.len() <= MAX_ID_LEN
-        && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
     ok.then(|| v.to_string())
 }
 
 /// Our reference (`pr_` and base32), or none.
 pub fn clean_ref(v: Option<&str>) -> Option<String> {
-    clean_id(v).filter(|r| r.starts_with("pr_") && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    clean_id(v).filter(|r| {
+        r.starts_with("pr_") && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
 }
 
 /// A currency code as an event names it (`pln` -> `PLN`); none for anything else.
@@ -1518,7 +1727,8 @@ impl JsonObject {
         if self.0.len() > 1 {
             self.0.push(',');
         }
-        self.0.push_str(&serde_json::to_string(key).unwrap_or_default());
+        self.0
+            .push_str(&serde_json::to_string(key).unwrap_or_default());
         self.0.push(':');
         self.0.push_str(raw);
         self
@@ -1604,14 +1814,21 @@ pub(crate) async fn call(
 /// The ids of `list` that are set and clean, without repeats.
 /// The one object of `objects` that `is_payment` says is a payment: none without one, an error
 /// naming them when there are several (a checkout paid twice, or a session switched).
-pub fn one_payment(objects: &[String], is_payment: impl Fn(&str) -> bool) -> Result<Option<String>, AdapterError> {
+pub fn one_payment(
+    objects: &[String],
+    is_payment: impl Fn(&str) -> bool,
+) -> Result<Option<String>, AdapterError> {
     let found: Vec<&String> = objects.iter().filter(|o| is_payment(o)).collect();
     match found.as_slice() {
         [] => Ok(None),
         [one] => Ok(Some((*one).clone())),
         _ => Err(AdapterError::Answer(format!(
             "the checkout has several payments ({}): name the one to refund",
-            found.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            found
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         ))),
     }
 }

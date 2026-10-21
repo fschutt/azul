@@ -46,12 +46,20 @@ fn methods_of(options: &Value) -> Vec<(String, Value)> {
 
 /// The strings of a JSON list (`identity_in_app`).
 fn names(v: &Value) -> Vec<String> {
-    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether `text` holds any of the test payer's details.
 fn holds_payer(text: &str) -> Option<&'static str> {
-    [PAYER_NAME, PAYER_EMAIL, PAYER_DOCUMENT].into_iter().find(|d| text.contains(d))
+    [PAYER_NAME, PAYER_EMAIL, PAYER_DOCUMENT]
+        .into_iter()
+        .find(|d| text.contains(d))
 }
 
 /// The test payer's value of `field`.
@@ -108,7 +116,8 @@ pub async fn run(view: &DevView) -> Suite {
         Ok(r) => r,
         Err(e) => {
             let why = format!("the payment methods registry: {:?}", e.problems);
-            s.run("the payment methods registry", || async move { Err(why) }).await;
+            s.run("the payment methods registry", || async move { Err(why) })
+                .await;
             return s;
         }
     };
@@ -119,47 +128,92 @@ pub async fn run(view: &DevView) -> Suite {
 
     // 1. Poland: the answer names the country and the currency, the price is in zloty
     let poland = std::sync::Mutex::new(Value::Null);
-    s.run("the options for a buyer in Poland answer for PL in zloty", || async {
-        tick(st).await?;
-        let (status, o) = st.get(&options("PL", "PLN")).await?;
-        expect(status == 200, format!("options {status}: {o}"))?;
-        expect(o["country"] == "PL" && o["currency"] == "PLN", format!("answered for {} in {}", o["country"], o["currency"]))?;
-        expect(o["price"]["currency"] == "PLN", format!("the price: {}", o["price"]))?;
-        *poland.lock().unwrap_or_else(|p| p.into_inner()) = o.clone();
-        Ok(format!("price {} PLN minor units", o["price"]["amount_cents"]))
-    })
+    s.run(
+        "the options for a buyer in Poland answer for PL in zloty",
+        || async {
+            tick(st).await?;
+            let (status, o) = st.get(&options("PL", "PLN")).await?;
+            expect(status == 200, format!("options {status}: {o}"))?;
+            expect(
+                o["country"] == "PL" && o["currency"] == "PLN",
+                format!("answered for {} in {}", o["country"], o["currency"]),
+            )?;
+            expect(
+                o["price"]["currency"] == "PLN",
+                format!("the price: {}", o["price"]),
+            )?;
+            *poland.lock().unwrap_or_else(|p| p.into_inner()) = o.clone();
+            Ok(format!(
+                "price {} PLN minor units",
+                o["price"]["amount_cents"]
+            ))
+        },
+    )
     .await;
     let pl = poland.lock().unwrap_or_else(|p| p.into_inner()).clone();
 
     // 2. the country's order of use, and nothing it does not list
-    s.run("every method is ranked and comes in Poland's order of use", || async {
-        let prefer = reg.country("PL").map(|c| c.prefer.clone()).unwrap_or_default();
-        let mut found: Vec<(i64, String)> = Vec::new();
-        for (provider, m) in methods_of(&pl) {
-            let rank = m["rank"].as_i64().ok_or_else(|| format!("{provider} {}: no rank", m["method"]))?;
-            found.push((rank, m["method"].as_str().unwrap_or("").to_string()));
-        }
-        expect(!found.is_empty(), format!("no method for Poland: {pl}"))?;
-        found.sort();
-        let shown: Vec<&str> = found.iter().map(|(_, m)| m.as_str()).collect();
-        let listed: Vec<&str> = prefer.iter().map(String::as_str).filter(|m| shown.contains(m)).collect();
-        let mut once = shown.clone();
-        once.dedup();
-        expect(once == listed, format!("shown {once:?}, Poland's order {listed:?}"))?;
-        expect(shown.iter().all(|m| prefer.iter().any(|p| p == m)), format!("{shown:?} has one Poland does not list"))?;
-        Ok(format!("{once:?}"))
-    })
+    s.run(
+        "every method is ranked and comes in Poland's order of use",
+        || async {
+            let prefer = reg
+                .country("PL")
+                .map(|c| c.prefer.clone())
+                .unwrap_or_default();
+            let mut found: Vec<(i64, String)> = Vec::new();
+            for (provider, m) in methods_of(&pl) {
+                let rank = m["rank"]
+                    .as_i64()
+                    .ok_or_else(|| format!("{provider} {}: no rank", m["method"]))?;
+                found.push((rank, m["method"].as_str().unwrap_or("").to_string()));
+            }
+            expect(!found.is_empty(), format!("no method for Poland: {pl}"))?;
+            found.sort();
+            let shown: Vec<&str> = found.iter().map(|(_, m)| m.as_str()).collect();
+            let listed: Vec<&str> = prefer
+                .iter()
+                .map(String::as_str)
+                .filter(|m| shown.contains(m))
+                .collect();
+            let mut once = shown.clone();
+            once.dedup();
+            expect(
+                once == listed,
+                format!("shown {once:?}, Poland's order {listed:?}"),
+            )?;
+            expect(
+                shown.iter().all(|m| prefer.iter().any(|p| p == m)),
+                format!("{shown:?} has one Poland does not list"),
+            )?;
+            Ok(format!("{once:?}"))
+        },
+    )
     .await;
 
-    s.run("every method is in zloty at the options' price, no direct debit in zloty", || async {
-        let price = pl["price"]["amount_cents"].as_i64().ok_or("no price")?;
-        for (provider, m) in methods_of(&pl) {
-            expect(m["currency"] == "PLN", format!("{provider} {} in {}", m["method"], m["currency"]))?;
-            expect(m["amount_cents"].as_i64() == Some(price), format!("{provider} {} at {} for {price}", m["method"], m["amount_cents"]))?;
-            expect(m["method"] != "sepa_debit", format!("{provider} offers SEPA Direct Debit in zloty"))?;
-        }
-        Ok(format!("{price}"))
-    })
+    s.run(
+        "every method is in zloty at the options' price, no direct debit in zloty",
+        || async {
+            let price = pl["price"]["amount_cents"].as_i64().ok_or("no price")?;
+            for (provider, m) in methods_of(&pl) {
+                expect(
+                    m["currency"] == "PLN",
+                    format!("{provider} {} in {}", m["method"], m["currency"]),
+                )?;
+                expect(
+                    m["amount_cents"].as_i64() == Some(price),
+                    format!(
+                        "{provider} {} at {} for {price}",
+                        m["method"], m["amount_cents"]
+                    ),
+                )?;
+                expect(
+                    m["method"] != "sepa_debit",
+                    format!("{provider} offers SEPA Direct Debit in zloty"),
+                )?;
+            }
+            Ok(format!("{price}"))
+        },
+    )
     .await;
 
     s.run("each method names what its provider learns of the payer and what the app asks, never an address", || async {
@@ -183,45 +237,89 @@ pub async fn run(view: &DevView) -> Suite {
     // the operator's switches (PROVIDER_<ID>_METHODS, as the sandbox hands them to the stack) and
     // the registry's routes: a method is offered only through a provider that carries it and
     // only where the operator switched it on
-    s.run("a method is offered only where the operator switched it on and the provider carries it", || async {
-        let (_, keys) = st.json(st.http.get(format!("{}/_dev/keys", st.sandbox))).await?;
-        let mut checked = 0;
-        for country in ["PL", "BR", "DE", "NL", "CH"] {
-            let (_, o) = st.get(&options(country, "")).await?;
-            for (provider, m) in methods_of(&o) {
-                let method = m["method"].as_str().unwrap_or("");
-                let real = provider.trim_start_matches("fake-");
-                expect(reg.routes_of(method).any(|r| r.provider == real), format!("{provider} carries no {method}"))?;
-                let on = names(&keys["providers"][provider.as_str()]["methods"]);
-                expect(on.is_empty() || on.iter().any(|x| x == method), format!("{country}: {provider} {method} is not switched on ({on:?})"))?;
-                checked += 1;
+    s.run(
+        "a method is offered only where the operator switched it on and the provider carries it",
+        || async {
+            let (_, keys) = st
+                .json(st.http.get(format!("{}/_dev/keys", st.sandbox)))
+                .await?;
+            let mut checked = 0;
+            for country in ["PL", "BR", "DE", "NL", "CH"] {
+                let (_, o) = st.get(&options(country, "")).await?;
+                for (provider, m) in methods_of(&o) {
+                    let method = m["method"].as_str().unwrap_or("");
+                    let real = provider.trim_start_matches("fake-");
+                    expect(
+                        reg.routes_of(method).any(|r| r.provider == real),
+                        format!("{provider} carries no {method}"),
+                    )?;
+                    let on = names(&keys["providers"][provider.as_str()]["methods"]);
+                    expect(
+                        on.is_empty() || on.iter().any(|x| x == method),
+                        format!("{country}: {provider} {method} is not switched on ({on:?})"),
+                    )?;
+                    checked += 1;
+                }
             }
-        }
-        Ok(format!("{checked} offers checked"))
-    })
+            Ok(format!("{checked} offers checked"))
+        },
+    )
     .await;
 
     // 3. the tiers in the country's currency are the signed ladder's rows
-    s.run("the tiers for Poland are the signed ladder's zloty rows at the options' price", || async {
-        let (status, tiers) = st.get("/v1/tiers?country=PL").await?;
-        expect(status == 200, format!("tiers {status}: {tiers}"))?;
-        let signed = super::purchase::azctl(&["prices", "show"])?;
-        let version = signed["active"]["version"].as_i64().ok_or("no active ladder")?;
-        expect(tiers["ladder"]["version"].as_i64() == Some(version), format!("tiers of version {}, signed {version}", tiers["ladder"]["version"]))?;
-        let rows = signed["active"]["tiers"].as_array().cloned().unwrap_or_default();
-        let list = tiers["tiers"].as_array().cloned().unwrap_or_default();
-        expect(!list.is_empty(), "no tiers".into())?;
-        for t in &list {
-            let id = t["id"].as_str().unwrap_or("");
-            expect(t["currency"] == "PLN", format!("{id} in {}", t["currency"]))?;
-            let row = rows.iter().find(|r| r["id"] == id).ok_or_else(|| format!("{id} is not in the signed ladder"))?;
-            let pln = &row["prices"]["PLN"];
-            expect(t["price_cents_month"] == pln["month_cents"] && t["price_cents_year"] == pln["year_cents"], format!("{id}: {} / {} against the signed {pln}", t["price_cents_month"], t["price_cents_year"]))?;
-        }
-        let first = list.iter().find(|t| t["id"] == TIER).ok_or("no 100GB tier")?;
-        expect(first["price_cents_month"] == pl["price"]["amount_cents"], format!("100GB at {} against the options' {}", first["price_cents_month"], pl["price"]["amount_cents"]))?;
-        Ok(format!("ladder {version}, {} tiers", list.len()))
-    })
+    s.run(
+        "the tiers for Poland are the signed ladder's zloty rows at the options' price",
+        || async {
+            let (status, tiers) = st.get("/v1/tiers?country=PL").await?;
+            expect(status == 200, format!("tiers {status}: {tiers}"))?;
+            let signed = super::purchase::azctl(&["prices", "show"])?;
+            let version = signed["active"]["version"]
+                .as_i64()
+                .ok_or("no active ladder")?;
+            expect(
+                tiers["ladder"]["version"].as_i64() == Some(version),
+                format!(
+                    "tiers of version {}, signed {version}",
+                    tiers["ladder"]["version"]
+                ),
+            )?;
+            let rows = signed["active"]["tiers"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let list = tiers["tiers"].as_array().cloned().unwrap_or_default();
+            expect(!list.is_empty(), "no tiers".into())?;
+            for t in &list {
+                let id = t["id"].as_str().unwrap_or("");
+                expect(t["currency"] == "PLN", format!("{id} in {}", t["currency"]))?;
+                let row = rows
+                    .iter()
+                    .find(|r| r["id"] == id)
+                    .ok_or_else(|| format!("{id} is not in the signed ladder"))?;
+                let pln = &row["prices"]["PLN"];
+                expect(
+                    t["price_cents_month"] == pln["month_cents"]
+                        && t["price_cents_year"] == pln["year_cents"],
+                    format!(
+                        "{id}: {} / {} against the signed {pln}",
+                        t["price_cents_month"], t["price_cents_year"]
+                    ),
+                )?;
+            }
+            let first = list
+                .iter()
+                .find(|t| t["id"] == TIER)
+                .ok_or("no 100GB tier")?;
+            expect(
+                first["price_cents_month"] == pl["price"]["amount_cents"],
+                format!(
+                    "100GB at {} against the options' {}",
+                    first["price_cents_month"], pl["price"]["amount_cents"]
+                ),
+            )?;
+            Ok(format!("ladder {version}, {} tiers", list.len()))
+        },
+    )
     .await;
 
     // 4. sanctions only: the options, the tiers and a checkout
@@ -242,15 +340,18 @@ pub async fn run(view: &DevView) -> Suite {
     })
     .await;
 
-    s.run("the US, the UK, Switzerland, Brazil and Germany are sold to", || async {
-        for c in SOLD_TO {
-            for path in [options(c, ""), format!("/v1/tiers?country={c}")] {
-                let (status, v) = st.get(&path).await?;
-                expect(status == 200, format!("{path}: {status} {v}"))?;
+    s.run(
+        "the US, the UK, Switzerland, Brazil and Germany are sold to",
+        || async {
+            for c in SOLD_TO {
+                for path in [options(c, ""), format!("/v1/tiers?country={c}")] {
+                    let (status, v) = st.get(&path).await?;
+                    expect(status == 200, format!("{path}: {status} {v}"))?;
+                }
             }
-        }
-        Ok(format!("{SOLD_TO:?}"))
-    })
+            Ok(format!("{SOLD_TO:?}"))
+        },
+    )
     .await;
 
     // 5. the payer's details: asked for by name, passed through once, kept nowhere
@@ -323,65 +424,118 @@ pub async fn run(view: &DevView) -> Suite {
     })
     .await;
 
-    s.run("with exactly those details the checkout is paid, approved and no answer holds them", || async {
-        let (provider, method, asked) = asking.clone().ok_or("no method that asks (an earlier check failed)")?;
-        let mut payer = serde_json::Map::new();
-        for f in &asked {
-            payer.insert(f.clone(), json!(payer_value(f).ok_or_else(|| format!("asks for {f}"))?));
-        }
-        let p = st.checkout(&provider, &method, "browser", json!({"vat_country": "BR", "country": "BR", "payer": payer})).await?;
-        expect(holds_payer(&p.answer.to_string()).is_none(), format!("the checkout's answer holds the payer: {}", p.answer))?;
-        let url = p.answer["surface"]["url"].as_str().ok_or_else(|| format!("no page: {}", p.answer))?.to_string();
-        let prefix = format!("/{}/phone/", provider.trim_start_matches("fake-"));
-        let phone = st.phone_at(&st.page(&url).await?, &prefix)?;
-        let (status, page) = st.submit(&phone, &[("action", "authorize")]).await?;
-        expect(status == 200, format!("the fake phone answered {status}: {page}"))?;
-        let poll = st.poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string()).await?;
-        expect(holds_payer(&poll.to_string()).is_none(), format!("the poll holds the payer: {poll}"))?;
-        let su = signup(&p, &poll)?;
-        expect(su["drive"]["id"].is_string(), "no drive in the signup".into())?;
-        tick(st).await?;
-        Ok(format!("{} approved through {provider} {method}", p.id))
-    })
+    s.run(
+        "with exactly those details the checkout is paid, approved and no answer holds them",
+        || async {
+            let (provider, method, asked) = asking
+                .clone()
+                .ok_or("no method that asks (an earlier check failed)")?;
+            let mut payer = serde_json::Map::new();
+            for f in &asked {
+                payer.insert(
+                    f.clone(),
+                    json!(payer_value(f).ok_or_else(|| format!("asks for {f}"))?),
+                );
+            }
+            let p = st
+                .checkout(
+                    &provider,
+                    &method,
+                    "browser",
+                    json!({"vat_country": "BR", "country": "BR", "payer": payer}),
+                )
+                .await?;
+            expect(
+                holds_payer(&p.answer.to_string()).is_none(),
+                format!("the checkout's answer holds the payer: {}", p.answer),
+            )?;
+            let url = p.answer["surface"]["url"]
+                .as_str()
+                .ok_or_else(|| format!("no page: {}", p.answer))?
+                .to_string();
+            let prefix = format!("/{}/phone/", provider.trim_start_matches("fake-"));
+            let phone = st.phone_at(&st.page(&url).await?, &prefix)?;
+            let (status, page) = st.submit(&phone, &[("action", "authorize")]).await?;
+            expect(
+                status == 200,
+                format!("the fake phone answered {status}: {page}"),
+            )?;
+            let poll = st
+                .poll(&p.id, |v| {
+                    v["status"] == "approved" && v["sealed_signup"].is_string()
+                })
+                .await?;
+            expect(
+                holds_payer(&poll.to_string()).is_none(),
+                format!("the poll holds the payer: {poll}"),
+            )?;
+            let su = signup(&p, &poll)?;
+            expect(
+                su["drive"]["id"].is_string(),
+                "no drive in the signup".into(),
+            )?;
+            tick(st).await?;
+            Ok(format!("{} approved through {provider} {method}", p.id))
+        },
+    )
     .await;
 
-    s.run("the payer's details are in no table of the control database", || async {
-        let ctl = view.ctl();
-        let tables = ctl
-            .client
-            .query("select name from sqlite_master where type = 'table'", vec![])
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut rows = 0usize;
-        for t in tables.iter().map(|r| r.str("name")) {
-            let all = ctl.client.query(&format!("select * from \"{}\"", t.replace('"', "")), vec![]).await.map_err(|e| format!("{t}: {e}"))?;
-            for r in &all.rows {
-                rows += 1;
-                let text = r.iter().map(|v| v.to_json().to_string()).collect::<Vec<_>>().join(" ");
-                if let Some(d) = holds_payer(&text) {
-                    return Err(format!("table {t} holds {d}"));
+    s.run(
+        "the payer's details are in no table of the control database",
+        || async {
+            let ctl = view.ctl();
+            let tables = ctl
+                .client
+                .query(
+                    "select name from sqlite_master where type = 'table'",
+                    vec![],
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut rows = 0usize;
+            for t in tables.iter().map(|r| r.str("name")) {
+                let all = ctl
+                    .client
+                    .query(&format!("select * from \"{}\"", t.replace('"', "")), vec![])
+                    .await
+                    .map_err(|e| format!("{t}: {e}"))?;
+                for r in &all.rows {
+                    rows += 1;
+                    let text = r
+                        .iter()
+                        .map(|v| v.to_json().to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if let Some(d) = holds_payer(&text) {
+                        return Err(format!("table {t} holds {d}"));
+                    }
                 }
             }
-        }
-        Ok(format!("{} tables, {rows} rows", tables.rows.len()))
-    })
+            Ok(format!("{} tables, {rows} rows", tables.rows.len()))
+        },
+    )
     .await;
 
-    s.run("the payer's details are in no file of the stack: no log, no database file, no notice", || async {
-        let mut files = Vec::new();
-        for d in stack_dirs() {
-            files_under(&d, &mut files);
-        }
-        expect(!files.is_empty(), "no stack files found".into())?;
-        for f in &files {
-            let Ok(bytes) = std::fs::read(f) else { continue };
-            let text = String::from_utf8_lossy(&bytes);
-            if let Some(d) = holds_payer(&text) {
-                return Err(format!("{} holds {d}", f.display()));
+    s.run(
+        "the payer's details are in no file of the stack: no log, no database file, no notice",
+        || async {
+            let mut files = Vec::new();
+            for d in stack_dirs() {
+                files_under(&d, &mut files);
             }
-        }
-        Ok(format!("{} files", files.len()))
-    })
+            expect(!files.is_empty(), "no stack files found".into())?;
+            for f in &files {
+                let Ok(bytes) = std::fs::read(f) else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(&bytes);
+                if let Some(d) = holds_payer(&text) {
+                    return Err(format!("{} holds {d}", f.display()));
+                }
+            }
+            Ok(format!("{} files", files.len()))
+        },
+    )
     .await;
     s
 }

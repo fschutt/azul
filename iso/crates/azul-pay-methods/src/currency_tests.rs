@@ -38,7 +38,9 @@ fn every_currency_the_registry_names_has_a_default_rate_with_its_source_and_date
     }
     let c = conv();
     for code in named.into_iter().filter(|c| !c.is_empty() && *c != "*") {
-        let rate = c.rate(code).unwrap_or_else(|| panic!("no default rate for {code}"));
+        let rate = c
+            .rate(code)
+            .unwrap_or_else(|| panic!("no default rate for {code}"));
         assert!(rate.per_eur_micro > 0, "{code}");
         assert_eq!(rate.date.len(), 10, "{code}: {}", rate.date);
         assert!(!rate.source.is_empty(), "{code}");
@@ -48,7 +50,9 @@ fn every_currency_the_registry_names_has_a_default_rate_with_its_source_and_date
 #[test]
 fn a_currency_the_ecb_does_not_publish_names_its_own_source() {
     let c = conv();
-    for code in ["AED", "SAR", "ARS", "CLP", "COP", "PEN", "UYU", "TWD", "NGN", "KES", "EGP", "VND"] {
+    for code in [
+        "AED", "SAR", "ARS", "CLP", "COP", "PEN", "UYU", "TWD", "NGN", "KES", "EGP", "VND",
+    ] {
         let rate = c.rate(code).unwrap_or_else(|| panic!("{code}"));
         assert!(!rate.source.starts_with("ECB"), "{code}: {}", rate.source);
     }
@@ -100,7 +104,12 @@ fn a_round_trip_through_any_default_currency_moves_a_price_by_at_most_one_cent()
         for cents in [1, 49, 99, 249, 499, 899, 1999, 3499, 4990, 34_990, 99_999] {
             let there = c.convert(&amt("EUR", cents), code).expect("there");
             let back = c.convert(&there, "EUR").expect("back");
-            assert!((back.minor - cents).abs() <= 1, "{code}: {cents} -> {} -> {}", there.minor, back.minor);
+            assert!(
+                (back.minor - cents).abs() <= 1,
+                "{code}: {cents} -> {} -> {}",
+                there.minor,
+                back.minor
+            );
         }
     }
 }
@@ -120,10 +129,15 @@ fn an_unknown_currency_is_refused_not_guessed() {
 
 #[test]
 fn a_rate_passed_in_replaces_the_default_with_its_own_date_and_source() {
-    let c = conv().with_rate("PLN", 4_500_000, "2026-11-02", "the operator").expect("rate");
+    let c = conv()
+        .with_rate("PLN", 4_500_000, "2026-11-02", "the operator")
+        .expect("rate");
     assert_eq!(c.convert(&amt("EUR", 100), "PLN"), Ok(amt("PLN", 450)));
     let r = c.rate("PLN").expect("PLN");
-    assert_eq!((r.date.as_str(), r.source.as_str()), ("2026-11-02", "the operator"));
+    assert_eq!(
+        (r.date.as_str(), r.source.as_str()),
+        ("2026-11-02", "the operator")
+    );
     // the others stay
     assert_eq!(c.rate("CHF").map(|r| r.per_eur_micro), Some(927_200));
 }
@@ -131,12 +145,27 @@ fn a_rate_passed_in_replaces_the_default_with_its_own_date_and_source() {
 #[test]
 fn a_rate_that_cannot_be_right_is_refused() {
     let c = conv();
-    assert!(matches!(c.clone().with_rate("PLN", 0, "2026-11-02", "x"), Err(CurrencyError::BadRate(_))));
-    assert!(matches!(c.clone().with_rate("PLN", -5, "2026-11-02", "x"), Err(CurrencyError::BadRate(_))));
-    assert!(matches!(c.clone().with_rate("pln", 4_000_000, "2026-11-02", "x"), Err(CurrencyError::BadCode(_))));
-    assert!(matches!(c.clone().with_rate("PLN", 4_000_000, "2.11.2026", "x"), Err(CurrencyError::BadDate(_))));
+    assert!(matches!(
+        c.clone().with_rate("PLN", 0, "2026-11-02", "x"),
+        Err(CurrencyError::BadRate(_))
+    ));
+    assert!(matches!(
+        c.clone().with_rate("PLN", -5, "2026-11-02", "x"),
+        Err(CurrencyError::BadRate(_))
+    ));
+    assert!(matches!(
+        c.clone().with_rate("pln", 4_000_000, "2026-11-02", "x"),
+        Err(CurrencyError::BadCode(_))
+    ));
+    assert!(matches!(
+        c.clone().with_rate("PLN", 4_000_000, "2.11.2026", "x"),
+        Err(CurrencyError::BadDate(_))
+    ));
     // the euro is the unit everything is measured in
-    assert!(matches!(c.with_rate("EUR", 1_100_000, "2026-11-02", "x"), Err(CurrencyError::BadRate(_))));
+    assert!(matches!(
+        c.with_rate("EUR", 1_100_000, "2026-11-02", "x"),
+        Err(CurrencyError::BadRate(_))
+    ));
 }
 
 #[test]
@@ -146,7 +175,9 @@ fn each_currency_names_its_price_rule() {
     assert_eq!(price_style("PLN"), PriceStyle::Cents99);
     assert_eq!(price_style("CHF"), PriceStyle::Cents90);
     assert_eq!(price_style("BRL"), PriceStyle::Cents90);
-    for code in ["SEK", "NOK", "DKK", "CZK", "HUF", "ISK", "CLP", "INR", "MXN"] {
+    for code in [
+        "SEK", "NOK", "DKK", "CZK", "HUF", "ISK", "CLP", "INR", "MXN",
+    ] {
         assert_eq!(price_style(code), PriceStyle::Whole9, "{code}");
     }
     for code in ["JPY", "KRW", "IDR", "VND", "COP"] {
@@ -219,9 +250,14 @@ fn a_price_rounded_across_its_range_s_edge_takes_the_rule_of_the_range_it_lands_
 
 #[test]
 fn a_price_point_is_its_own_price_point() {
-    let codes = ["EUR", "GBP", "CHF", "BRL", "SEK", "HUF", "ISK", "JPY", "KRW", "IDR", "KWD"];
+    let codes = [
+        "EUR", "GBP", "CHF", "BRL", "SEK", "HUF", "ISK", "JPY", "KRW", "IDR", "KWD",
+    ];
     for code in codes {
-        for minor in (1..20_000).step_by(37).chain((20_000..5_000_000).step_by(9_973)) {
+        for minor in (1..20_000)
+            .step_by(37)
+            .chain((20_000..5_000_000).step_by(9_973))
+        {
             let once = price_point(&amt(code, minor));
             assert!(once.minor > 0, "{code} {minor}");
             assert_eq!(price_point(&once), once, "{code} {minor}");
@@ -260,9 +296,27 @@ fn the_ecbs_daily_file_parses_into_exact_millionths_and_their_decimals() {
     assert_eq!(days.len(), 1);
     let d = &days[0];
     assert_eq!(d.date, "2026-10-16");
-    assert_eq!(d.rates.get("PLN"), Some(&EcbQuote { per_eur_micro: 4_370_000, decimals: 4 }));
-    assert_eq!(d.rates.get("GBP"), Some(&EcbQuote { per_eur_micro: 843_850, decimals: 5 }));
-    assert_eq!(d.rates.get("IDR"), Some(&EcbQuote { per_eur_micro: 20_290_280_000, decimals: 2 }));
+    assert_eq!(
+        d.rates.get("PLN"),
+        Some(&EcbQuote {
+            per_eur_micro: 4_370_000,
+            decimals: 4
+        })
+    );
+    assert_eq!(
+        d.rates.get("GBP"),
+        Some(&EcbQuote {
+            per_eur_micro: 843_850,
+            decimals: 5
+        })
+    );
+    assert_eq!(
+        d.rates.get("IDR"),
+        Some(&EcbQuote {
+            per_eur_micro: 20_290_280_000,
+            decimals: 2
+        })
+    );
 }
 
 #[test]
@@ -270,8 +324,14 @@ fn the_ecbs_history_file_gives_every_day_in_either_quote_style() {
     let days = parse_ecb(HISTORY).expect("parse");
     let dates: Vec<&str> = days.iter().map(|d| d.date.as_str()).collect();
     assert_eq!(dates, ["2026-10-16", "2026-10-15"]);
-    assert_eq!(days[1].rates.get("USD").map(|q| q.per_eur_micro), Some(1_120_800));
-    assert_eq!(days[1].rates.get("PLN").map(|q| q.per_eur_micro), Some(4_365_100));
+    assert_eq!(
+        days[1].rates.get("USD").map(|q| q.per_eur_micro),
+        Some(1_120_800)
+    );
+    assert_eq!(
+        days[1].rates.get("PLN").map(|q| q.per_eur_micro),
+        Some(4_365_100)
+    );
 }
 
 #[test]
@@ -288,7 +348,10 @@ fn an_ecb_day_replaces_the_published_rates_and_keeps_the_others() {
     let days = parse_ecb(HISTORY).expect("parse");
     let c = conv().with_ecb(&days[1]).expect("rates");
     let pln = c.rate("PLN").expect("PLN");
-    assert_eq!((pln.per_eur_micro, pln.date.as_str()), (4_365_100, "2026-10-15"));
+    assert_eq!(
+        (pln.per_eur_micro, pln.date.as_str()),
+        (4_365_100, "2026-10-15")
+    );
     assert!(pln.source.starts_with("ECB"));
     // not in that day's file: unchanged
     assert_eq!(c.rate("AED").map(|r| r.per_eur_micro), Some(4_132_664));
@@ -313,8 +376,16 @@ fn an_amount_goes_to_a_provider_as_its_exact_decimal_and_comes_back_in_minor_uni
     assert_eq!(parse_decimal("342.9", "BRL"), Some(34_290));
     assert_eq!(parse_decimal("342.90", "BRL"), Some(34_290));
     assert_eq!(parse_decimal("1100", "JPY"), Some(1100));
-    assert_eq!(parse_decimal("996.2143853357243", "USD"), Some(99_621), "rounded past the cents");
-    assert_eq!(parse_decimal("0.005", "EUR"), Some(1), "half away from zero");
+    assert_eq!(
+        parse_decimal("996.2143853357243", "USD"),
+        Some(99_621),
+        "rounded past the cents"
+    );
+    assert_eq!(
+        parse_decimal("0.005", "EUR"),
+        Some(1),
+        "half away from zero"
+    );
     assert_eq!(parse_decimal("-1.255", "EUR"), Some(-126));
     for bad in ["", "1,50", "1e3", "abc", "1.2.3", "."] {
         assert_eq!(parse_decimal(bad, "EUR"), None, "{bad:?}");

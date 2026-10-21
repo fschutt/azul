@@ -520,14 +520,28 @@ fn the_settings_take_a_day_ist_or_soll_and_countries_outside_the_eu_only() {
 }
 
 #[test]
-fn a_settlement_rate_permission_names_a_currency_without_an_official_rate_and_the_office_s_letter() {
+fn a_settlement_rate_permission_names_a_currency_without_an_official_rate_and_the_office_s_letter()
+{
     let a = SettingsArgs {
-        settlement_rate: vec!["ars=Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000".into(), "COP=".into()],
+        settlement_rate: vec![
+            "ars=Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000".into(),
+            "COP=".into(),
+        ],
         ..SettingsArgs::default()
     };
     let changes = settings_changes(&a).expect("valid");
-    assert_eq!(changes[0], ("s3_permission:ARS".to_string(), "Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000".to_string()));
-    assert_eq!(changes[1], ("s3_permission:COP".to_string(), String::new()), "an empty letter withdraws it");
+    assert_eq!(
+        changes[0],
+        (
+            "s3_permission:ARS".to_string(),
+            "Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000".to_string()
+        )
+    );
+    assert_eq!(
+        changes[1],
+        ("s3_permission:COP".to_string(), String::new()),
+        "an empty letter withdraws it"
+    );
     // the ECB quotes these: the law's own rate applies, no permission is asked for
     for quoted in ["PLN=x", "USD=x", "EUR=x"] {
         let r = SettingsArgs {
@@ -611,13 +625,24 @@ fn ecb(xml: &str) -> azlin_tax::fx::EcbDays {
 #[test]
 fn a_return_with_a_sale_in_another_currency_names_the_rates_it_used() {
     let entries = chain(vec![zloty_sale("2026-10-20", 26_199, 5_994)]);
-    let view = azlin_tax::fx::vat_view(&entries, &ecb("<Cube><Cube time='2026-12-31'><Cube currency='PLN' rate='4.3000'/></Cube></Cube>"));
+    let view = azlin_tax::fx::vat_view(
+        &entries,
+        &ecb("<Cube><Cube time='2026-12-31'><Cube currency='PLN' rate='4.3000'/></Cube></Cube>"),
+    );
     let notes = fx_notes(&view);
-    assert!(notes.iter().any(|n| n.contains("PLN") && n.contains("2026-12-31") && n.contains("4.300000")), "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("PLN") && n.contains("2026-12-31") && n.contains("4.300000")),
+        "{notes:?}"
+    );
     let q4 = Quarter::parse("2026-Q4").expect("a quarter");
     let doc = with_fx(oss_doc(&view.entries, q4, &[], None), &view);
     assert!(doc.csv.is_some(), "{:?}", doc.csv_error);
-    assert_eq!(doc.ret.lines[0].gross_cents, 6_093, "the ECB's rate of the quarter's last day");
+    assert_eq!(
+        doc.ret.lines[0].gross_cents, 6_093,
+        "the ECB's rate of the quarter's last day"
+    );
 }
 
 #[test]
@@ -627,7 +652,11 @@ fn an_oss_return_missing_a_rate_writes_no_csv_and_says_which() {
     let q4 = Quarter::parse("2026-Q4").expect("a quarter");
     let doc = with_fx(oss_doc(&view.entries, q4, &[], None), &view);
     assert_eq!(doc.csv, None);
-    assert!(doc.csv_error.as_deref().is_some_and(|e| e.contains("PLN")), "{:?}", doc.csv_error);
+    assert!(
+        doc.csv_error.as_deref().is_some_and(|e| e.contains("PLN")),
+        "{:?}",
+        doc.csv_error
+    );
 }
 
 #[test]
@@ -658,7 +687,12 @@ fn a_sale_declared_at_its_provider_s_rate_says_the_tax_office_must_allow_it() {
     let entries = chain(vec![book_sale(&s, &ctx)]);
     let view = azlin_tax::fx::vat_view(&entries, &azlin_tax::fx::EcbDays::default());
     let notes = fx_notes(&view);
-    assert!(notes.iter().any(|n| n.contains("§ 16 (6)") && n.contains("COP") || n.contains("entry 1")), "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("§ 16 (6)") && n.contains("COP") || n.contains("entry 1")),
+        "{notes:?}"
+    );
 }
 
 #[test]

@@ -14,55 +14,101 @@ use serde::{Deserialize, Serialize};
 use super::control::{self, Ctl};
 
 pub const DEV_ENV: &str = "dev";
+pub const SQLD_PORT: u16 = 8080;
+pub const TOKEN_PORT: u16 = 8081;
+pub const LB_PORT: u16 = 9000;
+pub const LB_ADMIN_PORT: u16 = 9090;
 
-/// Added to every port the dev stack listens on (`AZLIN_DEV_PORT_SHIFT`, 0 when unset), so a
-/// test harness's stack runs beside a developer's on ports of its own.
-pub const PORT_SHIFT_ENV: &str = "AZLIN_DEV_PORT_SHIFT";
+/// The port base of the default environment: its control plane's port. Every port of an
+/// environment keeps its distance to the base, so a second environment (its own
+/// `AZLIN_DEV_STATE`) runs next to the first on another base.
+pub const DEFAULT_PORT_BASE: u16 = SQLD_PORT;
+/// The variable naming the port base. `dev up` records the base in the state dir, so later
+/// commands on that state dir find it without the variable.
+pub const PORT_BASE_ENV: &str = "AZLIN_DEV_PORT_BASE";
+const PORT_BASE_FILE: &str = "port-base";
+/// How far the stack's ports reach below and above the base: local/'s iroh relay at 3340 is the
+/// lowest, the fault proxy's listeners from 18001 (with room for a thousand nodes) the highest.
+const PORTS_BELOW_BASE: u16 = DEFAULT_PORT_BASE - 3340;
+const PORTS_ABOVE_BASE: u16 = PROXY_BASE_PORT + 1000 - DEFAULT_PORT_BASE;
 
-pub fn port_shift() -> u16 {
-    std::env::var(PORT_SHIFT_ENV)
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0)
+/// A port base as given (`AZLIN_DEV_PORT_BASE`, the state dir's record): a number that leaves
+/// every port of the stack between 1024 and 65535.
+pub fn port_base_of(text: &str) -> anyhow::Result<u16> {
+    let lowest = 1024 + PORTS_BELOW_BASE;
+    let highest = u16::MAX - PORTS_ABOVE_BASE;
+    match text.trim().parse::<u16>() {
+        Ok(base) if (lowest..=highest).contains(&base) => Ok(base),
+        _ => anyhow::bail!(
+            "a port base is a number from {lowest} to {highest}, so every port of the stack keeps its distance to it: not {:?}",
+            text.trim()
+        ),
+    }
 }
 
-/// A dev stack's port: its default, shifted by [`port_shift`].
-pub fn dev_port(default: u16) -> u16 {
-    default.saturating_add(port_shift())
+/// `default`, a port of the environment on the default base, on `base`.
+pub fn on_base(base: u16, default: u16) -> u16 {
+    let moved = i32::from(default) + i32::from(base) - i32::from(DEFAULT_PORT_BASE);
+    // a base that [`port_base_of`] took keeps every port of the stack in range
+    u16::try_from(moved).unwrap_or(default)
 }
 
-pub fn sqld_port() -> u16 {
-    dev_port(8080)
+/// Records `base` as the port base of the environment in `dir`.
+pub fn record_port_base(dir: &Path, base: u16) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join(PORT_BASE_FILE), format!("{base}\n"))?;
+    Ok(())
 }
 
-pub fn token_port() -> u16 {
-    dev_port(8081)
+/// The port base recorded for the environment in `dir`, if any.
+pub fn recorded_port_base(dir: &Path) -> anyhow::Result<Option<u16>> {
+    let path = dir.join(PORT_BASE_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => port_base_of(&text)
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(anyhow::anyhow!("{}: {e}", path.display())),
+    }
 }
 
-pub fn lb_port() -> u16 {
-    dev_port(9000)
+/// The port base of this environment: `AZLIN_DEV_PORT_BASE`, else the base its state dir
+/// recorded, else the default. A running environment keeps the base it started on: a variable
+/// asking for another one is refused rather than pointing the commands at another stack's ports.
+fn current_port_base() -> anyhow::Result<u16> {
+    let dir = state_dir();
+    let recorded = recorded_port_base(&dir)?;
+    let asked = match std::env::var(PORT_BASE_ENV) {
+        Ok(v) if !v.trim().is_empty() => {
+            Some(port_base_of(&v).map_err(|e| anyhow::anyhow!("{PORT_BASE_ENV}: {e}"))?)
+        }
+        _ => None,
+    };
+    match (asked, recorded) {
+        (Some(a), Some(r)) if a != r && dev_json_path().exists() => anyhow::bail!(
+            "the dev environment in {} runs on port base {r}, {PORT_BASE_ENV} asks for {a}: unset it, or `azctl dev down` first",
+            dir.display()
+        ),
+        (Some(a), _) => Ok(a),
+        (None, Some(r)) => Ok(r),
+        (None, None) => Ok(DEFAULT_PORT_BASE),
+    }
 }
 
-pub fn lb_admin_port() -> u16 {
-    dev_port(9090)
+/// Refuses a port base that is out of range or not the running environment's, before a command
+/// talks to a stack on the wrong ports.
+pub fn check_port_base() -> anyhow::Result<()> {
+    current_port_base().map(|_| ())
 }
 
-pub fn proxy_admin_port() -> u16 {
-    dev_port(9095)
+/// The port base of this environment ([`check_port_base`] refused a bad one before any command ran).
+pub fn port_base() -> u16 {
+    current_port_base().unwrap_or(DEFAULT_PORT_BASE)
 }
 
-pub fn proxy_base_port() -> u16 {
-    dev_port(18001)
-}
-
-/// The WebDAV stand-in of the off-site copy and its fault admin.
-pub fn dav_ports() -> (u16, u16) {
-    (dev_port(8797), dev_port(8798))
-}
-
-/// The mock ACME CA.
-pub fn acme_port() -> u16 {
-    dev_port(super::testing::acme_mock::ACME_PORT)
+/// `default`, a port of the default environment, on this environment's base.
+pub fn port(default: u16) -> u16 {
+    on_base(port_base(), default)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -147,6 +193,9 @@ pub const DEV_DAV_ENV: &str = "AZLIN_DEV_DAV";
 /// `[meta] dir`), so its Raft log is mirrored onto its first data disk as at stage 0.
 pub const DEV_META_SSD_ENV: &str = "AZLIN_DEV_META_SSD";
 
+pub const PROXY_ADMIN_PORT: u16 = 9095;
+pub const PROXY_BASE_PORT: u16 = 18001;
+
 /// Where the state lives: `$AZLIN_DEV_STATE`, else `<workspace>/iso/dev/state`, else `~/.local/share/azlin/dev`.
 pub fn state_dir() -> PathBuf {
     if let Ok(d) = std::env::var("AZLIN_DEV_STATE") {
@@ -197,7 +246,7 @@ pub fn load_dev() -> anyhow::Result<DevJson> {
 }
 
 pub fn control_url() -> String {
-    format!("libsql://127.0.0.1:{}?tls=0", sqld_port())
+    format!("libsql://127.0.0.1:{}?tls=0", port(SQLD_PORT))
 }
 
 /// The sqld binary: `$AZLIN_SQLD`, `sqld` in PATH, or the cached download (`ctl build fetch`).
@@ -648,6 +697,8 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    // the commands after this one find the environment's ports without the variable
+    record_port_base(&dir, port_base())?;
     // the test drives of a previous environment are gone with it
     let _ = std::fs::remove_file(super::devenv::drives_path());
     // a previous environment's database and node directories (after `dev down` without --wipe)
@@ -680,9 +731,9 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     })?;
     stop(&dir, "sqld");
     spawn_sqld_at(&dir, &sqld)?;
-    say!("sqld: starting on 127.0.0.1:{}", sqld_port());
+    say!("sqld: starting on 127.0.0.1:{}", port(SQLD_PORT));
     if !wait_http(
-        &format!("http://127.0.0.1:{}/health", sqld_port()),
+        &format!("http://127.0.0.1:{}/health", port(SQLD_PORT)),
         Duration::from_secs(30),
     )
     .await
@@ -700,7 +751,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     let ctl = Ctl::with_token(&control_url(), Some(admin_jwt), DEV_ENV);
     let n_stmts = ctl.apply_schema().await?;
     say!("schema: {n_stmts} statements applied");
-    let endpoint = format!("http://127.0.0.1:{}", lb_port());
+    let endpoint = format!("http://127.0.0.1:{}", port(LB_PORT));
     let (block, box_key) = ctl.block_create("b1", &endpoint, k, m, "local").await?;
     let master = ctl.token_master()?;
     let epochs = ctl.block_secrets_rotate(&block, &master).await?;
@@ -731,7 +782,9 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
             slot,
             name: format!("n{}", slot + 1),
             idx: slot as u16,
-            proxy_port: opts.fault_proxy.then_some(proxy_base_port() + slot as u16),
+            proxy_port: opts
+                .fault_proxy
+                .then_some(port(PROXY_BASE_PORT) + slot as u16),
             release_override: (slot + 1 == n)
                 .then(|| opts.canary_release.clone())
                 .flatten(),
@@ -753,7 +806,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     ctl.bucket_create("azlin-releases", &block, quota, false, 3650)
         .await?;
 
-    let token_url = format!("http://127.0.0.1:{}", token_port());
+    let token_url = format!("http://127.0.0.1:{}", port(TOKEN_PORT));
     let mut dev = DevJson {
         mode: if vm_target.is_some() {
             "vms".into()
@@ -775,7 +828,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         extra_node_args: opts.extra_node_args.clone(),
         proxy_admin: opts
             .fault_proxy
-            .then(|| format!("127.0.0.1:{}", proxy_admin_port())),
+            .then(|| format!("127.0.0.1:{}", port(PROXY_ADMIN_PORT))),
         canary_release: opts.canary_release.clone(),
         disks_per_node: opts.disks_per_node.max(1),
         vm_memory_mb: env_u32("AZLIN_VM_MEMORY_MB"),
@@ -787,7 +840,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     // 3. the fault proxy, then the nodes
     if opts.fault_proxy {
         spawn_proxy(&dir, &dev)?;
-        say!("fault proxy: admin 127.0.0.1:{}", proxy_admin_port());
+        say!("fault proxy: admin 127.0.0.1:{}", port(PROXY_ADMIN_PORT));
     }
     if stage0 {
         if let Some(nd) = nodes.first() {
@@ -809,14 +862,14 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     let mut cmd = Command::new(self_exe());
     cmd.arg("lb")
         .arg("--listen")
-        .arg(format!("127.0.0.1:{}", lb_port()))
+        .arg(format!("127.0.0.1:{}", port(LB_PORT)))
         .arg("--admin")
-        .arg(format!("127.0.0.1:{}", lb_admin_port()));
+        .arg(format!("127.0.0.1:{}", port(LB_ADMIN_PORT)));
     for nd in &nodes {
         cmd.arg("--backend").arg(format!("127.0.0.1:{}", nd.s3));
     }
     spawn(&dir, "lb", cmd)?;
-    say!("load balancer: starting on 127.0.0.1:{}", lb_port());
+    say!("load balancer: starting on 127.0.0.1:{}", port(LB_PORT));
 
     // 5. the mock ACME CA, then the token server that renews against it
     spawn_acme(&dir)?;
@@ -874,7 +927,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     let mut lb_healthy = false;
     for _ in 0..60 {
         if let Ok(r) = lb_client
-            .get(format!("http://127.0.0.1:{}/status", lb_admin_port()))
+            .get(format!("http://127.0.0.1:{}/status", port(LB_ADMIN_PORT)))
             .send()
             .await
         {
@@ -890,7 +943,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     if !lb_healthy {
         say!(
             "load balancer: NOT every node healthy behind 127.0.0.1:{}; see {}",
-            lb_port(),
+            port(LB_PORT),
             dir.join("lb.log").display()
         );
         ok = false;
@@ -936,7 +989,7 @@ pub fn block_layout(opts: &UpOpts) -> anyhow::Result<(u32, u32, u32, bool)> {
 }
 
 /// The stage 0 node's off-site target: `AZLIN_DEV_DAV` when set, else the WebDAV stand-in
-/// started here (`local/mockdav.py` on 8797, its fault admin on 8798), so every stage 0
+/// started here (`local/mockdav.py` on 8797, its fault admin on 8798, on the default port base), so every stage 0
 /// environment keeps an off-site copy as the first server does. Written into the node's
 /// node.toml as the node reaches it (a VM at the slirp address). Without the stand-in the node
 /// keeps no copy, and `azctl check` says so.
@@ -946,7 +999,7 @@ fn offsite_for_dev(nd: &DevNode, vm: bool) -> anyhow::Result<()> {
         .filter(|u| !u.trim().is_empty());
     let url = match set {
         Some(url) => url,
-        None => match start_dav(dav_ports().0, dav_ports().1) {
+        None => match start_dav(port(8797), port(8798)) {
             Ok(url) => {
                 std::env::set_var(DEV_DAV_ENV, &url);
                 url
@@ -1111,7 +1164,7 @@ async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()>
 pub struct NodeSpec {
     pub slot: u32,
     pub name: String,
-    /// The port index: s3 9001+idx, cluster 17001+idx, admin 9101+idx.
+    /// The port index: s3 9001+idx, cluster 17001+idx, admin 9101+idx (on the default port base).
     pub idx: u16,
     pub proxy_port: Option<u16>,
     pub release_override: Option<String>,
@@ -1143,9 +1196,9 @@ pub async fn register_node(
         })
         .collect();
     let ports = Ports {
-        s3: dev_port(9001) + spec.idx,
-        cluster: dev_port(17001) + spec.idx,
-        admin: dev_port(9101) + spec.idx,
+        s3: port(9001) + spec.idx,
+        cluster: port(17001) + spec.idx,
+        admin: port(9101) + spec.idx,
     };
     // peers reach this node through the proxy listener when there is one
     let advertised_cluster = spec.proxy_port.unwrap_or(ports.cluster);
@@ -1275,7 +1328,7 @@ async fn add_block_until(
     let n = k + m;
     let ctl = dev_ctl(&dev);
     let port_offset = next_port_index(&dev);
-    let endpoint = format!("http://127.0.0.1:{}", dev_port(9001) + port_offset);
+    let endpoint = format!("http://127.0.0.1:{}", port(9001) + port_offset);
     let (block, box_key) = ctl.block_create(name, &endpoint, k, m, backend).await?;
     let master = ctl.token_master()?;
     ctl.block_secrets_rotate(&block, &master).await?;
@@ -1349,7 +1402,7 @@ pub async fn add_server(dc: &str) -> anyhow::Result<DevNode> {
 fn next_port_index(dev: &DevJson) -> u16 {
     dev.nodes
         .iter()
-        .map(|n| n.s3.saturating_sub(9000))
+        .map(|n| n.s3.saturating_sub(port(9000)))
         .max()
         .unwrap_or(0)
 }
@@ -1437,7 +1490,7 @@ async fn lb_follow(dev: &DevJson) {
         .iter()
         .map(|n| format!("127.0.0.1:{}", n.s3))
         .collect();
-    let url = format!("http://127.0.0.1:{}/backends", lb_admin_port());
+    let url = format!("http://127.0.0.1:{}/backends", port(LB_ADMIN_PORT));
     let sent = super::http::shared()
         .put(&url)
         .timeout(std::time::Duration::from_secs(5))
@@ -1461,7 +1514,7 @@ fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {
         "--db-path",
         &dir.join("sqld").to_string_lossy(),
         "--http-listen-addr",
-        &format!("127.0.0.1:{}", sqld_port()),
+        &format!("127.0.0.1:{}", port(SQLD_PORT)),
         "--auth-jwt-key-file",
         &dir.join("jwt.pub.pem").to_string_lossy(),
     ])
@@ -1559,20 +1612,24 @@ fn env_u32(name: &str) -> Option<u32> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
 
-/// The mock ACME CA's directory (`azctl acme-mock` on [`acme_port`]).
+/// The mock ACME CA's directory (`azctl acme-mock` on [`super::testing::acme_mock::ACME_PORT`] on the
+/// environment's port base).
 pub fn acme_directory() -> String {
-    format!("http://127.0.0.1:{}/acme/directory", acme_port())
+    format!(
+        "http://127.0.0.1:{}/acme/directory",
+        port(super::testing::acme_mock::ACME_PORT)
+    )
 }
 
 /// Starts the mock ACME CA: its key and root in the state dir, the local challenge zone and its
 /// token.
 pub fn spawn_acme(dir: &Path) -> anyhow::Result<()> {
-    use super::testing::acme_mock::ZONE;
+    use super::testing::acme_mock::{ACME_PORT, ZONE};
     stop(dir, "acme");
     let mut cmd = Command::new(self_exe());
     cmd.arg("acme-mock")
         .arg("--listen")
-        .arg(format!("127.0.0.1:{}", acme_port()))
+        .arg(format!("127.0.0.1:{}", port(ACME_PORT)))
         .arg("--state")
         .arg(dir)
         .arg("--zone")
@@ -1582,12 +1639,13 @@ pub fn spawn_acme(dir: &Path) -> anyhow::Result<()> {
     spawn(dir, "acme", cmd).map(|_| ())
 }
 
-/// The payment sandbox's port: `AZLIN_PAY_SANDBOX_PORT`, else the sandbox's default (8784).
+/// The payment sandbox's port: `AZLIN_PAY_SANDBOX_PORT`, else the sandbox's default (8784) on the
+/// environment's port base.
 pub fn sandbox_port() -> u16 {
     std::env::var("AZLIN_PAY_SANDBOX_PORT")
         .ok()
         .and_then(|p| p.trim().parse().ok())
-        .unwrap_or_else(|| dev_port(azul_pay_sandbox::DEFAULT_PORT))
+        .unwrap_or_else(|| port(azul_pay_sandbox::DEFAULT_PORT))
 }
 
 /// Where the payment sandbox answers.
@@ -1619,12 +1677,32 @@ pub fn spawn_sandbox(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 /// The payment sandbox's stand-ins the dev token server sells through: id, path prefix, test keys.
 fn sandbox_fakes() -> [(&'static str, &'static str, azul_pay_sandbox::Keys); 5] {
     [
-        ("fake-stripe", "stripe", azul_pay_sandbox::Keys::stripe_default()),
-        ("fake-gocardless", "gocardless", azul_pay_sandbox::Keys::gocardless_default()),
-        ("fake-dlocal", "dlocal", azul_pay_sandbox::Keys::dlocal_default()),
-        ("fake-ebanx", "ebanx", azul_pay_sandbox::Keys::ebanx_default()),
+        (
+            "fake-stripe",
+            "stripe",
+            azul_pay_sandbox::Keys::stripe_default(),
+        ),
+        (
+            "fake-gocardless",
+            "gocardless",
+            azul_pay_sandbox::Keys::gocardless_default(),
+        ),
+        (
+            "fake-dlocal",
+            "dlocal",
+            azul_pay_sandbox::Keys::dlocal_default(),
+        ),
+        (
+            "fake-ebanx",
+            "ebanx",
+            azul_pay_sandbox::Keys::ebanx_default(),
+        ),
         // KOMOJU's API is below /api/v1 of its host, as the real one's
-        ("fake-komoju", "komoju/api/v1", azul_pay_sandbox::Keys::komoju_default()),
+        (
+            "fake-komoju",
+            "komoju/api/v1",
+            azul_pay_sandbox::Keys::komoju_default(),
+        ),
     ]
 }
 
@@ -1663,7 +1741,9 @@ pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secre
             api_base: Some(format!("{base}/{prefix}")),
             fields_page: None,
             test_clocks: false,
-            methods: contracted_methods(id).map(|m| m.split(',').map(String::from).collect()).unwrap_or_default(),
+            methods: contracted_methods(id)
+                .map(|m| m.split(',').map(String::from).collect())
+                .unwrap_or_default(),
             login: Some(k.login).filter(|l| !l.is_empty()),
             trans_key: Some(k.trans_key).filter(|t| !t.is_empty()),
             timeout_secs: None,
@@ -1727,7 +1807,7 @@ pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 /// The dev token server's command line: the dev state's secrets, and the renewal of the nodes'
 /// certificates against the mock CA with short waits (it answers at once).
 pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
-    use super::testing::acme_mock::{ZONE, ZONE_ID};
+    use super::testing::acme_mock::{ACME_PORT, ZONE, ZONE_ID};
     let listen = dev.token_url.trim_start_matches("http://").to_string();
     let mut cmd = Command::new(self_exe());
     cmd.arg("token")
@@ -1754,7 +1834,7 @@ pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
         .arg("--acme-directory")
         .arg(acme_directory())
         .arg("--challenge-api")
-        .arg(format!("http://127.0.0.1:{}/client/v4", acme_port()))
+        .arg(format!("http://127.0.0.1:{}/client/v4", port(ACME_PORT)))
         .arg("--challenge-zone")
         .arg(ZONE)
         .arg("--challenge-zone-id")
@@ -2367,6 +2447,42 @@ mod tests {
         assert_eq!(vm_memory_mb(None, 6), 2560);
         assert_eq!(vm_memory_mb(None, 2), 1024);
         assert_eq!(vm_memory_mb(Some(768), 12), 768);
+    }
+
+    /// A second environment runs next to the first on another port base: every port keeps its
+    /// distance to the base, the default base keeps the ports every script and doc names, a base
+    /// that would push a port out of range is refused, and the state dir remembers its base.
+    #[test]
+    fn a_port_base_moves_every_port_and_the_default_keeps_them() {
+        let ports = [
+            SQLD_PORT,
+            TOKEN_PORT,
+            LB_PORT,
+            LB_ADMIN_PORT,
+            PROXY_ADMIN_PORT,
+            PROXY_BASE_PORT,
+            9001,
+            9101,
+            17001,
+            8797,
+            8798,
+            super::super::testing::acme_mock::ACME_PORT,
+            azul_pay_sandbox::DEFAULT_PORT,
+        ];
+        for p in ports {
+            assert_eq!(on_base(DEFAULT_PORT_BASE, p), p);
+            assert_eq!(on_base(18080, p), p + 10_000);
+        }
+        assert_eq!(on_base(18080, SQLD_PORT), 18080);
+        assert_eq!(port_base_of(" 18080\n").unwrap(), 18080);
+        assert_eq!(port_base_of("8080").unwrap(), DEFAULT_PORT_BASE);
+        for bad in ["", "x", "80", "5000", "60000", "-1", "18080x"] {
+            assert!(port_base_of(bad).is_err(), "{bad:?} is no port base");
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(recorded_port_base(dir.path()).unwrap(), None);
+        record_port_base(dir.path(), 18080).unwrap();
+        assert_eq!(recorded_port_base(dir.path()).unwrap(), Some(18080));
     }
 
     /// A node that `test chaos` started is its child: once it exits it stays a zombie until

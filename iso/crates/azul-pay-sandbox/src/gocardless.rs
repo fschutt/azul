@@ -134,8 +134,14 @@ fn conflict(made: &str) -> Response {
     )
 }
 
-
-fn event(resource: &str, action: &str, links: Value, details: Value, resource_meta: Value, now: i64) -> Value {
+fn event(
+    resource: &str,
+    action: &str,
+    links: Value,
+    details: Value,
+    resource_meta: Value,
+    now: i64,
+) -> Value {
     json!({
         "id": util::upper_id("EV"),
         "created_at": util::rfc3339(now),
@@ -172,7 +178,9 @@ impl FakeGoCardless {
 
     /// The registry's GoCardless route of a scheme other than SEPA, if it has documented test data.
     fn scheme_route(&self, scheme: &str) -> Option<local::Local<'_>> {
-        (scheme != SEPA).then(|| local::find(&self.registry, "gocardless", scheme)).flatten()
+        (scheme != SEPA)
+            .then(|| local::find(&self.registry, "gocardless", scheme))
+            .flatten()
     }
 
     fn br_json(b: &BillingRequest) -> Value {
@@ -229,24 +237,50 @@ impl FakeGoCardless {
         let b = &body["billing_requests"];
         let mandate = &b["mandate_request"];
         let scheme = mandate["scheme"].as_str().unwrap_or("").to_string();
-        let currency = mandate["currency"].as_str().unwrap_or("EUR").to_ascii_uppercase();
+        let currency = mandate["currency"]
+            .as_str()
+            .unwrap_or("EUR")
+            .to_ascii_uppercase();
         // the scheme's currency, as GoCardless checks it: SEPA in euros, Bacs in pounds, ...
         let takes = if scheme == SEPA {
             Some(currency == "EUR")
         } else {
-            self.scheme_route(&scheme).map(|l| l.route.takes_currency(&currency))
+            self.scheme_route(&scheme)
+                .map(|l| l.route.takes_currency(&currency))
         };
         match takes {
-            None => return gc_error(422, "validation_failed", "invalid_scheme", "This sandbox takes sepa_core and the schemes it has documented test accounts for"),
-            Some(false) => return gc_error(422, "validation_failed", "invalid_currency", "The currency is not the scheme's"),
+            None => return gc_error(
+                422,
+                "validation_failed",
+                "invalid_scheme",
+                "This sandbox takes sepa_core and the schemes it has documented test accounts for",
+            ),
+            Some(false) => {
+                return gc_error(
+                    422,
+                    "validation_failed",
+                    "invalid_currency",
+                    "The currency is not the scheme's",
+                )
+            }
             Some(true) => {}
         }
         let s = &b["subscription_request"];
         let Some(amount) = s["amount"].as_i64().filter(|a| *a > 0) else {
-            return gc_error(422, "validation_failed", "invalid_amount", "subscription_request.amount is required");
+            return gc_error(
+                422,
+                "validation_failed",
+                "invalid_amount",
+                "subscription_request.amount is required",
+            );
         };
         if s["interval_unit"].as_str() != Some("monthly") {
-            return gc_error(422, "validation_failed", "invalid_interval_unit", "This sandbox takes monthly subscriptions");
+            return gc_error(
+                422,
+                "validation_failed",
+                "invalid_interval_unit",
+                "This sandbox takes monthly subscriptions",
+            );
         }
         let id = util::upper_id("BRQ");
         let r = BillingRequest {
@@ -255,13 +289,23 @@ impl FakeGoCardless {
             scheme: scheme.clone(),
             currency: currency.clone(),
             metadata_ref: b["metadata"]["provider_ref"].as_str().map(String::from),
-            mandate_ref: mandate["metadata"]["provider_ref"].as_str().map(String::from),
+            mandate_ref: mandate["metadata"]["provider_ref"]
+                .as_str()
+                .map(String::from),
             sub: SubRequest {
                 amount,
-                currency: s["currency"].as_str().unwrap_or(&currency).to_ascii_uppercase(),
+                currency: s["currency"]
+                    .as_str()
+                    .unwrap_or(&currency)
+                    .to_ascii_uppercase(),
                 count: s["count"].as_i64().filter(|c| *c > 0),
                 start_date: s["start_date"].as_str().map(String::from),
-                name: s["name"].as_str().unwrap_or("Subscription").chars().take(100).collect(),
+                name: s["name"]
+                    .as_str()
+                    .unwrap_or("Subscription")
+                    .chars()
+                    .take(100)
+                    .collect(),
                 metadata_ref: s["metadata"]["provider_ref"].as_str().map(String::from),
             },
             mandate: None,
@@ -269,7 +313,19 @@ impl FakeGoCardless {
             created: cx.now,
         };
         let j = Self::br_json(&r);
-        cx.emit(event("billing_requests", "created", json!({"billing_request": id}), details("api", "billing_request_created", "Billing request created", &scheme), util::ref_meta(&r.metadata_ref), cx.now));
+        cx.emit(event(
+            "billing_requests",
+            "created",
+            json!({"billing_request": id}),
+            details(
+                "api",
+                "billing_request_created",
+                "Billing request created",
+                &scheme,
+            ),
+            util::ref_meta(&r.metadata_ref),
+            cx.now,
+        ));
         if let Some(k) = key {
             self.keys.insert(k, id.clone());
             bound(&mut self.keys);
@@ -286,12 +342,31 @@ impl FakeGoCardless {
         }
         let body = req.json();
         let f = &body["billing_request_flows"];
-        let br = f["links"]["billing_request"].as_str().unwrap_or("").to_string();
-        let Some(scheme) = self.requests.get(&br).filter(|b| b.status == "pending").map(|b| b.scheme.clone()) else {
-            return gc_error(422, "invalid_state", "billing_request_not_pending", "The billing request is not pending");
+        let br = f["links"]["billing_request"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let Some(scheme) = self
+            .requests
+            .get(&br)
+            .filter(|b| b.status == "pending")
+            .map(|b| b.scheme.clone())
+        else {
+            return gc_error(
+                422,
+                "invalid_state",
+                "billing_request_not_pending",
+                "The billing request is not pending",
+            );
         };
-        let (Some(redirect), Some(exit)) = (f["redirect_uri"].as_str(), f["exit_uri"].as_str()) else {
-            return gc_error(422, "validation_failed", "missing_uri", "redirect_uri and exit_uri are required");
+        let (Some(redirect), Some(exit)) = (f["redirect_uri"].as_str(), f["exit_uri"].as_str())
+        else {
+            return gc_error(
+                422,
+                "validation_failed",
+                "missing_uri",
+                "redirect_uri and exit_uri are required",
+            );
         };
         let id = util::upper_id("BRF");
         let flow = Flow {
@@ -306,7 +381,19 @@ impl FakeGoCardless {
             "id": id, "authorisation_url": format!("{}/gocardless/flow/{id}", cx.base),
             "expires_at": util::rfc3339(flow.expires_at), "redirect_uri": redirect, "exit_uri": exit,
             "links": {"billing_request": br}}});
-        cx.emit(event("billing_requests", "flow_created", json!({"billing_request": br}), details("api", "billing_request_flow_created", "Flow created", &scheme), json!({}), cx.now));
+        cx.emit(event(
+            "billing_requests",
+            "flow_created",
+            json!({"billing_request": br}),
+            details(
+                "api",
+                "billing_request_flow_created",
+                "Flow created",
+                &scheme,
+            ),
+            json!({}),
+            cx.now,
+        ));
         if let Some(k) = key {
             self.keys.insert(k, id.clone());
             bound(&mut self.keys);
@@ -325,16 +412,51 @@ impl FakeGoCardless {
         if b.status != "pending" {
             return;
         }
-        let (md, sb, cu) = (util::upper_id("MD"), util::upper_id("SB"), util::upper_id("CU"));
+        let (md, sb, cu) = (
+            util::upper_id("MD"),
+            util::upper_id("SB"),
+            util::upper_id("CU"),
+        );
         b.status = "fulfilled".into();
         b.mandate = Some(md.clone());
         b.subscription = Some(sb.clone());
         let b = b.clone();
         let links = json!({"billing_request": b.id, "mandate_request_mandate": md,
                            "subscription_request_subscription": sb, "customer": cu});
-        cx.emit(event("billing_requests", "fulfilled", links, details("payer", "billing_request_fulfilled", "The payer confirmed the mandate", &b.scheme), util::ref_meta(&b.metadata_ref), cx.now));
-        cx.emit(event("mandates", "created", json!({"mandate": md}), details("api", "mandate_created", "Mandate created", &b.scheme), util::ref_meta(&b.mandate_ref), cx.now));
-        cx.emit(event("subscriptions", "created", json!({"subscription": sb, "mandate": md}), details("api", "subscription_created", "Subscription created", &b.scheme), util::ref_meta(&b.sub.metadata_ref), cx.now));
+        cx.emit(event(
+            "billing_requests",
+            "fulfilled",
+            links,
+            details(
+                "payer",
+                "billing_request_fulfilled",
+                "The payer confirmed the mandate",
+                &b.scheme,
+            ),
+            util::ref_meta(&b.metadata_ref),
+            cx.now,
+        ));
+        cx.emit(event(
+            "mandates",
+            "created",
+            json!({"mandate": md}),
+            details("api", "mandate_created", "Mandate created", &b.scheme),
+            util::ref_meta(&b.mandate_ref),
+            cx.now,
+        ));
+        cx.emit(event(
+            "subscriptions",
+            "created",
+            json!({"subscription": sb, "mandate": md}),
+            details(
+                "api",
+                "subscription_created",
+                "Subscription created",
+                &b.scheme,
+            ),
+            util::ref_meta(&b.sub.metadata_ref),
+            cx.now,
+        ));
         self.subscriptions.insert(
             sb.clone(),
             Subscription {
@@ -381,15 +503,43 @@ impl FakeGoCardless {
             paid_out: false,
         };
         let finished = s.count.is_some_and(|c| s.made >= c);
-        let debit = if take(&mut cx.switches.return_next_debit) { Debit::Fail("generic_decline") } else { s.debit };
+        let debit = if take(&mut cx.switches.return_next_debit) {
+            Debit::Fail("generic_decline")
+        } else {
+            s.debit
+        };
         let sub_meta = util::ref_meta(&s.metadata_ref);
         let scheme = s.scheme.clone();
         if finished {
             s.status = "finished".into();
         }
-        cx.emit(event("payments", "created", json!({"payment": pm, "subscription": sb}), details("gocardless", "payment_created", "Payment created by a subscription", &scheme), json!({}), cx.now));
+        cx.emit(event(
+            "payments",
+            "created",
+            json!({"payment": pm, "subscription": sb}),
+            details(
+                "gocardless",
+                "payment_created",
+                "Payment created by a subscription",
+                &scheme,
+            ),
+            json!({}),
+            cx.now,
+        ));
         if finished {
-            cx.emit(event("subscriptions", "finished", json!({"subscription": sb}), details("gocardless", "plan_finished", "The subscription took its last payment", &scheme), sub_meta, cx.now));
+            cx.emit(event(
+                "subscriptions",
+                "finished",
+                json!({"subscription": sb}),
+                details(
+                    "gocardless",
+                    "plan_finished",
+                    "The subscription took its last payment",
+                    &scheme,
+                ),
+                sub_meta,
+                cx.now,
+            ));
         }
         self.payments.insert(pm.clone(), payment);
         bound(&mut self.payments);
@@ -400,9 +550,15 @@ impl FakeGoCardless {
             Debit::Ok => plan.extend([(at(2), "confirmed"), (at(3), "paid_out")]),
             Debit::Slow => plan.extend([(at(4), "confirmed"), (at(5), "paid_out")]),
             Debit::Fail(code) => plan.push((at(2), reason_code(code))),
-            Debit::Dispute => plan.extend([(at(2), "confirmed"), (at(3), "paid_out"), (at(4), "charged_back")]),
+            Debit::Dispute => plan.extend([
+                (at(2), "confirmed"),
+                (at(3), "paid_out"),
+                (at(4), "charged_back"),
+            ]),
         }
-        if take(&mut cx.switches.chargeback_next) && !matches!(debit, Debit::Fail(_) | Debit::Dispute) {
+        if take(&mut cx.switches.chargeback_next)
+            && !matches!(debit, Debit::Fail(_) | Debit::Dispute)
+        {
             plan.push((at(4), "charged_back"));
         }
         for (t, to) in plan {
@@ -419,16 +575,50 @@ impl FakeGoCardless {
         };
         let scheme = p.scheme.clone();
         let (action, detail) = match to {
-            "submitted" => ("submitted", details("gocardless", "payment_submitted", "Payment submitted to the banks", &scheme)),
-            "confirmed" => ("confirmed", details("gocardless", "payment_confirmed", "Payment collected", &scheme)),
-            "paid_out" => ("paid_out", details("gocardless", "payment_paid_out", "Payment paid out", &scheme)),
+            "submitted" => (
+                "submitted",
+                details(
+                    "gocardless",
+                    "payment_submitted",
+                    "Payment submitted to the banks",
+                    &scheme,
+                ),
+            ),
+            "confirmed" => (
+                "confirmed",
+                details(
+                    "gocardless",
+                    "payment_confirmed",
+                    "Payment collected",
+                    &scheme,
+                ),
+            ),
+            "paid_out" => (
+                "paid_out",
+                details(
+                    "gocardless",
+                    "payment_paid_out",
+                    "Payment paid out",
+                    &scheme,
+                ),
+            ),
             "charged_back" => {
-                let mut d = details("bank", "payment_charged_back", "The payer's bank charged the payment back", &scheme);
+                let mut d = details(
+                    "bank",
+                    "payment_charged_back",
+                    "The payer's bank charged the payment back",
+                    &scheme,
+                );
                 d["reason_code"] = json!("MD06");
                 ("charged_back", d)
             }
             code @ ("AM04" | "MD01" | "MS03") => {
-                let mut d = details("bank", "payment_failed", "The payer's bank returned the debit", &scheme);
+                let mut d = details(
+                    "bank",
+                    "payment_failed",
+                    "The payer's bank returned the debit",
+                    &scheme,
+                );
                 d["reason_code"] = json!(code);
                 ("failed", d)
             }
@@ -438,7 +628,14 @@ impl FakeGoCardless {
         if action == "paid_out" {
             p.paid_out = true;
         }
-        cx.emit(event("payments", action, json!({"payment": pm}), detail, json!({}), cx.now));
+        cx.emit(event(
+            "payments",
+            action,
+            json!({"payment": pm}),
+            detail,
+            json!({}),
+            cx.now,
+        ));
         true
     }
 
@@ -447,23 +644,50 @@ impl FakeGoCardless {
         let r = &body["refunds"];
         let pm = r["links"]["payment"].as_str().unwrap_or("").to_string();
         let Some(p) = self.payments.get_mut(&pm) else {
-            return gc_error(404, "invalid_api_usage", "resource_not_found", "No such payment");
+            return gc_error(
+                404,
+                "invalid_api_usage",
+                "resource_not_found",
+                "No such payment",
+            );
         };
         if p.status != "confirmed" && p.status != "paid_out" {
-            return gc_error(422, "invalid_state", "refund_payment_invalid_state", "Only a collected payment can be refunded");
+            return gc_error(
+                422,
+                "invalid_state",
+                "refund_payment_invalid_state",
+                "Only a collected payment can be refunded",
+            );
         }
         let amount = r["amount"].as_i64().unwrap_or(0);
         if amount <= 0 || amount > p.amount - p.refunded {
-            return gc_error(422, "validation_failed", "refund_amount_invalid", "The refund is more than is left to refund");
+            return gc_error(
+                422,
+                "validation_failed",
+                "refund_amount_invalid",
+                "The refund is more than is left to refund",
+            );
         }
         if r["total_amount_confirmation"].as_i64() != Some(p.refunded + amount) {
-            return gc_error(422, "validation_failed", "total_amount_confirmation_invalid", "total_amount_confirmation must be the total refunded, this refund included");
+            return gc_error(
+                422,
+                "validation_failed",
+                "total_amount_confirmation_invalid",
+                "total_amount_confirmation must be the total refunded, this refund included",
+            );
         }
         p.refunded += amount;
         let id = util::upper_id("RF");
         let refund = json!({"id": id, "amount": amount, "currency": p.currency, "created_at": util::rfc3339(cx.now),
                             "links": {"payment": pm}, "metadata": r["metadata"].clone()});
-        cx.emit(event("refunds", "created", json!({"refund": id, "payment": pm}), details("api", "payment_refunded", "Refund created", &p.scheme), json!({}), cx.now));
+        cx.emit(event(
+            "refunds",
+            "created",
+            json!({"refund": id, "payment": pm}),
+            details("api", "payment_refunded", "Refund created", &p.scheme),
+            json!({}),
+            cx.now,
+        ));
         self.refunds.insert(id, refund.clone());
         bound(&mut self.refunds);
         Response::json(201, json!({ "refunds": refund }))
@@ -471,12 +695,29 @@ impl FakeGoCardless {
 
     fn api(&mut self, cx: &mut Cx<'_>, req: &Request<'_>, segs: &[&str]) -> Response {
         if req.bearer() != Some(cx.cfg.gocardless.secret_key.as_str()) {
-            return gc_error(401, "invalid_api_usage", "access_token_not_found", "Invalid access token");
+            return gc_error(
+                401,
+                "invalid_api_usage",
+                "access_token_not_found",
+                "Invalid access token",
+            );
         }
         if req.header("gocardless-version") != Some(VERSION) {
-            return gc_error(400, "invalid_api_usage", "version_required", "GoCardless-Version: 2015-07-06 is required");
+            return gc_error(
+                400,
+                "invalid_api_usage",
+                "version_required",
+                "GoCardless-Version: 2015-07-06 is required",
+            );
         }
-        let missing = || gc_error(404, "invalid_api_usage", "resource_not_found", "Resource not found");
+        let missing = || {
+            gc_error(
+                404,
+                "invalid_api_usage",
+                "resource_not_found",
+                "Resource not found",
+            )
+        };
         match (req.method, segs) {
             ("POST", ["billing_requests"]) => self.create_billing_request(cx, req),
             ("GET", ["billing_requests", id]) => self.requests.get(*id).map_or_else(missing, |b| Response::json(200, Self::br_json(b))),
@@ -581,7 +822,16 @@ impl FakeGoCardless {
             kit::esc(message),
             kit::esc(&f.exit_uri)
         );
-        Response::html(200, kit::split("Direct Debit", SHAPE, &self.order(b), &right, kit::IBAN_SCRIPT))
+        Response::html(
+            200,
+            kit::split(
+                "Direct Debit",
+                SHAPE,
+                &self.order(b),
+                &right,
+                kit::IBAN_SCRIPT,
+            ),
+        )
     }
 
     /// Step two: the mandate, with the holder and the masked account shown back once.
@@ -599,7 +849,10 @@ impl FakeGoCardless {
             kit::esc(account),
             kit::esc(&f.id)
         );
-        Response::html(200, kit::split("Confirm the mandate", SHAPE, &left, &right, ""))
+        Response::html(
+            200,
+            kit::split("Confirm the mandate", SHAPE, &left, &right, ""),
+        )
     }
 
     /// Step three: the payer's bank asks to confirm (the redirect a real flow makes).
@@ -618,7 +871,11 @@ impl FakeGoCardless {
             return Response::not_found();
         };
         let Some((flow, b)) = self.flow_open(id, cx.now) else {
-            return if self.flows.contains_key(*id) { Self::closed() } else { Response::not_found() };
+            return if self.flows.contains_key(*id) {
+                Self::closed()
+            } else {
+                Response::not_found()
+            };
         };
         let form = req.form();
         match (req.method, rest.get(1).copied()) {
@@ -649,7 +906,12 @@ impl FakeGoCardless {
                 if let Some(f) = self.flows.get_mut(*id) {
                     f.debit = Some(debit);
                 }
-                let holder = form.get("holder").map(String::as_str).unwrap_or("").trim().to_string();
+                let holder = form
+                    .get("holder")
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
                 let holder: String = holder.chars().take(70).collect();
                 self.mandate_page(&flow, &b, &holder, &util::masked(&iban))
             }
@@ -691,7 +953,12 @@ impl FakeProvider for FakeGoCardless {
     }
 
     fn advance(&mut self, cx: &mut Cx<'_>, months: i64) -> usize {
-        let subs: Vec<String> = self.subscriptions.values().filter(|s| s.status == "active").map(|s| s.id.clone()).collect();
+        let subs: Vec<String> = self
+            .subscriptions
+            .values()
+            .filter(|s| s.status == "active")
+            .map(|s| s.id.clone())
+            .collect();
         let mut charged = 0;
         for sb in subs {
             for _ in 0..months {
@@ -704,7 +971,10 @@ impl FakeProvider for FakeGoCardless {
     }
 
     fn sign(&self, cfg: &Config, body: &[u8], _now: i64) -> (&'static str, String) {
-        ("Webhook-Signature", util::gocardless_signature(&cfg.gocardless.webhook_secret, body))
+        (
+            "Webhook-Signature",
+            util::gocardless_signature(&cfg.gocardless.webhook_secret, body),
+        )
     }
 
     fn batches(&self) -> bool {
@@ -717,7 +987,11 @@ impl FakeProvider for FakeGoCardless {
     }
 
     fn summary(&self) -> Value {
-        let requests: Vec<Value> = self.requests.values().map(|b| json!({"id": b.id, "status": b.status})).collect();
+        let requests: Vec<Value> = self
+            .requests
+            .values()
+            .map(|b| json!({"id": b.id, "status": b.status}))
+            .collect();
         let payments: Vec<Value> = self
             .payments
             .values()

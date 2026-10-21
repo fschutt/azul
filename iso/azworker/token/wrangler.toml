@@ -25,9 +25,16 @@ command = "cargo install -q worker-build --version 0.8.7 --locked && worker-buil
 # The payment providers (azlin_token::providers, iso/docs/PAYMENTS-SETUP.md): PROVIDERS names
 # them with their mode ("stripe:test,gocardless:test" in trial, ":live" in live; empty: the v1
 # checkout only); their secret keys and webhook secrets are the secrets PROVIDER_<ID>_SECRET_KEY
-# and PROVIDER_<ID>_WEBHOOK_SECRET. PROVIDER_STRIPE_PUBLIC is Stripe's publishable key, and
-# PROVIDER_STRIPE_FIELDS_PAGE the page the app's popover shows Stripe's card fields on (empty:
-# Stripe's hosted page only). PAY_BASE_URL is where the return pages are (empty: this Worker).
+# and PROVIDER_<ID>_WEBHOOK_SECRET (dLocal also _LOGIN and _TRANS_KEY; EBANX, once its requests are
+# signed, _JWS_KEY and the key's id _JWS_KID; KOMOJU the two of every provider). PROVIDER_STRIPE_PUBLIC
+# is Stripe's publishable key, and PROVIDER_STRIPE_FIELDS_PAGE the page the app's popover shows
+# Stripe's card fields on (empty: Stripe's hosted page only). PAY_BASE_URL is where the return pages
+# are (empty: this Worker). A provider's optional settings are read like its secrets, so put them
+# with `wrangler secret put` (a var would have to be named in every environment below):
+# PROVIDER_<ID>_TIMEOUT_SECS (one call's limit, 1 to 120 seconds, default 20), PROVIDER_<ID>_PAGE_HOSTS
+# (the hosts of its payment pages, comma-separated, `*.domain` for subdomains: a live dLocal, EBANX or
+# KOMOJU does not start without them), PROVIDER_<ID>_METHODS (the methods a contract covers), and
+# PROVIDER_EBANX_NOTIFY_KEY with _NOTIFY_FINGERPRINT (only when EBANX publishes a new notification key).
 [vars]
 BASE_URL = "https://token.azlin.io"
 DEV = "0"

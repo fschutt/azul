@@ -26,7 +26,10 @@ const SHAPE: Shape = Shape {
 
 /// EBANX's answer to a call it refuses: HTTP 200 with its status and code.
 fn refused(code: &str, message: &str) -> Response {
-    Response::json(200, json!({"status": "ERROR", "status_code": code, "status_message": message}))
+    Response::json(
+        200,
+        json!({"status": "ERROR", "status_code": code, "status_message": message}),
+    )
 }
 
 fn success(payment: Value) -> Response {
@@ -35,12 +38,18 @@ fn success(payment: Value) -> Response {
 
 /// `2026-10-17 12:00:00`, as EBANX writes its dates.
 fn date(unix: i64) -> String {
-    util::rfc3339(unix).replace('T', " ").chars().take(19).collect()
+    util::rfc3339(unix)
+        .replace('T', " ")
+        .chars()
+        .take(19)
+        .collect()
 }
 
 /// The notification EBANX posts: what changed and the hash, as a form.
 fn notification(kind: &str, hash: &str) -> Value {
-    Value::String(format!("operation=payment_status_change&notification_type={kind}&hash_codes={hash}"))
+    Value::String(format!(
+        "operation=payment_status_change&notification_type={kind}&hash_codes={hash}"
+    ))
 }
 
 enum Step {
@@ -78,8 +87,10 @@ impl FakeEbanx {
         let refunds: Vec<Value> = p
             .refunds
             .iter()
-            .map(|r| json!({"id": r.id, "status": if r.done { "CO" } else { "RE" },
-                            "amount_ext": hosted::amount_text(r.amount, &p.currency)}))
+            .map(|r| {
+                json!({"id": r.id, "status": if r.done { "CO" } else { "RE" },
+                            "amount_ext": hosted::amount_text(r.amount, &p.currency)})
+            })
             .collect();
         let amount = hosted::amount_text(p.amount, &p.currency);
         json!({
@@ -92,7 +103,12 @@ impl FakeEbanx {
     }
 
     fn request(&mut self, cx: &mut Cx<'_>, b: &Value) -> Response {
-        let text = |k: &str| b.get(k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+        let text = |k: &str| {
+            b.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
         // the payer's name and email are required as EBANX requires them; checked, then dropped
         if text("name").is_none() {
             return refused("BP-R-4", "Parameter name not informed");
@@ -109,14 +125,22 @@ impl FakeEbanx {
             .and_then(|r| SHAPE.local(r, &code))
             .map(|l| l.route.currencies.contains(&currency));
         match takes {
-            None => return refused("BP-R-7", "This test shape has no documented test data for the payment type"),
+            None => {
+                return refused(
+                    "BP-R-7",
+                    "This test shape has no documented test data for the payment type",
+                )
+            }
             Some(false) => return refused("BP-R-8", "Currency not accepted for the payment type"),
             Some(true) => {}
         }
         let Some(amount) = hosted::minor_of(b.get("amount"), &currency) else {
             return refused("BP-R-9", "Parameter amount is invalid");
         };
-        let Some(order) = text("merchant_payment_code").filter(|o| o.len() <= 40).map(str::to_string) else {
+        let Some(order) = text("merchant_payment_code")
+            .filter(|o| o.len() <= 40)
+            .map(str::to_string)
+        else {
             return refused("BP-R-10", "Parameter merchant_payment_code not informed");
         };
         let p = Pay {
@@ -136,7 +160,10 @@ impl FakeEbanx {
         let payment = Self::payment_json(&p);
         self.pays.insert(p.id.clone(), p);
         bound(&mut self.pays);
-        Response::json(200, json!({"payment": payment, "redirect_url": url, "status": "SUCCESS"}))
+        Response::json(
+            200,
+            json!({"payment": payment, "redirect_url": url, "status": "SUCCESS"}),
+        )
     }
 
     fn cancel(&mut self, cx: &mut Cx<'_>, b: &Value) -> Response {
@@ -145,7 +172,10 @@ impl FakeEbanx {
             return refused("BP-CAN-1", "Payment not found");
         };
         if p.state != State::Open {
-            return refused("BP-CAN-2", "Only an open or pending payment can be cancelled");
+            return refused(
+                "BP-CAN-2",
+                "Only an open or pending payment can be cancelled",
+            );
         }
         p.state = State::Cancelled;
         cx.emit(notification("update", hash));
@@ -156,7 +186,11 @@ impl FakeEbanx {
         if b.get("operation").and_then(Value::as_str) != Some("request") {
             return refused("BP-REF-1", "This test shape takes operation request");
         }
-        let hash = b.get("hash").and_then(Value::as_str).unwrap_or("").to_string();
+        let hash = b
+            .get("hash")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let Some(p) = self.pays.get_mut(&hash) else {
             return refused("BP-REF-2", "Payment not found");
         };
@@ -176,7 +210,10 @@ impl FakeEbanx {
             done: false,
         });
         let answer = Self::payment_json(p);
-        self.steps.push((cx.now + cx.cfg.step_secs, Step::Refunded { hash, refund: id }));
+        self.steps.push((
+            cx.now + cx.cfg.step_secs,
+            Step::Refunded { hash, refund: id },
+        ));
         success(answer)
     }
 
@@ -186,11 +223,18 @@ impl FakeEbanx {
         let Some((h, sig)) = jws.trim().split_once("..") else {
             return false;
         };
-        let header: Value = util::b64url_decode(h).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
-        let shape = header["alg"] == "RS256" && header["kid"] == util::EBANX_JWS_KID && header["b64"] == false && header["crit"] == json!(["b64"]);
+        let header: Value = util::b64url_decode(h)
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(Value::Null);
+        let shape = header["alg"] == "RS256"
+            && header["kid"] == util::EBANX_JWS_KID
+            && header["b64"] == false
+            && header["crit"] == json!(["b64"]);
         let mut input = format!("{h}.").into_bytes();
         input.extend_from_slice(body);
-        shape && util::b64url_decode(sig).is_some_and(|s| util::rsa_sha256_ok(util::EBANX_JWS_PUB, &input, &s))
+        shape
+            && util::b64url_decode(sig)
+                .is_some_and(|s| util::rsa_sha256_ok(util::EBANX_JWS_PUB, &input, &s))
     }
 
     fn api(&mut self, cx: &mut Cx<'_>, req: &Request<'_>, op: &str) -> Response {
@@ -206,7 +250,9 @@ impl FakeEbanx {
                     return refused("DA-6", "Invalid JWS signature");
                 }
             }
-            None if b.get("integration_key").and_then(Value::as_str) != Some(cx.cfg.ebanx.secret_key.as_str()) => {
+            None if b.get("integration_key").and_then(Value::as_str)
+                != Some(cx.cfg.ebanx.secret_key.as_str()) =>
+            {
                 return refused("DA-1", "Invalid integration key");
             }
             None => {}
@@ -234,7 +280,11 @@ impl FakeEbanx {
             _ => None,
         };
         if let Some(t) = decided {
-            let state = if t.outcome == Outcome::Succeeded { State::Paid } else { State::Rejected };
+            let state = if t.outcome == Outcome::Succeeded {
+                State::Paid
+            } else {
+                State::Rejected
+            };
             if let Some(p) = self.pays.get_mut(hash) {
                 p.state = state;
             }
@@ -282,7 +332,11 @@ impl FakeProvider for FakeEbanx {
     fn steps(&mut self, cx: &mut Cx<'_>) {
         for step in due_steps(&mut self.steps, cx.now) {
             let Step::Refunded { hash, refund } = step;
-            let Some(r) = self.pays.get_mut(&hash).and_then(|p| p.refunds.iter_mut().find(|r| r.id == refund)) else {
+            let Some(r) = self
+                .pays
+                .get_mut(&hash)
+                .and_then(|p| p.refunds.iter_mut().find(|r| r.id == refund))
+            else {
                 continue;
             };
             r.done = true;
@@ -297,14 +351,20 @@ impl FakeProvider for FakeEbanx {
 
     /// EBANX's RSA-SHA1 signature of the notification's exact body.
     fn sign(&self, _cfg: &Config, body: &[u8], _now: i64) -> (&'static str, String) {
-        ("X-Signature-Content", util::rsa_sha1_sign(util::EBANX_NOTIFY_KEY, body).unwrap_or_default())
+        (
+            "X-Signature-Content",
+            util::rsa_sha1_sign(util::EBANX_NOTIFY_KEY, body).unwrap_or_default(),
+        )
     }
 
     fn signed_headers(&self, cfg: &Config, body: &[u8], now: i64) -> Vec<(String, String)> {
         let (name, value) = self.sign(cfg, body, now);
         vec![
             ("X-Signature-Type".into(), "rsa,sha1".into()),
-            ("X-Signature-Fingerprint".into(), util::EBANX_NOTIFY_FINGERPRINT.into()),
+            (
+                "X-Signature-Fingerprint".into(),
+                util::EBANX_NOTIFY_FINGERPRINT.into(),
+            ),
             (name.into(), value),
         ]
     }
@@ -314,14 +374,23 @@ impl FakeProvider for FakeEbanx {
     }
 
     fn webhook_query(&self, cfg: &Config) -> Option<String> {
-        Some(util::form_encode(&[("token", cfg.ebanx.webhook_secret.as_str())]))
+        Some(util::form_encode(&[(
+            "token",
+            cfg.ebanx.webhook_secret.as_str(),
+        )]))
     }
 
     fn keys(&self, cfg: &Config, base: &str) -> Value {
         // a provider by contract offers only the methods named: the ones with documented test data
         let methods: Vec<&str> = self
             .registry()
-            .map(|r| r.routes.iter().filter(|x| x.provider == SHAPE.provider && x.faked()).map(|x| x.method.as_str()).collect())
+            .map(|r| {
+                r.routes
+                    .iter()
+                    .filter(|x| x.provider == SHAPE.provider && x.faked())
+                    .map(|x| x.method.as_str())
+                    .collect()
+            })
             .unwrap_or_default();
         // the test keys a backend is configured with: the notifications' public key and our JWS
         // key with its id (a real merchant makes its key pair and registers the public half)

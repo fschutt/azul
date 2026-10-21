@@ -20,7 +20,8 @@ use super::Suite;
 const TIER: &str = "1TB";
 /// The provider's own limit the token server gives a hanging provider (its default) and the
 /// slack a slow machine adds.
-const PROVIDER_TIMEOUT: Duration = Duration::from_secs(azlin_token::providers::DEFAULT_TIMEOUT_SECS);
+const PROVIDER_TIMEOUT: Duration =
+    Duration::from_secs(azlin_token::providers::DEFAULT_TIMEOUT_SECS);
 const SLACK: Duration = Duration::from_secs(8);
 
 /// The test cards of the sandbox's card page.
@@ -30,8 +31,19 @@ const PAYS: &str = "4242424242424242";
 
 /// The card page of `p` with `card`: the page's answer (a 303 when paid, the page again when not).
 async fn card(st: &Stack, p: &Purchase, card: &str) -> Result<(u16, String), String> {
-    let url = p.answer["surface"]["url"].as_str().ok_or_else(|| format!("no page: {}", p.answer))?;
-    st.submit(url, &[("card_number", card), ("exp", "12 / 34"), ("cvc", "123"), ("country", "DE")]).await
+    let url = p.answer["surface"]["url"]
+        .as_str()
+        .ok_or_else(|| format!("no page: {}", p.answer))?;
+    st.submit(
+        url,
+        &[
+            ("card_number", card),
+            ("exp", "12 / 34"),
+            ("cvc", "123"),
+            ("country", "DE"),
+        ],
+    )
+    .await
 }
 
 /// The payment events of `kind` on `checkout`, as `payments list --all` has them.
@@ -39,12 +51,22 @@ fn events_of(checkout: &str, kind: &str) -> Result<Vec<Value>, String> {
     let list = azctl(&["payments", "list", "--all", "--days", "3650"])?;
     Ok(list["events"]
         .as_array()
-        .map(|a| a.iter().filter(|e| e["checkout_id"] == checkout && e["kind"] == kind).cloned().collect())
+        .map(|a| {
+            a.iter()
+                .filter(|e| e["checkout_id"] == checkout && e["kind"] == kind)
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default())
 }
 
 /// Waits until `events_of(checkout, kind)` has `n` events (the provider's webhook books them).
-async fn until_events(st: &Stack, checkout: &str, kind: &str, n: usize) -> Result<Vec<Value>, String> {
+async fn until_events(
+    st: &Stack,
+    checkout: &str,
+    kind: &str,
+    n: usize,
+) -> Result<Vec<Value>, String> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         tick(st).await?;
@@ -53,7 +75,10 @@ async fn until_events(st: &Stack, checkout: &str, kind: &str, n: usize) -> Resul
             return Ok(found);
         }
         if Instant::now() > deadline {
-            return Err(format!("{checkout}: {} {kind} event(s), not {n}", found.len()));
+            return Err(format!(
+                "{checkout}: {} {kind} event(s), not {n}",
+                found.len()
+            ));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -72,39 +97,96 @@ pub async fn run(view: &DevView) -> Suite {
 
     // 1. a card declined twice, each reason said, then paid
     let paid = std::sync::Mutex::new(None::<(Purchase, Value)>);
-    s.run("a declined card says why on the poll and in AzCtl, and the next card pays", || async {
-        tick(st).await?;
-        let p = st.checkout("fake-stripe", "card", "page", json!({"tier": TIER})).await?;
-        let (status, page) = card(st, &p, INSUFFICIENT).await?;
-        expect(status == 200, format!("the declined card's page answered {status}: {page}"))?;
-        let poll = st.poll(&p.id, |v| v["decline"]["reason"] == "insufficient_funds").await?;
-        expect(poll["status"] == "pending", format!("still open for another card: {poll}"))?;
-        expect(poll["decline"]["text"].as_str().is_some_and(|t| t.contains("insufficient funds")), format!("Stripe's sentence: {}", poll["decline"]))?;
-        card(st, &p, DECLINED).await?;
-        st.poll(&p.id, |v| v["decline"]["reason"] == "card_declined").await?;
-        let (status, back) = card(st, &p, PAYS).await?;
-        expect(status == 303, format!("the paying card's page answered {status}: {back}"))?;
-        let poll = st.poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string()).await?;
-        let su = signup(&p, &poll)?;
-        let declined = until_events(st, &p.id, "declined", 2).await?;
-        let reasons: Vec<&str> = declined.iter().filter_map(|e| e["reason"].as_str()).collect();
-        expect(reasons.iter().any(|r| r.starts_with("insufficient_funds")) && reasons.iter().any(|r| r.starts_with("card_declined")), format!("AzCtl's reasons: {reasons:?}"))?;
-        *paid.lock().unwrap_or_else(|x| x.into_inner()) = Some((p.clone(), su));
-        Ok(format!("{} declined twice ({reasons:?}), then paid", p.id))
-    })
+    s.run(
+        "a declined card says why on the poll and in AzCtl, and the next card pays",
+        || async {
+            tick(st).await?;
+            let p = st
+                .checkout("fake-stripe", "card", "page", json!({"tier": TIER}))
+                .await?;
+            let (status, page) = card(st, &p, INSUFFICIENT).await?;
+            expect(
+                status == 200,
+                format!("the declined card's page answered {status}: {page}"),
+            )?;
+            let poll = st
+                .poll(&p.id, |v| v["decline"]["reason"] == "insufficient_funds")
+                .await?;
+            expect(
+                poll["status"] == "pending",
+                format!("still open for another card: {poll}"),
+            )?;
+            expect(
+                poll["decline"]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("insufficient funds")),
+                format!("Stripe's sentence: {}", poll["decline"]),
+            )?;
+            card(st, &p, DECLINED).await?;
+            st.poll(&p.id, |v| v["decline"]["reason"] == "card_declined")
+                .await?;
+            let (status, back) = card(st, &p, PAYS).await?;
+            expect(
+                status == 303,
+                format!("the paying card's page answered {status}: {back}"),
+            )?;
+            let poll = st
+                .poll(&p.id, |v| {
+                    v["status"] == "approved" && v["sealed_signup"].is_string()
+                })
+                .await?;
+            let su = signup(&p, &poll)?;
+            let declined = until_events(st, &p.id, "declined", 2).await?;
+            let reasons: Vec<&str> = declined
+                .iter()
+                .filter_map(|e| e["reason"].as_str())
+                .collect();
+            expect(
+                reasons.iter().any(|r| r.starts_with("insufficient_funds"))
+                    && reasons.iter().any(|r| r.starts_with("card_declined")),
+                format!("AzCtl's reasons: {reasons:?}"),
+            )?;
+            *paid.lock().unwrap_or_else(|x| x.into_inner()) = Some((p.clone(), su));
+            Ok(format!("{} declined twice ({reasons:?}), then paid", p.id))
+        },
+    )
     .await;
     let first = paid.lock().unwrap_or_else(|x| x.into_inner()).clone();
 
     // 2. a renewal at the price its checkout locked
     let renewal = std::sync::Mutex::new(None::<Purchase>);
     s.run("a renewal pays the price its checkout locked", || async {
-        let (p, su) = first.clone().ok_or("no paid checkout (an earlier check failed)")?;
-        let key = su["period_tokens"]["issue_key"].as_str().unwrap_or("").to_string();
-        let r = st.checkout("fake-stripe", "card", "page", json!({"tier": TIER, "renews": {"checkout_id": p.id, "issue_key": key}})).await?;
-        expect(r.answer["amount_cents"] == p.answer["amount_cents"], format!("{} after {}", r.answer["amount_cents"], p.answer["amount_cents"]))?;
-        expect(r.answer["price_lock"]["renews"] == p.id.as_str(), format!("lock {}", r.answer["price_lock"]))?;
+        let (p, su) = first
+            .clone()
+            .ok_or("no paid checkout (an earlier check failed)")?;
+        let key = su["period_tokens"]["issue_key"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let r = st
+            .checkout(
+                "fake-stripe",
+                "card",
+                "page",
+                json!({"tier": TIER, "renews": {"checkout_id": p.id, "issue_key": key}}),
+            )
+            .await?;
+        expect(
+            r.answer["amount_cents"] == p.answer["amount_cents"],
+            format!(
+                "{} after {}",
+                r.answer["amount_cents"], p.answer["amount_cents"]
+            ),
+        )?;
+        expect(
+            r.answer["price_lock"]["renews"] == p.id.as_str(),
+            format!("lock {}", r.answer["price_lock"]),
+        )?;
         let (status, back) = card(st, &r, PAYS).await?;
-        expect(status == 303, format!("the renewal's card page answered {status}: {back}"))?;
+        expect(
+            status == 303,
+            format!("the renewal's card page answered {status}: {back}"),
+        )?;
         st.poll(&r.id, |v| v["status"] == "approved").await?;
         *renewal.lock().unwrap_or_else(|x| x.into_inner()) = Some(r.clone());
         Ok(format!("renewal {} at {}", r.id, r.answer["amount_cents"]))
@@ -113,34 +195,71 @@ pub async fn run(view: &DevView) -> Suite {
     let renewed = renewal.lock().unwrap_or_else(|x| x.into_inner()).clone();
 
     // 3. the operator's refunds: all of the first payment, a part of the renewal's
-    s.run("a refund the operator makes is asked once, booked by the webhook and handled", || async {
-        let (p, _) = first.clone().ok_or("no paid checkout")?;
-        let sale = until_events(st, &p.id, "paid", 1).await?;
-        let id = sale[0]["id"].as_i64().ok_or("no event id")?.to_string();
-        let plan = azctl(&["payments", "refund", &id, "--dry-run"])?;
-        expect(plan["details"]["payment"].as_str().is_some_and(|x| x.starts_with("pi_")), format!("the plan names the PaymentIntent: {plan}"))?;
-        azctl(&["payments", "refund", &id])?;
-        let refunds = until_events(st, &p.id, "refund", 1).await?;
-        expect(refunds[0]["action"].as_str().is_some_and(|a| a.starts_with("refunded on the operator's request")), format!("handled, not open: {}", refunds[0]))?;
-        expect(refunds[0]["amount_cents"] == sale[0]["amount_cents"], format!("all of it: {}", refunds[0]))?;
-        let again = azctl(&["payments", "refund", &id]);
-        expect(again.as_ref().is_err_and(|e| e.contains("asked for before")), format!("a second refund of the same payment: {again:?}"))?;
-        let poll = st.poll(&p.id, |v| v["status"] == "reversed").await?;
-        let show = azctl(&["payments", "show", &id])?;
-        expect(show["dashboard"].as_str().is_some_and(|d| d.contains("/_dev/state")), format!("the stand-in's page: {}", show["dashboard"]))?;
-        Ok(format!("{} refunded once, checkout {}", p.id, poll["status"]))
-    })
+    s.run(
+        "a refund the operator makes is asked once, booked by the webhook and handled",
+        || async {
+            let (p, _) = first.clone().ok_or("no paid checkout")?;
+            let sale = until_events(st, &p.id, "paid", 1).await?;
+            let id = sale[0]["id"].as_i64().ok_or("no event id")?.to_string();
+            let plan = azctl(&["payments", "refund", &id, "--dry-run"])?;
+            expect(
+                plan["details"]["payment"]
+                    .as_str()
+                    .is_some_and(|x| x.starts_with("pi_")),
+                format!("the plan names the PaymentIntent: {plan}"),
+            )?;
+            azctl(&["payments", "refund", &id])?;
+            let refunds = until_events(st, &p.id, "refund", 1).await?;
+            expect(
+                refunds[0]["action"]
+                    .as_str()
+                    .is_some_and(|a| a.starts_with("refunded on the operator's request")),
+                format!("handled, not open: {}", refunds[0]),
+            )?;
+            expect(
+                refunds[0]["amount_cents"] == sale[0]["amount_cents"],
+                format!("all of it: {}", refunds[0]),
+            )?;
+            let again = azctl(&["payments", "refund", &id]);
+            expect(
+                again
+                    .as_ref()
+                    .is_err_and(|e| e.contains("asked for before")),
+                format!("a second refund of the same payment: {again:?}"),
+            )?;
+            let poll = st.poll(&p.id, |v| v["status"] == "reversed").await?;
+            let show = azctl(&["payments", "show", &id])?;
+            expect(
+                show["dashboard"]
+                    .as_str()
+                    .is_some_and(|d| d.contains("/_dev/state")),
+                format!("the stand-in's page: {}", show["dashboard"]),
+            )?;
+            Ok(format!(
+                "{} refunded once, checkout {}",
+                p.id, poll["status"]
+            ))
+        },
+    )
     .await;
 
     s.run("a refund of a part leaves its checkout paid", || async {
-        let r = renewed.clone().ok_or("no renewal (an earlier check failed)")?;
+        let r = renewed
+            .clone()
+            .ok_or("no renewal (an earlier check failed)")?;
         let sale = until_events(st, &r.id, "paid", 1).await?;
         let id = sale[0]["id"].as_i64().ok_or("no event id")?.to_string();
         azctl(&["payments", "refund", &id, "--amount", "1.00"])?;
         let refunds = until_events(st, &r.id, "refund", 1).await?;
-        expect(refunds[0]["amount_cents"] == 100, format!("a part: {}", refunds[0]))?;
+        expect(
+            refunds[0]["amount_cents"] == 100,
+            format!("a part: {}", refunds[0]),
+        )?;
         let (_, poll) = st.get(&format!("/v1/checkout/{}", r.id)).await?;
-        expect(poll["status"] == "approved", format!("still paid: {}", poll["status"]))?;
+        expect(
+            poll["status"] == "approved",
+            format!("still paid: {}", poll["status"]),
+        )?;
         Ok(format!("{} refunded EUR 1.00, still approved", r.id))
     })
     .await;
@@ -178,44 +297,108 @@ pub async fn run(view: &DevView) -> Suite {
     .await;
 
     // 6. the books agree with themselves
-    s.run("the journal's chain verifies and holds the sales and refunds", || async {
-        tick(st).await?;
-        let journal = azctl(&["finance", "journal"])?;
-        expect(journal["verified"] == true, format!("the chain: {}", journal["chain_error"]))?;
-        let entries = journal["entries"].as_array().cloned().unwrap_or_default();
-        let (p, _) = first.clone().ok_or("no paid checkout")?;
-        let of = |id: &str, kind: &str| entries.iter().filter(|e| e["checkout_id"] == id && e["kind"] == kind).count();
-        expect(of(&p.id, "sale") == 1 && of(&p.id, "reversal") == 1, format!("{}: one sale, one reversal", p.id))?;
-        if let Some(r) = &renewed {
-            expect(of(&r.id, "sale") == 1 && of(&r.id, "reversal") == 1, format!("{}: one sale, one part reversal", r.id))?;
-        }
-        Ok(format!("{} entries", entries.len()))
-    })
+    s.run(
+        "the journal's chain verifies and holds the sales and refunds",
+        || async {
+            tick(st).await?;
+            let journal = azctl(&["finance", "journal"])?;
+            expect(
+                journal["verified"] == true,
+                format!("the chain: {}", journal["chain_error"]),
+            )?;
+            let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+            let (p, _) = first.clone().ok_or("no paid checkout")?;
+            let of = |id: &str, kind: &str| {
+                entries
+                    .iter()
+                    .filter(|e| e["checkout_id"] == id && e["kind"] == kind)
+                    .count()
+            };
+            expect(
+                of(&p.id, "sale") == 1 && of(&p.id, "reversal") == 1,
+                format!("{}: one sale, one reversal", p.id),
+            )?;
+            if let Some(r) = &renewed {
+                expect(
+                    of(&r.id, "sale") == 1 && of(&r.id, "reversal") == 1,
+                    format!("{}: one sale, one part reversal", r.id),
+                )?;
+            }
+            Ok(format!("{} entries", entries.len()))
+        },
+    )
     .await;
 
-    s.run("the UStVA and the VAT per country are the journal's own sums", || async {
-        let journal = azctl(&["finance", "journal"])?;
-        let entries = journal["entries"].as_array().cloned().unwrap_or_default();
-        let month = entries.last().and_then(|e| e["month"].as_str()).ok_or("an empty journal")?.to_string();
-        let mine: Vec<&Value> = entries.iter().filter(|e| e["month"] == month.as_str()).collect();
-        let cents = |e: &Value, k: &str| e[k].as_i64().unwrap_or(0);
-        let gross19: i64 = mine.iter().filter(|e| e["scheme"] == "domestic" && e["rate_permille"] == 190).map(|e| cents(e, "gross_cents")).sum();
-        let kz81 = azlin_tax::money::whole_euros(azlin_tax::money::split_gross(gross19, 190).net);
-        let booked: i64 = mine.iter().filter(|e| e["scheme"] == "domestic").map(|e| cents(e, "vat_cents")).sum();
-        let ustva = azctl(&["finance", "ustva", &month])?;
-        let figures = &ustva["figures"];
-        expect(figures["kz81_euros"].as_i64() == Some(kz81), format!("Kz 81 {} against the journal's {kz81}", figures["kz81_euros"]))?;
-        expect(figures["booked_vat_cents"].as_i64() == Some(booked), format!("booked VAT {} against the journal's {booked}", figures["booked_vat_cents"]))?;
-        // per country and scheme: the year's summary against the journal's entries of the year
-        let year = month.get(..4).unwrap_or("").to_string();
-        let summary = azctl(&["finance", "summary", "--year", &year])?;
-        let in_year: Vec<&Value> = entries.iter().filter(|e| e["month"].as_str().is_some_and(|m| m.starts_with(&year))).collect();
-        for c in summary["countries"].as_array().cloned().unwrap_or_default() {
-            let vat: i64 = in_year.iter().filter(|e| e["country"] == c["country"] && e["scheme"] == c["scheme"]).map(|e| cents(e, "vat_cents")).sum();
-            expect(c["vat_cents"].as_i64() == Some(vat), format!("{} {}: VAT {} against the journal's {vat}", c["country"], c["scheme"], c["vat_cents"]))?;
-        }
-        Ok(format!("{month}: Kz 81 = EUR {kz81}, booked VAT {booked} cents; {} countries", summary["countries"].as_array().map_or(0, Vec::len)))
-    })
+    s.run(
+        "the UStVA and the VAT per country are the journal's own sums",
+        || async {
+            let journal = azctl(&["finance", "journal"])?;
+            let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+            let month = entries
+                .last()
+                .and_then(|e| e["month"].as_str())
+                .ok_or("an empty journal")?
+                .to_string();
+            let mine: Vec<&Value> = entries
+                .iter()
+                .filter(|e| e["month"] == month.as_str())
+                .collect();
+            let cents = |e: &Value, k: &str| e[k].as_i64().unwrap_or(0);
+            let gross19: i64 = mine
+                .iter()
+                .filter(|e| e["scheme"] == "domestic" && e["rate_permille"] == 190)
+                .map(|e| cents(e, "gross_cents"))
+                .sum();
+            let kz81 =
+                azlin_tax::money::whole_euros(azlin_tax::money::split_gross(gross19, 190).net);
+            let booked: i64 = mine
+                .iter()
+                .filter(|e| e["scheme"] == "domestic")
+                .map(|e| cents(e, "vat_cents"))
+                .sum();
+            let ustva = azctl(&["finance", "ustva", &month])?;
+            let figures = &ustva["figures"];
+            expect(
+                figures["kz81_euros"].as_i64() == Some(kz81),
+                format!(
+                    "Kz 81 {} against the journal's {kz81}",
+                    figures["kz81_euros"]
+                ),
+            )?;
+            expect(
+                figures["booked_vat_cents"].as_i64() == Some(booked),
+                format!(
+                    "booked VAT {} against the journal's {booked}",
+                    figures["booked_vat_cents"]
+                ),
+            )?;
+            // per country and scheme: the year's summary against the journal's entries of the year
+            let year = month.get(..4).unwrap_or("").to_string();
+            let summary = azctl(&["finance", "summary", "--year", &year])?;
+            let in_year: Vec<&Value> = entries
+                .iter()
+                .filter(|e| e["month"].as_str().is_some_and(|m| m.starts_with(&year)))
+                .collect();
+            for c in summary["countries"].as_array().cloned().unwrap_or_default() {
+                let vat: i64 = in_year
+                    .iter()
+                    .filter(|e| e["country"] == c["country"] && e["scheme"] == c["scheme"])
+                    .map(|e| cents(e, "vat_cents"))
+                    .sum();
+                expect(
+                    c["vat_cents"].as_i64() == Some(vat),
+                    format!(
+                        "{} {}: VAT {} against the journal's {vat}",
+                        c["country"], c["scheme"], c["vat_cents"]
+                    ),
+                )?;
+            }
+            Ok(format!(
+                "{month}: Kz 81 = EUR {kz81}, booked VAT {booked} cents; {} countries",
+                summary["countries"].as_array().map_or(0, Vec::len)
+            ))
+        },
+    )
     .await;
     s
 }

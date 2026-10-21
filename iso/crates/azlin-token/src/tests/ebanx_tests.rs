@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 use crate::providers::ebanx::{self, Ebanx};
 use crate::providers::{
-    AdapterError, Checkout, Mode, OutcomeKind, Payer, ProviderAdapter, Reversal, Rsa, Secrets, SessionRequest, Surface,
-    SurfaceKind, WebhookError,
+    AdapterError, Checkout, Mode, OutcomeKind, Payer, ProviderAdapter, Reversal, Rsa, Secrets,
+    SessionRequest, Surface, SurfaceKind, WebhookError,
 };
 use crate::tests::ready;
 use crate::Request;
@@ -45,8 +45,16 @@ impl Recorder {
 impl AcmeHttp for Recorder {
     fn send<'a>(&'a self, req: HttpRequest<'a>) -> BoxFut<'a, Result<Reply, String>> {
         let body = String::from_utf8_lossy(req.body.as_deref().unwrap_or_default()).into_owned();
-        self.seen.lock().unwrap().push((req.method.to_string(), req.url.to_string(), body));
-        let (status, answer) = self.answers.lock().unwrap().pop_front().unwrap_or((500, json!({})));
+        self.seen
+            .lock()
+            .unwrap()
+            .push((req.method.to_string(), req.url.to_string(), body));
+        let (status, answer) = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or((500, json!({})));
         Box::pin(async move {
             Ok(Reply {
                 status,
@@ -58,7 +66,10 @@ impl AcmeHttp for Recorder {
 }
 
 fn header(h: &[(String, String)], name: &str) -> String {
-    h.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).unwrap_or_default()
+    h.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
 }
 
 pub(crate) fn ebanx_keys() -> Secrets {
@@ -129,38 +140,61 @@ fn page_answer() -> Value {
 fn an_ebanx_payment_page_carries_the_payer_s_name_and_email_only_in_its_one_request() {
     let http = Recorder::answering(vec![(200, page_answer())]);
     let p = payer();
-    let s = ready(adapter().create_session(&http, &ebanx_keys(), &request(Some(&p)))).expect("a session");
+    let s = ready(adapter().create_session(&http, &ebanx_keys(), &request(Some(&p))))
+        .expect("a session");
     assert_eq!(s.session_id, HASH);
-    assert_eq!(s.surface, Surface::Browser { url: format!("https://sandbox.ebanxpay.com/checkout?hash={HASH}") });
+    assert_eq!(
+        s.surface,
+        Surface::Browser {
+            url: format!("https://sandbox.ebanxpay.com/checkout?hash={HASH}")
+        }
+    );
     assert!(s.objects.contains(&HASH.to_string()));
     let seen = http.seen();
     assert_eq!(seen.len(), 1);
     let (method, url, body) = &seen[0];
-    assert_eq!((method.as_str(), url.as_str()), ("POST", "https://sandbox.ebanxpay.com/ws/request"));
-    assert!(body.contains("\"amount\":342.90"), "the exact decimal: {body}");
+    assert_eq!(
+        (method.as_str(), url.as_str()),
+        ("POST", "https://sandbox.ebanxpay.com/ws/request")
+    );
+    assert!(
+        body.contains("\"amount\":342.90"),
+        "the exact decimal: {body}"
+    );
     let j: Value = serde_json::from_str(body).expect("JSON");
     assert_eq!(j["integration_key"], "ebanx-integration-key");
-    assert_eq!((j["name"].as_str(), j["email"].as_str()), (Some("Ana Testpagadora"), Some("ana.d37@example.test")));
+    assert_eq!(
+        (j["name"].as_str(), j["email"].as_str()),
+        (Some("Ana Testpagadora"), Some("ana.d37@example.test"))
+    );
     assert_eq!(j["country"], "br");
     assert_eq!(j["payment_type_code"], "pix");
     assert_eq!(j["currency_code"], "BRL");
     assert_eq!(j["merchant_payment_code"], REF);
     assert_eq!(j["redirect_url"], "https://pay.azlin.io/return/ok");
-    assert!(j.get("document").is_none() && j.get("phone_number").is_none(), "its page asks those: {body}");
+    assert!(
+        j.get("document").is_none() && j.get("phone_number").is_none(),
+        "its page asks those: {body}"
+    );
     let shown = format!("{s:?}{p:?}");
-    assert!(!shown.contains("Ana") && !shown.contains("example.test"), "{shown}");
+    assert!(
+        !shown.contains("Ana") && !shown.contains("example.test"),
+        "{shown}"
+    );
 }
 
 #[test]
 fn an_ebanx_route_makes_no_request_without_the_payer_s_name_and_email() {
     let http = Recorder::answering(vec![]);
-    let err = ready(adapter().create_session(&http, &ebanx_keys(), &request(None))).expect_err("refused");
+    let err =
+        ready(adapter().create_session(&http, &ebanx_keys(), &request(None))).expect_err("refused");
     assert!(matches!(err, AdapterError::Unsupported(_)), "{err}");
     let half = Payer {
         name: Some("Ana Testpagadora".into()),
         ..Payer::default()
     };
-    let err = ready(adapter().create_session(&http, &ebanx_keys(), &request(Some(&half)))).expect_err("refused");
+    let err = ready(adapter().create_session(&http, &ebanx_keys(), &request(Some(&half))))
+        .expect_err("refused");
     assert!(matches!(err, AdapterError::Unsupported(_)), "{err}");
     assert!(http.seen().is_empty());
 }
@@ -168,11 +202,21 @@ fn an_ebanx_route_makes_no_request_without_the_payer_s_name_and_email() {
 #[test]
 fn an_ebanx_error_is_its_code_and_never_its_message() {
     // EBANX answers an error with HTTP 200 and its own status; the message may repeat the payer
-    let http = Recorder::answering(vec![(200, json!({"status": "ERROR", "status_code": "BP-R-4",
-        "status_message": "Field email is invalid: ana.d37@example.test"}))]);
+    let http = Recorder::answering(vec![(
+        200,
+        json!({"status": "ERROR", "status_code": "BP-R-4",
+        "status_message": "Field email is invalid: ana.d37@example.test"}),
+    )]);
     let p = payer();
-    let err = ready(adapter().create_session(&http, &ebanx_keys(), &request(Some(&p)))).expect_err("refused");
-    assert_eq!(err, AdapterError::Refused { status: 400, code: "BP-R-4".into() });
+    let err = ready(adapter().create_session(&http, &ebanx_keys(), &request(Some(&p))))
+        .expect_err("refused");
+    assert_eq!(
+        err,
+        AdapterError::Refused {
+            status: 400,
+            code: "BP-R-4".into()
+        }
+    );
     assert!(!err.to_string().contains("example.test"));
 }
 
@@ -182,7 +226,10 @@ fn notification(token: Option<&str>, body: &str) -> Request {
         method: "POST".into(),
         path: "/v1/webhook/ebanx".into(),
         query: token.map(|t| format!("token={t}")),
-        headers: vec![("Content-Type".into(), "application/x-www-form-urlencoded".into())],
+        headers: vec![(
+            "Content-Type".into(),
+            "application/x-www-form-urlencoded".into(),
+        )],
         body: body.as_bytes().to_vec(),
         client_ip: None,
     }
@@ -191,19 +238,46 @@ fn notification(token: Option<&str>, body: &str) -> Request {
 #[test]
 fn an_ebanx_notification_is_only_a_hint_to_read_the_payment_back() {
     let a = adapter();
-    let body = format!("operation=payment_status_change&notification_type=update&hash_codes={HASH}%2Cb2");
-    let v = a.verify_webhook(&notification(Some("ebanx-hook-token"), &body), &ebanx_keys(), T).expect("taken");
-    assert!(v.events.is_empty(), "nothing is believed from the notification itself");
+    let body =
+        format!("operation=payment_status_change&notification_type=update&hash_codes={HASH}%2Cb2");
+    let v = a
+        .verify_webhook(
+            &notification(Some("ebanx-hook-token"), &body),
+            &ebanx_keys(),
+            T,
+        )
+        .expect("taken");
+    assert!(
+        v.events.is_empty(),
+        "nothing is believed from the notification itself"
+    );
     assert_eq!(v.hints, vec![HASH.to_string(), "b2".to_string()]);
     let cb = "operation=payment_status_change&notification_type=chargeback&hash_codes=b3";
-    let v = a.verify_webhook(&notification(Some("ebanx-hook-token"), cb), &ebanx_keys(), T).expect("taken");
+    let v = a
+        .verify_webhook(
+            &notification(Some("ebanx-hook-token"), cb),
+            &ebanx_keys(),
+            T,
+        )
+        .expect("taken");
     assert_eq!(v.hints, vec!["chargeback:b3".to_string()]);
     // our token in the notification URL, or nothing is read at all
     for token in [None, Some("guess")] {
-        assert_eq!(a.verify_webhook(&notification(token, &body), &ebanx_keys(), T).err(), Some(WebhookError::BadSignature));
+        assert_eq!(
+            a.verify_webhook(&notification(token, &body), &ebanx_keys(), T)
+                .err(),
+            Some(WebhookError::BadSignature)
+        );
     }
     let other = "operation=something_else&hash_codes=b2";
-    assert!(matches!(a.verify_webhook(&notification(Some("ebanx-hook-token"), other), &ebanx_keys(), T), Err(WebhookError::Malformed(_))));
+    assert!(matches!(
+        a.verify_webhook(
+            &notification(Some("ebanx-hook-token"), other),
+            &ebanx_keys(),
+            T
+        ),
+        Err(WebhookError::Malformed(_))
+    ));
 }
 
 /// `/ws/query`'s answer for the Pix: confirmed, one refund confirmed and one only requested, and
@@ -224,11 +298,24 @@ fn an_ebanx_read_back_names_the_payment_and_its_refunds_and_nothing_of_the_payer
     let http = Recorder::answering(vec![(200, queried(REF))]);
     let events = ready(adapter().read_hint(&http, &ebanx_keys(), HASH, T)).expect("read back");
     let shown = format!("{events:?}");
-    assert!(!shown.contains("Ana") && !shown.contains("example.test") && !shown.contains("85351346893"), "{shown}");
-    assert_eq!(events.len(), 2, "the payment and its confirmed refund: {shown}");
+    assert!(
+        !shown.contains("Ana") && !shown.contains("example.test") && !shown.contains("85351346893"),
+        "{shown}"
+    );
+    assert_eq!(
+        events.len(),
+        2,
+        "the payment and its confirmed refund: {shown}"
+    );
     let pay = &events[0];
-    assert_eq!((pay.id.as_str(), pay.kind.as_str()), (format!("{HASH}.CO").as_str(), "payment.CO"));
-    assert_eq!((pay.amount_cents, pay.currency.as_deref()), (Some(34_290), Some("BRL")));
+    assert_eq!(
+        (pay.id.as_str(), pay.kind.as_str()),
+        (format!("{HASH}.CO").as_str(), "payment.CO")
+    );
+    assert_eq!(
+        (pay.amount_cents, pay.currency.as_deref()),
+        (Some(34_290), Some("BRL"))
+    );
     assert_eq!(pay.provider_ref.as_deref(), Some(REF));
     assert_eq!(pay.created_at, T, "read now");
     let refund = &events[1];
@@ -236,12 +323,19 @@ fn an_ebanx_read_back_names_the_payment_and_its_refunds_and_nothing_of_the_payer
     assert_eq!(refund.amount_cents, Some(10_000));
     assert_eq!(refund.payment.as_deref(), Some(HASH));
     let (method, url, body) = &http.seen()[0];
-    assert_eq!((method.as_str(), url.as_str()), ("POST", "https://sandbox.ebanxpay.com/ws/query"));
+    assert_eq!(
+        (method.as_str(), url.as_str()),
+        ("POST", "https://sandbox.ebanxpay.com/ws/query")
+    );
     let j: Value = serde_json::from_str(body).expect("JSON");
-    assert_eq!(j, json!({"integration_key": "ebanx-integration-key", "hash": HASH}));
+    assert_eq!(
+        j,
+        json!({"integration_key": "ebanx-integration-key", "hash": HASH})
+    );
     // a chargeback hint reads the same payment and says what happened to it
     let http = Recorder::answering(vec![(200, queried(REF))]);
-    let events = ready(adapter().read_hint(&http, &ebanx_keys(), &format!("chargeback:{HASH}"), T)).expect("read back");
+    let events = ready(adapter().read_hint(&http, &ebanx_keys(), &format!("chargeback:{HASH}"), T))
+        .expect("read back");
     let o = adapter().map(&events[0]).expect("a chargeback");
     assert_eq!(o.kind, OutcomeKind::Reversal(Reversal::Chargeback));
     assert_eq!(o.key, Some(format!("cb.{HASH}")));
@@ -268,14 +362,23 @@ fn ebanx_s_statuses_map_to_what_the_payment_side_records() {
     let o = a.map(&events[1]).expect("a refund");
     assert_eq!(o.kind, OutcomeKind::Reversal(Reversal::Refund));
     assert_eq!(o.key.as_deref(), Some("refund.77"));
-    assert!(o.objects.contains(&HASH.to_string()), "found through its payment");
+    assert!(
+        o.objects.contains(&HASH.to_string()),
+        "found through its payment"
+    );
 }
 
 #[test]
 fn an_ebanx_refund_a_cancel_and_a_read_are_its_own_requests_with_the_key() {
     let http = Recorder::answering(vec![
-        (200, json!({"payment": {"hash": HASH, "status": "CO", "refunds": [{"id": "79", "status": "RE"}]}, "status": "SUCCESS"})),
-        (200, json!({"payment": {"hash": HASH, "status": "CA"}, "status": "SUCCESS"})),
+        (
+            200,
+            json!({"payment": {"hash": HASH, "status": "CO", "refunds": [{"id": "79", "status": "RE"}]}, "status": "SUCCESS"}),
+        ),
+        (
+            200,
+            json!({"payment": {"hash": HASH, "status": "CA"}, "status": "SUCCESS"}),
+        ),
         (200, queried(REF)),
     ]);
     let a = adapter();
@@ -290,18 +393,24 @@ fn an_ebanx_refund_a_cancel_and_a_read_are_its_own_requests_with_the_key() {
     assert_eq!(ev.kind, "payment.CO");
     let seen = http.seen();
     let urls: Vec<&str> = seen.iter().map(|(_, u, _)| u.as_str()).collect();
-    assert_eq!(urls, vec![
-        "https://sandbox.ebanxpay.com/ws/refund",
-        "https://sandbox.ebanxpay.com/ws/cancel",
-        "https://sandbox.ebanxpay.com/ws/query",
-    ]);
+    assert_eq!(
+        urls,
+        vec![
+            "https://sandbox.ebanxpay.com/ws/refund",
+            "https://sandbox.ebanxpay.com/ws/cancel",
+            "https://sandbox.ebanxpay.com/ws/query",
+        ]
+    );
     let refund: Value = serde_json::from_str(&seen[0].2).expect("JSON");
     assert_eq!(refund["operation"], "request");
     assert_eq!(refund["hash"], HASH);
     assert_eq!(refund["amount"], "100.00");
     assert_eq!(refund["integration_key"], "ebanx-integration-key");
     let cancel: Value = serde_json::from_str(&seen[1].2).expect("JSON");
-    assert_eq!(cancel, json!({"integration_key": "ebanx-integration-key", "payment_hash": HASH}));
+    assert_eq!(
+        cancel,
+        json!({"integration_key": "ebanx-integration-key", "payment_hash": HASH})
+    );
 }
 
 #[test]
@@ -326,25 +435,69 @@ fn with_our_jws_key_a_request_is_signed_rs256_detached_and_carries_no_integratio
     struct Kept(std::sync::Mutex<Vec<(String, Vec<(String, String)>)>>);
     impl AcmeHttp for Kept {
         fn send<'a>(&'a self, req: HttpRequest<'a>) -> BoxFut<'a, Result<Reply, String>> {
-            let body = String::from_utf8_lossy(req.body.as_deref().unwrap_or_default()).into_owned();
-            self.0.lock().unwrap().push((body, req.headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()));
-            let answer = serde_json::to_vec(&json!({"status": "SUCCESS", "payment": {"hash": "h1", "status": "CO"}})).unwrap();
-            Box::pin(async move { Ok(Reply { status: 200, headers: vec![], body: answer }) })
+            let body =
+                String::from_utf8_lossy(req.body.as_deref().unwrap_or_default()).into_owned();
+            self.0.lock().unwrap().push((
+                body,
+                req.headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.clone()))
+                    .collect(),
+            ));
+            let answer = serde_json::to_vec(
+                &json!({"status": "SUCCESS", "payment": {"hash": "h1", "status": "CO"}}),
+            )
+            .unwrap();
+            Box::pin(async move {
+                Ok(Reply {
+                    status: 200,
+                    headers: vec![],
+                    body: answer,
+                })
+            })
         }
     }
     let http = Kept::default();
     let mut a = Ebanx::new("ebanx", ebanx::SANDBOX_API);
     a.use_rsa(Arc::new(crate::tests::TestRsa));
-    ready(a.fetch(&http, &keys, "5ef6208cc0ae84cee0a3850148e1417a0a2e70495c6b2807", T)).ok();
+    ready(a.fetch(
+        &http,
+        &keys,
+        "5ef6208cc0ae84cee0a3850148e1417a0a2e70495c6b2807",
+        T,
+    ))
+    .ok();
     let (body, headers) = http.0.lock().unwrap()[0].clone();
-    assert!(!body.contains("integration_key") && !body.contains("ebanx-integration-key"), "{body}");
+    assert!(
+        !body.contains("integration_key") && !body.contains("ebanx-integration-key"),
+        "{body}"
+    );
     let jws = header(&headers, "X-JWS-Signature");
-    let (h, sig) = jws.split_once("..").expect("BASE64URL(header)..BASE64URL(signature)");
+    let (h, sig) = jws
+        .split_once("..")
+        .expect("BASE64URL(header)..BASE64URL(signature)");
     let decoded = String::from_utf8(azlin_proto::b64url_decode(h).unwrap()).unwrap();
-    assert_eq!(decoded, r#"{"alg":"RS256","kid":"sandbox-kid","b64":false,"crit":["b64"]}"#);
-    let want = ready(crate::tests::TestRsa.sign_sha256(crate::tests::rsa_vectors::JWS_KEY, format!("{h}.{body}").as_bytes())).unwrap();
-    assert_eq!(sig, azlin_proto::b64url(&want), "RS256 over the header and the exact body");
+    assert_eq!(
+        decoded,
+        r#"{"alg":"RS256","kid":"sandbox-kid","b64":false,"crit":["b64"]}"#
+    );
+    let want = ready(crate::tests::TestRsa.sign_sha256(
+        crate::tests::rsa_vectors::JWS_KEY,
+        format!("{h}.{body}").as_bytes(),
+    ))
+    .unwrap();
+    assert_eq!(
+        sig,
+        azlin_proto::b64url(&want),
+        "RS256 over the header and the exact body"
+    );
     // a key without its id (or the other way round) is no setting
-    let half = Secrets { jws_kid: None, ..keys };
-    assert!(matches!(ready(a.fetch(&http, &half, "h1", T)), Err(AdapterError::Unsupported(_))));
+    let half = Secrets {
+        jws_kid: None,
+        ..keys
+    };
+    assert!(matches!(
+        ready(a.fetch(&http, &half, "h1", T)),
+        Err(AdapterError::Unsupported(_))
+    ));
 }
