@@ -1213,6 +1213,23 @@ fn the_disk_failed_page_names_the_v1_replacement() {
     assert!(!rule.todo.contains("disk evacuate"), "{}", rule.todo);
 }
 
+/// At one server the off-site copy is the only backup: a node that has none configured pages
+/// as loudly as data at risk, not only once a copy falls behind (an absent copy never lags).
+#[test]
+fn a_node_without_an_off_site_copy_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].offsite_missing_at = Some(NOW - HOUR);
+    assert_eq!(keys(&f), strings(&["offsite-missing:n1"]));
+    let rule = RULES
+        .iter()
+        .find(|r| r.id == "offsite-missing")
+        .expect("the offsite-missing rule");
+    assert_eq!(rule.severity, Severity::Critical);
+    assert!(rule.todo.contains("[offsite]"), "{}", rule.todo);
+    f.nodes[0].offsite_missing_at = Some(NOW - 25 * HOUR);
+    assert!(keys(&f).is_empty(), "an event the node repeats hourly: it closes when they stop");
+}
+
 /// A certificate for our names that we did not issue, in the CT logs, pages at once: it is the
 /// one sign of a mis-issued certificate anything in the stack would see.
 #[test]

@@ -1046,6 +1046,9 @@ pub struct NodeFacts {
     pub meta_corrupt_at: Option<i64>,
     /// The node's newest `offsite_lag` event: the off-site copy is more than an hour behind.
     pub offsite_lag_at: Option<i64>,
+    /// The node's newest `offsite_missing` event: it leads its metadata group and has no off-site
+    /// copy configured at all, so a lost server loses everything.
+    pub offsite_missing_at: Option<i64>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// When the boot's dropped log lines last grew ([`advance_marks`]).
