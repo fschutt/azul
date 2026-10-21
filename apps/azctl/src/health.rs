@@ -26,8 +26,8 @@ use crate::pages::{Fetch, Filters};
 use crate::servers::{check_rows, CheckRow};
 use crate::l10n::{count, t, t_args, tr, Arg};
 use crate::ui::{
-    badge, button, card_help, facts, hrow, meter, primary, quiet, table, text, tip, unable, vcol,
-    Row, Tone,
+    badge, button, card_help, facts, hrow, meter, note, primary, quiet, table, text, tip, unable,
+    vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{ids, Act, AzCtl};
@@ -410,7 +410,7 @@ fn check_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             check_rows(&mut body, &d.rows, id::ROWS, app);
             for n in &d.nodes {
                 for e in n.errors.iter().take(3) {
-                    body.add_child(badge(format!("{}: {e}", n.name), Tone::Warn));
+                    body.add_child(note(format!("{}: {e}", n.name), Tone::Warn));
                 }
             }
         }
@@ -664,7 +664,7 @@ fn repair_card(col: &mut Dom, d: &RepairDoc, app: &RefAny) {
         app,
     ));
     for n in d.nodes.iter().filter(|n| n.error.is_some()) {
-        body.add_child(badge(
+        body.add_child(note(
             t_args(
                 "azctl-health-no-answer",
                 &[

@@ -118,6 +118,12 @@ pub fn badge(label: impl Into<AzString>, tone: Tone) -> Dom {
     Dom::create_span_with_text(label).with_css(format!("{} {}", look::BADGE, tone.css()))
 }
 
+/// A sentence azctl said (a finding, a check, a warning) in a tone: a line that wraps.
+#[must_use]
+pub fn note(text: impl Into<AzString>, tone: Tone) -> Dom {
+    para(text, &format!("{} {}", look::NOTE, tone.css()))
+}
+
 /// A card: a title band over its body (`title`: a key of the resources, or a name).
 #[must_use]
 pub fn card(title: &str, body: Dom) -> Dom {

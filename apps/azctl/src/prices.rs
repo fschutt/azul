@@ -32,7 +32,7 @@ use crate::pages::{Fetch, Filters, Page};
 use crate::l10n::{decimal, t, t_args, tr, Arg};
 use crate::ui::{
     badge, big, button, card, card_help, card_row, facts, field, form_row, hrow, info, meter,
-    para, primary, quiet, table, tip, vcol, Row, Tone,
+    note, para, primary, quiet, table, tip, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{format, ids, model::Body, Act, AzCtl};
@@ -664,10 +664,10 @@ fn ladder(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             ));
             body.add_child(table("prices-active-table", &cols, rows, app));
         }
-        None => body.add_child(badge(tr("azctl-prices-no-active"), Tone::Bad)),
+        None => body.add_child(note(tr("azctl-prices-no-active"), Tone::Bad)),
     }
     if !d.missing_issuer_keys.is_empty() {
-        body.add_child(badge(
+        body.add_child(note(
             t_args(
                 "azctl-prices-missing-keys",
                 &[
@@ -870,10 +870,10 @@ fn plan_view(p: &PlanDoc, app: &RefAny) -> Dom {
     ];
     body.add_child(table("prices-plan-table", &cols, rows, app));
     for w in &p.warnings {
-        body.add_child(badge(w.clone(), Tone::Warn));
+        body.add_child(note(w.clone(), Tone::Warn));
     }
     if let Some(e) = &p.error {
-        body.add_child(badge(t_args("azctl-prices-refused", &[("error", Arg::from(e))]), Tone::Bad));
+        body.add_child(note(t_args("azctl-prices-refused", &[("error", Arg::from(e))]), Tone::Bad));
     }
     body
 }
@@ -920,7 +920,7 @@ fn compute(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         return;
     };
     if !d.competitors_signed {
-        body.add_child(badge(tr("azctl-prices-no-competitors"), Tone::Warn));
+        body.add_child(note(tr("azctl-prices-no-competitors"), Tone::Warn));
     }
     let mut charts = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PRICES_CHARTS));
     for (title, light, dark) in &s.price_charts.images {

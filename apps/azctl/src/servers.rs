@@ -21,8 +21,8 @@ use crate::forms::{Field, Forms};
 use crate::l10n::{count, decimal, t, t_args, tr, Arg};
 use crate::pages::{Fetch, Filters, Page};
 use crate::ui::{
-    badge, button, card_help, facts, field, form_row, info, para, primary, quiet, segmented,
-    table, text, tip, vcol, Row, Tone,
+    badge, button, card_help, facts, field, form_row, info, note, para, primary, quiet,
+    segmented, table, text, tip, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{ids, look, model::Body, Act, AzCtl, Seg};
@@ -924,13 +924,13 @@ fn pending_card(col: &mut Dom, p: &PlanDoc, app: &RefAny) {
         ]));
     }
     if let Some(e) = &p.error {
-        body.add_child(badge(
+        body.add_child(note(
             t_args("azctl-servers-cannot-place", &[("error", Arg::from(e))]),
             Tone::Bad,
         ));
     }
     for g in &p.gate {
-        body.add_child(badge(
+        body.add_child(note(
             t_args(
                 "azctl-servers-gate",
                 &[
@@ -943,7 +943,7 @@ fn pending_card(col: &mut Dom, p: &PlanDoc, app: &RefAny) {
         ));
     }
     for w in &p.warnings {
-        body.add_child(badge(w.clone(), Tone::Warn));
+        body.add_child(note(w.clone(), Tone::Warn));
     }
     body.add_child(form_row(vec![tip(
         primary("azctl-servers-apply", id::APPLY, app, Act::PlanMapApply),

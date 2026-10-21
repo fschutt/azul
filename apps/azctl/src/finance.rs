@@ -39,7 +39,7 @@ use crate::pages::{Fetch, Filters, Page};
 use crate::l10n::{decimal, t, t_args, tr, Arg};
 use crate::ui::{
     badge, big, button, card, card_help, card_row, facts, field, form_row, hrow, info, meter,
-    para, primary, quiet, table, text, tip, vcol, Row, Tone,
+    note, para, primary, quiet, table, text, tip, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{format, ids, look, model::Body, Act, AzCtl};
@@ -1521,7 +1521,7 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             ustva.add_child(table("fin-ustva-table", &cols, rows, app));
             if let Some(f) = &u.filed {
                 let reference = f.reference.clone().unwrap_or_else(|| "-".into());
-                ustva.add_child(badge(
+                ustva.add_child(note(
                     t_args(
                         "azctl-finance-filed-on",
                         &[("day", Arg::from(&f.filed_day)), ("reference", Arg::from(reference))],
@@ -1530,13 +1530,13 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ));
             }
             for c in &u.checks {
-                ustva.add_child(badge(c.text.clone(), check_tone(&c.level)));
+                ustva.add_child(note(c.text.clone(), check_tone(&c.level)));
             }
             for f in &u.purchase_findings {
-                ustva.add_child(badge(f.clone(), Tone::Warn));
+                ustva.add_child(note(f.clone(), Tone::Warn));
             }
             if let Some(p) = &u.xml_path {
-                ustva.add_child(badge(t_args("azctl-finance-xml-written", &[("path", Arg::from(p))]), Tone::Ok));
+                ustva.add_child(note(t_args("azctl-finance-xml-written", &[("path", Arg::from(p))]), Tone::Ok));
             }
             for n in &u.notes {
                 ustva.add_child(quiet(n.clone()));
@@ -1583,19 +1583,19 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             &[("quarter", Arg::from(&z.quarter)), ("n", Arg::from(z.lines.len()))],
         );
         match (&z.csv_path, &z.csv_error) {
-            (Some(p), _) => oss.add_child(badge(
+            (Some(p), _) => oss.add_child(note(
                 t_args("azctl-finance-csv-written-what", &[("what", Arg::from(what)), ("path", Arg::from(p))]),
                 Tone::Ok,
             )),
-            (None, Some(e)) => oss.add_child(badge(
+            (None, Some(e)) => oss.add_child(note(
                 t_args("azctl-finance-no-csv-what", &[("what", Arg::from(what)), ("error", Arg::from(e))]),
                 Tone::Bad,
             )),
-            (None, None) => oss.add_child(badge(what, Tone::Muted)),
+            (None, None) => oss.add_child(note(what, Tone::Muted)),
         }
     }
     if let Some(FinanceBody::Datev(d)) = finance_doc(s, "finance-datev", "azctl-finance-datev-slot", &mut oss) {
-        oss.add_child(badge(
+        oss.add_child(note(
             t_args(
                 "azctl-finance-datev-batch",
                 &[("n", Arg::from(d.entries)), ("file", Arg::from(&d.file))],
@@ -1603,7 +1603,7 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             Tone::Ok,
         ));
         for w in &d.warnings {
-            oss.add_child(badge(w.clone(), Tone::Warn));
+            oss.add_child(note(w.clone(), Tone::Warn));
         }
     }
     col.add_child(card(&title, oss));
@@ -1664,8 +1664,8 @@ fn oss_body(col: &mut Dom, o: &OssDoc, app: &RefAny) {
         col.add_child(table("fin-oss-corrections", &cols, rows, app));
     }
     match (&o.csv_path, &o.csv_error) {
-        (Some(p), _) => col.add_child(badge(t_args("azctl-finance-csv-written", &[("path", Arg::from(p))]), Tone::Ok)),
-        (None, Some(e)) => col.add_child(badge(t_args("azctl-finance-no-csv", &[("error", Arg::from(e))]), Tone::Bad)),
+        (Some(p), _) => col.add_child(note(t_args("azctl-finance-csv-written", &[("path", Arg::from(p))]), Tone::Ok)),
+        (None, Some(e)) => col.add_child(note(t_args("azctl-finance-no-csv", &[("error", Arg::from(e))]), Tone::Bad)),
         (None, None) => {}
     }
     for n in &o.notes {
@@ -1732,7 +1732,7 @@ fn evidence(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     match finance_doc(s, "finance-journal", "azctl-finance-journal-slot", &mut journal) {
         Some(FinanceBody::Journal(j)) => {
             let verdict = match (&j.error, j.verified) {
-                (Some(e), _) => badge(t_args("azctl-finance-chain-broken", &[("error", Arg::from(e))]), Tone::Bad),
+                (Some(e), _) => note(t_args("azctl-finance-chain-broken", &[("error", Arg::from(e))]), Tone::Bad),
                 (None, true) => badge(t_args("azctl-finance-entries-verify", &[("n", Arg::from(j.total))]), Tone::Ok),
                 (None, false) => badge(tr("azctl-finance-not-verified"), Tone::Warn),
             };
@@ -1791,7 +1791,7 @@ fn projection(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ("azctl-finance-edit-in", c.config_path.clone()),
             ]));
             if let Some(e) = &c.hetzner_error {
-                costs.add_child(badge(t_args("azctl-finance-hetzner-not-read", &[("error", Arg::from(e))]), Tone::Warn));
+                costs.add_child(note(t_args("azctl-finance-hetzner-not-read", &[("error", Arg::from(e))]), Tone::Warn));
             }
         }
         _ => costs.add_child(pending(s, "finance-costs", "azctl-finance-costs-slot")),
@@ -1926,7 +1926,7 @@ fn costs_tab(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 None => month.add_child(quiet(tr("azctl-finance-no-invoices"))),
             }
             for f in &c.findings {
-                month.add_child(badge(f.clone(), Tone::Warn));
+                month.add_child(note(f.clone(), Tone::Warn));
             }
         }
         _ => model.add_child(pending(s, "finance-model", "azctl-finance-model-slot")),
@@ -2096,7 +2096,7 @@ fn month_body(col: &mut Dom, m: &MonthCosts, app: &RefAny) {
     col.add_child(table("fin-invoices", &cols, rows, app));
     for i in &m.invoices {
         for f in &i.findings {
-            col.add_child(badge(format!("{} {}: {f}", i.supplier, i.number), Tone::Warn));
+            col.add_child(note(format!("{} {}: {f}", i.supplier, i.number), Tone::Warn));
         }
     }
 }
@@ -2134,13 +2134,13 @@ fn assets_body(col: &mut Dom, a: &AssetsDoc, app: &RefAny) {
         ),
     ]));
     col.add_child(if a.closable {
-        badge(tr("azctl-finance-closable"), Tone::Ok)
+        note(tr("azctl-finance-closable"), Tone::Ok)
     } else {
-        badge(tr("azctl-finance-not-closable"), Tone::Bad)
+        note(tr("azctl-finance-not-closable"), Tone::Bad)
     });
     for f in &a.findings {
         let tone = if f.level == "error" { Tone::Bad } else { Tone::Warn };
-        col.add_child(badge(format!("{}: {}", f.id, f.text), tone));
+        col.add_child(note(format!("{}: {}", f.id, f.text), tone));
     }
     let rows = a
         .lines
@@ -2237,13 +2237,13 @@ fn files_result(col: &mut Dom, s: &AzCtl) {
     ] {
         if let Some(FinanceBody::Files(f)) = finance_doc(s, key, what, col) {
             for file in &f.files {
-                col.add_child(badge(
+                col.add_child(note(
                     t_args("azctl-finance-written", &[("path", Arg::from(&file.path)), ("what", Arg::from(&file.what))]),
                     Tone::Ok,
                 ));
             }
             for c in &f.checks {
-                col.add_child(badge(c.text.clone(), check_tone(&c.level)));
+                col.add_child(note(c.text.clone(), check_tone(&c.level)));
             }
             for n in &f.notes {
                 col.add_child(quiet(n.clone()));
@@ -2317,12 +2317,12 @@ fn yearend_body(col: &mut Dom, y: &YearEndDoc, app: &RefAny) {
         ),
     ]));
     if y.micro.micro {
-        col.add_child(badge(tr("azctl-finance-micro"), Tone::Ok));
+        col.add_child(note(tr("azctl-finance-micro"), Tone::Ok));
     } else {
-        col.add_child(badge(tr("azctl-finance-no-micro"), Tone::Warn));
+        col.add_child(note(tr("azctl-finance-no-micro"), Tone::Warn));
     }
     for f in &y.findings {
-        col.add_child(badge(f.clone(), Tone::Bad));
+        col.add_child(note(f.clone(), Tone::Bad));
     }
     let b = &y.balance_sheet;
     col.add_child(para(
@@ -2375,12 +2375,12 @@ fn annual_body(col: &mut Dom, a: &AnnualDoc, app: &RefAny) {
 
 fn ledger_body(col: &mut Dom, l: &LedgerDoc, app: &RefAny) {
     col.add_child(match (&l.chain_error, l.verified) {
-        (Some(e), _) => badge(t_args("azctl-finance-books-chain-broken", &[("error", Arg::from(e))]), Tone::Bad),
+        (Some(e), _) => note(t_args("azctl-finance-books-chain-broken", &[("error", Arg::from(e))]), Tone::Bad),
         (None, true) => badge(t_args("azctl-finance-records-verify", &[("n", Arg::from(l.records))]), Tone::Ok),
         (None, false) => badge(tr("azctl-finance-not-verified"), Tone::Warn),
     });
     for f in &l.findings {
-        col.add_child(badge(f.clone(), Tone::Bad));
+        col.add_child(note(f.clone(), Tone::Bad));
     }
     let rows = l
         .trial_balance
@@ -2450,7 +2450,7 @@ fn abroad(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     match finance_doc(s, "finance-jurisdictions", "azctl-finance-jurisdictions-slot", &mut body) {
         Some(FinanceBody::Jurisdictions(j)) => {
             for a in &j.alerts {
-                body.add_child(badge(a.text.clone(), Tone::Bad));
+                body.add_child(note(a.text.clone(), Tone::Bad));
             }
             let shown = relevant(&j.statuses);
             let rows = shown

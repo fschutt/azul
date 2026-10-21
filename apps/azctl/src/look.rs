@@ -366,6 +366,12 @@ pub const BADGE: &str =
     "flex-shrink: 0; padding: 1px 7px; border-radius: 9px; font-size: 11px; font-weight: 700; \
      line-height: 16px; white-space: nowrap;";
 
+/// A finding or a check as a line that wraps, in a tone (after one of the tones below): what
+/// azctl said about something, a sentence long.
+pub const NOTE: &str =
+    "align-self: flex-start; margin: 2px 0px; padding: 2px 8px; border-radius: 4px; \
+     font-size: 12px; font-weight: 600; overflow-wrap: anywhere; max-width: 100%;";
+
 /// Good news.
 pub const TONE_OK: &str = themed!(
     "",
