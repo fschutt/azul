@@ -86,6 +86,14 @@ impl Request {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
+    /// The client's hello (`x-azlin-client`): `None` without one, an error for one that does
+    /// not read as a hello.
+    pub fn client_hello(
+        &self,
+    ) -> Option<Result<azlin_contract::ClientHello, azlin_contract::InvalidValue>> {
+        self.header(azlin_contract::CLIENT_HEADER)
+            .map(azlin_contract::ClientHello::parse)
+    }
     pub fn bearer(&self) -> Option<&str> {
         self.header("authorization").and_then(|v| {
             v.strip_prefix("Bearer ")
@@ -937,6 +945,10 @@ impl<H: HttpPost> Service<H> {
             let why = format!("a request body is at most {MAX_BODY_BYTES} bytes");
             return Response::error(413, "body_too_large", why);
         }
+        // Read, not enforced: until a minimum is set every app gets its answer.
+        if let Some(note) = hello_note(&req) {
+            log_err(&note);
+        }
         let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
             ("GET", ["v1", "tiers"]) => tiers::answer(self, &req, now).await,
@@ -1078,6 +1090,28 @@ impl<H: HttpPost> Service<H> {
 fn recovery_limited() -> Response {
     let why = "too many recovery requests from this address";
     Response::error(429, "rate_limited", why)
+}
+
+/// What the log says about a request's hello: one of another contract, or one that does not
+/// read. Nothing for a request without one (webhooks and pages are no apps) or with this
+/// contract's. Only what the client said it is, cut short and without control characters;
+/// never its address.
+pub fn hello_note(req: &Request) -> Option<String> {
+    let raw = req.header(azlin_contract::CLIENT_HEADER)?;
+    let shown: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    match azlin_contract::ClientHello::parse(raw) {
+        Ok(hello) if hello.contract == azlin_contract::CONTRACT_VERSION => None,
+        Ok(hello) => Some(format!(
+            "client {shown:?} speaks contract {}, this server {}",
+            hello.contract,
+            azlin_contract::CONTRACT_VERSION
+        )),
+        Err(_) => Some(format!("client hello {shown:?} is unreadable")),
+    }
 }
 
 pub fn log_err(msg: &str) {
