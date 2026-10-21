@@ -1289,6 +1289,11 @@ fn copy(s: &mut AzCtl, info: &mut CallbackInfo, what: &str, value: &str) {
         plain_text: AzString::from(value),
         styled_runs: StyledTextRunVec::create(),
         html: OptionString::None,
+        files: azul::vec::StringVec::from_vec(Vec::new()),
+        image: azul::option::OptionU8Vec::None,
+        link: OptionString::None,
+        // a copied value may be a secret: clipboard managers and histories leave it alone
+        concealed: true,
     });
     println!("AZCTL_COPIED {what}");
     s.say(format!("Copied {what}"));
