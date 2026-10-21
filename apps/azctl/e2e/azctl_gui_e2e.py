@@ -755,7 +755,7 @@ def fake_body(args, logs, out):
         app.text_input(P + "locate-bucket", "d-devtest")
         app.text_input(P + "locate-key", "photos/2026/a.jpg")
         app.click(selector=P + "locate-run")
-        app.until("the object located", lambda: "locate" in app.printed("AZCTL_LOADED"))
+        app.until("the object located", lambda: count(app, "LOADED locate", "disks") > 0)
         app.frame(2)
         must_show(app, "12 disks", "1 datacenter", "present", "substitute")
         app.screenshot(os.path.join(out, "05b-disks-locate.png"))
