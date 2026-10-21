@@ -47,6 +47,11 @@ fn a_failing_step_of_a_transaction_applies_none_of_it_and_runs_no_step_after_it(
     let seen = probe.seen();
     assert!(seen.iter().any(|s| s.starts_with("insert into drive_tokens")), "{seen:?}");
     assert!(!seen.iter().any(|s| s.starts_with("insert into drive_log")), "{seen:?}");
+    let sent = probe.sent();
+    assert!(
+        sent.iter().any(|s| s["args"][0]["value"] == "f_x"),
+        "the refused statement was sent with its arguments: {sent:?}"
+    );
 }
 
 #[test]
