@@ -707,7 +707,7 @@ mod tests {
         assert!(!needs_maintenance(&m));
         m.servers.push(server(2));
         assert!(needs_maintenance(&m));
-        assert!(MAINTENANCE_SECS >= 600, "longer than a reboot");
+        const { assert!(MAINTENANCE_SECS >= 600, "longer than a reboot") };
     }
 
     #[test]
