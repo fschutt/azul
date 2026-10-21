@@ -170,3 +170,37 @@ fn the_same_token_again_from_the_same_drive_answers_the_same_200() {
     assert_eq!(r.status, 409, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "token_used");
 }
+
+/// A voucher redeemed beside a token adds its days to the row as it stands too: the two never
+/// overwrite each other.
+#[test]
+fn a_voucher_s_days_are_added_by_the_database_too() {
+    let voucher: Row = vec![
+        ("tier", json!(null)),
+        ("months", json!(1)),
+        ("value_cents", json!(0)),
+        ("redeemed", json!(0)),
+        ("voided", json!(0)),
+    ];
+    let body = json!({"code": azlin_proto::voucher::generate(), "drive_id": "d_x"}).to_string();
+    let until = T + 75 * 86_400;
+    let mut a = answers(until);
+    a.push(("from vouchers where code_hash", vec![voucher]));
+    let (svc, _, sent, _) = scripted_failing(a, vec![]);
+    let r = ready(svc.handle(call("POST", "/v1/vouchers/redeem", &body), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        body_of(&r)["period_until"],
+        json!(azlin_proto::time::rfc3339(until))
+    );
+    let sent = sent.lock().unwrap();
+    let update = sent
+        .iter()
+        .filter_map(|s| s["sql"].as_str())
+        .find(|q| q.starts_with("update drives set period_until"))
+        .expect("the extension");
+    assert!(
+        update.contains("period_until = max(coalesce(period_until, 0), ?) + ?"),
+        "{update}"
+    );
+}
