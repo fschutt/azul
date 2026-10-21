@@ -98,7 +98,7 @@ links are kept. Not legal advice.
 ## The off-site copy and Turso's backup
 
 The node copies every committed object and its metadata snapshots to the off-site target,
-minutes behind; the alert "offsite-lag" pages when it falls behind. **Capacity & orders /
+minutes behind; the alert "offsite-lag" pages when it falls behind. **Capacity /
 Buckets** shows the cold archive per block. The Turso backup and the drill run in a terminal
 (`azctl backup export --offsite`, `azctl backup drill`).
 

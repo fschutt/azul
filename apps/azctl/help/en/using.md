@@ -15,7 +15,7 @@ of its own.
 
 ## The sidebar
 
-The pages, in order of a day's work: Overview, Connections, Capacity & orders, Logs, Disks,
+The pages, in order of a day's work: Overview, Connections, Capacity, Logs, Disks,
 Servers & disks, Health, Network, Self-test, Keys & secrets, Customers, Releases, Alerts,
 Local environment, Finance, Prices, Settings, Help. A page with sub-pages shows them under its
 row while it is open. The keys Mod+1 to Mod+0 open the first ten pages, F5 refreshes, Mod+,

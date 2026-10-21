@@ -341,8 +341,8 @@ const fn section(name: &'static str, title: &'static str) -> Section {
 /// The Capacity & orders page's sub-pages (`Filters::capacity_tab`).
 pub const CAPACITY_SECTIONS: [Section; 4] = [
     section("fill", "azctl-capacity-section-fill"),
-    section("orders", "azctl-capacity-section-orders"),
-    section("hetzner", "azctl-capacity-section-hetzner"),
+    section("growth", "azctl-capacity-section-orders"),
+    section("providers", "azctl-capacity-section-hetzner"),
     section("buckets", "azctl-capacity-section-buckets"),
 ];
 

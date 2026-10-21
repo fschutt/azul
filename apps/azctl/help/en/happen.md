@@ -12,7 +12,7 @@ The outages, what happens by itself, and what you do.
 | No alert for a while, healthchecks.io says the watcher is down | The cron, the Worker, its Turso token or Turso is gone, or no channel takes notices. | In a terminal: `npx wrangler tail --env live` in the watcher's folder; `azctl watch --dry-run` shows what it would send. |
 | A disk fails | The groups it held read from the other shards and heal into the free space of the other disks. | Runbooks: A disk dies. |
 | A placement group is at 4 of 6 for over an hour | The alert "pg-at-risk" pages: one more lost shard would lose data. | Health / Repair & rebalance: Repair now; look at the disks of that group. |
-| Chunks are lost | The alert "chunks-lost" pages: an object cannot be read. | Capacity & orders / Buckets: the cold archive; in a terminal `azctl offsite repair`. |
+| Chunks are lost | The alert "chunks-lost" pages: an object cannot be read. | Capacity / Buckets: the cold archive; in a terminal `azctl offsite repair`. |
 | The off-site copy falls behind | The alert "offsite-lag" pages. | Network / Checks for the target's reachability; the node's log on Logs / Node log. |
 | A certificate, a block secret or a node token ends | The watcher pages 14, 30 and 5 days ahead; the token server's cron renews them by itself. | Keys & secrets: Certificates (Schedule the renewal), Keys (the block secrets), Node tokens. |
 | The token server reports errors | The watcher pages "token-server-errors". | In a terminal: `wrangler tail --env live`. |

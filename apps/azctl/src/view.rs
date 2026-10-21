@@ -473,7 +473,7 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
             vec![
                 quiet(tr("azctl-overview-no-blocks")),
                 ui::info("azctl-overview-no-blocks-tip"),
-                button("azctl-overview-order", "overview-order", app, Act::Page(Page::Capacity)),
+                button("azctl-overview-order", "overview-order", app, Act::Section(Page::Servers, 2)),
             ],
         ));
     }

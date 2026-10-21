@@ -12,7 +12,7 @@ Die Ausfälle, was von selbst geschieht, und was du tust.
 | Lange kein Alarm, healthchecks.io sagt, der Wächter sei aus | Der Cron, der Worker, sein Turso-Token oder Turso ist weg, oder kein Kanal nimmt Benachrichtigungen. | Im Terminal: `npx wrangler tail --env live` im Ordner des Wächters; `azctl watch --dry-run` zeigt, was er senden würde. |
 | Eine Platte fällt aus | Die Gruppen, die sie hielt, lesen aus den anderen Shards und heilen in den freien Platz der anderen Platten. | Runbooks: Eine Platte stirbt. |
 | Eine Placement Group ist über eine Stunde bei 4 von 6 | Der Alarm „pg-at-risk“ ruft: ein weiterer verlorener Shard würde Daten verlieren. | Zustand / Reparatur & Ausgleich: Jetzt reparieren; die Platten dieser Gruppe ansehen. |
-| Chunks sind verloren | Der Alarm „chunks-lost“ ruft: ein Objekt lässt sich nicht lesen. | Kapazität & Bestellungen / Buckets: das Kaltarchiv; im Terminal `azctl offsite repair`. |
+| Chunks sind verloren | Der Alarm „chunks-lost“ ruft: ein Objekt lässt sich nicht lesen. | Kapazität / Buckets: das Kaltarchiv; im Terminal `azctl offsite repair`. |
 | Die externe Kopie fällt zurück | Der Alarm „offsite-lag“ ruft. | Netzwerk / Prüfungen für die Erreichbarkeit des Ziels; das Log des Knotens unter Protokolle / Knoten-Log. |
 | Ein Zertifikat, ein Block-Geheimnis oder ein Knoten-Token läuft ab | Der Wächter ruft 14, 30 und 5 Tage vorher; der Cron des Token-Servers erneuert sie von selbst. | Schlüssel & Geheimnisse: Zertifikate (Erneuerung einrichten), Schlüssel (die Block-Geheimnisse), Knoten-Token. |
 | Der Token-Server meldet Fehler | Der Wächter ruft „token-server-errors“. | Im Terminal: `wrangler tail --env live`. |

@@ -7,7 +7,7 @@ in a log), and the script checks that
 
     1. the window comes up with the fake as its azctl and azctl's default environment (dev);
     2. every page renders its documents (Overview with a block's live figures, Connections,
-       Capacity & orders with Hetzner's servers, Logs, Disks, Network, Self-test, Keys & secrets,
+       Capacity with the provider's servers, Logs, Disks, Network, Self-test, Keys & secrets,
        Customers - a report read -, Releases, Finance - the returns, `finance filed oss` after
        Confirm, the projection, the cost calculator's flags, the year-end of the year typed, the
        E-Bilanz written, "Close the year" planned and declined, the jurisdictions abroad and one
@@ -740,7 +740,7 @@ def fake_body(args, logs, out):
         app.screenshot(os.path.join(out, "02-connections.png"))
         page(app, "capacity", "LOADED capacity", "LOADED hetzner")
         must_show(app, "ORDER THE NEXT BLOCK (50 %)")
-        sub(app, "capacity", "hetzner", "Hetzner")
+        sub(app, "capacity", "providers", "Providers")
         must_show(app, "#2345003", "cx32")
         app.screenshot(os.path.join(out, "03-capacity.png"))
         page(app, "logs", "LOADED logs")
@@ -811,7 +811,7 @@ def fake_body(args, logs, out):
         app.screenshot(os.path.join(out, "10-ordered.png"))
 
         # ---- 5. node provision: Escape declines; rotate and decide after Confirm ----
-        sub(app, "capacity", "orders", "Orders")
+        sub(app, "capacity", "growth", "Growth")
         app.text_input(P + "prov-server", "2345003")
         app.text_input(P + "prov-block", "b1")
         app.click(selector=P + "prov-plan")
@@ -1022,7 +1022,7 @@ def fake_body(args, logs, out):
         # the ladder function with its charts ----
         page(app, "prices", "LOADED prices-show")
         must_show(app, "Version 1 (decided)", "temporarily unavailable (full)",
-                  "growth alert: order capacity")
+                  "growth alert: add capacity")
         app.screenshot(os.path.join(out, "14h-prices.png"))
         app.click_within(P + "prices-drafts-table", "default")
         app.until("the draft's plan", lambda: count(app, "LOADED prices-plan", "prices") > 0)
