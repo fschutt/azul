@@ -134,7 +134,7 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 /// The Operator actions card (`audit`): every operator action of the last 30 days.
 pub fn audit(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "audit", "the operator's actions", &mut body).map(|d| &d.body) {
+    match slot(s, "audit", "azctl-logs-audit-slot", &mut body).map(|d| &d.body) {
         Some(Body::Audit(a)) => {
             let rows = a
                 .entries
@@ -150,17 +150,25 @@ pub fn audit(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 .collect();
             body.add_child(table(
                 "audit-table",
-                &[("When", 24.0), ("Actor", 10.0), ("Action", 22.0), ("Detail", 44.0)],
+                &[
+                    ("azctl-logs-col-when", 24.0),
+                    ("azctl-logs-col-actor", 10.0),
+                    ("azctl-logs-col-action", 22.0),
+                    ("azctl-logs-col-detail", 44.0),
+                ],
                 rows,
                 app,
             ));
             if a.truncated {
-                body.add_child(quiet("The newest 1000; azctl audit --days narrows it."));
+                body.add_child(quiet(tr("azctl-logs-audit-capped")));
             }
         }
-        _ => body.add_child(pending(s, "audit", "operator actions")),
+        _ => body.add_child(pending(s, "audit", "azctl-logs-audit-slot")),
     }
-    col.add_child(card("Operator actions (30 days)", body).with_id(ids::id(ids::AUDIT)));
+    col.add_child(
+        card_help("azctl-logs-audit", "azctl-logs-audit-tip", Vec::new(), body)
+            .with_id(ids::id(ids::AUDIT)),
+    );
 }
 
 /// The Node log card: one node's own log ring (kernel, init, s3d) and its boots, RINIT17's
@@ -168,34 +176,37 @@ pub fn audit(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let node = s.filters.logs_node.trim().to_string();
     let mut body = vcol("min-width: 0px;", Vec::new());
-    let mut controls = vec![toggle(
-        "Follow",
-        s.forms.node_log_follow,
-        ids::NODE_LOG_FOLLOW,
-        app,
-        Toggle::NodeLogFollow,
-    )];
-    // the button is there before a node is typed: typing does not redraw the page, so a button
-    // that appeared only with a node would show up only after some other redraw
-    let label = if node.is_empty() {
-        "Show the node's log".to_string()
-    } else {
-        format!("Show {node}'s log")
-    };
-    controls.push(button(&label, ids::NODE_LOG_SHOW, app, Act::Refresh));
+    // the buttons are there before a node is typed: typing does not redraw the page, so a
+    // button that appeared only with a node would show up only after some other redraw
+    let controls = vec![
+        button("azctl-logs-show", ids::NODE_LOG_SHOW, app, Act::Refresh),
+        toggle(
+            "azctl-logs-follow",
+            s.forms.node_log_follow,
+            ids::NODE_LOG_FOLLOW,
+            app,
+            Toggle::NodeLogFollow,
+        ),
+    ];
     if node.is_empty() {
-        controls.push(quiet("Type a node in the Node field above: its own log and its boots show here."));
-        body.add_child(form_row(controls));
-        col.add_child(card("A node's own log", body).with_id(ids::id(ids::NODE_LOG)));
+        let mut row = form_row(controls);
+        row.add_child(quiet(tr("azctl-logs-type-node")));
+        body.add_child(row);
+        col.add_child(
+            card_help("azctl-logs-node-log", "azctl-logs-node-log-tip", Vec::new(), body)
+                .with_id(ids::id(ids::NODE_LOG)),
+        );
         return;
     }
     body.add_child(form_row(controls));
-    match slot(s, "node-logs", "the node's log", &mut body).map(|d| &d.body) {
+    match slot(s, "node-logs", "azctl-logs-node-slot", &mut body).map(|d| &d.body) {
         Some(Body::NodeLogs(n)) => {
-            body.add_child(quiet(format!(
-                "{} lines of boot {}",
-                n.lines.len(),
-                n.boot_id.as_deref().unwrap_or("-")
+            body.add_child(quiet(t_args(
+                "azctl-logs-lines-of-boot",
+                &[
+                    ("n", Arg::from(n.lines.len())),
+                    ("boot", Arg::from(n.boot_id.as_deref().unwrap_or("-"))),
+                ],
             )));
             let rows = n
                 .lines
@@ -211,19 +222,31 @@ pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 .collect();
             body.add_child(table(
                 "node-log-table",
-                &[("Time", 22.0), ("Source", 10.0), ("Level", 8.0), ("Message", 60.0)],
+                &[
+                    ("azctl-logs-col-time", 22.0),
+                    ("azctl-logs-col-source", 10.0),
+                    ("azctl-logs-col-level", 8.0),
+                    ("azctl-logs-col-message", 60.0),
+                ],
                 rows,
                 app,
             ));
         }
-        _ => body.add_child(pending(s, "node-logs", "node log")),
+        _ => body.add_child(pending(s, "node-logs", "azctl-logs-node-slot")),
     }
     let mut boots = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::NODE_BOOTS));
-    if let Some(Body::NodeLogs(n)) = slot(s, "node-boots", "the node's boots", &mut boots).map(|d| &d.body) {
+    if let Some(Body::NodeLogs(n)) = slot(s, "node-boots", "azctl-logs-boots-slot", &mut boots).map(|d| &d.body) {
         let rows = n
             .boots
             .iter()
             .map(|b| {
+                let mut lines = t_args("azctl-logs-boot-lines", &[("n", Arg::from(b.lines))]);
+                if b.dropped > 0 {
+                    lines.push_str(&t_args("azctl-logs-boot-dropped", &[("n", Arg::from(b.dropped))]));
+                }
+                if !b.clock_ok {
+                    lines.push_str(&t("azctl-logs-boot-no-clock"));
+                }
                 Row::texts(vec![
                     b.boot_id.clone(),
                     format::utc(b.started_at),
@@ -231,32 +254,35 @@ pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     format!("{} {}", b.release, b.slot.as_deref().unwrap_or("")),
                     b.upgrade.clone().unwrap_or_else(|| "-".to_string()),
                     b.last_error.clone().unwrap_or_else(|| "-".to_string()),
-                    format!(
-                        "{} lines{}{}",
-                        b.lines,
-                        if b.dropped > 0 { format!(", {} dropped", b.dropped) } else { String::new() },
-                        if b.clock_ok { "" } else { ", clock not set" }
-                    ),
+                    lines,
                 ])
             })
             .collect();
         boots.add_child(table(
             "node-boots-table",
             &[
-                ("Boot", 12.0),
-                ("Started", 18.0),
-                ("Phase", 10.0),
-                ("Release", 12.0),
-                ("Upgrade", 14.0),
-                ("Last error", 18.0),
-                ("Lines", 16.0),
+                ("azctl-logs-col-boot", 12.0),
+                ("azctl-logs-col-started", 18.0),
+                ("azctl-logs-col-phase", 10.0),
+                ("azctl-logs-col-release", 12.0),
+                ("azctl-logs-col-upgrade", 14.0),
+                ("azctl-logs-col-last-error", 18.0),
+                ("azctl-logs-col-lines", 16.0),
             ],
             rows,
             app,
         ));
     }
     body.add_child(boots);
-    col.add_child(card(&format!("{node}'s own log and boots"), body).with_id(ids::id(ids::NODE_LOG)));
+    col.add_child(
+        card_help(
+            &t_args("azctl-logs-node-log-of", &[("node", Arg::from(node))]),
+            "azctl-logs-node-log-tip",
+            Vec::new(),
+            body,
+        )
+        .with_id(ids::id(ids::NODE_LOG)),
+    );
 }
 
 // ==== Customers: vouchers, bans, the cash checkouts waiting, a drive's claims ====

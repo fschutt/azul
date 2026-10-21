@@ -141,6 +141,7 @@ impl Page {
     #[must_use]
     pub fn sections(self) -> &'static [Section] {
         match self {
+            Page::Logs => &LOGS_SECTIONS,
             Page::Servers => &SERVERS_SECTIONS,
             Page::Customers => &CUSTOMER_SECTIONS,
             Page::Finance => &FINANCE_SECTIONS,
@@ -311,6 +312,13 @@ const fn section(name: &'static str, title: &'static str) -> Section {
     Section { name, title }
 }
 
+/// The Logs page's sub-pages (`Filters::logs_tab`).
+pub const LOGS_SECTIONS: [Section; 3] = [
+    section("events", "azctl-logs-section-events"),
+    section("node", "azctl-logs-section-node"),
+    section("audit", "azctl-logs-section-audit"),
+];
+
 /// The Servers & disks page's sub-pages (`Filters::servers_tab`).
 pub const SERVERS_SECTIONS: [Section; 3] = [
     section("map", "azctl-servers-section-map"),
@@ -357,6 +365,8 @@ pub struct Filters {
     pub logs_level: usize,
     /// One node's events and its live ring ("" = every node).
     pub logs_node: String,
+    /// An index into [`LOGS_SECTIONS`].
+    pub logs_tab: usize,
     /// Every report, not only the open ones.
     pub reports_all: bool,
     /// An index into [`CUSTOMER_SECTIONS`].
@@ -407,6 +417,7 @@ impl Default for Filters {
             logs_since: 1,
             logs_level: 0,
             logs_node: String::new(),
+            logs_tab: 0,
             reports_all: false,
             customers_tab: 0,
             incident_days: 7,
@@ -437,6 +448,7 @@ impl Filters {
     pub fn section(&self, page: Page) -> usize {
         let n = page.sections().len();
         let i = match page {
+            Page::Logs => self.logs_tab,
             Page::Servers => self.servers_tab,
             Page::Customers => self.customers_tab,
             Page::Finance => self.finance_tab,
@@ -454,6 +466,7 @@ impl Filters {
         }
         let i = index.min(n - 1);
         match page {
+            Page::Logs => self.logs_tab = i,
             Page::Servers => self.servers_tab = i,
             Page::Customers => self.customers_tab = i,
             Page::Finance => self.finance_tab = i,

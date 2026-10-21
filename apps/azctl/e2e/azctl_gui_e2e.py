@@ -468,7 +468,9 @@ def coverage(app, fake_log, out):
     # Logs: the operator's actions, then n1's own log and its boots; Follow fetches it again
     page(app, "logs", "LOADED logs")
     app.until("the audit trail", lambda: count(app, "LOADED audit", "logs") > 0)
-    must_show(app, "Operator actions (30 days)", "lb-sync", "1 creates, 0 updates, 0 deletes")
+    app.click_within(P + "logs-tab", "Operator actions")
+    must_show(app, "Operator actions", "lb-sync", "1 creates, 0 updates, 0 deletes")
+    app.click_within(P + "logs-tab", "Node log")
     replace_text(app, "logs-node", "n1")
     app.click(selector=P + "node-log-show")
     app.until("n1's log", lambda: count(app, "LOADED node-logs", "logs") > 0)
@@ -1022,6 +1024,7 @@ def fake_body(args, logs, out):
                   lambda: any(l.startswith("%d cancelled" % job) for l in app.printed("AZCTL_DONE")))
         app.log("speed test %d cancelled" % job)
         page(app, "logs", "LOADED logs")
+        app.click_within(P + "logs-tab", "Events")
         app.click(selector=P + "follow")
         app.until("the follow", lambda: run_id(app, "--follow") is not None)
         follow_job = run_id(app, "--follow")

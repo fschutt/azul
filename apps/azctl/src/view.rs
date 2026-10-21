@@ -862,43 +862,97 @@ fn log_rows(s: &AzCtl) -> Vec<LogEvent> {
     rows
 }
 
+/// The Logs page: Events (the filters, the table, the rollups, a trace), Node log (one node's
+/// ring, its own log and boots) or Operator actions (the audit).
 fn logs(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
+    match s.filters.section(Page::Logs) {
+        1 => {
+            col.add_child(form_row(vec![field(
+                "azctl-logs-node",
+                Field::LogsNode,
+                s,
+                app,
+                ids::LOGS_NODE,
+                "n1",
+                110.0,
+            )]));
+            log_ring(&mut col, s);
+            crate::cover::node_log(&mut col, s, app);
+        }
+        2 => crate::cover::audit(&mut col, s, app),
+        _ => log_events(&mut col, s, app),
+    }
+    col
+}
+
+/// One node's live log ring (`logs --node`).
+fn log_ring(col: &mut Dom, s: &AzCtl) {
+    let Some(Body::Logs(l)) = s.doc("logs").map(|d| &d.body) else {
+        return;
+    };
+    let Some(ring) = &l.ring else {
+        return;
+    };
+    let mut lines = vcol("max-height: 320px; overflow-y: auto;", Vec::new()).with_id(ids::id(ids::RING));
+    if let Some(e) = &ring.error {
+        lines.add_child(quiet(t_args("azctl-logs-ring-unavailable", &[("error", Arg::from(e))])));
+    }
+    let skip = ring.lines.len().saturating_sub(200);
+    for line in ring.lines.iter().skip(skip) {
+        lines.add_child(para(line.clone(), look::MONO));
+    }
+    col.add_child(ui::card_help(
+        &t_args("azctl-logs-ring", &[("node", Arg::from(&ring.node))]),
+        "azctl-logs-ring-tip",
+        Vec::new(),
+        lines,
+    ));
+}
+
+/// The events: the filters, Follow, a trace by request id, the rollups, the table.
+fn log_events(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let following = s.follow.job.is_some();
     col.add_child(form_row(vec![
         vcol(
             "",
             vec![
-                para("Since".to_string(), look::FIELD_LABEL),
+                para(tr("azctl-logs-since"), look::FIELD_LABEL),
                 segmented(&LOG_SINCE, s.filters.logs_since, ids::LOGS_SINCE, app, Seg::LogsSince),
             ],
         ),
         vcol(
             "",
             vec![
-                para("Level".to_string(), look::FIELD_LABEL),
+                para(tr("azctl-logs-level"), look::FIELD_LABEL),
                 segmented(&LOG_LEVELS, s.filters.logs_level, ids::LOGS_LEVEL, app, Seg::LogsLevel),
             ],
         ),
-        field("Node (its live ring too)", Field::LogsNode, s, app, ids::LOGS_NODE, "n1", 110.0),
+        field("azctl-logs-node", Field::LogsNode, s, app, ids::LOGS_NODE, "n1", 110.0),
         if following {
-            icon_button("Stop following", "stop", ids::FOLLOW, app, Act::FollowStop)
+            icon_button("azctl-logs-stop", "stop", ids::FOLLOW, app, Act::FollowStop)
         } else {
-            icon_button("Follow", "play_arrow", ids::FOLLOW, app, Act::FollowStart)
+            ui::tip(
+                icon_button("azctl-logs-follow", "play_arrow", ids::FOLLOW, app, Act::FollowStart),
+                "azctl-logs-follow-tip",
+            )
         },
-        field("Request id", Field::TraceId, s, app, ids::TRACE_ID, "n1-4711", 120.0),
-        button("Trace", ids::TRACE_RUN, app, Act::Trace),
+        field("azctl-logs-request-id", Field::TraceId, s, app, ids::TRACE_ID, "n1-4711", 120.0),
+        ui::tip(
+            button("azctl-logs-trace", ids::TRACE_RUN, app, Act::Trace),
+            "azctl-logs-trace-tip",
+        ),
     ]));
     if let Some(f) = &s.follow.error {
-        col.add_child(ui::error_banner("following the logs", f));
+        col.add_child(ui::error_banner("azctl-logs-following", f));
     }
-    let doc = slot(s, "logs", "the logs", &mut col);
+    let doc = slot(s, "logs", "azctl-logs-slot", col);
     if doc.is_none() && s.follow.events.is_empty() {
-        col.add_child(pending(s, "logs", "events"));
+        col.add_child(pending(s, "logs", "azctl-logs-slot"));
     }
     if let Some(Body::Logs(l)) = doc.map(|d| &d.body) {
         if l.truncated {
-            col.add_child(quiet("The 2000-event cap was hit: narrow the time, the node or the level."));
+            col.add_child(quiet(tr("azctl-logs-capped")));
         }
         if !l.rollups.is_empty() {
             let rows = l
@@ -915,17 +969,19 @@ fn logs(s: &AzCtl, app: &RefAny) -> Dom {
                     ])
                 })
                 .collect();
-            col.add_child(card(
-                "Daily rollups (older than the 3 days of raw events)",
+            col.add_child(ui::card_help(
+                "azctl-logs-rollups",
+                "azctl-logs-rollups-tip",
+                Vec::new(),
                 table(
                     "rollups",
                     &[
-                        ("Day", 12.0),
-                        ("Node", 8.0),
-                        ("Level", 8.0),
-                        ("Kind", 18.0),
-                        ("Count", 8.0),
-                        ("Sample", 46.0),
+                        ("azctl-logs-col-day", 12.0),
+                        ("azctl-logs-col-node", 8.0),
+                        ("azctl-logs-col-level", 8.0),
+                        ("azctl-logs-col-kind", 18.0),
+                        ("azctl-logs-col-count", 8.0),
+                        ("azctl-logs-col-sample", 46.0),
                     ],
                     rows,
                     app,
@@ -953,49 +1009,36 @@ fn logs(s: &AzCtl, app: &RefAny) -> Dom {
             })
             .collect();
         let height = (s.window.1 - 360.0).max(220.0);
+        let mut title = t_args("azctl-logs-events-count", &[("n", Arg::from(rows.len()))]);
+        if following {
+            title.push(' ');
+            title.push_str(&t_args(
+                "azctl-logs-following-lines",
+                &[("n", Arg::from(s.follow.lines))],
+            ));
+        }
         col.add_child(card(
-            &format!(
-                "{} events{}",
-                rows.len(),
-                if following {
-                    format!(" (following: {} lines)", s.follow.lines)
-                } else {
-                    String::new()
-                }
-            ),
+            &title,
             data_table(
                 s,
                 app,
                 ids::LOGS_TABLE,
-                "Events",
+                "azctl-logs-events",
                 &[
-                    ("Time (UTC)", 150.0, false),
-                    ("Node", 70.0, false),
-                    ("Level", 70.0, false),
-                    ("Kind", 150.0, false),
-                    ("Message", message_w, false),
-                    ("Count", 60.0, true),
+                    ("azctl-logs-col-time", 150.0, false),
+                    ("azctl-logs-col-node", 70.0, false),
+                    ("azctl-logs-col-level", 70.0, false),
+                    ("azctl-logs-col-kind", 150.0, false),
+                    ("azctl-logs-col-message", message_w, false),
+                    ("azctl-logs-col-count", 60.0, true),
                 ],
                 cells,
                 (width - 24.0, height),
             ),
         ));
     }
-    if let Some(Body::Logs(l)) = doc.map(|d| &d.body) {
-        if let Some(ring) = &l.ring {
-            let mut lines = vcol("max-height: 320px; overflow-y: auto;", Vec::new()).with_id(ids::id(ids::RING));
-            if let Some(e) = &ring.error {
-                lines.add_child(quiet(format!("The live ring is unavailable: {e}")));
-            }
-            let skip = ring.lines.len().saturating_sub(200);
-            for line in ring.lines.iter().skip(skip) {
-                lines.add_child(para(line.clone(), look::MONO));
-            }
-            col.add_child(card(&format!("Live log ring of {}", ring.node), lines));
-        }
-    }
-    let mut tr = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::TRACE));
-    if let Some(Body::Trace(t)) = slot(s, "trace", "the trace", &mut tr).map(|d| &d.body) {
+    let mut tr_col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::TRACE));
+    if let Some(Body::Trace(t)) = slot(s, "trace", "azctl-logs-trace-slot", &mut tr_col).map(|d| &d.body) {
         let rows: Vec<Row> = t
             .events
             .iter()
@@ -1009,28 +1052,34 @@ fn logs(s: &AzCtl, app: &RefAny) -> Dom {
                 ])
             })
             .collect();
-        tr.add_child(table(
+        tr_col.add_child(table(
             "trace-events",
-            &[("Time", 22.0), ("Node", 8.0), ("Level", 8.0), ("Kind", 16.0), ("Message", 46.0)],
+            &[
+                ("azctl-logs-col-time", 22.0),
+                ("azctl-logs-col-node", 8.0),
+                ("azctl-logs-col-level", 8.0),
+                ("azctl-logs-col-kind", 16.0),
+                ("azctl-logs-col-message", 46.0),
+            ],
             rows,
             app,
         ));
         for r in &t.ring {
-            tr.add_child(para(format!("{} ring: {}", r.node, r.line), look::MONO));
+            tr_col.add_child(para(format!("{} ring: {}", r.node, r.line), look::MONO));
         }
         if t.events.is_empty() && t.ring.is_empty() {
-            tr.add_child(quiet(format!(
-                "Nothing mentions {} (raw events are kept 3 days).",
-                t.request_id
+            tr_col.add_child(quiet(t_args(
+                "azctl-logs-trace-nothing",
+                &[("id", Arg::from(&t.request_id))],
             )));
         }
-        col.add_child(card(&format!("Trace of {}", t.request_id), tr));
+        col.add_child(card(
+            &t_args("azctl-logs-trace-of", &[("id", Arg::from(&t.request_id))]),
+            tr_col,
+        ));
     } else if s.slots.contains_key("trace") {
-        col.add_child(tr);
+        col.add_child(tr_col);
     }
-    crate::cover::audit(&mut col, s, app);
-    crate::cover::node_log(&mut col, s, app);
-    col
 }
 
 // ==== Disks ====
