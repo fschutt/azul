@@ -13,6 +13,7 @@ pub mod differential;
 pub mod e2e;
 pub mod fake_dns;
 pub mod gui;
+pub mod image_store;
 pub mod invariants;
 pub mod kernel;
 pub mod money;

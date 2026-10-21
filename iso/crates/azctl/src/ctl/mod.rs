@@ -2767,7 +2767,7 @@ pub enum TestCmd {
         /// Keep the environment running afterwards.
         #[arg(long)]
         keep: bool,
-        /// Only these suites (azdrive, metadata, multipart, token, aws, rclone).
+        /// Only these suites (azdrive, metadata, multipart, token, aws, rclone, images).
         #[arg(long)]
         only: Vec<String>,
     },
@@ -7356,6 +7356,9 @@ async fn test_e2e(
     }
     if want("rclone") {
         suites.push(testing::e2e::rclone(&t).await);
+    }
+    if want("images") {
+        suites.push(testing::image_store::suite(&dev::dev_ctl(&d)).await);
     }
     let code = testing::summary(&suites);
     if started_here && !keep {
