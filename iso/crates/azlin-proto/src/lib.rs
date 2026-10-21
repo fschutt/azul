@@ -46,6 +46,7 @@ pub mod paging;
 pub mod pghealth;
 pub mod placement;
 pub mod prices;
+pub mod profile;
 pub mod raft;
 pub mod receipt;
 pub mod release;
