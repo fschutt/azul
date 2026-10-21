@@ -574,6 +574,7 @@ azctl-capacity-what-to-do-tip = azctl's suggestions from the fill and the growth
 azctl-capacity-plan = Plan
 azctl-capacity-order = Order at a provider
 azctl-capacity-order-tip = Dedicated servers where a provider API exists (Hetzner Robot). The plan lists the products and prices; nothing is ordered before Confirm. The stage-0 server has no API: it is ordered by hand and recorded on Servers & disks / Add a server.
+azctl-capacity-server-type-hint = the provider's product, or empty
 azctl-capacity-server-type = Server type
 azctl-capacity-count = Count
 azctl-capacity-locations = Locations

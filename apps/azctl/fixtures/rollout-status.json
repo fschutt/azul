@@ -3,5 +3,5 @@
                                  {"name":"n2","running":"v0.1.0","desired":null,"pending":false},
                                  {"name":"n3","running":"v0.1.0","desired":"v0.2.0","pending":true}]}],
  "recent":[{"at":1759800000,"action":"rollout","detail":"b1 n3: v0.1.0 -> v0.2.0"}],
- "releases":[{"version":"v0.2.0","created_at":1759700000,"targets":["sx65.img","cloud-x86.img"]},
-             {"version":"v0.1.0","created_at":1759000000,"targets":["sx65.img"]}]}
+ "releases":[{"version":"v0.2.0","created_at":1759700000,"targets":["generic-x86-v1.img","cloud-x86.img"]},
+             {"version":"v0.1.0","created_at":1759000000,"targets":["generic-x86-v1.img"]}]}

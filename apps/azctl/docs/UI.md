@@ -1,7 +1,7 @@
 # AzCtl, page by page
 
 The pictures come from the headless E2E (`apps/azctl/e2e/azctl_gui_e2e.py`) against the fake
-`azctl` and its fixtures: every number, name and amount is made up (the SX65 order under
+`azctl` and its fixtures: every number, name and amount is made up (the provider order under
 Capacity is the fake's suggestion, nothing was ordered). Light mode, English; the last picture is
 dark mode. Beneath each picture: what the page shows, what you do there, and what to look at.
 

@@ -861,7 +861,7 @@ fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         vcol(
             "",
             vec![form_row(vec![
-                field("azctl-capacity-server-type", Field::OrderType, s, app, ids::ORDER_TYPE, "sx65-2", 120.0),
+                field("azctl-capacity-server-type", Field::OrderType, s, app, ids::ORDER_TYPE, "azctl-capacity-server-type-hint", 140.0),
                 field("azctl-capacity-count", Field::OrderCount, s, app, ids::ORDER_COUNT, "3", 60.0),
                 field(
                     "azctl-capacity-locations",

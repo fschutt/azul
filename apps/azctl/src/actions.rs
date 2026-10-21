@@ -272,7 +272,8 @@ pub fn block_order(
     locations: &str,
     uplink_10g: bool,
 ) -> Result<ActionRequest, String> {
-    let server_type = required(server_type, "the server type")?;
+    // the provider's product; empty leaves the choice to azctl
+    let server_type = server_type.trim();
     let n: u32 = count
         .trim()
         .parse()
@@ -280,7 +281,12 @@ pub fn block_order(
     if !(1..=20).contains(&n) {
         return Err(format!("order 1 to 20 servers at a time, not {n}"));
     }
-    let mut args = words(&["block", "order", "--type", server_type, "--count"]);
+    let mut args = words(&["block", "order"]);
+    if !server_type.is_empty() {
+        args.push("--type".to_string());
+        args.push(server_type.to_string());
+    }
+    args.push("--count".to_string());
     args.push(n.to_string());
     let locations: Vec<&str> = locations
         .split(',')
