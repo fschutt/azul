@@ -279,21 +279,85 @@ pub const BLOB_ROWS_PER_READ: usize = 8;
 /// The `target` a release's `SHA256SUMS` is stored under, beside its kernels.
 pub const SUMS_TARGET: &str = "SHA256SUMS";
 
-/// The statements that store `bytes` as release `version`'s file for `target`.
+/// The statements that store `bytes` as release `version`'s file for `target`: the old rows go
+/// first, then one row per [`BLOB_CHUNK`], numbered from 0. Nothing here is trusted: a node
+/// checks what it reads against the signed `SHA256SUMS`, so a wrong row only costs a fallback.
 pub fn blob_stmts(version: &str, target: &str, bytes: &[u8]) -> Vec<crate::hrana::Stmt> {
-    let _ = (version, target, bytes);
-    Vec::new()
+    use crate::hrana::{Stmt, Value};
+    let mut out = vec![Stmt::new(
+        "delete from release_blobs where version = ? and target = ?",
+        crate::args![version, target],
+    )];
+    for (seq, chunk) in bytes.chunks(BLOB_CHUNK).enumerate() {
+        out.push(Stmt::new(
+            "insert into release_blobs(version, target, seq, bytes) values(?, ?, ?, ?)",
+            vec![
+                Value::from(version),
+                Value::from(target),
+                Value::Integer(seq as i64),
+                Value::Blob(chunk.to_vec()),
+            ],
+        ));
+    }
+    out
 }
 
-/// Release `version`'s file for `target` from the control database, at most `cap` bytes.
+/// Release `version`'s file for `target` from the control database, at most `cap` bytes. The
+/// rows are read in order, a few per query; a gap in their numbers or nothing stored is an
+/// error, and the caller goes on to its other sources.
 pub async fn read_blob<H: crate::hrana::HttpPost>(
     c: &crate::hrana::Client<H>,
     version: &str,
     target: &str,
     cap: usize,
 ) -> Result<Vec<u8>, String> {
-    let _ = (c, version, target, cap);
-    Err("not stored in the control database".into())
+    let mut out: Vec<u8> = Vec::new();
+    let mut next: i64 = 0;
+    loop {
+        let rows = c
+            .query(
+                &format!(
+                    "select seq, bytes from release_blobs where version = ? and target = ? and \
+                     seq >= ? order by seq limit {BLOB_ROWS_PER_READ}"
+                ),
+                crate::args![version, target, next],
+            )
+            .await
+            .map_err(|e| format!("release_blobs: {e}"))?;
+        for r in rows.iter() {
+            let seq = r.i64("seq");
+            if seq != next {
+                return Err(format!("release_blobs {version}/{target}: row {next} is missing"));
+            }
+            let bytes = r.blob("bytes");
+            if out.len().saturating_add(bytes.len()) > cap {
+                return Err(format!("release_blobs {version}/{target}: over {cap} bytes"));
+            }
+            out.extend_from_slice(&bytes);
+            next += 1;
+        }
+        if rows.len() < BLOB_ROWS_PER_READ {
+            break;
+        }
+    }
+    if next == 0 {
+        return Err(format!("release_blobs: nothing stored for {version}/{target}"));
+    }
+    Ok(out)
+}
+
+/// The versions whose stored files can go: every ordered version below the lowest release a node
+/// runs. A node never installs one of those without a release key's downgrade permission, and
+/// the URL and the mirror still have it then.
+pub fn blobs_to_retire(stored: &[String], running: &[String]) -> Vec<String> {
+    let Some(lowest) = running.iter().filter_map(|r| version_key(r)).min() else {
+        return Vec::new();
+    };
+    stored
+        .iter()
+        .filter(|v| version_key(v).is_some_and(|k| k < lowest))
+        .cloned()
+        .collect()
 }
 
 /// `manifest.json` next to the artifacts: what `ctl test release` and the nodes (M7) read.
@@ -506,6 +570,14 @@ mod tests {
         let swapped = crate::hrana::ready(read_blob(&c, "v9", "cloud-x86", 64 << 20)).unwrap();
         assert_eq!(swapped.len(), bytes.len());
         assert_ne!(crate::sha256(&swapped), crate::sha256(&bytes));
+    }
+
+    #[test]
+    fn the_stored_files_below_every_node_s_release_are_retired() {
+        let stored: Vec<String> = ["v1", "v2", "v2.1", "v3", "v-chaos-4"].map(String::from).into();
+        let running: Vec<String> = ["v2.1", "v3", "v-dev"].map(String::from).into();
+        assert_eq!(blobs_to_retire(&stored, &running), ["v1", "v2"]);
+        assert!(blobs_to_retire(&stored, &[]).is_empty(), "no node: nothing known, nothing goes");
     }
 
     #[cfg(not(target_family = "wasm"))]

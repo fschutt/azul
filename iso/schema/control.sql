@@ -120,6 +120,9 @@ create table if not exists releases (
   version text not null, target text not null, url text not null,
   sha256 text not null, sig text not null, created_at integer not null,
   primary key (version, target));
+create table if not exists release_blobs (       -- a release's kernels and its SHA256SUMS (target 'SHA256SUMS') in 1 MiB rows; nodes read them first, checked against the signed sums
+  version text not null, target text not null, seq integer not null, bytes blob not null,
+  primary key (version, target, seq));
 create table if not exists public_links (
   id text primary key, bucket text not null, object_key text not null,
   expires_at integer, max_downloads integer, bandwidth_cap_bytes integer,

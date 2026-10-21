@@ -91,11 +91,15 @@ with `kexec_file_load` and kexecs (about five seconds, no firmware boot). After 
 makes the new slot the cold-boot default in `limine.conf`; a panic or hang before that resets into the old
 slot and init logs the rollback; an s3d that fails five starts within ten minutes rolls back too (a reboot
 into the old default, or the other slot made the default again once promoted; at most once a day).
-Every release file is fetched from its URL first (the node's resolver, its 7-day stale answers
+Every release file is fetched from the control database first (`release_blobs`: `release publish`
+stores each kernel and `SHA256SUMS` there in 1 MiB rows, read in order; the versions below every
+node's release are retired), then from its URL (the node's resolver, its 7-day stale answers
 included), then, when the URL is the node's own block, from each of the block's nodes by IP with the
 URL's host as the TLS name, then from the mirror `azctl node-config release_mirror <base URL>` names
-(the same paths below it, e.g. a public R2 bucket); each is checked against the signed `SHA256SUMS`, at
-most 512 MiB. `rollout start` waits for `node_status.release` and the soak before the
+(the same paths below it, e.g. a public R2 bucket). Where the bytes come from is not a trust input:
+each is checked against the signed `SHA256SUMS`, at most 64 MiB, so a control-database writer can
+choose among signed releases but cannot make one, and the other sources keep a fix rolling out
+while the control plane is down. `rollout start` waits for `node_status.release` and the soak before the
 next node; a node that does not come back stops the rollout (`rollout-stopped` in `rollout_log`).
 
 Mixed versions in one block are expected during a rollout (§7.7 rule 1): every persistent format carries a

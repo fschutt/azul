@@ -380,6 +380,31 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
             if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) }
         );
     };
+    // the control database serves the kernels and SHA256SUMS first (the nodes check them against
+    // the signed sums as from any source); stored before the rows name the release, one chunk per
+    // request, and the files of versions no node can go back to without a permission retired
+    if o.dry_run {
+        say!("[dry-run] the kernels and SHA256SUMS into release_blobs");
+    } else {
+        let mut files = vec![(release::SUMS_TARGET.to_string(), "SHA256SUMS".to_string())];
+        for e in &entries {
+            let kernel = e
+                .file
+                .strip_suffix(".bzImage")
+                .or_else(|| e.file.strip_suffix(".Image"));
+            if let Some(target) = kernel {
+                files.push((target.to_string(), e.file.clone()));
+            }
+        }
+        for (target, file) in files {
+            let bytes = std::fs::read(out.join(&file))
+                .map_err(|e| anyhow::anyhow!("{file}: {e}"))?;
+            for stmt in release::blob_stmts(&o.tag, &target, &bytes) {
+                ctl.client.execute_many(std::slice::from_ref(&stmt)).await?;
+            }
+        }
+        retire_blobs(ctl).await?;
+    }
     let mut stmts = Vec::new();
     for (target, url, sha256) in release_rows(&entries, &base) {
         stmts.push(azlin_proto::hrana::Stmt::new("insert or replace into releases(version, target, url, sha256, sig, created_at) values(?,?,?,?,?,?)", azlin_proto::args![o.tag.clone(), target, url, sha256, sig.trim().to_string(), azinit::util::now()]));
@@ -405,6 +430,33 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         o.tag,
         stmts.len()
     );
+    Ok(())
+}
+
+/// Deletes the stored files of every version below the lowest release a node runs
+/// ([`release::blobs_to_retire`]), so `release_blobs` holds a few releases, not all of them.
+async fn retire_blobs(ctl: &Ctl) -> anyhow::Result<()> {
+    let stored: Vec<String> = ctl
+        .rows("select distinct version from release_blobs", vec![])
+        .await?
+        .iter()
+        .filter_map(|r| r.get("version").cloned())
+        .collect();
+    let running: Vec<String> = ctl
+        .statuses()
+        .await?
+        .into_iter()
+        .filter_map(|s| s.release)
+        .collect();
+    for version in release::blobs_to_retire(&stored, &running) {
+        ctl.client
+            .execute(
+                "delete from release_blobs where version = ?",
+                azlin_proto::args![version.clone()],
+            )
+            .await?;
+        say!("release_blobs: {version} retired (below every node's release)");
+    }
     Ok(())
 }
 

@@ -278,16 +278,21 @@ pub enum Origin {
     Http(Source),
 }
 
-/// The origins of a release file, in the order they are tried: [`release_sources`] as HTTP.
+/// The origins of a release file, in the order they are tried: the control database first, then
+/// [`release_sources`]. The control database is where the release is published to; the others
+/// stay so that a control-plane outage does not also stop a fix from rolling out.
 pub fn release_origins(
     url: &str,
     block_host: Option<&str>,
     node_ips: &[IpAddr],
     mirror: Option<&str>,
 ) -> Vec<Origin> {
-    release_sources(url, block_host, node_ips, mirror)
-        .into_iter()
-        .map(Origin::Http)
+    std::iter::once(Origin::Control)
+        .chain(
+            release_sources(url, block_host, node_ips, mirror)
+                .into_iter()
+                .map(Origin::Http),
+        )
         .collect()
 }
 
@@ -308,7 +313,15 @@ where
 }
 
 /// A release file from the first of [`release_sources`] that serves it.
-async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
+/// Release `version`'s file for `target` (`SHA256SUMS` under [`release::SUMS_TARGET`]), at most
+/// `cap` bytes, from the first of [`release_origins`] that serves it.
+async fn fetch(
+    node: &Node,
+    version: &str,
+    target: &str,
+    url: &str,
+    cap: usize,
+) -> Result<Vec<u8>, String> {
     let (block_host, ips, mirror) = {
         let st = node.control.get();
         let ips: Vec<IpAddr> = st
@@ -324,31 +337,41 @@ async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
             st.config("release_mirror").map(String::from),
         )
     };
-    let mut errors = Vec::new();
-    for src in release_sources(url, block_host.as_deref(), &ips, mirror.as_deref()) {
-        let http = match &src.pin {
-            None => node.http.clone(),
-            Some(pin) => crate::util::http::build_client_pinned(
-                Duration::from_secs(60),
-                Some(&node.dns),
-                std::slice::from_ref(pin),
-            ),
-        };
-        match get_capped(&http, &src.url, cap).await {
-            Ok(bytes) => {
-                if !errors.is_empty() {
-                    let from = match &src.pin {
-                        Some((host, addr)) => format!("{host} at {}", addr.ip()),
-                        None => src.url.clone(),
-                    };
-                    log::warn!(target: "azlin::upgrade", "{url}: fetched from {from} after: {}", errors.join("; "));
-                }
-                return Ok(bytes);
+    let origins = release_origins(url, block_host.as_deref(), &ips, mirror.as_deref());
+    let first = origins.first().cloned();
+    let (bytes, from) = first_that_serves(origins, |o| async move {
+        match o {
+            Origin::Control => node
+                .control
+                .release_blob(version, target, cap)
+                .await
+                .map_err(|e| format!("the control database: {e}")),
+            Origin::Http(src) => {
+                let http = match &src.pin {
+                    None => node.http.clone(),
+                    Some(pin) => crate::util::http::build_client_pinned(
+                        Duration::from_secs(60),
+                        Some(&node.dns),
+                        std::slice::from_ref(pin),
+                    ),
+                };
+                get_capped(&http, &src.url, cap).await
             }
-            Err(e) => errors.push(e),
         }
+    })
+    .await?;
+    if Some(&from) != first.as_ref() {
+        let from = match &from {
+            Origin::Control => "the control database".to_string(),
+            Origin::Http(Source {
+                pin: Some((host, addr)),
+                ..
+            }) => format!("{host} at {}", addr.ip()),
+            Origin::Http(src) => src.url.clone(),
+        };
+        log::warn!(target: "azlin::upgrade", "{version}/{target}: fetched from {from}, the control database did not serve it");
     }
-    Err(errors.join("; "))
+    Ok(bytes)
 }
 
 /// GET `url`, at most `cap` bytes ([`SUMS_MAX`], [`KERNEL_MAX`]).
@@ -382,7 +405,14 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
         .rsplit_once('/')
         .map(|(b, _)| b.to_string())
         .ok_or_else(|| format!("bad release url {}", first.url))?;
-    let sums = fetch(node, &format!("{base}/SHA256SUMS"), SUMS_MAX).await?;
+    let sums = fetch(
+        node,
+        version,
+        release::SUMS_TARGET,
+        &format!("{base}/SHA256SUMS"),
+        SUMS_MAX,
+    )
+    .await?;
     // The signature names the version, so an older release's files cannot pass as `version`.
     release::verify_release(&trusted_pubkeys(node), version, &sums, &first.sig)
         .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
@@ -408,7 +438,7 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     if listed.sha256 != row.sha256 {
         return Err(format!("{file}: the release row and SHA256SUMS disagree"));
     }
-    let bytes = fetch(node, &row.url, KERNEL_MAX).await?;
+    let bytes = fetch(node, version, &row.target, &row.url, KERNEL_MAX).await?;
     let got = azlin_proto::hex(&sha2::Sha256::digest(&bytes));
     if got != row.sha256 {
         return Err(format!("{file}: SHA-256 {got} != {}", row.sha256));
