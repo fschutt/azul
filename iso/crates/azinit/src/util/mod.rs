@@ -74,3 +74,37 @@ pub fn human_secs(s: i64) -> String {
     }
     format!("{}d {}h", s / 86_400, (s % 86_400) / 3600)
 }
+
+#[cfg(test)]
+mod dependency_tests {
+    /// Every crate in the node's graph is code that runs as PID 1 or faces the network, and a
+    /// declared crate that nothing uses still brings its own dependencies and their advisories
+    /// (jsonwebtoken brought rsa). Each dependency the manifest declares is named in the code.
+    #[test]
+    fn every_dependency_azinit_declares_is_used() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest: toml::Table =
+            toml::from_str(&std::fs::read_to_string(dir.join("Cargo.toml")).unwrap()).unwrap();
+        let mut src = String::new();
+        let mut stack = vec![dir.join("src")];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    src.push_str(&std::fs::read_to_string(&p).unwrap());
+                }
+            }
+        }
+        let deps = manifest["dependencies"].as_table().unwrap();
+        let unused: Vec<&String> = deps
+            .keys()
+            .filter(|name| {
+                let ident = name.replace('-', "_");
+                !src.contains(&format!("{ident}::")) && !src.contains(&format!("use {ident}"))
+            })
+            .collect();
+        assert!(unused.is_empty(), "declared but never used: {unused:?}");
+    }
+}
