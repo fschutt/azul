@@ -577,6 +577,19 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The RUSTFLAGS of an image binary for `triple`: `remap` (the reproducibility flags every build
+/// gets) and the target's own flags.
+pub fn image_rustflags(triple: &str, remap: &str) -> String {
+    let _ = triple;
+    remap.to_string()
+}
+
+/// Whether `elf` (a built azinit) is a static position-independent executable.
+pub fn static_pie_check(elf: &[u8]) -> Result<(), String> {
+    let _ = elf;
+    Ok(())
+}
+
 /// Whether a build may compile in `pubkeys` (`AZLIN_RELEASE_PUBKEY`, comma-separated) as the
 /// release keys. A release build (one with a control URL) needs two distinct keys, the current one
 /// and the next: the image trusts only what it was built with, so a rotation without a second key
@@ -916,6 +929,61 @@ mod tests {
                 ".cargo/config.toml sets {dead}, which azctl build's RUSTFLAGS replaces"
             );
         }
+    }
+
+    /// PID 1 and the network-facing s3d get ASLR only as a position-independent executable; the
+    /// flags are one explicit set per target, since RUSTFLAGS replaces the cargo config's.
+    #[test]
+    fn the_image_binaries_are_built_static_pie_for_their_baseline() {
+        for (triple, cpu) in [
+            ("x86_64-unknown-linux-musl", "x86-64"),
+            ("aarch64-unknown-linux-musl", "generic"),
+        ] {
+            let f = image_rustflags(triple, "--remap-path-prefix=/a=/src");
+            assert!(f.starts_with("--remap-path-prefix=/a=/src"), "{f}");
+            for want in [
+                "-C target-feature=+crt-static",
+                "-C relocation-model=pie",
+                "-C link-arg=-Wl,-z,pack-relative-relocs",
+                &format!("-C target-cpu={cpu}"),
+            ] {
+                assert!(f.contains(want), "{triple}: {f} lacks {want}");
+            }
+            assert!(!f.contains("relocation-model=static"), "{f}");
+        }
+    }
+
+    /// A 64-bit little-endian ELF header with `e_type` and the given program header types.
+    fn elf(e_type: u16, phdrs: &[u32]) -> Vec<u8> {
+        let mut b = vec![0u8; 64 + 56 * phdrs.len()];
+        b[..4].copy_from_slice(b"\x7fELF");
+        b[4] = 2; // 64-bit
+        b[5] = 1; // little-endian
+        b[16..18].copy_from_slice(&e_type.to_le_bytes());
+        b[32..40].copy_from_slice(&64u64.to_le_bytes());
+        b[54..56].copy_from_slice(&56u16.to_le_bytes());
+        b[56..58].copy_from_slice(&(phdrs.len() as u16).to_le_bytes());
+        for (i, t) in phdrs.iter().enumerate() {
+            let at = 64 + 56 * i;
+            b[at..at + 4].copy_from_slice(&t.to_le_bytes());
+        }
+        b
+    }
+
+    /// The build checks what it built, so a toolchain that quietly links a fixed-address binary
+    /// fails the build instead of shipping one.
+    #[test]
+    fn a_built_azinit_that_is_not_a_static_pie_fails_the_build() {
+        const PT_LOAD: u32 = 1;
+        const PT_INTERP: u32 = 3;
+        const PT_DYNAMIC: u32 = 2;
+        assert_eq!(static_pie_check(&elf(3, &[PT_LOAD, PT_DYNAMIC])), Ok(()));
+        assert!(static_pie_check(&elf(2, &[PT_LOAD])).is_err(), "ET_EXEC: a fixed address");
+        assert!(
+            static_pie_check(&elf(3, &[PT_INTERP, PT_LOAD])).is_err(),
+            "an interpreter: dynamically linked"
+        );
+        assert!(static_pie_check(b"#!/bin/sh\n").is_err(), "not an ELF");
     }
 
     #[test]

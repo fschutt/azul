@@ -293,6 +293,20 @@ pub fn qemu_available(t: &Target) -> bool {
 mod tests {
     use super::*;
 
+    /// CPU vulnerability mitigations stay on for every target (microcode ships with the image):
+    /// no kernel command line, built-in or written by the image scripts, turns them off.
+    #[test]
+    fn no_target_boots_with_cpu_mitigations_off() {
+        for t in Target::ALL {
+            assert!(!t.cmdline().contains("mitigations=off"), "{}", t.name());
+        }
+        let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image");
+        for f in ["build.sh", "mkdisk.sh", "mkiso.sh", "limine.conf"] {
+            let text = std::fs::read_to_string(image.join(f)).expect(f);
+            assert!(!text.contains("mitigations=off"), "image/{f}");
+        }
+    }
+
     /// The help never offers a target the code refuses, and the code refuses the retired ones
     /// before anything is stored: every `--target` lists exactly [`Target::NAMES`], each parses,
     /// `site create` needs one, and the generated command reference names no other.
