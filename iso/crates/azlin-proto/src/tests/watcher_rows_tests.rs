@@ -193,6 +193,7 @@ fn fixture() -> Tables {
         capacity: rows(&["at", "growth", "fill", "closed"], vec![]),
         own_certs: rows(&["node_id", "not_after"], vec![]),
         renewals: rows(&["node_id", "phase", "attempts"], vec![]),
+        ct: rows(&["n"], vec![args![0i64]]),
         missing: vec![],
     }
 }
