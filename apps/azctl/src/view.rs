@@ -229,7 +229,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
                                 s.lookup
                                     .tried
                                     .iter()
-                                    .map(|p| p.display().to_string())
+                                    .map(|p| format::home(&p.display().to_string()))
                                     .collect::<Vec<_>>()
                                     .join(", "),
                             ),
@@ -4693,7 +4693,7 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
 
 /// The azctl binary and its configuration.
 fn settings_azctl(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let tried: Vec<String> = s.lookup.tried.iter().map(|p| p.display().to_string()).collect();
+    let tried: Vec<String> = s.lookup.tried.iter().map(|p| format::home(&p.display().to_string())).collect();
     col.add_child(
         ui::card_help(
             "azctl-settings-binary",
@@ -4707,7 +4707,7 @@ fn settings_azctl(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                             "azctl-settings-binary-label",
                             s.lookup.path.as_ref().map_or_else(
                                 || t("azctl-word-not-found"),
-                                |p| p.display().to_string(),
+                                |p| format::home(&p.display().to_string()),
                             ),
                         ),
                         ("azctl-settings-found-by", t(s.lookup.rule.key())),

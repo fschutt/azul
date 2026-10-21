@@ -141,6 +141,15 @@ pub fn millis(ms: Option<f64>) -> String {
 
 /// Now, in unix seconds (the system clock).
 #[must_use]
+/// A path for the eye: the home directory as `~`, so a window or a picture of it names no user.
+#[must_use]
+pub fn home(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
+        _ => path.to_string(),
+    }
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

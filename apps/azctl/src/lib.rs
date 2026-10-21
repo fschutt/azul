@@ -1445,7 +1445,7 @@ fn set_azctl(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         .lookup
         .path
         .as_ref()
-        .map_or_else(|| t("azctl-sidebar-no-azctl"), |p| p.display().to_string());
+        .map_or_else(|| t("azctl-sidebar-no-azctl"), |p| format::home(&p.display().to_string()));
     s.say(t_args(
         "azctl-notice-azctl",
         &[("found", Arg::from(found)), ("rule", Arg::from(t(s.lookup.rule.key())))],
