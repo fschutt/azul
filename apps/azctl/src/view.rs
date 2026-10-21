@@ -791,7 +791,7 @@ pub(crate) fn stage_of(datacenters: usize, servers: usize) -> (&'static str, &'s
 
 /// Where the fleet stands on the stage ladder and what grows it next, from the published map.
 fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let Some(m) = crate::servers::map_doc(s).and_then(|d| d.published.as_ref()) else {
+    let Some(m) = crate::servers::map_doc_at(s, crate::pages::CAPACITY_MAP_KEY).and_then(|d| d.published.as_ref()) else {
         col.add_child(ui::card_help(
             "azctl-capacity-stage",
             "azctl-capacity-stage-tip",

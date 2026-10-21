@@ -205,7 +205,7 @@ impl Page {
             ],
             Page::Connections => vec![Fetch::new("connections", &["connections"])],
             Page::Capacity => vec![
-                Fetch::new(crate::servers::MAP_KEY, &["map", "show"]),
+                Fetch::new(CAPACITY_MAP_KEY, &["map", "show"]),
                 Fetch::new("capacity", &["capacity"]),
                 Fetch::new("hetzner", &["hetzner", "status"]),
                 Fetch::new("buckets", &["bucket", "list"]),
@@ -320,6 +320,10 @@ pub const LOG_SINCE: [&str; 4] = ["1h", "24h", "3d", "30d"];
 
 /// The `--level` choices of the Logs page (`all`: none given).
 pub const LOG_LEVELS: [&str; 3] = ["all", "warn", "error"];
+
+/// The Capacity page's own copy of the map (the stage ladder): a slot of its own, so the Servers
+/// page's map keeps its own fetch and marker.
+pub const CAPACITY_MAP_KEY: &str = "capacity-map";
 
 /// The Disks page: the disks, and Locate (where an object's chunks or a disk's shards lie).
 pub const DISKS_SECTIONS: [Section; 2] = [

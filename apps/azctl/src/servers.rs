@@ -1438,9 +1438,9 @@ fn life_card(col: &mut Dom, s: &AzCtl, d: &LifeDoc, app: &RefAny) {
     );
 }
 
-/// The `map show` document, when it arrived.
-pub(crate) fn map_doc(s: &AzCtl) -> Option<&MapDoc> {
-    match s.doc(MAP_KEY).map(|d| &d.body) {
+/// The `map show` document in slot `key`, when it arrived.
+pub(crate) fn map_doc_at<'a>(s: &'a AzCtl, key: &str) -> Option<&'a MapDoc> {
+    match s.doc(key).map(|d| &d.body) {
         Some(Body::Servers(b)) => match &**b {
             ServersBody::Map(d) => Some(d),
             _ => None,
