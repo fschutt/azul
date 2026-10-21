@@ -234,7 +234,7 @@ pub fn entry_row(e: &Entry) -> EntryRow {
         conflict: e.conflict,
         service: e.service.clone(),
         provider_ref: e.provider_ref.clone(),
-        charged: None,
+        charged: e.charged.clone(),
     }
 }
 
@@ -739,6 +739,8 @@ pub fn fx_notes(view: &azlin_tax::fx::VatView) -> Vec<String> {
 #[must_use]
 pub fn ustva_with_fx(mut doc: UstvaDoc, view: &azlin_tax::fx::VatView) -> UstvaDoc {
     doc.notes.extend(fx_notes(view));
+    doc.rates.clone_from(&view.rates);
+    doc.by_settlement.clone_from(&view.by_settlement);
     doc
 }
 

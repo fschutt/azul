@@ -1057,7 +1057,11 @@ euros for the taxable amounts). `figures` also carries `kz46_euros`, `kz47_cents
 of the books; `--input-vat` overrides Kz 66). `checks`: the dry run, `[{"level":"error"|"warn"|
 "info","text"}]` (against the last period too; an `error` exits 1); `xml_path`: where `--xml FILE`
 wrote ELSTER's XML (`Anmeldungssteuern` 2026); `--corrected` marks a corrected return (Kz 10);
-`purchase_findings`: invoices of the period whose record looks wrong. `<filing>`: `{"id",
+`purchase_findings`: invoices of the period whose record looks wrong; `rates`: the rates the sales
+in other currencies were converted with, `[{"currency":"PLN","rule":"bmf_monthly_average"|
+"ecb_period_end","at":"2026-10","per_eur_micro":4374400}]` (`notes` says the same in words);
+`by_settlement`: the entries (`seq`) declared at their provider's euros, their currency quoted by
+neither the ECB nor the BMF. `<filing>`: `{"id",
 "return_kind","period","figures","journal_seq_to","filed_day","reference","paid_day","note"}`.
 
 `finance oss <YYYY-Qn> [--csv FILE]`:
@@ -1080,8 +1084,10 @@ for its quarter); `--csv` then exits 1.
 "chain_error":null|{"kind":"gap"|"bad_link"|"bad_hash",...},"error":null|"..."}`; a broken chain
 exits 1. `<entry>`: `{"seq","day","kind","checkout_id","country","scheme","rate_permille",
 "gross_cents","net_cents","vat_cents","month","quarter","corrects_period","evidence":"FR,FR,LT",
-"rule","conflict","service","provider_ref"}`; `rule`: `two_items` | `one_item` |
-`declared_fallback` | `single_item` | `no_evidence`.
+"rule","conflict","service","provider_ref","charged"}`; `rule`: `two_items` | `one_item` |
+`declared_fallback` | `single_item` | `no_evidence`; `charged`: null for a sale in euros, else
+`{"currency":"PLN","gross":26199}` (the minor units the payer was charged; `gross_cents` is then the
+euros its provider settled, and the returns convert `charged` at the law's rates).
 
 `finance evidence [--days 90]`: `{"days","from","sales","review":[<entry>],"conflicts":[<entry>],
 "blocked":[<entry>],"rules":{"two_items":3},"notes":[..]}`.
