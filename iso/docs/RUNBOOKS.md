@@ -62,7 +62,6 @@ prints which table or column is missing.
 ```sh
 azctl secrets init                             # age identity in the keychain + printed backup; repo layout trial/ live/
 azctl secrets set trial/cloudflare.token ...   # DNS and load balancer; zone_id
-azctl secrets set trial/release.r2_endpoint ...        # optional R2 mirror: r2_endpoint, r2_access_key, r2_secret_key
 azctl secrets set trial/watcher.discord_webhook ...  # alerts (see Alerts above)
 azctl secrets set trial/watcher.healthchecks_ping ...  # the dead-man's switch
 azctl secrets set trial/token-server.webhook_secret ...  # the payment provider's endpoint secret: the

@@ -9,9 +9,12 @@ No release has been cut yet (there is no `iso/releases/` yet). azul-apps runs no
 (`iso-release.yml`) is written but unused; the local path without GitHub (`--offline`, below) is the one to
 take today. Upgrades are proven in process mode only; the real kexec has not run.
 
-Decided on 2026-10-21, not built yet: the images go into Turso and nodes pull them from there, with R2 as the
-mirror ([DECISIONS-2026-10-21.md](../../planning/research/DECISIONS-2026-10-21.md)). Until that is built,
-`release publish` uploads to the `azlin-releases` bucket and R2 as described below.
+Decided on 2026-10-21, not built yet: the images go into Turso and nodes pull them from there only. R2 is
+no longer a mirror or a store for images; the amendment of the same day dropped it
+([DECISIONS-2026-10-21.md](../../planning/research/DECISIONS-2026-10-21.md); the plan is
+[notes/plans/iso-images-in-turso.md](../../notes/plans/iso-images-in-turso.md)). Until that is built,
+`release publish` uploads to the `azlin-releases` bucket as described below. Its R2 upload is still in the
+code and runs only when the `release.r2_*` secrets exist: leave them unset.
 
 ## One-time setup
 
@@ -19,7 +22,6 @@ mirror ([DECISIONS-2026-10-21.md](../../planning/research/DECISIONS-2026-10-21.m
 |---|---|---|
 | Release signing key | the `release` environment of the GitHub repo (`AZLIN_RELEASE_KEY`), its public half compiled into the image | `azctl release keygen` prints a pair; `gh secret set AZLIN_RELEASE_KEY --env release`; `gh variable set AZLIN_RELEASE_PUBKEY` (comma-separated for current + next key) |
 | The compiled-in control URL | `AZLIN_CONTROL_URL` at build time (a release build always has it; dev builds fall back to node.toml) | `gh variable set AZLIN_CONTROL_URL` |
-| The R2 mirror (optional) | `trial/release.r2_endpoint`, `release.r2_access_key`, `release.r2_secret_key` in the secrets repo | `azctl secrets set ...` |
 | Dev signing key | `dev/state/release-dev.key`, created on first use; the dev nodes trust it through `dev.release_pubkeys` in node.toml | nothing to do |
 
 ## Building everything locally (D59)
@@ -50,7 +52,7 @@ signs in the `release` environment (which can require a reviewer), uploads the a
 to the GitHub release, and deploys the Workers (`wrangler deploy --env trial`). Then:
 
 ```sh
-azctl release publish v2          # artifacts, SHA256SUMS and .sig to the azlin-releases bucket (first block) and R2; releases rows in Turso
+azctl release publish v2          # artifacts, SHA256SUMS and .sig to the azlin-releases bucket (first block); releases rows in Turso
 azctl test release v2             # fetches the published sums and signature, verifies, compares with the local build, runs the suites
 ```
 
@@ -95,7 +97,7 @@ into the old default, or the other slot made the default again once promoted; at
 Every release file is fetched from its URL first (the node's resolver, its 7-day stale answers
 included), then, when the URL is the node's own block, from each of the block's nodes by IP with the
 URL's host as the TLS name, then from the mirror `azctl node-config release_mirror <base URL>` names
-(the same paths below it, e.g. a public R2 bucket); each is checked against the signed `SHA256SUMS`, at
+(the same paths below it; leave it unset, R2 is no longer a mirror); each is checked against the signed `SHA256SUMS`, at
 most 512 MiB. `rollout start` waits for `node_status.release` and the soak before the
 next node; a node that does not come back stops the rollout (`rollout-stopped` in `rollout_log`).
 
