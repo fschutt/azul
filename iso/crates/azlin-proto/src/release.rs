@@ -4,9 +4,10 @@
 //! `SHA256SUMS.sig` is `azlin-sig-v2 <key id> <version> <base64 signature>\n` over
 //! `azlin-release-v2\n<version>\n` and the exact bytes of `SHA256SUMS` ([`sign_release`]): the
 //! signature names the release it is for, so a release row cannot pass old bytes off as a new version
-//! (F17). Nodes refuse a signed version below the highest they ran ([`is_downgrade`]) unless the
-//! operator allowed it through the admin port. (`azlin-sig-v1`, over the sums alone, is no longer
-//! taken.)
+//! (F17). Nodes refuse a signed version below the highest they ran ([`is_downgrade`]), and a
+//! version they cannot order, unless a release key signed a downgrade permission for that version
+//! ([`sign_downgrade`]); init decides this itself before it stages a kernel ([`handover_allowed`]).
+//! (`azlin-sig-v1`, over the sums alone, is no longer taken.)
 //! The image carries the current and the next public key, so a rotation needs no flag day (§4.9).
 
 use serde::{Deserialize, Serialize};
@@ -213,7 +214,14 @@ pub enum HandoverFloor {
     Unreadable(String),
 }
 
-/// Whether `init` may stage `version` on a node that runs `running` under `floor`.
+/// Whether `init` may stage `version` on a node that runs `running` under `floor`. init is the
+/// half that acts, so it decides this itself rather than trusting s3d, which asks.
+///
+/// A version the ordering does not understand is refused: it could never count as a downgrade.
+/// Otherwise the version must not be below the higher of `running` and the floor, unless
+/// `permission` is a downgrade permission a trusted release key signed for exactly this version.
+/// An unreadable floor refuses everything except such a permission, which is also how an
+/// operator gets a node with a broken floor file moving again.
 pub fn handover_allowed(
     version: &str,
     running: &str,
@@ -221,8 +229,45 @@ pub fn handover_allowed(
     permission: Option<&str>,
     trusted_pubkeys: &[String],
 ) -> Result<(), String> {
-    let _ = (version, running, floor, permission, trusted_pubkeys);
-    Ok(())
+    if version_key(version).is_none() {
+        return Err(format!(
+            "{version:?} is not an ordered release version (v1, v1.2, v1.2.3): a version the \
+             floor cannot order is never installed"
+        ));
+    }
+    let permitted = permission.is_some_and(|p| verify_downgrade(trusted_pubkeys, version, p).is_ok());
+    let floor_at = match floor {
+        HandoverFloor::Unreadable(why) if !permitted => {
+            return Err(format!(
+                "the release floor does not read ({why}): nothing is installed without a \
+                 downgrade permission signed with a release key"
+            ))
+        }
+        HandoverFloor::Unreadable(_) | HandoverFloor::Open => None,
+        HandoverFloor::At(f) => Some(f.as_str()),
+    };
+    let highest = [Some(running), floor_at]
+        .into_iter()
+        .flatten()
+        .filter_map(|v| version_key(v).map(|k| (k, v)))
+        .max_by_key(|(k, _)| *k)
+        .map(|(_, v)| v);
+    let Some(highest) = highest else {
+        return Ok(());
+    };
+    if !is_downgrade(version, highest) || permitted {
+        return Ok(());
+    }
+    Err(match permission {
+        Some(_) => format!(
+            "{version} is below {highest}, and the downgrade permission is not one a trusted \
+             release key signed for {version}"
+        ),
+        None => format!(
+            "{version} is below {highest}, the highest release this node ran: a downgrade needs \
+             a permission signed with a release key (`azctl release allow-downgrade {version}`)"
+        ),
+    })
 }
 
 /// `manifest.json` next to the artifacts: what `ctl test release` and the nodes (M7) read.

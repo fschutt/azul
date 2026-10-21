@@ -16,7 +16,9 @@ use rustix::mount::MountFlags;
 
 use super::config::ESP_MOUNT;
 use super::sys;
-use crate::s3d::upgrade::{cmdline_value, KERNEL_MAX, NEXT_DIR};
+use azlin_proto::release::HandoverFloor;
+
+use crate::s3d::upgrade::{cmdline_value, DOWNGRADE_FILE, KERNEL_MAX, NEXT_DIR};
 use crate::util::safe_fs;
 use crate::{initlog, initwarn};
 
@@ -35,6 +37,42 @@ fn other_slot(slot: &str) -> &'static str {
     } else {
         "a"
     }
+}
+
+/// init's release floor in the ESP: one line, the highest release this node promoted. The ESP is
+/// init's alone (s3d cannot write it), so this is the floor that decides a hand-over.
+const FLOOR_FILE: &str = "release-floor";
+
+/// The floor in `esp`. No ESP (a direct kernel boot) or no file yet (the first boot): open. A file
+/// that does not read, or holds no ordered version, is unreadable, which refuses every hand-over.
+pub fn esp_floor(esp: Option<&Path>) -> HandoverFloor {
+    let Some(esp) = esp else {
+        return HandoverFloor::Open;
+    };
+    let p = esp.join(FLOOR_FILE);
+    match safe_fs::read_regular_string(&p, SMALL_CAP) {
+        Ok(t) => {
+            let v = t.trim();
+            if azlin_proto::release::version_key(v).is_some() {
+                HandoverFloor::At(v.to_string())
+            } else {
+                HandoverFloor::Unreadable(format!("{}: {v:?} is not a release version", p.display()))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HandoverFloor::Open,
+        Err(e) => HandoverFloor::Unreadable(format!("{}: {e}", p.display())),
+    }
+}
+
+/// Records `version`, just promoted, as the floor: the highest release this node ran, or an
+/// allowed downgrade, which init checked before it staged it.
+fn record_floor(esp: &Path, version: &str) -> Result<(), String> {
+    if azlin_proto::release::version_key(version).is_none() {
+        return Ok(());
+    }
+    let _hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
+    safe_fs::write_atomic(&esp.join(FLOOR_FILE), format!("{version}\n").as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 fn esp() -> Option<PathBuf> {
@@ -138,11 +176,20 @@ pub fn pending_handoff() -> Option<String> {
     }
 }
 
-/// Reads and checks the kernel s3d handed over in `dir`, the same way s3d checked it.
-/// `SHA256SUMS` must be signed for `version` by one of `keys` (the image's release keys), and it
-/// must list the file named in `file` with the kernel's SHA-256. s3d runs as uid 1000 and faces
-/// the internet, so init does not kexec a kernel on its word.
-pub fn verify_handover(dir: &Path, version: &str, keys: &[String]) -> Result<Vec<u8>, String> {
+/// Reads and checks the kernel s3d handed over in `dir`, the same way s3d checked it, and decides
+/// the version itself: not below `running` or `floor` without a release key's permission in
+/// `downgrade.sig`, and never a version that cannot be ordered
+/// (`azlin_proto::release::handover_allowed`). `SHA256SUMS` must be signed for `version` by one
+/// of `keys` (the image's release keys), and it must list the file named in `file` with the
+/// kernel's SHA-256. s3d runs as uid 1000 and faces the internet, so init does not kexec a
+/// kernel on its word.
+pub fn verify_handover(
+    dir: &Path,
+    version: &str,
+    keys: &[String],
+    running: &str,
+    floor: &HandoverFloor,
+) -> Result<Vec<u8>, String> {
     // the version goes into the ESP's `pending` and into log lines: a plain token only
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
     if version.is_empty() || version.len() > 64 || !version.chars().all(plain) || version == ".." {
@@ -152,6 +199,12 @@ pub fn verify_handover(dir: &Path, version: &str, keys: &[String]) -> Result<Vec
         let p = dir.join(name);
         safe_fs::read_regular(&p, cap).map_err(|e| format!("{}: {e}", p.display()))
     };
+    let permission = match safe_fs::read_regular_string(&dir.join(DOWNGRADE_FILE), 4096) {
+        Ok(p) => Some(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{DOWNGRADE_FILE}: {e}")),
+    };
+    azlin_proto::release::handover_allowed(version, running, floor, permission.as_deref(), keys)?;
     let sums = read("SHA256SUMS", 1 << 20)?;
     let sig = String::from_utf8(read("SHA256SUMS.sig", 4096)?)
         .map_err(|_| "SHA256SUMS.sig is not text".to_string())?;
@@ -180,10 +233,21 @@ pub fn verify_handover(dir: &Path, version: &str, keys: &[String]) -> Result<Vec
 pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
     // Read once, with a size cap. The bytes that are checked are the bytes that are staged and
     // loaded, whatever s3d does to its files afterwards.
-    let bytes = verify_handover(Path::new(NEXT_DIR), version, keys)?;
+    let esp = esp();
+    let floor = esp_floor(esp.as_deref());
+    if let HandoverFloor::Unreadable(why) = &floor {
+        initwarn!("upgrade: the release floor does not read ({why}): hand-overs need a release key's downgrade permission");
+    }
+    let bytes = verify_handover(
+        Path::new(NEXT_DIR),
+        version,
+        keys,
+        azlin_proto::version(),
+        &floor,
+    )?;
     let cur = current_slot();
     let next = other_slot(&cur);
-    if let Some(esp) = esp() {
+    if let Some(esp) = esp {
         let hold = ESP.hold().map_err(|e| format!("remount rw: {e}"))?;
         let slot_dir = esp.join(format!("slot-{next}"));
         let r = std::fs::create_dir_all(&slot_dir)
@@ -414,6 +478,9 @@ pub fn after_boot() {
                 match promote(&esp, &cur) {
                     Ok(()) => {
                         initlog!("upgrade: slot {cur} ({version}) promoted to the default");
+                        if let Err(e) = record_floor(&esp, &version) {
+                            initwarn!("upgrade: recording {version} as the release floor: {e}");
+                        }
                         super::status::set_upgrade(Some(format!("promoted:{version}")));
                         return;
                     }
@@ -564,25 +631,67 @@ mod tests {
         handover(d.path(), "v2.1.0", b"the kernel", &k);
         let keys = vec![public.clone()];
         assert_eq!(
-            verify_handover(d.path(), "v2.1.0", &keys).as_deref(),
+            verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open).as_deref(),
             Ok(&b"the kernel"[..])
         );
         // the kernel s3d leaves is not the one listed
         std::fs::write(d.path().join("kernel"), b"another kernel").unwrap();
-        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open).is_err());
         // signed for another version
         handover(d.path(), "v2.0.9", b"the kernel", &k);
-        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open).is_err());
         // a key the image does not trust
         let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
         handover(d.path(), "v2.1.0", b"the kernel", &other);
-        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open).is_err());
         // no trusted key at all
         handover(d.path(), "v2.1.0", b"the kernel", &k);
-        assert!(verify_handover(d.path(), "v2.1.0", &[]).is_err());
+        assert!(verify_handover(d.path(), "v2.1.0", &[], "v1", &HandoverFloor::Open).is_err());
         // a file name SHA256SUMS does not list
         std::fs::write(d.path().join("file"), "azlin-unlisted.kernel").unwrap();
-        assert!(verify_handover(d.path(), "v2.1.0", &keys).is_err());
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open).is_err());
+    }
+
+    /// s3d is the half that asks; init has the last word on which version runs. A validly signed
+    /// older release is refused against what runs and against the ESP floor, unless the release
+    /// key's permission for that version is handed over with it.
+    #[test]
+    fn init_refuses_a_validly_signed_older_release_without_a_downgrade_permission() {
+        let d = tempfile::tempdir().unwrap();
+        let (k, public) = key();
+        let keys = vec![public];
+        handover(d.path(), "v2.0.9", b"the old kernel", &k);
+        let open = HandoverFloor::Open;
+        let why = verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &open).unwrap_err();
+        assert!(why.contains("below"), "{why}");
+        let floor = HandoverFloor::At("v2.1.0".into());
+        assert!(verify_handover(d.path(), "v2.0.9", &keys, "v2.0.0", &floor).is_err());
+        std::fs::write(
+            d.path().join(DOWNGRADE_FILE),
+            azlin_proto::release::sign_downgrade(&k, "v2.0.9"),
+        )
+        .unwrap();
+        assert_eq!(
+            verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &floor).as_deref(),
+            Ok(&b"the old kernel"[..])
+        );
+        // a label the floor cannot order, even signed
+        handover(d.path(), "v-chaos-3", b"k", &k);
+        assert!(verify_handover(d.path(), "v-chaos-3", &keys, "v2.1.0", &open).is_err());
+    }
+
+    #[test]
+    fn the_esp_floor_is_open_only_when_no_file_was_ever_written() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(esp_floor(None), HandoverFloor::Open);
+        assert_eq!(esp_floor(Some(d.path())), HandoverFloor::Open);
+        std::fs::write(d.path().join(FLOOR_FILE), "v2.1\n").unwrap();
+        assert_eq!(esp_floor(Some(d.path())), HandoverFloor::At("v2.1".into()));
+        std::fs::write(d.path().join(FLOOR_FILE), "\u{0}garbage").unwrap();
+        assert!(matches!(
+            esp_floor(Some(d.path())),
+            HandoverFloor::Unreadable(_)
+        ));
     }
 
     #[test]
@@ -592,13 +701,13 @@ mod tests {
         let keys = vec![public];
         handover(d.path(), "v3", b"k", &k);
         std::fs::remove_file(d.path().join("SHA256SUMS.sig")).unwrap();
-        assert!(verify_handover(d.path(), "v3", &keys).is_err());
+        assert!(verify_handover(d.path(), "v3", &keys, "v1", &HandoverFloor::Open).is_err());
         handover(d.path(), "v3", b"k", &k);
         std::fs::remove_file(d.path().join("SHA256SUMS")).unwrap();
-        assert!(verify_handover(d.path(), "v3", &keys).is_err());
+        assert!(verify_handover(d.path(), "v3", &keys, "v1", &HandoverFloor::Open).is_err());
         for bad in ["v3\nslot b", "", "../v3", "v3 x"] {
             handover(d.path(), bad, b"k", &k);
-            assert!(verify_handover(d.path(), bad, &keys).is_err(), "{bad:?}");
+            assert!(verify_handover(d.path(), bad, &keys, "v1", &HandoverFloor::Open).is_err(), "{bad:?}");
         }
     }
 }

@@ -1,11 +1,15 @@
 //! The node's release floor: the highest release version it has run, kept in [`FILE`] on its first
 //! data disk. The node never downgrades by itself, so an upgrade to a signed version below the
-//! floor is refused. Otherwise anyone who can write to Turso could point `desired_release` at an
-//! older signed release with a known bug. The operator can allow one exact lower version through
-//! the admin port (`POST /admin/allow-downgrade`, `azctl rollback`); Turso can never grant that.
+//! floor is refused before anything is fetched. Otherwise anyone who can write to Turso could
+//! point `desired_release` at an older signed release with a known bug. The operator can allow one
+//! exact lower version through the admin port (`POST /admin/allow-downgrade`, `azctl rollback`)
+//! with a permission a release key signed; Turso can never grant that.
+//!
+//! This is s3d's early answer. init checks the same rule again before it stages a kernel, against
+//! its own floor in the ESP, which s3d cannot write (`azlin_proto::release::handover_allowed`).
 //!
 //! Only ordered versions count (`azlin_proto::release::version_key`). Test labels never move the
-//! floor and are never refused.
+//! floor.
 
 use std::path::Path;
 
@@ -24,28 +28,52 @@ pub struct Floor {
     /// A lower version the operator allowed once (`azctl rollback`). Used up when it runs.
     #[serde(default)]
     pub allow: Option<String>,
+    /// The downgrade permission a release key signed for [`Floor::allow`]. s3d hands it to init
+    /// with the kernel (`downgrade.sig`), which checks it again; without it init refuses.
+    #[serde(default)]
+    pub permission: Option<String>,
+    /// Set when the file exists and does not read: why. Such a floor refuses every upgrade and is
+    /// never saved over, so a deleted or corrupted file cannot quietly lift the floor. Not stored.
+    #[serde(skip)]
+    pub unreadable: Option<String>,
 }
 
 impl Floor {
-    /// The floor in `path`; none yet (or unreadable): no floor.
+    /// The floor in `path`. No file: no floor yet (the first start, legitimately open). A file
+    /// that does not read or parse: a floor that refuses everything ([`Floor::unreadable`]).
     pub fn load(path: &Path) -> Floor {
-        std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        let broken = |why: String| Floor {
+            unreadable: Some(format!("{}: {why}", path.display())),
+            ..Floor::default()
+        };
+        match std::fs::read(path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| broken(e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Floor::default(),
+            Err(e) => broken(e.to_string()),
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(why) = &self.unreadable {
+            return Err(std::io::Error::other(format!(
+                "the floor did not read ({why}), it is not saved over"
+            )));
+        }
         let body = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
         crate::util::safe_fs::write_atomic(path, &body)
     }
 
     /// The node runs `release`: the floor rises to it; an allowed downgrade that now runs becomes
-    /// the floor and the permission is used up. Whether anything changed.
+    /// the floor and the permission is used up. Whether anything changed. An unreadable floor does
+    /// not change.
     pub fn ran(&mut self, release: &str) -> bool {
+        if self.unreadable.is_some() {
+            return false;
+        }
         if self.allow.as_deref() == Some(release) {
             self.highest = Some(release.to_string());
             self.allow = None;
+            self.permission = None;
             return true;
         }
         if release::version_key(release).is_none() {
@@ -62,21 +90,37 @@ impl Floor {
     }
 
     /// Why an upgrade to `want` is refused: an ordered version below the floor that the operator
-    /// did not allow.
+    /// did not allow, or any version while the floor does not read.
     pub fn refuses(&self, want: &str) -> Option<String> {
+        if let Some(why) = &self.unreadable {
+            return Some(format!(
+                "the release floor does not read ({why}): no upgrade until an operator allows \
+                 one (`azctl rollback {want} --permission <file>` replaces the floor)"
+            ));
+        }
         let floor = self.highest.as_deref()?;
         if !release::is_downgrade(want, floor) || self.allow.as_deref() == Some(want) {
             return None;
         }
         Some(format!(
             "{want} is below {floor}, the highest release this node ran: a downgrade needs \
-             `azctl rollback {want}` (the admin port allows it), never Turso alone"
+             `azctl rollback {want} --permission <file>` (the admin port allows it), never Turso \
+             alone"
         ))
     }
 
-    /// The operator allows `version` once (it may be below the floor).
-    pub fn allow(&mut self, version: &str) {
+    /// The operator allows `version` once (it may be below the floor), with the release key's
+    /// signed `permission` for it.
+    pub fn allow(&mut self, version: &str, permission: &str) {
         self.allow = Some(version.to_string());
+        self.permission = Some(permission.to_string());
+    }
+
+    /// The permission to hand to init with a kernel for `version`, if the operator allowed it.
+    pub fn permission_for(&self, version: &str) -> Option<&str> {
+        (self.allow.as_deref() == Some(version))
+            .then_some(self.permission.as_deref())
+            .flatten()
     }
 }
 
@@ -123,7 +167,9 @@ mod tests {
         assert_eq!(f.refuses("v2"), None);
         assert_eq!(f.refuses("v3"), None);
         assert_eq!(f.refuses("v-chaos-9"), None, "labels are not ordered");
-        f.allow("v1");
+        f.allow("v1", "azlin-downgrade-v1 k v1 s");
+        assert_eq!(f.permission_for("v1"), Some("azlin-downgrade-v1 k v1 s"));
+        assert_eq!(f.permission_for("v1.5"), None);
         assert_eq!(f.refuses("v1"), None, "allowed");
         assert!(f.refuses("v1.5").is_some(), "only the allowed version");
         assert!(f.ran("v1"), "the rollback ran");

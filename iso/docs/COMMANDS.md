@@ -4972,7 +4972,8 @@ Commands:
   prepare  Commit `releases/<tag>/SHA256SUMS` of the local build and tag it
   sign     Sign the local build (`AZLIN_RELEASE_KEY` in CI; `--offline` from the secrets repo; `--dev`)
   publish  Upload the signed build to the releases bucket and R2, write the Turso release record
-  keygen   Print a new Ed25519 release key pair (base64); the private half goes to `gh secret set`
+  keygen           Print a new Ed25519 release key pair (base64); the private half goes to `gh secret set`
+  allow-downgrade  Sign a downgrade permission for one older release (`azctl rollback --permission <file>`): init stages a version below a node's floor only with it
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -5044,6 +5045,26 @@ Print a new Ed25519 release key pair (base64); the private half goes to `gh secr
 azctl release keygen [OPTIONS]
 
 Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl release allow-downgrade`
+
+Sign a downgrade permission for one older release (`azctl rollback --permission <file>`): init stages a version below a node's floor only with it
+
+```
+azctl release allow-downgrade [OPTIONS] --out <OUT> <VERSION>
+
+Arguments:
+  <VERSION>
+
+Options:
+      --out <OUT>  Where the permission is written
+      --offline
+      --dev
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -5149,6 +5170,7 @@ Arguments:
 
 Options:
       --block <BLOCK>  
+      --permission <PERMISSION>  The downgrade permission from `azctl release allow-downgrade` (needed when the version is below a node's floor)
       --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
       --dry-run        
       --yes            Answer yes to confirmations (scripted tests against a test account only)

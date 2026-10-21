@@ -1217,6 +1217,13 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the release floor: what runs now raises it
     let floor_path = dirs[0].join(release_floor::FILE);
     let mut floor = release_floor::Floor::load(&floor_path);
+    if let Some(why) = &floor.unreadable {
+        crate::event!(
+            log::Level::Error,
+            "upgrade",
+            "the release floor does not read ({why}): every upgrade is refused until an operator allows one"
+        );
+    }
     if floor.ran(&release) {
         if let Err(e) = floor.save(&floor_path) {
             log::warn!(target: "azlin::upgrade", "{}: {e}", floor_path.display());

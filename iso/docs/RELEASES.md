@@ -60,18 +60,27 @@ azctl rollout start v2 --block b1 --soak-secs 1200
 azctl rollout status                           # desired against running release, the halt flag, recent actions
 azctl rollout halt --reason "latency up"       # freezes every rollout (nodes honour the knob)
 azctl rollout resume
-azctl rollback v1                              # every node (of --block) back to v1 at once
+azctl release allow-downgrade v1 --out v1.downgrade   # with the release key, where releases are signed
+azctl rollback v1 --permission v1.downgrade    # every node (of --block) back to v1 at once
 ```
 
-**No downgrade without the admin port (F17).** The signature names its release (`azlin-sig-v2 <key
+**No downgrade without the release key (F17).** The signature names its release (`azlin-sig-v2 <key
 id> <version> <sig>` over `azlin-release-v2`, the version and `SHA256SUMS`), so a release row cannot
-pass old bytes off as a new version. Each node keeps the highest release it ran
-(`release-floor.json` on its first data disk) and refuses a lower ordered version - whoever can write
-`desired_release` in Turso cannot send it back to a release with a known bug. `azctl rollback`
-first allows the version on every node (`POST /admin/allow-downgrade`, the admin token), then sets
-`desired_release`; a node that did not get the permission stays where it is (the run says which).
-Release tags are ordered versions (`v1`, `v1.2`, `v1.2.3`); test labels (`v-chaos-...`) are not
-ordered and never count as a downgrade.
+pass old bytes off as a new version. Every release ever published stays validly signed, so the
+version is checked twice. s3d keeps the highest release it ran (`release-floor.json` on its first
+data disk) and refuses a lower ordered version before it fetches anything. init, which stages the
+kernel, decides again on its own: it refuses a version below what runs or below its own floor
+(`release-floor` in the ESP, which s3d cannot write, raised when a slot is promoted), and a version
+it cannot order. A floor file that exists and does not read refuses every hand-over and raises an
+error event; a missing one is the first boot.
+
+A downgrade needs a permission the release key signed for that exact version
+(`azlin-downgrade-v1 <key id> <version> <sig>`). `azctl rollback --permission` hands it to every node
+(`POST /admin/allow-downgrade`, the admin token), which checks it and passes it to init with the
+kernel (`/run/azlin/next/downgrade.sig`); then it sets `desired_release`. Whoever can write Turso,
+or s3d itself, cannot make one. Release tags are ordered versions (`v1`, `v1.2`, `v1.2.3`); a
+release build refuses anything else. Test labels (`v-chaos-...`) only roll out in dev builds'
+process mode, where no init stages a kernel.
 
 What a node does (`azinit s3d`, M7): on its next control poll it sees `desired_release`; it waits for the
 gate (every peer ready and not draining, no missing piece in the block, its own repair done, no halt),

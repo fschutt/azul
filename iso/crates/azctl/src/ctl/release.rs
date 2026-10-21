@@ -825,17 +825,41 @@ async fn known_release(ctl: &Ctl, version: &str) -> anyhow::Result<bool> {
         > 0)
 }
 
+/// `release allow-downgrade <version>`: a downgrade permission for `version`, signed with the
+/// release key and written to `out`. Nodes stage a release below their floor only with it, so it
+/// is made where releases are signed, never by Turso or by a node.
+pub fn allow_downgrade(
+    cfg: &CtlConfig,
+    env: &str,
+    version: &str,
+    out: &Path,
+    offline: bool,
+    dev: bool,
+) -> anyhow::Result<String> {
+    ordered_tag(version)?;
+    let key = signing_key(cfg, env, offline, dev)?;
+    let permission = release::sign_downgrade(&key, version);
+    let kid = release::verify_downgrade(&trusted_pubkeys(), version, &permission).map_err(|e| {
+        anyhow::anyhow!("the permission does not verify against the compiled-in keys ({e})")
+    })?;
+    std::fs::write(out, &permission)?;
+    Ok(kid)
+}
+
 /// `rollback <version>`: every node (of one block) gets `desired_release = version` at once; a node that
 /// already runs it does nothing. The halt flag stays as it is: a rollback is the way out of a halt.
+/// A version below a node's floor needs `permission` (`release allow-downgrade`), which the
+/// node's admin port takes and its init checks again.
 pub async fn rollback(
     ops: &super::ops::Ops,
     version: &str,
     block: Option<&str>,
+    permission: Option<&str>,
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
     let ctl = &ops.ctl;
-    // nodes refuse a version below the highest they ran unless the admin port allowed it (F17)
+    // nodes refuse a version below the highest they ran unless a release key allowed it (F17)
     let ordered = release::version_key(version).is_some();
     if !known_release(ctl, version).await? {
         return Err(out::err(
@@ -868,8 +892,14 @@ pub async fn rollback(
         format!("Roll {} node(s) back to {version} at once", targets.len()),
     );
     a.destructive = true;
+    if ordered && permission.is_none() {
+        a.warnings.push(format!(
+            "no --permission: a node whose floor is above {version} refuses it (azctl release \
+             allow-downgrade {version} --out <file>)"
+        ));
+    }
     for n in &targets {
-        if ordered {
+        if ordered && permission.is_some() {
             a.steps.push(format!(
                 "{}/{}: POST /admin/allow-downgrade {version} (the admin token)",
                 block_of(n),
@@ -905,9 +935,9 @@ pub async fn rollback(
         )?,
         "cancelled"
     );
-    if ordered {
+    if let (true, Some(permission)) = (ordered, permission) {
         for n in &targets {
-            let body = json!({ "version": version });
+            let body = json!({ "version": version, "permission": permission });
             match super::sites::admin_post(ops, n, "/admin/allow-downgrade", body).await {
                 Ok(_) => say!("{}: allows {version}", n.name),
                 Err(e) => a.warnings.push(format!(

@@ -255,7 +255,8 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
     reply(status, body, "application/json")
 }
 
-/// `POST /admin/allow-downgrade {"version": "v1"}` (`azctl rollback`): the node may go to this one
+/// `POST /admin/allow-downgrade {"version": "v1", "permission": "azlin-downgrade-v1 ..."}`
+/// (`azctl rollback --permission`): the node may go to this one
 /// version below its release floor. The permission is kept on its first data disk until the node
 /// runs that version.
 fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
@@ -272,8 +273,31 @@ fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
         let why = "version: an ordered release version (v1, v1.2, v1.2.3)";
         return Err(AdminError::BadRequest(why.into()));
     }
+    // init stages a kernel below its floor only with this permission, so it is checked here too
+    // and the operator hears at once when it is not one the image trusts.
+    let permission = v
+        .get("permission")
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let keys = super::upgrade::trusted_release_keys(&node.cfg.dev.release_pubkeys);
+    if let Err(e) = azlin_proto::release::verify_downgrade(&keys, &version, &permission) {
+        let why = format!(
+            "permission: a downgrade permission a trusted release key signed for {version} \
+             (`azctl release allow-downgrade {version}`): {e}"
+        );
+        return Err(AdminError::BadRequest(why));
+    }
     let mut floor = node.floor.lock().unwrap_or_else(|p| p.into_inner());
-    floor.allow(&version);
+    if let Some(why) = floor.unreadable.take() {
+        // The operator's signed permission replaces a floor file that did not read: from here on
+        // it holds what runs and this permission.
+        log::warn!(target: "azlin::upgrade", "the operator replaces the unreadable release floor ({why})");
+        *floor = super::release_floor::Floor::default();
+        floor.ran(&node.release);
+    }
+    floor.allow(&version, &permission);
     floor
         .save(&node.floor_path)
         .map_err(|e| AdminError::CannotPersist(e.to_string()))?;

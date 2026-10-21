@@ -38,6 +38,8 @@ use super::Node;
 use crate::util::now;
 
 pub const NEXT_DIR: &str = "/run/azlin/next";
+/// The downgrade permission in [`NEXT_DIR`], when the operator allowed this version below the floor.
+pub const DOWNGRADE_FILE: &str = "downgrade.sig";
 
 /// A release that passed its checks, ready to hand over.
 pub struct Plan {
@@ -377,8 +379,8 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     let kernel = PathBuf::from(NEXT_DIR).join("kernel");
     std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &kernel).map_err(|e| e.to_string())?;
-    // init checks the hand-over again before it kexecs: the signed list, its signature, and which
-    // file of it the kernel is.
+    // init checks the hand-over again before it kexecs: the signed list, its signature, which
+    // file of it the kernel is, and (for an allowed downgrade) the release key's permission.
     for (name, bytes) in [
         ("SHA256SUMS", sums.as_slice()),
         ("SHA256SUMS.sig", first.sig.as_bytes()),
@@ -386,6 +388,22 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     ] {
         std::fs::write(PathBuf::from(NEXT_DIR).join(name), bytes)
             .map_err(|e| format!("{NEXT_DIR}/{name}: {e}"))?;
+    }
+    let permission = node
+        .floor
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .permission_for(version)
+        .map(String::from);
+    let downgrade = PathBuf::from(NEXT_DIR).join(DOWNGRADE_FILE);
+    match permission {
+        Some(p) => std::fs::write(&downgrade, p)
+            .map_err(|e| format!("{}: {e}", downgrade.display()))?,
+        None => match std::fs::remove_file(&downgrade) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", downgrade.display())),
+        },
     }
     Ok(Plan {
         version: version.to_string(),
@@ -479,12 +497,20 @@ pub async fn run(node: Arc<Node>) {
         if failed_at.get(&want).is_some_and(|t| now() - t < backoff) {
             continue;
         }
-        // Never below the highest release this node ran, unless the operator allowed it.
-        let refused = node
-            .floor
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .refuses(&want);
+        // Never below the highest release this node ran, unless the operator allowed it, and never
+        // a version the floor cannot order (a dev build's test labels excepted: the chaos suite
+        // rolls them out in process mode, where no init stages anything).
+        let refused = if release::version_key(&want).is_none() && !super::dev_build() {
+            Some(format!(
+                "{want} is not an ordered release version (v1, v1.2, v1.2.3): the floor could not \
+                 hold it"
+            ))
+        } else {
+            node.floor
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .refuses(&want)
+        };
         if let Some(why) = refused {
             let repeat = last_wait
                 .as_ref()

@@ -441,6 +441,10 @@ pub enum Cmd {
         block: Option<String>,
         #[arg(long)]
         dry_run: bool,
+        /// The downgrade permission from `azctl release allow-downgrade` (needed when the
+        /// version is below a node's floor).
+        #[arg(long)]
+        permission: Option<std::path::PathBuf>,
     },
     /// What happened to one drive: lockdowns, restores, members, revocations, events (§18.6, §18.7).
     Incident {
@@ -898,6 +902,18 @@ pub enum ReleaseCmd {
     },
     /// Print a new Ed25519 release key pair (base64); the private half goes to `gh secret set`.
     Keygen,
+    /// Sign a downgrade permission for one older release (`azctl rollback --permission <file>`):
+    /// init stages a version below a node's floor only with it.
+    AllowDowngrade {
+        version: String,
+        /// Where the permission is written.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long)]
+        offline: bool,
+        #[arg(long)]
+        dev: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4849,6 +4865,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )
                     .await?;
                 }
+                ReleaseCmd::AllowDowngrade {
+                    version,
+                    out: file,
+                    offline,
+                    dev,
+                } => {
+                    let kid = release::allow_downgrade(&cfg, &e, &version, &file, offline, dev)?;
+                    let a = done(
+                        "release allow-downgrade",
+                        format!("{version}: permission signed with key {kid}, in {}", file.display()),
+                        json!({ "version": version, "key_id": kid, "file": file }),
+                    );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
                 ReleaseCmd::Keygen => {
                     no_secret_documents("release keygen")?;
                     let mut seed = [0u8; 32];
@@ -4916,11 +4946,26 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             version,
             block,
             dry_run,
+            permission,
         } => {
             let e = env_of(&cfg, &env);
             live_guard_unless(dry_run, &e, yes)?;
             let ops = ops::Ops::new(cfg.clone(), e.clone())?;
-            let a = release::rollback(&ops, &version, block.as_deref(), dry_run, yes).await?;
+            let permission = match permission {
+                Some(p) => Some(std::fs::read_to_string(&p).map_err(|err| {
+                    anyhow::anyhow!("{}: {err}", p.display())
+                })?),
+                None => None,
+            };
+            let a = release::rollback(
+                &ops,
+                &version,
+                block.as_deref(),
+                permission.as_deref(),
+                dry_run,
+                yes,
+            )
+            .await?;
             out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
         }
         Cmd::Incident { cmd } => {
