@@ -293,8 +293,8 @@ create table if not exists drive_pool (        -- D37: drives made ahead of any 
 create table if not exists signup_handoff (    -- CLAIM CONTRACT v1: the signup sealed to the claim key, nothing else
   checkout_id text primary key, sealed text not null,
   day integer not null);                                   -- unix seconds / 86400 (retention only: 30 days)
-create table if not exists period_tokens (     -- redeemed blind tokens (D37): the nonce hash and the tier, nothing else
-  nonce_hash text primary key, tier text not null);
+create table if not exists period_tokens (     -- redeemed blind tokens (D37): the nonce hash, the tier and the drive that redeemed it (a retry gets its answer again); no time
+  nonce_hash text primary key, tier text not null, drive text);
 create table if not exists issuer_keys (       -- one blind-RSA issuer key per tier and year (public half here)
   tier text not null, year integer not null, pubkey_pem text not null, primary key (tier, year));
 -- Prices: frozen ladders of fixed tiers, signed by the operator's map key (azlin_proto::prices).

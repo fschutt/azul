@@ -343,11 +343,14 @@ pub fn token_message(tier: &str, year: i64, nonce_hex: &str) -> Vec<u8> {
 }
 
 /// `POST /v1/drives/{id}/redeem {"tier", "year", "nonce", "signature", "randomizer"?}`: extends the period
-/// by one month. Only the nonce hash is stored, with the tier.
+/// by one month. Only the nonce hash is stored, with the tier and the drive; the same token again from
+/// that drive answers 200 again, from any other 409 `token_used`. A banned drive is refused first.
 pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let drive = drives::load_drive(svc, id).await?;
     let (_, member) = drives::authenticate_read(svc, id, req, now).await?;
     drives::not_pending(&drive, &member)?;
+    // a banned drive cannot use the month, so it does not spend the token on it
+    crate::ban::not_banned(&drive)?;
     let body = req.json();
     let tier = body
         .get("tier")
@@ -422,33 +425,59 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     pk.verify(&Signature(sig), randomizer, &msg)
         .map_err(|_| Response::error(400, "bad_token", "the token signature does not verify"))?;
     let nonce_hash = blake3::hash(&msg).to_hex().to_string();
-    let n = svc
-        .db
-        .execute(
-            "insert or ignore into period_tokens(nonce_hash, tier) values(?, ?)",
-            args![nonce_hash, tier.clone()],
-        )
-        .await
-        .map_err(db_err)?;
-    if n == 0 {
-        return Err(Response::error(
-            409,
-            "token_used",
-            "this token was already redeemed",
-        ));
-    }
-    // from a day's start (D37): a lapsed drive's new period says nothing finer than the day
+    // The spend and the month are one transaction: a failure in between keeps the token. The
+    // month is added by the database to the row as it stands, so two tokens redeemed at once are
+    // two months. From a day's start (D37): a lapsed drive's new period says nothing finer.
     let tomorrow = azlin_proto::time::day_start(now) + 86_400;
-    let base = drive.period_until.unwrap_or(0).max(tomorrow);
-    let until = base + 30 * 86_400;
-    svc.db
-        .execute(
-            "update drives set period_until = ?, status = 'active' where id = ?",
-            args![until, id],
-        )
-        .await
-        .map_err(db_err)?;
-    // paid: writable again, unless a recovery-key lockdown pending freezes it (D42)
+    let stmts = [
+        Stmt::new(
+            "insert into period_tokens(nonce_hash, tier, drive) values(?, ?, ?)",
+            args![nonce_hash.clone(), tier.clone(), id],
+        ),
+        Stmt::new(
+            "update drives set period_until = max(coalesce(period_until, 0), ?) + 2592000, \
+             status = 'active' where id = ?",
+            args![tomorrow, id],
+        ),
+        Stmt::new("select period_until from drives where id = ?", args![id]),
+    ];
+    let until = match svc.db.transaction(&stmts).await {
+        Ok(rows) => rows
+            .get(2)
+            .and_then(|r| r.first())
+            .and_then(|r| r.opt_i64("period_until")),
+        Err(e) => {
+            // Rolled back. A nonce row now means the token was spent before this request: by
+            // this drive, the answer it got then (a lost answer retried); by another, refused.
+            let earlier = svc
+                .db
+                .query(
+                    "select drive from period_tokens where nonce_hash = ?",
+                    args![nonce_hash],
+                )
+                .await
+                .map_err(db_err)?;
+            let Some(row) = earlier.first() else {
+                return Err(db_err(e));
+            };
+            if row.str("drive") != id {
+                return Err(Response::error(
+                    409,
+                    "token_used",
+                    "this token was already redeemed",
+                ));
+            }
+            svc.db
+                .query("select period_until from drives where id = ?", args![id])
+                .await
+                .map_err(db_err)?
+                .first()
+                .and_then(|r| r.opt_i64("period_until"))
+        }
+    };
+    let until = until.ok_or_else(|| Response::error(500, "internal", "the drive's period"))?;
+    // paid: writable again, unless a recovery-key lockdown pending freezes it (D42). A retry runs
+    // this again, so a failure here heals with it.
     let frozen = drive.lockdown_pending_until.is_some();
     drives::change_bucket(svc, &drive.bucket, |b| b.read_only = frozen).await?;
     Ok(Response::json(

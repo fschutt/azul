@@ -143,17 +143,16 @@ fn a_banned_drive_spends_no_token() {
     assert!(!spent(&committed) && !extended(&committed));
 }
 
-/// A lost answer is retried with the same token: the drive that redeemed it gets the same 200
-/// (nothing added twice); any other drive is refused.
+/// A lost answer is retried with the same token: the drive that redeemed it gets the same 200,
+/// naming the period as it stands (no time is kept per token), and nothing is added twice; any
+/// other drive is refused.
 #[test]
 fn the_same_token_again_from_the_same_drive_answers_the_same_200() {
     let until = T + 45 * 86_400;
-    let earlier = |drive: &str| -> Row {
-        vec![("drive", json!(drive)), ("period_until", json!(until))]
-    };
+    let earlier = |drive: &str| -> Row { vec![("drive", json!(drive))] };
     let body = token();
     // the nonce is already spent: the insert meets its primary key
-    let mut a = answers(T);
+    let mut a = answers(until);
     a.insert(0, ("from period_tokens where nonce_hash", vec![earlier("d_x")]));
     let (svc, _, _, committed) = scripted_failing(a, vec!["into period_tokens"]);
     let r = ready(svc.handle(redeem(&body), T));
