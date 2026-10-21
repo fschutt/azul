@@ -387,6 +387,7 @@ pub fn facts_from(
                 fill: r.bool("fill"),
                 closed: r.i64("closed"),
             }),
+            ct_unknown: 0,
         },
     }
 }

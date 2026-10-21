@@ -1069,6 +1069,9 @@ pub struct ServiceFacts {
     pub canary_failed_at: Option<i64>,
     /// The token server's capacity status (`capacity_status`); none before it wrote one.
     pub capacity: Option<CapacityFacts>,
+    /// Unexpired certificates for our names in the CT logs that we did not issue (`ct_certs`
+    /// with `known = 0`).
+    pub ct_unknown: i64,
 }
 
 /// What the token server's capacity status says (its tick writes it every 5 minutes).
