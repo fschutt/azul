@@ -676,8 +676,8 @@ fn the_logs_of_the_local_environment_come_per_process() {
 
 #[test]
 fn a_stopped_environment_tells_the_operator_where_to_start_it_without_a_shell_command() {
-    let hint = hint("no_environment");
-    assert!(hint.contains("Start"), "{hint}");
+    let words = hint("no_environment");
+    assert!(words.contains("Start"), "{words}");
     for kind in ["usage", "needs_confirmation", "no_environment", "not_configured", "denied"] {
         assert!(!hint_has_command(kind), "{kind}: {}", hint(kind));
     }

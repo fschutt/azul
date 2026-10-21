@@ -78,6 +78,6 @@ fn an_amount_is_euro_and_cents() {
     assert_eq!(eur(499), "EUR 4.99");
     assert_eq!(eur(0), "EUR 0.00");
     assert_eq!(eur(1_299), "EUR 12.99");
-    assert_eq!(eur(123_456), "EUR 1234.56");
+    assert_eq!(eur(123_456), "EUR 1,234.56", "grouped as the language groups");
     assert_eq!(eur(-50), "-EUR 0.50", "a refund the other way");
 }
