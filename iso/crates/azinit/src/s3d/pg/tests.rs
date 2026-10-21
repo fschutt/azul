@@ -986,3 +986,29 @@ async fn a_pass_that_settles_reports_the_epoch_it_settled_under() {
     assert!(s.engine.health().settled);
     assert_eq!(s.engine.health().settled_epoch, Some(s.map.epoch));
 }
+
+/// Building the view places every group of the map, CPU work of up to seconds: done on a
+/// runtime worker it held up every request that worker serves (the node's `/health` answered
+/// 3 s late each pass, and the load balancer took the only node out).
+#[tokio::test(flavor = "current_thread")]
+async fn building_the_view_leaves_the_runtime_free_for_other_requests() {
+    let s = Stage0::new();
+    let ticks = Arc::new(AtomicU64::new(0));
+    let counter = ticks.clone();
+    let ticker = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    tokio::task::yield_now().await;
+    let before = ticks.load(Ordering::SeqCst);
+    let view = super::view_of(s.map.clone(), 1, Vec::new(), 0, Vec::new(), BTreeSet::new()).await;
+    let during = ticks.load(Ordering::SeqCst) - before;
+    ticker.abort();
+    assert!(!view.homes.is_empty());
+    assert!(
+        during > 0,
+        "the runtime ran nothing else while the view was built"
+    );
+}

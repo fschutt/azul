@@ -496,7 +496,7 @@ impl PgEngine {
         let me = members.me;
         let entries: Vec<(Subject, Liveness)> = self.overlay.entries(&map, me, &members.store, now);
         let earlier = self.maps_for(map.clone());
-        let view = View::build(map, me, &entries, now, &earlier, &self.drain_advised());
+        let view = view_of(map, me, entries.clone(), now, earlier, self.drain_advised()).await;
         let acting = view.acting_pgs();
         let (mut groups, survey_errors) = survey(members, &view, &acting).await;
         let counted = self.count_short(members, &view, now, &mut groups).await;
@@ -707,14 +707,7 @@ impl PgEngine {
             .unwrap_or_else(|p| p.into_inner())
             .1
             .clone();
-        let view = View::build(
-            map,
-            members.me,
-            &entries,
-            now,
-            &earlier,
-            &self.drain_advised(),
-        );
+        let view = view_of(map, members.me, entries, now, earlier, self.drain_advised()).await;
         check::check(members, &view, catalog, req).await
     }
 
@@ -791,6 +784,19 @@ pub fn by_priority(tasks: &[Task]) -> Vec<Vec<u32>> {
 /// This server's id in the map: its node id.
 pub fn my_server(node: &Node) -> Option<ServerId> {
     u32::try_from(node.node_id).ok()
+}
+
+/// [`View::build`] for the async code. Placing every group of a map, and of the epochs before
+/// it, is CPU work of up to seconds (a big map, a debug build).
+pub(crate) async fn view_of(
+    map: Arc<ClusterMap>,
+    me: ServerId,
+    entries: Vec<(Subject, Liveness)>,
+    now: i64,
+    earlier: Vec<Arc<ClusterMap>>,
+    draining: BTreeSet<DiskId>,
+) -> View {
+    View::build(map, me, &entries, now, &earlier, &draining)
 }
 
 /// The engine's loop on a node: a pass every 30 seconds, every 5 while work is left, at once
