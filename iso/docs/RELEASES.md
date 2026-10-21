@@ -9,6 +9,10 @@ No release has been cut yet (there is no `iso/releases/` yet). azul-apps runs no
 (`iso-release.yml`) is written but unused; the local path without GitHub (`--offline`, below) is the one to
 take today. Upgrades are proven in process mode only; the real kexec has not run.
 
+Decided on 2026-10-21, not built yet: the images go into Turso and nodes pull them from there, with R2 as the
+mirror ([DECISIONS-2026-10-21.md](../../planning/research/DECISIONS-2026-10-21.md)). Until that is built,
+`release publish` uploads to the `azlin-releases` bucket and R2 as described below.
+
 ## One-time setup
 
 | What | Where | How |
