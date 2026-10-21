@@ -1,0 +1,173 @@
+//! Redeeming a period token: the spend and the month it buys are one change, the month is
+//! counted by the database from the row as it stands, a banned drive spends nothing, and the
+//! same token presented again by the same drive gets the same answer.
+
+use super::*;
+use serde_json::{json, Value as J};
+
+use crate::drives::pending_tests::{body_of, call, rows, T};
+use crate::tests::{ready, scripted_failing, Row};
+
+/// One issuer key for every test here: generating an RSA key is slow.
+fn issuer() -> &'static Issuer {
+    static ISSUER: std::sync::OnceLock<Issuer> = std::sync::OnceLock::new();
+    ISSUER.get_or_init(|| Issuer::generate().expect("an issuer key"))
+}
+
+/// A valid 100GB/2026 token, as AzDrive presents it: the redeem body.
+fn token() -> J {
+    let pem = issuer().public_pem().unwrap();
+    let (tok, blinded) = client_blind(&pem, "100GB", 2026).unwrap();
+    let raw = azlin_proto::b64_decode(&blinded).unwrap();
+    let blind_sig = issuer().sk.blind_sign(&raw).unwrap();
+    let (sig, randomizer) =
+        client_finalize(&pem, "100GB", 2026, &tok, &azlin_proto::b64(&blind_sig)).unwrap();
+    json!({"tier": "100GB", "year": 2026, "nonce": tok.nonce_hex, "signature": sig, "randomizer": randomizer})
+}
+
+/// Drive `d_x` with its owner's family, the issuer's public key, and the new period end.
+fn answers(until: i64) -> Vec<(&'static str, Vec<Row>)> {
+    let mut a = rows("m_owner", false);
+    let pem = issuer().public_pem().unwrap();
+    a.push(("from issuer_keys where", vec![vec![("pubkey_pem", json!(pem))]]));
+    a.push((
+        "select period_until from drives where id",
+        vec![vec![("period_until", json!(until))]],
+    ));
+    a
+}
+
+fn redeem(body: &J) -> Request {
+    call("POST", "/v1/drives/d_x/redeem", &body.to_string())
+}
+
+fn spent(committed: &std::sync::Mutex<Vec<String>>) -> bool {
+    committed
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|q| q.contains("into period_tokens"))
+}
+
+fn extended(committed: &std::sync::Mutex<Vec<String>>) -> bool {
+    committed
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|q| q.starts_with("update drives set period_until"))
+}
+
+#[test]
+fn a_redeemed_token_extends_the_period_and_is_spent_in_the_same_change() {
+    let until = T + 61 * 86_400;
+    let (svc, _, _, committed) = scripted_failing(answers(until), vec![]);
+    let r = ready(svc.handle(redeem(&token()), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        body_of(&r)["period_until"],
+        json!(azlin_proto::time::rfc3339(until))
+    );
+    assert!(spent(&committed) && extended(&committed));
+}
+
+/// The customer's retry presents the same token: a failure after the spend must not leave it
+/// spent with no month granted.
+#[test]
+fn a_failure_while_the_month_is_granted_leaves_the_token_unspent() {
+    let (svc, _, _, committed) =
+        scripted_failing(answers(T), vec!["update drives set period_until"]);
+    let r = ready(svc.handle(redeem(&token()), T));
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    assert!(!spent(&committed), "{:#?}", committed.lock().unwrap());
+    assert!(!extended(&committed));
+}
+
+/// Two tokens redeemed at once both count: the new end is computed by the database from the
+/// row as it is when the statement runs, never written as a value read before.
+#[test]
+fn the_month_is_added_by_the_database_not_written_as_a_value_read_earlier() {
+    let (svc, _, sent, _) = scripted_failing(answers(T), vec![]);
+    let r = ready(svc.handle(redeem(&token()), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let sent = sent.lock().unwrap();
+    let update = sent
+        .iter()
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .is_some_and(|q| q.starts_with("update drives set period_until"))
+        })
+        .expect("the extension");
+    let sql = update["sql"].as_str().unwrap();
+    assert!(
+        sql.contains("period_until = max(coalesce(period_until, 0), ?) + 2592000"),
+        "{sql}"
+    );
+    let tomorrow = azlin_proto::time::day_start(T) + 86_400;
+    assert_eq!(update["args"][0]["value"], json!(tomorrow.to_string()));
+}
+
+#[test]
+fn a_banned_drive_spends_no_token() {
+    let mut a = answers(T);
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let reason = "reported";
+    let ban_until = T + 86_400;
+    let mac = azlin_proto::rowsig::row_mac(
+        &master,
+        &azlin_proto::rowsig::ban_msg("d_x", reason, ban_until),
+    );
+    a.insert(
+        0,
+        (
+            "from drives d",
+            vec![vec![
+                ("id", json!("d_x")),
+                ("bucket", json!("d-x")),
+                ("block_id", json!(1)),
+                ("tier", json!("100GB")),
+                ("quota_bytes", json!(1)),
+                ("status", json!("active")),
+                ("period_until", json!(T + 30 * 86_400)),
+                ("lockdown_pending_until", json!(null)),
+                ("ban_reason", json!(reason)),
+                ("ban_until", json!(ban_until)),
+                ("ban_mac", json!(mac)),
+            ]],
+        ),
+    );
+    let (svc, _, _, committed) = scripted_failing(a, vec![]);
+    let r = ready(svc.handle(redeem(&token()), T));
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "drive_banned");
+    assert!(!spent(&committed) && !extended(&committed));
+}
+
+/// A lost answer is retried with the same token: the drive that redeemed it gets the same 200
+/// (nothing added twice); any other drive is refused.
+#[test]
+fn the_same_token_again_from_the_same_drive_answers_the_same_200() {
+    let until = T + 45 * 86_400;
+    let earlier = |drive: &str| -> Row {
+        vec![("drive", json!(drive)), ("period_until", json!(until))]
+    };
+    let body = token();
+    // the nonce is already spent: the insert meets its primary key
+    let mut a = answers(T);
+    a.insert(0, ("from period_tokens where nonce_hash", vec![earlier("d_x")]));
+    let (svc, _, _, committed) = scripted_failing(a, vec!["into period_tokens"]);
+    let r = ready(svc.handle(redeem(&body), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        body_of(&r)["period_until"],
+        json!(azlin_proto::time::rfc3339(until))
+    );
+    assert!(!extended(&committed), "the month is not added twice");
+
+    let mut a = answers(T);
+    a.insert(0, ("from period_tokens where nonce_hash", vec![earlier("d_other")]));
+    let (svc, _, _, _) = scripted_failing(a, vec!["into period_tokens"]);
+    let r = ready(svc.handle(redeem(&body), T));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "token_used");
+}

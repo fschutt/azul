@@ -499,6 +499,10 @@ pub fn client_finalize(
 }
 
 #[cfg(test)]
+#[path = "tests/redeem_tests.rs"]
+mod redeem_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::{post, ready, scripted, Row};
