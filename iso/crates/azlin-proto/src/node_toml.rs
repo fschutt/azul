@@ -237,6 +237,10 @@ pub struct Iroh {
     /// n0's, none otherwise.
     #[serde(default)]
     pub relays: Vec<String>,
+    /// The roots (PEM) the relays' and the DNS servers' TLS certificates must chain to, replacing
+    /// the compiled-in Let's Encrypt roots (a block's own relay under its own CA). Empty: those.
+    #[serde(default)]
+    pub relay_roots: Vec<String>,
     /// `n0` (the default) or `none`: no publishing to or resolving from n0's DNS.
     #[serde(default)]
     pub address_lookup: Option<String>,
@@ -448,6 +452,7 @@ mod tests {
                 relays: vec!["http://10.0.2.2:3340".into()],
                 address_lookup: Some("none".into()),
                 port: Some(0),
+                relay_roots: vec![],
             },
             tls: Tls::default(),
             firewall: Firewall::default(),

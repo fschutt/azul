@@ -30,6 +30,15 @@ const CONTROL_PLANE_PEMS: [&str; 5] = [
     include_str!("../../roots/SFSRootCAG2.pem"),
 ];
 
+/// Let's Encrypt's roots of both generations, for iroh's relays and n0's DNS: the Gen Y roots
+/// (YE, YR) anchor the newer chains, X1 and X2 the cross-signed ones served today.
+const RELAY_PEMS: [&str; 4] = [
+    include_str!("../../roots/ISRGRootX1.pem"),
+    include_str!("../../roots/ISRGRootX2.pem"),
+    include_str!("../../roots/ISRGRootYE.pem"),
+    include_str!("../../roots/ISRGRootYR.pem"),
+];
+
 /// Let's Encrypt's roots, for the ACME API (production and staging serve under them).
 const ACME_PEMS: [&str; 2] = [
     include_str!("../../roots/ISRGRootX1.pem"),
@@ -68,9 +77,21 @@ impl TrustPolicy {
     }
 
     /// The iroh relays' and n0's DNS (pkarr) servers'.
+    /// node.toml `[iroh] relay_roots` replaces them for a block that runs its own relay.
     pub fn relays(override_pems: &[String]) -> Result<TrustPolicy, String> {
-        let _ = override_pems;
-        Ok(TrustPolicy::WebPki)
+        if override_pems.is_empty() {
+            return certs_of(&RELAY_PEMS).map(TrustPolicy::Pinned);
+        }
+        let pems: Vec<&str> = override_pems.iter().map(String::as_str).collect();
+        certs_of(&pems).map(TrustPolicy::Pinned)
+    }
+
+    /// The certificates a pinned or extended policy names (none for the public set).
+    pub fn certs(&self) -> &[CertificateDer<'static>] {
+        match self {
+            TrustPolicy::WebPki => &[],
+            TrustPolicy::Pinned(c) | TrustPolicy::WebPkiPlus(c) => c,
+        }
     }
 }
 
@@ -262,6 +283,27 @@ mod tests {
             TrustPolicy::relays(std::slice::from_ref(&own.pem)).unwrap(),
             TrustPolicy::Pinned(vec![own.der.clone()])
         );
+    }
+
+    /// What iroh is handed for its relays verifies against exactly the pinned roots: a relay
+    /// certificate under another CA is refused.
+    #[cfg(feature = "iroh")]
+    #[test]
+    fn a_relay_certificate_under_another_ca_is_refused() {
+        use rustls::pki_types::{ServerName, UnixTime};
+        let (pinned, other) = (ca("our relay ca"), ca("another trusted root"));
+        let leaf = |c: &Ca| {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let p = rcgen::CertificateParams::new(vec!["relay.example".to_string()]).unwrap();
+            p.signed_by(&key, &c.issuer).unwrap().der().clone()
+        };
+        let cfg = crate::s3d::relay_ca_config(&TrustPolicy::Pinned(vec![pinned.der.clone()]));
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let v = cfg.server_cert_verifier(provider).unwrap();
+        let name = ServerName::try_from("relay.example").unwrap();
+        let now = UnixTime::now();
+        assert!(v.verify_server_cert(&leaf(&pinned), &[], &name, &[], now).is_ok());
+        assert!(v.verify_server_cert(&leaf(&other), &[], &name, &[], now).is_err());
     }
 
     /// A server whose certificate chains to a root outside the pinned set is refused, even when

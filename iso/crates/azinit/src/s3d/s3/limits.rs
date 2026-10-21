@@ -15,24 +15,33 @@ pub const MAX_CONNECTIONS_PER_ADDR: usize = 256;
 /// Requests in flight per access key (AzDrive runs 4-8 transfers at once).
 pub const MAX_REQUESTS_PER_KEY: usize = 64;
 
-/// Open connections, counted per client address.
+/// Who one S3 connection counts against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Peer {
+    /// A TCP client: its address, an IPv6 one by its /64 ([`client_of`]).
+    Addr(IpAddr),
+    /// An S3-over-iroh client: its endpoint id, the public key the QUIC handshake proved.
+    Endpoint([u8; 32]),
+}
+
+/// Open connections, counted per client, TCP and iroh alike.
 pub struct ConnLimits {
     /// The most open connections of the node.
     total: usize,
-    /// The most open connections of one client ([`client_of`]).
+    /// The most open connections of one client ([`Peer`]).
     per_addr: usize,
     /// Open connections now. Changed only under the `by_addr` lock, so it never passes `total`.
     open: AtomicUsize,
     /// Open connections per client. A client with none has no entry, so the map stays small.
-    by_addr: Mutex<BTreeMap<IpAddr, usize>>,
+    by_addr: Mutex<BTreeMap<Peer, usize>>,
 }
 
 /// One open connection; dropping it closes the count.
 pub struct ConnSlot<'a> {
     /// The limits the slot gives itself back to.
     limits: &'a ConnLimits,
-    /// The client it counts against ([`client_of`]).
-    addr: IpAddr,
+    /// The client it counts against.
+    addr: Peer,
 }
 
 impl ConnLimits {
@@ -47,7 +56,16 @@ impl ConnLimits {
 
     /// A slot for a connection from `addr`, unless the node or that client is at its cap.
     pub fn try_open(&self, addr: IpAddr) -> Option<ConnSlot<'_>> {
-        let addr = client_of(addr);
+        self.try_open_as(Peer::Addr(client_of(addr)))
+    }
+
+    /// A slot for an S3-over-iroh connection from the endpoint `id` (its authenticated public
+    /// key), counted with the TCP ones.
+    pub fn try_open_peer(&self, id: [u8; 32]) -> Option<ConnSlot<'_>> {
+        self.try_open_as(Peer::Endpoint(id))
+    }
+
+    fn try_open_as(&self, addr: Peer) -> Option<ConnSlot<'_>> {
         let mut by = self.by_addr.lock().unwrap_or_else(|p| p.into_inner());
         // both counts change under the lock, so the node's total cannot overshoot
         if self.open.load(Ordering::Relaxed) >= self.total {
@@ -60,13 +78,6 @@ impl ConnLimits {
         *n += 1;
         self.open.fetch_add(1, Ordering::Relaxed);
         Some(ConnSlot { limits: self, addr })
-    }
-
-    /// A slot for an S3-over-iroh connection from the endpoint `id` (its authenticated public
-    /// key), counted with the TCP ones.
-    pub fn try_open_peer(&self, id: [u8; 32]) -> Option<ConnSlot<'_>> {
-        let _ = id;
-        None
     }
 
     /// Open connections now.
