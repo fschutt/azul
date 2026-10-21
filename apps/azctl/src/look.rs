@@ -486,3 +486,7 @@ pub const PROGRESS: &str = themed!(
 );
 
 // The confirm is azul's MessageBox: the widget's own look in the theme AzCtl pins.
+
+#[cfg(test)]
+#[path = "tests/look_tests.rs"]
+mod tests;
