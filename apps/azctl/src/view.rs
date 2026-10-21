@@ -1015,7 +1015,6 @@ fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
                     badge(sug.level.clone(), level_tone(&sug.level)),
                     text(format!("{}: {}", sug.block, sug.message)),
                     ui::spacer(),
-                    quiet(format!("azctl {}", sug.command.join(" "))),
                     primary("azctl-capacity-plan", &format!("suggestion-{i}"), app, Act::Suggestion(i)),
                 ],
             ));
