@@ -611,6 +611,63 @@ mod tests {
         };
     }
 
+    /// A local HTTP server answering one GET with a `Content-Length` of `announced` and `sent`
+    /// zero bytes of body, then holding the connection open: a client that waits for the rest
+    /// of an over-cap body hangs instead of failing.
+    async fn serve_once(announced: usize, sent: usize) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    return;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {announced}\r\n\r\n");
+            if s.write_all(head.as_bytes()).await.is_err() {
+                return;
+            }
+            let chunk = vec![0u8; 1 << 20];
+            let mut left = sent;
+            while left > 0 {
+                let n = left.min(chunk.len());
+                if s.write_all(&chunk[..n]).await.is_err() {
+                    return;
+                }
+                left -= n;
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        format!("http://{addr}/azlin-releases/v9/azlin-v9-cloud-x86.kernel")
+    }
+
+    /// `/run` is RAM: a release file announced over init's own limit is refused on its header,
+    /// before a byte of it is held, and one of exactly the limit still comes through.
+    #[tokio::test]
+    async fn a_release_file_announced_over_64_mib_is_refused_before_its_body() {
+        assert_eq!(KERNEL_MAX, 64 * 1024 * 1024, "one cap, init's");
+        let http = crate::util::http::build_client(Duration::from_secs(30));
+        let url = serve_once(64 * 1024 * 1024 + 1, 0).await;
+        let refused = tokio::time::timeout(
+            Duration::from_secs(10),
+            get_capped(&http, &url, KERNEL_MAX),
+        )
+        .await
+        .expect("refused on the announced length, not after waiting for the body");
+        let why = refused.expect_err("over the cap");
+        assert!(why.contains("over"), "{why}");
+
+        let url = serve_once(64 * 1024 * 1024, 64 * 1024 * 1024).await;
+        let bytes = get_capped(&http, &url, KERNEL_MAX).await.expect("at the cap");
+        assert_eq!(bytes.len(), 64 * 1024 * 1024);
+    }
+
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
     }
