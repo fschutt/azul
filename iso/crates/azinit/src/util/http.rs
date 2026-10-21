@@ -30,6 +30,21 @@ impl Reqwest {
             client: build_client_with(timeout, dns),
         }
     }
+
+    /// [`Reqwest::with_resolver`] trusting only what `policy` names.
+    pub fn trusting(
+        timeout: Duration,
+        dns: Option<&NodeResolver>,
+        policy: &super::trust::TrustPolicy,
+    ) -> Self {
+        let built = super::trust::apply(builder(timeout, dns), policy).build();
+        let client = built.unwrap_or_else(|e| {
+            // never reqwest's default client here: that trusts the whole public set
+            log::error!(target: "azlin::http", "the HTTP client does not build: {e}; using one that trusts no root");
+            finish(builder(timeout, dns).tls_built_in_root_certs(false))
+        });
+        Reqwest { client }
+    }
 }
 
 /// The HTTP client with the system's resolver (`getaddrinfo`): azctl and the tools.
@@ -170,6 +185,8 @@ pub async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<byte
 /// The Hrana client for the control database in Turso.
 pub type ControlClient = Client<Reqwest>;
 
+/// The control plane's client trusts Amazon's roots only ([`super::trust::TrustPolicy::control_plane`]):
+/// one mis-issued certificate from any other public CA cannot stand in for Turso.
 pub fn control_client(url: &str, token: Option<String>) -> ControlClient {
     control_client_with(url, token, None)
 }
@@ -180,8 +197,20 @@ pub fn control_client_with(
     token: Option<String>,
     dns: Option<&NodeResolver>,
 ) -> ControlClient {
+    control_client_trusting(url, token, dns, &[])
+}
+
+/// [`control_client_with`] whose trusted roots node.toml's `[tls] control_roots` replaces (a
+/// self-hosted libSQL under the operator's own CA); empty: Amazon's.
+pub fn control_client_trusting(
+    url: &str,
+    token: Option<String>,
+    dns: Option<&NodeResolver>,
+    control_roots: &[String],
+) -> ControlClient {
+    let policy = super::trust::control_plane_or_none(control_roots);
     Client::new(
-        Reqwest::with_resolver(Duration::from_secs(20), dns),
+        Reqwest::trusting(Duration::from_secs(20), dns, &policy),
         url,
         token,
     )

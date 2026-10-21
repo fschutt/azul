@@ -831,7 +831,7 @@ pub async fn issue(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: IssueOpts) -> anyho
     let account = account(env)?;
     let api = Api::new(cfg.clone(), env.to_string(), false);
     let dns = acme::CloudflareDns { api: &api, zone };
-    let http = acme::LiveHttp(super::testing::http_client());
+    let http = acme::ca_http(&directory)?;
     let issued = acme::issue(
         &http,
         &dns,
@@ -970,7 +970,7 @@ async fn issue_failover(
     for b in &blocks {
         ctl.check_sealing_key(b).await?;
     }
-    let http = acme::LiveHttp(super::testing::http_client());
+    let http = acme::ca_http(&directory)?;
     let issued = acme::issue(
         &http,
         &dns,

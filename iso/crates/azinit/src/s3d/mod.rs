@@ -1161,7 +1161,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         cfg.dev.dns_min_ttl_secs,
     );
     let client = control_url.as_deref().map(|u| {
-        crate::util::http::control_client_with(u, Some(cfg.control_token.clone()), Some(&dns))
+        crate::util::http::control_client_trusting(
+            u,
+            Some(cfg.control_token.clone()),
+            Some(&dns),
+            &cfg.tls.control_roots,
+        )
     });
     if client.is_none() {
         log::warn!(target: "azlin::control", "no control URL: serving from the cache only");

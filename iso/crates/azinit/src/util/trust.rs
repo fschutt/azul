@@ -68,25 +68,51 @@ impl TrustPolicy {
     }
 }
 
-/// The root store for `policy`.
+/// The root store for `policy`. A pinned store starts empty: nothing of the public set is in it.
 pub fn roots_for(policy: &TrustPolicy) -> RootCertStore {
-    let mut roots = RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    let (mut roots, extra) = match policy {
+        TrustPolicy::WebPki => (public_roots(), &[][..]),
+        TrustPolicy::Pinned(certs) => (RootCertStore::empty(), certs.as_slice()),
+        TrustPolicy::WebPkiPlus(certs) => (public_roots(), certs.as_slice()),
     };
-    if let TrustPolicy::Pinned(certs) | TrustPolicy::WebPkiPlus(certs) = policy {
-        for c in certs {
-            if let Err(e) = roots.add(c.clone()) {
-                log::warn!(target: "azlin::tls", "a trusted root does not load: {e}");
-            }
+    for c in extra {
+        if let Err(e) = roots.add(c.clone()) {
+            log::warn!(target: "azlin::tls", "a trusted root does not load: {e}");
         }
     }
     roots
 }
 
-/// `b` trusting what `policy` says.
+fn public_roots() -> RootCertStore {
+    RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    }
+}
+
+/// `b` trusting what `policy` says. Pinned: reqwest's bundled public roots are switched off and
+/// only the pinned ones added, so a certificate from any other CA fails the handshake.
 pub fn apply(b: reqwest::ClientBuilder, policy: &TrustPolicy) -> reqwest::ClientBuilder {
-    let _ = policy;
-    b
+    let (b, extra) = match policy {
+        TrustPolicy::WebPki => return b,
+        TrustPolicy::Pinned(certs) => (b.tls_built_in_root_certs(false), certs.as_slice()),
+        TrustPolicy::WebPkiPlus(certs) => (b, certs.as_slice()),
+    };
+    extra.iter().fold(b, |b, c| match reqwest::Certificate::from_der(c.as_ref()) {
+        Ok(cert) => b.add_root_certificate(cert),
+        Err(e) => {
+            log::warn!(target: "azlin::tls", "a trusted root does not load: {e}");
+            b
+        }
+    })
+}
+
+/// The control plane's policy, or one that trusts nothing when the roots do not load (a broken
+/// override): the connection then fails and says so, it never falls back to the public set.
+pub fn control_plane_or_none(override_pems: &[String]) -> TrustPolicy {
+    TrustPolicy::control_plane(override_pems).unwrap_or_else(|e| {
+        log::error!(target: "azlin::tls", "the control plane's trusted roots do not load ({e}): no connection to it is trusted");
+        TrustPolicy::Pinned(Vec::new())
+    })
 }
 
 #[cfg(test)]

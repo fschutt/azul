@@ -207,6 +207,10 @@ pub struct Tls {
     /// (Let's Encrypt's staging root; a test CA).
     #[serde(default)]
     pub extra_roots: Vec<String>,
+    /// The roots (PEM) the control plane's certificate must chain to, replacing the compiled-in
+    /// Amazon roots: a self-hosted libSQL under the operator's own CA. Empty: Amazon's.
+    #[serde(default)]
+    pub control_roots: Vec<String>,
 }
 
 /// The node's iroh endpoint. Nothing set: n0's defaults (their public relays, and the node's address
@@ -482,6 +486,7 @@ mod tests {
                 plain_port: Some(9000),
                 plain_after_cert: false,
                 extra_roots: vec![],
+                control_roots: vec![],
             },
             firewall: Firewall::default(),
             vswitch: None,

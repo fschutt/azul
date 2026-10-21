@@ -142,6 +142,7 @@ pub fn provisioned_tls(plain_http: bool) -> (Ports, Tls) {
         plain_port: plain_http.then_some(PLAIN_PORT),
         plain_after_cert: false,
         extra_roots: Vec::new(),
+        control_roots: Vec::new(),
     };
     (ports, tls)
 }
