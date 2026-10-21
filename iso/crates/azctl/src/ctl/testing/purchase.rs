@@ -322,7 +322,9 @@ fn azctl_run(args: &[&str], findings_ok: bool) -> Result<Value, String> {
         .output()
         .map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    let finding = out.status.code() == Some(1) && v.is_object() && v.get("error").is_none();
+    // some documents carry `"error": null` when they hold none
+    let finding =
+        out.status.code() == Some(1) && v.is_object() && v.get("error").is_none_or(Value::is_null);
     if out.status.success() || (findings_ok && finding) {
         Ok(v)
     } else {

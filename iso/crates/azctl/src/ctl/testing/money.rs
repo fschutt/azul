@@ -344,18 +344,6 @@ pub async fn run(view: &DevView) -> Suite {
                 .filter(|e| e["month"] == month.as_str())
                 .collect();
             let cents = |e: &Value, k: &str| e[k].as_i64().unwrap_or(0);
-            let gross19: i64 = mine
-                .iter()
-                .filter(|e| e["scheme"] == "domestic" && e["rate_permille"] == 190)
-                .map(|e| cents(e, "gross_cents"))
-                .sum();
-            let kz81 =
-                azlin_tax::money::whole_euros(azlin_tax::money::split_gross(gross19, 190).net);
-            let booked: i64 = mine
-                .iter()
-                .filter(|e| e["scheme"] == "domestic")
-                .map(|e| cents(e, "vat_cents"))
-                .sum();
             // the running month's return is not ready to file (its period has not ended), which
             // its dry run reports as a finding; the figures are what this check compares
             let ustva = azctl_doc(&["finance", "ustva", &month])?;
@@ -375,6 +363,49 @@ pub async fn run(view: &DevView) -> Suite {
                 errors.iter().all(expected),
                 format!("the dry run of {month} also says: {errors:?}"),
             )?;
+            // a German sale charged in another currency is declared at the BMF's monthly average
+            // of its month (the rate the return names), not at the euros its provider settled
+            let rates = ustva["rates"].as_array().cloned().unwrap_or_default();
+            let settled: Vec<i64> = ustva["by_settlement"]
+                .as_array()
+                .map(|s| s.iter().filter_map(Value::as_i64).collect())
+                .unwrap_or_default();
+            let declared = |e: &Value| -> Result<(i64, i64), String> {
+                let charged = &e["charged"];
+                if charged.is_null() || settled.contains(&cents(e, "seq")) {
+                    return Ok((cents(e, "gross_cents"), cents(e, "vat_cents")));
+                }
+                let cur = charged["currency"].as_str().unwrap_or("");
+                let rate = rates
+                    .iter()
+                    .find(|r| {
+                        r["currency"] == cur
+                            && r["rule"] == "bmf_monthly_average"
+                            && r["at"] == e["month"]
+                    })
+                    .and_then(|r| r["per_eur_micro"].as_i64())
+                    .ok_or_else(|| format!("the UStVA names no rate for {cur} in {month}"))?;
+                let gross = azul_pay_methods::currency::convert_minor(
+                    cents(charged, "gross"),
+                    cur,
+                    rate,
+                    "EUR",
+                    azul_pay_methods::currency::MICRO,
+                )
+                .ok_or_else(|| format!("{cur} {} does not convert", charged["gross"]))?;
+                let permille = e["rate_permille"].as_u64().unwrap_or(0) as u32;
+                Ok((gross, azlin_tax::money::split_gross(gross, permille).vat))
+            };
+            let (mut gross19, mut booked) = (0, 0);
+            for e in mine.iter().filter(|e| e["scheme"] == "domestic") {
+                let (gross, vat) = declared(e)?;
+                booked += vat;
+                if e["rate_permille"] == 190 {
+                    gross19 += gross;
+                }
+            }
+            let kz81 =
+                azlin_tax::money::whole_euros(azlin_tax::money::split_gross(gross19, 190).net);
             let figures = &ustva["figures"];
             expect(
                 figures["kz81_euros"].as_i64() == Some(kz81),
