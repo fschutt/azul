@@ -8,6 +8,13 @@ command builds its document first and renders the text from the same struct, so 
 Contract version: **1** (the `contract` field of every document). Fields may be ADDED in version 1;
 renaming or removing one, or changing its type, bumps the contract.
 
+Not written out here yet: the documents of the v1 storage commands (`map ...`, `server ...`, `disk replace |
+state | weight`, `offsite repair | restore`, `backup export | restore`, `cert setup | retire-shared`) and of the payment commands merged on
+2026-10-17 (`payments unsettled | settle`, `prices rates`). They follow the same envelope and action rules; the
+AzCtl app's fixtures (`apps/azctl/fixtures/map-show.json`, `map-plan.json`, `map-apply-plan.json`,
+`server-status.json`, `disk-replace-plan.json`, ...) are real examples of their shapes, and the structs in
+`iso/crates/azctl/src/ctl/` are the definition.
+
 ## The rules
 
 - **One document on stdout.** Progress for a person (what a long command is doing) goes to stderr
@@ -1284,7 +1291,7 @@ Each answers with the action document; `details` and `result` per command:
 | `rollback <version> [--block b]` | `{"version","nodes":[{"block","node","from"}]}` | `{"set":[{"block","node"}]}` |
 | `disk evacuate <node> <disk>` | `{"node","disk","pieces_move_to":[disk labels]}` | `{"reply"}` |
 | `disk rebalance <node>` | `{"node"}` | `{"reply"}` |
-| `disk burnin <node> <disk> --confirm <serial>` | `{"node","label","slot","tag","serial","lifecycle","map_state"}` (destructive; without `--confirm` naming the disk's serial or tag the run is a `needs_confirmation` error, a wrong one `refused`) | `{"run_id","label","tag","slot"}` |
+| `disk burnin <node> <disk> --confirm <serial> [--format]` | `{"node","label","slot","tag","serial","lifecycle","map_state"}` (destructive; without `--confirm` naming the disk's serial or tag the run is a `needs_confirmation` error, a wrong one `refused`) | `{"run_id","label","tag","slot"}` |
 | `disk burnin-abort <node> <disk>` | `{"node","label","tag"}` | `{"aborting"}` |
 | `secrets rotate token-master` | `{"name","blocks":[..],"epochs":[..],"generation":{"from","to"},"overlap_secs","access_keys":n,"token_server":"restart (dev)" or "push (secrets push token-server)"}`; finishing an interrupted rotation (its generation is active in Turso, the keychain lags): `"resumed":true`, `"token_server":"unchanged"` | `{"blocks":[{"block","epochs":[..]}],"generation","activated_at","old_generation_until","access_keys_resigned","token_server":"restarted" or "pushed" or "none (dev up --no-token)"}`; resumed: `{"generation","resumed":true}` |
 | `secrets rotate node-admin <node>` / `--all` | `{"name":"node-admin","nodes":[{"node","admin_url","token":"present" or "missing","pending":bool}]}` | `{"nodes":[{"node","rotated":bool,"verified":bool,"error"}]}`; a node not rotated is a finding (exit 1) |

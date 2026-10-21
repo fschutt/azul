@@ -1,0 +1,14 @@
+[package]
+name = "azul-pay-methods"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The payment methods registry: what people pay with in each country, which providers carry each method, how (flow, surfaces, recurring, currencies, limits, fees, refunds) and the providers' documented test data. Data plus a checked parser; no I/O."
+
+# Only crates azul's and azul-apps' lockfiles already have, so the crate can move between the two
+# repositories unchanged: the toml range takes either repository's locked version (0.9 there, 1.x
+# here), whose `from_str` is the same.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = ">=0.8.23, <2"

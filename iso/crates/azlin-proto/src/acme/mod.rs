@@ -46,7 +46,8 @@ pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[cfg(target_family = "wasm")]
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
-/// One HTTP request to the CA or a DNS API. No `Debug`: it may carry a token.
+/// One HTTP request to the CA, a DNS API or a payment provider's API. No `Debug`: it may carry a
+/// token.
 #[derive(Clone)]
 pub struct HttpRequest<'a> {
     /// `GET` (the directory), `HEAD` (a nonce), `POST` (a JWS or a DNS API call), `DELETE`.
@@ -59,6 +60,12 @@ pub struct HttpRequest<'a> {
     pub accept: Option<&'a str>,
     /// The DNS API's token; never sent to the CA.
     pub bearer: Option<&'a str>,
+    /// Further headers: a payment provider's `Idempotency-Key` and API version
+    /// (`azlin_token::providers`); ACME and the DNS APIs send none.
+    pub headers: Vec<(&'static str, String)>,
+    /// How long the whole exchange may take, the answer's body included: a payment provider's
+    /// (its own setting); none: the transport's own limit (ACME and the DNS APIs).
+    pub timeout: Option<std::time::Duration>,
 }
 
 /// One HTTP answer.
@@ -330,6 +337,8 @@ impl Dns for ChallengeZone<'_> {
                     content_type: Some("application/json"),
                     accept: None,
                     bearer: Some(self.token.as_str()),
+                    headers: Vec::new(),
+                    timeout: None,
                 })
                 .await?;
             let v = cloudflare_ok(&r)?;
@@ -352,6 +361,8 @@ impl Dns for ChallengeZone<'_> {
                     content_type: None,
                     accept: None,
                     bearer: Some(self.token.as_str()),
+                    headers: Vec::new(),
+                    timeout: None,
                 })
                 .await?;
             // already gone is what was wanted

@@ -49,7 +49,7 @@ is down, a client that knows the node ids still reaches them).
 ### Is it faster? (head-of-line blocking and saturation)
 
 Short answer: **about the same throughput on a good link, a little better on lossy links, not a reason
-on its own.** The numbers to measure on the SX65 are in §9; the reasoning:
+on its own.** The numbers to measure on the stage-0 server (a Rack Rental T640; the Hetzner SX65 is no longer available) are in §9; the reasoning:
 
 - **Head-of-line blocking.** HTTP/1.1 has one request in flight per connection; AzDrive already opens
   several connections (the client crate uses a pool and 4 parallel parts/ranges), so there is no
@@ -79,7 +79,7 @@ through a colleague" features (PLAN D16, D56), which need iroh on the client any
 
 `azctl test client --iroh` runs the round trip. A benchmark is `crates/azlin-client/tests/vm.rs
 big_object_multipart_and_parallel_get` with `Transport::Iroh` versus `Transport::http()` on the same
-23 MiB object; run it against the SX65 from a laptop on a good and on a bad (tethered) connection and
+23 MiB object; run it against the T640 from a laptop on a good and on a bad (tethered) connection and
 record MB/s and CPU of `azinit s3d` in §9. Add `tc qdisc ... netem loss 2% delay 40ms` on the laptop for
 the lossy case.
 
@@ -95,15 +95,15 @@ the lossy case.
 - `azinit`: `s3_serve_iroh` behind the `iroh` feature; `/admin/status` reports `iroh_id` (the Ed25519
   identity, hex) and `iroh_addrs` (the bound UDP sockets) so a client on the same network dials
   directly; `azctl test client --iroh` passes them as `AZLIN_IROH_NODE` / `AZLIN_IROH_ADDR`.
-- Not yet: the image build does not enable the feature (binary size and the musl build of `iroh`'s
-  dependency tree are unmeasured); relay or hole-punched reachability from another network; the
-  credential refresh does not list the iroh id separately (it is `sign_pubkey`, hex-encoded, which is
-  enough); CPU and MB/s numbers for §9.
+- Not yet: the binary size and idle CPU with the feature on real hardware (the image binaries build with it,
+  below); relay or hole-punched reachability from another network (the default stays n0's public relays: no
+  Azlin relay is hosted, DECISIONS-2026-10-15); CPU and MB/s numbers for §9.
 
-## 3. Integrating AzDrive: the `azcloud-api` crate (plan for the next session)
+## 3. Integrating AzDrive: the `azcloud-api` crate
 
-The integration code belongs next to the GUI, in `azul/examples/azcloud-api/` (not in this repo), so
-AzDrive, AzMeet and a CLI share one crate. It links `azlin-client` (path or git dependency on
+The integration code lives next to the GUI, in `azul/examples/azcloud-api/` (with `azcloud-kit`; not in this
+repo), so AzDrive, AzMeet and a CLI share one crate; it exists there, with the `azcloud` CLI
+(`src/bin/azcloud.rs`), and its state is tracked in the azul repo. The plan it was built from: It links `azlin-client` (path or git dependency on
 `fschutt/azul-apps`, `iso/crates/azlin-client`, features `iroh`) and adds what a GUI needs on top:
 
 | Piece | What it does | Where it exists today |
@@ -122,7 +122,7 @@ AzDrive's AZ_E2E flows against the cluster).
 
 The server side of "prefer iroh" (DNS17): every node's iroh endpoint binds a fixed UDP port on IPv4
 (node.toml `[iroh] port`, default 7001 = `azlin_proto::node_toml::DEFAULT_IROH_PORT`; 0 = random, as
-`dev up` sets for several nodes on one host), `azctl firewall sync` opens it (Robot and Cloud), and the
+`dev up` sets for several nodes on one host), `azctl firewall sync` opens it (Robot and Cloud, where a provider firewall exists; the current hardware has none, and the node's own firewall, on by default since 2026-10-21, opens the iroh UDP port itself), and the
 credential refresh lists, for every node, `iroh_addrs` next to `iroh_id`: `["<public IPv4>:7001"]` for a
 ready node with an IPv4, `[]` otherwise. A client dials those directly with the id (no relay, no
 discovery) and falls back to HTTPS. The port is fleet-wide: a fleet that moves it sets node.toml, the

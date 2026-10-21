@@ -1,8 +1,8 @@
 # Getting started
 
 Everything here runs from `iso/` of `fschutt/azul-apps`. The three programs are described in
-[../README.md](../README.md); the design is [../PLAN.md](../PLAN.md). Commands are listed in full in
-[COMMANDS.md](COMMANDS.md).
+[../README.md](../README.md); the storage design is [monetization5.md](../../planning/monetization5.md), what
+is built and proven [../STATUS.md](../STATUS.md). Commands are listed in full in [COMMANDS.md](COMMANDS.md).
 
 ## 1. Build
 
@@ -24,18 +24,27 @@ built. `azctl build --host` does this for you and copies the binaries into `out/
 `sqld` (Turso's server) stands in for Turso. Get it with `azctl build fetch --only sqld`, or point
 `AZLIN_SQLD` at a binary.
 
+**Stage 0**, the production layout of storage v1: one node, 4+2 over 12 disks (directories in process mode).
+`dev up` burns every disk in, signs a one-server cluster map with a dev map key, applies it, and starts the
+WebDAV stand-in `local/mockdav.py` on `:8797` as the off-site target (`AZLIN_DEV_DAV` names another one):
+
 ```sh
-./target/debug/azctl dev up --processes            # sqld, 3 x azinit s3d (2+1), the token server, the load balancer
+./target/debug/azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12
 ./target/debug/azctl dev status
-./target/debug/azctl --env dev status              # every operator command works against it with --env dev
-./target/debug/azctl test e2e --processes --no-up  # the acceptance suites against the running cluster
-./target/debug/azctl dev logs --node n2
+./target/debug/azctl --env dev check               # every operator command works against it with --env dev
+./target/debug/azctl --env dev map show
+./target/debug/azctl test e2e --processes --no-up  # the acceptance suites against the running node
+./target/debug/azctl dev logs --node n1
 ./target/debug/azctl dev down --wipe               # stop and delete iso/dev/state
 ```
 
-Flags worth knowing: `--layout 4+2 --nodes 6`, `--fault-proxy` (partitions and latency through `azctl proxy`),
-`--canary-release v9` (the last node reports another release), `--vms --target cloud-x86` (one QEMU per node,
-needs `azctl build --kernels --images` first). A second `dev up` after a plain `dev down` starts clean.
+**The block store** (the older layout, still `dev up`'s default): `./target/debug/azctl dev up --processes`
+starts 3 x `azinit s3d` as one 2+1 block; `--layout 4+2 --nodes 6` makes a 4+2 block.
+
+Flags worth knowing: `--vms` (one QEMU per node from `iso/out/`, `azctl build --kernels --images` first;
+`--target` picks the kernel), `--fault-proxy` (partitions and latency through `azctl proxy`),
+`--canary-release v9` (the last node reports another release), `--dry-run` (what would start on which
+port). A second `dev up` after a plain `dev down` starts clean.
 
 S3 clients talk to `http://127.0.0.1:9000` (the balancer) with credentials from `azctl --env dev creds
 --bucket d-devtest`, from the token server (`curl -X POST 127.0.0.1:8081/v1/drives -d '{"tier":"100GB"}'`),
@@ -52,7 +61,9 @@ lists every value that used to point elsewhere and what replaces it.
 |---|---|---|
 | sqld (Turso's stand-in, JWT auth) | `http://127.0.0.1:8080` (`libsql://127.0.0.1:8080?tls=0`) | `azctl dev up` |
 | token server (native `azctl token`) | `http://127.0.0.1:8081` (its `pay_url` / `account_url` say so: `--base-url`) | `azctl dev up` |
-| S3 load balancer over n1..n3 | `http://127.0.0.1:9000` (admin `:9090`; nodes `:9001-9003`, admin `:9101-9103`) | `azctl dev up --processes`, or `--vms --target <t>` for three QEMU nodes (`ntp = ["off"]`: they keep the host's clock) |
+| S3 load balancer over the nodes | `http://127.0.0.1:9000` (admin `:9090`; node n at `:900n`, its admin at `:910n`) | `azctl dev up --processes`, or `--vms --target <t>` for QEMU nodes (`ntp = ["off"]`: they keep the host's clock) |
+| the off-site target of stage 0 (WebDAV stand-in) | `http://127.0.0.1:8797/` (fault admin `:8798`) | `azctl dev up` at stage 0 (`local/mockdav.py`) |
+| Let's Encrypt and the challenge zone (ACME stand-in) | `http://127.0.0.1:8785` | `azctl dev up` (`azctl acme-mock`) |
 | meet Worker (AzMeet's rooms) | `http://127.0.0.1:8790` | `cd cf-workers/meet && node dev-server.mjs --port 8790` (or `npx wrangler dev --port 8790`) |
 | iroh relay | `http://127.0.0.1:3340` | `iroh-relay --dev` |
 | the token Worker build in place of the native one (optional) | `:8081` | `azctl dev up --no-token`, then `cd iso/azworker/token && npx wrangler dev --env local --port 8081` (secrets in `.dev.vars`, see the `[env.local]` comments); the watcher: `cd iso/azworker/watcher && npx wrangler dev --env local --port 8788` |
@@ -103,7 +114,7 @@ azctl secrets init               # your age identity (keychain + printed backup)
 azctl secrets set trial/hetzner.robot_user ...   # see RUNBOOKS.md "Secrets" for the full list
 azctl secrets set trial/token-server.turso_api_token ...   # node tokens: Turso Cloud takes only its own
 azctl --env trial schema apply   # schema/control.sql
-azctl --env trial cert issue     # the block certificate, once a block exists (RUNBOOKS "The first SX65")
+azctl --env trial map key init   # the operator's map key, which signs every cluster map and price ladder
 ```
 
 Node tokens for Turso Cloud are minted at Turso's Platform API (`<env>/token-server.turso_api_token`,
@@ -111,7 +122,7 @@ Node tokens for Turso Cloud are minted at Turso's Platform API (`<env>/token-ser
 from the JWT seed, which serves a local sqld only.
 
 Secrets `azctl` keeps in the OS keychain: `<env>/turso-token`, `<env>/jwt-seed`, `<env>/token-master`
-(`g<N>:<key>`: its generation, PLAN.md §4.9), `<env>/block/<name>/box-secret`,
+(`g<N>:<key>`: its generation, PLAN.md §4.9), `<env>/map-key`, `<env>/inventory-key`, `<env>/block/<name>/box-secret`,
 `<env>/node/<name>/admin-token`, `<env>/discord-webhook`, `<env>/alert-webhook`, `<env>/healthchecks-ping`, `secrets/age-identity`; while a rotation runs
 (or after one was interrupted) also `<env>/token-master-next` and `<env>/node/<name>/admin-token-next`
 (the next run of the same `secrets rotate` finishes it). On a machine without a keychain (CI, a
@@ -120,25 +131,11 @@ container) an argon2id-encrypted file with `AZLIN_KEYCHAIN_PASSPHRASE` is used;
 
 ## 5. The first server
 
-See [RUNBOOKS.md](RUNBOOKS.md) "The first SX65" for the full sequence: order, build the image, publish a
-release, create the block, provision, `lb sync`, create a bucket, run `aws s3api` and `azctl verify`.
+See [RUNBOOKS.md](RUNBOOKS.md) "The first server (stage 0)" for the full sequence: accounts, a release,
+`server add`, the virtual-media boot, burn-in, `map apply`, TLS, the token Worker, prices. It has not run
+on real hardware yet.
 
 ## 6. Where things are
 
-```
-crates/azlin-proto   types shared with the token server, the Workers and the client
-crates/azlin-token   the token server logic (native and Worker)
-crates/azinit        the node: init (PID 1), s3d, util
-crates/azctl         the control plane: ctl, the native token server, lb and the fault proxy
-crates/azlin-client  the AzDrive client crate (docs/AZDRIVE-INTEGRATION.md)
-schema/control.sql   the admin plane plus the token server's tables
-image/               Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, limine.conf, provision-rescue.sh
-kernel/              config fragments per target, probes/, initramfs.list
-azworker/token       the production token server (workers-rs)
-azworker/watcher     paging, dead-man's switch, status.json
-fixtures/            recorded Hetzner / Cloudflare answers for `azctl test providers`
-releases/<tag>/      SHA256SUMS of every prepared release (committed)
-dev/state/           local state (ignored);  out/  build artifacts (ignored)
-docs/                this folder
-../local/            the `local` profile: mkprofile.py, the config template, the environment file
-```
+The layout of `iso/` is in [../README.md](../README.md) "Layout"; `../local/` holds the `local` profile
+(mkprofile.py, the config template, the environment file) and the stack scripts ([local/README.md](../../local/README.md)).

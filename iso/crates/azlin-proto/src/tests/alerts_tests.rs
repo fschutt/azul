@@ -68,6 +68,7 @@ fn healthy(k: u32, m: u32) -> Facts {
             canary_failed_at: None,
             capacity: None,
             ct_unknown: 0,
+            open_reversals: 0,
         },
     }
 }
@@ -258,6 +259,7 @@ fn everything_wrong() -> Facts {
         canary_failed_at: Some(NOW - 5 * HOUR),
         capacity: None,
         ct_unknown: 0,
+        open_reversals: 0,
     };
     f
 }
@@ -1125,6 +1127,19 @@ fn the_capacity_status_opens_the_growth_fill_and_closed_tier_alerts_while_it_is_
         keys(&f)
     );
     f.service.capacity = None;
+    assert!(keys(&f).is_empty(), "{:?}", keys(&f));
+}
+
+#[test]
+fn a_sepa_return_or_chargeback_nobody_decided_on_pages_the_operator() {
+    let mut f = healthy(4, 2);
+    f.service.open_reversals = 2;
+    assert_eq!(keys(&f), strings(&["payment-reversal"]));
+    let rule = Class::PaymentReversal.rule();
+    assert_eq!(rule.severity, Severity::Warning);
+    assert!(rule.todo.contains("payments accept") && rule.todo.contains("stop-mandate"), "{}", rule.todo);
+    // decided (accepted, or the mandate stopped): nothing open, nothing to page
+    f.service.open_reversals = 0;
     assert!(keys(&f).is_empty(), "{:?}", keys(&f));
 }
 

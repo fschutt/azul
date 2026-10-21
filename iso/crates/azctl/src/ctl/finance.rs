@@ -640,6 +640,89 @@ const KZ83: &str = "Verbleibende Umsatzsteuer-Vorauszahlung (negativ: Erstattung
 
 // ---- finance oss -----------------------------------------------------------------------------
 
+// ---- sales in other currencies in the returns ------------------------------------------------
+
+/// The ECB's reference rates of the last 90 days.
+pub const ECB_HIST_90D: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml";
+/// The ECB's reference rates since 1999.
+pub const ECB_HIST: &str = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.xml";
+/// The 90-day file is a few hundred kilobytes, the whole history some megabytes.
+const ECB_HIST_90D_MAX: usize = 2 * 1024 * 1024;
+const ECB_HIST_MAX: usize = 64 * 1024 * 1024;
+
+/// The ECB file that has the rates from `oldest` on: the 90-day file while that is recent.
+#[must_use]
+pub fn ecb_file_for(oldest: Day, today: Day) -> &'static str {
+    if today.0 - oldest.0 <= 80 {
+        ECB_HIST_90D
+    } else {
+        ECB_HIST
+    }
+}
+
+/// `entries` as the returns declare them: a sale in another currency at the rate § 16 (6) UStG
+/// names (azlin_tax::fx::vat_view), the ECB's rates fetched only when there is one.
+pub async fn vat_view_for(entries: &[Entry], today: Day) -> anyhow::Result<azlin_tax::fx::VatView> {
+    let needed: Vec<Day> = entries
+        .iter()
+        .filter(|e| e.charged.is_some())
+        .map(|e| match e.scheme {
+            azlin_tax::journal::Scheme::Oss => e.corrects_period.unwrap_or(e.quarter).last_day(),
+            _ => e.month.first_day(),
+        })
+        .collect();
+    let Some(oldest) = needed.iter().min().copied() else {
+        return Ok(azlin_tax::fx::VatView {
+            entries: entries.to_vec(),
+            ..Default::default()
+        });
+    };
+    let url = ecb_file_for(oldest, today);
+    let max = if url == ECB_HIST_90D { ECB_HIST_90D_MAX } else { ECB_HIST_MAX };
+    let text = super::abroad::ecb_text(url, max).await.map_err(|e| out::err(out::FAILED, e))?;
+    let days = azul_pay_methods::currency::parse_ecb(&text).map_err(|e| out::err(out::FAILED, format!("ECB: {e}")))?;
+    let ecb = azlin_tax::fx::EcbDays::from_parsed(&days).map_err(|e| out::err(out::FAILED, e))?;
+    Ok(azlin_tax::fx::vat_view(entries, &ecb))
+}
+
+/// What a return says about its sales in other currencies: every rate used, the entries declared
+/// at their provider's euros, the rates missing.
+#[must_use]
+pub fn fx_notes(view: &azlin_tax::fx::VatView) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in &view.rates {
+        let micro = r.per_eur_micro;
+        let rate = format!("{}.{:06}", micro / 1_000_000, micro % 1_000_000);
+        let rule = match r.rule {
+            "ecb_period_end" => "the ECB's rate of the tax period's last day or the next publication (§ 16 (6) S. 4/5 UStG)",
+            _ => "the BMF's monthly average, the mean of the ECB's rates of the month (§ 16 (6) S. 1 UStG)",
+        };
+        out.push(format!("{} at {rate} per euro on {}: {rule}", r.currency, r.at));
+    }
+    if !view.by_settlement.is_empty() {
+        let seqs: Vec<String> = view.by_settlement.iter().map(i64::to_string).collect();
+        out.push(format!(
+            "entry {} is in a currency neither the ECB nor the BMF quotes: declared at the euros its provider settled, the day rate by bank notice of § 16 (6) S. 3 UStG, which the tax office must allow",
+            seqs.join(", entry ")
+        ));
+    }
+    for m in &view.missing {
+        out.push(format!("missing rate: {m}"));
+    }
+    out
+}
+
+/// `doc` with its notes on other currencies; a missing rate writes no CSV.
+#[must_use]
+pub fn with_fx(mut doc: OssDoc, view: &azlin_tax::fx::VatView) -> OssDoc {
+    doc.notes.extend(fx_notes(view));
+    if !view.missing.is_empty() {
+        doc.csv = None;
+        doc.csv_error = Some(format!("no exchange rate for a sale in another currency: {}", view.missing.join("; ")));
+    }
+    doc
+}
+
 /// `finance oss <quarter> [--csv FILE]`.
 #[derive(Debug, Clone, Serialize)]
 pub struct OssDoc {
@@ -1410,14 +1493,17 @@ pub async fn ustva(
     if let Some(v) = input_vat {
         purchases.kz66_cents = v;
     }
+    // sales in other currencies at the rates the law names
+    let view = vat_view_for(&b.entries, b.today).await?;
     let mut doc = ustva_doc_with(
-        &b.entries,
+        &view.entries,
         period,
         &purchases,
         special,
         &b.cfg,
         filed.clone(),
     );
+    doc.notes.extend(fx_notes(&view));
     let previous = match period {
         Period::Month(m) => Some(Period::Month(m.prev())),
         Period::Quarter(q) => Some(Period::Quarter(q.prev())),
@@ -1426,7 +1512,7 @@ pub async fn ustva(
     let prev = match previous {
         Some(p) => {
             let (pp, _) = super::bookkeeping::purchase_vat(ctl, env, p).await?;
-            Some(returns::ustva_with(&b.entries, p, &pp, 0))
+            Some(returns::ustva_with(&view.entries, p, &pp, 0))
         }
         None => None,
     };
@@ -1440,6 +1526,10 @@ pub async fn ustva(
     );
     doc.purchase_findings = purchase_findings;
     if let Some(path) = xml {
+        if !view.missing.is_empty() {
+            let why = format!("no exchange rate for a sale in another currency: {}", view.missing.join("; "));
+            return Err(out::err(out::REFUSED, why));
+        }
         let manufacturer = &b.cfg.company.manufacturer_id;
         let text =
             azlin_tax::elster::ustva_xml(&doc.figures, &company, manufacturer, b.today, corrected)
@@ -1461,7 +1551,8 @@ pub async fn oss(ctl: &Ctl, quarter: &str, csv: Option<&str>) -> anyhow::Result<
         .iter()
         .find(|f| f.return_kind == "oss" && f.period == q.to_string())
         .cloned();
-    let mut doc = oss_doc(&b.entries, q, &declared_from(&b.filings), filed);
+    let view = vat_view_for(&b.entries, b.today).await?;
+    let mut doc = with_fx(oss_doc(&view.entries, q, &declared_from(&b.filings), filed), &view);
     if let (Some(path), Some(text)) = (csv, doc.csv.as_deref()) {
         std::fs::write(path, text)?;
         doc.csv_path = Some(path.to_string());
@@ -1744,7 +1835,18 @@ pub async fn filed(
 ) -> anyhow::Result<Action> {
     let period = period_arg(&a.period)?;
     let paid = a.paid.as_deref().map(day_arg).transpose()?;
-    let b = books(ctl).await?;
+    let mut b = books(ctl).await?;
+    // a return's figures declare sales in other currencies at the rates the law names
+    let mut fx_rates = Vec::new();
+    if matches!(a.kind.as_str(), "ustva" | "oss" | "ust_annual") {
+        let view = vat_view_for(&b.entries, b.today).await?;
+        if !view.missing.is_empty() {
+            let why = format!("no exchange rate for a sale in another currency: {}", view.missing.join("; "));
+            return Err(out::err(out::REFUSED, why));
+        }
+        fx_rates = view.rates.clone();
+        b.entries = view.entries;
+    }
     // a UStVA is filed with the purchase side of the books' invoices
     let purchases = match (a.kind.as_str(), period) {
         ("ustva", Period::Month(_) | Period::Quarter(_)) => {
@@ -1792,6 +1894,7 @@ pub async fn filed(
         "paid_day": paid.map(|d| d.to_string()),
         "journal_seq_to": seq_to,
         "figures": figures,
+        "fx_rates": fx_rates,
     });
     if dry_run {
         return Ok(act);
@@ -1828,6 +1931,9 @@ pub struct SettingsArgs {
     /// `CC:rate` (per mille): registered in a jurisdiction outside the EU, its VAT charged at
     /// checkout from now on; `CC:0` ends it.
     pub register: Vec<String>,
+    /// `CUR=<letter>`: the tax office's permission for a currency without an official rate
+    /// (§ 16 (6) S. 3 UStG); `CUR=` withdraws it.
+    pub settlement_rate: Vec<String>,
 }
 
 /// The `(key, value)` pairs of `a`, checked: a day, `ist` / `soll`, countries outside the EU
@@ -1872,6 +1978,23 @@ pub fn settings_changes(a: &SettingsArgs) -> anyhow::Result<Vec<(String, String)
         let key = format!("{}{c}", azlin_token::tax::REGISTERED_PREFIX);
         out.push((key, rate.to_string()));
     }
+    for s in &a.settlement_rate {
+        let bad = || out::err(out::USAGE, format!("{s:?}: CUR=<the tax office's letter> (ARS=Finanzamt X, 2026-11-02, St.-Nr. ...)"));
+        let (code, letter) = s.split_once('=').ok_or_else(bad)?;
+        let code = code.trim().to_ascii_uppercase();
+        if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Err(bad());
+        }
+        if azlin_token::tax::officially_quoted(&code) {
+            let why = format!("{code} has an official rate (the ECB's, the BMF's monthly average): no permission is needed");
+            return Err(out::err(out::REFUSED, why));
+        }
+        let letter = letter.trim();
+        if letter.contains('\n') || letter.chars().count() > 200 {
+            return Err(out::err(out::USAGE, "the letter's reference: one line, up to 200 characters"));
+        }
+        out.push((format!("{}{code}", azlin_token::tax::S3_PERMISSION_PREFIX), letter.to_string()));
+    }
     Ok(out)
 }
 
@@ -1914,6 +2037,11 @@ pub async fn set_settings(
     let sql = "insert into tax_settings(key, value, day) values(?, ?, ?) on conflict(key) do \
                update set value = excluded.value, day = excluded.day";
     for (k, v) in &changes {
+        // a permission withdrawn is gone: the token server sells only with one on record
+        if k.starts_with(azlin_token::tax::S3_PERMISSION_PREFIX) && v.is_empty() {
+            ctl.client.execute("delete from tax_settings where key = ?", args![k.clone()]).await?;
+            continue;
+        }
         ctl.client
             .query(sql, args![k.clone(), v.clone(), day])
             .await?;

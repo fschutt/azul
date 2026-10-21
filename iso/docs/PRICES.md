@@ -1,4 +1,4 @@
-# Prices: signed ladders, price locks, the capacity gate (PRICES23, 2026-10-15)
+# Prices: signed ladders, price locks, the capacity gate (2026-10-15)
 
 The prices Azlin sells at are data in Turso, signed by the operator, not a list compiled into the
 token server. A price changes without a redeploy; nobody who can write Turso can change one.
@@ -115,6 +115,36 @@ not in `tiers` (an older app cannot try to buy it); `unavailable` lists it with 
   checkouts of one mandate; nothing links a drive (D37).
 - **Vouchers** price by the view; a voucher's new drive is gated like a sale.
 
+### 3.3 Prices in the payer's currency
+
+- **The converter** (`azul_pay_methods::currency::CurrencyConverter`): rates per euro in millionths of a unit,
+  never a float. Its `Default` holds the ECB's euro reference rates of 2026-10-16 (29 currencies, fetched once,
+  `ECB_DATE`) and twelve the ECB does not publish, each with its source and day (`OTHER_RATES`: AED and SAR by their
+  dollar pegs, ARS from the BCRA, CLP / PEN / UYU from the IMF's representative rates, COP's TRM, TWD's closing
+  rate, NGN's CBN rate, KES / EGP / VND from the US Treasury's reporting rates of 2026-09-30, each crossed with the
+  ECB's dollar). `with_rate` replaces one; `convert` rounds half away from zero in the target's ISO 4217 minor
+  unit; `price_point` rounds to the currency's custom.
+- **Price points** (`price_style`): cents ending in 9 (X.49 / X.99 from five units, X.09 ... X.99 below) for the
+  euro, the dollar, the pound, the zloty and every two-decimal currency without its own rule; X.90 from ten units
+  (round tenths below) for CHF, BRL, PEN, CNY, HKD; whole units ending in 9 at a tenth of the price (99, 219,
+  1 099) for the Nordic crowns, CZK, HUF, ISK, CLP, INR, MXN, THB, ZAR and the other whole-unit currencies; whole
+  units at two significant digits (180, 1 500, 20 000) for JPY, KRW, IDR, VND, COP, NGN.
+- **Frozen at signing.** `azctl prices plan|apply <draft> --currencies PLN,CHF,BRL` (or `all`: every local currency of the registry; `none`) converts each tier's euro row
+  into those currencies and rounds each to its price point; the ladder records the rate each used (`rates`:
+  currency, per-euro millionths, day, source) inside what the operator's key signs, so a price never moves with a
+  rate. Freezing always starts from the euro row, so a second freeze never compounds a rounding; a currency not
+  named loses its row; at most 48 currencies. A rate change is a new signed version for new customers.
+- **Rates** (`azctl prices rates`): shows the rates the next `apply` uses (the built-in ones, or the operator's
+  stored in `price_rates`); `--ecb` reads today's ECB file on request (never on its own), `--set PLN=4.37 --date ..
+  --source ..` stores the operator's own, `--reset` forgets the stored ones.
+- **What the payer sees.** `GET /v1/tiers?country=PL` (or `&currency=PLN`) answers each tier in the payer's currency
+  where the active ladder has a row for it, the euro otherwise, with `currency` per tier; a sanctioned or blocked
+  country is 403 `blocked_country`. The options' `price.amount_cents` is that same row. A checkout charges the
+  currency its offer charges (the payer's when the route takes it, else the euro where the provider converts).
+- **Renewals keep their currency and price**: a renewal pays its lock's version in the earlier checkout's
+  currency (or today's when lower) until a signed change moves that version; a lock whose price ended pays today's
+  price in the same currency, or 409 `currency_ended` when the active ladder no longer sells the tier in it.
+
 ## 4. The ladder function (the operator's tool)
 
 For each size n on a 50 GB grid and each period (a month, a year paid at once):
@@ -148,8 +178,9 @@ price(n)  = price point nearest max(floor(n), target(n)),
   oracle of the tests' values and checks every property over all 400 rows.
 - **Stages** for margins: 0 (one server, 6.75 per stored TB), 1' (three servers in three
   datacenters, 4.72), 2 (12 x 24 TB disks or own hardware in colocation, 3.20). The what-if adds the
-  servers' monthly cost, 60 of other fixed costs and the copy per stored TB (FIN23's cost model
-  replaces these numbers when it lands).
+  servers' monthly cost, 60 of other fixed costs and the copy per stored TB. These are constants in
+  `ladder.rs`; the cost model in `azlin-tax` (`azctl finance costs --model`) does not feed them yet,
+  although `azctl prices report` puts its running costs into the pricing explorer.
 
 ## 5. The operator's flow
 
@@ -159,8 +190,10 @@ azctl prices competitors seed --dry-run           # then --yes: sign the competi
 azctl prices draft seed --dry-run                 # then --yes: default, decided, strict, competitive
 azctl prices compute --floor-fill 30              # the function's answer, margins, worst case, what-if
 azctl prices draft compute mine --floor-fill 40   # its tiers as a draft
-azctl prices plan default --from 2026-11-01       # what changes for new customers, margins, keys
-azctl prices apply default --from 2026-11-01 --dry-run   # then --yes: signed as the next version
+azctl prices rates                                # the rates a ladder in other currencies would freeze
+azctl prices rates --ecb --dry-run                # then --yes: today's ECB rates, on request only
+azctl prices plan default --from 2026-11-01 --currencies PLN,CHF,BRL   # the rows in each currency too
+azctl prices apply default --from 2026-11-01 --currencies PLN,CHF,BRL --dry-run   # then --yes: signed
 azctl secrets push token-server                   # when apply made issuer keys for new tiers
 azctl prices schedule --from-version 1 --to-version 2 --effective 2027-01-15 --dry-run
 azctl prices report --out planning/research/pricing-explorer.html
@@ -251,8 +284,11 @@ Not legal advice: what the statutes say, read on 2026-10-15, and the points a la
 
 ## 9. Open decisions for the user
 
-1. Which ladder to sign: `default` (the function with the suggested parameters), `decided` (the
-   user's fixed ladder of 2026-10-15), `strict` or `competitive`.
+1. Which ladder to sign: decided later on 2026-10-15 - the ladder function's output over the twelve sizes
+   (monetization5 §10.4). Its newer rules (no larger tier at a price a smaller one has, a dominated tier
+   dropped, the floor on the reserved-quota costs) live in the pricing explorer and are not in `ladder.rs`
+   yet, so today's `default` seed still sells 1 TB and 2 TB at the same 8.99 a month. Open: which cost per
+   reserved TB the floor uses (rented servers, or own hardware in colocation).
 2. The function's parameters (floor fill 30 %, undercut 25 / 10 / 0 %), and whether to match pCloud's
    10 TB (the riskiest tier).
 3. The 60-day notice and AzDrive's saved notice as the durable medium (a lawyer).

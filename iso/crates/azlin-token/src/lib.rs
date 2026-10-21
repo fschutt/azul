@@ -29,6 +29,7 @@ pub mod cash;
 pub mod drives;
 pub mod payments;
 pub mod pool;
+pub mod providers;
 pub mod recovery;
 pub mod renew;
 pub mod tax;
@@ -162,9 +163,17 @@ pub mod kept {
     pub const EXPIRED_KEYS_SECS: i64 = 30 * 86_400;
     /// Finished `restore_requests` (done, failed, refused).
     pub const RESTORES_SECS: i64 = 30 * 86_400;
-    /// Checkouts never paid (`pending`) and their tax evidence (RC9): no sale, nothing to keep.
-    /// 90 days: a late bank transfer's webhook must still find its checkout.
+    /// Checkouts that moved no money (pending, expired or declined: no sale) with their tax
+    /// evidence, their failed attempts and their provider objects (RC9), and every failed attempt
+    /// (`declined` payment events, no money). 90 days: a late bank transfer's webhook must still
+    /// find its checkout.
     pub const UNPAID_CHECKOUTS_SECS: i64 = 90 * 86_400;
+    /// A paid checkout's provider objects and the operator's refund notes, once its last payment
+    /// is this old and its plan does not run any more: what a reversal needs to find its checkout
+    /// (a card's chargeback within 540 days at most, a SEPA debit's refund right 13 months). The
+    /// books themselves (the checkout, its money events, the journal, the evidence) stay 10 years
+    /// (§ 147 AO, § 14b UStG, Art. 63c of Implementing Regulation 282/2011 for OSS).
+    pub const PAYMENT_LINKS_SECS: i64 = 548 * 86_400;
     /// `quota_usage` and `capacity_refusals`: more than a year, so the fill and the demand can be
     /// compared with the year before.
     pub const CAPACITY_HISTORY_SECS: i64 = 400 * 86_400;
@@ -204,15 +213,32 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
             "delete from restore_requests where status in ('done', 'failed', 'refused') and requested_at < ?",
             args![now - kept::RESTORES_SECS],
         ),
-        // checkouts never paid (RC9): their evidence while the checkout still names it
+        // checkouts that moved no money (RC9): their evidence, attempts and objects while the
+        // checkout still names them, then the checkout
         Stmt::new(
             format!("delete from tax_evidence where checkout_id in (select id from checkouts where {UNPAID})"),
+            args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
+        Stmt::new(
+            format!("delete from provider_objects where checkout_id in (select id from checkouts where {UNPAID})"),
+            args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
+        Stmt::new(
+            format!("delete from payment_events where kind = 'declined' and checkout_id in (select id from checkouts where {UNPAID})"),
             args![now - kept::UNPAID_CHECKOUTS_SECS],
         ),
         Stmt::new(
             format!("delete from checkouts where {UNPAID}"),
             args![now - kept::UNPAID_CHECKOUTS_SECS],
         ),
+        // a failed attempt moved no money: not the books
+        Stmt::new(
+            "delete from payment_events where kind = 'declined' and at < ?",
+            args![now - kept::UNPAID_CHECKOUTS_SECS],
+        ),
+        // what lets a late reversal find a paid checkout, once none can come
+        Stmt::new(format!("delete from provider_objects where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS]),
+        Stmt::new(format!("delete from refund_requests where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS]),
         Stmt::new(
             "delete from quota_usage where at < ?",
             args![now - kept::CAPACITY_HISTORY_SECS],
@@ -224,9 +250,13 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
     ]
 }
 
-/// A checkout that was never paid and is older than the argument: `pending`, never approved,
-/// no payment event (a sale, kept 10 years, always has one).
-const UNPAID: &str = "status = 'pending' and approved_at is null and created_at < ? and not exists (select 1 from payment_events pe where pe.checkout_id = checkouts.id)";
+/// A checkout that moved no money and is older than the argument: pending, expired or declined,
+/// never approved, no payment event but failed attempts (a sale, kept 10 years, always has one).
+const UNPAID: &str = "status in ('pending', 'expired', 'declined') and approved_at is null and created_at < ? and not exists (select 1 from payment_events pe where pe.checkout_id = checkouts.id and pe.kind != 'declined')";
+
+/// The checkouts whose last money moved before the argument (their creation, without any) and
+/// whose recurring plan does not run any more: no reversal can reach them now.
+const QUIET: &str = "select c.id from checkouts c where not (c.recurring = 1 and c.recurring_ended is null) and coalesce((select max(pe.at) from payment_events pe where pe.checkout_id = c.id and pe.kind != 'declined'), c.created_at) < ?";
 
 /// The `node_events` kind of a failure of the [`Service::upkeep`] (node tokens, block secrets).
 pub const EVENT_UPKEEP: &str = "token_upkeep";
@@ -540,6 +570,9 @@ pub struct State {
     /// When the fill of the watched tiers was last read, and what it was.
     pub last_fill_at: i64,
     pub fills: Vec<tiers::FillReport>,
+    /// When pending provider checkouts were last read back from their providers
+    /// ([`providers::routes::reconcile`]).
+    pub last_reconcile: i64,
 }
 
 pub struct Service<H: HttpPost> {
@@ -553,6 +586,12 @@ pub struct Service<H: HttpPost> {
     pub prices: PriceConfig,
     /// Where the nodes' certificates are ordered ([`renew`]); none: the cron renews none.
     pub renewer: Option<renew::Renewer>,
+    /// The payment providers this server offers, with their secrets ([`providers`]); none: the
+    /// v1 checkout with the dev provider only.
+    pub providers: providers::Providers,
+    /// The host's transport to the providers' APIs (the same seam as ACME's); none: no
+    /// provider session can be made.
+    pub provider_http: Option<Box<dyn providers::Http>>,
 }
 
 /// The most client addresses the in-memory rate limit remembers (RCONTROL17 RC10); past it the
@@ -578,7 +617,20 @@ impl<H: HttpPost> Service<H> {
             platform: None,
             prices: PriceConfig::default(),
             renewer: None,
+            providers: providers::Providers::default(),
+            provider_http: None,
         }
+    }
+
+    /// The payment providers ([`providers::Providers::build`]) and the transport to them.
+    pub fn with_providers(
+        mut self,
+        list: providers::Providers,
+        http: Option<Box<dyn providers::Http>>,
+    ) -> Self {
+        self.providers = list;
+        self.provider_http = http;
+        self
     }
 
     /// The price ladders and the cluster map count only when the operator's key, anchored here,
@@ -826,6 +878,10 @@ impl<H: HttpPost> Service<H> {
         problems.extend(self.upkeep(now).await);
         // the nodes' certificates, one ACME step per order and tick
         problems.extend(renew::renew(self, now).await);
+        // pending provider checkouts read back hourly: a lost webhook only delays a drive
+        for p in providers::routes::reconcile(self, now).await {
+            problems.push(Problem::new(EVENT_TICK, p));
+        }
         self.record(&problems, now).await;
         // the token server's own heartbeat: the watcher alerts when the upkeep stops and before
         // this server's Turso token ends
@@ -883,7 +939,7 @@ impl<H: HttpPost> Service<H> {
         }
         let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
-            ("GET", ["v1", "tiers"]) => Ok(tiers::answer(self, now).await),
+            ("GET", ["v1", "tiers"]) => tiers::answer(self, &req, now).await,
             ("GET", ["health"]) | ("GET", ["v1", "health"]) => {
                 Ok(Response::text(200, "ok\n", "text/plain"))
             }
@@ -913,10 +969,28 @@ impl<H: HttpPost> Service<H> {
                 }
             }
             ("POST", ["v1", "checkout"]) => payments::create_checkout(self, &req, now).await,
+            // before `checkout/{id}`: the offers of the provider adapters
+            ("GET", ["v1", "checkout", "options"]) => {
+                providers::routes::options(self, &req, now).await
+            }
             ("GET", ["v1", "checkout", id]) => payments::get_checkout(self, id, now).await,
             ("POST", ["v1", "checkout", id, "pay"]) => payments::pay(self, id, &req, now).await,
+            ("POST", ["v1", "checkout", id, "surface"]) => {
+                providers::routes::surface(self, id, &req, now).await
+            }
+            ("POST", ["v1", "checkout", id, "abandon"]) => {
+                providers::routes::abandon(self, id, now).await
+            }
+            ("POST", ["v1", "checkout", id, "cancel"]) => {
+                providers::routes::cancel(self, id, &req, now).await
+            }
             ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(self.config().dev, id)),
+            ("GET", ["return", page]) => Ok(providers::routes::return_page(page)),
+            // the dev provider's route, then one per provider adapter
             ("POST", ["v1", "webhook", "provider"]) => payments::webhook(self, &req, now).await,
+            ("POST", ["v1", "webhook", provider]) => {
+                providers::routes::webhook(self, provider, &req, now).await
+            }
             ("POST", ["v1", "tokens", "issue"]) => blind::issue(self, &req, now).await,
             ("GET", ["v1", "tokens", "keys"]) => blind::keys(self, now).await,
             ("POST", ["v1", "vouchers", "redeem"]) => {
@@ -1055,6 +1129,10 @@ mod schema_tests;
 pub(crate) mod price_tests;
 
 #[cfg(test)]
+#[path = "tests/provider_tests.rs"]
+mod provider_tests;
+
+#[cfg(test)]
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
@@ -1076,6 +1154,66 @@ mod tests {
         }
     }
 
+    /// RSA for the tests (RustCrypto's, PKCS#1 v1.5), which must give the openssl-made vectors of
+    /// iso/fixtures/rsa: the hosts' own (aws-lc, WebCrypto) are checked against the same.
+    pub(crate) struct TestRsa;
+
+    impl crate::providers::Rsa for TestRsa {
+        fn sign_sha256<'a>(&'a self, pkcs8_der: &'a [u8], msg: &'a [u8]) -> azlin_proto::acme::BoxFut<'a, Result<Vec<u8>, String>> {
+            use rsa::pkcs8::DecodePrivateKey;
+            use rsa::signature::{SignatureEncoding, Signer};
+            Box::pin(async move {
+                let key = rsa::RsaPrivateKey::from_pkcs8_der(pkcs8_der).map_err(|e| e.to_string())?;
+                let sig = rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(key).try_sign(msg).map_err(|e| e.to_string())?;
+                Ok(sig.to_vec())
+            })
+        }
+
+        fn verify_sha1<'a>(&'a self, spki_der: &'a [u8], msg: &'a [u8], sig: &'a [u8]) -> azlin_proto::acme::BoxFut<'a, Result<bool, String>> {
+            use rsa::pkcs8::DecodePublicKey;
+            use rsa::signature::Verifier;
+            Box::pin(async move {
+                let key = rsa::RsaPublicKey::from_public_key_der(spki_der).map_err(|e| e.to_string())?;
+                let Ok(sig) = rsa::pkcs1v15::Signature::try_from(sig) else {
+                    return Ok(false);
+                };
+                Ok(rsa::pkcs1v15::VerifyingKey::<sha1::Sha1>::new(key).verify(msg, &sig).is_ok())
+            })
+        }
+    }
+
+    /// The fixtures of iso/fixtures/rsa.
+    pub(crate) mod rsa_vectors {
+        pub const NOTIFY_KEY: &[u8] = include_bytes!("../../../fixtures/rsa/notify-test-key.der");
+        pub const NOTIFY_PUB: &[u8] = include_bytes!("../../../fixtures/rsa/notify-test-pub.der");
+        pub const NOTIFY_MESSAGE: &str = include_str!("../../../fixtures/rsa/notify-message.txt");
+        pub const NOTIFY_SIGNATURE: &str = include_str!("../../../fixtures/rsa/notify-signature-sha1.b64");
+        pub const JWS_KEY: &[u8] = include_bytes!("../../../fixtures/rsa/jws-test-key.der");
+        pub const JWS_INPUT: &str = include_str!("../../../fixtures/rsa/jws-signing-input.txt");
+        pub const JWS_SIGNATURE: &str = include_str!("../../../fixtures/rsa/jws-signature-sha256.b64");
+        /// The SHA-1 of the notify key's SPKI, as a provider names a key in its headers.
+        pub const NOTIFY_FINGERPRINT: &str = "878B319E3647D8F706A4B992D71D3A054A411B58";
+
+        /// `msg` signed with SHA-1 under the notify key: the notification a provider would send.
+        pub fn sign_notification(msg: &[u8]) -> String {
+            use rsa::pkcs8::DecodePrivateKey;
+            use rsa::signature::{SignatureEncoding, Signer};
+            let key = rsa::RsaPrivateKey::from_pkcs8_der(NOTIFY_KEY).unwrap();
+            azlin_proto::b64(&rsa::pkcs1v15::SigningKey::<sha1::Sha1>::new(key).sign(msg).to_vec())
+        }
+    }
+
+    #[test]
+    fn the_tests_rsa_gives_the_vectors_openssl_made() {
+        use crate::providers::Rsa;
+        let sig = ready(TestRsa.sign_sha256(rsa_vectors::JWS_KEY, rsa_vectors::JWS_INPUT.as_bytes())).unwrap();
+        assert_eq!(azlin_proto::b64(&sig), rsa_vectors::JWS_SIGNATURE.trim());
+        let given = azlin_proto::b64_decode(rsa_vectors::NOTIFY_SIGNATURE.trim()).unwrap();
+        assert_eq!(ready(TestRsa.verify_sha1(rsa_vectors::NOTIFY_PUB, rsa_vectors::NOTIFY_MESSAGE.as_bytes(), &given)), Ok(true));
+        assert_eq!(ready(TestRsa.verify_sha1(rsa_vectors::NOTIFY_PUB, b"another body", &given)), Ok(false));
+        assert_eq!(rsa_vectors::sign_notification(rsa_vectors::NOTIFY_MESSAGE.as_bytes()), rsa_vectors::NOTIFY_SIGNATURE.trim());
+    }
+
     /// Runs a future that never waits (every database answer is immediate here).
     pub(crate) fn ready<F: Future>(f: F) -> F::Output {
         let mut f = std::pin::pin!(f);
@@ -1084,6 +1222,17 @@ mod tests {
             std::task::Poll::Ready(v) => v,
             std::task::Poll::Pending => panic!("the future waited"),
         }
+    }
+
+    /// Every line [`log_err`] writes from now on, for a test that checks what never reaches a log
+    /// (the sink is the process's: other tests' lines land here too).
+    pub(crate) fn captured_logs() -> &'static std::sync::Mutex<Vec<String>> {
+        static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        fn keep(line: &str) {
+            LINES.lock().unwrap_or_else(|p| p.into_inner()).push(line.to_string());
+        }
+        set_log_sink(keep);
+        &LINES
     }
 
     /// One row of a [`Scripted`] answer: `(column, value)`.

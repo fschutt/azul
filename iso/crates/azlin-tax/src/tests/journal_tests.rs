@@ -25,6 +25,7 @@ fn golden() -> Entry {
         conflict: true,
         service: "Azlin Storage 1TB, 12 months".into(),
         vat_id: None,
+        charged: None,
         prev_hash: GENESIS.into(),
         hash: String::new(),
     }

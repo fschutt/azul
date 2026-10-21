@@ -1,0 +1,28 @@
+[package]
+name = "azul-pay-sandbox"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "A local, loopback-only test stand-in for payment providers: Stripe-, GoCardless-, dLocal- and EBANX-shaped APIs, small test pages and signed webhooks, so an app's purchase flow can be tested without a provider account. Refuses real payment data; never part of a release."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "azul-pay-sandbox"
+path = "src/main.rs"
+
+# Only std and crates azul's and azul-apps' lockfiles already have, so the crate can move between
+# the two repositories unchanged.
+[dependencies]
+# which local payment methods exist, their flows and the providers' documented test data: the
+# sandbox fakes exactly what the registry documents (a sibling crate that moves with it)
+azul-pay-methods = { path = "../azul-pay-methods" }
+serde_json = "1"
+hmac = "0.13"
+sha2 = "0.11"
+# EBANX's notifications are signed RSA-SHA1 and its requests RS256 (JWS): the stand-in signs and checks
+# with the test keys of iso/fixtures/rsa (already in the lock through blind-rsa-signatures)
+rsa = { version = "=0.10.0-rc.18", default-features = false, features = ["std", "encoding"] }
+sha1 = "=0.11.0"

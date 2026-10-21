@@ -5,6 +5,14 @@ A release is a set of artifacts in `out/` (`azinit-x86_64`, `azinit-aarch64`, th
 a `SHA256SUMS` over them, a signature of `SHA256SUMS`, and one `releases` row per target in Turso with
 the download URL. Nodes trust a release by its signature, never by where it came from (D27, D34).
 
+No release has been cut yet (there is no `iso/releases/` yet). azul-apps runs no CI, so the CI path below
+(`iso-release.yml`) is written but unused; the local path without GitHub (`--offline`, below) is the one to
+take today. Upgrades are proven in process mode only; the real kexec has not run.
+
+Decided on 2026-10-21, not built yet: the images go into Turso and nodes pull them from there, with R2 as the
+mirror ([DECISIONS-2026-10-21.md](../../planning/research/DECISIONS-2026-10-21.md)). Until that is built,
+`release publish` uploads to the `azlin-releases` bucket and R2 as described below.
+
 ## One-time setup
 
 | What | Where | How |
@@ -83,7 +91,9 @@ release build refuses anything else. Test labels (`v-chaos-...`) only roll out i
 process mode, where no init stages a kernel.
 
 What a node does (`azinit s3d`, M7): on its next control poll it sees `desired_release`; it waits for the
-gate (every peer ready and not draining, no missing piece in the block, its own repair done, no halt),
+gate (every peer ready and not draining, no missing piece in the block, its own repair done, no halt; this
+is the block store's gate: the v1 gate, which puts the server into maintenance and waits until no placement
+group drops below the rule because of it, is not built yet),
 fetches `SHA256SUMS` and the signature, verifies them for that version against the compiled-in keys, refuses a version below its floor, downloads its target's
 kernel, checks the SHA-256, drains for 60 s, writes the kernel and the version to `/run/azlin/next/` and
 touches `ready`. `init` copies the kernel into the other ESP slot, records the pending promotion, loads it
@@ -113,4 +123,4 @@ kexec). `bad-release` publishes one with an untrusted signature and checks that 
 node logs an `upgrade` error. `upgrade-panic` and `upgrade-hang` make the canary die or never answer
 and check that the rollout stops with the block still serving. `mixed-versions` keeps one node on the
 new release for a while before the rest follow. The real kexec path is exercised by `azctl test e2e --vms`
-with a published release and on the first SX65.
+with a published release and on the first server; neither has run yet.

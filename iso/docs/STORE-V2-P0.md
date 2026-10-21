@@ -5,6 +5,9 @@ real disks. This is the list to run on the Rack Rental T640 (12 x 16 TB SATA HDD
 10 Gbit/s) before the defaults are fixed. Every number goes into a table with the disk model, the
 kernel and the date.
 
+None of it has run yet: the server is not rented, and its kernel target does not exist yet
+([../NEXT.md](../NEXT.md)). Until then the defaults are the estimates of monetization5 §5.7, §7 and §9.2.
+
 ## Setup
 
 - Data disks: `mkfs.xfs -m crc=1,finobt=1,reflink=0 -K`, mounted `noatime,logbsize=256k`,

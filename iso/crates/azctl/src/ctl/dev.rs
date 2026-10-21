@@ -56,6 +56,10 @@ pub struct DevJson {
     /// The iroh relay the nodes home on (`AZLIN_DEV_IROH_RELAY` at `up`), as the host reaches it.
     #[serde(default)]
     pub iroh_relay: Option<String>,
+    /// The payment sandbox (`azctl pay-sandbox`) the dev token server sells through; none: the
+    /// v1 checkout only.
+    #[serde(default)]
+    pub pay_sandbox: Option<String>,
 }
 
 fn two() -> u32 {
@@ -713,6 +717,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         vm_memory_mb: env_u32("AZLIN_VM_MEMORY_MB"),
         vm_cpus: env_u32("AZLIN_VM_CPUS"),
         iroh_relay: dev_iroh_relay(),
+        pay_sandbox: Some(sandbox_url()),
     };
 
     // 3. the fault proxy, then the nodes
@@ -758,6 +763,18 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         say!(
             "mock ACME CA did not come up (the nodes keep plain HTTP); see {}",
             dir.join("acme.log").display()
+        );
+    }
+    // the payment sandbox the token server sells through (fake-stripe, fake-gocardless,
+    // fake-dlocal, fake-ebanx)
+    spawn_sandbox(&dir, &dev)?;
+    let sandbox = sandbox_url();
+    if wait_http(&format!("{sandbox}/health"), Duration::from_secs(15)).await {
+        say!("payment sandbox: {sandbox} (test cards and test IBANs only)");
+    } else {
+        say!(
+            "payment sandbox did not come up (provider checkouts fail); see {}",
+            dir.join("sandbox.log").display()
         );
     }
     if !opts.no_token {
@@ -1448,6 +1465,143 @@ pub fn spawn_acme(dir: &Path) -> anyhow::Result<()> {
 /// The dev token server's issuer keys, made the way `azctl token keys --file` makes them for a
 /// Worker: the server itself never makes one.
 pub const ISSUER_KEYS_FILE: &str = "token-issuer-keys.json";
+/// The payment sandbox's port: `AZLIN_PAY_SANDBOX_PORT`, else the sandbox's default (8784).
+pub fn sandbox_port() -> u16 {
+    std::env::var("AZLIN_PAY_SANDBOX_PORT")
+        .ok()
+        .and_then(|p| p.trim().parse().ok())
+        .unwrap_or(azul_pay_sandbox::DEFAULT_PORT)
+}
+
+/// Where the payment sandbox answers.
+pub fn sandbox_url() -> String {
+    format!("http://127.0.0.1:{}", sandbox_port())
+}
+
+/// `azctl pay-sandbox` for `dev`: its webhooks go to the token server's provider routes.
+pub fn sandbox_command(dev: &DevJson) -> Command {
+    let mut cmd = Command::new(self_exe());
+    cmd.arg("pay-sandbox")
+        .arg("--port")
+        .arg(sandbox_port().to_string())
+        .arg("--webhook-url")
+        .arg(format!(
+            "{}/v1/webhook/{{provider}}",
+            dev.token_url.trim_end_matches('/')
+        ));
+    cmd
+}
+
+pub fn spawn_sandbox(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
+    stop(dir, "sandbox");
+    spawn(dir, "sandbox", sandbox_command(dev)).map(|_| ())
+}
+
+/// The token server's switches for the sandbox at `sandbox`: every stand-in with the sandbox's
+/// test keys, their APIs on it, the return pages on the token server itself.
+/// The payment sandbox's stand-ins the dev token server sells through: id, path prefix, test keys.
+fn sandbox_fakes() -> [(&'static str, &'static str, azul_pay_sandbox::Keys); 5] {
+    [
+        ("fake-stripe", "stripe", azul_pay_sandbox::Keys::stripe_default()),
+        ("fake-gocardless", "gocardless", azul_pay_sandbox::Keys::gocardless_default()),
+        ("fake-dlocal", "dlocal", azul_pay_sandbox::Keys::dlocal_default()),
+        ("fake-ebanx", "ebanx", azul_pay_sandbox::Keys::ebanx_default()),
+        // KOMOJU's API is below /api/v1 of its host, as the real one's
+        ("fake-komoju", "komoju/api/v1", azul_pay_sandbox::Keys::komoju_default()),
+    ]
+}
+
+/// The methods a contracted provider's stand-in is switched on for: its routes with documented
+/// test data (a merchant takes only what its contract grants); none for the others, which take
+/// every generally available route.
+fn contracted_methods(id: &str) -> Option<String> {
+    let provider = match id {
+        "fake-dlocal" => "dlocal",
+        "fake-ebanx" => "ebanx",
+        "fake-komoju" => "komoju",
+        _ => return None,
+    };
+    let registry = azul_pay_methods::Registry::builtin().ok()?;
+    let methods: Vec<&str> = registry
+        .routes
+        .iter()
+        .filter(|r| r.provider == provider && r.faked())
+        .map(|r| r.method.as_str())
+        .collect();
+    (!methods.is_empty()).then(|| methods.join(","))
+}
+
+/// The stand-ins' settings as the dev token server has them (its `--provider-*` switches): what
+/// an operator command that talks to a provider (`payments refund`) uses in the local environment.
+pub fn sandbox_provider_keys(sandbox: &str) -> Vec<azlin_token::providers::Secrets> {
+    let base = sandbox.trim_end_matches('/');
+    sandbox_fakes()
+        .into_iter()
+        .map(|(id, prefix, k)| azlin_token::providers::Secrets {
+            id: id.to_string(),
+            mode: azlin_token::providers::Mode::Test,
+            secret_key: k.secret_key,
+            webhook_secrets: vec![k.webhook_secret],
+            public: Some(k.publishable_key).filter(|p| !p.is_empty()),
+            api_base: Some(format!("{base}/{prefix}")),
+            fields_page: None,
+            test_clocks: false,
+            methods: contracted_methods(id).map(|m| m.split(',').map(String::from).collect()).unwrap_or_default(),
+            login: Some(k.login).filter(|l| !l.is_empty()),
+            trans_key: Some(k.trans_key).filter(|t| !t.is_empty()),
+            timeout_secs: None,
+            page_hosts: Vec::new(),
+            jws_key: Some(k.jws_key).filter(|v| !v.is_empty()),
+            jws_kid: Some(k.jws_kid).filter(|v| !v.is_empty()),
+            notify_key: Some(k.notify_key).filter(|v| !v.is_empty()),
+            notify_fingerprint: Some(k.notify_fingerprint).filter(|v| !v.is_empty()),
+        })
+        .collect()
+}
+
+fn sandbox_provider_args(cmd: &mut Command, sandbox: &str, token_url: &str) {
+    let base = sandbox.trim_end_matches('/');
+    let fakes = sandbox_fakes();
+    for (id, _, _) in &fakes {
+        cmd.arg("--provider").arg(format!("{id}:test"));
+    }
+    for (id, prefix, keys) in &fakes {
+        cmd.arg("--provider-secret")
+            .arg(format!("{id}={}", keys.secret_key))
+            .arg("--provider-webhook-secret")
+            .arg(format!("{id}={}", keys.webhook_secret))
+            .arg("--provider-api")
+            .arg(format!("{id}={base}/{prefix}"));
+        if !keys.publishable_key.is_empty() {
+            cmd.arg("--provider-public")
+                .arg(format!("{id}={}", keys.publishable_key));
+        }
+        if !keys.login.is_empty() {
+            cmd.arg("--provider-login")
+                .arg(format!("{id}={}", keys.login))
+                .arg("--provider-trans-key")
+                .arg(format!("{id}={}", keys.trans_key));
+        }
+        // EBANX's stand-in: our JWS key and its id, its notifications' key and fingerprint
+        if !keys.jws_key.is_empty() {
+            cmd.arg("--provider-jws-key")
+                .arg(format!("{id}={}", keys.jws_key))
+                .arg("--provider-jws-kid")
+                .arg(format!("{id}={}", keys.jws_kid))
+                .arg("--provider-notify-key")
+                .arg(format!("{id}={}", keys.notify_key))
+                .arg("--provider-notify-fingerprint")
+                .arg(format!("{id}={}", keys.notify_fingerprint));
+        }
+    }
+    // a provider by contract offers only the methods named: the ones with documented test data
+    for (id, _, _) in &fakes {
+        if let Some(methods) = contracted_methods(id) {
+            cmd.arg("--provider-methods").arg(format!("{id}={methods}"));
+        }
+    }
+    cmd.arg("--pay-base-url").arg(token_url);
+}
 
 pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
     let year = azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0;
@@ -1501,12 +1655,16 @@ pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
         .arg("--acme-wait-secs")
         .arg("2")
         .arg("--dev");
+    if let Some(sandbox) = &dev.pay_sandbox {
+        sandbox_provider_args(&mut cmd, sandbox, &dev.token_url);
+    }
     cmd
 }
 
-/// Restarts the dev token server (it reads the token master and its issuer keys at start); `false`
+/// Restarts the dev token server (it reads the token master and its issuer keys at start) and
+/// returns once it answers again, so the next request of the caller reaches the new one; `false`
 /// when the environment runs without one (`dev up --no-token`).
-pub fn restart_token() -> anyhow::Result<bool> {
+pub async fn restart_token() -> anyhow::Result<bool> {
     let dir = state_dir();
     let dev = load_dev()?;
     if read_pid(&dir, "token").is_none() {
@@ -1514,7 +1672,78 @@ pub fn restart_token() -> anyhow::Result<bool> {
     }
     stop(&dir, "token");
     spawn_token(&dir, &dev)?;
+    let ready = format!("{}/v1/tiers", dev.token_url.trim_end_matches('/'));
+    anyhow::ensure!(
+        wait_http(&ready, Duration::from_secs(30)).await,
+        "the dev token server did not come back within 30 s; see {}",
+        dir.join("token.log").display()
+    );
     Ok(true)
+}
+
+/// What `dev restart` restarts: the services a rebuilt azctl runs (itself) and the nodes (the
+/// azinit beside it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Token,
+    Sandbox,
+    Nodes,
+}
+
+impl Part {
+    /// The parts `name` stands for; `all` in the order a restart wants them: the token server
+    /// last, so it comes back to a sandbox and nodes that answer.
+    pub fn parse(name: &str) -> anyhow::Result<Vec<Part>> {
+        Ok(match name {
+            "token" => vec![Part::Token],
+            "sandbox" => vec![Part::Sandbox],
+            "nodes" => vec![Part::Nodes],
+            "all" => vec![Part::Sandbox, Part::Nodes, Part::Token],
+            other => anyhow::bail!("{other}: token, sandbox, nodes or all"),
+        })
+    }
+}
+
+/// Restarts `parts` of the running environment with this azctl and the azinit beside it,
+/// keeping its state: `dev down` and `up` start the next environment clean, so this is how a
+/// running one takes a rebuild. The payment sandbox keeps its test payments in memory only: it
+/// starts empty, and a refund of a payment made before it is refused there. What was restarted,
+/// in words.
+pub async fn restart(parts: &[Part]) -> anyhow::Result<Vec<String>> {
+    let dir = state_dir();
+    let dev = load_dev()?;
+    dev_secret_env(&dir);
+    let mut done = Vec::new();
+    for part in parts {
+        match part {
+            Part::Sandbox => {
+                anyhow::ensure!(
+                    dev.pay_sandbox.is_some(),
+                    "the environment runs without the payment sandbox"
+                );
+                spawn_sandbox(&dir, &dev)?;
+                let health = format!("{}/health", sandbox_url());
+                anyhow::ensure!(
+                    wait_http(&health, Duration::from_secs(30)).await,
+                    "the payment sandbox did not come back within 30 s; see {}",
+                    dir.join("sandbox.log").display()
+                );
+                done.push(String::from("payment sandbox"));
+            }
+            Part::Nodes => {
+                for nd in &dev.nodes {
+                    node("restart", &nd.name)?;
+                    done.push(format!("node {}", nd.name));
+                }
+            }
+            Part::Token => {
+                if restart_token().await? {
+                    done.push(String::from("token server"));
+                }
+            }
+        }
+    }
+    Ok(done)
 }
 
 pub fn spawn_proxy(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
@@ -1573,7 +1802,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
             stop(&e.path(), "s3d");
         }
     }
-    for what in ["lb", "token", "acme", "proxy", "sqld", "dav"] {
+    for what in ["lb", "token", "acme", "sandbox", "proxy", "sqld", "dav"] {
         if read_pid(&dir, what).is_some() {
             say!("{what}: stopping");
         }
@@ -1598,7 +1827,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
 }
 
 /// The services of an environment besides its nodes, in the order the documents list them.
-pub const SERVICES: [&str; 5] = ["sqld", "lb", "token", "acme", "proxy"];
+pub const SERVICES: [&str; 6] = ["sqld", "lb", "token", "acme", "sandbox", "proxy"];
 
 /// Where a service of `dev` answers (`proxy`: its admin address).
 fn service_url(dev: &DevJson, what: &str) -> Option<String> {
@@ -1607,6 +1836,7 @@ fn service_url(dev: &DevJson, what: &str) -> Option<String> {
         "lb" => Some(dev.endpoint.clone()),
         "token" => Some(dev.token_url.clone()),
         "acme" => Some(acme_directory()),
+        "sandbox" => dev.pay_sandbox.clone(),
         "proxy" => dev.proxy_admin.as_ref().map(|a| format!("http://{a}")),
         _ => None,
     }
@@ -2029,6 +2259,25 @@ mod tests {
         assert!(!pid_alive(pid), "a zombie is not a running process");
         drop(child);
         assert!(pid_alive(std::process::id()), "this test runs");
+    }
+
+    /// `dev restart` names the services a rebuilt azctl runs and the nodes; `all` is each of them,
+    /// the token server last so it comes back to a sandbox and nodes that answer; anything else
+    /// is refused with the names it takes.
+    #[test]
+    fn dev_restart_takes_the_token_server_the_sandbox_the_nodes_or_all() {
+        assert_eq!(Part::parse("token").unwrap(), vec![Part::Token]);
+        assert_eq!(Part::parse("sandbox").unwrap(), vec![Part::Sandbox]);
+        assert_eq!(Part::parse("nodes").unwrap(), vec![Part::Nodes]);
+        assert_eq!(
+            Part::parse("all").unwrap(),
+            vec![Part::Sandbox, Part::Nodes, Part::Token]
+        );
+        let err = Part::parse("sqld").unwrap_err().to_string();
+        assert!(
+            err.contains("token, sandbox, nodes or all"),
+            "the refusal names the parts: {err}"
+        );
     }
 
     /// A disk hot-plugged into the next free bay after `up` (local/drills/disk.sh new) is in

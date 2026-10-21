@@ -149,6 +149,8 @@ pub struct Tables {
     pub capacity: Rows,
     /// `n`: unexpired certificates for our names in the CT logs that are not ours (`ct_certs`).
     pub ct: Rows,
+    /// `n`: the SEPA returns and chargebacks of the last 30 days without a decision.
+    pub reversals: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -217,6 +219,10 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     t.capacity = rows_or_none(db, sql, vec![], m).await?;
     let sql = "select count(*) as n from ct_certs where known = 0 and not_after > ?";
     t.ct = rows_or_none(db, sql, args![now], m).await?;
+    // the payment side's reversals waiting for the operator (`azctl payments accept` / `stop-mandate`)
+    let sql = "select count(*) as n from payment_events where kind in ('sepa_return', 'chargeback') and (action is null or action = '') and at >= ?";
+    let since = now - alerts::REVERSALS_WINDOW_SECS;
+    t.reversals = rows_or_none(db, sql, args![since], m).await?;
     Ok(t)
 }
 
@@ -392,6 +398,7 @@ pub fn facts_from(
                 closed: r.i64("closed"),
             }),
             ct_unknown: t.ct.first().map(|r| r.i64("n")).unwrap_or(0),
+            open_reversals: t.reversals.first().map(|r| r.i64("n")).unwrap_or(0),
         },
     }
 }

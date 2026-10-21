@@ -86,6 +86,7 @@ pub enum Class {
     CapacityGrowth,
     TierFill,
     TierClosed,
+    PaymentReversal,
     Test,
     More,
     DailyReport,
@@ -96,7 +97,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 41] = [
+    pub const ALL: [Class; 42] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -132,6 +133,7 @@ impl Class {
         Class::CapacityGrowth,
         Class::TierFill,
         Class::TierClosed,
+        Class::PaymentReversal,
         Class::Test,
         Class::More,
         Class::DailyReport,
@@ -250,7 +252,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 41] = [
+pub static RULES: [Rule; 42] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -707,6 +709,19 @@ pub static RULES: [Rule; 41] = [
         event: false,
     },
     Rule {
+        class: Class::PaymentReversal,
+        id: "payment-reversal",
+        severity: Severity::Warning,
+        subject: SubjectKind::None,
+        title: "a SEPA debit came back or a payment was charged back: decide what happens",
+        cleared: "every SEPA return and chargeback is decided",
+        todo: "`azctl payments list` shows the open ones. A first one costs at most one period: `azctl payments accept <event>` keeps the drive running; `azctl payments stop-mandate <event>` stops issuing period tokens to that mandate (a repeat on a mandate stops it by itself).",
+        when: "a SEPA return or chargeback of the last 30 days has no decision recorded",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
         class: Class::Test,
         id: "test",
         severity: Severity::Notice,
@@ -1087,7 +1102,13 @@ pub struct ServiceFacts {
     /// Unexpired certificates for our names in the CT logs that we did not issue (`ct_certs`
     /// with `known = 0`).
     pub ct_unknown: i64,
+    /// SEPA returns and chargebacks of the last [`REVERSALS_WINDOW_SECS`] nobody decided on
+    /// (`payment_events` without an action).
+    pub open_reversals: i64,
 }
+
+/// How far back an undecided SEPA return or chargeback pages the operator.
+pub const REVERSALS_WINDOW_SECS: i64 = 30 * DAY;
 
 /// What the token server's capacity status says (its tick writes it every 5 minutes).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1465,6 +1486,9 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         if c.closed > 0 {
             out.push(Alert::plain(Class::TierClosed));
         }
+    }
+    if s.open_reversals > 0 {
+        out.push(Alert::plain(Class::PaymentReversal));
     }
     out
 }

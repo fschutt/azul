@@ -16,6 +16,14 @@
 //! `TURSO_DATABASE`: node Turso tokens are renewed before they end. Without them only the block
 //! secrets are sealed ahead.
 //!
+//! The payment providers (`azlin_token::providers`, iso/docs/PAYMENTS-SETUP.md): the var `PROVIDERS`
+//! names them with their mode (`stripe:test,gocardless:test`), the secrets
+//! `PROVIDER_<ID>_SECRET_KEY` and `PROVIDER_<ID>_WEBHOOK_SECRET` are their API keys and webhook
+//! secrets, the vars `PROVIDER_STRIPE_PUBLIC` and `PROVIDER_STRIPE_FIELDS_PAGE` Stripe's
+//! publishable key and fields page, `PAY_BASE_URL` where the return pages are (empty: here). The
+//! local stack's sandbox stand-ins come with their `PROVIDER_FAKE_*_API` addresses. A provider that
+//! does not check out stops the Worker.
+//!
 //! The nodes' certificates (`azlin_token::renew`, run by the cron, one ACME step per tick): the
 //! secrets `ACME_ACCOUNT_KEY` (the ACME account key, base64 PKCS#8, the one `azctl cert` keeps)
 //! and `CHALLENGE_ZONE_TOKEN` (a Cloudflare token with DNS edit on the challenge zone only), the
@@ -35,7 +43,7 @@ use azlin_proto::master::MasterKey;
 use azlin_token::renew::Renewer;
 use azlin_token::{Config, Service};
 use wasm_bindgen::{JsCast, JsValue};
-use worker::{event, Context, Env, Fetch, Headers, Method, Request, RequestInit, Response, Result, ScheduleContext, ScheduledEvent};
+use worker::{event, AbortController, Context, Delay, Env, Fetch, Headers, Method, Request, RequestInit, Response, Result, ScheduleContext, ScheduledEvent};
 
 /// `fetch()` as the Hrana transport.
 struct WorkerHttp;
@@ -59,8 +67,9 @@ impl HttpPost for WorkerHttp {
     }
 }
 
-/// `fetch()` as the ACME and DNS API transport: any method, the headers the protocol needs, an
-/// answer over `MAX_REPLY_BYTES` refused (by its declared length before it is read).
+/// `fetch()` as the ACME, DNS API and payment provider transport: any method, the headers the
+/// protocol needs, an answer over `MAX_REPLY_BYTES` refused (by its declared length before it is
+/// read).
 struct WorkerFetch;
 
 impl AcmeHttp for WorkerFetch {
@@ -78,24 +87,54 @@ impl AcmeHttp for WorkerFetch {
             if let Some(b) = req.bearer {
                 set("authorization", &format!("Bearer {b}"))?;
             }
+            // a payment provider's idempotency key, API version and user agent
+            for (k, v) in &req.headers {
+                set(k, v)?;
+            }
             let mut init = RequestInit::new();
             init.with_method(Method::from(req.method.to_string())).with_headers(headers);
             if let Some(b) = &req.body {
                 init.with_body(Some(js_sys::Uint8Array::from(&b[..]).into()));
             }
             let r = Request::new_with_init(req.url, &init).map_err(|e| e.to_string())?;
-            let mut resp = Fetch::Request(r).send().await.map_err(|e| e.to_string())?;
-            let status = resp.status_code();
-            let declared = resp.headers().get("content-length").ok().flatten();
-            if declared.and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > MAX_REPLY_BYTES) {
-                return Err(format!("{}: an answer longer than {MAX_REPLY_BYTES} bytes", req.url));
+            // the request's own limit (a payment provider's) aborts the fetch, the body included;
+            // without one the platform's applies
+            let abort = AbortController::default();
+            let signal = abort.signal();
+            let url = req.url;
+            let exchange = async move {
+                let mut resp = Fetch::Request(r).send_with_signal(&signal).await.map_err(|e| e.to_string())?;
+                let status = resp.status_code();
+                let declared = resp.headers().get("content-length").ok().flatten();
+                if declared.and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > MAX_REPLY_BYTES) {
+                    return Err(format!("{url}: an answer longer than {MAX_REPLY_BYTES} bytes"));
+                }
+                let headers: Vec<(String, String)> = resp.headers().entries().collect();
+                let body = resp.bytes().await.map_err(|e| e.to_string())?;
+                if body.len() > MAX_REPLY_BYTES {
+                    return Err(format!("{url}: an answer longer than {MAX_REPLY_BYTES} bytes"));
+                }
+                Ok(Reply { status, headers, body })
+            };
+            let Some(limit) = req.timeout else {
+                return exchange.await;
+            };
+            let mut exchange = std::pin::pin!(exchange);
+            let mut timer = std::pin::pin!(Delay::from(limit));
+            let finished = std::future::poll_fn(|cx| {
+                if let std::task::Poll::Ready(r) = exchange.as_mut().poll(cx) {
+                    return std::task::Poll::Ready(Some(r));
+                }
+                timer.as_mut().poll(cx).map(|()| None)
+            })
+            .await;
+            match finished {
+                Some(r) => r,
+                None => {
+                    abort.abort();
+                    Err(format!("{url}: no answer within {} s", limit.as_secs()))
+                }
             }
-            let headers: Vec<(String, String)> = resp.headers().entries().collect();
-            let body = resp.bytes().await.map_err(|e| e.to_string())?;
-            if body.len() > MAX_REPLY_BYTES {
-                return Err(format!("{}: an answer longer than {MAX_REPLY_BYTES} bytes", req.url));
-            }
-            Ok(Reply { status, headers, body })
         })
     }
 }
@@ -184,6 +223,48 @@ impl Es256 for WebCryptoKey {
             args.push(&js_sys::Uint8Array::from(input).into());
             let sig = subtle_call("sign", &args).await?;
             Ok(js_sys::Uint8Array::new(&sig).to_vec())
+        })
+    }
+}
+
+/// RSA in WebCrypto (RSASSA-PKCS1-v1_5): EBANX's JWS signatures (SHA-256, our PKCS#8 key) and the
+/// check of its notifications (SHA-1, its SPKI key). Keys are imported per use, not extractable.
+struct WebCryptoRsa;
+
+impl WebCryptoRsa {
+    async fn import(format: &str, der: &[u8], hash: &str, usage: &str) -> std::result::Result<JsValue, String> {
+        let args = js_sys::Array::new();
+        args.push(&JsValue::from_str(format));
+        args.push(&js_sys::Uint8Array::from(der).into());
+        args.push(&algorithm(&[("name", "RSASSA-PKCS1-v1_5"), ("hash", hash)])?);
+        args.push(&JsValue::FALSE);
+        args.push(&js_sys::Array::of1(&JsValue::from_str(usage)).into());
+        subtle_call("importKey", &args).await
+    }
+}
+
+impl azlin_token::providers::Rsa for WebCryptoRsa {
+    fn sign_sha256<'a>(&'a self, pkcs8_der: &'a [u8], msg: &'a [u8]) -> BoxFut<'a, std::result::Result<Vec<u8>, String>> {
+        Box::pin(async move {
+            let key = Self::import("pkcs8", pkcs8_der, "SHA-256", "sign").await?;
+            let args = js_sys::Array::new();
+            args.push(&algorithm(&[("name", "RSASSA-PKCS1-v1_5")])?);
+            args.push(&key);
+            args.push(&js_sys::Uint8Array::from(msg).into());
+            let sig = subtle_call("sign", &args).await?;
+            Ok(js_sys::Uint8Array::new(&sig).to_vec())
+        })
+    }
+
+    fn verify_sha1<'a>(&'a self, spki_der: &'a [u8], msg: &'a [u8], sig: &'a [u8]) -> BoxFut<'a, std::result::Result<bool, String>> {
+        Box::pin(async move {
+            let key = Self::import("spki", spki_der, "SHA-1", "verify").await?;
+            let args = js_sys::Array::new();
+            args.push(&algorithm(&[("name", "RSASSA-PKCS1-v1_5")])?);
+            args.push(&key);
+            args.push(&js_sys::Uint8Array::from(sig).into());
+            args.push(&js_sys::Uint8Array::from(msg).into());
+            Ok(subtle_call("verify", &args).await?.as_bool().unwrap_or(false))
         })
     }
 }
@@ -283,6 +364,7 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
     if issuing < this_year {
         azlin_token::log_err(&format!("ISSUER_KEYS has no keys for {this_year}: issuing with {issuing}'s (`azctl token keys --year {this_year}`, then `azctl secrets push token-server`)"));
     }
+    let payment = providers(env, &cfg)?;
     let db = Client::new(WorkerHttp, &control_url, control_token);
     let platform = match (var(env, "TURSO_API_TOKEN"), var(env, "TURSO_ORG"), var(env, "TURSO_DATABASE")) {
         (Some(api_token), Some(org), Some(database)) => Some(azlin_token::upkeep::TursoPlatform { api_token, org, database, base: None }),
@@ -292,9 +374,32 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         map_keys: var(env, "MAP_KEYS").map(|v| v.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect()).unwrap_or_default(),
         cluster: var(env, "CLUSTER").unwrap_or_default(),
     };
-    let svc = Rc::new(Service::new(db, cfg).with_turso_platform(platform).with_prices(prices).with_renewer(renewer(env)));
+    let svc = Rc::new(
+        Service::new(db, cfg)
+            .with_turso_platform(platform)
+            .with_prices(prices)
+            .with_renewer(renewer(env))
+            .with_providers(payment, Some(Box::new(WorkerFetch))),
+    );
     SERVICE.with(|s| *s.borrow_mut() = Some(svc.clone()));
     Ok(svc)
+}
+
+/// The payment providers of `PROVIDERS` with their `PROVIDER_<ID>_*` secrets and vars. A
+/// provider that does not check out (a key in the wrong mode, a live key with DEV=1, a local
+/// stand-in on a public address, no webhook secret) stops the Worker: one that could take money
+/// and never hear of it is worse than one that does not start.
+fn providers(env: &Env, cfg: &Config) -> Result<azlin_token::providers::Providers> {
+    let fail = |e: String| worker::Error::RustError(format!("payment providers: {e}"));
+    let keys = azlin_token::providers::keys_from_env(&|k: &str| var(env, k)).map_err(fail)?;
+    let dev = cfg.dev && azlin_token::dev_allowed(&cfg.base_url);
+    // the return pages are this Worker's own until a pay site serves them
+    let pay_base = var(env, "PAY_BASE_URL")
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| cfg.base_url.clone());
+    azlin_token::providers::Providers::build(keys, dev, &pay_base)
+        .map(|p| p.with_rsa(std::sync::Arc::new(WebCryptoRsa)))
+        .map_err(fail)
 }
 
 fn now() -> i64 {

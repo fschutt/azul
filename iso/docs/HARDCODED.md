@@ -8,9 +8,11 @@ or when another operator, provider or site runs Azlin. The apps' side (azul) is 
 `docs/HARDCODED.md`. How to run the local stack: [GETTING-STARTED.md](GETTING-STARTED.md), "The
 fully local stack".
 
-Line numbers are those of branch `local/hardcode15`. Test-only constants (`#[cfg(test)]`, fixture
-files) are left out; the `azctl test ...` suites, which run against live stacks, are summed up in
-one section.
+Line numbers are those of branch `local/hardcode15` on 2026-10-08 and have moved since; the statuses of
+the rows that later reviews fixed were checked again on 2026-10-17. The audit covers the block-store code:
+the values storage v1 added (the cluster name `eu1`, the off-site target, burn-in, the price ladder, the
+payment providers) are not in it yet. Test-only constants (`#[cfg(test)]`, fixture files) are left out;
+the `azctl test ...` suites, which run against live stacks, are summed up in one section.
 
 ## Where a value comes from (server side)
 
@@ -37,14 +39,14 @@ agent.
 | ctl/providers.rs:25-31 | `https://robot-ws.your-server.de`, `https://api.hetzner.cloud/v1`, `https://dns.hetzner.com/api/v1`, `https://api.cloudflare.com/client/v4` | provider API bases | high: no local mock could stand in for Robot / Cloud / DNS / Cloudflare (the dev env only dry-runs) | `AZLIN_PROVIDER_API=<base>`: every call to `<base>/<fixture folder><path>`, also for `--env dev`; fixtures and `--dry-run` win | FIXED d4ec1fb / 65f6a43 (a per-provider base is OPEN: `AZLIN_<PROVIDER>_API_URL`) |
 | ctl/providers.rs:207 | the dry run prints `p.base()` | dry-run output | low: shows the production host even with a stand-in named | print `call_url` | OPEN |
 | ctl/providers.rs:550-559 | zone `"zone"`, account `"account"` when unset | Cloudflare zone / account ids | med: live calls go to `/zones/zone/...` instead of failing with "not configured" | secrets `cloudflare.zone_id` > `envs.<env>.cloudflare_zone`; account: secrets only - add `envs.<env>.cloudflare_account` and fail when missing | OPEN |
-| ctl/providers.rs:744-752 | secret `hetzner.failover_zone_id`; display fallback `azlin-dns-failover.com` | failover zone at Hetzner DNS | med: `secrets init` puts `failover_zone_id` into the cloudflare.yaml template (secrets.rs:190), so filling the template never turns failover on; `envs.<env>.failover_domain` only feeds the printed plan | move the template key to hetzner.yaml; `envs.<env>.failover_zone_id` | OPEN |
+| ctl/providers.rs:744-752 | secret `hetzner.failover_zone_id`; display fallback `azlin-dns-failover.com` | failover zone at Hetzner DNS | med: `secrets init` puts `failover_zone_id` into the cloudflare.yaml template (secrets.rs:190), so filling the template never turns failover on; `envs.<env>.failover_domain` only feeds the printed plan | move the template key to hetzner.yaml; `envs.<env>.failover_zone_id` | FIXED: `secrets init` writes `failover_zone_id` into hetzner.yaml; an old cloudflare.yaml key is still read, with a warning |
 | ctl/providers.rs:583, 600, 626-628, 658, 678-683, 771-777 | monitor `https` `/health` every 60 s, 2 retries, 5 s; `per_page=500` without paging; pool `azlin-<env>-<block>`; LB TTL 30, `steering random`; node A/AAAA TTL 86400 | Cloudflare load balancing and DNS | med: >500 records are re-created and stale ones kept; a 1-day TTL slows `node move` | `envs.<env>.lb_ttl`, `envs.<env>.dns_ttl`, `envs.<env>.lb_monitor.*`; paginate | OPEN |
 | ctl/fleet.rs:46 | `ubuntu-24.04` | image for `--cloud` server create | low/med | `--cloud-image` | OPEN |
 | ctl/fleet.rs:76-88, 388-401; ctl/sites.rs:743 | `eth0`, `<ip>/32`, `<v6>/64`, gateway = first address of the /26, `fe80::1` | static network of every provisioned or moved node | high for `--provider own` sites and other providers (Hetzner's point-to-point setup only) | per-site network config | OPEN |
 | ctl/fleet.rs:97-103 | `/dev/sdb,/dev/sdc,/dev/sdd` (Robot), `/dev/sdb` (Cloud) | default data disks the script formats | high: other hardware (NVMe) gets the wrong disks wiped, or none | `--data-disk` exists; per-site/target `data_disks` | OPEN |
 | image/provision-rescue.sh:10 with ctl/fleet.rs:128-176 | `BOOT_DISK=/dev/sda`, never set by azctl | target of the destructive `dd` of the image | high: on a machine whose boot disk is not `sda` the image lands on a data disk | `node provision/move --boot-disk` passing `BOOT_DISK=` | OPEN |
 | ctl/fleet.rs:116-123 | `releases.target = '<t>.img'`; fallback `<endpoint>/azlin-releases/current/<t>.img.zst` | image URL for flashing | high: `release publish` writes neither the row shape nor `current/`, and the bucket needs signed requests, so `--image-url` is effectively required | `envs.<env>.image_base_url`; record `.img.zst` rows | OPEN |
-| ctl/fleet.rs:141-176, 403-417 | `ssh/scp root@<ip>`, `StrictHostKeyChecking=no`, `/tmp/node.toml`, port 22, 3 s / 5 s | provisioning transport | med: host keys never verified | `--ssh-user`, `--ssh-port` | OPEN |
+| ctl/fleet.rs:141-176, 403-417 | `ssh/scp root@<ip>`, `StrictHostKeyChecking=no`, `/tmp/node.toml`, port 22, 3 s / 5 s | provisioning transport | med: host keys never verified | `--ssh-user`, `--ssh-port` | PARTLY: `StrictHostKeyChecking=accept-new` (a changed host key is refused, the first one trusted); `--ssh-user` / `--ssh-port` OPEN |
 | ctl/fleet.rs:155, 378-381; ctl/sites.rs:795 | 600 s | wait for SSH and `/health` after provision / move | med | `--wait-secs` | OPEN |
 | ctl/fleet.rs:324, 329; ctl/sites.rs:767, 774 | `<ip>:7000`, `Ports::default()` (9000 / 7000 / 9100) | cluster address and node.toml ports of a provisioned node | med: ignores `envs.<env>.admin_port` (ops.rs reads it) | `envs.<env>.ports` | OPEN |
 | ctl/fleet.rs:325, 377-380; ctl/overflow.rs:86 | `https://<name>.<domain>` | node public URL, health URL, overflow endpoint | med: https forced | `envs.<env>.node_url_template` | OPEN |
@@ -118,7 +120,7 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | s3d/store/mod.rs:380-390 | `AZLIN_DISK_TOTAL`, else `used x 8` | disk total reported to node_status and placement | high: an image node (environment cleared) reports 8x its use, so fill and capacity thresholds mean nothing | `statvfs`, or node.toml `disk_total_bytes` | OPEN |
 | s3d/mod.rs:1008-1013; azlin-client/src/lib.rs:21, 274-277 | `iroh::endpoint::presets::N0`, UDP port 7001 (`[iroh] port`, DNS17; was random); ALPN `azlin/s3/1` written twice | S3 over iroh: n0's public relays and discovery | high: the local relay on :3340 cannot be used, VMs need the Internet, ids are published to n0 | node.toml `iroh.relay_url`, `iroh.port`; client `AZLIN_IROH_RELAY` | LEAD |
 | s3d/status.rs:431 | heartbeat 10 s (dev feature) / 30 s | node_status heartbeat | med: release VM images in the `dev` env (30 s threshold) flap | node.toml `heartbeat_secs` | OPEN |
-| s3d/status.rs:123-126, 239, 321; s3d/s3/auth.rs:58-61 | `/admin/*` open when `admin_token_sha256` is unset; `AZLIN_TEST_HOOKS` turns on fault injection, a wildcard key and CreateBucket in release builds | admin / test hooks | med (security): a node started by hand without a token exposes admin on 0.0.0.0 | require the token; hooks only with the `dev` feature | OPEN |
+| s3d/status.rs:123-126, 239, 321; s3d/s3/auth.rs:58-61 | `/admin/*` open when `admin_token_sha256` is unset; `AZLIN_TEST_HOOKS` turns on fault injection, a wildcard key and CreateBucket in release builds | admin / test hooks | med (security): a node started by hand without a token exposes admin on 0.0.0.0 | require the token; hooks only with the `dev` feature | FIXED (REVIEW-2026-10 F26: without `admin_token_sha256` every admin request is refused, and s3d warns at start) |
 | s3d/upgrade.rs:33-41; s3d/repair.rs:118-129; azlin-proto node_toml.rs `Dev` | `dev.release_pubkeys`, `dev.delete_purge_secs`, ... honoured by release builds | "dev-only" knobs | med (security): node.toml can add trusted signing keys or cut retention below 14 days on a production node | gate the `[dev]` table on the `dev` feature | FIXED 06ec722 / 5c420cb (AZLINSEC17 F27: a release build, its control URL compiled in, drops the whole table at start and logs it; `AZLIN_TEST_HOOKS` likewise only in such dev builds) |
 | s3d/s3/auth.rs:64 | `azlin-releases` (anonymous reads) | releases bucket | med: fixed name | `node_config.releases_bucket` | OPEN |
 | s3d/compaction.rs:84-114; s3d/coldexport.rs:76-91 | writes through `node.public_url()` | archive / cold-export self-calls | med: inside QEMU the public URL is a host address | loopback `s3_addr` / node.toml `self_url` | OPEN |
@@ -136,6 +138,7 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | Where | Value | What | Change it with |
 |---|---|---|---|
 | init/firewall.rs | table `inet azlin`, set `peers4`, `RETRY_SECS` 60, `MAX_PEERS` 256, `MAX_ADMIN_FROM` 16 | the node firewall | node.toml `[firewall]` (`enabled`, `admin_from`, `peers`) |
+| azlin-proto/node_toml.rs | `Firewall.enabled` has a serde default of `false` | **decided otherwise** (D62): the firewall is on by default and the local stack turns it off explicitly. There is no provider firewall on a 10 Gbit/s uplink, so this is the only network filter, and `admin_from` left empty means the admin port is open to anyone. Tracked as N-20 in `notes/audits/iso-security-2026-10.md` | the code still defaults it off |
 | init/firewall.rs | UDP 67 -> 68 accepted, ICMP and ICMPv6 accepted | DHCP replies, path MTU, IPv6 neighbour discovery | code |
 | s3d/netops.rs | `/run/azlin/firewall/peers.json`, `/run/azlin/netx.json` | s3d -> init peers, init -> s3d status | code |
 | init/vlan.rs | `vlan<id>`, `RETRY_SECS` 60 | the vSwitch link | node.toml `[vswitch]` |
@@ -152,7 +155,7 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | azlin-proto/src/creds.rs:18-21, 105, 110 | 12 h credentials, 30-day epochs, 7-day lead; epoch base 2026-01-01 written twice | credential lifetimes | med: a stack nobody rotates (`azctl` writes the sealed rows) stops accepting credentials after about two epochs | token `temp_lifetime_secs`; automatic rotation | OPEN |
 | azlin-proto/src/control.rs:444-447 | fill target 0.80, warn 0.40, order 0.50, stop 0.85 | capacity policy | low/med | `node_config` | OPEN |
 | azlin-proto/src/paging.rs:16 | 120 s | heartbeat age counted as down | low | Worker `DOWN_SECS` | DESIGN |
-| azlin-client/src/lib.rs:156 vs azlin-token/src/lib.rs:279 | `POST /v1/drives/{id}/refresh`; the server routes `/credentials` | credential refresh | high: every refresh 404s (found by AZCLOUD15) | - (a bug) | OPEN |
+| azlin-client/src/lib.rs:156 vs azlin-token/src/lib.rs:279 | `POST /v1/drives/{id}/refresh`; the server routes `/credentials` | credential refresh | high: every refresh 404s (found by AZCLOUD15) | - (a bug) | FIXED: the client posts to `/v1/drives/{id}/credentials` |
 | azlin-client/src/lib.rs:133-255 | token client 30 s, S3 120 s total, iroh connect 20 s, Host fallback `azlin` | client timeouts | low/med | `TokenServer::with_client` | OPEN |
 | azlin-client/examples/azdrive.rs:10 | `http://127.0.0.1:8081` | the example's token URL | low (argv[1] wins) | `AZLIN_TOKEN_URL`, as tests/vm.rs | OPEN |
 
@@ -163,7 +166,7 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | azlin-token/src/lib.rs:108-110, 142 with payments.rs:121, drives.rs:401 | `base_url` empty natively | `pay_url` and a drive's `account_url` | high: relative `pay_url`, empty `account_url` | `azctl token --base-url` (default `http://<listen>`), Worker `BASE_URL` | FIXED af5b954 / d268677 (native) |
 | azworker/token/wrangler.toml `[env.live]`; azworker/watcher/wrangler.toml `[env.trial]`, `[env.live]` | no `vars` (wrangler does not inherit them) | Worker settings | high: `wrangler deploy --env live` ran with an empty BASE_URL and the code's DEV / LONG_LIVED / ISSUER_YEAR | every `[env.*]` names every var (azctl's test checks it); `[env.local]` for `wrangler dev` | FIXED dee8de5 / 3d32112 / 1824fc3 |
 | azlin-token/src/lib.rs:119-121; azworker/token/src/lib.rs:67; blind.rs:51, 225-232 | issuer year `2026`; the accepted window [year-3, year] follows the config, not the clock | blind-RSA issuer keys | high: goes stale on 2027-01-01 - new keys stay 2026, a client using the current year is rejected | native `--issuer-year` (d268677), Worker `ISSUER_YEAR`; the clock as the default | FIXED 85830a1 / cf4ba96 (AZLINSEC17 F31: `Config::issuer_year` follows the clock unless set; a Worker without this year's `ISSUER_KEYS` keeps issuing with the newest earlier year's and logs it; redemption accepts the clock's year too; `ISSUER_YEAR = "0"` everywhere) |
-| azworker/token/src/lib.rs:5 vs blind.rs:51 | docs `"<tier>-<year>"`, code `"{tier}/{year}"`; no `azctl token keys` | ISSUER_KEYS format and generator | high: a missing key made each isolate mint its own issuer | `azctl token keys --file F --year Y`; the Worker refuses to start without one key per tier | LEAD |
+| azworker/token/src/lib.rs:5 vs blind.rs:51 | docs `"<tier>-<year>"`, code `"{tier}/{year}"`; no `azctl token keys` | ISSUER_KEYS format and generator | high: a missing key made each isolate mint its own issuer | `azctl token keys --file F --year Y`; the Worker refuses to start without one key per tier | FIXED: `azctl token keys --file F --year Y` writes `ISSUER_KEYS` |
 | azlin-token/src/lib.rs:238-248; schema/control.sql:181-182 | 20 signups / 600 s per IP, in memory; `token_rate_limits` unused | signup rate limit | med: per isolate in the Worker | `SIGNUP_RATE_LIMIT`, `SIGNUP_RATE_WINDOW_SECS`, kept in the table | OPEN |
 | azlin-token/src/payments.rs:87-152, 207-228; tiers.rs:13-75 | months {1,3,6,12,24}; a VAT table; EUR; tier prices; test cards / IBAN / vouchers in dev mode | billing policy | med: operator- and law-specific, goes stale | `TIERS` / `VAT_RATES` vars or tables | USER |
 | azlin-token/src/drives.rs:13-16, 391, 409, 435-477, 507 | family idle 90 d, lockdown 48 h, long-lived keys 366 d, region `us-east-1`, bucket `d-<id>`, tier `100GB`, name `Azlin Storage`, 14 d grace | account policy and drive defaults | low/med | token config | OPEN |
@@ -187,9 +190,9 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
 | iso/.cargo/config.toml:5, 8 | `target-cpu=x86-64-v3`, `target-cpu=neoverse-n1` | ISA baseline of the image binaries | high under TCG: `azctl` runs arm64 VMs as `-cpu cortex-a72` (Armv8.0, no LSE); x86-64-v3 needs AVX2 / BMI2 | `AZLIN_TARGET_CPU` read by `azctl build` | OPEN (LEAD owns build.rs) |
 | iso/image/build.sh:121-123; limine.conf:11-16 | `console=ttyAMA0` / `ttyS0,115200`, `panic=10`, `loglevel=5`, `mitigations=off` (sx65) | built-in kernel command line | med: other consoles need a rebuild | `AZLIN_KERNEL_CMDLINE_EXTRA` | LEAD (build.sh) |
 | iso/image/mkdata.sh:7-12; mkdisk.sh:13-26 | 2 x 8 GiB data disks, ESP 256 MiB, 300 MiB image | image geometry | low | `DATA_DISKS`, `DATA_DISK_SIZE` | OPEN |
-| .github/workflows/iso-release.yml:140-141 | `npx wrangler deploy` without a version | the Workers' deploy | high: whatever npm serves; wrangler 4.15's workerd silently falls back from compatibility_date 2026-09-01 to 2025-05-08 | `wrangler@4.148.0`, pinned | LEAD |
-| iso/azworker/*/wrangler.toml `[build]` | `cargo install -q worker-build` (unpinned) | the Worker build | med: a new worker-build changes the build | `worker-build 0.8.7` | LEAD |
-| iso/kernel/common.config | no `CONFIG_FILE_LOCKING` (EXPERT + allnoconfig turn it off) | kernel of every image | high: s3d could never open raft.db / meta.db ("database is locked") on any image, SX65 included | `CONFIG_FILE_LOCKING=y` | LEAD (a found bug, not a setting) |
+| .github/workflows/iso-release.yml:140-141 | `npx wrangler deploy` without a version | the Workers' deploy | high: whatever npm serves; wrangler 4.15's workerd silently falls back from compatibility_date 2026-09-01 to 2025-05-08 | `wrangler@4.148.0`, pinned | FIXED: `npx --yes wrangler@4.148.0` |
+| iso/azworker/*/wrangler.toml `[build]` | `cargo install -q worker-build` (unpinned) | the Worker build | med: a new worker-build changes the build | `worker-build 0.8.7` | FIXED: `cargo install worker-build --version 0.8.7 --locked` |
+| iso/kernel/common.config | no `CONFIG_FILE_LOCKING` (EXPERT + allnoconfig turn it off) | kernel of every image | high: s3d could never open raft.db / meta.db ("database is locked") on any image, SX65 included | `CONFIG_FILE_LOCKING=y` | FIXED: `CONFIG_FILE_LOCKING=y` (a found bug, not a setting) |
 | iso/image/build.sh:7-23; Dockerfile:4-17 | the build cache, pinned kernel / limine / Debian snapshot / zig | pinned inputs | low | `AZLIN_BUILD_CACHE`, `AZLIN_BUILD_WORK` | DESIGN / LEAD |
 | shared/azlin-kit/src/harness.rs:156-176 | `~/Library/Application Support/Azlin/<app>`, `%APPDATA%\Azlin`, `$XDG_DATA_HOME/azlin` | the harness apps' data folder | low (`--data-dir` wins; the folder's case differs per OS) | - | DESIGN |
 | apps/notes/src/lib.rs:424-426; model.rs:272 | sample library epoch 2026-09-14, twice | `--sample` data | low (stable screenshots) | one const | DESIGN |
@@ -208,8 +211,8 @@ against a token server with other prices (read `/v1/tiers` instead) - OPEN.
   FIXED (AZLINSEC17 F28): the trial Worker runs `DEV = "0"`, and the token server turns the dev
   switches off whatever `DEV` / `--dev` says unless its `BASE_URL` is a loopback address
   (`azlin_token::dev_allowed`).
-- **azlin-client**: `refresh()` posts to a route the server does not have; `signup()` uses the
-  dev-only `POST /v1/drives`, so the client only works against dev token servers.
+- **azlin-client**: `refresh()` posted to a route the server does not have (FIXED: `/credentials`);
+  `signup()` uses the dev-only `POST /v1/drives`, so the client only works against dev token servers.
 - **`dev up` message**: waits 600 s for VMs but always prints "NOT healthy after 90 s" (dev.rs:563).
 - **Releases bucket quota**: 100 GB from `dev up`, 50 GB from `release publish`.
 - **Retention interval** is read once at start (repair.rs:200-206) although control.sql says

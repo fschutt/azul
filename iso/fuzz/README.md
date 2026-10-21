@@ -8,7 +8,8 @@ cargo +nightly fuzz run needle -- -max_total_time=1800
 ```
 
 The nightly workflow (`iso-nightly.yml`) runs every target for 30 minutes and uploads any crash as an
-artifact; a crash input becomes a unit test in the crate that owns the parser.
+artifact; azul-apps runs no CI, so it runs only by hand. A crash input becomes a unit test in the crate that
+owns the parser.
 
 `init_parse` and `init_scrub` include init's parsers (`crates/azinit/src/init/parse.rs`) and the
 log scrubber (`util/scrub.rs`) by path: both files are std only, and `azinit::init` is Linux-only, so

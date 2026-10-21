@@ -60,6 +60,13 @@ pub struct Opts {
     /// `--acme-wait-secs`: the DNS wait and the poll interval of an order (default the cron's);
     /// the local stack's mock CA answers at once.
     pub acme_wait_secs: Option<i64>,
+    /// The payment providers' settings as the Worker's variables name them (`PROVIDERS`,
+    /// `PROVIDER_<ID>_SECRET_KEY`, ...), from `--provider ID:MODE` and the `--provider-*
+    /// ID=VALUE` switches ([`provider_keys`]); empty: the v1 checkout only.
+    pub provider_env: std::collections::BTreeMap<String, String>,
+    /// `--pay-base-url`: where the return pages and the fields pages are (default the server's
+    /// own address, which serves the return pages; production: the pay site).
+    pub pay_base_url: Option<String>,
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Opts> {
@@ -86,6 +93,8 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
         challenge_zone_id: None,
         challenge_token: None,
         acme_wait_secs: None,
+        provider_env: std::collections::BTreeMap::new(),
+        pay_base_url: None,
     };
     let mut i = 0;
     let mut master_set = false;
@@ -204,6 +213,60 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
                 );
                 i += 1;
             }
+            "--provider" => {
+                let v = next()?;
+                let list = o.provider_env.entry("PROVIDERS".into()).or_default();
+                if !list.is_empty() {
+                    list.push(',');
+                }
+                list.push_str(v.trim());
+                i += 1;
+            }
+            flag @ ("--provider-secret" | "--provider-webhook-secret" | "--provider-public"
+            | "--provider-api" | "--provider-fields-page" | "--provider-methods" | "--provider-login"
+            | "--provider-trans-key" | "--provider-timeout" | "--provider-page-hosts" | "--provider-jws-key"
+            | "--provider-jws-kid" | "--provider-notify-key" | "--provider-notify-fingerprint") => {
+                let v = next()?;
+                let (id, value) = v
+                    .split_once('=')
+                    .ok_or_else(|| anyhow::anyhow!("{flag}: ID=VALUE, e.g. fake-stripe=sk_test_sandbox"))?;
+                let (what, secret) = match flag {
+                    "--provider-secret" => ("SECRET_KEY", true),
+                    "--provider-webhook-secret" => ("WEBHOOK_SECRET", true),
+                    "--provider-public" => ("PUBLIC", false),
+                    "--provider-api" => ("API", false),
+                    // the methods switched on at the provider, a comma list (stripe=card,ideal,blik)
+                    "--provider-methods" => ("METHODS", false),
+                    // dLocal signs with its login and sends a second key with every request
+                    "--provider-login" => ("LOGIN", false),
+                    "--provider-trans-key" => ("TRANS_KEY", true),
+                    // seconds one call to the provider may take (default 20)
+                    "--provider-timeout" => ("TIMEOUT_SECS", false),
+                    // the hosts of its live payment pages (pay.dlocal.com,*.ebanxpay.com)
+                    "--provider-page-hosts" => ("PAGE_HOSTS", false),
+                    // EBANX: our JWS key (a PKCS#8 file) and the id EBANX gave it, and the key
+                    // its notifications are signed with (an SPKI file) with its fingerprint
+                    "--provider-jws-key" => ("JWS_KEY", true),
+                    "--provider-jws-kid" => ("JWS_KID", false),
+                    "--provider-notify-key" => ("NOTIFY_KEY", true),
+                    "--provider-notify-fingerprint" => ("NOTIFY_FINGERPRINT", false),
+                    _ => ("FIELDS_PAGE", false),
+                };
+                // a secret may be a file, as the other secret switches take it
+                let value = if secret { file_or_value(value) } else { value.trim().to_string() };
+                let name = azlin_token::providers::env_name(id.trim());
+                o.provider_env.insert(format!("PROVIDER_{name}_{what}"), value);
+                i += 1;
+            }
+            "--provider-test-clocks" => {
+                let name = azlin_token::providers::env_name(next()?.trim());
+                o.provider_env.insert(format!("PROVIDER_{name}_TEST_CLOCKS"), "1".into());
+                i += 1;
+            }
+            "--pay-base-url" => {
+                o.pay_base_url = Some(next()?).filter(|s| !s.trim().is_empty());
+                i += 1;
+            }
             "--dev" => o.dev = true,
             "--long-lived" => o.long_lived = true,
             other => anyhow::bail!("unknown argument {other}"),
@@ -213,6 +276,27 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
     anyhow::ensure!(master_set, "--token-master is required");
     anyhow::ensure!(!o.control_url.is_empty(), "--control-url is required");
     Ok(o)
+}
+
+/// The payment providers of the switches, read the way the Worker reads its variables.
+fn provider_keys(o: &Opts) -> anyhow::Result<Vec<azlin_token::providers::Secrets>> {
+    azlin_token::providers::keys_from_env(&|k: &str| o.provider_env.get(k).cloned())
+        .map_err(|e| anyhow::anyhow!("payment providers: {e}"))
+}
+
+/// The providers this server offers, checked: a dev server (`--dev`) whose clients reach it at a
+/// loopback address takes local stand-ins; no server takes a key in the wrong mode.
+fn providers(
+    o: &Opts,
+    base_url: &str,
+    dev: bool,
+) -> anyhow::Result<azlin_token::providers::Providers> {
+    let keys = provider_keys(o)?;
+    let pay_base = o.pay_base_url.as_deref().unwrap_or(base_url);
+    let dev_here = dev && azlin_token::dev_allowed(base_url);
+    azlin_token::providers::Providers::build(keys, dev_here, pay_base)
+        .map(|p| p.with_rsa(std::sync::Arc::new(crate::ctl::acme::NativeRsa)))
+        .map_err(|e| anyhow::anyhow!("payment providers: {e}"))
 }
 
 /// A switch's value: the file it names (trimmed), else the value itself.
@@ -331,10 +415,21 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     if renewal.is_none() {
         log::info!("no --acme-account-key and challenge zone: the nodes' certificates are not renewed here");
     }
+    let payment = providers(&o, &config.base_url, o.dev)?;
+    if payment.is_empty() {
+        log::info!("no --provider: the checkout has the v1 page only");
+    } else {
+        log::info!("payment providers: {payment:?}");
+    }
+    // the same transport the certificate renewal uses: reqwest, its answers bounded
+    let provider_http: Box<dyn azlin_token::providers::Http> = Box::new(
+        crate::ctl::acme::LiveHttp(crate::ctl::testing::http_client()),
+    );
     let service = Arc::new(
         Service::new(db, config)
             .with_prices(prices)
-            .with_renewer(renewal),
+            .with_renewer(renewal)
+            .with_providers(payment, Some(provider_http)),
     );
     service
         .ensure_schema()
@@ -642,6 +737,39 @@ mod tests {
             .err()
             .expect("refused");
         assert!(err.to_string().contains("--challenge-zone"), "{err}");
+    }
+
+    #[test]
+    fn the_provider_switches_become_the_providers_and_their_secrets() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let hook = dir.path().join("stripe-webhook-secret");
+        std::fs::write(&hook, "whsec_from_file\n").expect("write");
+        let o = parse(&args(&[
+            "--provider", "fake-stripe:test",
+            "--provider", "fake-gocardless:test",
+            "--provider-secret", "fake-stripe=sk_test_sandbox",
+            "--provider-webhook-secret", &format!("fake-stripe={}", hook.display()),
+            "--provider-public", "fake-stripe=pk_test_sandbox",
+            "--provider-api", "fake-stripe=http://127.0.0.1:8784/stripe",
+            "--provider-secret", "fake-gocardless=sandbox_token",
+            "--provider-webhook-secret", "fake-gocardless=sandbox_webhook_secret",
+            "--provider-api", "fake-gocardless=http://127.0.0.1:8784/gocardless",
+            "--pay-base-url", "http://127.0.0.1:8081",
+        ]))
+        .expect("parses");
+        let keys = provider_keys(&o).expect("the providers");
+        let ids: Vec<&str> = keys.iter().map(|k| k.id.as_str()).collect();
+        assert_eq!(ids, ["fake-stripe", "fake-gocardless"]);
+        assert_eq!(keys[0].webhook_secrets, vec!["whsec_from_file"], "a file's value, trimmed");
+        assert_eq!(keys[0].api_base.as_deref(), Some("http://127.0.0.1:8784/stripe"));
+        assert_eq!(o.pay_base_url.as_deref(), Some("http://127.0.0.1:8081"));
+        let dev = providers(&o, "http://127.0.0.1:8081", true).expect("a dev server takes the stand-ins");
+        assert_eq!(dev.list.len(), 2);
+        assert!(providers(&o, "http://127.0.0.1:8081", false).is_err(), "not without --dev");
+        assert!(providers(&o, "https://token-trial.azlin.io", true).is_err(), "never on a public address");
+        assert!(parse(&args(&["--provider-secret", "no-equals-sign"])).is_err());
+        let none = parse(&args(&[])).expect("parses");
+        assert!(provider_keys(&none).expect("none").is_empty(), "no provider: the v1 checkout only");
     }
 
     #[test]

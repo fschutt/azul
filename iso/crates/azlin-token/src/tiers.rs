@@ -85,6 +85,9 @@ pub struct PriceView {
     pub dev: bool,
     /// What the tick records as the token server's errors.
     pub problems: Vec<String>,
+    /// The currencies without an official rate the tax office allowed us to declare at their
+    /// settlement (`s3_permission:` settings); the others of that kind are not sold.
+    pub s3_permitted: BTreeSet<String>,
 }
 
 /// The capacity a dev server without a signed map sells against: no limit.
@@ -106,6 +109,12 @@ fn dev_ladder() -> Option<Ladder> {
 }
 
 impl PriceView {
+    /// Whether a checkout may charge `currency`: the euro and the ECB's currencies, and one
+    /// without an official rate once the tax office allowed it (§ 16 (6) S. 3 UStG).
+    pub fn sells_in(&self, currency: &str) -> bool {
+        crate::tax::officially_quoted(currency) || self.s3_permitted.contains(&currency.to_ascii_uppercase())
+    }
+
     /// The ladder new checkouts buy from: the active signed one; on a dev server without one, the
     /// `default` seed as version 0.
     pub fn active(&self, now: i64) -> Option<Ladder> {
@@ -269,6 +278,12 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let body_max = i64::try_from(mapsign::MAX_BODY).unwrap_or(i64::MAX);
     let maps = rows_or_empty(svc, &maps_sql, args![body_max, cluster.clone()]).await?;
     let (sold, slots) = sold_now(svc).await?;
+    let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
+    let permits = rows_or_empty(svc, "select key from tax_settings where key like ?", args![like]).await?;
+    let s3_permitted: BTreeSet<String> = permits
+        .iter()
+        .filter_map(|r| r.str("key").strip_prefix(crate::tax::S3_PERMISSION_PREFIX).map(|c| c.to_ascii_uppercase()))
+        .collect();
 
     let mut problems = Vec::new();
     let mut anchors: Vec<Pin> = Vec::new();
@@ -355,6 +370,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         slots,
         dev: cfg.dev,
         problems,
+        s3_permitted,
     })
 }
 
@@ -528,35 +544,62 @@ fn scheduled_json(view: &PriceView, now: i64) -> Value {
     Value::Array(out)
 }
 
-/// `GET /v1/tiers`: the active ladder's open tiers, the closed ones (`unavailable`, with a
-/// waitlist), the announced changes, the methods (`cash` only where the server takes cash by
-/// post, CONTRACT cash v1), the retention add-ons and the legal texts.
-pub async fn answer<H: HttpPost>(svc: &Service<H>, now: i64) -> Response {
+/// The legal texts the order screen shows (`GET /v1/tiers`, `GET /v1/checkout/options`).
+pub fn legal() -> serde_json::Value {
+    json!({
+        "withdrawal_consent": "I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).",
+        "sepa_prenotification": "The amount will be debited from your account on the 1st of each month; the first debit follows the free month.",
+        "small_amount_invoice": true
+    })
+}
+
+/// `GET /v1/tiers?country=XX&currency=XYZ`: the active ladder's open tiers, the closed ones
+/// (`unavailable`, with a waitlist), the announced changes, the methods (`cash` only where the
+/// server takes cash by post, CONTRACT cash v1), the retention add-ons and the legal texts. Each
+/// tier is priced in the payer's currency (the asked one, else the declared country's own) where
+/// the signed ladder has a frozen row in it, else in the ladder's own; a country Azlin does not
+/// sell to is 403 `blocked_country`.
+pub async fn answer<H: HttpPost>(svc: &Service<H>, req: &crate::Request, now: i64) -> Result<Response, Response> {
+    let country = req
+        .query_param("country")
+        .and_then(|c| azlin_tax::Country::parse(c.trim()));
+    if let Some(c) = country {
+        crate::tax::refuse_country(&svc.db, c).await?;
+    }
+    let asked = req
+        .query_param("currency")
+        .map(|c| c.trim().to_ascii_uppercase())
+        .filter(|c| c.len() == 3);
+    let wanted = asked.or_else(|| {
+        let c = country?;
+        crate::providers::routes::local_currency(svc, c.as_str())
+    });
     let cash = svc.config().cash.is_some();
     let view = view(svc, now).await;
+    let wanted = wanted.filter(|c| view.sells_in(c));
     let mut out = json!({
         "methods": all_methods(cash),
         "retention_addons": [
             {"id": "90d", "days": 90, "cents_per_tb_month": 99},
             {"id": "1y", "days": 365, "cents_per_tb_month": 199}
         ],
-        "legal": {
-            "withdrawal_consent": "I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).",
-            "sepa_prenotification": "The amount will be debited from your account on the 1st of each month; the first debit follows the free month.",
-            "small_amount_invoice": true
-        },
+        "legal": legal(),
         "scheduled_changes": scheduled_json(&view, now),
     });
     let Some(ladder) = view.active(now) else {
         out["tiers"] = json!([]);
         out["unavailable"] = json!([]);
         out["unavailable_reason"] = json!("no_price_ladder");
-        return Response::json(200, out);
+        return Ok(Response::json(200, out));
     };
     let gate = sellable(svc, &view, &ladder, &view.sold, now);
     let (mut open, mut closed) = (Vec::new(), Vec::new());
     for t in &ladder.tiers {
-        let mut j = tier_json(t, &ladder.currency, cash);
+        let currency = wanted
+            .as_deref()
+            .filter(|w| t.price(w).is_some())
+            .unwrap_or(ladder.currency.as_str());
+        let mut j = tier_json(t, currency, cash);
         match gate.state(&t.id) {
             TierState::Open => open.push(j),
             TierState::Closed(why) => {
@@ -574,7 +617,7 @@ pub async fn answer<H: HttpPost>(svc: &Service<H>, now: i64) -> Response {
         "currency": ladder.currency,
         "active_from": ladder.active_from.map(azlin_proto::time::rfc3339),
     });
-    Response::json(200, out)
+    Ok(Response::json(200, out))
 }
 
 /// One watched tier's fill, as the capacity status shows it.

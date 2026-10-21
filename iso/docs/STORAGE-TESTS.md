@@ -1,8 +1,9 @@
 # Storage tests: the v1 store
 
-How the v1 store (monetization5.md: stage 0 is one server with 4+2 over its 12 disks, then the
-growth stages) is tested, layer by layer: what each test injects, what must hold afterwards, how
-to run it, and what is not covered yet. Every scenario also checks that its fault did not fail
+How the store is tested, layer by layer: what each test injects, what must hold afterwards, how to
+run it, and what is not covered yet. The stages are those of monetization5.md section 9: stage 0 is
+one server with 4+2 over its 12 disks (the failure domain is the disk) and an off-site copy of the
+ciphertext over WebDAV; then three servers in three datacenters, three of two, three of three. Every scenario also checks that its fault did not fail
 silently: the event it causes must reach Turso (`node_events`), and where the fault needs a
 person, an alert must open.
 
@@ -18,15 +19,15 @@ person, an alert must open.
 A scenario names the features it needs (`store_v1.features` in the node's `/admin/status`). Until
 the phase that builds a feature lands, the scenario is pending: `azctl test chaos --store` lists it
 with what it waits for and does not run it; `--scenario <name>` runs it and fails with the same
-words. Every v1 scenario is a test written before its code: red until its phase lands.
+words.
 
 ## 1. Unit tests
 
 | File | What it shows |
 |---|---|
-| `crates/azinit/src/s3d/store/faults_tests.rs` | every fault of the fault layer on its own: EIO by range and by seeded rate, latency with jitter and spikes under a 120 s cap, slow-then-dead, a lying fsync and the power cut that keeps only what a real sync covered (with a torn, sector-aligned tail), torn writes with and without a crash, misdirected writes, bits flipped on the way to disk, ENOSPC after a byte budget, ENODEV in the middle of a write, crash points; on the old volume store: a torn needle is cut on reopen, a failed partial write is overwritten by the next needle, a bad sector is an error and never other bytes, a slowly dying disk is marked failed and writes move on. Ignored on purpose: a misdirected write in the middle of a volume must cost only the needles it hit (the old store's recovery truncates everything after a bad header) |
+| `crates/azinit/src/s3d/store/faults_tests.rs` | every fault of the fault layer on its own: EIO by range and by seeded rate, latency with jitter and spikes under a 120 s cap, slow-then-dead, a lying fsync and the power cut that keeps only what a real sync covered (with a torn, sector-aligned tail), torn writes with and without a crash, misdirected writes, bits flipped on the way to disk, ENOSPC after a byte budget, ENODEV in the middle of a write, crash points; on the old volume store: a torn needle is cut on reopen, a failed partial write is overwritten by the next needle, a bad sector is an error and never other bytes, a slowly dying disk is marked failed and writes move on. a misdirected write in the middle of a volume costs only the needles it hit (the old store skips a broken needle instead of truncating the volume) |
 | `crates/azinit/src/s3d/store/shard/tests.rs` (the last four) | the shard store under the fault layer: a lying fsync loses receipted shards at a power cut and the disk reopens without them (an index entry past the volume's end reads as missing), a torn shard write fails the put and is never served, a crash after the sync and before the answer costs a retry and never the shard, a bad sector is an error |
-| `crates/azctl/src/ctl/testing/chaos_v1.rs` (its tests) | every scenario is in this document and named once; the disk faults parse; `azctl check`'s findings map to their classes; the fake health file the scenarios write reads back through the node's reader; each of the five drain counters crosses its weekly limit with what the scenarios inject. Ignored on purpose until the disk lifecycle changes: a process-mode burn-in whose fake counters grow must fail (the judge skips SMART in process mode), and a counter that starts reporting in the middle of the week must still drain (growth is measured only from the week's oldest sample) |
+| `crates/azctl/src/ctl/testing/chaos_v1.rs` (its tests) | every scenario is in this document and named once; the disk faults parse; `azctl check`'s findings map to their classes; the fake health file the scenarios write reads back through the node's reader; each of the five drain counters crosses its weekly limit with what the scenarios inject. a process-mode burn-in whose fake counters grow fails (the judge compares SMART in process mode too), and a counter that starts reporting in the middle of the week still drains (growth counts from its first report) |
 | `crates/azctl/src/ctl/canary_tests.rs` | canary keys, bytes that follow from the key, a round's plan (the new, the previous, a seeded sample, the expired), the verdict |
 | `crates/azlin-proto/src/tests/alerts_tests.rs` | `canary-failed` pages on a damaged round for a day, `canary-stalled` warns after 3 h without a round, a canary that never ran is quiet |
 | `crates/azctl/src/ctl/vm.rs` | drill disks hang off virtio-scsi as `d<i>` / `sd<i>`, with blkdebug when the drill leaves rules |
@@ -95,7 +96,13 @@ azctl test chaos --store --fault-proxy               # with the proxy, for the l
 ```
 
 
-84 scenarios.
+84 scenarios. **Last results** (process mode, a fresh environment per scenario): 41 passed at the
+integration of 2026-10-15; the fixes of 2026-10-17 made repair-priority, maintenance-compaction, the five
+drain scenarios, the off-site lag, target-down, target-full and restore drills, turso-restore-drill and the
+block catalogue's four TLS scenarios pass as well. The whole catalogue has not been rerun on the final
+binaries; the scenarios that still fail or wait for a feature, with their causes, are in
+[../NEXT.md](../NEXT.md). The `stage` column says which stage a scenario needs: the `1'` ones wait for
+three servers (P8), and so do the ones that need `gc` (P6) or `mode_a` (P7).
 
 | scenario | injects | must hold | events in Turso | alert | needs (phase) | stage | quick |
 |---|---|---|---|---|---|---|---|
@@ -136,7 +143,7 @@ azctl test chaos --store --fault-proxy               # with the proxy, for the l
 | `disk-full-next-candidate` | one disk is full (ENOSPC) | the full disk answers 507 and its shards go to the next candidate, where reads find them; no write fails | disk_full | - | ingest (P3) | 0 | yes |
 | `all-candidates-full` | every disk is full | PUTs fail cleanly (507 or 503, never a 200 for an object that is not stored); reads and listings go on; once space is back, writes work again | disk_full | - | ingest (P3) | 0 | yes |
 | `fill-then-add-bays` | the 12 disks are filled to 75 %; 5 disks join in one signed epoch while the load runs | backfill moves about 5/17 of the shards onto the new disks (within 1.2x of `azctl map plan`), one read per shard; the fill drops; nothing is lost and reads go on | repair_finished / pg_repair | - | ingest, placement, repair (P1, P3, P4) | 0 |  |
-| `weight-change-storm` | six epochs that move disk weights back and forth are signed and published quickly | `azctl map sign` refuses a third unsettled epoch; the nodes settle on the newest epoch; nothing is lost and no PG drops below 5 of 6 because of a move | - | - | ingest, placement, repair (P1, P3, P4) | 0 |  |
+| `weight-change-storm` | six epochs that move disk weights back and forth are signed and published quickly | `azctl map apply` refuses a third unsettled epoch (not built yet); the nodes settle on the newest epoch; nothing is lost and no PG drops below 5 of 6 because of a move | - | - | ingest, placement, repair (P1, P3, P4) | 0 |  |
 | `smr-disk-refused` | a new disk reports itself rotational with TRIM and an SMR model name | admission refuses it with the reason; it never becomes In and receives no shard | disk_refused / disk_attention / disk | - | lifecycle (P5) | 0 | yes |
 | `burn-in-fails-on-smart-growth` | a new disk passes admission, but its reallocated sectors (SMART 5) climb during burn-in | burn-in fails on the SMART comparison and the disk is refused; it never becomes In | burnin | disk-attention | lifecycle (P5) | 0 | yes |
 | `no-burn-in-record-never-in` | a disk without our signed burn-in record is set In (`azctl disk state <d> in`, a hand-made map) | `azctl` refuses to sign the map; a map that says In anyway is not honoured by the node for that disk; the disk gets no shard | disk_refused / disk_attention / disk | - | placement, lifecycle (P1, P5) | 0 | yes |
@@ -233,11 +240,19 @@ or FAIL per check and exits non-zero on a failure; those that run under load sta
 | `dc-loss.sh [dc3]` | a datacenter dark for over 5 minutes, then back | `dc-loss` opens; nothing below 4 of 6 elsewhere; after the return the substitutes move home and every PG is at 6 of 6; the soak checker clean |
 | `drain.sh <node>` | `server drain`, then `server remove` | the server empties while it serves; no PG below 6 of 6 meanwhile; nothing lost |
 | `oom.sh <node> [MB]` | the node VM with 384 MB under a heavy load | s3d keeps running, or the kernel log names the OOM killer and PID 1 restarted it; the soak checker clean |
-| `cloud.sh up` / `deploy` / `drill` / `down` | 18 Hetzner Cloud servers in fsn1, nbg1 and hel1 (the three datacenters, real WAN between them) plus a control server; process-mode nodes | the growth to 3 x 3, a lost datacenter and a drain over real links. Written, never run: needs `HCLOUD_TOKEN`, `HCLOUD_SSH_KEY` and release binaries built on Linux |
+| `cloud.sh up` / `deploy` / `drill` / `down` | 18 small cloud VMs (Hetzner Cloud in fsn1, nbg1 and hel1: three datacenters with real WAN between them) plus a control server; process-mode nodes | the growth to 3 x 3, a lost datacenter and a drain over real links. Needs `HCLOUD_TOKEN`, `HCLOUD_SSH_KEY` and release binaries built on Linux |
 
 Machines: the 8 GB Mac runs 3-4 VMs of 768 MB (stage 0 and stage 1'); the 16 GB Linux PC runs
 9-10 VMs of 1 GB with KVM (to stage 3); the cloud drill runs everything at once on throwaway
 servers for a few hours.
+
+**Last runs** (2026-10-17, one VM at stage 0 with 12 disks): `pull` passes (the liveness probe fails the
+disk within 1-13 s, no crash, every PG back at 6 of 6, a 25-minute soak with no failed operation);
+`throttle` passes (the node stays healthy, repair goes on); `plug` fails (the returning disk is not taken
+back: init keeps the shut-down mount); `errors` found false drain advice, fixed since, not rerun.
+Not run: `dying`, `oom`; `net.sh` (it needs root on the Mac); `growth.sh`, `dc-loss.sh` and `drain.sh`
+(they need `azctl dev add-server`, which does not exist yet, and read status fields the node does not
+report: `repair.bytes_moved`, `disks[].shards`); `cloud.sh`. A drill VM needs 2.5 GB of memory.
 
 ## 5. Soak: `azctl test soak`
 
@@ -323,10 +338,10 @@ or is let in by the map without this node's burn-in), `meta-corrupt` (a damaged 
   changes shape does not hide the rest. The features follow from the reports: placed storage on
   stands for `receipts`, `ingest` and `sessions`; a mirror for `meta_ssd`; log copies or a
   snapshot for `meta_protect`; the PG engine's report for `repair`, `scrub` and `check`; the disk
-  monitor's rows for `lifecycle`; a usable signed map for `placement`. Still contracts: a
-  per-disk `index_digest` (the BLAKE3 of the index's canonical dump), `pgs_at_4_over_1h` beyond
-  the engine's report, `offsite` (`lag_secs`, `last_error`, `copied_objects`, `target`), and
-  `features` for `offsite`, `turso_export`, `gc`, `mode_a`, `multi_server`.
+  monitor's rows for `lifecycle`; a usable signed map for `placement`. The off-site
+  copier's part (`offsite`: `lag_secs`, `last_error`, `copied_objects`, `target`) and Turso's export
+  are built. Still contracts: a per-disk `index_digest` (the BLAKE3 of the index's canonical dump),
+  `pgs_at_4_over_1h` beyond the engine's report, and `features` for `gc`, `mode_a`, `multi_server`.
 - The PG engine's admin endpoints, as they are: `POST /admin/pg/repair {"action": "now" | "pause" |
   "resume", "for_secs"}`, `POST /admin/pg/scrub {"disk": id, "deep": bool}`, and `azctl check --deep --sample
   16384` (each node's `NodeCheck` under `nodes`; the node's own `POST /admin/pg/check` when azctl
@@ -358,25 +373,23 @@ or is let in by the map without this node's burn-in), `meta-corrupt` (a damaged 
 ```sh
 cd iso
 cargo test -p azinit -- s3d::store                        # the fault layer and the shard store under faults: all pass
-cargo test -p azinit -- s3d::store --ignored              # one red on purpose: a misdirected write in an old volume
 cargo test -p azinit -- s3d::ingest                       # incl. the wrong parity shard caught by its hash
 cargo test -p azlin-proto -- alerts                       # the canary rules among the others
 cargo test -p azctl --features dev -- canary sim_store soak vm::tests store_view chaos_v1
-cargo test -p azctl --features dev -- chaos_v1 --ignored  # two red on purpose: the lifecycle findings
 python3 ../local/test_mockdav.py                          # 5 tests OK
 target/debug/azctl test sim --store --stage 0 --seeds 50  # every seed ok, the replay ok
-target/debug/azctl test sim --store --stage 1 --seeds 50  # ok, or the datacenter-rule finding below
+target/debug/azctl test sim --store --stage 1 --seeds 50  # every seed ok
 target/debug/azctl dev down --wipe                        # so the next command starts stage 0 itself (dev up stage 0)
 target/debug/azctl test chaos --store --quick             # "== stage 0: n1: 12 disks burned in"; the runnable quick scenarios pass, the rest listed pending
-target/debug/azctl test chaos --scenario forged-map       # placement's map trust: passes once STOREP1 is in
+target/debug/azctl test chaos --scenario forged-map       # placement's map trust
 target/debug/azctl test soak --minutes 30 --report /tmp/soak.json   # verdict ok
 target/debug/azctl canary --bucket <a test bucket>        # one round, ok
 ```
 
 The simulation at stage 1' checks the design's rule that a lone server's outage is its datacenter's
-(5 minutes before writes go 3 + 3): `liveness::writes_skip` skips a down server at once, so until
-that is settled the stage-1 seeds that take a server down report a commit with 3 shards in one
-datacenter.
+(5 minutes before writes go 3 + 3): a datacenter's only server follows the datacenter rule, so writes
+wait those 5 minutes instead of counting it out at once. The last runs: stages 0, 1 and 2 with 10 seeds
+each and stage 3 with seeds 1-6, every seed ok.
 
 ## 10. Gaps
 
@@ -386,14 +399,13 @@ datacenter.
   the iroh lane down and HTTPS by IP, DNS outages seen from the client) belongs to the client chaos
   wave, not here.
 - Repair, scrub, the check, the disk lifecycle, the ingest and the off-site copy are called through
-  their phases' real endpoints (section 8); garbage collection, mode (a), the Turso export and the
-  growth stages are still written against expected interfaces and stay pending until they land.
+  their phases' real endpoints (section 8), and so is Turso's export (`azctl backup`); garbage
+  collection, mode (a) and the growth stages are still written against expected interfaces and stay
+  pending until they land.
 - `azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12` runs stage 0 (every
   directory disk burned in, a one-server map published); `azctl test chaos --store` and `azctl test
   soak` start it that way and, on a stack that has no placed storage yet, bring it there the
   operator's way (burn-in, `server confirm`, `map apply --dev-skip-burnin`).
-- The old block store's recovery truncates a volume at the first bad header (the ignored unit
-  test); the shard store probes past the end instead.
 - The simulation models repair, the watcher and the metadata service; the placement, the map trust,
   the receipts, the commit check and the code are the real ones.
 - Power cuts are simulated for the volume files (what a sync covered survives); SQLite files (the
@@ -401,5 +413,5 @@ datacenter.
   the power-cut model.
 - The VM drills' datacenter links shape by destination port on macOS (not by sender); per-direction
   links need the Linux PC or the cloud.
-- The cloud drill has never run.
+- The cloud drill has not run yet.
 - `fd-cap` needs Linux (`prlimit`); on macOS it reports itself skipped.

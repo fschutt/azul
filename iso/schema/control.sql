@@ -222,6 +222,12 @@ create table if not exists payment_events (       -- payment side only; never jo
   kind text not null,                                      -- 'paid' | 'sepa_return' | 'chargeback' | 'refund'
   amount_cents integer not null, vat_country text, provider_ref text, reason text,
   action text);                                            -- e.g. 'stop issuing tokens for this mandate'
+create table if not exists payment_fx (          -- a payment event charged in another currency than the euro: what it was and the euros it became (the books); amounts only (D37)
+  event_id integer primary key,                            -- payment_events.id
+  currency text not null,                                  -- PLN
+  charged_cents integer not null,                          -- the event's amount in that currency's minor unit
+  eur_cents integer,                                       -- the euros its provider settled it for (balance transaction, payout FX); null until known
+  settled_day integer);                                    -- the day the euros became known
 create table if not exists vouchers (            -- D57; never the code itself, never a buyer or a time
   code_hash text primary key, tier text, months integer, value_cents integer,
   channel text not null,                                   -- 'site' | 'reseller:<name>' | 'cash'
@@ -292,7 +298,24 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   ladder_version integer,                                  -- the signed price ladder it bought from: renewals keep its price
   currency text,                                           -- the currency of amount_cents (EUR)
   renews text,                                             -- the earlier checkout whose price lock this renewal used
-  renewed_by text);                                        -- the renewal that used this checkout's lock (one per lock)
+  renewed_by text,                                         -- the renewal that used this checkout's lock (one per lock)
+  provider text,                                           -- the payment provider's adapter (stripe, gocardless, ...); null: the v1 checkout
+  provider_method text,                                    -- the method at the provider: card | sepa_debit | paypal
+  provider_session text,                                   -- the provider's session now (Stripe cs_..., GoCardless BRQ...)
+  recurring integer not null default 0,                    -- 1: a monthly plan the provider charges until it is cancelled
+  recurring_ended integer,                                 -- the day the plan ended (the payer's cancel, or at the provider)
+  decline_reason text,                                     -- why the last attempt failed, in shared words (insufficient_funds, ...)
+  decline_code text,                                       -- the provider's own code of it (insufficient_funds, AM04, 302)
+  decline_text text);                                      -- the provider's fixed sentence about it, when it names nobody
+create table if not exists refund_requests (   -- payment side: a refund the operator asked a provider for (`azctl payments refund`), once per payment
+  checkout_id text not null, payment text not null,        -- the provider's payment it names
+  cents integer not null,                                  -- in the checkout's currency
+  day integer not null,                                    -- the day it was asked (unix seconds / 86400)
+  primary key (checkout_id, payment));
+create table if not exists provider_objects (  -- payment side: the provider's objects of a checkout (sessions, payments, mandates); never a drive
+  provider text not null, object_id text not null, checkout_id text not null,
+  day integer not null,                                    -- the day it was linked (unix seconds / 86400)
+  primary key (provider, object_id));
 create table if not exists token_issues (      -- AZLINSEC17: a period-token issue asked again gets its answer again; 30 days
   checkout_id text not null, request_hash text not null, key_id text not null,
   signatures text not null,                                -- the blind signatures (they name no token)
@@ -326,6 +349,11 @@ create table if not exists competitor_tables ( -- signed competitor plans the la
 create table if not exists price_drafts (      -- azctl's working copies: unsigned, never sold, read by nobody else
   name text primary key,
   body text not null,                                      -- {"ladder": Ladder, "params": LadderParams or null}
+  updated_at integer not null);
+create table if not exists price_rates (       -- the operator's exchange rates for the next signed ladder (azctl prices rates); the token server reads the signed ladder's own
+  currency text primary key,                               -- PLN
+  per_eur_micro integer not null,                          -- units per euro in millionths (4.37 = 4370000)
+  date text not null, source text not null,                -- the rate's day and who published it
   updated_at integer not null);
 create table if not exists quota_usage (       -- the leader node of each block, hourly: its buckets grouped by quota
   block_id integer not null, at integer not null,          -- at: the hour's start
@@ -448,6 +476,8 @@ create index if not exists drive_tokens_drive on drive_tokens(drive);          -
 create index if not exists public_links_bucket on public_links(bucket);        -- lockdowns
 create index if not exists payment_events_checkout on payment_events(checkout_id);  -- reversals
 create index if not exists checkouts_mandate on checkouts(mandate_ref);        -- reversals, stopped mandates
+create index if not exists checkouts_provider_ref on checkouts(provider_ref);  -- a provider's events name our reference
+create index if not exists provider_objects_checkout on provider_objects(checkout_id);  -- a checkout's provider objects
 create index if not exists cluster_maps_newest on cluster_maps(cluster, epoch desc);  -- every node's poll
 create index if not exists burnin_records_disk on burnin_records(node_id, disk_tag);   -- map plan's gate
 create index if not exists quota_usage_at on quota_usage(at);                  -- the token server's fill trend

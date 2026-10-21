@@ -28,6 +28,8 @@ create table if not exists tax_journal (         -- the bookings: append-only an
   conflict integer not null default 0,             -- an item named another country
   service text not null,                           -- the receipt's line (§7)
   vat_id text,                                     -- a business buyer's VAT ID, reverse charge only
+  currency text,                                   -- the charged currency when not EUR (gross_cents are then the euros the provider settled)
+  charged_cents integer,                           -- the charged gross in that currency's minor unit
   prev_hash text not null,
   hash text not null unique,                       -- SHA-256 over prev_hash and the entry (azlin-tax journal)
   booked_day integer not null);                    -- the day it was posted

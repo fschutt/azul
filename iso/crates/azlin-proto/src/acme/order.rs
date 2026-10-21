@@ -260,6 +260,8 @@ impl OrderState {
                 content_type: None,
                 accept: None,
                 bearer: None,
+                headers: Vec::new(),
+                timeout: None,
             },
         )
         .await?;
@@ -614,6 +616,8 @@ pub async fn account_url(
             content_type: None,
             accept: None,
             bearer: None,
+            headers: Vec::new(),
+            timeout: None,
         },
     )
     .await
@@ -662,6 +666,8 @@ impl Session<'_> {
                 content_type: None,
                 accept: None,
                 bearer: None,
+                headers: Vec::new(),
+                timeout: None,
             },
         )
         .await?;
@@ -706,6 +712,8 @@ impl Session<'_> {
                     content_type: Some("application/jose+json"),
                     accept,
                     bearer: None,
+                    headers: Vec::new(),
+                    timeout: None,
                 })
                 .await
                 .map_err(|e| Fault::Transient(format!("{url}: {e}")))?;
