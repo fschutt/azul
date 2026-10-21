@@ -147,8 +147,7 @@ impl CpuLevel {
     /// that level. A binary built for a higher level dies with SIGILL, as PID 1 before it can
     /// report anything, so the node checks this before it installs an image.
     pub fn runs(self, required: CpuLevel) -> bool {
-        let _ = required;
-        true
+        self.arch() == required.arch() && self.rank() >= required.rank()
     }
 }
 
@@ -165,16 +164,34 @@ const ARM_V90: [&str; 1] = ["sve2"];
 /// The CPU level of a core with these `/proc/cpuinfo` flags (`flags` on x86, `Features` on
 /// arm64): the highest level whose flags, and those of every level below, are all there.
 pub fn cpu_level_from_flags(arch: Arch, flags: &[&str]) -> CpuLevel {
-        let _ = (flags, arch);
-        CpuLevel::V1
+    let has = |set: &[&str]| set.iter().all(|f| flags.contains(f));
+    match arch {
+        Arch::X86 if !has(&X86_V2) => CpuLevel::V1,
+        Arch::X86 if !has(&X86_V3) => CpuLevel::V2,
+        Arch::X86 if !has(&X86_V4) => CpuLevel::V3,
+        Arch::X86 => CpuLevel::V4,
+        Arch::Arm64 if !has(&ARM_V82) => CpuLevel::V80,
+        Arch::Arm64 if !has(&ARM_V90) => CpuLevel::V82,
+        Arch::Arm64 => CpuLevel::V90,
     }
+}
 
 /// The CPU level of a machine from its `/proc/cpuinfo`: the lowest of its cores (a process may
 /// run on any of them). None when no core lists its flags.
 pub fn cpu_level_from_cpuinfo(arch: Arch, cpuinfo: &str) -> Option<CpuLevel> {
-        let _ = (arch, cpuinfo);
-        None
-    }
+    let key = match arch {
+        Arch::X86 => "flags",
+        Arch::Arm64 => "Features",
+    };
+    cpuinfo
+        .lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            (k.trim() == key).then_some(v)
+        })
+        .map(|v| cpu_level_from_flags(arch, &v.split_whitespace().collect::<Vec<_>>()))
+        .min_by_key(|l| l.rank())
+}
 
 /// A profile slug, taken apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,8 +221,47 @@ fn looks_like_level(p: &str) -> bool {
 /// (each part at most 16), at most 40 characters, a CPU level of the slug's own arch, a model that
 /// is not reserved, a storage part that is not a CPU level.
 pub fn parse_slug(s: &str) -> Result<Slug, String> {
-        Err(format!("profile slug {s:?}: not checked yet"))
+    let bad = |why: &str| Err(format!("profile slug {s:?}: {why}"));
+    if s.is_empty() || s.len() > SLUG_MAX {
+        return bad(&format!("1 to {SLUG_MAX} characters"));
     }
+    let parts: Vec<&str> = s.split('-').collect();
+    let (model, arch, cpu, storage) = match parts.as_slice() {
+        [m, a, st] => (*m, *a, None, *st),
+        [m, a, c, st] => (*m, *a, Some(*c), *st),
+        _ => return bad("<model>-<arch>[-<cpu>]-<storage>"),
+    };
+    if !is_word(model) || !is_word(storage) {
+        return bad("each part is 1 to 16 lower-case letters and digits");
+    }
+    if RESERVED_MODELS.contains(&model) {
+        return bad(&format!("the model {model:?} is reserved (generic-<arch>-<cpu> names an image line)"));
+    }
+    let Some(arch) = Arch::parse(arch) else {
+        return bad("the arch is x86 or arm64");
+    };
+    let cpu = match cpu {
+        None => None,
+        Some(c) => match CpuLevel::parse(c) {
+            Some(l) if l.arch() == arch => Some(l),
+            _ => {
+                return bad(match arch {
+                    Arch::X86 => "an x86 CPU level is v1, v2, v3 or v4",
+                    Arch::Arm64 => "an arm64 CPU level is v80, v82 or v90",
+                })
+            }
+        },
+    };
+    if looks_like_level(storage) {
+        return bad("the storage part is missing (the last part is a CPU level)");
+    }
+    Ok(Slug {
+        model: model.to_string(),
+        arch,
+        cpu,
+        storage: storage.to_string(),
+    })
+}
 
 /// The slug of the generic image line of `arch` built for `cpu`: `generic-x86-v1`.
 pub fn image_line(arch: Arch, cpu: CpuLevel) -> String {
@@ -444,9 +500,11 @@ pub fn device_line(d: &Device) -> String {
 /// newline. Two files listing the same devices in another order or with other comments have the
 /// same form.
 pub fn devices_canonical(devices: &[Device]) -> String {
-        let _ = devices;
-        String::new()
-    }
+    let mut lines: Vec<String> = devices.iter().map(device_line).collect();
+    lines.sort();
+    lines.dedup();
+    lines.iter().map(|l| format!("{l}\n")).collect()
+}
 
 /// The SHA-256 of [`devices_canonical`], in hex: names a device set in the manifest and in
 /// `hw_profiles`.
@@ -536,9 +594,16 @@ impl PciFunction {
 /// image's manifest `drivers`) lacks, sorted. Not empty: the image could not drive the disks or
 /// the NICs this machine boots with, and is refused.
 pub fn missing_drivers(functions: &[PciFunction], built_in: &[String]) -> Vec<String> {
-        let _ = (functions, built_in);
-        Vec::new()
-    }
+    let mut v: Vec<String> = functions
+        .iter()
+        .filter(|f| f.is_disk_or_nic())
+        .filter_map(|f| f.driver.clone())
+        .filter(|d| !built_in.contains(d))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
 
 /// The storage and network controllers no driver is bound to: an error event at boot and a red
 /// row of the configuration check.
