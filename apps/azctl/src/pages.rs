@@ -199,6 +199,7 @@ impl Page {
             ],
             Page::Connections => vec![Fetch::new("connections", &["connections"])],
             Page::Capacity => vec![
+                Fetch::new(crate::servers::MAP_KEY, &["map", "show"]),
                 Fetch::new("capacity", &["capacity"]),
                 Fetch::new("hetzner", &["hetzner", "status"]),
                 Fetch::new("buckets", &["bucket", "list"]),

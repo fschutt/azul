@@ -21,3 +21,17 @@ fn the_events_table_takes_the_page_under_the_filters() {
     assert!(logs_table_height(900.0, 0, true, true) < alone, "the capped line and a follow error too");
     assert_eq!(logs_table_height(300.0, 0, false, false), 220.0, "never under a few rows");
 }
+
+#[test]
+fn the_stage_ladder_names_the_stage_from_the_map_s_datacenters_and_servers() {
+    assert_eq!(stage_of(1, 1).0, "azctl-capacity-stage-0", "one server: stage 0");
+    assert_eq!(stage_of(1, 2).0, "azctl-capacity-stage-0-to-1", "two servers are skipped on purpose");
+    assert_eq!(stage_of(1, 3).0, "azctl-capacity-stage-1");
+    assert_eq!(stage_of(2, 3).0, "azctl-capacity-stage-1-to-1p");
+    assert_eq!(stage_of(3, 3).0, "azctl-capacity-stage-1p");
+    assert_eq!(stage_of(3, 6).0, "azctl-capacity-stage-2");
+    assert_eq!(stage_of(3, 9).0, "azctl-capacity-stage-3");
+    assert_eq!(stage_of(4, 12).0, "azctl-capacity-stage-4");
+    assert_eq!(stage_of(0, 0).0, "azctl-capacity-stage-none", "no map places nothing yet");
+    assert_eq!(stage_of(1, 1).1, "azctl-capacity-next-0", "stage 0 grows by disks, then servers");
+}

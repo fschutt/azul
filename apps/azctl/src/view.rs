@@ -659,7 +659,87 @@ fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
 }
 
 /// The three order forms: servers at Hetzner, a server into a block slot, an overflow block.
+/// The stage ladder (the design's §1): the stage's name and its next step, from the datacenters
+/// and servers the published map places shards on.
+pub(crate) fn stage_of(datacenters: usize, servers: usize) -> (&'static str, &'static str) {
+    match (datacenters, servers) {
+        (0, _) | (_, 0) => ("azctl-capacity-stage-none", "azctl-capacity-next-none"),
+        (1, 1) => ("azctl-capacity-stage-0", "azctl-capacity-next-0"),
+        (1, 2) => ("azctl-capacity-stage-0-to-1", "azctl-capacity-next-0-to-1"),
+        (1, _) => ("azctl-capacity-stage-1", "azctl-capacity-next-1"),
+        (2, _) => ("azctl-capacity-stage-1-to-1p", "azctl-capacity-next-1-to-1p"),
+        (3, 3) => ("azctl-capacity-stage-1p", "azctl-capacity-next-1p"),
+        (3, 4..=5) => ("azctl-capacity-stage-2-growing", "azctl-capacity-next-2-growing"),
+        (3, 6..=8) => ("azctl-capacity-stage-2", "azctl-capacity-next-2"),
+        (3, _) => ("azctl-capacity-stage-3", "azctl-capacity-next-3"),
+        _ => ("azctl-capacity-stage-4", "azctl-capacity-next-4"),
+    }
+}
+
+/// Where the fleet stands on the stage ladder and what grows it next, from the published map.
+fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let Some(m) = crate::servers::map_doc(s).and_then(|d| d.published.as_ref()) else {
+        col.add_child(ui::card_help(
+            "azctl-capacity-stage",
+            "azctl-capacity-stage-tip",
+            Vec::new(),
+            hrow(
+                "gap: 8px; align-items: center;",
+                vec![
+                    quiet(tr("azctl-capacity-stage-no-map")),
+                    button("azctl-servers-section-map", "growth-map", app, Act::Section(Page::Servers, 0)),
+                ],
+            ),
+        ));
+        return;
+    };
+    let (stage, next) = stage_of(m.dcs.len(), m.servers.len());
+    let disks_in = m.disks.iter().filter(|d| d.state == "in").count();
+    let rule = t_args(
+        "azctl-servers-rule",
+        &[
+            ("cluster", Arg::from(&m.cluster)),
+            ("dc", Arg::from(u32::from(m.rule.max_per_dc))),
+            ("server", Arg::from(u32::from(m.rule.max_per_server))),
+        ],
+    );
+    let body = vcol(
+        "min-width: 0px;",
+        vec![
+            ui::facts_dom(vec![
+                ("azctl-capacity-stage", badge(tr(stage), Tone::Ok)),
+                ("azctl-capacity-col-datacenters", text(m.dcs.len().to_string())),
+                ("azctl-capacity-servers-in-map", text(m.servers.len().to_string())),
+                (
+                    "azctl-capacity-disks-in",
+                    text(t_args(
+                        "azctl-capacity-disks-in-value",
+                        &[("in", Arg::from(disks_in)), ("total", Arg::from(m.disks.len()))],
+                    )),
+                ),
+                ("azctl-capacity-rule", text(rule)),
+                ("azctl-capacity-next-step", text(tr(next))),
+            ]),
+            form_row(vec![
+                button("azctl-servers-section-disks", "growth-disks", app, Act::Section(Page::Servers, 1)),
+                button("azctl-servers-section-add", "growth-add", app, Act::Section(Page::Servers, 2)),
+                button("azctl-servers-section-map", "growth-map", app, Act::Section(Page::Servers, 0)),
+            ]),
+        ],
+    );
+    col.add_child(ui::card_help(
+        "azctl-capacity-growth",
+        "azctl-capacity-stage-tip",
+        vec![badge(
+            t_args("azctl-capacity-epoch", &[("epoch", Arg::from(m.epoch))]),
+            Tone::Muted,
+        )],
+        body,
+    ));
+}
+
 fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    growth_card(col, s, app);
     let f = &s.forms;
     col.add_child(ui::card_help(
         "azctl-capacity-order",

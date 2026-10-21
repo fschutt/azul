@@ -1438,6 +1438,17 @@ fn life_card(col: &mut Dom, s: &AzCtl, d: &LifeDoc, app: &RefAny) {
     );
 }
 
+/// The `map show` document, when it arrived.
+pub(crate) fn map_doc(s: &AzCtl) -> Option<&MapDoc> {
+    match s.doc(MAP_KEY).map(|d| &d.body) {
+        Some(Body::Servers(b)) => match &**b {
+            ServersBody::Map(d) => Some(d),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The `disk life` document, when it arrived.
 pub(crate) fn life_doc(s: &AzCtl) -> Option<&LifeDoc> {
     match s.doc(LIFE_KEY).map(|d| &d.body) {
