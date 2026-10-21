@@ -136,6 +136,17 @@ else
 fi
 
 step "6/6  cargo-vet (per-version audit state)"
+# The store is iso/supply-chain. `cargo vet` rewrites config.toml and drops every comment, so the
+# reasoning lives here. `cargo vet init` exempted every crate already in the tree: the gate passes
+# from the day it is switched on, and a NEW crate or an existing one at a NEW VERSION fails until
+# somebody audits that version or exempts it deliberately (with a `notes` line saying why, as the
+# trust-store bump's two exemptions do). The exemptions are a record of the debt, not a clean
+# bill of health. They shrink through the six imported audit sets (the same azul imports; public
+# sets of organisations that review for their own production use) and through
+# `cargo vet diff <crate> <old> <new>` + `cargo vet certify` for what we read ourselves.
+# `--locked` uses the committed imports.lock and fetches nothing, so every run judges the same
+# set; refreshing the imports (`cargo vet` without it) is a deliberate, reviewable change. The
+# workspace's own crates are path dependencies and carry `audit-as-crates-io = false`.
 if command -v cargo-vet >/dev/null && [ -d "$ISO/supply-chain" ]; then
   cargo vet --locked 2>&1 | tee "$REPORTS/vet.txt" | tail -30
   [ "${PIPESTATUS[0]}" = 0 ] || rc=1
