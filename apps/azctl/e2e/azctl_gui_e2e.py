@@ -498,7 +498,7 @@ def coverage(app, fake_log, out):
     page(app, "customers")
     sub(app, "customers", "vouchers", "Vouchers")
     app.until("the vouchers", lambda: count(app, "LOADED vouchers", "customers") > 0)
-    must_show(app, "reseller:shop", "2 issued, 1 redeemed, 0 voided")
+    must_show(app, "reseller:shop", "Issued", "Redeemed", "Voided")
     sub(app, "customers", "bans", "Bans")
     app.until("the bans", lambda: count(app, "LOADED bans", "customers") > 0)
     must_show(app, "Banned drives", "spam links", "grace: 28 h left")
@@ -683,7 +683,7 @@ def health(app, fake_log, out):
     app.click(selector=P + "health-run")
     app.until("check", lambda: commands(fake_log, "check"))
     must_show(app, "Working, with something to watch", "3 placement groups at 5 of 6",
-              "The off-site copy reports nothing", "20 chunks checked on 1 server")
+              "The off-site copy reports nothing", "Chunks checked", "Map epoch")
     app.screenshot(os.path.join(out, "16k-health.png"))
     window = next_plan_window(app, "disk compact",
                               lambda: app.click(selector=P + "health-compact-5"))

@@ -31,8 +31,8 @@ use crate::forms::{Field, Forms};
 use crate::pages::{Fetch, Filters, Page};
 use crate::l10n::{decimal, t, t_args, tr, Arg};
 use crate::ui::{
-    badge, big, button, card, card_help, card_row, facts, field, form_row, hrow, info, meter,
-    note, para, primary, quiet, table, tip, vcol, Row, Tone,
+    badge, button, card, card_help, card_row, facts, field, form_row, hrow, info, meter, note,
+    para, primary, quiet, table, tip, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{format, ids, model::Body, Act, AzCtl};
@@ -981,18 +981,14 @@ fn compute(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut tiles = Vec::new();
     for w in &d.worst {
         if let Some(e) = &w.worst {
-            tiles.push(big(
-                &t_args("azctl-prices-sold-out", &[("stage", Arg::from(&w.stage))]),
+            tiles.push(crate::ui::tile(
+                t_args("azctl-prices-sold-out", &[("stage", Arg::from(&w.stage))]).into(),
                 format::eur(e.sold_out_cents_month),
-                t_args(
-                    "azctl-prices-sold-out-detail",
-                    &[
-                        ("size", Arg::from(size_text(e.size_gb))),
-                        ("period", Arg::from(&e.period)),
-                        ("amount", Arg::from(format::eur(e.cents_month))),
-                        ("tb", Arg::from(w.usable_tb)),
-                    ],
-                ),
+                vec![
+                    ("azctl-prices-col-tier", crate::ui::text(format!("{} {}", size_text(e.size_gb), e.period))),
+                    ("azctl-prices-per-customer", crate::ui::text(format::eur(e.cents_month))),
+                    ("azctl-prices-usable", crate::ui::text(format!("{} TB", w.usable_tb))),
+                ],
             ));
         }
     }
