@@ -715,17 +715,17 @@ fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 /// Each block's fill against the thresholds, and what azctl suggests.
 fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
-    let t = &c.thresholds;
+    let th = &c.thresholds;
     col.add_child(hrow(
         "gap: 4px;",
         vec![
             quiet(t_args(
                 "azctl-capacity-thresholds",
                 &[
-                    ("target", Arg::from(format::percent(t.fill_target))),
-                    ("warn", Arg::from(format::percent(t.warn))),
-                    ("order", Arg::from(format::percent(t.order))),
-                    ("stop", Arg::from(format::percent(t.stop_placing))),
+                    ("target", Arg::from(format::percent(th.fill_target))),
+                    ("warn", Arg::from(format::percent(th.warn))),
+                    ("order", Arg::from(format::percent(th.order))),
+                    ("stop", Arg::from(format::percent(th.stop_placing))),
                 ],
             )),
             ui::info("azctl-capacity-thresholds-tip"),
@@ -738,7 +738,7 @@ fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
             vec![
                 ui::meter(
                     b.fill,
-                    &[t.warn, t.order, t.stop_placing],
+                    &[th.warn, th.order, th.stop_placing],
                     tone,
                     &t_args("azctl-overview-fill-of", &[("block", Arg::from(&b.name))]),
                 ),
@@ -2028,36 +2028,47 @@ fn customers(s: &AzCtl, app: &RefAny) -> Dom {
     col
 }
 
+/// Content reports (DSA notices): the list, the picked one with its decision, a notice typed in.
 fn reports(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     col.add_child(form_row(vec![toggle(
-        "Every report (not only the open ones)",
+        "azctl-customers-every-report",
         s.filters.reports_all,
         ids::REPORTS_ALL,
         app,
         Toggle::ReportsAll,
     )]));
     let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::REPORTS));
-    match slot(s, "reports", "the content reports", &mut list).map(|d| &d.body) {
+    match slot(s, "reports", "azctl-customers-reports-slot", &mut list).map(|d| &d.body) {
         Some(Body::Reports(r)) => report_rows(&mut list, s, app, r),
-        _ => list.add_child(pending(s, "reports", "content reports")),
+        _ => list.add_child(pending(s, "reports", "azctl-customers-reports-slot")),
     }
-    col.add_child(card("Content reports (DSA notices: the customers' complaints)", list));
+    col.add_child(ui::card_help(
+        "azctl-customers-reports-card",
+        "azctl-customers-reports-tip",
+        Vec::new(),
+        list,
+    ));
     let mut detail = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::REPORT));
-    if let Some(Body::ReportShow(r)) = slot(s, "report-show", "the report", &mut detail).map(|d| &d.body)
+    if let Some(Body::ReportShow(r)) = slot(s, "report-show", "azctl-customers-report-slot", &mut detail).map(|d| &d.body)
     {
         report_detail(&mut detail, s, app, r);
-        col.add_child(card(&format!("Report #{}", r.report.id), detail));
+        col.add_child(card(
+            &t_args("azctl-customers-report-n", &[("id", Arg::from(r.report.id))]),
+            detail,
+        ));
     } else if s.slots.contains_key("report-show") {
         col.add_child(detail);
     }
-    col.add_child(card(
-        "Enter a notice received by mail",
+    col.add_child(ui::card_help(
+        "azctl-customers-enter-notice",
+        "azctl-customers-enter-notice-tip",
+        Vec::new(),
         vcol(
             "",
             vec![
                 form_row(vec![
                     field(
-                        "Reported link",
+                        "azctl-customers-reported-link",
                         Field::AddUrl,
                         s,
                         app,
@@ -2065,12 +2076,12 @@ fn reports(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                         "https://dl.azlin.io/l/...",
                         260.0,
                     ),
-                    field("Category", Field::AddCategory, s, app, ids::ADD_CATEGORY, "copyright", 110.0),
-                    field("Reporter's email", Field::AddEmail, s, app, ids::ADD_EMAIL, "optional", 180.0),
+                    field("azctl-customers-category", Field::AddCategory, s, app, ids::ADD_CATEGORY, "copyright", 110.0),
+                    field("azctl-customers-reporter-email", Field::AddEmail, s, app, ids::ADD_EMAIL, "azctl-word-optional", 180.0),
                 ]),
                 form_row(vec![
-                    field("Reason", Field::AddReason, s, app, ids::ADD_REASON, "what the notice says", 480.0),
-                    primary("Enter the notice", ids::ADD_SUBMIT, app, Act::SubmitReport),
+                    field("azctl-customers-reason", Field::AddReason, s, app, ids::ADD_REASON, "azctl-customers-reason-placeholder", 480.0),
+                    primary("azctl-customers-enter", ids::ADD_SUBMIT, app, Act::SubmitReport),
                 ]),
             ],
         ),
@@ -2083,8 +2094,8 @@ fn report_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, r: &ReportsDoc) {
         .iter()
         .map(|x| {
             let status = match x.status.as_str() {
-                "open" => badge("open", Tone::Warn),
-                "actioned" => badge("actioned", Tone::Ok),
+                "open" => badge(tr("azctl-customers-open"), Tone::Warn),
+                "actioned" => badge(tr("azctl-customers-actioned"), Tone::Ok),
                 other => badge(other.to_string(), Tone::Muted),
             };
             Row {
@@ -2106,57 +2117,56 @@ fn report_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, r: &ReportsDoc) {
     col.add_child(table(
         "reports-table",
         &[
-            ("ID", 6.0),
-            ("Received", 19.0),
-            ("Category", 11.0),
-            ("Status", 10.0),
-            ("Link", 22.0),
-            ("Reason", 32.0),
+            ("azctl-customers-col-id", 6.0),
+            ("azctl-customers-col-received", 19.0),
+            ("azctl-customers-col-category", 11.0),
+            ("azctl-customers-col-status", 10.0),
+            ("azctl-customers-col-link", 22.0),
+            ("azctl-customers-col-reason", 32.0),
         ],
         rows,
         app,
     ));
-    col.add_child(quiet("Click a report (or Enter on it) to read it and decide."));
 }
 
 fn report_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, r: &ReportShowDoc) {
     let x = &r.report;
     col.add_child(facts(vec![
-        ("Received", when(Some(x.received_at))),
-        ("Link", x.url.clone()),
-        ("Category", x.category.clone()),
-        ("Status", x.status.clone()),
-        ("Reporter", or_dash(x.reporter_name.as_deref())),
-        ("Reporter's email", or_dash(x.reporter_email.as_deref())),
-        ("Reason", x.reason.clone()),
-        ("Decided", when(x.decided_at)),
-        ("Decision", or_dash(x.decision.as_deref())),
-        ("Appeal", when(x.appeal_at)),
-        ("Link key sent", yes_no(x.has_key_material)),
+        ("azctl-customers-received", when(Some(x.received_at))),
+        ("azctl-customers-link", x.url.clone()),
+        ("azctl-customers-category", x.category.clone()),
+        ("azctl-customers-status", x.status.clone()),
+        ("azctl-customers-reporter", or_dash(x.reporter_name.as_deref())),
+        ("azctl-customers-reporter-email", or_dash(x.reporter_email.as_deref())),
+        ("azctl-customers-reason", x.reason.clone()),
+        ("azctl-customers-decided", when(x.decided_at)),
+        ("azctl-customers-decision", or_dash(x.decision.as_deref())),
+        ("azctl-customers-appeal", when(x.appeal_at)),
+        ("azctl-customers-link-key-sent", yes_no(x.has_key_material)),
     ]));
     match &r.link {
         Some(l) => col.add_child(facts(vec![
-            ("Bucket", l.bucket.clone()),
-            ("Object", l.object_key.clone()),
-            ("Downloads", l.downloads.to_string()),
-            ("Created", when(Some(l.created_at))),
-            ("Revoked", when(l.revoked_at)),
+            ("azctl-customers-bucket", l.bucket.clone()),
+            ("azctl-customers-object", l.object_key.clone()),
+            ("azctl-customers-downloads", l.downloads.to_string()),
+            ("azctl-customers-created", when(Some(l.created_at))),
+            ("azctl-customers-revoked", when(l.revoked_at)),
         ])),
-        None => col.add_child(quiet("No public link has the reported id.")),
+        None => col.add_child(quiet(tr("azctl-customers-no-link"))),
     }
     for b in &r.link_blocks {
-        col.add_child(text(format!(
-            "Blocked {} ({}){}",
-            format::utc(b.created_at),
-            b.reason,
-            b.lifted_at
-                .map(|t| format!(", lifted {}", format::utc(t)))
-                .unwrap_or_default()
-        )));
+        let mut words = t_args(
+            "azctl-customers-blocked-at",
+            &[("when", Arg::from(format::utc(b.created_at))), ("reason", Arg::from(&b.reason))],
+        );
+        if let Some(t) = b.lifted_at {
+            words.push_str(&t_args("azctl-customers-lifted-at", &[("when", Arg::from(format::utc(t)))]));
+        }
+        col.add_child(text(words));
     }
     col.add_child(form_row(vec![
         field(
-            "Decision (the statement of reasons)",
+            "azctl-customers-decision-field",
             Field::Decision,
             s,
             app,
@@ -2165,45 +2175,55 @@ fn report_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, r: &ReportShowDoc) {
             320.0,
         ),
         toggle(
-            "Block the link",
+            "azctl-customers-block-link",
             s.forms.decide_block,
             ids::DECIDE_BLOCK,
             app,
             Toggle::DecideBlock,
         ),
-        primary("Plan the decision", ids::DECIDE_PLAN, app, Act::PlanDecide),
+        ui::tip(
+            primary("azctl-customers-decide", ids::DECIDE_PLAN, app, Act::PlanDecide),
+            "azctl-customers-decide-tip",
+        ),
     ]));
 }
 
+/// Incidents: lockdowns, revocations, restores, token reuse, client errors; a drive looked up
+/// with its ban and its objects' deletion.
 fn incidents(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::INCIDENTS));
-    match slot(s, "incidents", "the incidents", &mut list).map(|d| &d.body) {
+    match slot(s, "incidents", "azctl-customers-incidents-slot", &mut list).map(|d| &d.body) {
         Some(Body::IncidentList(i)) => incident_tables(&mut list, app, i),
-        _ => list.add_child(pending(s, "incidents", "incidents")),
+        _ => list.add_child(pending(s, "incidents", "azctl-customers-incidents-slot")),
     }
     col.add_child(card(
-        &format!("The last {} days", s.filters.incident_days),
+        &t_args("azctl-customers-last-days", &[("days", Arg::from(s.filters.incident_days))]),
         list,
     ));
-    col.add_child(card(
-        "A drive",
+    col.add_child(ui::card_help(
+        "azctl-customers-a-drive",
+        "azctl-customers-a-drive-tip",
+        Vec::new(),
         vcol(
             "",
-            vec![
-                form_row(vec![
-                    field("Drive id", Field::DriveId, s, app, ids::DRIVE_ID, "d_...", 160.0),
-                    button("Show the drive", ids::DRIVE_SHOW, app, Act::ShowDriveField),
-                    field("Member (empty: the whole drive)", Field::RevokeMember, s, app, ids::REVOKE_MEMBER, "", 180.0),
-                    primary("Plan the revocation", ids::REVOKE_PLAN, app, Act::PlanRevoke),
-                ]),
-                quiet("A revocation cuts the drive (or one member) off on every node at its next poll."),
-            ],
+            vec![form_row(vec![
+                field("azctl-customers-drive-id", Field::DriveId, s, app, ids::DRIVE_ID, "d_...", 160.0),
+                button("azctl-customers-show", ids::DRIVE_SHOW, app, Act::ShowDriveField),
+                field("azctl-customers-member", Field::RevokeMember, s, app, ids::REVOKE_MEMBER, "", 180.0),
+                ui::tip(
+                    primary("azctl-customers-revoke", ids::REVOKE_PLAN, app, Act::PlanRevoke),
+                    "azctl-customers-revoke-tip",
+                ),
+            ])],
         ),
     ));
     let mut drive = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::DRIVE));
-    if let Some(Body::IncidentDrive(d)) = slot(s, "incident-drive", "the drive", &mut drive).map(|d| &d.body) {
+    if let Some(Body::IncidentDrive(d)) = slot(s, "incident-drive", "azctl-customers-drive-slot", &mut drive).map(|d| &d.body) {
         drive_detail(&mut drive, s, app, d);
-        col.add_child(card(&format!("Drive {}", d.drive.id), drive));
+        col.add_child(card(
+            &t_args("azctl-customers-drive-n", &[("id", Arg::from(&d.drive.id))]),
+            drive,
+        ));
     } else if s.slots.contains_key("incident-drive") {
         col.add_child(drive);
     }
@@ -2228,10 +2248,16 @@ fn incident_tables(col: &mut Dom, app: &RefAny, i: &IncidentListDoc) {
             }
         })
         .collect();
-    col.add_child(para("Lockdowns".to_string(), "font-weight: 600;"));
+    col.add_child(para(tr("azctl-customers-lockdowns"), "font-weight: 600;"));
     col.add_child(table(
         "lockdowns",
-        &[("Drive", 16.0), ("At", 22.0), ("Action", 14.0), ("By", 14.0), ("Detail", 34.0)],
+        &[
+            ("azctl-customers-col-drive", 16.0),
+            ("azctl-customers-col-at", 22.0),
+            ("azctl-customers-col-action", 14.0),
+            ("azctl-customers-col-by", 14.0),
+            ("azctl-customers-col-detail", 34.0),
+        ],
         lockdowns,
         app,
     ));
@@ -2246,10 +2272,14 @@ fn incident_tables(col: &mut Dom, app: &RefAny, i: &IncidentListDoc) {
             ])
         })
         .collect();
-    col.add_child(para("Revocations".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(para(tr("azctl-customers-revocations"), "font-weight: 600; padding-top: 8px;"));
     col.add_child(table(
         "revocations",
-        &[("Drive", 30.0), ("Member (none: the whole drive)", 35.0), ("At", 35.0)],
+        &[
+            ("azctl-customers-col-drive", 30.0),
+            ("azctl-customers-col-member", 35.0),
+            ("azctl-customers-col-at", 35.0),
+        ],
         revocations,
         app,
     ));
@@ -2265,10 +2295,15 @@ fn incident_tables(col: &mut Dom, app: &RefAny, i: &IncidentListDoc) {
             ])
         })
         .collect();
-    col.add_child(para("Restores".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(para(tr("azctl-customers-restores"), "font-weight: 600; padding-top: 8px;"));
     col.add_child(table(
         "restores",
-        &[("Bucket", 22.0), ("Status", 14.0), ("Requested", 30.0), ("Error", 34.0)],
+        &[
+            ("azctl-customers-col-bucket", 22.0),
+            ("azctl-customers-col-status", 14.0),
+            ("azctl-customers-col-requested", 30.0),
+            ("azctl-customers-col-error", 34.0),
+        ],
         restores,
         app,
     ));
@@ -2284,13 +2319,21 @@ fn incident_tables(col: &mut Dom, app: &RefAny, i: &IncidentListDoc) {
             ])
         })
         .collect();
-    col.add_child(para(
-        "Refresh-token reuse (a leaked device token)".to_string(),
-        "font-weight: 600; padding-top: 8px;",
+    col.add_child(hrow(
+        "gap: 4px; padding-top: 8px;",
+        vec![
+            para(tr("azctl-customers-token-reuse"), "font-weight: 600;"),
+            ui::info("azctl-customers-token-reuse-tip"),
+        ],
     ));
     col.add_child(table(
         "token-reuse",
-        &[("Drive", 22.0), ("Member", 22.0), ("Revoked", 30.0), ("Reason", 26.0)],
+        &[
+            ("azctl-customers-col-drive", 22.0),
+            ("azctl-customers-col-member", 22.0),
+            ("azctl-customers-col-revoked", 30.0),
+            ("azctl-customers-col-reason", 26.0),
+        ],
         reuse,
         app,
     ));
@@ -2308,19 +2351,22 @@ fn incident_tables(col: &mut Dom, app: &RefAny, i: &IncidentListDoc) {
             ])
         })
         .collect();
-    col.add_child(para(
-        "Client errors (opt-in diagnostics)".to_string(),
-        "font-weight: 600; padding-top: 8px;",
+    col.add_child(hrow(
+        "gap: 4px; padding-top: 8px;",
+        vec![
+            para(tr("azctl-customers-client-errors"), "font-weight: 600;"),
+            ui::info("azctl-customers-client-errors-tip"),
+        ],
     ));
     col.add_child(table(
         "client-errors",
         &[
-            ("Day", 16.0),
-            ("Code", 22.0),
-            ("Version", 14.0),
-            ("OS", 14.0),
-            ("Block", 14.0),
-            ("Count", 20.0),
+            ("azctl-customers-col-day", 16.0),
+            ("azctl-customers-col-code", 22.0),
+            ("azctl-customers-col-version", 14.0),
+            ("azctl-customers-col-os", 14.0),
+            ("azctl-overview-col-block", 14.0),
+            ("azctl-customers-col-count", 20.0),
         ],
         errors,
         app,
@@ -2330,31 +2376,34 @@ fn incident_tables(col: &mut Dom, app: &RefAny, i: &IncidentListDoc) {
 fn drive_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &IncidentDriveDoc) {
     crate::cover::drive_claims(col, d);
     let x = &d.drive;
-    col.add_child(facts(vec![
-        (
-            "Ban",
-            match (&x.ban_reason, x.ban_until) {
-                (Some(r), Some(until)) => format!("until {} - {r}", format::utc(until)),
-                _ => "none".to_string(),
-            },
-        ),
-    ]));
+    col.add_child(facts(vec![(
+        "azctl-customers-ban",
+        match (&x.ban_reason, x.ban_until) {
+            (Some(r), Some(until)) => t_args(
+                "azctl-customers-ban-until",
+                &[("until", Arg::from(format::utc(until))), ("reason", Arg::from(r))],
+            ),
+            _ => t("azctl-word-none"),
+        },
+    )]));
     drive_ban_forms(col, s, app, x.ban_until.is_some());
     col.add_child(facts(vec![
-        ("Bucket", x.bucket.clone()),
-        ("Block", x.block_id.to_string()),
-        ("Tier", x.tier.clone()),
-        ("Status", x.status.clone()),
-        ("Created", when(Some(x.created_at))),
+        ("azctl-customers-bucket", x.bucket.clone()),
+        ("azctl-customers-block", x.block_id.to_string()),
+        ("azctl-customers-tier", x.tier.clone()),
+        ("azctl-customers-status", x.status.clone()),
+        ("azctl-customers-created", when(Some(x.created_at))),
         (
-            "Lockdown",
+            "azctl-customers-lockdown",
             match x.lockdown_at {
-                Some(t) => format!(
-                    "since {} by {}",
-                    format::utc(t),
-                    or_dash(x.lockdown_by.as_deref())
+                Some(t) => t_args(
+                    "azctl-customers-lockdown-since",
+                    &[
+                        ("when", Arg::from(format::utc(t))),
+                        ("by", Arg::from(or_dash(x.lockdown_by.as_deref()))),
+                    ],
                 ),
-                None => "none".to_string(),
+                None => t("azctl-word-none"),
             },
         ),
     ]));
@@ -2370,10 +2419,15 @@ fn drive_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &IncidentDriveDoc) {
             ])
         })
         .collect();
-    col.add_child(para("Members".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(para(tr("azctl-customers-members"), "font-weight: 600; padding-top: 8px;"));
     col.add_child(table(
         "drive-members",
-        &[("Member", 25.0), ("Role", 15.0), ("Added", 30.0), ("Removed", 30.0)],
+        &[
+            ("azctl-customers-col-member", 25.0),
+            ("azctl-customers-col-role", 15.0),
+            ("azctl-customers-col-added", 30.0),
+            ("azctl-customers-col-removed", 30.0),
+        ],
         members,
         app,
     ));
@@ -2389,10 +2443,15 @@ fn drive_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &IncidentDriveDoc) {
             ])
         })
         .collect();
-    col.add_child(para("Lockdown log".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(para(tr("azctl-customers-lockdown-log"), "font-weight: 600; padding-top: 8px;"));
     col.add_child(table(
         "drive-lockdowns",
-        &[("At", 26.0), ("Action", 18.0), ("By", 16.0), ("Detail", 40.0)],
+        &[
+            ("azctl-customers-col-at", 26.0),
+            ("azctl-customers-col-action", 18.0),
+            ("azctl-customers-col-by", 16.0),
+            ("azctl-customers-col-detail", 40.0),
+        ],
         log,
         app,
     ));
@@ -2409,45 +2468,47 @@ fn drive_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &IncidentDriveDoc) {
             ])
         })
         .collect();
-    col.add_child(para(
-        "Node events naming the bucket".to_string(),
-        "font-weight: 600; padding-top: 8px;",
-    ));
+    col.add_child(para(tr("azctl-customers-node-events"), "font-weight: 600; padding-top: 8px;"));
     col.add_child(table(
         "drive-events",
-        &[("At", 22.0), ("Node", 10.0), ("Level", 8.0), ("Kind", 18.0), ("Message", 42.0)],
+        &[
+            ("azctl-customers-col-at", 22.0),
+            ("azctl-overview-col-node", 10.0),
+            ("azctl-logs-col-level", 8.0),
+            ("azctl-logs-col-kind", 18.0),
+            ("azctl-logs-col-message", 42.0),
+        ],
         events,
         app,
     ));
 }
 
-/// The drive's moderation (CONTRACT ban v1): Ban... or Unban, and Delete objects... Each is
-/// planned first; the plan - what stops working and when - shows in the confirm.
+/// The drive's moderation (CONTRACT ban v1): Ban or Unban, and Delete objects. Each is planned
+/// first; the plan - what stops working and when - shows in the confirm.
 fn drive_ban_forms(col: &mut Dom, s: &AzCtl, app: &RefAny, banned: bool) {
     if banned {
-        col.add_child(form_row(vec![button("Plan: unban", ids::UNBAN_PLAN, app, Act::PlanUnban)]));
+        col.add_child(form_row(vec![button("azctl-customers-unban", ids::UNBAN_PLAN, app, Act::PlanUnban)]));
     } else {
         col.add_child(form_row(vec![
             field(
-                "Reason the app shows",
+                "azctl-customers-ban-reason",
                 Field::BanReason,
                 s,
                 app,
                 ids::BAN_REASON,
-                "repeated uploads of films reported as infringing",
+                "azctl-customers-ban-reason-placeholder",
                 360.0,
             ),
-            field("Grace (hours)", Field::BanGrace, s, app, ids::BAN_GRACE, "48", 90.0),
-            button("Plan: ban...", ids::BAN_PLAN, app, Act::PlanBan),
+            field("azctl-customers-grace", Field::BanGrace, s, app, ids::BAN_GRACE, "48", 90.0),
+            ui::tip(
+                button("azctl-customers-ban-button", ids::BAN_PLAN, app, Act::PlanBan),
+                "azctl-customers-ban-tip",
+            ),
         ]));
-        col.add_child(quiet(
-            "A ban stops the share links, the presigned links and every write at once; the drive \
-             reads until the grace ends, then locks (the plan says what and when).",
-        ));
     }
     col.add_child(form_row(vec![
         field(
-            "Reported share link (with its #k=...)",
+            "azctl-customers-share-link",
             Field::DeleteShare,
             s,
             app,
@@ -2455,19 +2516,27 @@ fn drive_ban_forms(col: &mut Dom, s: &AzCtl, app: &RefAny, banned: bool) {
             "https://.../#m=...&k=...",
             320.0,
         ),
-        field("or object keys", Field::DeleteKeys, s, app, ids::DELETE_KEYS, "data/ab/...", 200.0),
-        field("Reason (the drive's log)", Field::DeleteReason, s, app, ids::DELETE_REASON, "", 220.0),
-        button("Plan: delete objects...", ids::DELETE_PLAN, app, Act::PlanDeleteObjects),
+        field("azctl-customers-object-keys", Field::DeleteKeys, s, app, ids::DELETE_KEYS, "data/ab/...", 200.0),
+        field("azctl-customers-delete-reason", Field::DeleteReason, s, app, ids::DELETE_REASON, "", 220.0),
+        ui::tip(
+            button("azctl-customers-delete-objects", ids::DELETE_PLAN, app, Act::PlanDeleteObjects),
+            "azctl-customers-delete-objects-tip",
+        ),
     ]));
 }
 
 fn link_blocks(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LINKS));
-    match slot(s, "links", "the link blocks", &mut list).map(|d| &d.body) {
+    match slot(s, "links", "azctl-customers-links-slot", &mut list).map(|d| &d.body) {
         Some(Body::LinkList(l)) => link_rows(&mut list, app, l),
-        _ => list.add_child(pending(s, "links", "link blocks")),
+        _ => list.add_child(pending(s, "links", "azctl-customers-links-slot")),
     }
-    col.add_child(card("Blocked public links (newest first)", list));
+    col.add_child(ui::card_help(
+        "azctl-customers-blocked-links",
+        "azctl-customers-blocked-links-tip",
+        Vec::new(),
+        list,
+    ));
 }
 
 fn link_rows(col: &mut Dom, app: &RefAny, l: &LinkListDoc) {
@@ -2478,12 +2547,12 @@ fn link_rows(col: &mut Dom, app: &RefAny, l: &LinkListDoc) {
             let link = or_dash(b.link_id.as_deref());
             let action = match (&b.link_id, b.lifted_at) {
                 (Some(id), None) => button(
-                    "Unblock",
+                    "azctl-customers-unblock",
                     &format!("unblock-{id}"),
                     app,
                     Act::PlanUnblock(id.clone()),
                 ),
-                (_, Some(t)) => quiet(format!("lifted {}", format::utc(t))),
+                (_, Some(t)) => quiet(t_args("azctl-customers-lifted", &[("when", Arg::from(format::utc(t)))])),
                 (None, None) => quiet("-"),
             };
             Row {
@@ -2506,13 +2575,13 @@ fn link_rows(col: &mut Dom, app: &RefAny, l: &LinkListDoc) {
     col.add_child(table(
         "links-table",
         &[
-            ("ID", 6.0),
-            ("Link", 12.0),
-            ("Bucket", 10.0),
-            ("Object", 16.0),
-            ("Reason", 16.0),
-            ("Report", 8.0),
-            ("Blocked", 18.0),
+            ("azctl-customers-col-id", 6.0),
+            ("azctl-customers-col-link", 12.0),
+            ("azctl-customers-col-bucket", 10.0),
+            ("azctl-customers-col-object", 16.0),
+            ("azctl-customers-col-reason", 16.0),
+            ("azctl-customers-col-report", 8.0),
+            ("azctl-customers-col-blocked", 18.0),
             ("", 14.0),
         ],
         rows,
@@ -2522,54 +2591,69 @@ fn link_rows(col: &mut Dom, app: &RefAny, l: &LinkListDoc) {
 
 fn payment_kind_badge(kind: &str) -> Dom {
     match kind {
-        "chargeback" => badge("chargeback", Tone::Bad),
-        "sepa_return" => badge("SEPA return", Tone::Warn),
-        "refund" => badge("refund", Tone::Warn),
-        "paid" => badge("paid", Tone::Ok),
+        "chargeback" => badge(tr("azctl-customers-chargeback"), Tone::Bad),
+        "sepa_return" => badge(tr("azctl-customers-sepa-return"), Tone::Warn),
+        "refund" => badge(tr("azctl-customers-refund"), Tone::Warn),
+        "paid" => badge(tr("azctl-customers-paid"), Tone::Ok),
         other => badge(other.to_string(), Tone::Muted),
     }
 }
 
+/// Payment events: the reversals (chargebacks, SEPA returns, refunds), the picked one with
+/// its checkout and mandate, accepted or its mandate stopped.
 fn payments(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     col.add_child(form_row(vec![toggle(
-        "Every payment event (not only the reversals)",
+        "azctl-customers-every-payment",
         s.filters.payments_all,
         ids::PAYMENTS_ALL,
         app,
         Toggle::PaymentsAll,
     )]));
     let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PAYMENTS));
-    match slot(s, "payments", "the payment events", &mut list).map(|d| &d.body) {
+    match slot(s, "payments", "azctl-customers-payments-slot", &mut list).map(|d| &d.body) {
         Some(Body::Payments(p)) => payment_rows(&mut list, s, app, p),
-        _ => list.add_child(pending(s, "payments", "payment events")),
+        _ => list.add_child(pending(s, "payments", "azctl-customers-payments-slot")),
     }
-    col.add_child(card("Chargebacks, SEPA returns and refunds", list));
+    col.add_child(ui::card_help(
+        "azctl-customers-payments-card",
+        "azctl-customers-payments-tip",
+        Vec::new(),
+        list,
+    ));
     let mut detail = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PAYMENT));
     if let Some(Body::PaymentShow(p)) =
-        slot(s, "payment-show", "the payment event", &mut detail).map(|d| &d.body)
+        slot(s, "payment-show", "azctl-customers-payment-slot", &mut detail).map(|d| &d.body)
     {
         payment_detail(&mut detail, s, app, p);
-        col.add_child(card(&format!("Payment event #{}", p.event.id), detail));
+        col.add_child(card(
+            &t_args("azctl-customers-payment-n", &[("id", Arg::from(p.event.id))]),
+            detail,
+        ));
     } else if s.slots.contains_key("payment-show") {
         col.add_child(detail);
     }
 }
 
 fn payment_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentsDoc) {
-    col.add_child(quiet(format!(
-        "{} open, {} reversal(s), {} reversed in the last {} days{}",
-        p.summary.open,
-        p.summary.reversals,
-        format::eur(p.summary.reversed_cents),
-        p.days,
-        if p.all { "; every kind listed" } else { "" }
-    )));
+    let mut summary = t_args(
+        "azctl-customers-payments-summary",
+        &[
+            ("open", Arg::from(p.summary.open)),
+            ("reversals", Arg::from(p.summary.reversals)),
+            ("reversed", Arg::from(format::eur(p.summary.reversed_cents))),
+            ("days", Arg::from(p.days)),
+        ],
+    );
+    if p.all {
+        summary.push_str(&t("azctl-customers-every-kind"));
+    }
+    col.add_child(quiet(summary));
     let rows = p
         .events
         .iter()
         .map(|e| {
             let done = match (&e.action, e.open) {
-                (_, true) => badge("open", Tone::Warn),
+                (_, true) => badge(tr("azctl-customers-open"), Tone::Warn),
                 (Some(a), false) => text(a.clone()),
                 (None, false) => quiet("-"),
             };
@@ -2599,58 +2683,55 @@ fn payment_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentsDoc) {
     col.add_child(table(
         "payments-table",
         &[
-            ("ID", 6.0),
-            ("At", 18.0),
-            ("Kind", 12.0),
-            ("Amount", 11.0),
-            ("Checkout", 14.0),
-            ("Tier", 8.0),
-            ("Mandate", 11.0),
-            ("Done", 20.0),
+            ("azctl-customers-col-id", 6.0),
+            ("azctl-customers-col-at", 18.0),
+            ("azctl-logs-col-kind", 12.0),
+            ("azctl-customers-col-amount", 11.0),
+            ("azctl-customers-col-checkout", 14.0),
+            ("azctl-customers-col-tier", 8.0),
+            ("azctl-customers-col-mandate", 11.0),
+            ("azctl-customers-col-done", 20.0),
         ],
         rows,
         app,
     ));
-    col.add_child(quiet(
-        "A payment event names a checkout, never a drive: payer and drive are unlinkable (D37). \
-         Click an event (or Enter on it) to read it and act.",
-    ));
+    col.add_child(quiet(tr("azctl-customers-unlinkable")));
 }
 
 fn payment_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentShowDoc) {
     let e = &p.event;
     col.add_child(facts(vec![
-        ("At", when(Some(e.at))),
-        ("Kind", e.kind.clone()),
-        ("Amount", format::eur(e.amount_cents)),
-        ("VAT country", or_dash(e.vat_country.as_deref())),
-        ("Provider reference", or_dash(e.provider_ref.as_deref())),
-        ("Reason", or_dash(e.reason.as_deref())),
+        ("azctl-customers-at", when(Some(e.at))),
+        ("azctl-logs-col-kind", e.kind.clone()),
+        ("azctl-customers-amount", format::eur(e.amount_cents)),
+        ("azctl-customers-vat-country", or_dash(e.vat_country.as_deref())),
+        ("azctl-customers-provider-ref", or_dash(e.provider_ref.as_deref())),
+        ("azctl-customers-reason", or_dash(e.reason.as_deref())),
         (
-            "Done about it",
+            "azctl-customers-done-about-it",
             match (&e.action, e.open) {
                 (Some(a), _) => a.clone(),
-                (None, true) => "nothing yet (open)".to_string(),
+                (None, true) => t("azctl-customers-nothing-yet"),
                 (None, false) => "-".to_string(),
             },
         ),
     ]));
-    col.add_child(para("The checkout".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(para(tr("azctl-customers-the-checkout"), "font-weight: 600; padding-top: 8px;"));
     match &p.checkout {
         Some(c) => col.add_child(facts(vec![
-            ("Checkout", c.id.clone()),
+            ("azctl-customers-checkout", c.id.clone()),
             (
-                "Tier, method, months",
+                "azctl-customers-tier-method-months",
                 format!("{}, {}, {}", c.tier, c.method, c.months),
             ),
-            ("Amount", format::eur(c.amount_cents)),
-            ("Status", c.status.clone()),
-            ("Period tokens issued", c.tokens_issued.to_string()),
-            ("Created", when(Some(c.created_at))),
-            ("Approved", when(c.approved_at)),
-            ("Mandate", or_dash(c.mandate_ref.as_deref())),
+            ("azctl-customers-amount", format::eur(c.amount_cents)),
+            ("azctl-customers-status", c.status.clone()),
+            ("azctl-customers-tokens-issued", c.tokens_issued.to_string()),
+            ("azctl-customers-created", when(Some(c.created_at))),
+            ("azctl-customers-approved", when(c.approved_at)),
+            ("azctl-customers-mandate", or_dash(c.mandate_ref.as_deref())),
         ])),
-        None => col.add_child(quiet("The checkout is gone.")),
+        None => col.add_child(quiet(tr("azctl-customers-checkout-gone"))),
     }
     let events = p
         .checkout_events
@@ -2667,25 +2748,27 @@ fn payment_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentShowDoc) {
         .collect();
     col.add_child(table(
         "checkout-events",
-        &[("ID", 8.0), ("At", 26.0), ("Kind", 16.0), ("Amount", 14.0), ("Done", 36.0)],
+        &[
+            ("azctl-customers-col-id", 8.0),
+            ("azctl-customers-col-at", 26.0),
+            ("azctl-logs-col-kind", 16.0),
+            ("azctl-customers-col-amount", 14.0),
+            ("azctl-customers-col-done", 36.0),
+        ],
         events,
         app,
     ));
     match &p.mandate {
         Some(m) => col.add_child(facts(vec![
-            ("Mandate", m.reference.clone()),
-            ("Its checkouts", m.checkouts.to_string()),
-            ("Its reversals", m.reversals.to_string()),
+            ("azctl-customers-mandate", m.reference.clone()),
+            ("azctl-customers-its-checkouts", m.checkouts.to_string()),
+            ("azctl-customers-its-reversals", m.reversals.to_string()),
             (
-                "Period tokens",
-                if m.stopped {
-                    "stopped for this mandate".to_string()
-                } else {
-                    "still issued".to_string()
-                },
+                "azctl-customers-period-tokens",
+                t(if m.stopped { "azctl-customers-tokens-stopped" } else { "azctl-customers-tokens-issued-still" }),
             ),
         ])),
-        None => col.add_child(quiet("The provider reported no mandate.")),
+        None => col.add_child(quiet(tr("azctl-customers-no-mandate"))),
     }
     for n in &p.notes {
         col.add_child(quiet(n.clone()));
@@ -2693,26 +2776,27 @@ fn payment_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentShowDoc) {
     let mut row = Vec::new();
     if p.actions.iter().any(|a| a == "accept") {
         row.push(field(
-            "Note (optional)",
+            "azctl-customers-note",
             Field::PaymentNote,
             s,
             app,
             ids::PAYMENT_NOTE,
-            "first reversal on this mandate",
+            "azctl-customers-note-placeholder",
             240.0,
         ));
-        row.push(primary("Plan: accept the loss", ids::ACCEPT_PLAN, app, Act::PlanAccept));
+        row.push(ui::tip(
+            primary("azctl-customers-accept", ids::ACCEPT_PLAN, app, Act::PlanAccept),
+            "azctl-customers-accept-tip",
+        ));
     }
     if p.actions.iter().any(|a| a == "stop-mandate") {
-        row.push(button(
-            "Plan: stop the mandate",
-            ids::STOP_MANDATE_PLAN,
-            app,
-            Act::PlanStopMandate,
+        row.push(ui::tip(
+            button("azctl-customers-stop-mandate", ids::STOP_MANDATE_PLAN, app, Act::PlanStopMandate),
+            "azctl-customers-stop-mandate-tip",
         ));
     }
     if row.is_empty() {
-        col.add_child(quiet("Nothing to do: the event is handled."));
+        col.add_child(quiet(tr("azctl-customers-handled")));
     } else {
         col.add_child(form_row(row));
     }
@@ -2722,13 +2806,10 @@ fn payment_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentShowDoc) {
 /// activated with what arrived or rejected with a reason the customer's app shows. Nobody tells
 /// the customer anything: the app polls its checkout once a day.
 fn cash(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    col.add_child(quiet(
-        "A letter with cash and an activation code (AZC1-...): type the code as printed - any case, \
-         spaces or dashes. The customer is never told: the app polls its checkout once a day.",
-    ));
-    col.add_child(form_row(vec![
+    let mut body = vcol("", Vec::new());
+    body.add_child(form_row(vec![
         field(
-            "Activation code",
+            "azctl-customers-activation-code",
             Field::CashCode,
             s,
             app,
@@ -2736,55 +2817,61 @@ fn cash(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             "AZC1-XXXX-XXXX-...",
             560.0,
         ),
-        primary("Check the code", ids::CASH_CHECK, app, Act::CashShow),
+        primary("azctl-customers-check-code", ids::CASH_CHECK, app, Act::CashShow),
     ]));
     let mut detail = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CASH));
     if let Some(Body::CashShow(c)) =
-        slot(s, "cash-show", "the activation code", &mut detail).map(|d| &d.body)
+        slot(s, "cash-show", "azctl-customers-cash-slot", &mut detail).map(|d| &d.body)
     {
         cash_detail(&mut detail, s, app, c);
-        col.add_child(card("The code", detail));
+        body.add_child(detail);
     } else if s.slots.contains_key("cash-show") {
-        col.add_child(detail);
+        body.add_child(detail);
     }
+    col.add_child(ui::card_help(
+        "azctl-customers-the-code",
+        "azctl-customers-the-code-tip",
+        Vec::new(),
+        body,
+    ));
 }
 
 fn cash_mac_words(mac: &str) -> String {
     match mac {
-        "ok" => "matches".to_string(),
-        "wrong" => "does not match: a typo, or another server's code".to_string(),
-        _ => "not checked: no cash key on this computer for the environment".to_string(),
+        "ok" => t("azctl-customers-mac-ok"),
+        "wrong" => t("azctl-customers-mac-wrong"),
+        _ => t("azctl-customers-mac-unchecked"),
     }
 }
 
 fn cash_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, c: &CashShowDoc) {
     if !c.reads {
-        col.add_child(badge("does not read", Tone::Bad));
-        col.add_child(quiet(format!(
-            "The code does not read: {}",
-            or_dash(c.error.as_deref())
+        col.add_child(badge(tr("azctl-customers-does-not-read"), Tone::Bad));
+        col.add_child(quiet(t_args(
+            "azctl-customers-does-not-read-why",
+            &[("error", Arg::from(or_dash(c.error.as_deref())))],
         )));
         return;
     }
     col.add_child(if c.can_activate {
-        badge("can be activated", Tone::Ok)
+        badge(tr("azctl-customers-can-activate"), Tone::Ok)
     } else {
-        badge("cannot be activated", Tone::Warn)
+        badge(tr("azctl-customers-cannot-activate"), Tone::Warn)
     });
     col.add_child(facts(vec![
-        ("Checkout", or_dash(c.checkout_id.as_deref())),
-        ("Amount in the code", c.amount_cents.map_or_else(|| "-".to_string(), format::eur)),
-        ("Check digits (MAC)", cash_mac_words(&c.mac)),
-        ("Status", or_dash(c.status.as_deref())),
-        ("Waits until", or_dash(c.expires_at.as_deref())),
+        ("azctl-customers-checkout", or_dash(c.checkout_id.as_deref())),
+        ("azctl-customers-amount-in-code", c.amount_cents.map_or_else(|| "-".to_string(), format::eur)),
+        ("azctl-customers-check-digits", cash_mac_words(&c.mac)),
+        ("azctl-customers-status", or_dash(c.status.as_deref())),
+        ("azctl-customers-waits-until", or_dash(c.expires_at.as_deref())),
     ]));
     if let Some(k) = &c.checkout {
         col.add_child(facts(vec![
-            ("Tier, months", format!("{}, {}", k.tier, k.months)),
-            ("Price", format::eur(k.amount_cents)),
-            ("Paid by", k.method.clone()),
-            ("VAT country", or_dash(k.vat_country.as_deref())),
-            ("Made", when(Some(k.created_at))),
+            ("azctl-customers-tier-months", format!("{}, {}", k.tier, k.months)),
+            ("azctl-customers-price", format::eur(k.amount_cents)),
+            ("azctl-customers-paid-by", k.method.clone()),
+            ("azctl-customers-vat-country", or_dash(k.vat_country.as_deref())),
+            ("azctl-customers-made", when(Some(k.created_at))),
         ]));
     }
     for p in &c.problems {
@@ -2793,7 +2880,7 @@ fn cash_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, c: &CashShowDoc) {
     if c.can_activate {
         col.add_child(form_row(vec![
             field(
-                "Received (EUR)",
+                "azctl-customers-received-eur",
                 Field::CashReceived,
                 s,
                 app,
@@ -2802,13 +2889,16 @@ fn cash_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, c: &CashShowDoc) {
                 140.0,
             ),
             toggle(
-                "Less arrived: activate anyway",
+                "azctl-customers-accept-short",
                 s.forms.cash_accept_short,
                 ids::CASH_SHORT,
                 app,
                 Toggle::CashAcceptShort,
             ),
-            primary("Plan: activate", ids::CASH_ACTIVATE, app, Act::PlanCashActivate),
+            ui::tip(
+                primary("azctl-customers-activate", ids::CASH_ACTIVATE, app, Act::PlanCashActivate),
+                "azctl-customers-activate-tip",
+            ),
         ]));
     }
     let rejectable = c.mac == "ok"
@@ -2816,34 +2906,43 @@ fn cash_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, c: &CashShowDoc) {
     if rejectable {
         col.add_child(form_row(vec![
             field(
-                "Reason the customer's app shows",
+                "azctl-customers-reject-reason",
                 Field::CashReason,
                 s,
                 app,
                 ids::CASH_REASON,
-                "the envelope held EUR 5, not EUR 11.88",
+                "azctl-customers-reject-reason-placeholder",
                 420.0,
             ),
-            button("Plan: reject", ids::CASH_REJECT, app, Act::PlanCashReject),
+            ui::tip(
+                button("azctl-customers-reject", ids::CASH_REJECT, app, Act::PlanCashReject),
+                "azctl-customers-reject-tip",
+            ),
         ]));
     }
 }
 
 fn authority_status_badge(status: &str) -> Dom {
     match status {
-        "overdue" => badge("overdue", Tone::Bad),
-        "open" => badge("open", Tone::Warn),
-        "answered" => badge("answered", Tone::Ok),
+        "overdue" => badge(tr("azctl-customers-overdue"), Tone::Bad),
+        "open" => badge(tr("azctl-customers-open"), Tone::Warn),
+        "answered" => badge(tr("azctl-customers-answered"), Tone::Ok),
         other => badge(other.to_string(), Tone::Muted),
     }
 }
 
-/// `2026-10-11 (3 day(s) left)`, `2026-10-07 (1 day(s) late)`, `-`.
+/// `2026-10-11 (3 days left)`, `2026-10-07 (1 day late)`, `-`.
 fn deadline_words(r: &AuthorityRequest) -> String {
     match (r.deadline, r.days_left) {
         (None, _) => "-".to_string(),
-        (Some(d), Some(n)) if n < 0 => format!("{} ({} day(s) late)", format::utc_date(d), -n),
-        (Some(d), Some(n)) => format!("{} ({n} day(s) left)", format::utc_date(d)),
+        (Some(d), Some(n)) if n < 0 => t_args(
+            "azctl-customers-days-late",
+            &[("date", Arg::from(format::utc_date(d))), ("n", Arg::from(-n))],
+        ),
+        (Some(d), Some(n)) => t_args(
+            "azctl-customers-days-left",
+            &[("date", Arg::from(format::utc_date(d))), ("n", Arg::from(n))],
+        ),
         (Some(d), None) => format::utc_date(d),
     }
 }
@@ -2868,40 +2967,52 @@ fn facts_words(facts: Option<&std::collections::BTreeMap<String, serde_json::Val
         .join(", ")
 }
 
+/// Authority requests: the list, the picked one with what we hold and its response, one typed
+/// in from a letter.
 fn authority(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     col.add_child(form_row(vec![toggle(
-        "Every request (the answered ones too)",
+        "azctl-customers-every-request",
         s.filters.authority_all,
         ids::AUTHORITY_ALL,
         app,
         Toggle::AuthorityAll,
     )]));
     let mut list = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::AUTHORITY));
-    match slot(s, "authority", "the authority requests", &mut list).map(|d| &d.body) {
+    match slot(s, "authority", "azctl-customers-authority-slot", &mut list).map(|d| &d.body) {
         Some(Body::Authority(a)) => authority_rows(&mut list, s, app, a),
-        _ => list.add_child(pending(s, "authority", "authority requests")),
+        _ => list.add_child(pending(s, "authority", "azctl-customers-authority-slot")),
     }
-    col.add_child(card("Authority requests (police, prosecutors, courts)", list));
+    col.add_child(ui::card_help(
+        "azctl-customers-authority-card",
+        "azctl-customers-authority-tip",
+        Vec::new(),
+        list,
+    ));
     let mut detail =
         vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::AUTHORITY_REQUEST));
     if let Some(Body::AuthorityShow(a)) =
-        slot(s, "authority-show", "the request", &mut detail).map(|d| &d.body)
+        slot(s, "authority-show", "azctl-customers-request-slot", &mut detail).map(|d| &d.body)
     {
         authority_detail(&mut detail, s, app, a);
-        col.add_child(card(&format!("Request #{}", a.request.id), detail));
+        col.add_child(card(
+            &t_args("azctl-customers-request-n", &[("id", Arg::from(a.request.id))]),
+            detail,
+        ));
     } else if s.slots.contains_key("authority-show") {
         col.add_child(detail);
     }
-    col.add_child(card(
-        "Enter a request received by letter, fax or mail",
+    col.add_child(ui::card_help(
+        "azctl-customers-enter-request",
+        "azctl-customers-enter-request-tip",
+        Vec::new(),
         vcol(
             "",
             vec![
                 form_row(vec![
-                    field("Authority", Field::AuthAuthority, s, app, ids::AUTH_AUTHORITY, "LKA Berlin", 200.0),
-                    field("Legal basis", Field::AuthLegalBasis, s, app, ids::AUTH_LEGAL_BASIS, "§ 100j StPO", 150.0),
+                    field("azctl-customers-authority", Field::AuthAuthority, s, app, ids::AUTH_AUTHORITY, "LKA Berlin", 200.0),
+                    field("azctl-customers-legal-basis", Field::AuthLegalBasis, s, app, ids::AUTH_LEGAL_BASIS, "§ 100j StPO", 150.0),
                     field(
-                        "Scope (drive, link or object ids)",
+                        "azctl-customers-scope",
                         Field::AuthScope,
                         s,
                         app,
@@ -2911,10 +3022,10 @@ fn authority(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     ),
                 ]),
                 form_row(vec![
-                    field("Deadline", Field::AuthDeadline, s, app, ids::AUTH_DEADLINE, "YYYY-MM-DD", 120.0),
-                    field("Notes", Field::AuthNotes, s, app, ids::AUTH_NOTES, "letter of 2026-10-07", 240.0),
-                    toggle("Gag order", s.forms.gag_order, ids::AUTH_GAG, app, Toggle::GagOrder),
-                    primary("Enter the request", ids::AUTH_SUBMIT, app, Act::SubmitAuthority),
+                    field("azctl-customers-deadline", Field::AuthDeadline, s, app, ids::AUTH_DEADLINE, "YYYY-MM-DD", 120.0),
+                    field("azctl-customers-notes", Field::AuthNotes, s, app, ids::AUTH_NOTES, "azctl-customers-notes-placeholder", 240.0),
+                    toggle("azctl-customers-gag-order", s.forms.gag_order, ids::AUTH_GAG, app, Toggle::GagOrder),
+                    primary("azctl-customers-enter", ids::AUTH_SUBMIT, app, Act::SubmitAuthority),
                 ]),
             ],
         ),
@@ -2922,17 +3033,18 @@ fn authority(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 }
 
 fn authority_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityDoc) {
-    col.add_child(quiet(format!(
-        "{} open, {} overdue, {} answered{}",
-        a.summary.open,
-        a.summary.overdue,
-        a.summary.answered,
-        if a.all {
-            ""
-        } else {
-            "; the answered ones are not listed"
-        }
-    )));
+    let mut summary = t_args(
+        "azctl-customers-authority-summary",
+        &[
+            ("open", Arg::from(a.summary.open)),
+            ("overdue", Arg::from(a.summary.overdue)),
+            ("answered", Arg::from(a.summary.answered)),
+        ],
+    );
+    if !a.all {
+        summary.push_str(&t("azctl-customers-answered-hidden"));
+    }
+    col.add_child(quiet(summary));
     let rows = a
         .requests
         .iter()
@@ -2948,7 +3060,7 @@ fn authority_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityDoc) {
                     text(deadline_words(r)),
                     authority_status_badge(&r.status),
                     if r.gag_order {
-                        badge("gag order", Tone::Bad)
+                        badge(tr("azctl-customers-gag-order-badge"), Tone::Bad)
                     } else {
                         quiet("-")
                     },
@@ -2962,45 +3074,37 @@ fn authority_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityDoc) {
     col.add_child(table(
         "authority-table",
         &[
-            ("ID", 6.0),
-            ("Received", 12.0),
-            ("Authority", 18.0),
-            ("Legal basis", 12.0),
-            ("Scope", 16.0),
-            ("Deadline", 16.0),
-            ("Status", 10.0),
+            ("azctl-customers-col-id", 6.0),
+            ("azctl-customers-col-received", 12.0),
+            ("azctl-customers-col-authority", 18.0),
+            ("azctl-customers-col-legal-basis", 12.0),
+            ("azctl-customers-col-scope", 16.0),
+            ("azctl-customers-col-deadline", 16.0),
+            ("azctl-customers-col-status", 10.0),
             ("", 10.0),
         ],
         rows,
         app,
-    ));
-    col.add_child(quiet(
-        "Click a request (or Enter on it) to see what we hold for its scope and record the \
-         response.",
     ));
 }
 
 fn authority_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityShowDoc) {
     let r = &a.request;
     col.add_child(facts(vec![
-        ("Received", when(Some(r.received_at))),
-        ("Authority", r.authority.clone()),
-        ("Legal basis", r.legal_basis.clone()),
-        ("Scope", r.scope.clone()),
-        ("Deadline", deadline_words(r)),
+        ("azctl-customers-received", when(Some(r.received_at))),
+        ("azctl-customers-authority", r.authority.clone()),
+        ("azctl-customers-legal-basis", r.legal_basis.clone()),
+        ("azctl-customers-scope", r.scope.clone()),
+        ("azctl-customers-deadline", deadline_words(r)),
         (
-            "Gag order",
-            if r.gag_order {
-                "yes: the customer is not told".to_string()
-            } else {
-                "no".to_string()
-            },
+            "azctl-customers-gag-order",
+            t(if r.gag_order { "azctl-customers-gag-yes" } else { "azctl-word-no" }),
         ),
-        ("Status", r.status.clone()),
-        ("Decision", or_dash(r.decision.as_deref())),
-        ("Handed over", or_dash(r.provided.as_deref())),
-        ("Responded", when(r.responded_at)),
-        ("Notes", or_dash(r.notes.as_deref())),
+        ("azctl-customers-status", r.status.clone()),
+        ("azctl-customers-decision", or_dash(r.decision.as_deref())),
+        ("azctl-customers-handed-over", or_dash(r.provided.as_deref())),
+        ("azctl-customers-responded", when(r.responded_at)),
+        ("azctl-customers-notes", or_dash(r.notes.as_deref())),
     ]));
     let holdings = a
         .holdings
@@ -3016,9 +3120,9 @@ fn authority_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityShowDoc
                 text(h.id.clone()),
                 text(h.kind.clone()),
                 if h.exists {
-                    badge("held", Tone::Warn)
+                    badge(tr("azctl-customers-held"), Tone::Warn)
                 } else {
-                    badge("nothing", Tone::Muted)
+                    badge(tr("azctl-customers-nothing"), Tone::Muted)
                 },
                 text(facts_words(h.facts.as_ref())),
             ],
@@ -3026,20 +3130,22 @@ fn authority_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityShowDoc
             picked: false,
         })
         .collect();
-    col.add_child(para(
-        "What we hold for the scope".to_string(),
-        "font-weight: 600; padding-top: 8px;",
-    ));
+    col.add_child(para(tr("azctl-customers-what-we-hold"), "font-weight: 600; padding-top: 8px;"));
     col.add_child(table(
         "holdings",
-        &[("Id", 16.0), ("Kind", 10.0), ("Held", 12.0), ("What exists", 62.0)],
+        &[
+            ("azctl-customers-col-id", 16.0),
+            ("azctl-logs-col-kind", 10.0),
+            ("azctl-customers-col-held", 12.0),
+            ("azctl-customers-col-what-exists", 62.0),
+        ],
         holdings,
         app,
     ));
     if !a.notes.is_empty() {
         let mut notes = vcol(
             &format!("{} {}", look::BANNER, look::BANNER_WARN),
-            vec![para("Before you answer".to_string(), look::BANNER_TITLE)],
+            vec![para(tr("azctl-customers-before-you-answer"), look::BANNER_TITLE)],
         );
         for n in &a.notes {
             notes.add_child(para(n.clone(), ""));
@@ -3047,32 +3153,38 @@ fn authority_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityShowDoc
         col.add_child(ui::div("padding-top: 8px;").with_child(notes));
     }
     if r.status == "answered" {
-        col.add_child(quiet(format!("Answered {}.", when(r.responded_at))));
+        col.add_child(quiet(t_args(
+            "azctl-customers-answered-at",
+            &[("when", Arg::from(when(r.responded_at)))],
+        )));
         return;
     }
     col.add_child(form_row(vec![
         field(
-            "Decision",
+            "azctl-customers-decision",
             Field::RespondDecision,
             s,
             app,
             ids::RESPOND_DECISION,
-            "complied | partially complied | refused | objected",
+            "azctl-customers-decision-placeholder",
             280.0,
         ),
         field(
-            "What was handed over",
+            "azctl-customers-handed-over",
             Field::RespondProvided,
             s,
             app,
             ids::RESPOND_PROVIDED,
-            "tier, creation date and status of d_...",
+            "azctl-customers-handed-over-placeholder",
             300.0,
         ),
     ]));
     col.add_child(form_row(vec![
-        field("Notes (optional)", Field::RespondNotes, s, app, ids::RESPOND_NOTES, "", 300.0),
-        primary("Plan the response", ids::RESPOND_PLAN, app, Act::PlanRespond),
+        field("azctl-customers-note", Field::RespondNotes, s, app, ids::RESPOND_NOTES, "", 300.0),
+        ui::tip(
+            primary("azctl-customers-respond", ids::RESPOND_PLAN, app, Act::PlanRespond),
+            "azctl-customers-respond-tip",
+        ),
     ]));
 }
 

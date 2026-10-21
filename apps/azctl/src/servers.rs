@@ -727,8 +727,8 @@ fn tree_card(col: &mut Dom, s: &AzCtl, d: &MapDoc, life: Option<&LifeDoc>, app: 
         "azctl-servers-rule",
         &[
             ("cluster", Arg::from(&d.cluster)),
-            ("dc", Arg::from(map.rule.max_per_dc)),
-            ("server", Arg::from(map.rule.max_per_server)),
+            ("dc", Arg::from(u32::from(map.rule.max_per_dc))),
+            ("server", Arg::from(u32::from(map.rule.max_per_server))),
         ],
     )));
     for dc in &map.dcs {

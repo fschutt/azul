@@ -289,61 +289,74 @@ pub fn node_log(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 pub fn vouchers(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "vouchers", "the vouchers", &mut body).map(|d| &d.body) {
+    match slot(s, "vouchers", "azctl-customers-vouchers-slot", &mut body).map(|d| &d.body) {
         Some(Body::Vouchers(v)) => {
-            body.add_child(quiet(format!(
-                "{} issued, {} redeemed, {} voided (each a hash: a code is shown once, when it is issued)",
-                v.summary.issued, v.summary.redeemed, v.summary.voided
+            body.add_child(quiet(t_args(
+                "azctl-customers-vouchers-summary",
+                &[
+                    ("issued", Arg::from(v.summary.issued)),
+                    ("redeemed", Arg::from(v.summary.redeemed)),
+                    ("voided", Arg::from(v.summary.voided)),
+                ],
             )));
             let rows = v
                 .vouchers
                 .iter()
                 .map(|x| {
                     let worth = match (x.months, x.value_cents) {
-                        (Some(m), _) if m > 0 => format!("{m} month(s)"),
+                        (Some(m), _) if m > 0 => t_args("azctl-customers-months", &[("n", Arg::from(m))]),
                         (_, Some(c)) if c > 0 => format::eur(c),
                         _ => "-".to_string(),
                     };
                     let state = if x.voided {
-                        "voided"
+                        "azctl-customers-voided"
                     } else if x.redeemed {
-                        "redeemed"
+                        "azctl-customers-redeemed"
                     } else {
-                        "open"
+                        "azctl-customers-open"
                     };
                     Row::texts(vec![
                         x.code_hash.chars().take(12).collect(),
-                        x.tier.clone().unwrap_or_else(|| "any".to_string()),
+                        x.tier.clone().unwrap_or_else(|| t("azctl-customers-any-tier")),
                         worth,
                         x.channel.clone(),
-                        state.to_string(),
+                        t(state),
                     ])
                 })
                 .collect();
             body.add_child(table(
                 "vouchers-table",
-                &[("Hash", 22.0), ("Tier", 14.0), ("Worth", 18.0), ("Channel", 26.0), ("State", 20.0)],
+                &[
+                    ("azctl-customers-col-hash", 22.0),
+                    ("azctl-customers-col-tier", 14.0),
+                    ("azctl-customers-col-worth", 18.0),
+                    ("azctl-customers-col-channel", 26.0),
+                    ("azctl-customers-col-state", 20.0),
+                ],
                 rows,
                 app,
             ));
         }
-        _ => body.add_child(pending(s, "vouchers", "vouchers")),
+        _ => body.add_child(pending(s, "vouchers", "azctl-customers-vouchers-slot")),
     }
-    col.add_child(card("Vouchers", body).with_id(ids::id(ids::VOUCHERS)));
+    col.add_child(
+        card_help("azctl-customers-vouchers-card", "azctl-customers-vouchers-tip", Vec::new(), body)
+            .with_id(ids::id(ids::VOUCHERS)),
+    );
 }
 
 pub fn bans(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "bans", "the bans", &mut body).map(|d| &d.body) {
+    match slot(s, "bans", "azctl-customers-bans-slot", &mut body).map(|d| &d.body) {
         Some(Body::Bans(b)) => {
             let rows = b
                 .bans
                 .iter()
                 .map(|x| {
                     let state = if x.locked {
-                        "locked".to_string()
+                        t("azctl-customers-locked")
                     } else {
-                        format!("grace: {} h left", x.hours_left.unwrap_or(0))
+                        t_args("azctl-customers-grace-left", &[("hours", Arg::from(x.hours_left.unwrap_or(0)))])
                     };
                     Row::texts(vec![
                         x.drive.clone(),
@@ -351,7 +364,7 @@ pub fn bans(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                         x.reason.clone().unwrap_or_else(|| "-".to_string()),
                         format::utc(x.ban_until),
                         state,
-                        if x.bucket_ban_until.is_some() { "yes" } else { "not yet" }.to_string(),
+                        t(if x.bucket_ban_until.is_some() { "azctl-word-yes" } else { "azctl-customers-not-yet" }),
                     ])
                     .picks(Act::ShowDrive(x.drive.clone()), false)
                 })
@@ -359,33 +372,37 @@ pub fn bans(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             body.add_child(table(
                 "bans-table",
                 &[
-                    ("Drive", 14.0),
-                    ("Bucket", 14.0),
-                    ("Reason", 26.0),
-                    ("Grace ends", 20.0),
-                    ("State", 14.0),
-                    ("Nodes know", 12.0),
+                    ("azctl-customers-col-drive", 14.0),
+                    ("azctl-customers-col-bucket", 14.0),
+                    ("azctl-customers-col-reason", 26.0),
+                    ("azctl-customers-col-grace-ends", 20.0),
+                    ("azctl-customers-col-state", 14.0),
+                    ("azctl-customers-col-nodes-know", 12.0),
                 ],
                 rows,
                 app,
             ));
-            body.add_child(quiet("A row opens the drive (Incidents): unban it there."));
         }
-        _ => body.add_child(pending(s, "bans", "bans")),
+        _ => body.add_child(pending(s, "bans", "azctl-customers-bans-slot")),
     }
-    col.add_child(card("Banned drives", body).with_id(ids::id(ids::BANS)));
+    col.add_child(
+        card_help("azctl-customers-banned-drives", "azctl-customers-banned-drives-tip", Vec::new(), body)
+            .with_id(ids::id(ids::BANS)),
+    );
 }
 
-/// The cash checkouts waiting for their money (above the code check of the Cash by post tab).
+/// The cash checkouts waiting for their money (above the code check of the Cash by post page).
 pub fn cash_waiting(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "cash-list", "the cash checkouts", &mut body).map(|d| &d.body) {
+    match slot(s, "cash-list", "azctl-customers-cash-list-slot", &mut body).map(|d| &d.body) {
         Some(Body::CashList(c)) => {
-            body.add_child(quiet(format!(
-                "{} waiting ({}), {} expired waiting",
-                c.waiting.len(),
-                format::eur(c.waiting_cents),
-                c.expired.len()
+            body.add_child(quiet(t_args(
+                "azctl-customers-cash-summary",
+                &[
+                    ("waiting", Arg::from(c.waiting.len())),
+                    ("amount", Arg::from(format::eur(c.waiting_cents))),
+                    ("expired", Arg::from(c.expired.len())),
+                ],
             )));
             let rows = c
                 .waiting
@@ -394,7 +411,10 @@ pub fn cash_waiting(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 .map(|w| {
                     Row::texts(vec![
                         w.checkout_id.clone(),
-                        format!("{} x {} months", w.tier, w.months),
+                        t_args(
+                            "azctl-customers-tier-x-months",
+                            &[("tier", Arg::from(&w.tier)), ("months", Arg::from(w.months))],
+                        ),
                         format::eur(w.amount_cents),
                         format::utc_date(w.created_at),
                         format::utc_date(w.expires_at),
@@ -405,45 +425,54 @@ pub fn cash_waiting(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             body.add_child(table(
                 "cash-list-table",
                 &[
-                    ("Checkout", 22.0),
-                    ("Tier", 22.0),
-                    ("Amount", 12.0),
-                    ("Made", 14.0),
-                    ("Expires", 14.0),
-                    ("Status", 16.0),
+                    ("azctl-customers-col-checkout", 22.0),
+                    ("azctl-customers-col-tier", 22.0),
+                    ("azctl-customers-col-amount", 12.0),
+                    ("azctl-customers-col-made", 14.0),
+                    ("azctl-customers-col-expires", 14.0),
+                    ("azctl-customers-col-status", 16.0),
                 ],
                 rows,
                 app,
             ));
         }
-        _ => body.add_child(pending(s, "cash-list", "cash checkouts")),
+        _ => body.add_child(pending(s, "cash-list", "azctl-customers-cash-list-slot")),
     }
-    col.add_child(card("Waiting for their money", body).with_id(ids::id(ids::CASH_LIST)));
+    col.add_child(
+        card_help("azctl-customers-waiting", "azctl-customers-waiting-tip", Vec::new(), body)
+            .with_id(ids::id(ids::CASH_LIST)),
+    );
 }
 
 /// A drive's pick-ups and recovery keys (never a key or a hash).
 pub fn drive_claims(col: &mut Dom, d: &IncidentDriveDoc) {
     let claims = match &d.claims {
-        Some(c) => format!(
-            "{} of {} pick-ups{}",
-            c.used,
-            c.max,
-            c.until.map(|u| format!(", until {}", format::utc_date(u))).unwrap_or_default()
-        ),
-        None => "no claim ticket (not a paid signup)".to_string(),
+        Some(c) => {
+            let mut words = t_args(
+                "azctl-customers-pick-ups-value",
+                &[("used", Arg::from(c.used)), ("max", Arg::from(c.max))],
+            );
+            if let Some(u) = c.until {
+                words.push_str(&t_args("azctl-customers-until", &[("date", Arg::from(format::utc_date(u)))]));
+            }
+            words
+        }
+        None => t("azctl-customers-no-claim"),
     };
     let r = &d.recovery_keys;
-    let keys = format!(
-        "{} key(s){}{}",
-        r.count,
-        if r.legacy { ", the key from before counts too" } else { "" },
-        r.newest_created_at
-            .map(|t| format!(", the newest added {}", format::utc_date(t)))
-            .unwrap_or_default()
-    );
+    let mut keys = t_args("azctl-customers-keys-count", &[("n", Arg::from(r.count))]);
+    if r.legacy {
+        keys.push_str(&t("azctl-customers-legacy-key"));
+    }
+    if let Some(t) = r.newest_created_at {
+        keys.push_str(&t_args("azctl-customers-newest-key", &[("date", Arg::from(format::utc_date(t)))]));
+    }
     col.add_child(
-        card("Claims and recovery keys", facts(vec![("Pick-ups", claims), ("Recovery keys", keys)]))
-            .with_id(ids::id(ids::DRIVE_CLAIMS)),
+        card(
+            "azctl-customers-claims",
+            facts(vec![("azctl-customers-pick-ups", claims), ("azctl-customers-recovery-keys", keys)]),
+        )
+        .with_id(ids::id(ids::DRIVE_CLAIMS)),
     );
 }
 
