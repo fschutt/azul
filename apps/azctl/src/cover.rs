@@ -18,7 +18,7 @@ use crate::{
         SecretsStatusDoc,
     },
     ui::{
-        badge, button, card, card_help, card_with, facts, form_row, para, primary, quiet, table,
+        badge, button, card, card_help, facts, form_row, para, primary, quiet, table,
         toggle, vcol, Row, Tone,
     },
     view::{pending, slot},
@@ -592,90 +592,96 @@ fn node_tokens_of(col: &mut Dom, st: &SecretsStatusDoc, app: &RefAny) {
 
 pub fn failover(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "failover", "the failover domain", &mut body).map(|d| &d.body) {
+    match slot(s, "failover", "azctl-network-failover-slot", &mut body).map(|d| &d.body) {
         Some(Body::Failover(f)) => {
             let configured = f.zone_id.is_some() && f.dns_token;
             let certs_ok = !f.certs.is_empty() && f.certs.iter().all(|c| !c.due && c.not_after.is_some());
+            let wanted = ("wanted", Arg::from(f.records_wanted));
             let records = match f.records_present {
-                Some(p) if p >= f.records_wanted => format!("{p} of {} in sync", f.records_wanted),
-                Some(p) => format!("{p} of {}: run lb sync", f.records_wanted),
-                None => format!("{} wanted, not read", f.records_wanted),
+                Some(p) if p >= f.records_wanted => t_args("azctl-network-records-in-sync", &[("present", Arg::from(p)), wanted]),
+                Some(p) => t_args("azctl-network-records-run-sync", &[("present", Arg::from(p)), wanted]),
+                None => t_args("azctl-network-records-not-read", &[wanted]),
             };
             body.add_child(facts(vec![
-                ("Domain", f.domain.clone()),
-                ("Switch", if f.on { "on: the token server lists failover URLs".to_string() } else { "off".to_string() }),
+                ("azctl-keys-col-domain", f.domain.clone()),
+                ("azctl-network-switch", t(if f.on { "azctl-network-switch-on" } else { "azctl-word-off" })),
                 (
-                    "Configured",
-                    if configured {
-                        "zone and DNS token present".to_string()
-                    } else {
-                        "no zone or no DNS token in the secrets repo".to_string()
-                    },
+                    "azctl-network-configured",
+                    t(if configured { "azctl-network-configured-yes" } else { "azctl-network-configured-no" }),
                 ),
-                ("Node records", records),
+                ("azctl-network-node-records", records),
                 (
-                    "Certificates",
-                    if certs_ok {
-                        "every block has one".to_string()
-                    } else {
-                        "missing or due: enabling issues them".to_string()
-                    },
+                    "azctl-keys-certs",
+                    t(if certs_ok { "azctl-network-certs-ok" } else { "azctl-network-certs-missing" }),
                 ),
             ]));
             let switch = if f.on {
-                button("Switch the failover domain off", ids::FAILOVER_DISABLE, app, Act::PlanFailover(false))
+                crate::ui::tip(
+                    button("azctl-network-switch-off-button", ids::FAILOVER_DISABLE, app, Act::PlanFailover(false)),
+                    "azctl-network-failover-switch-tip",
+                )
             } else if configured {
-                primary("Switch the failover domain on", ids::FAILOVER_ENABLE, app, Act::PlanFailover(true))
+                crate::ui::tip(
+                    primary("azctl-network-switch-on-button", ids::FAILOVER_ENABLE, app, Act::PlanFailover(true)),
+                    "azctl-network-failover-switch-tip",
+                )
             } else {
                 crate::ui::unable(
-                    "Switch the failover domain on",
-                    "configure its zone and DNS token first",
+                    "azctl-network-switch-on-button",
+                    "azctl-network-configure-first",
                     ids::FAILOVER_ENABLE,
                 )
             };
-            body.add_child(form_row(vec![
-                switch,
-                quiet("The plan shows first; nothing changes before Confirm."),
-            ]));
+            body.add_child(form_row(vec![switch]));
         }
-        _ => body.add_child(pending(s, "failover", "the failover domain's state")),
+        _ => body.add_child(pending(s, "failover", "azctl-network-failover-slot")),
     }
-    col.add_child(card("Failover domain (D36)", body).with_id(ids::id(ids::FAILOVER)));
+    col.add_child(
+        card_help("azctl-network-failover", "azctl-network-failover-tip", Vec::new(), body)
+            .with_id(ids::id(ids::FAILOVER)),
+    );
 }
 
 // ==== Settings: the runtime knobs ====
 
 pub fn knobs(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "node-config", "the runtime knobs", &mut body).map(|d| &d.body) {
+    match slot(s, "node-config", "azctl-settings-knobs-slot", &mut body).map(|d| &d.body) {
         Some(Body::NodeConfig(k)) => {
             let rows = k
                 .knobs
                 .iter()
                 .map(|x| {
                     let value = match (&x.value, x.sealed_bytes) {
-                        (Some(v), _) if v.is_empty() => "(empty)".to_string(),
+                        (Some(v), _) if v.is_empty() => t("azctl-settings-empty"),
                         (Some(v), _) => v.clone(),
-                        (None, Some(n)) => format!("sealed ({n} bytes)"),
+                        (None, Some(n)) => t_args("azctl-settings-sealed", &[("n", Arg::from(n))]),
                         (None, None) => "-".to_string(),
                     };
                     Row::texts(vec![
                         x.key.clone(),
                         value,
-                        if x.signed { "signed" } else { "UNSIGNED: the nodes refuse it" }.to_string(),
+                        t(if x.signed { "azctl-settings-signed" } else { "azctl-settings-unsigned" }),
                     ])
                 })
                 .collect();
             body.add_child(table(
                 "knobs-table",
-                &[("Key", 36.0), ("Value", 34.0), ("", 30.0)],
+                &[
+                    ("azctl-settings-col-key", 36.0),
+                    ("azctl-settings-col-value", 34.0),
+                    ("", 30.0),
+                ],
                 rows,
                 app,
             ));
         }
-        _ => body.add_child(pending(s, "node-config", "runtime knobs")),
+        _ => body.add_child(pending(s, "node-config", "azctl-settings-knobs-slot")),
     }
-    col.add_child(card("Node config (read on every poll)", body).with_id(ids::id(ids::KNOBS)));
+    col.add_child(
+        card_help("azctl-settings-knobs", "azctl-settings-knobs-tip", Vec::new(), body)
+            .with_id(ids::id(ids::KNOBS)),
+    );
 }
 
 // ==== Capacity: buckets and the cold archive ====
@@ -810,15 +816,25 @@ fn pool_of(col: &mut Dom, c: &ConnectionsDoc, app: &RefAny) {
         .collect();
     let empty = c.pool.iter().filter(|p| p.slots == 0).count();
     let head = if empty > 0 {
-        vec![badge(format!("{empty} tier(s) empty: paid signups wait"), Tone::Bad)]
+        vec![badge(t_args("azctl-connections-tiers-empty", &[("n", Arg::from(empty))]), Tone::Bad)]
     } else {
-        vec![badge("every tier has drives ready", Tone::Ok)]
+        vec![badge(tr("azctl-connections-tiers-ready"), Tone::Ok)]
     };
     col.add_child(
-        card_with(
-            "Drive pool",
+        card_help(
+            "azctl-connections-pool",
+            "azctl-connections-pool-tip",
             head,
-            table("pool-table", &[("Tier", 30.0), ("Ready", 30.0), ("Oldest", 40.0)], rows, app),
+            table(
+                "pool-table",
+                &[
+                    ("azctl-customers-col-tier", 30.0),
+                    ("azctl-connections-col-ready", 30.0),
+                    ("azctl-connections-col-oldest", 40.0),
+                ],
+                rows,
+                app,
+            ),
         )
         .with_id(ids::id(ids::POOL)),
     );

@@ -9,9 +9,10 @@ use azul::prelude::*;
 use serde::Deserialize;
 
 use crate::{
+    l10n::{t, t_args, tr, Arg},
     ids,
     model::Body,
-    ui::{badge, button, card_with, facts, primary, quiet, table, text, vcol, Row, Tone},
+    ui::{badge, button, card, card_help, facts, primary, quiet, table, text, tip, vcol, Row, Tone},
     view::{pending, slot},
     Act, AzCtl,
 };
@@ -147,12 +148,21 @@ fn tone(severity: &str) -> Tone {
     }
 }
 
-/// `node 7`, `block 2` or `every node and block`: what a mute holds back.
+/// `node 7`, `block 2` or `everything of the class`: what a mute holds back.
 fn subject_words(node: Option<i64>, block: Option<i64>) -> String {
+    match (node, block) {
+        (Some(n), _) => t_args("azctl-alerts-node-n", &[("n", Arg::from(n))]),
+        (None, Some(b)) => t_args("azctl-alerts-block-n", &[("n", Arg::from(b))]),
+        (None, None) => t("azctl-alerts-everything"),
+    }
+}
+
+/// The subject's part of a mute's element id, in English whatever the window's language.
+fn subject_id(node: Option<i64>, block: Option<i64>) -> String {
     match (node, block) {
         (Some(n), _) => format!("node {n}"),
         (None, Some(b)) => format!("block {b}"),
-        (None, None) => "everything of the class".to_string(),
+        (None, None) => "all".to_string(),
     }
 }
 
@@ -171,11 +181,11 @@ fn open_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let mut head = Vec::new();
     if d.open.is_empty() {
-        body.add_child(quiet("No open alerts: the watcher found nothing to tell you."));
+        body.add_child(quiet(tr("azctl-alerts-none-open")));
     } else {
         let critical = d.open.iter().filter(|a| a.severity == "critical").count();
         head.push(badge(
-            format!("{} open", d.open.len()),
+            t_args("azctl-alerts-n-open", &[("n", Arg::from(d.open.len()))]),
             if critical > 0 { Tone::Bad } else { Tone::Warn },
         ));
     }
@@ -184,10 +194,10 @@ fn open_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
         .iter()
         .map(|a| {
             let sent = if a.muted {
-                "muted".to_string()
+                t("azctl-alerts-muted")
             } else {
                 a.delivered_at
-                    .map_or_else(|| "not sent yet".to_string(), crate::format::utc)
+                    .map_or_else(|| t("azctl-alerts-not-sent"), crate::format::utc)
             };
             let stem = format!("alert-mute-{}", crate::view::slug(&a.key));
             Row {
@@ -196,19 +206,25 @@ fn open_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
                     badge(a.severity.clone(), tone(&a.severity)),
                     vcol(
                         "min-width: 0px;",
-                        vec![text(a.text.clone()), quiet(format!("What to do: {}", a.todo))],
+                        vec![
+                            text(a.text.clone()),
+                            quiet(t_args("azctl-alerts-what-to-do", &[("todo", Arg::from(&a.todo))])),
+                        ],
                     ),
                     text(crate::format::utc(a.opened_at)),
                     text(sent),
-                    button(
-                        "Mute 2 h",
-                        &stem,
-                        app,
-                        Act::AlertMute {
-                            class: a.class.clone(),
-                            node: a.node,
-                            block: a.block,
-                        },
+                    tip(
+                        button(
+                            "azctl-alerts-mute",
+                            &stem,
+                            app,
+                            Act::AlertMute {
+                                class: a.class.clone(),
+                                node: a.node,
+                                block: a.block,
+                            },
+                        ),
+                        "azctl-alerts-mute-tip",
                     ),
                 ],
                 pick: None,
@@ -219,26 +235,22 @@ fn open_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
     body.add_child(table(
         "alerts-open-table",
         &[
-            ("Severity", 10.0),
-            ("Alert", 50.0),
-            ("Since", 15.0),
-            ("Sent", 13.0),
+            ("azctl-alerts-col-severity", 10.0),
+            ("azctl-alerts-col-alert", 50.0),
+            ("azctl-overview-col-since", 15.0),
+            ("azctl-alerts-col-sent", 13.0),
             ("", 12.0),
         ],
         rows,
         app,
     ));
-    body.add_child(quiet(
-        "A notice names only the node or block id and the problem: the details are here and in \
-         Logs, read with your own credentials.",
-    ));
-    col.add_child(card_with("Open alerts", head, body).with_id(ids::id(id::OPEN)));
+    col.add_child(card_help("azctl-alerts-open", "azctl-alerts-open-tip", head, body).with_id(ids::id(id::OPEN)));
 }
 
 fn mutes_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     if d.mutes.is_empty() {
-        body.add_child(quiet("No mutes: every alert is told."));
+        body.add_child(quiet(tr("azctl-alerts-no-mutes")));
     }
     let rows = d
         .mutes
@@ -246,16 +258,16 @@ fn mutes_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
         .map(|m| {
             let stem = format!(
                 "alert-unmute-{}",
-                crate::view::slug(&format!("{} {}", m.class, subject_words(m.node, m.block)))
+                crate::view::slug(&format!("{} {}", m.class, subject_id(m.node, m.block)))
             );
             Row {
                 label: format!("{} {}", m.class, subject_words(m.node, m.block)),
                 cells: vec![
                     text(m.class.clone()),
                     text(subject_words(m.node, m.block)),
-                    text(format!("until {}", crate::format::utc(m.until))),
+                    text(t_args("azctl-alerts-until", &[("when", Arg::from(crate::format::utc(m.until)))])),
                     button(
-                        "Unmute",
+                        "azctl-alerts-unmute",
                         &stem,
                         app,
                         Act::AlertUnmute {
@@ -272,20 +284,22 @@ fn mutes_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
         .collect();
     body.add_child(table(
         "alerts-mutes-table",
-        &[("Class", 25.0), ("For", 30.0), ("Ends", 30.0), ("", 15.0)],
+        &[
+            ("azctl-alerts-col-class", 25.0),
+            ("azctl-alerts-col-for", 30.0),
+            ("azctl-alerts-col-ends", 30.0),
+            ("", 15.0),
+        ],
         rows,
         app,
     ));
-    body.add_child(quiet(
-        "A muted alert opens and shows here, but nobody is told until the mute ends.",
-    ));
-    col.add_child(card_with("Mutes", Vec::new(), body).with_id(ids::id(id::MUTES)));
+    col.add_child(card_help("azctl-alerts-mutes", "azctl-alerts-mutes-tip", Vec::new(), body).with_id(ids::id(id::MUTES)));
 }
 
 fn history_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     if d.history.is_empty() {
-        body.add_child(quiet("Nothing resolved in the last week."));
+        body.add_child(quiet(tr("azctl-alerts-nothing-resolved")));
     }
     let rows = d
         .history
@@ -302,51 +316,49 @@ fn history_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
     body.add_child(table(
         "alerts-history-table",
         &[
-            ("Severity", 12.0),
-            ("Alert", 40.0),
-            ("Opened", 24.0),
-            ("Resolved", 24.0),
+            ("azctl-alerts-col-severity", 12.0),
+            ("azctl-alerts-col-alert", 40.0),
+            ("azctl-alerts-col-opened", 24.0),
+            ("azctl-alerts-col-resolved", 24.0),
         ],
         rows,
         app,
     ));
-    col.add_child(card_with("Resolved (7 days)", Vec::new(), body).with_id(ids::id(id::HISTORY)));
+    col.add_child(card("azctl-alerts-resolved", body).with_id(ids::id(id::HISTORY)));
 }
 
 fn delivery_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
-    let yes = |b: bool| if b { "set" } else { "not set" }.to_string();
+    let yes = |b: bool| t(if b { "azctl-alerts-set" } else { "azctl-alerts-not-set" });
     let ran = d
         .watcher_ran_at
-        .map_or_else(|| "never reported".to_string(), crate::format::utc);
+        .map_or_else(|| t("azctl-alerts-never-reported"), crate::format::utc);
     let mut body = vcol(
         "min-width: 0px;",
         vec![facts(vec![
-            ("The watcher last ran", ran),
-            ("Discord webhook (this computer)", yes(d.channels.discord)),
-            ("Second webhook (this computer)", yes(d.channels.webhook)),
-            ("healthchecks.io ping (this computer)", yes(d.channels.ping)),
+            ("azctl-alerts-watcher-ran", ran),
+            ("azctl-alerts-discord", yes(d.channels.discord)),
+            ("azctl-alerts-webhook", yes(d.channels.webhook)),
+            ("azctl-alerts-ping", yes(d.channels.ping)),
         ])],
     );
-    body.add_child(primary("Send a test alert", id::TEST, app, Act::AlertTest));
-    body.add_child(quiet(
-        "The watcher sends the test on its next run (within 5 minutes) through every channel the \
-         Worker has: Discord, the second webhook or e-mail. It shows up under Open alerts until it \
-         went out.",
+    body.add_child(tip(
+        primary("azctl-alerts-test", id::TEST, app, Act::AlertTest),
+        "azctl-alerts-test-tip",
     ));
-    col.add_child(card_with("Delivery", Vec::new(), body).with_id(ids::id(id::DELIVERY)));
+    col.add_child(card_help("azctl-alerts-delivery", "azctl-alerts-delivery-tip", Vec::new(), body).with_id(ids::id(id::DELIVERY)));
 }
 
 /// The Alerts page.
 pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "alerts", "the alerts", &mut col).map(|d| &d.body) {
+    match slot(s, "alerts", "azctl-alerts-slot", &mut col).map(|d| &d.body) {
         Some(Body::Alerts(d)) => {
             open_card(&mut col, d, app);
             mutes_card(&mut col, d, app);
             delivery_card(&mut col, d, app);
             history_card(&mut col, d, app);
         }
-        _ => col.add_child(pending(s, "alerts", "the alerts")),
+        _ => col.add_child(pending(s, "alerts", "azctl-alerts-slot")),
     }
     col
 }

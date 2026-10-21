@@ -512,6 +512,7 @@ def coverage(app, fake_log, out):
     # Network: the failover domain's state; the switch is planned, and runs after Confirm
     page(app, "network")
     app.until("the failover domain", lambda: count(app, "LOADED failover", "network") > 0)
+    app.click_within(P + "network-tab", "Failover")
     must_show(app, "Failover domain (D36)", "2 of 3: run lb sync")
     window = next_plan_window(app, "dns failover enable",
                               lambda: app.click(selector=P + "failover-enable"))
@@ -524,14 +525,15 @@ def coverage(app, fake_log, out):
     # Settings: the runtime knobs, a sealed one by its size only
     page(app, "settings", "LOADED config")
     app.until("the knobs", lambda: count(app, "LOADED node-config", "settings") > 0)
-    must_show(app, "Node config (read on every poll)", "sealed (64 bytes)")
+    app.click_within(P + "settings-tab", "Node config")
+    must_show(app, "Node config", "sealed (64 bytes)")
     # Capacity: the buckets and the cold archive; Connections: the drive pool
     page(app, "capacity", "LOADED capacity")
     app.until("the buckets", lambda: count(app, "LOADED buckets", "capacity") > 0)
     app.click_within(P + "capacity-tab", "Buckets")
     must_show(app, "Buckets", "Cold archive", "d-devtest")
     page(app, "connections", "LOADED connections")
-    must_show(app, "Drive pool", "1 tier(s) empty: paid signups wait")
+    must_show(app, "Drive pool", "1 tier empty: paid signups wait")
     app.screenshot(os.path.join(out, "16e-pool.png"))
     app.log("coverage: placement, audit, node log, vouchers, bans, cash, certificates, failover,"
             " knobs, buckets, cold archive and pool shown; the new actions plan first")
@@ -738,6 +740,7 @@ def fake_body(args, logs, out):
         must_show(app, "azlin-data1", "failed")
         app.screenshot(os.path.join(out, "05-disks.png"))
         page(app, "network")
+        app.click_within(P + "network-tab", "Checks")
         app.click(selector=P + "net-run")
         app.until("the network check", lambda: count(app, "FINDINGS net", "network") > 0)
         app.frame(2)
@@ -1016,6 +1019,7 @@ def fake_body(args, logs, out):
         app.log("prices: the ladder and its capacity, a draft's plan, Apply after Confirm, "
                 "the ladder function with its charts")
         page(app, "settings", "LOADED dev-status")
+        app.click_within(P + "settings-tab", "azctl")
         must_show(app, "libsql://127.0.0.1:8080?tls=0", FAKE)
         app.screenshot(os.path.join(out, "15-settings.png"))
 
@@ -1024,6 +1028,7 @@ def fake_body(args, logs, out):
 
         # ---- 6. a long command's Cancel; follow and Stop ----
         page(app, "network")
+        app.click_within(P + "network-tab", "Speed")
         app.click(selector=P + "speed-run")
         app.until("the speed test", lambda: run_id(app, " speed ") is not None)
         job = run_id(app, " speed ")
@@ -1149,9 +1154,11 @@ def real_body(args, logs, out):
         app.until("the self-test", lambda: count(app, "LOADED selftest", "selftest") > 0)
         app.screenshot(os.path.join(out, "r-selftest.png"))
         page(app, "network")
+        app.click_within(P + "network-tab", "Checks")
         app.click(selector=P + "net-run")
         app.until("the network check",
                   lambda: count(app, "LOADED net", "network") + count(app, "FINDINGS net", "network") > 0)
+        app.click_within(P + "network-tab", "Speed")
         replace_text(app, "speed-size", "1MB")
         replace_text(app, "speed-count", "2")
         app.click(selector=P + "speed-run")

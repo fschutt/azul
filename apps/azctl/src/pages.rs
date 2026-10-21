@@ -145,6 +145,8 @@ impl Page {
             Page::Logs => &LOGS_SECTIONS,
             Page::Servers => &SERVERS_SECTIONS,
             Page::Keys => &KEYS_SECTIONS,
+            Page::Network => &NETWORK_SECTIONS,
+            Page::Settings => &SETTINGS_SECTIONS,
             Page::Customers => &CUSTOMER_SECTIONS,
             Page::Finance => &FINANCE_SECTIONS,
             Page::Prices => &PRICES_SECTIONS,
@@ -336,6 +338,24 @@ pub const SERVERS_SECTIONS: [Section; 3] = [
     section("add", "azctl-servers-section-add"),
 ];
 
+/// The Network page's sub-pages (`Filters::network_tab`).
+pub const NETWORK_SECTIONS: [Section; 5] = [
+    section("checks", "azctl-network-section-checks"),
+    section("speed", "azctl-network-section-speed"),
+    section("failover", "azctl-network-section-failover"),
+    section("firewalls", "azctl-network-section-firewalls"),
+    section("stale", "azctl-network-section-stale"),
+];
+
+/// The Settings page's sub-pages (`Filters::settings_tab`).
+pub const SETTINGS_SECTIONS: [Section; 5] = [
+    section("azctl", "azctl-settings-section-azctl"),
+    section("environment", "azctl-settings-section-environment"),
+    section("dns", "azctl-settings-section-dns"),
+    section("knobs", "azctl-settings-section-knobs"),
+    section("appearance", "azctl-settings-section-appearance"),
+];
+
 /// The Keys & secrets page's sub-pages (`Filters::keys_tab`).
 pub const KEYS_SECTIONS: [Section; 4] = [
     section("keys", "azctl-keys-section-keys"),
@@ -389,6 +409,10 @@ pub struct Filters {
     pub capacity_tab: usize,
     /// An index into [`KEYS_SECTIONS`].
     pub keys_tab: usize,
+    /// An index into [`NETWORK_SECTIONS`].
+    pub network_tab: usize,
+    /// An index into [`SETTINGS_SECTIONS`].
+    pub settings_tab: usize,
     /// Every report, not only the open ones.
     pub reports_all: bool,
     /// An index into [`CUSTOMER_SECTIONS`].
@@ -442,6 +466,8 @@ impl Default for Filters {
             logs_tab: 0,
             capacity_tab: 0,
             keys_tab: 0,
+            network_tab: 0,
+            settings_tab: 0,
             reports_all: false,
             customers_tab: 0,
             incident_days: 7,
@@ -474,6 +500,8 @@ impl Filters {
         let i = match page {
             Page::Capacity => self.capacity_tab,
             Page::Keys => self.keys_tab,
+            Page::Network => self.network_tab,
+            Page::Settings => self.settings_tab,
             Page::Logs => self.logs_tab,
             Page::Servers => self.servers_tab,
             Page::Customers => self.customers_tab,
@@ -494,6 +522,8 @@ impl Filters {
         match page {
             Page::Capacity => self.capacity_tab = i,
             Page::Keys => self.keys_tab = i,
+            Page::Network => self.network_tab = i,
+            Page::Settings => self.settings_tab = i,
             Page::Logs => self.logs_tab = i,
             Page::Servers => self.servers_tab = i,
             Page::Customers => self.customers_tab = i,

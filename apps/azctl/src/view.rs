@@ -5,6 +5,7 @@
 //! of a slot whose fetch failed (over the data it still holds); then its body.
 
 use azul::{prelude::*, shells::ShellEmptyState};
+use azul_appkit::ui as kit;
 
 use crate::{
     format,
@@ -479,52 +480,73 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
 
 // ==== Connections ====
 
+/// The Connections page: the drives, devices and open S3 connections, the nodes, the load
+/// balancer, the drive pool.
 fn connections(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    let Some(Body::Connections(c)) = slot(s, "connections", "the connections", &mut col).map(|d| &d.body)
+    let Some(Body::Connections(c)) = slot(s, "connections", "azctl-connections-slot", &mut col).map(|d| &d.body)
     else {
-        col.add_child(pending(s, "connections", "connections"));
+        col.add_child(pending(s, "connections", "azctl-connections-slot"));
         return col;
     };
     col.add_child(card_row(vec![
-        card(
-            "Drives",
+        ui::card_help(
+            "azctl-connections-drives",
+            "azctl-connections-drives-tip",
+            Vec::new(),
             big(
-                "active drives",
+                "azctl-connections-active-drives",
                 format!("{} of {}", c.drives.active, c.drives.total),
-                format!(
-                    "{} signups and {} cancellations in 24 h; {} read-only, {} cancelled, {} locked down",
-                    c.drives.signups_24h,
-                    c.drives.cancellations_24h,
-                    c.drives.read_only,
-                    c.drives.cancelled,
-                    c.drives.locked_down
+                t_args(
+                    "azctl-connections-drives-detail",
+                    &[
+                        ("signups", Arg::from(c.drives.signups_24h)),
+                        ("cancellations", Arg::from(c.drives.cancellations_24h)),
+                        ("read_only", Arg::from(c.drives.read_only)),
+                        ("cancelled", Arg::from(c.drives.cancelled)),
+                        ("locked", Arg::from(c.drives.locked_down)),
+                    ],
                 ),
             ),
         ),
-        card(
-            "Devices",
+        ui::card_help(
+            "azctl-connections-devices",
+            "azctl-connections-devices-tip",
+            Vec::new(),
             big(
-                "devices active in 24 h",
+                "azctl-connections-devices-active",
                 format!("{} of {}", c.devices.active_24h, c.devices.total),
-                format!(
-                    "{} in the last hour, {} in 30 days, {} revoked; {} members",
-                    c.devices.active_1h, c.devices.active_30d, c.devices.revoked, c.members.total
+                t_args(
+                    "azctl-connections-devices-detail",
+                    &[
+                        ("hour", Arg::from(c.devices.active_1h)),
+                        ("month", Arg::from(c.devices.active_30d)),
+                        ("revoked", Arg::from(c.devices.revoked)),
+                        ("members", Arg::from(c.members.total)),
+                    ],
                 ),
             ),
         ),
-        card(
-            "Open S3 connections",
+        ui::card_help(
+            "azctl-connections-s3",
+            "azctl-connections-s3-tip",
+            Vec::new(),
             big(
-                "on the nodes",
+                "azctl-connections-on-nodes",
                 c.s3_connections.map_or_else(|| "-".to_string(), |n| n.to_string()),
                 match c.lb.connections {
-                    Some(n) => format!("{n} through the load balancer ({})", c.lb.source),
-                    None => format!(
-                        "the load balancer ({}) keeps no count{}",
-                        c.lb.source,
-                        c.lb.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default()
+                    Some(n) => t_args(
+                        "azctl-connections-through-lb",
+                        &[("n", Arg::from(n)), ("source", Arg::from(&c.lb.source))],
                     ),
+                    None => {
+                        let mut words = t_args("azctl-connections-lb-no-count", &[("source", Arg::from(&c.lb.source))]);
+                        if let Some(n) = &c.lb.note {
+                            words.push_str(": ");
+                            words.push_str(n);
+                        }
+                        words
+                    }
                 },
             ),
         ),
@@ -538,9 +560,9 @@ fn connections(s: &AzCtl, app: &RefAny) -> Dom {
                 text(n.name.clone()),
                 text(n.block.clone()),
                 if n.reachable {
-                    badge("reachable", Tone::Ok)
+                    badge(tr("azctl-connections-reachable"), Tone::Ok)
                 } else {
-                    badge("unreachable", Tone::Bad)
+                    badge(tr("azctl-connections-unreachable"), Tone::Bad)
                 },
                 text(n.s3_connections.map_or_else(|| "-".to_string(), |x| x.to_string())),
                 text(n.requests.map_or_else(|| "-".to_string(), |x| x.to_string())),
@@ -552,38 +574,40 @@ fn connections(s: &AzCtl, app: &RefAny) -> Dom {
         })
         .collect();
     col.add_child(card(
-        "Nodes",
+        "azctl-connections-nodes",
         table(
             "connections-nodes",
             &[
-                ("Node", 10.0),
-                ("Block", 8.0),
-                ("Reachable", 14.0),
-                ("S3 conns", 12.0),
-                ("Requests", 12.0),
-                ("Errors", 10.0),
-                ("Error", 34.0),
+                ("azctl-overview-col-node", 10.0),
+                ("azctl-overview-col-block", 8.0),
+                ("azctl-connections-col-reachable", 14.0),
+                ("azctl-overview-col-s3", 12.0),
+                ("azctl-overview-col-requests", 12.0),
+                ("azctl-overview-col-errors", 10.0),
+                ("azctl-connections-col-error", 34.0),
             ],
             rows,
             app,
         ),
     ));
-    col.add_child(card(
-        "Load balancer",
+    col.add_child(ui::card_help(
+        "azctl-connections-lb",
+        "azctl-connections-lb-tip",
+        Vec::new(),
         facts(vec![
-            ("Source", c.lb.source.clone()),
+            ("azctl-connections-source", c.lb.source.clone()),
             (
-                "Connections",
+                "azctl-connections-connections",
                 c.lb.connections.map_or_else(|| "-".to_string(), |n| n.to_string()),
             ),
             (
-                "Healthy backends",
+                "azctl-connections-healthy",
                 match (c.lb.healthy, c.lb.backends) {
                     (Some(h), Some(b)) => format!("{h} of {b}"),
-                    _ => "- (no counts from this source)".to_string(),
+                    _ => t("azctl-connections-no-counts"),
                 },
             ),
-            ("Note", or_dash(c.lb.note.as_deref())),
+            ("azctl-connections-note", or_dash(c.lb.note.as_deref())),
         ]),
     ));
     crate::cover::pool(&mut col, s, app);
@@ -1134,49 +1158,59 @@ fn disk_state_tone(state: &str) -> Tone {
     }
 }
 
+/// The Disks page: every disk's SMART, worst first; a node's disks with evacuate and rebalance.
 fn disks(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    let doc = slot(s, "disks", "the disks", &mut col);
+    let doc = slot(s, "disks", "azctl-disks-slot", &mut col);
     match doc.map(|d| &d.body) {
         Some(Body::Disks(d)) => disks_table(&mut col, s, app, d),
-        _ => col.add_child(pending(s, "disks", "disk health")),
+        _ => col.add_child(pending(s, "disks", "azctl-disks-slot")),
     }
     let picked = s.picked_disk();
     let node = picked
         .as_ref()
         .map(|(n, _)| n.clone())
         .unwrap_or_else(|| s.forms.get(Field::DiskNode).trim().to_string());
-    let mut actions = vec![field("Node", Field::DiskNode, s, app, "disk-node", "n1", 80.0)];
-    actions.push(quiet(match &picked {
-        Some((n, d)) => format!("Picked: {n}/{d}"),
-        None => "Pick a disk in the table (arrows, Enter) or type a node".to_string(),
-    }));
+    let mut actions = vec![field("azctl-disks-node", Field::DiskNode, s, app, "disk-node", "n1", 80.0)];
+    if let Some((n, d)) = &picked {
+        actions.push(quiet(t_args(
+            "azctl-disks-picked",
+            &[("node", Arg::from(n)), ("disk", Arg::from(d))],
+        )));
+    }
     if node.is_empty() {
-        actions.push(unable("Disk status", "pick a disk or type a node", ids::DISK_STATUS));
-        actions.push(unable("Rebalance", "pick a disk or type a node", ids::DISK_REBALANCE));
+        actions.push(unable("azctl-disks-show", "azctl-disks-pick-or-type", ids::DISK_STATUS));
+        actions.push(unable("azctl-disks-rebalance", "azctl-disks-pick-or-type", ids::DISK_REBALANCE));
     } else {
-        actions.push(button(&format!("Disks of {node}"), ids::DISK_STATUS, app, Act::DiskStatus));
-        actions.push(button(
-            &format!("Rebalance {node}"),
-            ids::DISK_REBALANCE,
-            app,
-            Act::PlanRebalance,
+        actions.push(ui::tip(
+            button("azctl-disks-show", ids::DISK_STATUS, app, Act::DiskStatus),
+            "azctl-disks-show-tip",
+        ));
+        actions.push(ui::tip(
+            button("azctl-disks-rebalance", ids::DISK_REBALANCE, app, Act::PlanRebalance),
+            "azctl-disks-rebalance-tip",
         ));
     }
     match &picked {
-        Some((_, d)) => actions.push(primary(
-            &format!("Evacuate {d}"),
-            ids::DISK_EVACUATE,
-            app,
-            Act::PlanEvacuate,
+        Some(_) => actions.push(ui::tip(
+            primary("azctl-disks-evacuate", ids::DISK_EVACUATE, app, Act::PlanEvacuate),
+            "azctl-disks-evacuate-tip",
         )),
-        None => actions.push(unable("Evacuate", "pick the disk in the table", ids::DISK_EVACUATE)),
+        None => actions.push(unable("azctl-disks-evacuate", "azctl-disks-pick-first", ids::DISK_EVACUATE)),
     }
-    col.add_child(card("A node's disks", vcol("", vec![form_row(actions)])));
+    col.add_child(ui::card_help(
+        "azctl-disks-a-node",
+        "azctl-disks-a-node-tip",
+        Vec::new(),
+        vcol("", vec![form_row(actions)]),
+    ));
     let mut nd = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::NODE_DISKS));
-    if let Some(Body::DiskStatus(ds)) = slot(s, "disk-status", "the node's disks", &mut nd).map(|d| &d.body) {
+    if let Some(Body::DiskStatus(ds)) = slot(s, "disk-status", "azctl-disks-node-slot", &mut nd).map(|d| &d.body) {
         node_disks(&mut nd, ds, app);
-        col.add_child(card(&format!("Disks of {}", ds.node), nd));
+        col.add_child(card(
+            &t_args("azctl-disks-of", &[("node", Arg::from(&ds.node))]),
+            nd,
+        ));
     } else if s.slots.contains_key("disk-status") {
         col.add_child(nd);
     }
@@ -1211,28 +1245,29 @@ fn disks_table(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &DisksDoc) {
         .collect();
     let failed = d.disks.iter().filter(|x| x.state != "ok").count();
     let height = (34.0 + 24.0 * d.disks.len() as f32).clamp(120.0, 340.0);
-    col.add_child(card_with(
-        &format!("{} disks, worst first", d.disks.len()),
+    col.add_child(ui::card_help(
+        &t_args("azctl-disks-worst-first", &[("n", Arg::from(d.disks.len()))]),
+        "azctl-disks-worst-first-tip",
         vec![if failed == 0 {
-            badge("all ok", Tone::Ok)
+            badge(tr("azctl-word-all-ok"), Tone::Ok)
         } else {
-            badge(format!("{failed} not ok"), disk_state_tone("failed"))
+            badge(t_args("azctl-disks-not-ok", &[("n", Arg::from(failed))]), disk_state_tone("failed"))
         }],
         data_table(
             s,
             app,
             ids::DISKS_TABLE,
-            "Disks, worst first",
+            "azctl-disks-table-name",
             &[
-                ("Node", 70.0, false),
-                ("Disk", 120.0, false),
-                ("State", 90.0, false),
-                ("Pending", 70.0, true),
-                ("Realloc", 70.0, true),
-                ("Temp C", 60.0, true),
-                ("Hours", 70.0, true),
-                ("IO errors", 80.0, true),
-                ("Seen", 200.0, false),
+                ("azctl-overview-col-node", 70.0, false),
+                ("azctl-overview-col-disk", 120.0, false),
+                ("azctl-overview-col-state", 90.0, false),
+                ("azctl-disks-col-pending", 70.0, true),
+                ("azctl-disks-col-realloc", 70.0, true),
+                ("azctl-disks-col-temp", 60.0, true),
+                ("azctl-disks-col-hours", 70.0, true),
+                ("azctl-disks-col-io-errors", 80.0, true),
+                ("azctl-disks-col-seen", 200.0, false),
             ],
             cells,
             ((width - 24.0).min(860.0), height),
@@ -1251,11 +1286,11 @@ fn node_disks(col: &mut Dom, d: &DiskStatusDoc, app: &RefAny) {
                 text(format::bytes(x.used)),
                 text(format::bytes(x.total)),
                 if x.failed {
-                    badge("FAILED", Tone::Bad)
+                    badge(tr("azctl-word-failed"), Tone::Bad)
                 } else if x.evacuating {
-                    badge("evacuating", Tone::Warn)
+                    badge(tr("azctl-disks-evacuating"), Tone::Warn)
                 } else {
-                    badge("ok", Tone::Ok)
+                    badge(tr("azctl-word-ok"), Tone::Ok)
                 },
             ],
             pick: None,
@@ -1264,118 +1299,137 @@ fn node_disks(col: &mut Dom, d: &DiskStatusDoc, app: &RefAny) {
         .collect();
     col.add_child(table(
         "node-disks-table",
-        &[("Disk", 30.0), ("Used", 22.0), ("Total", 22.0), ("State", 26.0)],
+        &[
+            ("azctl-overview-col-disk", 30.0),
+            ("azctl-disks-col-used", 22.0),
+            ("azctl-disks-col-total", 22.0),
+            ("azctl-overview-col-state", 26.0),
+        ],
         rows,
         app,
     ));
     for e in &d.evacuations {
-        col.add_child(text(format!(
-            "Evacuation of {}: {} ({} pieces, {}){}",
-            e.label,
-            e.state,
-            e.moved,
-            format::bytes(e.bytes),
-            e.error.as_deref().map(|x| format!(": {x}")).unwrap_or_default()
-        )));
+        let mut words = t_args(
+            "azctl-disks-evacuation",
+            &[
+                ("disk", Arg::from(&e.label)),
+                ("state", Arg::from(&e.state)),
+                ("pieces", Arg::from(e.moved)),
+                ("bytes", Arg::from(format::bytes(e.bytes))),
+            ],
+        );
+        if let Some(x) = &e.error {
+            words.push_str(": ");
+            words.push_str(x);
+        }
+        col.add_child(text(words));
     }
     if !d.evacuated.is_empty() {
-        col.add_child(text(format!("Evacuated, can be pulled: {}", d.evacuated.join(", "))));
+        col.add_child(text(t_args(
+            "azctl-disks-evacuated",
+            &[("disks", Arg::from(d.evacuated.join(", ")))],
+        )));
     }
     if d.rebalancing {
-        col.add_child(text("Rebalancing".to_string()));
+        col.add_child(text(tr("azctl-disks-rebalancing")));
     } else if let Some(r) = &d.last_rebalance {
-        col.add_child(quiet(format!(
-            "Last rebalance: {} ({} pieces, {})",
-            r.state,
-            r.moved,
-            format::bytes(r.bytes)
+        col.add_child(quiet(t_args(
+            "azctl-disks-last-rebalance",
+            &[
+                ("state", Arg::from(&r.state)),
+                ("pieces", Arg::from(r.moved)),
+                ("bytes", Arg::from(format::bytes(r.bytes))),
+            ],
         )));
     }
 }
 
 // ==== Network ====
 
+/// The Network page: Checks (DNS, reverse DNS, ping, TCP, /health), Speed, Failover, Firewalls
+/// & vSwitch or Stale names.
 fn network(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    crate::cover::failover(&mut col, s, app);
-    crate::netops::network_cards(&mut col, s, app);
+    match s.filters.section(Page::Network) {
+        1 => network_speed(&mut col, s, app),
+        2 => crate::cover::failover(&mut col, s, app),
+        3 => crate::netops::firewalls(&mut col, s, app),
+        4 => crate::netops::stale(&mut col, s, app),
+        _ => network_checks(&mut col, s, app),
+    }
+    col
+}
+
+/// DNS, reverse DNS, ping, TCP and /health: the button and the last answer.
+fn network_checks(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let f = &s.forms;
     let net_running = s.fetching("net");
-    col.add_child(card(
-        "DNS, reverse DNS, ping, TCP and /health",
-        vcol(
-            "",
-            vec![
-                form_row(vec![
-                    toggle("Ping", f.net_ping, ids::NET_PING, app, Toggle::NetPing),
-                    if net_running {
-                        unable("Check the network", "a check runs", ids::NET_RUN)
-                    } else {
-                        primary("Check the network", ids::NET_RUN, app, Act::NetCheck)
-                    },
-                ]),
-                quiet(
-                    "Every node and block name against Turso, the Cloudflare zone and this \
-                     machine's resolver; reverse DNS of every node IP; per node a ping, a TCP connect \
-                     to its S3 port and GET /health on its public URL and admin port.",
-                ),
-            ],
-        ),
+    col.add_child(ui::card_help(
+        "azctl-network-checks",
+        "azctl-network-checks-tip",
+        Vec::new(),
+        form_row(vec![
+            toggle("azctl-network-ping", f.net_ping, ids::NET_PING, app, Toggle::NetPing),
+            if net_running {
+                unable("azctl-network-check", "azctl-network-check-runs", ids::NET_RUN)
+            } else {
+                primary("azctl-network-check", ids::NET_RUN, app, Act::NetCheck)
+            },
+        ]),
     ));
     let mut net = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::NET));
-    if let Some(Body::Net(n)) = slot(s, "net", "the network check", &mut net).map(|d| &d.body) {
+    if let Some(Body::Net(n)) = slot(s, "net", "azctl-network-net-slot", &mut net).map(|d| &d.body) {
         net_tables(&mut net, n, app);
         col.add_child(card_with(
-            "Network",
+            "azctl-network-result",
             vec![if n.ok {
-                badge("all ok", Tone::Ok)
+                badge(tr("azctl-word-all-ok"), Tone::Ok)
             } else {
-                badge("problems", Tone::Bad)
+                badge(tr("azctl-word-problems"), Tone::Bad)
             }],
             net,
         ));
     } else if s.slots.contains_key("net") {
         col.add_child(net);
     }
+}
+
+/// The speed test: its fields, the button and the last answer.
+fn network_speed(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let f = &s.forms;
     let speed_running = s.fetching("speed");
-    col.add_child(card(
-        "Speed",
-        vcol(
-            "",
-            vec![
-                form_row(vec![
-                    field("Object size", Field::SpeedSize, s, app, ids::SPEED_SIZE, "8MB", 80.0),
-                    field("Objects", Field::SpeedCount, s, app, ids::SPEED_COUNT, "3", 60.0),
-                    toggle("Every node too", f.speed_nodes, ids::SPEED_NODES, app, Toggle::SpeedNodes),
-                    if speed_running {
-                        unable("Run the speed test", "a test runs", ids::SPEED_RUN)
-                    } else {
-                        primary("Run the speed test", ids::SPEED_RUN, app, Act::SpeedTest)
-                    },
-                ]),
-                quiet(
-                    "Uploads and downloads the objects through each block's endpoint (and each node), \
-                     then deletes them.",
-                ),
-            ],
-        ),
+    col.add_child(ui::card_help(
+        "azctl-network-speed",
+        "azctl-network-speed-tip",
+        Vec::new(),
+        form_row(vec![
+            field("azctl-network-object-size", Field::SpeedSize, s, app, ids::SPEED_SIZE, "8MB", 80.0),
+            field("azctl-network-objects", Field::SpeedCount, s, app, ids::SPEED_COUNT, "3", 60.0),
+            toggle("azctl-network-every-node", f.speed_nodes, ids::SPEED_NODES, app, Toggle::SpeedNodes),
+            if speed_running {
+                unable("azctl-network-run", "azctl-network-test-runs", ids::SPEED_RUN)
+            } else {
+                primary("azctl-network-run", ids::SPEED_RUN, app, Act::SpeedTest)
+            },
+        ]),
     ));
     let mut sp = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SPEED));
-    if let Some(Body::Speed(sd)) = slot(s, "speed", "the speed test", &mut sp).map(|d| &d.body) {
+    if let Some(Body::Speed(sd)) = slot(s, "speed", "azctl-network-speed-slot", &mut sp).map(|d| &d.body) {
         speed_table(&mut sp, sd, app);
-        col.add_child(card(&format!("Throughput into {}", sd.bucket), sp));
+        col.add_child(card(
+            &t_args("azctl-network-throughput", &[("bucket", Arg::from(&sd.bucket))]),
+            sp,
+        ));
     } else if s.slots.contains_key("speed") {
         col.add_child(sp);
     }
-    col
 }
 
 fn net_tables(col: &mut Dom, n: &NetDoc, app: &RefAny) {
     if n.names.is_empty() {
-        col.add_child(quiet(format!(
-            "No DNS names checked (the dev environment addresses its nodes by IP, or --no-dns). \
-             Domain: {}",
-            or_dash(Some(n.domain.as_str()))
+        col.add_child(quiet(t_args(
+            "azctl-network-no-names",
+            &[("domain", Arg::from(or_dash(Some(n.domain.as_str()))))],
         )));
     } else {
         let rows = n
@@ -1388,20 +1442,20 @@ fn net_tables(col: &mut Dom, n: &NetDoc, app: &RefAny) {
                     text(x.expected.join(", ")),
                     text(match &x.cloudflare {
                         Some(c) => match &c.error {
-                            Some(e) => format!("error: {e}"),
+                            Some(e) => t_args("azctl-network-error", &[("error", Arg::from(e))]),
                             None => c.records.join(", "),
                         },
                         None => "-".to_string(),
                     }),
                     text(match &x.resolver {
                         Some(r) => match &r.error {
-                            Some(e) => format!("error: {e}"),
+                            Some(e) => t_args("azctl-network-error", &[("error", Arg::from(e))]),
                             None => format!("{} ({})", r.addrs.join(", "), format::millis(r.ms)),
                         },
                         None => "-".to_string(),
                     }),
                     if x.ok {
-                        badge("ok", Tone::Ok)
+                        badge(tr("azctl-word-ok"), Tone::Ok)
                     } else {
                         badge(x.problems.join("; "), Tone::Bad)
                     },
@@ -1410,15 +1464,15 @@ fn net_tables(col: &mut Dom, n: &NetDoc, app: &RefAny) {
                 picked: false,
             })
             .collect();
-        col.add_child(para("Names".to_string(), "font-weight: 600;"));
+        col.add_child(para(tr("azctl-network-names"), "font-weight: 600;"));
         col.add_child(table(
             "net-names",
             &[
-                ("Name", 24.0),
-                ("Turso", 16.0),
-                ("Cloudflare", 18.0),
-                ("Resolver", 22.0),
-                ("Check", 20.0),
+                ("azctl-network-col-name", 24.0),
+                ("azctl-network-col-turso", 16.0),
+                ("azctl-network-col-cloudflare", 18.0),
+                ("azctl-network-col-resolver", 22.0),
+                ("azctl-network-col-check", 20.0),
             ],
             rows,
             app,
@@ -1433,17 +1487,22 @@ fn net_tables(col: &mut Dom, n: &NetDoc, app: &RefAny) {
                     r.ip.clone(),
                     r.expected.clone(),
                     match &r.error {
-                        Some(e) => format!("error: {e}"),
+                        Some(e) => t_args("azctl-network-error", &[("error", Arg::from(e))]),
                         None => r.ptr.join(", "),
                     },
-                    if r.ok { "ok" } else { "MISMATCH" }.to_string(),
+                    t(if r.ok { "azctl-word-ok" } else { "azctl-network-mismatch" }),
                 ])
             })
             .collect();
-        col.add_child(para("Reverse DNS".to_string(), "font-weight: 600; padding-top: 8px;"));
+        col.add_child(para(tr("azctl-network-reverse"), "font-weight: 600; padding-top: 8px;"));
         col.add_child(table(
             "net-reverse",
-            &[("IP", 22.0), ("Expected", 30.0), ("PTR", 34.0), ("Check", 14.0)],
+            &[
+                ("azctl-network-col-ip", 22.0),
+                ("azctl-network-col-expected", 30.0),
+                ("azctl-network-col-ptr", 34.0),
+                ("azctl-network-col-check", 14.0),
+            ],
             rows,
             app,
         ));
@@ -1465,16 +1524,16 @@ fn net_tables(col: &mut Dom, n: &NetDoc, app: &RefAny) {
             picked: false,
         })
         .collect();
-    col.add_child(para("Nodes".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(para(tr("azctl-network-nodes"), "font-weight: 600; padding-top: 8px;"));
     col.add_child(table(
         "net-nodes",
         &[
-            ("Node", 8.0),
-            ("Address", 18.0),
-            ("Ping", 16.0),
-            ("TCP", 18.0),
-            ("/health", 20.0),
-            ("Admin", 20.0),
+            ("azctl-overview-col-node", 8.0),
+            ("azctl-network-col-address", 18.0),
+            ("azctl-network-col-ping", 16.0),
+            ("azctl-network-col-tcp", 18.0),
+            ("azctl-network-col-health", 20.0),
+            ("azctl-network-col-admin", 20.0),
         ],
         rows,
         app,
@@ -1494,20 +1553,24 @@ fn net_tables(col: &mut Dom, n: &NetDoc, app: &RefAny) {
             picked: false,
         })
         .collect();
-    col.add_child(para("Block endpoints".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(para(tr("azctl-network-endpoints"), "font-weight: 600; padding-top: 8px;"));
     col.add_child(table(
         "net-endpoints",
-        &[("Block", 10.0), ("URL", 40.0), ("TCP", 25.0), ("/health", 25.0)],
+        &[
+            ("azctl-overview-col-block", 10.0),
+            ("azctl-network-col-url", 40.0),
+            ("azctl-network-col-tcp", 25.0),
+            ("azctl-network-col-health", 25.0),
+        ],
         rows,
         app,
     ));
 }
 
 fn speed_table(col: &mut Dom, sd: &SpeedDoc, app: &RefAny) {
-    col.add_child(quiet(format!(
-        "{} objects of {} each",
-        sd.count,
-        format::bytes(sd.size)
+    col.add_child(quiet(t_args(
+        "azctl-network-objects-of",
+        &[("n", Arg::from(sd.count)), ("size", Arg::from(format::bytes(sd.size)))],
     )));
     let rows = sd
         .results
@@ -1524,7 +1587,7 @@ fn speed_table(col: &mut Dom, sd: &SpeedDoc, app: &RefAny) {
                 text(format::rate(r.download_bytes_per_sec)),
                 text(format::millis(r.first_byte_ms)),
                 if r.ok {
-                    badge("ok", Tone::Ok)
+                    badge(tr("azctl-word-ok"), Tone::Ok)
                 } else {
                     badge(or_dash(r.error.as_deref()), Tone::Bad)
                 },
@@ -1536,12 +1599,12 @@ fn speed_table(col: &mut Dom, sd: &SpeedDoc, app: &RefAny) {
     col.add_child(table(
         "speed-results",
         &[
-            ("Target", 18.0),
-            ("Through", 12.0),
-            ("Upload", 18.0),
-            ("Download", 18.0),
-            ("First byte", 14.0),
-            ("Result", 20.0),
+            ("azctl-network-col-target", 18.0),
+            ("azctl-network-col-through", 12.0),
+            ("azctl-network-col-upload", 18.0),
+            ("azctl-network-col-download", 18.0),
+            ("azctl-network-col-first-byte", 14.0),
+            ("azctl-network-col-result", 20.0),
         ],
         rows,
         app,
@@ -1550,42 +1613,39 @@ fn speed_table(col: &mut Dom, sd: &SpeedDoc, app: &RefAny) {
 
 // ==== Self-test ====
 
+/// The Self-test page: a test object put, read back, compared and deleted.
 fn selftest(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     let running = s.fetching("selftest");
-    col.add_child(card(
-        "Put a test object, read it back, compare, delete",
-        vcol(
-            "",
-            vec![
-                form_row(vec![
-                    field("Object size", Field::SelftestSize, s, app, ids::SELFTEST_SIZE, "1MB", 80.0),
-                    toggle(
-                        "Read through every node",
-                        s.forms.selftest_nodes,
-                        ids::SELFTEST_NODES,
-                        app,
-                        Toggle::SelftestNodes,
-                    ),
-                    if running {
-                        unable("Run the self-test", "a test runs", ids::SELFTEST_RUN)
-                    } else {
-                        primary("Run the self-test", ids::SELFTEST_RUN, app, Act::SelfTest)
-                    },
-                ]),
-                quiet("The object goes into the test bucket (dev: its test drive, else azlin-selftest)."),
-            ],
-        ),
+    col.add_child(ui::card_help(
+        "azctl-selftest-card",
+        "azctl-selftest-tip",
+        Vec::new(),
+        form_row(vec![
+            field("azctl-network-object-size", Field::SelftestSize, s, app, ids::SELFTEST_SIZE, "1MB", 80.0),
+            toggle(
+                "azctl-selftest-every-node",
+                s.forms.selftest_nodes,
+                ids::SELFTEST_NODES,
+                app,
+                Toggle::SelftestNodes,
+            ),
+            if running {
+                unable("azctl-network-run", "azctl-network-test-runs", ids::SELFTEST_RUN)
+            } else {
+                primary("azctl-network-run", ids::SELFTEST_RUN, app, Act::SelfTest)
+            },
+        ]),
     ));
     let mut st = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SELFTEST));
-    if let Some(Body::SelfTest(t)) = slot(s, "selftest", "the self-test", &mut st).map(|d| &d.body) {
+    if let Some(Body::SelfTest(t)) = slot(s, "selftest", "azctl-selftest-slot", &mut st).map(|d| &d.body) {
         selftest_targets(&mut st, t, app);
         col.add_child(card_with(
-            "Self-test",
+            "azctl-selftest-result",
             vec![if t.ok {
-                badge("passed", Tone::Ok)
+                badge(tr("azctl-word-passed"), Tone::Ok)
             } else {
-                badge("FAILED", Tone::Bad)
+                badge(tr("azctl-word-failed"), Tone::Bad)
             }],
             st,
         ));
@@ -1597,10 +1657,10 @@ fn selftest(s: &AzCtl, app: &RefAny) -> Dom {
 
 fn selftest_targets(col: &mut Dom, t: &SelfTestDoc, app: &RefAny) {
     col.add_child(facts(vec![
-        ("Bucket", t.bucket.clone()),
-        ("Object", t.key.clone()),
-        ("Size", format::bytes(t.size)),
-        ("BLAKE3", t.blake3.clone()),
+        ("azctl-customers-bucket", t.bucket.clone()),
+        ("azctl-customers-object", t.key.clone()),
+        ("azctl-selftest-size", format::bytes(t.size)),
+        ("azctl-selftest-blake3", t.blake3.clone()),
     ]));
     for (i, target) in t.targets.iter().enumerate() {
         let rows = target
@@ -1611,9 +1671,9 @@ fn selftest_targets(col: &mut Dom, t: &SelfTestDoc, app: &RefAny) {
                 cells: vec![
                     text(st.step.clone()),
                     if st.ok {
-                        badge("ok", Tone::Ok)
+                        badge(tr("azctl-word-ok"), Tone::Ok)
                     } else {
-                        badge("FAILED", Tone::Bad)
+                        badge(tr("azctl-word-failed"), Tone::Bad)
                     },
                     text(format::millis(st.ms)),
                     text(st.detail.clone()),
@@ -1622,18 +1682,20 @@ fn selftest_targets(col: &mut Dom, t: &SelfTestDoc, app: &RefAny) {
                 picked: false,
             })
             .collect();
-        col.add_child(para(
-            format!(
-                "{} ({}){}",
-                target.target,
-                target.url,
-                if target.ok { "" } else { ": FAILED" }
-            ),
-            "font-weight: 600; padding-top: 8px;",
-        ));
+        let mut title = format!("{} ({})", target.target, target.url);
+        if !target.ok {
+            title.push_str(": ");
+            title.push_str(&crate::l10n::t("azctl-word-failed"));
+        }
+        col.add_child(para(title, "font-weight: 600; padding-top: 8px;"));
         col.add_child(table(
             &format!("selftest-steps-{i}"),
-            &[("Step", 16.0), ("Result", 14.0), ("Time", 14.0), ("Detail", 56.0)],
+            &[
+                ("azctl-selftest-col-step", 16.0),
+                ("azctl-network-col-result", 14.0),
+                ("azctl-selftest-col-time", 14.0),
+                ("azctl-customers-col-detail", 56.0),
+            ],
             rows,
             app,
         ));
@@ -3186,50 +3248,45 @@ fn authority_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityShowDoc
 
 // ==== Releases ====
 
+/// The Releases page: the nodes' releases, the published ones, the recent steps; roll out,
+/// halt, resume, roll back.
 fn releases(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::ROLLOUT));
-    match slot(s, "rollout", "the rollout status", &mut col).map(|d| &d.body) {
+    match slot(s, "rollout", "azctl-releases-slot", &mut col).map(|d| &d.body) {
         Some(Body::RolloutStatus(r)) => rollout_tables(&mut col, s, app, r),
-        _ => col.add_child(pending(s, "rollout", "rollout status")),
+        _ => col.add_child(pending(s, "rollout", "azctl-releases-slot")),
     }
-    col.add_child(card(
-        "Roll a release out (canary first, one node at a time)",
-        vcol(
-            "",
-            vec![
-                form_row(vec![
-                    field("Version", Field::RolloutVersion, s, app, ids::RELEASE_VERSION, "v0.2.0", 120.0),
-                    field("Block (empty: all)", Field::RolloutBlock, s, app, ids::RELEASE_BLOCK, "b1", 100.0),
-                    primary("Plan the rollout", ids::ROLLOUT_PLAN, app, Act::PlanRollout),
-                ]),
-                quiet(
-                    "The run waits for each node to report the release and soak 10 minutes before the \
-                     next; it shows its progress and Cancel stops waiting (the halt stops the rollout).",
-                ),
-            ],
-        ),
+    col.add_child(ui::card_help(
+        "azctl-releases-roll-out",
+        "azctl-releases-roll-out-tip",
+        Vec::new(),
+        form_row(vec![
+            field("azctl-releases-version", Field::RolloutVersion, s, app, ids::RELEASE_VERSION, "v0.2.0", 120.0),
+            field("azctl-releases-block", Field::RolloutBlock, s, app, ids::RELEASE_BLOCK, "b1", 100.0),
+            ui::tip(
+                primary("azctl-releases-roll-out-button", ids::ROLLOUT_PLAN, app, Act::PlanRollout),
+                "azctl-releases-roll-out-button-tip",
+            ),
+        ]),
     ));
-    col.add_child(card(
-        "Halt, resume, roll back",
+    col.add_child(ui::card_help(
+        "azctl-releases-halt-card",
+        "azctl-releases-halt-tip",
+        Vec::new(),
         vcol(
             "",
             vec![
                 form_row(vec![
-                    field("Halt reason", Field::HaltReason, s, app, ids::HALT_REASON, "operator halt", 220.0),
-                    primary("Plan a halt", ids::HALT_PLAN, app, Act::PlanHalt),
-                    button("Plan resume", ids::RESUME_PLAN, app, Act::PlanResume),
+                    field("azctl-releases-halt-reason", Field::HaltReason, s, app, ids::HALT_REASON, "azctl-releases-halt-placeholder", 220.0),
+                    primary("azctl-releases-halt", ids::HALT_PLAN, app, Act::PlanHalt),
+                    button("azctl-releases-resume", ids::RESUME_PLAN, app, Act::PlanResume),
                 ]),
                 form_row(vec![
-                    field(
-                        "Roll back to",
-                        Field::RollbackVersion,
-                        s,
-                        app,
-                        ids::ROLLBACK_VERSION,
-                        "v0.1.0",
-                        120.0,
+                    field("azctl-releases-roll-back-to", Field::RollbackVersion, s, app, ids::ROLLBACK_VERSION, "v0.1.0", 120.0),
+                    ui::tip(
+                        primary("azctl-releases-roll-back", ids::ROLLBACK_PLAN, app, Act::PlanRollback),
+                        "azctl-releases-roll-back-tip",
                     ),
-                    primary("Plan the rollback", ids::ROLLBACK_PLAN, app, Act::PlanRollback),
                 ]),
             ],
         ),
@@ -3242,13 +3299,8 @@ fn rollout_tables(col: &mut Dom, _s: &AzCtl, app: &RefAny, r: &RolloutStatusDoc)
         col.add_child(vcol(
             &format!("{} {}", look::BANNER, look::BANNER_BAD),
             vec![
-                para("ROLLOUTS HALTED".to_string(), look::BANNER_TITLE),
-                para(
-                    "Nodes do not pick up desired_release changes; `rollout start` refuses until a \
-                     resume."
-                        .to_string(),
-                    "",
-                ),
+                para(tr("azctl-releases-halted"), look::BANNER_TITLE),
+                para(tr("azctl-releases-halted-detail"), ""),
             ],
         ));
     }
@@ -3263,9 +3315,9 @@ fn rollout_tables(col: &mut Dom, _s: &AzCtl, app: &RefAny, r: &RolloutStatusDoc)
                     text(or_dash(n.running.as_deref())),
                     text(or_dash(n.desired.as_deref())),
                     if n.pending {
-                        badge("pending", Tone::Warn)
+                        badge(tr("azctl-word-pending"), Tone::Warn)
                     } else {
-                        badge("current", Tone::Ok)
+                        badge(tr("azctl-releases-current"), Tone::Ok)
                     },
                 ],
                 pick: None,
@@ -3274,10 +3326,16 @@ fn rollout_tables(col: &mut Dom, _s: &AzCtl, app: &RefAny, r: &RolloutStatusDoc)
         }
     }
     col.add_child(card(
-        "Nodes: running against desired",
+        "azctl-releases-nodes",
         table(
             "rollout-nodes",
-            &[("Block", 14.0), ("Node", 16.0), ("Running", 24.0), ("Desired", 24.0), ("", 22.0)],
+            &[
+                ("azctl-overview-col-block", 14.0),
+                ("azctl-overview-col-node", 16.0),
+                ("azctl-releases-col-running", 24.0),
+                ("azctl-releases-col-desired", 24.0),
+                ("", 22.0),
+            ],
             rows,
             app,
         ),
@@ -3290,11 +3348,17 @@ fn rollout_tables(col: &mut Dom, _s: &AzCtl, app: &RefAny, r: &RolloutStatusDoc)
                 .picks(Act::PickRelease(x.version.clone()), false)
         })
         .collect();
-    col.add_child(card(
-        "Published releases (a click fills the forms below)",
+    col.add_child(ui::card_help(
+        "azctl-releases-published",
+        "azctl-releases-published-tip",
+        Vec::new(),
         table(
             "releases-table",
-            &[("Version", 20.0), ("Published", 35.0), ("Targets", 45.0)],
+            &[
+                ("azctl-prices-col-version", 20.0),
+                ("azctl-releases-col-published", 35.0),
+                ("azctl-releases-col-targets", 45.0),
+            ],
             releases,
             app,
         ),
@@ -3305,10 +3369,14 @@ fn rollout_tables(col: &mut Dom, _s: &AzCtl, app: &RefAny, r: &RolloutStatusDoc)
         .map(|x| Row::texts(vec![format::utc(x.at), x.action.clone(), or_dash(x.detail.as_deref())]))
         .collect();
     col.add_child(card(
-        "Recent rollout steps",
+        "azctl-releases-recent",
         table(
             "rollout-recent",
-            &[("At", 30.0), ("Action", 20.0), ("Detail", 50.0)],
+            &[
+                ("azctl-customers-col-at", 30.0),
+                ("azctl-customers-col-action", 20.0),
+                ("azctl-customers-col-detail", 50.0),
+            ],
             recent,
             app,
         ),
@@ -3317,8 +3385,8 @@ fn rollout_tables(col: &mut Dom, _s: &AzCtl, app: &RefAny, r: &RolloutStatusDoc)
 
 // ==== Local environment ====
 
-/// The choices of "Nodes run as".
-const LOCAL_MODES: [&str; 2] = ["Processes", "VMs"];
+/// The choices of "Nodes run as": keys of the resources.
+const LOCAL_MODES: [&str; 2] = ["azctl-local-processes", "azctl-local-vms"];
 
 /// `what` as an id stem: lower-case letters and digits, dashes between words.
 #[must_use]
@@ -3337,7 +3405,7 @@ pub fn slug(what: &str) -> String {
 /// A copy button for `value`; the notice names `what` (never the value).
 fn copy_button(what: &str, value: &str, app: &RefAny) -> Dom {
     icon_button(
-        "Copy",
+        "azctl-local-copy",
         "content_copy",
         &format!("{}-{}", ids::COPY, slug(what)),
         app,
@@ -3346,7 +3414,7 @@ fn copy_button(what: &str, value: &str, app: &RefAny) -> Dom {
             value: value.to_string(),
         },
     )
-    .with_accessibility_name(format!("Copy {what}"))
+    .with_accessibility_name(t_args("azctl-local-copy-name", &[("what", Arg::from(what))]))
 }
 
 /// A value in mono type with its copy button.
@@ -3365,7 +3433,17 @@ fn light_badge(state: LocalState) -> Dom {
         LocalState::Failed | LocalState::NoAzctl => Tone::Bad,
         LocalState::Stopped | LocalState::Unknown => Tone::Muted,
     };
-    badge(state.word(), tone)
+    let words = match state {
+        LocalState::Unknown => "azctl-light-checking",
+        LocalState::NoAzctl => "azctl-light-none",
+        LocalState::Stopped => "azctl-light-stopped",
+        LocalState::Starting => "azctl-light-starting",
+        LocalState::Stopping => "azctl-light-stopping",
+        LocalState::Running => "azctl-local-running",
+        LocalState::Degraded => "azctl-overview-degraded",
+        LocalState::Failed => "azctl-light-failed",
+    };
+    badge(tr(words), tone)
 }
 
 /// The Local environment page: its state with Create and Teardown, its processes and their logs,
@@ -3395,21 +3473,29 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     if let Some(q) = s.quick().filter(|q| !q.mode.is_empty()) {
         body.add_child(facts(vec![
             (
-                "Nodes",
-                format!("{} as {} (block {}, {})", q.nodes_total, q.mode, q.block, q.layout),
+                "azctl-local-nodes",
+                t_args(
+                    "azctl-local-nodes-value",
+                    &[
+                        ("n", Arg::from(q.nodes_total)),
+                        ("mode", Arg::from(&q.mode)),
+                        ("block", Arg::from(&q.block)),
+                        ("layout", Arg::from(&q.layout)),
+                    ],
+                ),
             ),
-            ("State folder", q.state_dir.clone()),
-            ("Since", when(q.started_at)),
+            ("azctl-local-state-folder", q.state_dir.clone()),
+            ("azctl-local-since", when(q.started_at)),
         ]));
     }
     let create = if light.state.startable() {
-        primary("Create", ids::LOCAL_CREATE, app, Act::LocalUp)
+        ui::tip(primary("azctl-local-create", ids::LOCAL_CREATE, app, Act::LocalUp), "azctl-local-create-tip")
     } else {
-        unable("Create", "the local environment runs or starts already", ids::LOCAL_CREATE)
+        unable("azctl-local-create", "azctl-local-runs-already", ids::LOCAL_CREATE)
     };
     body.add_child(form_row(vec![
         div(look::FIELD)
-            .with_child(para("Nodes run as".to_string(), look::FIELD_LABEL))
+            .with_child(para(tr("azctl-local-nodes-run-as"), look::FIELD_LABEL))
             .with_child(segmented(
                 &LOCAL_MODES,
                 usize::from(s.forms.local_vms),
@@ -3417,28 +3503,24 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
                 app,
                 Seg::LocalMode,
             )),
-        field("Nodes", Field::LocalNodes, s, app, ids::LOCAL_NODES, "3", 60.0),
-        field("Layout (k+m)", Field::LocalLayout, s, app, ids::LOCAL_LAYOUT, "2+1", 80.0),
+        field("azctl-local-nodes", Field::LocalNodes, s, app, ids::LOCAL_NODES, "3", 60.0),
+        field("azctl-local-layout", Field::LocalLayout, s, app, ids::LOCAL_LAYOUT, "2+1", 80.0),
         create,
     ]));
-    body.add_child(quiet(
-        "Processes start in seconds; VMs boot the node image in QEMU and take minutes. What it \
-         does shows above while it runs.",
-    ));
     let teardown = if light.state.runs() || light.state == LocalState::Failed {
-        button("Teardown", ids::LOCAL_TEARDOWN, app, Act::LocalTeardown)
+        ui::tip(
+            button("azctl-local-teardown", ids::LOCAL_TEARDOWN, app, Act::LocalTeardown),
+            "azctl-local-teardown-tip",
+        )
     } else {
-        unable("Teardown", "nothing of it runs", ids::LOCAL_TEARDOWN)
+        unable("azctl-local-teardown", "azctl-local-nothing-runs", ids::LOCAL_TEARDOWN)
     };
     body.add_child(form_row(vec![
-        toggle("Wipe data", s.forms.local_wipe, ids::LOCAL_WIPE, app, Toggle::LocalWipe),
+        toggle("azctl-local-wipe", s.forms.local_wipe, ids::LOCAL_WIPE, app, Toggle::LocalWipe),
         teardown,
     ]));
-    body.add_child(quiet(
-        "Teardown stops every process; the data stays until the next start. With \"Wipe data\" \
-         the database, the nodes' data and the test drives go too, after you confirm.",
-    ));
-    card("Local environment", body)
+    body.add_child(quiet(tr("azctl-local-wipe-note")));
+    ui::card_help("azctl-local-card", "azctl-local-card-tip", Vec::new(), body)
 }
 
 /// One process: its name, pid, state, address, log file.
@@ -3449,9 +3531,9 @@ fn process_row(name: &str, pid: Option<i64>, alive: bool, url: &str, log: &str) 
             text(name.to_string()),
             text(pid.map_or_else(|| "-".to_string(), |p| p.to_string())),
             if alive {
-                badge("up", Tone::Ok)
+                badge(tr("azctl-word-up"), Tone::Ok)
             } else {
-                badge("down", Tone::Bad)
+                badge(tr("azctl-local-down"), Tone::Bad)
             },
             para(url.to_string(), look::MONO),
             para(log.to_string(), look::MONO),
@@ -3475,7 +3557,13 @@ fn local_processes(s: &AzCtl, app: &RefAny) -> Dom {
         }
         body.add_child(table(
             "local-processes-table",
-            &[("Process", 22.0), ("PID", 9.0), ("State", 9.0), ("Address", 28.0), ("Log", 32.0)],
+            &[
+                ("azctl-local-col-process", 22.0),
+                ("azctl-local-col-pid", 9.0),
+                ("azctl-overview-col-state", 9.0),
+                ("azctl-network-col-address", 28.0),
+                ("azctl-local-col-log", 32.0),
+            ],
             rows,
             app,
         ));
@@ -3493,12 +3581,12 @@ fn local_processes(s: &AzCtl, app: &RefAny) -> Dom {
         _ => {
             let failed = s.slots.get("dev-logs").and_then(|x| x.error.as_ref());
             if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
-                tails.add_child(ui::error_banner("the logs", f));
+                tails.add_child(ui::error_banner("azctl-local-logs-slot", f));
             }
         }
     }
     body.add_child(tails);
-    card("Processes and their logs", body)
+    card("azctl-local-processes-card", body)
 }
 
 /// The access keys (every endpoint with a copy button) and the test drives.
@@ -3506,27 +3594,27 @@ fn local_keys(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_KEYS));
     let failed = s.slots.get("dev-keys").and_then(|x| x.error.as_ref());
     if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
-        body.add_child(ui::error_banner("the access keys", f));
+        body.add_child(ui::error_banner("azctl-local-keys-slot", f));
     }
     let keys = match s.doc("dev-keys").map(|d| &d.body) {
         Some(Body::DevKeys(k)) if light.state.runs() => k,
         _ => {
-            body.add_child(quiet(if light.state.runs() {
-                "Fetching the access keys\u{2026}"
+            body.add_child(quiet(tr(if light.state.runs() {
+                "azctl-local-fetching-keys"
             } else {
-                "Start the local environment to see its access keys and test drives."
-            }));
-            return card("Access keys", body);
+                "azctl-local-start-to-see"
+            })));
+            return card("azctl-local-access-keys", body);
         }
     };
     body.add_child(endpoints_table(keys, app));
-    body.add_child(quiet(format!(
-        "The control plane's admin token is in {}.",
-        keys.control_token_file
+    body.add_child(quiet(t_args(
+        "azctl-local-admin-token",
+        &[("path", Arg::from(&keys.control_token_file))],
     )));
     let shown = s.filters.dev_secrets;
     let reveal = toggle(
-        if shown { "Hide secrets" } else { "Reveal secrets" },
+        if shown { "azctl-local-hide-secrets" } else { "azctl-local-reveal-secrets" },
         shown,
         ids::LOCAL_REVEAL,
         app,
@@ -3534,209 +3622,217 @@ fn local_keys(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     );
     let mut drives = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_DRIVES));
     if keys.drives.is_empty() {
-        drives.add_child(quiet("No test drive yet."));
+        drives.add_child(quiet(tr("azctl-local-no-drive")));
     }
     for d in &keys.drives {
         drives.add_child(drive_card(d, app));
     }
     let create = if keys.token_url.is_some() {
-        primary("Create test drive", ids::DRIVE_CREATE, app, Act::CreateDrive)
-    } else {
-        unable(
-            "Create test drive",
-            "the environment runs without a token server",
-            ids::DRIVE_CREATE,
+        ui::tip(
+            primary("azctl-local-create-drive", ids::DRIVE_CREATE, app, Act::CreateDrive),
+            "azctl-local-create-drive-tip",
         )
+    } else {
+        unable("azctl-local-create-drive", "azctl-local-no-token-server", ids::DRIVE_CREATE)
     };
     drives.add_child(form_row(vec![
-        field("Tier", Field::DriveTier, s, app, ids::DRIVE_TIER, "100GB", 90.0),
-        field("Name", Field::DriveName, s, app, ids::DRIVE_NAME, "Test drive", 160.0),
+        field("azctl-local-tier", Field::DriveTier, s, app, ids::DRIVE_TIER, "100GB", 90.0),
+        field("azctl-local-name", Field::DriveName, s, app, ids::DRIVE_NAME, "Test drive", 160.0),
         create,
     ]));
-    drives.add_child(quiet(
-        "A test drive is a sign-up at the local token server (no payment) with an S3 key for its \
-         bucket. In AzDrive: \"Add drive\", \"Connect data source\", \"S3-compatible storage\" \
-         takes the endpoint, the bucket, the key and the secret; \"Buy storage\" signs up a drive \
-         of its own once the app uses this environment.",
-    ));
     vcol(
         "min-width: 0px;",
         vec![
-            card("Access keys", body),
-            card_with("Test drives", vec![reveal], drives),
+            ui::card_help("azctl-local-access-keys", "azctl-local-access-keys-tip", Vec::new(), body),
+            ui::card_help("azctl-local-test-drives", "azctl-local-test-drives-tip", vec![reveal], drives),
         ],
     )
 }
 
-/// Every endpoint of the environment with a copy button.
+/// Every endpoint of the environment with a copy button. The copy button's id and the notice
+/// name the endpoint in English (`what`); the row's label is the window's word for it.
 fn endpoints_table(k: &DevKeysDoc, app: &RefAny) -> Dom {
-    let mut items: Vec<(String, String)> = Vec::new();
-    if let Some(t) = &k.token_url {
-        items.push(("Token server".to_string(), t.clone()));
+    let mut items: Vec<(String, String, String)> = Vec::new();
+    if let Some(url) = &k.token_url {
+        items.push(("Token server".to_string(), t("azctl-local-token-server"), url.clone()));
     }
-    items.push(("S3 endpoint".to_string(), k.s3_endpoint.clone()));
-    items.push(("Region".to_string(), k.region.clone()));
+    items.push(("S3 endpoint".to_string(), t("azctl-local-s3-endpoint"), k.s3_endpoint.clone()));
+    items.push(("Region".to_string(), t("azctl-local-region"), k.region.clone()));
     for n in &k.nodes {
-        items.push((format!("{} directly", n.name), n.s3_url.clone()));
+        let what = t_args("azctl-local-directly", &[("node", Arg::from(&n.name))]);
+        items.push((format!("{} directly", n.name), what, n.s3_url.clone()));
     }
     if let Some(r) = &k.relay {
-        items.push(("Relay".to_string(), r.clone()));
+        items.push(("Relay".to_string(), t("azctl-local-relay"), r.clone()));
     }
-    items.push(("Control (libsql)".to_string(), k.control_url.clone()));
+    items.push(("Control (libsql)".to_string(), t("azctl-local-control"), k.control_url.clone()));
     for v in &k.variables {
-        items.push((v.name.clone(), v.value.clone()));
+        items.push((v.name.clone(), v.name.clone(), v.value.clone()));
     }
     let rows = items
         .iter()
-        .map(|(what, value)| Row {
-            label: format!("{what}: {value}"),
-            cells: vec![text(what.clone()), copyable(what, value, app)],
+        .map(|(what, label, value)| Row {
+            label: format!("{label}: {value}"),
+            cells: vec![text(label.clone()), copyable(what, value, app)],
             pick: None,
             picked: false,
         })
         .collect();
-    table(ids::LOCAL_ENDPOINTS, &[("What", 30.0), ("Address", 70.0)], rows, app)
+    table(
+        ids::LOCAL_ENDPOINTS,
+        &[("azctl-local-col-what", 30.0), ("azctl-network-col-address", 70.0)],
+        rows,
+        app,
+    )
 }
 
 /// One test drive: where it is and its keys, the secrets masked until revealed.
 fn drive_card(d: &TestDrive, app: &RefAny) -> Dom {
-    let plain = |what: &str, value: &str| -> Row {
+    let plain = |what: &str, label: &str, value: &str| -> Row {
         Row {
-            label: format!("{what}: {value}"),
-            cells: vec![text(what.to_string()), copyable(&format!("{} {what}", d.id), value, app)],
+            label: format!("{label}: {value}"),
+            cells: vec![text(tr(label)), copyable(&format!("{} {what}", d.id), value, app)],
             pick: None,
             picked: false,
         }
     };
-    let secret = |what: &str, value: &str| -> Row {
+    let secret = |what: &str, label: &str, value: &str| -> Row {
         let cell = if value == model::MASK || value.is_empty() {
             hrow(
                 "gap: 6px;",
-                vec![para(model::MASK.to_string(), look::MONO), quiet("reveal to copy")],
+                vec![para(model::MASK.to_string(), look::MONO), quiet(tr("azctl-local-reveal-to-copy"))],
             )
         } else {
             copyable(&format!("{} {what}", d.id), value, app)
         };
         Row {
-            label: format!("{what}: hidden unless revealed"),
-            cells: vec![text(what.to_string()), cell],
+            label: t_args("azctl-local-hidden-name", &[("what", Arg::from(t(label)))]),
+            cells: vec![text(tr(label)), cell],
             pick: None,
             picked: false,
         }
     };
     let rows = vec![
-        plain("Endpoint", &d.endpoint),
-        plain("Region", &d.region),
-        plain("Bucket", &d.bucket),
-        plain("Access key", &d.access_key_id),
-        secret("Secret key", &d.secret_access_key),
-        secret("Drive token", &d.drive_token),
+        plain("Endpoint", "azctl-overview-endpoint", &d.endpoint),
+        plain("Region", "azctl-local-region", &d.region),
+        plain("Bucket", "azctl-customers-bucket", &d.bucket),
+        plain("Access key", "azctl-local-access-key", &d.access_key_id),
+        secret("Secret key", "azctl-local-secret-key", &d.secret_access_key),
+        secret("Drive token", "azctl-local-drive-token", &d.drive_token),
     ];
-    let delete = button(
-        "Delete",
-        &format!("{}-{}", ids::DRIVE_DELETE, d.id),
-        app,
-        Act::PlanDeleteDrive(d.id.clone()),
+    let delete = ui::tip(
+        button(
+            "azctl-local-delete",
+            &format!("{}-{}", ids::DRIVE_DELETE, d.id),
+            app,
+            Act::PlanDeleteDrive(d.id.clone()),
+        ),
+        "azctl-local-delete-tip",
     );
     card_with(
         &format!("{} - {} ({})", d.name, d.id, d.tier),
         vec![delete],
         table(
             &format!("drive-{}", slug(&d.id)),
-            &[("What", 30.0), ("Value", 70.0)],
+            &[("azctl-local-col-what", 30.0), ("azctl-local-col-value", 70.0)],
             rows,
             app,
         ),
     )
 }
 
-/// What the apps on this computer use; "Use this environment in my apps", "Back to default",
-/// "Open AzDrive".
+/// What the apps on this computer use; "Use in my apps", "Back to default", "Open AzDrive".
 fn local_apps(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_APPS));
     let apps = s.quick().and_then(|q| q.apps_config.as_ref());
     if let Some(a) = apps {
-        let uses = match (a.names_local, a.uses_local) {
-            (true, _) => "yes: the config names it".to_string(),
-            (false, true) => "yes, by their built-in profile (the config names none)".to_string(),
-            (false, false) => "no".to_string(),
-        };
+        let uses = t(match (a.names_local, a.uses_local) {
+            (true, _) => "azctl-local-uses-named",
+            (false, true) => "azctl-local-uses-profile",
+            (false, false) => "azctl-word-no",
+        });
         body.add_child(facts(vec![
-            ("Shared Azlin config", or_dash(a.path.as_deref())),
-            ("Its profile", or_dash(a.profile.as_deref())),
-            ("The apps' token server", a.token.clone()),
-            ("They use this environment", uses),
-            ("Copy of the file before", or_dash(a.backup.as_deref())),
-            ("AzCtl works on", s.env_or_dev().to_string()),
+            ("azctl-local-shared-config", or_dash(a.path.as_deref())),
+            ("azctl-local-its-profile", or_dash(a.profile.as_deref())),
+            ("azctl-local-apps-token-server", a.token.clone()),
+            ("azctl-local-they-use", uses),
+            ("azctl-local-copy-before", or_dash(a.backup.as_deref())),
+            ("azctl-local-azctl-works-on", s.env_or_dev().to_string()),
         ]));
         if let Some(p) = &a.problem {
-            body.add_child(quiet(format!("The file cannot be read ({p}): AzCtl leaves it alone.")));
+            body.add_child(quiet(t_args("azctl-local-config-unreadable", &[("problem", Arg::from(p))])));
         }
     }
     let mut buttons = Vec::new();
     if light.state.runs() {
         buttons.push(if s.local_everywhere() {
-            button("Back to default", ids::LOCAL_PAGE_DEFAULT, app, Act::PlanUseDefault)
+            button("azctl-light-default", ids::LOCAL_PAGE_DEFAULT, app, Act::PlanUseDefault)
         } else {
-            primary(
-                "Use this environment in my apps",
-                ids::LOCAL_PAGE_EVERYWHERE,
-                app,
-                Act::PlanUseLocal,
+            ui::tip(
+                primary("azctl-local-use-in-apps", ids::LOCAL_PAGE_EVERYWHERE, app, Act::PlanUseLocal),
+                "azctl-local-use-in-apps-tip",
             )
         });
-        buttons.push(button("Open AzDrive", ids::OPEN_AZDRIVE, app, Act::OpenAzDrive));
-    } else {
-        buttons.push(unable(
-            "Use this environment in my apps",
-            "start the local environment first",
-            ids::LOCAL_PAGE_EVERYWHERE,
+        buttons.push(ui::tip(
+            button("azctl-local-open-azdrive", ids::OPEN_AZDRIVE, app, Act::OpenAzDrive),
+            "azctl-local-open-azdrive-tip",
         ));
+    } else {
+        buttons.push(unable("azctl-local-use-in-apps", "azctl-local-start-first", ids::LOCAL_PAGE_EVERYWHERE));
         if apps.is_some_and(|a| a.names_local || a.backup.is_some()) {
-            buttons.push(button("Back to default", ids::LOCAL_PAGE_DEFAULT, app, Act::PlanUseDefault));
+            buttons.push(button("azctl-light-default", ids::LOCAL_PAGE_DEFAULT, app, Act::PlanUseDefault));
         }
-        buttons.push(unable("Open AzDrive", "start the local environment first", ids::OPEN_AZDRIVE));
+        buttons.push(unable("azctl-local-open-azdrive", "azctl-local-start-first", ids::OPEN_AZDRIVE));
     }
     body.add_child(form_row(buttons));
-    body.add_child(quiet(
-        "\"Use this environment in my apps\" points AzCtl and every Azlin app on this computer \
-         (AzDrive, AzMail, ...) at the local environment: the shared Azlin config's endpoints, after \
-         a plan you confirm, with a copy of the file kept; the apps take it at their next start. \
-         \"Back to default\" puts the copy back. \"Open AzDrive\" starts the azul checkout's \
-         AzDrive on the local environment with a data folder of its own.",
-    ));
-    card("Use this environment in my apps", body)
+    ui::card_help("azctl-local-apps-card", "azctl-local-apps-tip", Vec::new(), body)
 }
 
 // ==== Settings ====
 
+/// The Settings page: azctl (the binary, its configuration), Environment (the one AzCtl works
+/// on, the dev environment), DNS (Hetzner's API), Node config (the runtime knobs) or
+/// Appearance (the language, the kit's settings page).
 fn settings(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
+    match s.filters.section(Page::Settings) {
+        1 => settings_environment(&mut col, s, app),
+        2 => crate::netops::settings_card(&mut col, s, app),
+        3 => crate::cover::knobs(&mut col, s, app),
+        4 => settings_appearance(&mut col, s, app),
+        _ => settings_azctl(&mut col, s, app),
+    }
+    col
+}
+
+/// The azctl binary and its configuration.
+fn settings_azctl(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let tried: Vec<String> = s.lookup.tried.iter().map(|p| p.display().to_string()).collect();
     col.add_child(
-        card(
-            "azctl",
+        ui::card_help(
+            "azctl-settings-binary",
+            "azctl-settings-binary-tip",
+            Vec::new(),
             vcol(
                 "min-width: 0px;",
                 vec![
                     facts(vec![
                         (
-                            "Binary",
+                            "azctl-settings-binary-label",
                             s.lookup.path.as_ref().map_or_else(
-                                || "not found".to_string(),
+                                || t("azctl-word-not-found"),
                                 |p| p.display().to_string(),
                             ),
                         ),
-                        ("Found by", s.lookup.rule.describe().to_string()),
+                        ("azctl-settings-found-by", t(s.lookup.rule.key())),
                         (
-                            "Places looked at",
+                            "azctl-settings-places",
                             if tried.is_empty() { "-".to_string() } else { tried.join(", ") },
                         ),
                     ]),
                     form_row(vec![
                         field(
-                            "azctl's path (else AzCtl looks next to itself, on PATH and in this \
-                             repository's build)",
+                            "azctl-settings-path",
                             Field::AzctlPath,
                             s,
                             app,
@@ -3744,43 +3840,23 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
                             "/path/to/azctl",
                             380.0,
                         ),
-                        button("Use this azctl", ids::AZCTL_SET, app, Act::SetAzctl),
+                        button("azctl-settings-use", ids::AZCTL_SET, app, Act::SetAzctl),
                     ]),
                 ],
             ),
         )
         .with_id(ids::id(ids::AZCTL_PATH)),
     );
-    let env_index = crate::args::ENVS
-        .iter()
-        .position(|e| Some(*e) == s.env.as_deref())
-        .unwrap_or(0);
-    col.add_child(card(
-        "Environment",
-        vcol(
-            "",
-            vec![
-                segmented(&crate::args::ENVS, env_index, ids::ENV, app, Seg::Env),
-                quiet(format!(
-                    "Every command runs against {} (from: {}). dev is the local environment on \
-                     this computer (its light in the sidebar starts it); trial and live are Turso \
-                     and real servers.",
-                    s.env_or_dev(),
-                    s.env_source.describe()
-                )),
-            ],
-        ),
-    ));
     let mut cfg = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CONFIG));
-    if let Some(Body::Config(c)) = slot(s, "config", "azctl's configuration", &mut cfg).map(|d| &d.body) {
+    if let Some(Body::Config(c)) = slot(s, "config", "azctl-settings-config-slot", &mut cfg).map(|d| &d.body) {
         cfg.add_child(facts(vec![
-            ("Turso URL in use", or_dash(c.effective.turso_url.as_deref())),
-            ("For environment", c.effective.env.clone()),
-            ("Domain", c.effective.domain.clone()),
-            ("azctl's default", c.default_env.clone()),
-            ("Configuration file", c.config_path.clone()),
-            ("Keychain", c.keychain.clone()),
-            ("Secrets repo", or_dash(c.secrets.repo.as_deref())),
+            ("azctl-settings-turso-url", or_dash(c.effective.turso_url.as_deref())),
+            ("azctl-settings-for-env", c.effective.env.clone()),
+            ("azctl-settings-domain", c.effective.domain.clone()),
+            ("azctl-settings-default-env", c.default_env.clone()),
+            ("azctl-settings-config-file", c.config_path.clone()),
+            ("azctl-settings-keychain", c.keychain.clone()),
+            ("azctl-settings-secrets-repo", or_dash(c.secrets.repo.as_deref())),
         ]));
         let rows = c
             .envs
@@ -3796,17 +3872,47 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
             .collect();
         cfg.add_child(table(
             "config-envs",
-            &[("Env", 12.0), ("Turso URL", 48.0), ("Domain", 28.0), ("Admin port", 12.0)],
+            &[
+                ("azctl-settings-col-env", 12.0),
+                ("azctl-settings-col-turso-url", 48.0),
+                ("azctl-settings-col-domain", 28.0),
+                ("azctl-settings-col-admin-port", 12.0),
+            ],
             rows,
             app,
         ));
     }
-    col.add_child(card("azctl's configuration (config show)", cfg));
-    crate::netops::settings_card(&mut col, s, app);
+    col.add_child(ui::card_help("azctl-settings-config", "azctl-settings-config-tip", Vec::new(), cfg));
+}
+
+/// The environment AzCtl works on, and the dev environment's status.
+fn settings_environment(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let env_index = crate::args::ENVS
+        .iter()
+        .position(|e| Some(*e) == s.env.as_deref())
+        .unwrap_or(0);
+    col.add_child(ui::card_help(
+        "azctl-settings-environment",
+        "azctl-settings-environment-tip",
+        Vec::new(),
+        vcol(
+            "",
+            vec![
+                segmented(&crate::args::ENVS, env_index, ids::ENV, app, Seg::Env),
+                quiet(t_args(
+                    "azctl-settings-runs-against",
+                    &[
+                        ("env", Arg::from(s.env_or_dev())),
+                        ("source", Arg::from(t(s.env_source.key()))),
+                    ],
+                )),
+            ],
+        ),
+    ));
     let mut dev = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::DEV_STATUS));
     dev.add_child(form_row(vec![
-        button("Check the dev environment", "dev-status-run", app, Act::DevStatus),
-        button("Local environment page", "dev-status-local", app, Act::Page(Page::Local)),
+        button("azctl-settings-check-dev", "dev-status-run", app, Act::DevStatus),
+        button("azctl-page-local", "dev-status-local", app, Act::Page(Page::Local)),
     ]));
     let stopped = s
         .slots
@@ -3814,19 +3920,17 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
         .and_then(|x| x.error.as_ref())
         .is_some_and(|e| e.kind == "no_environment");
     let doc = if stopped {
-        dev.add_child(quiet(
-            "The local environment is stopped: the light in the sidebar starts it.".to_string(),
-        ));
+        dev.add_child(quiet(tr("azctl-settings-dev-stopped")));
         None
     } else {
-        slot(s, "dev-status", "the dev environment", &mut dev).map(|d| &d.body)
+        slot(s, "dev-status", "azctl-settings-dev-slot", &mut dev).map(|d| &d.body)
     };
     if let Some(Body::DevStatus(d)) = doc {
         dev.add_child(facts(vec![
-            ("Mode", format!("{} ({}, block {})", d.mode, d.layout, d.block)),
-            ("Endpoint", d.endpoint.clone()),
-            ("Control (sqld)", d.control_url.clone()),
-            ("Token server", d.token_url.clone()),
+            ("azctl-settings-mode", format!("{} ({}, block {})", d.mode, d.layout, d.block)),
+            ("azctl-overview-endpoint", d.endpoint.clone()),
+            ("azctl-settings-control", d.control_url.clone()),
+            ("azctl-local-token-server", d.token_url.clone()),
         ]));
         let nodes = d
             .nodes
@@ -3837,17 +3941,19 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
                     text(n.name.clone()),
                     text(n.pid.map_or_else(|| "-".to_string(), |p| p.to_string())),
                     if n.alive {
-                        badge("up", Tone::Ok)
+                        badge(tr("azctl-word-up"), Tone::Ok)
                     } else {
-                        badge("down", Tone::Bad)
+                        badge(tr("azctl-local-down"), Tone::Bad)
                     },
                     text(match &n.admin {
-                        Some(a) => format!(
-                            "{} ready {} applied {} objects {}",
-                            or_dash(a.role.as_deref()),
-                            a.ready,
-                            a.applied_index.map_or_else(|| "-".to_string(), |x| x.to_string()),
-                            a.objects.map_or_else(|| "-".to_string(), |x| x.to_string())
+                        Some(a) => t_args(
+                            "azctl-settings-admin-status",
+                            &[
+                                ("role", Arg::from(or_dash(a.role.as_deref()))),
+                                ("ready", Arg::from(a.ready.to_string())),
+                                ("applied", Arg::from(a.applied_index.map_or_else(|| "-".to_string(), |x| x.to_string()))),
+                                ("objects", Arg::from(a.objects.map_or_else(|| "-".to_string(), |x| x.to_string()))),
+                            ],
                         ),
                         None => or_dash(n.error.as_deref()),
                     }),
@@ -3858,7 +3964,12 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
             .collect();
         dev.add_child(table(
             "dev-nodes",
-            &[("Node", 12.0), ("PID", 12.0), ("State", 14.0), ("Admin status", 62.0)],
+            &[
+                ("azctl-overview-col-node", 12.0),
+                ("azctl-local-col-pid", 12.0),
+                ("azctl-overview-col-state", 14.0),
+                ("azctl-settings-col-admin-status", 62.0),
+            ],
             nodes,
             app,
         ));
@@ -3869,33 +3980,48 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
                 Row::texts(vec![
                     x.name.clone(),
                     x.pid.map_or_else(|| "-".to_string(), |p| p.to_string()),
-                    if x.alive { "up" } else { "down" }.to_string(),
+                    t(if x.alive { "azctl-word-up" } else { "azctl-local-down" }),
                 ])
             })
             .collect();
         dev.add_child(table(
             "dev-services",
-            &[("Service", 40.0), ("PID", 30.0), ("State", 30.0)],
+            &[
+                ("azctl-settings-col-service", 40.0),
+                ("azctl-local-col-pid", 30.0),
+                ("azctl-overview-col-state", 30.0),
+            ],
             services,
             app,
         ));
     }
-    col.add_child(card("Dev environment", dev));
-    col.add_child(card(
-        "Appearance, shortcuts, About",
+    col.add_child(card("azctl-settings-dev", dev));
+}
+
+/// The language of the app's words, and the kit's settings page (mode, shortcuts, About).
+fn settings_appearance(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let languages: Vec<&str> = azul_appkit::args::LanguagePref::ALL.iter().map(|l| l.key()).collect();
+    let mut kit_ref = s.kit.clone();
+    let language = kit_ref
+        .downcast_ref::<kit::Kit>()
+        .map_or(0, |k| k.language().index());
+    col.add_child(ui::card_help(
+        "azctl-settings-appearance",
+        "azctl-settings-appearance-tip",
+        Vec::new(),
         vcol(
             "",
             vec![
+                div(look::FIELD)
+                    .with_child(para(tr("kit-general-language"), look::FIELD_LABEL))
+                    .with_child(segmented(&languages, language, ids::LANGUAGE, app, Seg::Language)),
                 form_row(vec![button(
-                    "Open the settings page",
+                    "azctl-settings-open-kit",
                     ids::KIT_SETTINGS,
                     app,
                     Act::OpenKitSettings,
                 )]),
-                quiet("AzCtl always shows flora; the light / dark mode is shared with every Azlin app (Mod+,)."),
             ],
         ),
     ));
-    crate::cover::knobs(&mut col, s, app);
-    col
 }
