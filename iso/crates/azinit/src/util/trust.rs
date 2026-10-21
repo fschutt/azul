@@ -1,0 +1,323 @@
+//! Which certificate authorities an outbound TLS connection trusts.
+//!
+//! The public web PKI is about 150 roots, and any one of them can issue a certificate for any
+//! name. Where the far end is known, a connection trusts only the roots that far end uses: the
+//! control plane (Turso, on Amazon's CA) and the ACME CA (Let's Encrypt). The rest keep the public
+//! set. The pinned roots are compiled in from `iso/crates/azinit/roots/`.
+
+use rustls::pki_types::{pem::PemObject, CertificateDer};
+use rustls::RootCertStore;
+
+/// The roots one kind of connection trusts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustPolicy {
+    /// The public web PKI (webpki-roots), for far ends we do not know in advance.
+    WebPki,
+    /// Only these roots: the far end is known and so is its CA.
+    Pinned(Vec<CertificateDer<'static>>),
+    /// The public web PKI and these roots (a test CA, Let's Encrypt's staging root).
+    WebPkiPlus(Vec<CertificateDer<'static>>),
+}
+
+/// The control plane's roots: Amazon Root CA 1 to 4 and Starfield Services Root G2, which
+/// cross-signs them. Turso's certificate chains to Amazon Root CA 1 today; AWS moves among these
+/// five, so all are pinned and a routine rotation does not break the nodes.
+const CONTROL_PLANE_PEMS: [&str; 5] = [
+    include_str!("../../roots/AmazonRootCA1.pem"),
+    include_str!("../../roots/AmazonRootCA2.pem"),
+    include_str!("../../roots/AmazonRootCA3.pem"),
+    include_str!("../../roots/AmazonRootCA4.pem"),
+    include_str!("../../roots/SFSRootCAG2.pem"),
+];
+
+/// Let's Encrypt's roots of both generations, for iroh's relays and n0's DNS: the Gen Y roots
+/// (YE, YR) anchor the newer chains, X1 and X2 the cross-signed ones served today.
+const RELAY_PEMS: [&str; 4] = [
+    include_str!("../../roots/ISRGRootX1.pem"),
+    include_str!("../../roots/ISRGRootX2.pem"),
+    include_str!("../../roots/ISRGRootYE.pem"),
+    include_str!("../../roots/ISRGRootYR.pem"),
+];
+
+/// Let's Encrypt's roots, for the ACME API (production and staging serve under them).
+const ACME_PEMS: [&str; 2] = [
+    include_str!("../../roots/ISRGRootX1.pem"),
+    include_str!("../../roots/ISRGRootX2.pem"),
+];
+
+/// Every certificate in `pems` (PEM text); an entry that does not parse is an error naming it.
+pub fn certs_of(pems: &[&str]) -> Result<Vec<CertificateDer<'static>>, String> {
+    let mut out = Vec::new();
+    for (i, pem) in pems.iter().enumerate() {
+        let before = out.len();
+        for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+            out.push(cert.map_err(|e| format!("root {i}: {e:?}"))?);
+        }
+        if out.len() == before {
+            return Err(format!("root {i}: no certificate in it"));
+        }
+    }
+    Ok(out)
+}
+
+impl TrustPolicy {
+    /// The control plane's: [`CONTROL_PLANE_PEMS`], or `override_pems` when node.toml (or
+    /// azctl's config) names the CA of a self-hosted libSQL.
+    pub fn control_plane(override_pems: &[String]) -> Result<TrustPolicy, String> {
+        if override_pems.is_empty() {
+            return certs_of(&CONTROL_PLANE_PEMS).map(TrustPolicy::Pinned);
+        }
+        let pems: Vec<&str> = override_pems.iter().map(String::as_str).collect();
+        certs_of(&pems).map(TrustPolicy::Pinned)
+    }
+
+    /// The ACME CA's: Let's Encrypt's roots.
+    pub fn acme() -> Result<TrustPolicy, String> {
+        certs_of(&ACME_PEMS).map(TrustPolicy::Pinned)
+    }
+
+    /// The iroh relays' and n0's DNS (pkarr) servers'.
+    /// node.toml `[iroh] relay_roots` replaces them for a block that runs its own relay.
+    pub fn relays(override_pems: &[String]) -> Result<TrustPolicy, String> {
+        if override_pems.is_empty() {
+            return certs_of(&RELAY_PEMS).map(TrustPolicy::Pinned);
+        }
+        let pems: Vec<&str> = override_pems.iter().map(String::as_str).collect();
+        certs_of(&pems).map(TrustPolicy::Pinned)
+    }
+
+    /// The certificates a pinned or extended policy names (none for the public set).
+    pub fn certs(&self) -> &[CertificateDer<'static>] {
+        match self {
+            TrustPolicy::WebPki => &[],
+            TrustPolicy::Pinned(c) | TrustPolicy::WebPkiPlus(c) => c,
+        }
+    }
+}
+
+/// The root store for `policy`. A pinned store starts empty: nothing of the public set is in it.
+pub fn roots_for(policy: &TrustPolicy) -> RootCertStore {
+    let (mut roots, extra) = match policy {
+        TrustPolicy::WebPki => (public_roots(), &[][..]),
+        TrustPolicy::Pinned(certs) => (RootCertStore::empty(), certs.as_slice()),
+        TrustPolicy::WebPkiPlus(certs) => (public_roots(), certs.as_slice()),
+    };
+    for c in extra {
+        if let Err(e) = roots.add(c.clone()) {
+            log::warn!(target: "azlin::tls", "a trusted root does not load: {e}");
+        }
+    }
+    roots
+}
+
+fn public_roots() -> RootCertStore {
+    RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    }
+}
+
+/// `b` trusting what `policy` says. Pinned: reqwest's bundled public roots are switched off and
+/// only the pinned ones added, so a certificate from any other CA fails the handshake.
+pub fn apply(b: reqwest::ClientBuilder, policy: &TrustPolicy) -> reqwest::ClientBuilder {
+    let (b, extra) = match policy {
+        TrustPolicy::WebPki => return b,
+        TrustPolicy::Pinned(certs) => (b.tls_built_in_root_certs(false), certs.as_slice()),
+        TrustPolicy::WebPkiPlus(certs) => (b, certs.as_slice()),
+    };
+    extra.iter().fold(b, |b, c| match reqwest::Certificate::from_der(c.as_ref()) {
+        Ok(cert) => b.add_root_certificate(cert),
+        Err(e) => {
+            log::warn!(target: "azlin::tls", "a trusted root does not load: {e}");
+            b
+        }
+    })
+}
+
+/// The control plane's policy, or one that trusts nothing when the roots do not load (a broken
+/// override): the connection then fails and says so, it never falls back to the public set.
+pub fn control_plane_or_none(override_pems: &[String]) -> TrustPolicy {
+    TrustPolicy::control_plane(override_pems).unwrap_or_else(|e| {
+        log::error!(target: "azlin::tls", "the control plane's trusted roots do not load ({e}): no connection to it is trusted");
+        TrustPolicy::Pinned(Vec::new())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A throwaway CA.
+    struct Ca {
+        /// Signs the server's certificate.
+        issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+        /// The CA certificate, for a policy.
+        der: CertificateDer<'static>,
+        /// The CA certificate, PEM.
+        pem: String,
+    }
+
+    fn ca(name: &str) -> Ca {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        p.distinguished_name.push(rcgen::DnType::CommonName, name);
+        let cert = p.self_signed(&key).unwrap();
+        Ca {
+            der: cert.der().clone(),
+            pem: cert.pem(),
+            issuer: rcgen::Issuer::new(p, key),
+        }
+    }
+
+    /// A TLS server on 127.0.0.1 with a `localhost` certificate `ca` signed, answering 200 to
+    /// every request. Its port.
+    async fn serve(ca: &Ca) -> u16 {
+        crate::util::install_crypto_provider();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let p = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+        let cert = p.signed_by(&key, &ca.issuer).unwrap();
+        let key_der = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap();
+        let cfg = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], key_der)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut t) = acceptor.accept(s).await else {
+                        return;
+                    };
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match t.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let answer =
+                        "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok";
+                    let _ = t.write_all(answer.as_bytes()).await;
+                    let _ = t.shutdown().await;
+                });
+            }
+        });
+        port
+    }
+
+    async fn get(policy: &TrustPolicy, port: u16) -> Result<u16, String> {
+        let client = crate::util::http::try_build_client_trusting(
+            std::time::Duration::from_secs(10),
+            None,
+            policy,
+        )?;
+        client
+            .get(format!("https://localhost:{port}/"))
+            .send()
+            .await
+            .map(|r| r.status().as_u16())
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    #[test]
+    fn a_pinned_policy_trusts_its_roots_and_nothing_else() {
+        let a = ca("pinned");
+        let public = webpki_roots::TLS_SERVER_ROOTS.len();
+        assert_eq!(roots_for(&TrustPolicy::Pinned(vec![a.der.clone()])).len(), 1);
+        assert_eq!(
+            roots_for(&TrustPolicy::WebPkiPlus(vec![a.der.clone()])).len(),
+            public + 1
+        );
+        assert_eq!(roots_for(&TrustPolicy::WebPki).len(), public);
+    }
+
+    /// The compiled-in roots are the real ones: each is a root of the public set too (same key,
+    /// same subject), so a typo or a planted file cannot pass for Amazon's or Let's Encrypt's.
+    #[test]
+    fn the_control_plane_pins_amazon_s_five_roots_and_acme_let_s_encrypt_s_two() {
+        for (policy, n) in [
+            (TrustPolicy::control_plane(&[]).unwrap(), 5),
+            (TrustPolicy::acme().unwrap(), 2),
+        ] {
+            let store = roots_for(&policy);
+            assert_eq!(store.len(), n, "{policy:?}");
+            for anchor in &store.roots {
+                assert!(
+                    webpki_roots::TLS_SERVER_ROOTS.iter().any(|p| {
+                        p.subject_public_key_info.as_ref()
+                            == anchor.subject_public_key_info.as_ref()
+                            && p.subject.as_ref() == anchor.subject.as_ref()
+                    }),
+                    "a pinned root that is not a public root"
+                );
+            }
+        }
+        // a self-hosted libSQL: the operator's CA replaces the set
+        let own = ca("own libsql");
+        assert_eq!(
+            TrustPolicy::control_plane(std::slice::from_ref(&own.pem)).unwrap(),
+            TrustPolicy::Pinned(vec![own.der.clone()])
+        );
+        assert!(TrustPolicy::control_plane(&["not a certificate".into()]).is_err());
+    }
+
+    /// iroh's relays and n0's DNS are served under Let's Encrypt (checked 2026-10-21:
+    /// euc1-1.relay.n0.iroh.link -> YE1 -> Root YE, cross-signed by ISRG Root X2): those four
+    /// roots, X1, X2, YE and YR, or the ones node.toml `[iroh] relay_roots` names for a block's own
+    /// relay.
+    #[test]
+    fn the_relays_are_trusted_under_let_s_encrypt_s_roots_or_the_operator_s() {
+        let TrustPolicy::Pinned(certs) = TrustPolicy::relays(&[]).unwrap() else {
+            panic!("pinned");
+        };
+        assert_eq!(certs.len(), 4);
+        assert_eq!(roots_for(&TrustPolicy::relays(&[]).unwrap()).len(), 4);
+        let own = ca("our relay");
+        assert_eq!(
+            TrustPolicy::relays(std::slice::from_ref(&own.pem)).unwrap(),
+            TrustPolicy::Pinned(vec![own.der.clone()])
+        );
+    }
+
+    /// What iroh is handed for its relays verifies against exactly the pinned roots: a relay
+    /// certificate under another CA is refused.
+    #[cfg(feature = "iroh")]
+    #[test]
+    fn a_relay_certificate_under_another_ca_is_refused() {
+        use rustls::pki_types::{ServerName, UnixTime};
+        let (pinned, other) = (ca("our relay ca"), ca("another trusted root"));
+        let leaf = |c: &Ca| {
+            let key = rcgen::KeyPair::generate().unwrap();
+            let p = rcgen::CertificateParams::new(vec!["relay.example".to_string()]).unwrap();
+            p.signed_by(&key, &c.issuer).unwrap().der().clone()
+        };
+        let cfg = crate::s3d::relay_ca_config(&TrustPolicy::Pinned(vec![pinned.der.clone()]));
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let v = cfg.server_cert_verifier(provider).unwrap();
+        let name = ServerName::try_from("relay.example").unwrap();
+        let now = UnixTime::now();
+        assert!(v.verify_server_cert(&leaf(&pinned), &[], &name, &[], now).is_ok());
+        assert!(v.verify_server_cert(&leaf(&other), &[], &name, &[], now).is_err());
+    }
+
+    /// A server whose certificate chains to a root outside the pinned set is refused, even when
+    /// that root is trusted elsewhere; one under a pinned root is reached.
+    #[tokio::test]
+    async fn a_client_pinned_to_one_ca_refuses_a_server_under_another() {
+        let (pinned, other) = (ca("pinned"), ca("another trusted root"));
+        let (at_pinned, at_other) = (serve(&pinned).await, serve(&other).await);
+        let policy = TrustPolicy::Pinned(vec![pinned.der.clone()]);
+        assert_eq!(get(&policy, at_pinned).await, Ok(200));
+        assert!(get(&policy, at_other).await.is_err());
+        // `other` trusted beside the public set: reached; the public set alone: neither
+        let plus = TrustPolicy::WebPkiPlus(vec![other.der.clone()]);
+        assert_eq!(get(&plus, at_other).await, Ok(200));
+        assert!(get(&TrustPolicy::WebPki, at_pinned).await.is_err());
+    }
+}

@@ -570,6 +570,8 @@ mod tests {
             answers,
             seen: std::sync::Arc::new(Mutex::new(Vec::new())),
             sent: sent.clone(),
+            fail: vec![],
+            committed: std::sync::Arc::new(Mutex::new(Vec::new())),
         };
         (Client::new(db, "http://127.0.0.1:1", None), sent)
     }

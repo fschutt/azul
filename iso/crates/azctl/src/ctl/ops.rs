@@ -2107,9 +2107,6 @@ pub struct Suggestion {
     pub command: Vec<String>,
 }
 
-/// The server type `block order` orders unless told otherwise (§7.9).
-pub const ORDER_TYPE: &str = "sx65-2";
-
 pub fn thresholds() -> Thresholds {
     Thresholds {
         fill_target: FILL_TARGET,
@@ -2198,11 +2195,10 @@ pub fn capacity_suggestions(blocks: &[CapacityBlock]) -> Vec<Suggestion> {
                 block: b.name.clone(),
                 level: b.level.clone(),
                 message: b.flag.clone(),
+                // the server type is the operator's choice: no product is a default
                 command: vec![
                     "block".into(),
                     "order".into(),
-                    "--type".into(),
-                    ORDER_TYPE.into(),
                     "--count".into(),
                     (b.k + b.m).to_string(),
                 ],

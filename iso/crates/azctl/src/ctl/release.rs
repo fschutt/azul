@@ -28,7 +28,20 @@ pub const RELEASE_PUBKEYS: Option<&str> = option_env!("AZLIN_RELEASE_PUBKEY");
 /// Phase 0's throwaway dev key pair (public half); the private half is generated into the dev state by
 /// `release sign <tag> --dev` and never committed.
 pub fn trusted_pubkeys() -> Vec<String> {
-    let mut v: Vec<String> = RELEASE_PUBKEYS
+    // a release build neither trusts nor makes the dev key
+    let dev_build = cfg!(feature = "dev");
+    let dev = dev_build
+        .then(|| dev_key().ok())
+        .flatten()
+        .map(|k| azlin_proto::b64(k.verifying_key().as_bytes()));
+    trusted_keys_from(RELEASE_PUBKEYS, dev, dev_build)
+}
+
+/// The release keys of `compiled` (`AZLIN_RELEASE_PUBKEY`, comma-separated), and in a dev build
+/// the local `dev` key: only there may a key from the state directory sign a release azctl
+/// verifies and publishes.
+pub fn trusted_keys_from(compiled: Option<&str>, dev: Option<String>, dev_build: bool) -> Vec<String> {
+    let mut v: Vec<String> = compiled
         .map(|s| {
             s.split(',')
                 .map(|k| k.trim().to_string())
@@ -36,11 +49,8 @@ pub fn trusted_pubkeys() -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(dev) = dev_key()
-        .ok()
-        .map(|k| azlin_proto::b64(k.verifying_key().as_bytes()))
-    {
-        v.push(dev);
+    if dev_build {
+        v.extend(dev);
     }
     v
 }
@@ -380,6 +390,31 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
             if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) }
         );
     };
+    // the control database serves the kernels and SHA256SUMS first (the nodes check them against
+    // the signed sums as from any source); stored before the rows name the release, one chunk per
+    // request, and the files of versions no node can go back to without a permission retired
+    if o.dry_run {
+        say!("[dry-run] the kernels and SHA256SUMS into release_blobs");
+    } else {
+        let mut files = vec![(release::SUMS_TARGET.to_string(), "SHA256SUMS".to_string())];
+        for e in &entries {
+            let kernel = e
+                .file
+                .strip_suffix(".bzImage")
+                .or_else(|| e.file.strip_suffix(".Image"));
+            if let Some(target) = kernel {
+                files.push((target.to_string(), e.file.clone()));
+            }
+        }
+        for (target, file) in files {
+            let bytes = std::fs::read(out.join(&file))
+                .map_err(|e| anyhow::anyhow!("{file}: {e}"))?;
+            for stmt in release::blob_stmts(&o.tag, &target, &bytes) {
+                ctl.client.execute_many(std::slice::from_ref(&stmt)).await?;
+            }
+        }
+        retire_blobs(ctl).await?;
+    }
     let mut stmts = Vec::new();
     for (target, url, sha256) in release_rows(&entries, &base) {
         stmts.push(azlin_proto::hrana::Stmt::new("insert or replace into releases(version, target, url, sha256, sig, created_at) values(?,?,?,?,?,?)", azlin_proto::args![o.tag.clone(), target, url, sha256, sig.trim().to_string(), azinit::util::now()]));
@@ -405,6 +440,41 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
         o.tag,
         stmts.len()
     );
+    Ok(())
+}
+
+/// Deletes the stored files of every version below the lowest release a node runs or is told
+/// to run, keeping each one's rollback target ([`release::blobs_to_retire`]), so
+/// `release_blobs` holds a few releases, not all of them.
+async fn retire_blobs(ctl: &Ctl) -> anyhow::Result<()> {
+    let stored: Vec<String> = ctl
+        .rows("select distinct version from release_blobs", vec![])
+        .await?
+        .iter()
+        .filter_map(|r| r.get("version").cloned())
+        .collect();
+    // what runs, and what the nodes are told to run next: both keep their rollback target
+    let mut running: Vec<String> = ctl
+        .statuses()
+        .await?
+        .into_iter()
+        .filter_map(|s| s.release)
+        .collect();
+    running.extend(
+        ctl.nodes(None)
+            .await?
+            .into_iter()
+            .filter_map(|n| n.desired_release),
+    );
+    for version in release::blobs_to_retire(&stored, &running) {
+        ctl.client
+            .execute(
+                "delete from release_blobs where version = ?",
+                azlin_proto::args![version.clone()],
+            )
+            .await?;
+        say!("release_blobs: {version} retired (below every node's release)");
+    }
     Ok(())
 }
 
@@ -825,17 +895,41 @@ async fn known_release(ctl: &Ctl, version: &str) -> anyhow::Result<bool> {
         > 0)
 }
 
+/// `release allow-downgrade <version>`: a downgrade permission for `version`, signed with the
+/// release key and written to `out`. Nodes stage a release below their floor only with it, so it
+/// is made where releases are signed, never by Turso or by a node.
+pub fn allow_downgrade(
+    cfg: &CtlConfig,
+    env: &str,
+    version: &str,
+    out: &Path,
+    offline: bool,
+    dev: bool,
+) -> anyhow::Result<String> {
+    ordered_tag(version)?;
+    let key = signing_key(cfg, env, offline, dev)?;
+    let permission = release::sign_downgrade(&key, version);
+    let kid = release::verify_downgrade(&trusted_pubkeys(), version, &permission).map_err(|e| {
+        anyhow::anyhow!("the permission does not verify against the compiled-in keys ({e})")
+    })?;
+    std::fs::write(out, &permission)?;
+    Ok(kid)
+}
+
 /// `rollback <version>`: every node (of one block) gets `desired_release = version` at once; a node that
 /// already runs it does nothing. The halt flag stays as it is: a rollback is the way out of a halt.
+/// A version below a node's floor needs `permission` (`release allow-downgrade`), which the
+/// node's admin port takes and its init checks again.
 pub async fn rollback(
     ops: &super::ops::Ops,
     version: &str,
     block: Option<&str>,
+    permission: Option<&str>,
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
     let ctl = &ops.ctl;
-    // nodes refuse a version below the highest they ran unless the admin port allowed it (F17)
+    // nodes refuse a version below the highest they ran unless a release key allowed it (F17)
     let ordered = release::version_key(version).is_some();
     if !known_release(ctl, version).await? {
         return Err(out::err(
@@ -868,8 +962,14 @@ pub async fn rollback(
         format!("Roll {} node(s) back to {version} at once", targets.len()),
     );
     a.destructive = true;
+    if ordered && permission.is_none() {
+        a.warnings.push(format!(
+            "no --permission: a node whose floor is above {version} refuses it (azctl release \
+             allow-downgrade {version} --out <file>)"
+        ));
+    }
     for n in &targets {
-        if ordered {
+        if ordered && permission.is_some() {
             a.steps.push(format!(
                 "{}/{}: POST /admin/allow-downgrade {version} (the admin token)",
                 block_of(n),
@@ -905,9 +1005,9 @@ pub async fn rollback(
         )?,
         "cancelled"
     );
-    if ordered {
+    if let (true, Some(permission)) = (ordered, permission) {
         for n in &targets {
-            let body = json!({ "version": version });
+            let body = json!({ "version": version, "permission": permission });
             match super::sites::admin_post(ops, n, "/admin/allow-downgrade", body).await {
                 Ok(_) => say!("{}: allows {version}", n.name),
                 Err(e) => a.warnings.push(format!(
@@ -1230,4 +1330,26 @@ pub async fn rollout(
     say!("rollout of {version} complete");
     a.finish(json!({ "set": set, "complete": true }));
     Ok(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trusted_keys_from;
+
+    /// The local dev key signs test releases on a developer's machine. Only a dev build trusts it:
+    /// a release-configured azctl that also trusted whatever key sits in its state directory
+    /// would verify and publish a release signed by any process that wrote that file.
+    #[test]
+    fn only_a_dev_build_trusts_the_local_dev_key() {
+        let dev = Some("devkey".to_string());
+        assert_eq!(
+            trusted_keys_from(Some("k1, k2"), dev.clone(), false),
+            ["k1", "k2"]
+        );
+        assert_eq!(
+            trusted_keys_from(Some("k1"), dev.clone(), true),
+            ["k1", "devkey"]
+        );
+        assert!(trusted_keys_from(None, dev, false).is_empty());
+    }
 }

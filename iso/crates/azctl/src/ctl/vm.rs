@@ -14,23 +14,29 @@ pub const SLIRP_HOST: &str = "10.0.2.2";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     CloudX86,
-    Sx65,
     QemuArm64,
 }
 
 impl Target {
+    /// Every target's name, in one list: the help of every `--target` and [`Target::parse`] read
+    /// it, so the help never offers what the code refuses. No bare-metal target exists yet: the
+    /// first comes with the hardware profile of the server actually rented.
+    pub const NAMES: [&'static str; 2] = ["cloud-x86", "qemu-arm64"];
+
+    /// Every target, in [`Target::NAMES`]' order.
+    pub const ALL: [Target; 2] = [Target::CloudX86, Target::QemuArm64];
+
     pub fn parse(s: &str) -> anyhow::Result<Target> {
-        Ok(match s {
-            "cloud-x86" => Target::CloudX86,
-            "sx65" => Target::Sx65,
-            "qemu-arm64" => Target::QemuArm64,
-            other => anyhow::bail!("unknown target {other} (cloud-x86, sx65, qemu-arm64)"),
-        })
+        Target::ALL
+            .into_iter()
+            .find(|t| t.name() == s)
+            .ok_or_else(|| {
+                anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", "))
+            })
     }
     pub fn name(&self) -> &'static str {
         match self {
             Target::CloudX86 => "cloud-x86",
-            Target::Sx65 => "sx65",
             Target::QemuArm64 => "qemu-arm64",
         }
     }
@@ -46,7 +52,6 @@ impl Target {
         let out = out_dir()?;
         let p = match self {
             Target::CloudX86 => out.join("cloud-x86.bzImage"),
-            Target::Sx65 => out.join("sx65.bzImage"),
             Target::QemuArm64 => out.join("qemu-arm64.Image"),
         };
         anyhow::ensure!(
@@ -61,7 +66,6 @@ impl Target {
         match self {
             Target::QemuArm64 => "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64 azlin.slot=a",
             Target::CloudX86 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86 azlin.slot=a",
-            Target::Sx65 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off azlin.target=sx65 azlin.slot=a",
         }
     }
     pub fn qemu(&self) -> &'static str {
@@ -74,8 +78,7 @@ impl Target {
 
 /// `kvm` on Linux with /dev/kvm, `hvf` on macOS for the native target, else `tcg`.
 pub fn accel(t: &Target) -> &'static str {
-    let native =
-        *t == Target::native() || (*t == Target::Sx65 && std::env::consts::ARCH == "x86_64");
+    let native = *t == Target::native();
     if cfg!(target_os = "linux") && native && Path::new("/dev/kvm").exists() {
         "kvm"
     } else if cfg!(target_os = "macos") && native {
@@ -289,6 +292,83 @@ pub fn qemu_available(t: &Target) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CPU vulnerability mitigations stay on for every target (microcode ships with the image):
+    /// no kernel command line, built-in or written by the image scripts, turns them off.
+    #[test]
+    fn no_target_boots_with_cpu_mitigations_off() {
+        for t in Target::ALL {
+            assert!(!t.cmdline().contains("mitigations=off"), "{}", t.name());
+        }
+        let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image");
+        for f in ["build.sh", "mkdisk.sh", "mkiso.sh", "limine.conf"] {
+            let text = std::fs::read_to_string(image.join(f)).expect(f);
+            assert!(!text.contains("mitigations=off"), "image/{f}");
+        }
+    }
+
+    /// The help never offers a target the code refuses, and the code refuses the retired ones
+    /// before anything is stored: every `--target` lists exactly [`Target::NAMES`], each parses,
+    /// `site create` needs one, and the generated command reference names no other.
+    #[test]
+    fn every_target_the_help_names_parses_and_no_other_does() {
+        use clap::{CommandFactory, Parser};
+        let cli = crate::ctl::Cli::command();
+        for path in [
+            &["site", "create"][..],
+            &["site", "set"],
+            &["node", "provision"],
+            &["node", "move"],
+            &["node", "set-site"],
+            &["node", "add"],
+        ] {
+            let mut c = &cli;
+            for p in path {
+                c = c.find_subcommand(p).unwrap_or_else(|| panic!("{path:?}"));
+            }
+            let arg = c
+                .get_arguments()
+                .find(|a| a.get_id() == "target")
+                .unwrap_or_else(|| panic!("{path:?} has --target"));
+            let shown: Vec<String> = arg
+                .get_possible_values()
+                .iter()
+                .map(|v| v.get_name().to_string())
+                .collect();
+            assert_eq!(shown, Target::NAMES, "{path:?}");
+        }
+        for n in Target::NAMES {
+            assert_eq!(Target::parse(n).unwrap().name(), n);
+        }
+        for retired in ["sx65", "generic-x86"] {
+            assert!(Target::parse(retired).is_err(), "{retired}");
+        }
+        let parse = |args: &[&str]| {
+            let argv: Vec<String> = std::iter::once("azctl")
+                .chain(args.iter().copied())
+                .map(String::from)
+                .collect();
+            crate::ctl::Cli::try_parse_from(argv).is_ok()
+        };
+        let create = ["site", "create", "--name", "x", "--provider", "own"];
+        let with = |t: &str| -> Vec<String> {
+            create
+                .iter()
+                .map(|a| a.to_string())
+                .chain(["--target".to_string(), t.to_string()])
+                .collect()
+        };
+        let refs = |v: &Vec<String>| -> bool {
+            parse(&v.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        assert!(!refs(&with("generic-x86")), "refused at parse time");
+        assert!(!parse(&create), "site create needs --target");
+        assert!(refs(&with("cloud-x86")));
+        let docs = include_str!("../../../../docs/COMMANDS.md");
+        for retired in ["sx65", "generic-x86"] {
+            assert!(!docs.contains(retired), "COMMANDS.md still names {retired}");
+        }
+    }
 
     /// A VM's console log goes on over a restart (a crash, a drill's restart) instead of
     /// starting empty, so what led up to it is still there to read.

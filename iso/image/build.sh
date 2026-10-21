@@ -2,7 +2,7 @@
 # image/build.sh: kernels, initramfs, ISOs and disk images (§16 steps 3-6), driven by `azctl build`.
 # Runs natively on Debian/Ubuntu (the apt packages of image/Dockerfile) and inside the Dockerfile.
 #
-#   build.sh [all|kernels|images] [--target=qemu-arm64|cloud-x86|sx65]...
+#   build.sh [all|kernels|images] [--target=qemu-arm64|cloud-x86]...
 #
 # Inputs come from the cache ($AZLIN_BUILD_CACHE, default ~/.cache/azlin/build): the kernel tarball,
 # Limine and Zig, each checked against its pinned SHA-256 (the same table as crates/azctl/src/ctl/build.rs).
@@ -17,10 +17,10 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ISO_DIR" log -1 --form
 export KBUILD_BUILD_TIMESTAMP="@$SOURCE_DATE_EPOCH"
 export KBUILD_BUILD_USER=azlin KBUILD_BUILD_HOST=build KBUILD_BUILD_VERSION=1 TZ=UTC LC_ALL=C.UTF-8
 
-KERNEL_VERSION=7.2.9
-KERNEL_SHA256=b4c5dfbe51a364a6c7f03869200f88c8e1f77403539005f14b7fc6bc91b8d8ba
-LIMINE_VERSION=12.9.2
-LIMINE_SHA256=416bfd0368a66044bed0060415752377e11b7513190a1b2c62f865f652a5ac9e
+KERNEL_VERSION=7.2.12
+KERNEL_SHA256=bb18468a8dc8978aa00caa6446e753f7b6da3fee56b6b7f38b16f9430ba02d4f
+LIMINE_VERSION=12.9.4
+LIMINE_SHA256=4f75ffca8e11a1030e43e2b9ab82fac1a0f8985e1c40d429fea9fd2972693447
 
 WHAT=all
 TARGETS=()
@@ -31,7 +31,7 @@ for a in "$@"; do
     *) echo "unknown argument $a" >&2; exit 2 ;;
   esac
 done
-[ ${#TARGETS[@]} -eq 0 ] && TARGETS=(qemu-arm64 cloud-x86 sx65)
+[ ${#TARGETS[@]} -eq 0 ] && TARGETS=(qemu-arm64 cloud-x86)
 
 mkdir -p "$OUT" "$WORK"
 log() { echo "== $*"; }
@@ -85,7 +85,6 @@ build_kernel() { # target
   case "$target" in
     qemu-arm64) arch=arm64; cpu=aarch64; cross=aarch64-linux-gnu-; image_name=Image; image_out="$OUT/qemu-arm64.Image" ;;
     cloud-x86)  arch=x86_64; cpu=x86_64; cross=""; image_name=bzImage; image_out="$OUT/cloud-x86.bzImage" ;;
-    sx65)       arch=x86_64; cpu=x86_64; cross=""; image_name=bzImage; image_out="$OUT/sx65.bzImage" ;;
     *) echo "unknown target $target" >&2; exit 2 ;;
   esac
   local bin="$OUT/azinit-$cpu" mkfs="$OUT/mkfs.xfs-$cpu"
@@ -131,8 +130,6 @@ cmdline() { # target
   case "$1" in
     qemu-arm64) echo "console=ttyAMA0 panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0 azlin.target=qemu-arm64" ;;
     cloud-x86)  echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0 azlin.target=cloud-x86" ;;
-    # the console on Hetzner's VGA KVM last: the last console= is /dev/console, where init writes
-    sx65)       echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off watchdog.stop_on_reboot=0 azlin.target=sx65 console=tty0" ;;
   esac
 }
 
@@ -160,7 +157,7 @@ prepare_limine() {
   fi
 }
 
-build_images() { # target (cloud-x86 | sx65)
+build_images() { # target (cloud-x86)
   local target="$1"
   [ -f "$OUT/$target.bzImage" ] || build_kernel "$target"
   prepare_limine

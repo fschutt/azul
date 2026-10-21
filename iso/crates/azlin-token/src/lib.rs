@@ -1246,6 +1246,12 @@ mod tests {
         pub seen: std::sync::Arc<Mutex<Vec<String>>>,
         /// Every statement as sent: `{"sql", "args": [{"type", "value"}]}`.
         pub sent: std::sync::Arc<Mutex<Vec<Value>>>,
+        /// A statement whose SQL contains one of these fails, the way a constraint or a lost
+        /// connection fails it; in a transaction the steps after it do not run.
+        pub fail: Vec<&'static str>,
+        /// The SQL of every statement whose effect stands: run alone, or in a transaction that
+        /// committed. What a test asserts "was written" against.
+        pub committed: std::sync::Arc<Mutex<Vec<String>>>,
     }
 
     fn typed(v: &Value) -> Value {
@@ -1258,6 +1264,24 @@ mod tests {
     }
 
     impl Scripted {
+        fn fails(&self, stmt: &Value) -> bool {
+            let sql = stmt["sql"].as_str().unwrap_or("");
+            self.fail.iter().any(|needle| sql.contains(needle))
+        }
+
+        /// Whether a batch step's condition holds, given which steps succeeded.
+        fn holds(cond: &Value, ok: &[bool]) -> bool {
+            match cond["type"].as_str() {
+                None => true,
+                Some("ok") => cond["step"]
+                    .as_u64()
+                    .and_then(|i| ok.get(i as usize).copied())
+                    .unwrap_or(false),
+                Some("not") => !Self::holds(&cond["cond"], ok),
+                Some(_) => false,
+            }
+        }
+
         fn result(&self, stmt: &Value) -> Value {
             let sql = stmt["sql"].as_str().unwrap_or("");
             self.seen.lock().unwrap().push(sql.to_string());
@@ -1284,17 +1308,52 @@ mod tests {
             let mut results = Vec::new();
             for r in v["requests"].as_array().cloned().unwrap_or_default() {
                 let response = match r["type"].as_str() {
+                    Some("execute") if self.fails(&r["stmt"]) => {
+                        self.result(&r["stmt"]);
+                        let error = json!({"message": "injected failure"});
+                        results.push(json!({"type": "error", "error": error}));
+                        continue;
+                    }
                     Some("execute") => {
                         let result = self.result(&r["stmt"]);
+                        let sql = r["stmt"]["sql"].as_str().unwrap_or("").to_string();
+                        self.committed.lock().unwrap().push(sql);
                         json!({"type": "execute", "result": result})
                     }
                     Some("batch") => {
                         let steps = r["batch"]["steps"].as_array().cloned().unwrap_or_default();
-                        let n = steps.len();
-                        let mut out: Vec<Value> =
-                            steps.iter().map(|s| self.result(&s["stmt"])).collect();
-                        out[n - 1] = Value::Null;
-                        let errors = vec![Value::Null; n];
+                        let mut out = Vec::new();
+                        let mut errors = Vec::new();
+                        let mut ok = Vec::new();
+                        let mut ran = Vec::new();
+                        for s in &steps {
+                            if !Self::holds(&s["condition"], &ok) {
+                                out.push(Value::Null);
+                                errors.push(Value::Null);
+                                ok.push(false);
+                                continue;
+                            }
+                            let result = self.result(&s["stmt"]);
+                            if self.fails(&s["stmt"]) {
+                                out.push(Value::Null);
+                                errors.push(json!({"message": "injected failure"}));
+                                ok.push(false);
+                            } else {
+                                out.push(result);
+                                errors.push(Value::Null);
+                                ok.push(true);
+                                ran.push(s["stmt"]["sql"].as_str().unwrap_or("").to_string());
+                            }
+                        }
+                        // a batch without BEGIN is statements on their own; with it, only a
+                        // COMMIT that ran keeps them
+                        let transaction = ran.first().is_some_and(|q| q == "BEGIN");
+                        if !transaction || ran.iter().any(|q| q == "COMMIT") {
+                            let kept = ran
+                                .into_iter()
+                                .filter(|q| !["BEGIN", "COMMIT", "ROLLBACK"].contains(&q.as_str()));
+                            self.committed.lock().unwrap().extend(kept);
+                        }
                         let result = json!({"step_results": out, "step_errors": errors});
                         json!({"type": "batch", "result": result})
                     }
@@ -1323,16 +1382,34 @@ mod tests {
         std::sync::Arc<Mutex<Vec<String>>>,
         std::sync::Arc<Mutex<Vec<Value>>>,
     ) {
+        let (svc, seen, sent, _) = scripted_failing(answers, vec![]);
+        (svc, seen, sent)
+    }
+
+    /// [`scripted_sent`] where the statements matching `fail` fail, and what was committed
+    /// ([`Scripted::committed`]).
+    pub(crate) fn scripted_failing(
+        answers: Vec<(&'static str, Vec<Row>)>,
+        fail: Vec<&'static str>,
+    ) -> (
+        Service<Scripted>,
+        std::sync::Arc<Mutex<Vec<String>>>,
+        std::sync::Arc<Mutex<Vec<Value>>>,
+        std::sync::Arc<Mutex<Vec<String>>>,
+    ) {
         let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
         let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let committed = std::sync::Arc::new(Mutex::new(Vec::new()));
         let db = Scripted {
             answers,
             seen: seen.clone(),
             sent: sent.clone(),
+            fail,
+            committed: committed.clone(),
         };
         let cfg = service(false).config();
         let svc = Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg);
-        (svc, seen, sent)
+        (svc, seen, sent, committed)
     }
 
     /// A server without a database, its dev switches as `dev` says (at a loopback address).

@@ -565,7 +565,7 @@ fn flatten_form(v: &Value) -> Vec<(String, String)> {
 
 // ---- Hetzner Robot: ordering, rescue, reset, rDNS ----------------------------------------------------
 
-/// Robot's products matching `server_type` (`sx65-2` matches "SX65-2") that are sold in one of
+/// Robot's products matching `server_type` (`ex-hdd12` matches "EX-HDD12") that are sold in one of
 /// `locations` (any case; none: everywhere).
 pub async fn order_products(
     api: &Api,

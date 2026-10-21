@@ -177,6 +177,7 @@ READS = [
     # the Health page
     (("check",), "check.json"),
     (("repair", "status"), "repair-status.json"),
+    (("build", "check-inputs"), "build-check-inputs.json"),
 ]
 
 

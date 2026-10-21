@@ -194,6 +194,7 @@ fn fixture() -> Tables {
         reversals: rows(&["n"], vec![args![1i64]]),
         own_certs: rows(&["node_id", "not_after"], vec![]),
         renewals: rows(&["node_id", "phase", "attempts"], vec![]),
+        ct: rows(&["n"], vec![args![0i64]]),
         missing: vec![],
     }
 }

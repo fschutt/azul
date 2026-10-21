@@ -38,6 +38,8 @@ use super::Node;
 use crate::util::now;
 
 pub const NEXT_DIR: &str = "/run/azlin/next";
+/// The downgrade permission in [`NEXT_DIR`], when the operator allowed this version below the floor.
+pub const DOWNGRADE_FILE: &str = "downgrade.sig";
 
 /// A release that passed its checks, ready to hand over.
 pub struct Plan {
@@ -71,6 +73,29 @@ pub fn cmdline_value(key: &str) -> Option<String> {
     let text = std::fs::read_to_string("/proc/cmdline").ok()?;
     text.split_whitespace()
         .find_map(|kv| kv.strip_prefix(&format!("{key}=")).map(String::from))
+}
+
+/// The command line init kexecs the next kernel with: this one's (`current`, `/proc/cmdline`)
+/// rebuilt with each token once and `azlin.slot` set to `next_slot`. x86 puts the kernel's
+/// built-in line before the one it is handed, so passing `/proc/cmdline` on as it is would grow
+/// it by the built-in line on every upgrade until the kernel cut its tail. An `azlin.*` key keeps
+/// its last value; any other token is kept once, so `console=` lines that differ all stay.
+pub fn kexec_cmdline(current: &str, next_slot: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for kv in current.split_whitespace() {
+        match kv.split_once('=') {
+            Some(("azlin.slot", _)) => continue,
+            Some((key, _)) if key.starts_with("azlin.") => {
+                out.retain(|t| t.split_once('=').map(|(k, _)| k) != Some(key));
+            }
+            _ if out.contains(&kv) => continue,
+            _ => {}
+        }
+        out.push(kv);
+    }
+    let slot = format!("azlin.slot={next_slot}");
+    out.push(&slot);
+    out.join(" ")
 }
 
 /// The image target (`azlin.target=` on the kernel command line); `None` as a plain process.
@@ -206,7 +231,10 @@ pub fn placed_gate(h: &azlin_proto::pghealth::PgHealth, map_epoch: u64) -> Resul
 
 /// `SHA256SUMS` and the kernel are read up to these sizes, because their URLs come from Turso.
 pub const SUMS_MAX: usize = 1024 * 1024;
-pub const KERNEL_MAX: usize = MAX_RELEASE_FILE_BYTES;
+/// The largest kernel a node downloads and init stages: one limit for both halves. The download
+/// lands in `/run`, which is RAM, so a release row naming anything larger is refused on its
+/// `Content-Length` before the body is read. A built kernel with its initramfs is about 18 MiB.
+pub const KERNEL_MAX: usize = 64 * 1024 * 1024;
 
 /// What a node tells its peers in `ping.ready`: ready, and not preparing an upgrade. So two nodes
 /// never pass the gate and drain at the same time.
@@ -263,11 +291,60 @@ pub fn release_sources(
     out
 }
 
-/// The largest release file a node downloads (a kernel with its initramfs is about 60 MiB).
-const MAX_RELEASE_FILE_BYTES: usize = 512 * 1024 * 1024;
+/// Where a release file can come from: the control database's `release_blobs`, or an HTTP
+/// [`Source`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// The control database (`azlin_proto::release::read_blob`).
+    Control,
+    /// A URL, perhaps pinned to an address.
+    Http(Source),
+}
+
+/// The origins of a release file, in the order they are tried: the control database first, then
+/// [`release_sources`]. The control database is where the release is published to; the others
+/// stay so that a control-plane outage does not also stop a fix from rolling out.
+pub fn release_origins(
+    url: &str,
+    block_host: Option<&str>,
+    node_ips: &[IpAddr],
+    mirror: Option<&str>,
+) -> Vec<Origin> {
+    std::iter::once(Origin::Control)
+        .chain(
+            release_sources(url, block_host, node_ips, mirror)
+                .into_iter()
+                .map(Origin::Http),
+        )
+        .collect()
+}
+
+/// The bytes of the first of `origins` that `get` serves, or every error in order.
+pub async fn first_that_serves<F, Fut>(origins: Vec<Origin>, mut get: F) -> Result<(Vec<u8>, Origin), String>
+where
+    F: FnMut(Origin) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    let mut errors = Vec::new();
+    for o in origins {
+        match get(o.clone()).await {
+            Ok(bytes) => return Ok((bytes, o)),
+            Err(e) => errors.push(e),
+        }
+    }
+    Err(errors.join("; "))
+}
 
 /// A release file from the first of [`release_sources`] that serves it.
-async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
+/// Release `version`'s file for `target` (`SHA256SUMS` under [`release::SUMS_TARGET`]), at most
+/// `cap` bytes, from the first of [`release_origins`] that serves it.
+async fn fetch(
+    node: &Node,
+    version: &str,
+    target: &str,
+    url: &str,
+    cap: usize,
+) -> Result<Vec<u8>, String> {
     let (block_host, ips, mirror) = {
         let st = node.control.get();
         let ips: Vec<IpAddr> = st
@@ -283,31 +360,41 @@ async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
             st.config("release_mirror").map(String::from),
         )
     };
-    let mut errors = Vec::new();
-    for src in release_sources(url, block_host.as_deref(), &ips, mirror.as_deref()) {
-        let http = match &src.pin {
-            None => node.http.clone(),
-            Some(pin) => crate::util::http::build_client_pinned(
-                Duration::from_secs(60),
-                Some(&node.dns),
-                std::slice::from_ref(pin),
-            ),
-        };
-        match get_capped(&http, &src.url, cap).await {
-            Ok(bytes) => {
-                if !errors.is_empty() {
-                    let from = match &src.pin {
-                        Some((host, addr)) => format!("{host} at {}", addr.ip()),
-                        None => src.url.clone(),
-                    };
-                    log::warn!(target: "azlin::upgrade", "{url}: fetched from {from} after: {}", errors.join("; "));
-                }
-                return Ok(bytes);
+    let origins = release_origins(url, block_host.as_deref(), &ips, mirror.as_deref());
+    let first = origins.first().cloned();
+    let (bytes, from) = first_that_serves(origins, |o| async move {
+        match o {
+            Origin::Control => node
+                .control
+                .release_blob(version, target, cap)
+                .await
+                .map_err(|e| format!("the control database: {e}")),
+            Origin::Http(src) => {
+                let http = match &src.pin {
+                    None => node.http.clone(),
+                    Some(pin) => crate::util::http::build_client_pinned(
+                        Duration::from_secs(60),
+                        Some(&node.dns),
+                        std::slice::from_ref(pin),
+                    ),
+                };
+                get_capped(&http, &src.url, cap).await
             }
-            Err(e) => errors.push(e),
         }
+    })
+    .await?;
+    if Some(&from) != first.as_ref() {
+        let from = match &from {
+            Origin::Control => "the control database".to_string(),
+            Origin::Http(Source {
+                pin: Some((host, addr)),
+                ..
+            }) => format!("{host} at {}", addr.ip()),
+            Origin::Http(src) => src.url.clone(),
+        };
+        log::warn!(target: "azlin::upgrade", "{version}/{target}: fetched from {from}, the control database did not serve it");
     }
-    Err(errors.join("; "))
+    Ok(bytes)
 }
 
 /// GET `url`, at most `cap` bytes ([`SUMS_MAX`], [`KERNEL_MAX`]).
@@ -341,7 +428,14 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
         .rsplit_once('/')
         .map(|(b, _)| b.to_string())
         .ok_or_else(|| format!("bad release url {}", first.url))?;
-    let sums = fetch(node, &format!("{base}/SHA256SUMS"), SUMS_MAX).await?;
+    let sums = fetch(
+        node,
+        version,
+        release::SUMS_TARGET,
+        &format!("{base}/SHA256SUMS"),
+        SUMS_MAX,
+    )
+    .await?;
     // The signature names the version, so an older release's files cannot pass as `version`.
     release::verify_release(&trusted_pubkeys(node), version, &sums, &first.sig)
         .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
@@ -367,7 +461,7 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     if listed.sha256 != row.sha256 {
         return Err(format!("{file}: the release row and SHA256SUMS disagree"));
     }
-    let bytes = fetch(node, &row.url, KERNEL_MAX).await?;
+    let bytes = fetch(node, version, &row.target, &row.url, KERNEL_MAX).await?;
     let got = azlin_proto::hex(&sha2::Sha256::digest(&bytes));
     if got != row.sha256 {
         return Err(format!("{file}: SHA-256 {got} != {}", row.sha256));
@@ -377,8 +471,8 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     let kernel = PathBuf::from(NEXT_DIR).join("kernel");
     std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &kernel).map_err(|e| e.to_string())?;
-    // init checks the hand-over again before it kexecs: the signed list, its signature, and which
-    // file of it the kernel is.
+    // init checks the hand-over again before it kexecs: the signed list, its signature, which
+    // file of it the kernel is, and (for an allowed downgrade) the release key's permission.
     for (name, bytes) in [
         ("SHA256SUMS", sums.as_slice()),
         ("SHA256SUMS.sig", first.sig.as_bytes()),
@@ -386,6 +480,22 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     ] {
         std::fs::write(PathBuf::from(NEXT_DIR).join(name), bytes)
             .map_err(|e| format!("{NEXT_DIR}/{name}: {e}"))?;
+    }
+    let permission = node
+        .floor
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .permission_for(version)
+        .map(String::from);
+    let downgrade = PathBuf::from(NEXT_DIR).join(DOWNGRADE_FILE);
+    match permission {
+        Some(p) => std::fs::write(&downgrade, p)
+            .map_err(|e| format!("{}: {e}", downgrade.display()))?,
+        None => match std::fs::remove_file(&downgrade) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", downgrade.display())),
+        },
     }
     Ok(Plan {
         version: version.to_string(),
@@ -479,12 +589,20 @@ pub async fn run(node: Arc<Node>) {
         if failed_at.get(&want).is_some_and(|t| now() - t < backoff) {
             continue;
         }
-        // Never below the highest release this node ran, unless the operator allowed it.
-        let refused = node
-            .floor
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .refuses(&want);
+        // Never below the highest release this node ran, unless the operator allowed it, and never
+        // a version the floor cannot order (a dev build's test labels excepted: the chaos suite
+        // rolls them out in process mode, where no init stages anything).
+        let refused = if release::version_key(&want).is_none() && !super::dev_build() {
+            Some(format!(
+                "{want} is not an ordered release version (v1, v1.2, v1.2.3): the floor could not \
+                 hold it"
+            ))
+        } else {
+            node.floor
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .refuses(&want)
+        };
         if let Some(why) = refused {
             let repeat = last_wait
                 .as_ref()
@@ -605,10 +723,102 @@ mod tests {
         }
         const {
             assert!(
-                SUMS_MAX <= 1024 * 1024 && KERNEL_MAX <= 512 * 1024 * 1024,
+                SUMS_MAX <= 1024 * 1024 && KERNEL_MAX <= 64 * 1024 * 1024,
                 "RC21"
             )
         };
+    }
+
+    /// A local HTTP server answering one GET with a `Content-Length` of `announced` and `sent`
+    /// zero bytes of body, then holding the connection open: a client that waits for the rest
+    /// of an over-cap body hangs instead of failing.
+    async fn serve_once(announced: usize, sent: usize) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    return;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {announced}\r\n\r\n");
+            if s.write_all(head.as_bytes()).await.is_err() {
+                return;
+            }
+            let chunk = vec![0u8; 1 << 20];
+            let mut left = sent;
+            while left > 0 {
+                let n = left.min(chunk.len());
+                if s.write_all(&chunk[..n]).await.is_err() {
+                    return;
+                }
+                left -= n;
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        format!("http://{addr}/azlin-releases/v9/azlin-v9-cloud-x86.kernel")
+    }
+
+    /// `/run` is RAM: a release file announced over init's own limit is refused on its header,
+    /// before a byte of it is held, and one of exactly the limit still comes through.
+    #[tokio::test]
+    async fn a_release_file_announced_over_64_mib_is_refused_before_its_body() {
+        assert_eq!(KERNEL_MAX, 64 * 1024 * 1024, "one cap, init's");
+        let http = crate::util::http::build_client(Duration::from_secs(30));
+        let url = serve_once(64 * 1024 * 1024 + 1, 0).await;
+        let refused = tokio::time::timeout(
+            Duration::from_secs(10),
+            get_capped(&http, &url, KERNEL_MAX),
+        )
+        .await
+        .expect("refused on the announced length, not after waiting for the body");
+        let why = refused.expect_err("over the cap");
+        assert!(why.contains("over"), "{why}");
+
+        let url = serve_once(64 * 1024 * 1024, 64 * 1024 * 1024).await;
+        let bytes = get_capped(&http, &url, KERNEL_MAX).await.expect("at the cap");
+        assert_eq!(bytes.len(), 64 * 1024 * 1024);
+    }
+
+    /// x86 puts the kernel's built-in command line before the one it is handed, so each kexec
+    /// would add it again: the line keeps one token per azlin key and no repeated token, and
+    /// stays the same length over any number of upgrades (at 2048 bytes the kernel cuts the
+    /// tail, where `azlin.slot` sits).
+    #[test]
+    fn a_kexec_command_line_holds_each_key_once() {
+        let builtin = "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86";
+        // what the kernel shows in /proc/cmdline: its built-in line, then the one it was handed
+        let mut proc_cmdline = format!("{builtin} console=tty0 azlin.slot=a");
+        let mut lengths = Vec::new();
+        let mut handed = String::new();
+        for i in 0..40 {
+            let next = if i % 2 == 0 { "b" } else { "a" };
+            handed = kexec_cmdline(&proc_cmdline, next);
+            lengths.push(handed.len());
+            proc_cmdline = format!("{builtin} {handed}");
+        }
+        let tokens: Vec<&str> = handed.split_whitespace().collect();
+        for key in ["azlin.slot=", "azlin.target="] {
+            let n = tokens.iter().filter(|t| t.starts_with(key)).count();
+            assert_eq!(n, 1, "{key}: {handed}");
+        }
+        assert!(tokens.contains(&"console=tty0") && tokens.contains(&"console=ttyS0,115200"));
+        assert!(
+            lengths.windows(2).all(|w| w[0] == w[1]),
+            "the handed line does not grow: {lengths:?}"
+        );
+        assert_eq!(cmdline_value_in(&handed, "azlin.slot").as_deref(), Some("a"));
+    }
+
+    fn cmdline_value_in(line: &str, key: &str) -> Option<String> {
+        line.split_whitespace()
+            .find_map(|kv| kv.strip_prefix(&format!("{key}=")).map(String::from))
     }
 
     fn ip(s: &str) -> IpAddr {
@@ -646,6 +856,43 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The control database is asked first; when it cannot answer (down, or no rows for the
+    /// version) the URL, the block's nodes and the mirror still serve, so a control-plane outage
+    /// is not also an outage of fixes.
+    #[tokio::test]
+    async fn a_release_file_comes_from_the_control_database_first_and_falls_back_to_the_peers() {
+        let origins = release_origins(
+            URL,
+            Some("b1.s3.example"),
+            &[ip("203.0.113.10")],
+            None,
+        );
+        assert_eq!(origins.first(), Some(&Origin::Control), "{origins:?}");
+        assert_eq!(origins.len(), 3, "the control database, the URL, one node: {origins:?}");
+        // the control plane serves
+        let (bytes, from) = first_that_serves(origins.clone(), |o| async move {
+            match o {
+                Origin::Control => Ok(b"from turso".to_vec()),
+                Origin::Http(_) => Err("not asked".to_string()),
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!((bytes.as_slice(), from), (&b"from turso"[..], Origin::Control));
+        // it does not: the URL is down too, the block's node serves
+        let (bytes, from) = first_that_serves(origins, |o| async move {
+            match o {
+                Origin::Control => Err("control plane unreachable".to_string()),
+                Origin::Http(Source { pin: None, .. }) => Err("503".to_string()),
+                Origin::Http(Source { pin: Some(_), .. }) => Ok(b"from a peer".to_vec()),
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(bytes, b"from a peer");
+        assert!(matches!(from, Origin::Http(Source { pin: Some(_), .. })));
     }
 
     #[test]

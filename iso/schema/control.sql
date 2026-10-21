@@ -22,7 +22,7 @@ create table if not exists nodes (
   ipv4 text, ipv6 text,                 -- for the node list of §7.11 (layer 4)
   desired_release text,                 -- M7
   site text,                            -- §7.14: where the server is (a sites row); null = unknown
-  target text,                          -- the image this hardware boots (sx65, cloud-x86, generic-x86, ...)
+  target text,                          -- the image this hardware boots (an azctl vm::Target name: cloud-x86, qemu-arm64)
   datacenter text,                      -- the building (Hetzner `dc`, e.g. FSN1-DC14): the failure domain
   created_at integer not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
@@ -32,7 +32,7 @@ create table if not exists sites (      -- §7.14: a Hetzner location or our own
   name text primary key,
   provider text not null default 'hetzner-robot',  -- hetzner-robot | hetzner-cloud | own
   location text,                        -- fsn1, or where the rack stands
-  target text not null default 'sx65',  -- the default image for servers at this site
+  target text not null default '',      -- the default image for servers at this site (empty: none)
   weight integer not null default 100,  -- placement preference for new buckets (0 = never)
   draining integer not null default 0,  -- 1: no new buckets here; `site drain --move` moves the old ones away
   notes text, created_at integer not null);
@@ -120,6 +120,17 @@ create table if not exists releases (
   version text not null, target text not null, url text not null,
   sha256 text not null, sig text not null, created_at integer not null,
   primary key (version, target));
+create table if not exists ct_certs (            -- the CT logs' unexpired certificates for our names (the watcher, daily from crt.sh); known = 0 pages cert-unknown
+  serial text primary key,                      -- lower-case hex without leading zeros
+  names text not null, issuer text not null,
+  not_before integer not null, not_after integer not null,
+  seen_at integer not null,                     -- when the watcher first or last recorded it
+  known integer not null default 0);            -- 1: one of ours (tls_certs, tls_node_certs), or logged before the watcher first looked
+create table if not exists ct_state (            -- the watcher's CT check: when it first looked (older certificates count as known) and last ran
+  id integer primary key check (id = 1), baseline integer not null, last_run integer not null);
+create table if not exists release_blobs (       -- a release's kernels and its SHA256SUMS (target 'SHA256SUMS') in 1 MiB rows; nodes read them first, checked against the signed sums
+  version text not null, target text not null, seq integer not null, bytes blob not null,
+  primary key (version, target, seq));
 create table if not exists public_links (
   id text primary key, bucket text not null, object_key text not null,
   expires_at integer, max_downloads integer, bandwidth_cap_bytes integer,
@@ -265,6 +276,7 @@ create table if not exists recovery_keys (     -- §18.7, D51: a drive's recover
   mac text);                                               -- a token master's MAC of (id, drive, pubkey, label): rowsig::recovery_key_msg
 create index if not exists recovery_keys_drive on recovery_keys(drive);
 create index if not exists recovery_keys_pubkey on recovery_keys(pubkey);   -- POST /v1/recovery/lookup
+create unique index if not exists recovery_keys_drive_pubkey on recovery_keys(drive, pubkey);   -- a drive holds each key once (two adds at once)
 create index if not exists drives_recovery_pubkey on drives(recovery_pubkey);
 create table if not exists drive_claims (      -- CASHBAN17: a paid drive's pick-ups, each its own token family; day starts (D37)
   drive text primary key references drives(id),
@@ -316,8 +328,8 @@ create table if not exists drive_pool (        -- D37: drives made ahead of any 
 create table if not exists signup_handoff (    -- CLAIM CONTRACT v1: the signup sealed to the claim key, nothing else
   checkout_id text primary key, sealed text not null,
   day integer not null);                                   -- unix seconds / 86400 (retention only: 30 days)
-create table if not exists period_tokens (     -- redeemed blind tokens (D37): the nonce hash and the tier, nothing else
-  nonce_hash text primary key, tier text not null);
+create table if not exists period_tokens (     -- redeemed blind tokens (D37): the nonce hash, the tier and the drive that redeemed it (a retry gets its answer again); no time
+  nonce_hash text primary key, tier text not null, drive text);
 create table if not exists issuer_keys (       -- one blind-RSA issuer key per tier and year (public half here)
   tier text not null, year integer not null, pubkey_pem text not null, primary key (tier, year));
 -- Prices: frozen ladders of fixed tiers, signed by the operator's map key (azlin_proto::prices).

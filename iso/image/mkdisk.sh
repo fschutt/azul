@@ -13,9 +13,7 @@ rm -f "$IMG" "$IMG.zst" "$ESP"
 truncate -s 256M "$ESP"
 mformat -i "$ESP" -F -v AZLINESP ::
 mmd -i "$ESP" ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/azlin ::/azlin/slot-a ::/azlin/slot-b
-# sx65: D12, and the console on Hetzner's VGA KVM last (the last console= is /dev/console)
-SX_CMD=""; [ "$TARGET" = sx65 ] && SX_CMD=" mitigations=off console=tty0"
-sed "s|init=/init|init=/init$SX_CMD azlin.target=$TARGET|" "$(dirname "$0")/limine.conf" > "$OUT/.limine.conf"
+sed "s|init=/init|init=/init azlin.target=$TARGET|" "$(dirname "$0")/limine.conf" > "$OUT/.limine.conf"
 mcopy -i "$ESP" "$OUT/.limine.conf" ::/boot/limine/limine.conf
 mcopy -i "$ESP" "$LIMINE/share/limine/limine-bios.sys" ::/boot/limine/
 mcopy -i "$ESP" "$LIMINE/share/limine/BOOTX64.EFI" ::/EFI/BOOT/

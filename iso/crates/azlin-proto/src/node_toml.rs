@@ -140,16 +140,17 @@ impl Default for MapToml {
     }
 }
 
-/// The optional node firewall: nf_tables rules init applies at boot, for servers
-/// without a Hetzner firewall in front (the 10G uplink has no Robot firewall). Open to everyone:
-/// the S3 port(s), the iroh UDP port; the cluster port only from the block's peers (a set s3d
-/// keeps current from Turso); the admin port from `admin_from`; replies to the node's own
-/// connections, DHCP and ICMP. A failure to apply is an event, never a stop: the node keeps
-/// serving behind mutual TLS and the admin token.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+/// The node firewall: nf_tables rules init applies at boot. It is on unless node.toml turns it
+/// off: the servers this runs on have no provider firewall in front (a 10G uplink rules it out),
+/// so it is the only filter before the admin and cluster ports. Open to everyone: the S3 port(s),
+/// the iroh UDP port; the cluster port only from the block's peers (a set s3d keeps current from
+/// Turso); the admin port from `admin_from`; replies to the node's own connections, DHCP and
+/// ICMP. A failure to apply is an event, never a stop: the node keeps serving behind mutual TLS
+/// and the admin token. The local stack turns it off (`enabled = false`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Firewall {
-    /// init applies the ruleset at boot (off: no table, nothing filtered).
-    #[serde(default)]
+    /// init applies the ruleset at boot (off: no table, nothing filtered). On when unset.
+    #[serde(default = "default_firewall_enabled")]
     pub enabled: bool,
     /// Where the admin port is open from (IPv4 CIDRs); empty: from anywhere (the admin token
     /// guards it, as on a server without any firewall).
@@ -159,6 +160,20 @@ pub struct Firewall {
     /// poll names them.
     #[serde(default)]
     pub peers: Vec<String>,
+}
+
+fn default_firewall_enabled() -> bool {
+    true
+}
+
+impl Default for Firewall {
+    fn default() -> Self {
+        Firewall {
+            enabled: default_firewall_enabled(),
+            admin_from: Vec::new(),
+            peers: Vec::new(),
+        }
+    }
 }
 
 /// The vSwitch MTU Hetzner documents for a VLAN between dedicated servers.
@@ -207,6 +222,10 @@ pub struct Tls {
     /// (Let's Encrypt's staging root; a test CA).
     #[serde(default)]
     pub extra_roots: Vec<String>,
+    /// The roots (PEM) the control plane's certificate must chain to, replacing the compiled-in
+    /// Amazon roots: a self-hosted libSQL under the operator's own CA. Empty: Amazon's.
+    #[serde(default)]
+    pub control_roots: Vec<String>,
 }
 
 /// The node's iroh endpoint. Nothing set: n0's defaults (their public relays, and the node's address
@@ -218,6 +237,10 @@ pub struct Iroh {
     /// n0's, none otherwise.
     #[serde(default)]
     pub relays: Vec<String>,
+    /// The roots (PEM) the relays' and the DNS servers' TLS certificates must chain to, replacing
+    /// the compiled-in Let's Encrypt roots (a block's own relay under its own CA). Empty: those.
+    #[serde(default)]
+    pub relay_roots: Vec<String>,
     /// `n0` (the default) or `none`: no publishing to or resolving from n0's DNS.
     #[serde(default)]
     pub address_lookup: Option<String>,
@@ -429,6 +452,7 @@ mod tests {
                 relays: vec!["http://10.0.2.2:3340".into()],
                 address_lookup: Some("none".into()),
                 port: Some(0),
+                relay_roots: vec![],
             },
             tls: Tls::default(),
             firewall: Firewall::default(),
@@ -482,6 +506,7 @@ mod tests {
                 plain_port: Some(9000),
                 plain_after_cert: false,
                 extra_roots: vec![],
+                control_roots: vec![],
             },
             firewall: Firewall::default(),
             vswitch: None,
@@ -517,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_toml_from_before_has_no_firewall_and_no_vswitch_and_both_sections_round_trip() {
+    fn a_node_toml_without_a_firewall_section_has_it_on_and_both_sections_round_trip() {
         let mut n = NodeToml {
             node_id: 3,
             seed: Seed::generate(),
@@ -549,9 +574,10 @@ mod tests {
         let old = text.split("[firewall]").next().unwrap();
         let back = NodeToml::parse(old).unwrap();
         assert!(
-            !back.firewall.enabled,
-            "a node.toml from before: the firewall is off"
+            back.firewall.enabled,
+            "no [firewall] section: the firewall is on (the safe default; the local stack turns it off)"
         );
+        assert!(Firewall::default().enabled);
         assert_eq!(back.vswitch, None, "and no vSwitch");
         n.firewall = Firewall {
             enabled: true,
