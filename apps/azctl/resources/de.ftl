@@ -1910,7 +1910,6 @@ azctl-keys-repo-set-up = Einrichten
 azctl-notice-repo-empty = Erst das Repository eingeben.
 
 ## Die Stufenleiter (Kapazität / Wachstum)
-azctl-capacity-growth = Wachstum
 azctl-capacity-stage = Stufe
 azctl-capacity-stage-tip = Die Stufenleiter: eine signierte Karte mit einer neuen Regel je Schritt, die Server verschieben Shards im Hintergrund. Stufe 0 ist ein Server mit 12 Platten (die Platte ist die Ausfalleinheit, zwei dürfen sterben); 0+ füllt seine freien Schächte; 1 sind drei Server in einem Rechenzentrum; 1' drei Rechenzentren; dann zwei und drei Server je Rechenzentrum. Zwei Server werden übersprungen: 4+2 mit zwei Shards je Server braucht drei.
 azctl-capacity-stage-no-map = Noch keine veröffentlichte Karte.

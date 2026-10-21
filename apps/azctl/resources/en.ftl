@@ -1912,7 +1912,6 @@ azctl-keys-repo-set-up = Set up
 azctl-notice-repo-empty = Type the repository first.
 
 ## The stage ladder (Capacity / Growth)
-azctl-capacity-growth = Growth
 azctl-capacity-stage = Stage
 azctl-capacity-stage-tip = The stage ladder: one signed map with a new rule per step, the servers moving shards in the background. Stage 0 is one server with 12 disks (the disk is the failure domain, any two may die); 0+ fills its free bays; 1 is three servers in one datacenter; 1' three datacenters; then two and three servers per datacenter. Two servers are skipped: 4+2 with two shards per server needs three.
 azctl-capacity-stage-no-map = No published map yet.

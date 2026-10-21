@@ -2052,16 +2052,25 @@ pub fn plain_message(message: &str) -> String {
     let Some(first) = message.find('`') else {
         return message.to_string();
     };
-    let mut before = message[..first]
-        .trim_end()
-        .trim_end_matches([':', ',', ';', '('])
-        .trim_end();
-    for lead in ["run", "use", "try", "with", "see", "or"] {
-        if let Some(stem) = before.strip_suffix(lead) {
-            if stem.ends_with(' ') {
-                before = stem.trim_end();
+    // the words before the command, less the punctuation and the lead word ("run", "or") that
+    // introduced it, as often as they stack ("missing (run `x`)")
+    let mut before = message[..first].trim_end();
+    loop {
+        let trimmed = before
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | ';' | '(' | '-'));
+        let mut next = trimmed;
+        for lead in ["run", "use", "try", "with", "see", "or"] {
+            if let Some(stem) = trimmed.strip_suffix(lead) {
+                if stem.is_empty() || stem.ends_with(' ') {
+                    next = stem.trim_end();
+                    break;
+                }
             }
         }
+        if next == before {
+            break;
+        }
+        before = next;
     }
     if before.chars().any(char::is_alphanumeric) {
         before.to_string()
