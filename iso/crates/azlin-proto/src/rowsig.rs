@@ -1113,11 +1113,14 @@ pub struct FamilyRow {
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub revoked_at: Option<i64>,
+    /// Whether the current token was presented since the rotation that made it. Until it is,
+    /// the token rotated from last may ask for a refresh again: its answer was lost.
+    pub current_used: bool,
 }
 
 /// What a `drive_tokens` row's MAC covers.
 pub fn family_msg(f: &FamilyRow) -> Vec<u8> {
-    Msg::new("drive_tokens")
+    let msg = Msg::new("drive_tokens")
         .text(&f.family)
         .text(&f.drive)
         .text(&f.member)
@@ -1126,8 +1129,33 @@ pub fn family_msg(f: &FamilyRow) -> Vec<u8> {
         .text(&f.used_hashes)
         .int(f.created_at)
         .opt_int(f.last_used_at)
-        .opt_int(f.revoked_at)
-        .bytes()
+        .opt_int(f.revoked_at);
+    // An unused current token is part of the MAC, so a writer cannot open the lost-answer grace;
+    // a used one adds nothing, so the rows from before the flag keep their MACs.
+    if f.current_used {
+        msg.bytes()
+    } else {
+        msg.text("current_unused").bytes()
+    }
+}
+
+/// A `drive_tokens` row whose MAC a held master verified: what a rotation or a first use may
+/// change, and only while the row is still what was seen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedFamily(FamilyRow);
+
+impl VerifiedFamily {
+    /// `row` when `mac` is its MAC under one of `masters`.
+    #[must_use]
+    pub fn check(masters: &[MasterKey], row: FamilyRow, mac: Option<&str>) -> Option<Self> {
+        mac_ok(masters, &family_msg(&row), mac).then_some(VerifiedFamily(row))
+    }
+
+    /// The row as it was verified.
+    #[must_use]
+    pub fn row(&self) -> &FamilyRow {
+        &self.0
+    }
 }
 
 /// What a drive's `recovery_mac` covers: the drive and its recovery key (none: none registered).
@@ -1206,6 +1234,8 @@ pub fn row_family(r: &Row<'_>) -> FamilyRow {
         created_at: r.i64("created_at"),
         last_used_at: r.opt_i64("last_used_at"),
         revoked_at: r.opt_i64("revoked_at"),
+        // a row from before the flag counts as used: no grace for it
+        current_used: r.opt_i64("current_used").is_none_or(|v| v != 0),
     }
 }
 
@@ -1213,7 +1243,7 @@ pub fn row_family(r: &Row<'_>) -> FamilyRow {
 pub fn family_insert(master: &MasterKey, f: &FamilyRow) -> Stmt {
     let mac = row_mac(master, &family_msg(f));
     Stmt::new(
-        "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at, revoked_at, mac) values(?,?,?,?,?,?,?,?,?,?)",
+        "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at, revoked_at, mac, current_used) values(?,?,?,?,?,?,?,?,?,?,?)",
         args![
             f.family.as_str(),
             f.drive.as_str(),
@@ -1224,27 +1254,52 @@ pub fn family_insert(master: &MasterKey, f: &FamilyRow) -> Stmt {
             f.created_at,
             f.last_used_at,
             f.revoked_at,
-            mac
+            mac,
+            i64::from(f.current_used)
         ],
     )
 }
 
-/// A family's token rotated: `new` (the same family, member and drive) replaces what the family
-/// holds, MAC'd by `master`. Applies to nothing when the family was revoked or handed to another
-/// member meanwhile (zero rows: the caller answers "try again").
-pub fn family_rotate(master: &MasterKey, new: &FamilyRow) -> Stmt {
+/// A family's token rotated: `new` (the same family, member and drive) replaces `seen`, MAC'd by
+/// `master`. A compare-and-swap: it applies to nothing when the family rotated, was revoked or
+/// handed to another member since it was seen (zero rows: the caller answers "try again"), so two
+/// refreshes of one token never both get a token.
+pub fn family_rotate(master: &MasterKey, seen: &VerifiedFamily, new: &FamilyRow) -> Stmt {
     let mac = row_mac(master, &family_msg(new));
+    let seen = seen.row();
     Stmt::new(
-        "update drive_tokens set current_hash = ?, generation = ?, used_hashes = ?, last_used_at = ?, mac = ? where family = ? and drive = ? and member = ? and revoked_at is null",
+        "update drive_tokens set current_hash = ?, generation = ?, used_hashes = ?, last_used_at = ?, mac = ?, current_used = ? where family = ? and drive = ? and member = ? and current_hash = ? and generation = ? and revoked_at is null",
         args![
             new.current_hash.as_str(),
             new.generation,
             new.used_hashes.as_str(),
             new.last_used_at,
             mac,
-            new.family.as_str(),
-            new.drive.as_str(),
-            new.member.as_str()
+            i64::from(new.current_used),
+            seen.family.as_str(),
+            seen.drive.as_str(),
+            seen.member.as_str(),
+            seen.current_hash.as_str(),
+            seen.generation
+        ],
+    )
+}
+
+/// The first use of the family's current token, MAC'd by `master`: from then on the token
+/// rotated from last is a reuse. Applies only to the row as it was seen.
+pub fn family_mark_used(master: &MasterKey, seen: &VerifiedFamily) -> Stmt {
+    let used = FamilyRow {
+        current_used: true,
+        ..seen.row().clone()
+    };
+    let mac = row_mac(master, &family_msg(&used));
+    Stmt::new(
+        "update drive_tokens set current_used = 1, mac = ? where family = ? and current_hash = ? and generation = ? and current_used = 0 and revoked_at is null",
+        args![
+            mac,
+            used.family.as_str(),
+            used.current_hash.as_str(),
+            used.generation
         ],
     )
 }

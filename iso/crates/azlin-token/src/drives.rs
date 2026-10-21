@@ -8,13 +8,16 @@ use azlin_proto::control::{
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{HttpPost, Stmt, Value};
 use azlin_proto::master::{AccessKeyFields, MasterKey};
-use azlin_proto::rowsig::FamilyRow;
+use azlin_proto::rowsig::{FamilyRow, VerifiedFamily};
 use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
 
 use crate::{db_err, pool, recovery, tiers, token_hash, ApiResult, Request, Response, Service};
 
+/// A family unused this long opens nothing - unless its drive is paid or in its read-only grace.
 pub const FAMILY_IDLE_SECS: i64 = 90 * 86_400;
+/// How long an unpaid drive keeps writing after its period's end; then it is read-only.
+pub const READ_ONLY_GRACE_SECS: i64 = 14 * 86_400;
 /// How many unrevoked token families (devices) a drive may have (RCONTROL17 RC18).
 pub const DEVICES_MAX: i64 = 64;
 pub const LOCKDOWN_PENDING_SECS: i64 = 48 * 3600;
@@ -226,6 +229,7 @@ pub async fn new_family<H: HttpPost>(
         created_at: day,
         last_used_at: Some(day),
         revoked_at: None,
+        current_used: false,
     };
     svc.db
         .execute_many(&[
@@ -244,7 +248,8 @@ pub async fn authenticate<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> Result<(String, String), Response> {
-    authenticate_as(svc, drive, req, now, false).await
+    let caller = authenticate_as(svc, drive, req, now, Use::Grant).await?;
+    Ok((caller.family, caller.member))
 }
 
 /// [`authenticate`] for the calls that only read or add (the drive's info, a restore's status,
@@ -258,7 +263,38 @@ pub async fn authenticate_read<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> Result<(String, String), Response> {
-    authenticate_as(svc, drive, req, now, true).await
+    let caller = authenticate_as(svc, drive, req, now, Use::Read).await?;
+    Ok((caller.family, caller.member))
+}
+
+/// What a call does with the token it presents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Use {
+    /// Spends it for the next one.
+    Refresh,
+    /// Grants something with it (members, keys, lockdowns, restores).
+    Grant,
+    /// Reads or adds: the token rotated from last counts too.
+    Read,
+}
+
+/// Which of the family's tokens a caller presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presented {
+    Current,
+    /// The token rotated from last while the current one was never presented: the answer of
+    /// that rotation was lost, the caller still holds this one.
+    LostAnswer,
+    /// The token rotated from last after the current one was used: a read racing a refresh.
+    Previous,
+}
+
+/// A caller whose drive token checked out, and the family row as it was then.
+pub(crate) struct Caller {
+    pub family: String,
+    pub member: String,
+    seen: VerifiedFamily,
+    presented: Presented,
 }
 
 async fn authenticate_as<H: HttpPost>(
@@ -266,8 +302,8 @@ async fn authenticate_as<H: HttpPost>(
     drive: &str,
     req: &Request,
     now: i64,
-    previous_ok: bool,
-) -> Result<(String, String), Response> {
+    usage: Use,
+) -> Result<Caller, Response> {
     let token = req
         .bearer()
         .ok_or_else(|| Response::error(401, "unauthorized", "a drive token is required"))?;
@@ -293,7 +329,7 @@ async fn authenticate_as<H: HttpPost>(
             "this device was removed from the drive",
         ));
     }
-    if row.i64("last_used_at") + FAMILY_IDLE_SECS < now {
+    if row.i64("last_used_at") + FAMILY_IDLE_SECS < now && !paid_or_in_grace(svc, drive, now).await? {
         return Err(Response::error(
             401,
             "credentials_revoked",
@@ -303,23 +339,42 @@ async fn authenticate_as<H: HttpPost>(
     // only a family a token master MAC'd counts (AZLINSEC17 F25): not one a Turso writer planted,
     // pointed at another drive or member, gave its own token hash or took the revocation off
     let mac = row.opt_str("mac");
-    let msg = rowsig::family_msg(&rowsig::row_family(&row));
     // by a generation that is not retired (RCONTROL17 RC3)
-    if !rowsig::mac_ok(&svc.verifying_masters(now).await?, &msg, mac.as_deref()) {
+    let masters = svc.verifying_masters(now).await?;
+    let Some(seen) = VerifiedFamily::check(&masters, rowsig::row_family(&row), mac.as_deref())
+    else {
         return Err(unverified("token", mac.is_none()));
-    }
+    };
     let h = token_hash(token);
     // constant time, as the claim ticket's (RCONTROL17 RC23)
     let same = |a: &str| azlin_proto::ct_eq(a.as_bytes(), h.as_bytes());
-    if same(&row.str("current_hash")) {
-        return Ok((family.to_string(), row.str("member")));
+    let f = seen.row();
+    let rotated_from_last = f.used_hashes.rsplit(',').next().is_some_and(same);
+    let presented = if same(&f.current_hash) {
+        Some(Presented::Current)
+    } else if rotated_from_last && !f.current_used {
+        Some(Presented::LostAnswer)
+    } else if rotated_from_last && usage == Use::Read {
+        Some(Presented::Previous)
+    } else {
+        None
+    };
+    if let Some(presented) = presented {
+        // the current token's first use closes the lost-answer grace of the one before it (a
+        // refresh rotates it away anyway)
+        if presented == Presented::Current && !f.current_used && usage != Use::Refresh {
+            let master = svc.current_master().await?;
+            let mark = rowsig::family_mark_used(&master, &seen);
+            svc.db.execute(&mark.sql, mark.args).await.map_err(db_err)?;
+        }
+        return Ok(Caller {
+            family: family.to_string(),
+            member: f.member.clone(),
+            seen,
+            presented,
+        });
     }
-    let used = row.str("used_hashes");
-    // the token rotated from last (it is the newest of the used ones)
-    if previous_ok && used.rsplit(',').next().is_some_and(same) {
-        return Ok((family.to_string(), row.str("member")));
-    }
-    if used.split(',').any(same) {
+    if f.used_hashes.split(',').any(same) {
         // Reuse of a rotated token: it leaked. Revoke the whole family and cut the nodes off.
         let master = svc.current_master().await?;
         let this = args![family];
@@ -349,30 +404,79 @@ async fn authenticate_as<H: HttpPost>(
     Err(Response::error(401, "unauthorized", "unknown token"))
 }
 
-/// Rotates the family's token: the old hash moves to `used_hashes`.
-pub async fn rotate<H: HttpPost>(
+/// Whether the drive is paid at `now`, or unpaid within its read-only grace: its families do not
+/// run out idle then, so a device opened twice a year still reaches the months it paid for.
+async fn paid_or_in_grace<H: HttpPost>(
     svc: &Service<H>,
-    family: &str,
+    drive: &str,
     now: i64,
-) -> Result<String, Response> {
+) -> Result<bool, Response> {
     let r = svc
         .db
-        .query("select * from drive_tokens where family = ?", args![family])
+        .query("select period_until from drives where id = ?", args![drive])
         .await
         .map_err(db_err)?;
-    let row = r
-        .first()
-        .ok_or_else(|| Response::error(401, "unauthorized", "unknown token"))?;
-    let old = rowsig::row_family(&row);
+    let until = r.first().and_then(|row| row.opt_i64("period_until"));
+    Ok(until.is_some_and(|p| now <= p + READ_ONLY_GRACE_SECS))
+}
+
+/// When a family last used at the day `last_used` stops opening anything, its drive paid until
+/// `period_until` (the idle limit does not run while the drive is paid or in its grace).
+pub fn family_expires_at(last_used: i64, period_until: Option<i64>) -> i64 {
+    let idle = last_used + FAMILY_IDLE_SECS;
+    period_until.map_or(idle, |p| idle.max(p + READ_ONLY_GRACE_SECS))
+}
+
+/// A 503 of a refresh before its rotation names that nothing was spent: the client sends the
+/// same token again.
+fn not_spent(mut r: Response) -> Response {
+    if r.status != 503 {
+        return r;
+    }
+    if let Ok(mut body) = serde_json::from_slice::<J>(&r.body) {
+        body["spent"] = json!(false);
+        r.body = serde_json::to_vec(&body).unwrap_or_default();
+    }
+    r
+}
+
+/// A drive token the rotation made. It exists only here and in the answer, so nothing that can
+/// fail may run between the rotation and [`RotatedToken::into_answer`].
+#[must_use = "the new token exists only in the answer"]
+pub(crate) struct RotatedToken(String);
+
+impl RotatedToken {
+    /// The answer `body` (a credentials bundle) with the new token.
+    pub(crate) fn into_answer(self, mut body: J) -> Response {
+        body["drive_token"] = json!(self.0);
+        Response::json(200, body)
+    }
+}
+
+/// Rotates the caller's family: the old hash moves to `used_hashes`. After a lost answer the
+/// lost token is spent instead and the caller's stays the one rotated from last, so it may ask
+/// again until the new one is used. A compare-and-swap on the row the caller's check saw.
+async fn rotate<H: HttpPost>(
+    svc: &Service<H>,
+    caller: &Caller,
+    now: i64,
+) -> Result<RotatedToken, Response> {
+    let old = caller.seen.row();
     let gen = old.generation + 1;
-    let token = new_token(family, gen);
+    let token = new_token(&old.family, gen);
     let mut used: Vec<String> = old
         .used_hashes
         .split(',')
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect();
-    used.push(old.current_hash.clone());
+    if caller.presented == Presented::LostAnswer {
+        let held = used.pop();
+        used.push(old.current_hash.clone());
+        used.extend(held);
+    } else {
+        used.push(old.current_hash.clone());
+    }
     while used.len() > USED_HASHES_KEPT {
         used.remove(0);
     }
@@ -383,25 +487,27 @@ pub async fn rotate<H: HttpPost>(
         generation: gen,
         used_hashes: used.join(","),
         last_used_at: Some(day),
-        ..old
+        current_used: false,
+        ..old.clone()
     };
-    // MAC'd again (AZLINSEC17 F25); nothing changes when the family was revoked or handed over
-    // since `authenticate`
-    let master = svc.current_master().await?;
-    let update = rowsig::family_rotate(&master, &new);
+    // MAC'd again (AZLINSEC17 F25)
+    let master = svc.current_master().await.map_err(not_spent)?;
+    let update = rowsig::family_rotate(&master, &caller.seen, &new);
+    // an error here may come after the write landed: the answer says nothing about the token,
+    // and the same token asks again (a lost answer)
     let changed = svc
         .db
         .execute(&update.sql, update.args)
         .await
         .map_err(db_err)?;
     if changed == 0 {
-        return Err(Response::error(
+        return Err(not_spent(Response::error(
             503,
             "try_again",
             "the token changed meanwhile; try again",
-        ));
+        )));
     }
-    Ok(token)
+    Ok(RotatedToken(token))
 }
 
 /// A token family or recovery key whose MAC does not verify (AZLINSEC17 F25). With a MAC: a
@@ -818,16 +924,31 @@ pub async fn create_dev<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) 
 }
 
 /// `POST /v1/drives/{id}/credentials`: rotate the token, issue 12 h credentials, return the node list.
+/// Everything that can fail runs before the rotation, and a refusal before it says
+/// `"spent": false`: the device keeps its token.
 pub async fn refresh<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
     req: &Request,
     now: i64,
 ) -> ApiResult {
+    let (caller, answer) = refresh_checks(svc, id, req, now).await.map_err(not_spent)?;
+    let token = rotate(svc, &caller, now).await?;
+    Ok(token.into_answer(answer))
+}
+
+/// The refresh up to its rotation: the checks, every write that may fail, and the whole answer
+/// but its token.
+async fn refresh_checks<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> Result<(Caller, J), Response> {
     let mut drive = load_drive(svc, id).await?;
     // the caller first: a request without a token of this drive hands nothing over (RCONTROL17
     // RC16)
-    let (mut family, mut member) = authenticate(svc, id, req, now).await?;
+    let mut caller = authenticate_as(svc, id, req, now, Use::Refresh).await?;
     // a recovery-key lockdown whose 48 h are over hands the drive over first, as the tick would:
     // the pending device gets the drive as soon as it is due. Its credentials are then issued a
     // second after the hand-over's revocation row, which would cut them off otherwise.
@@ -836,18 +957,14 @@ pub async fn refresh<H: HttpPost>(
         finish_lockdown(svc, &drive.id, &drive.bucket, &drive.status, now).await?;
         drive = load_drive(svc, id).await?;
         // the hand-over revoked the other families and made the pending one the owner's
-        (family, member) = authenticate(svc, id, req, now).await?;
+        caller = authenticate_as(svc, id, req, now, Use::Refresh).await?;
         issued_at = now + 1;
     }
-    not_pending(&drive, &member)?;
+    not_pending(&drive, &caller.member)?;
     // a banned drive's grace over: no credentials at all (CONTRACT ban v1)
     if let Some(b) = drive.ban.as_ref().filter(|b| b.locked(now)) {
         return Err(crate::ban::drive_banned(b));
     }
-    // the block the answer names, checked before the token is spent (RCONTROL17 RC5): a refusal
-    // after the rotation would cost the device its token
-    verified_block(svc, drive.block_id, now).await?;
-    let token = rotate(svc, &family, now).await?;
     let mut d = drive.clone();
     // a pool drive's first refresh is its first use (pool.rs): from now on it counts as active
     if d.status == "pool" {
@@ -863,7 +980,7 @@ pub async fn refresh<H: HttpPost>(
     // Unpaid past the grace period: read-only credentials (§4.9).
     if d.status == "active"
         && d.period_until
-            .map(|p| now > p + 14 * 86_400)
+            .map(|p| now > p + READ_ONLY_GRACE_SECS)
             .unwrap_or(false)
     {
         svc.db
@@ -881,10 +998,16 @@ pub async fn refresh<H: HttpPost>(
         .get("name")
         .and_then(|n| n.as_str())
         .unwrap_or("Azlin Storage");
-    Ok(Response::json(
-        200,
-        signup_response(svc, &d, name, &member, &token, issued_at).await?,
-    ))
+    // the whole answer before the token is spent (the block it names checked there, RCONTROL17
+    // RC5); the rotation fills its token in
+    let mut answer = signup_response(svc, &d, name, &caller.member, "", issued_at).await?;
+    let expires = family_expires_at(azlin_proto::time::day_start(now), d.period_until);
+    answer["family_expires_at"] = serde_json::to_value(azlin_contract::Deadline {
+        at: azlin_contract::Rfc3339::from_unix(expires),
+        kind: azlin_contract::DeadlineKind::FamilyIdle,
+    })
+    .unwrap_or(J::Null);
+    Ok((caller, answer))
 }
 
 pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
@@ -1599,6 +1722,7 @@ mod tests {
             created_at: 1_791_000_000,
             last_used_at: Some(1_791_200_000),
             revoked_at: None,
+            current_used: true,
         };
         let mac = rowsig::row_mac(&master, &rowsig::family_msg(&f));
         let family: Row = vec![

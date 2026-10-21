@@ -253,7 +253,8 @@ create table if not exists drive_tokens (      -- refresh-token families (§4.9)
   current_hash text not null, generation integer not null default 0,
   used_hashes text not null default '',                    -- recent previous hashes, reuse means a leak
   created_at integer not null, last_used_at integer, revoked_at integer, revoked_reason text,
-  mac text);                                               -- AZLINSEC17 F25: a token master's MAC of the row
+  mac text,                                                -- AZLINSEC17 F25: a token master's MAC of the row
+  current_used integer not null default 1);                -- 0 until the current token is presented: the one before may refresh again (a lost answer)
 create table if not exists recovery_nonces (   -- AZLINSEC17 F14: a recovery lockdown's nonce counts once; no time (D37)
   drive text not null, nonce_hash text not null, primary key (drive, nonce_hash));
 create table if not exists recovery_keys (     -- §18.7, D51: a drive's recovery keys (the kit, a passkey, ...); any one locks it down
