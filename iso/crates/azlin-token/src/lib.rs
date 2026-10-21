@@ -1114,6 +1114,10 @@ mod recovery_tests;
 mod claim_tests;
 
 #[cfg(test)]
+#[path = "tests/scripted_faults_tests.rs"]
+mod scripted_faults_tests;
+
+#[cfg(test)]
 #[path = "tests/control_tests.rs"]
 mod control_tests;
 
