@@ -463,6 +463,10 @@ pub const FORM_ROW: &str =
     "display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-end; gap: 8px; \
      flex-shrink: 0; padding: 4px 0px;";
 
+/// One item of a [`FORM_ROW`]: a flex box of its own, so a widget's own `align-self` (azul's
+/// Button aligns itself at the start) cannot lift it off the row's baseline.
+pub const FORM_ITEM: &str = "display: flex; flex-shrink: 0; min-width: 0px;";
+
 /// A field: its label over its input.
 pub const FIELD: &str = "display: flex; flex-direction: column; min-width: 0px;";
 

@@ -290,12 +290,12 @@ pub fn field(
         )
 }
 
-/// A row of fields and buttons.
+/// A row of fields and buttons, each on the row's baseline.
 #[must_use]
 pub fn form_row(children: Vec<Dom>) -> Dom {
     let mut row = div(look::FORM_ROW);
     for c in children {
-        row.add_child(c);
+        row.add_child(div(look::FORM_ITEM).with_child(c));
     }
     row
 }

@@ -1856,9 +1856,9 @@ azctl-alerts-set = set
 azctl-alerts-not-set = not set
 azctl-alerts-never-reported = never reported
 azctl-alerts-watcher-ran = The watcher last ran
-azctl-alerts-discord = Discord webhook (this computer)
-azctl-alerts-webhook = Second webhook (this computer)
-azctl-alerts-ping = healthchecks.io ping (this computer)
+azctl-alerts-discord = Discord webhook
+azctl-alerts-webhook = Second webhook
+azctl-alerts-ping = healthchecks.io ping
 azctl-alerts-test = Send a test alert
 azctl-alerts-test-tip = Runs `alerts test` at once: the watcher sends a test through every channel on its next run.
 
