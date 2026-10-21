@@ -651,13 +651,13 @@ def health(app, fake_log, out):
     page(app, "health", "LOADED repair-status", "LOADED health-smart")
     if commands(fake_log, "check"):
         raise Failure("the Health page ran `check` before it was asked")
-    must_show(app, "Is everything OK?", "Placement groups", "16381 of 16384 placement groups",
+    must_show(app, "Is everything OK?", "Placement groups", "16,381 of 16,384 placement groups",
               "Compacting: 42 % - temporarily read via parity", "2 findings, 3 groups rebuilding",
               "Repair & rebalance", "degraded")
     app.click(selector=P + "health-run")
     app.until("check", lambda: commands(fake_log, "check"))
     must_show(app, "Working, with something to watch", "3 placement groups at 5 of 6",
-              "The off-site copy reports nothing", "20 chunks checked on 1 servers")
+              "The off-site copy reports nothing", "20 chunks checked on 1 server")
     app.screenshot(os.path.join(out, "16k-health.png"))
     window = next_plan_window(app, "disk compact",
                               lambda: app.click(selector=P + "health-compact-5"))
@@ -684,8 +684,9 @@ def fake_body(args, logs, out):
     os.makedirs(data_dir, exist_ok=True)
     fake_log = os.path.join(logs, "fake-azctl.log")
     os.chmod(FAKE, 0o755)
+    # English words whatever the system's language: the checks read them
     app = e2e.App(TAG, binary, ["--azctl", FAKE, "--data-dir", data_dir, "--size", "1320x900",
-                                "--mode", "light"],
+                                "--mode", "light", "--language", "en"],
                   args.debug_port, logs, args.timeout,
                   extra_env={"AZCTL_FAKE_LOG": fake_log, "AZCTL_FAKE_SLOW": "60"})
     try:
@@ -1063,7 +1064,7 @@ def real_body(args, logs, out):
     data_dir = os.path.join(logs, "data")
     os.makedirs(data_dir, exist_ok=True)
     app = e2e.App(TAG, binary, ["--azctl", azctl, "--env", "dev", "--data-dir", data_dir,
-                                "--size", "1320x900", "--mode", "light"],
+                                "--size", "1320x900", "--mode", "light", "--language", "en"],
                   args.debug_port, logs, args.timeout)
     try:
         app.until("AZCTL_READY", lambda: app.last("AZCTL_READY") == azctl)

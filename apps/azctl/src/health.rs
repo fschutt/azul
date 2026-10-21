@@ -24,8 +24,10 @@ use crate::actions::{ActionKind, ActionRequest};
 use crate::model::{Body, DiskHealth as SmartRow};
 use crate::pages::{Fetch, Filters};
 use crate::servers::{check_rows, CheckRow};
+use crate::l10n::{count, t, t_args, tr, Arg};
 use crate::ui::{
-    badge, button, card_with, facts, hrow, meter, primary, quiet, table, text, vcol, Row, Tone,
+    badge, button, card_help, facts, hrow, meter, primary, quiet, table, text, tip, unable, vcol,
+    Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{ids, Act, AzCtl};
@@ -317,26 +319,27 @@ pub fn suspicion(d: &DiskLine, smart: Option<&SmartRow>) -> u32 {
 #[must_use]
 pub fn compacting_words(c: &CompactBody) -> String {
     if c.status.starts_with("running") || c.status.starts_with("aborting") {
-        format!(
-            "Compacting: {} % - temporarily read via parity",
-            c.permille / 10
+        t_args(
+            "azctl-health-compacting",
+            &[("percent", Arg::from(u64::from(c.permille / 10)))],
         )
     } else {
-        format!("Last compaction: {}", c.status)
+        t_args("azctl-health-last-compaction", &[("status", Arg::from(&c.status))])
     }
 }
 
+/// How long ago `at` was, coarsely: days, hours or minutes.
 fn ago(now: i64, at: Option<i64>) -> String {
     match at {
-        None => "never".into(),
+        None => t("azctl-word-never"),
         Some(t) => {
             let d = now.saturating_sub(t).max(0);
             if d >= 2 * 86_400 {
-                format!("{} days ago", d / 86_400)
+                t_args("azctl-health-days-ago", &[("n", Arg::from(d / 86_400))])
             } else if d >= 2 * 3600 {
-                format!("{} h ago", d / 3600)
+                t_args("azctl-health-hours-ago", &[("n", Arg::from(d / 3600))])
             } else {
-                format!("{} min ago", d / 60)
+                t_args("azctl-health-minutes-ago", &[("n", Arg::from(d / 60))])
             }
         }
     }
@@ -344,9 +347,9 @@ fn ago(now: i64, at: Option<i64>) -> String {
 
 fn mb(bytes: u64) -> String {
     if bytes >= 10_000_000_000 {
-        format!("{} GB", bytes / 1_000_000_000)
+        format!("{} GB", count(bytes / 1_000_000_000))
     } else {
-        format!("{} MB", bytes / 1_000_000)
+        format!("{} MB", count(bytes / 1_000_000))
     }
 }
 
@@ -368,50 +371,57 @@ pub mod id {
 
 fn verdict_badge(verdict: &str) -> Dom {
     let (words, tone) = match verdict {
-        "green" => ("Everything is OK", Tone::Ok),
-        "amber" => ("Working, with something to watch", Tone::Warn),
-        "red" => ("Needs you now", Tone::Bad),
-        _ => ("Unknown", Tone::Muted),
+        "green" => ("azctl-health-green", Tone::Ok),
+        "amber" => ("azctl-health-amber", Tone::Warn),
+        "red" => ("azctl-health-red", Tone::Bad),
+        _ => ("azctl-word-unknown", Tone::Muted),
     };
-    badge(words, tone).with_id(ids::id(id::VERDICT))
+    badge(tr(words), tone).with_id(ids::id(id::VERDICT))
 }
 
+/// "Is everything OK?": the button, then the verdict with its rows.
 fn check_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    body.add_child(hrow(
-        "gap: 8px;",
-        vec![primary("Is everything OK?", id::RUN, app, Act::HealthCheck)],
-    ));
     let running = s.fetching(CHECK_KEY);
+    let run = if running {
+        unable("azctl-health-run", "azctl-health-running", id::RUN)
+    } else {
+        tip(primary("azctl-health-run", id::RUN, app, Act::HealthCheck), "azctl-health-run-tip")
+    };
+    body.add_child(hrow("gap: 8px;", vec![run]));
     if running {
-        body.add_child(quiet("Checking: every server reads its sampled chunks' 6 shards, recomputes their parity and hashes, and reports its placement groups. No data leaves the servers."));
+        body.add_child(quiet(tr("azctl-health-checking")));
     }
-    match slot(s, CHECK_KEY, "the check", &mut body).map(|d| &d.body) {
-        Some(Body::Health(b)) => {
-            if let HealthDoc::Check(d) = &**b {
-                body.add_child(verdict_badge(&d.verdict));
-                let chunks: usize = d.nodes.iter().map(|n| n.chunks.len()).sum();
-                body.add_child(quiet(format!(
-                    "{chunks} chunks checked on {} servers, map epoch {}.",
-                    d.nodes.len(),
-                    d.epoch.map(|e| e.to_string()).unwrap_or_else(|| "-".into())
-                )));
-                check_rows(&mut body, &d.rows, id::ROWS, app);
-                for n in &d.nodes {
-                    for e in n.errors.iter().take(3) {
-                        body.add_child(badge(format!("{}: {e}", n.name), Tone::Warn));
-                    }
+    if let Some(Body::Health(b)) = slot(s, CHECK_KEY, "azctl-health-check-slot", &mut body).map(|d| &d.body) {
+        if let HealthDoc::Check(d) = &**b {
+            body.add_child(verdict_badge(&d.verdict));
+            let chunks: usize = d.nodes.iter().map(|n| n.chunks.len()).sum();
+            body.add_child(quiet(t_args(
+                "azctl-health-checked",
+                &[
+                    ("chunks", Arg::from(chunks)),
+                    ("servers", Arg::from(d.nodes.len())),
+                    (
+                        "epoch",
+                        Arg::from(d.epoch.map(|e| e.to_string()).unwrap_or_else(|| "-".into())),
+                    ),
+                ],
+            )));
+            check_rows(&mut body, &d.rows, id::ROWS, app);
+            for n in &d.nodes {
+                for e in n.errors.iter().take(3) {
+                    body.add_child(badge(format!("{}: {e}", n.name), Tone::Warn));
                 }
             }
         }
-        _ if !running => body.add_child(quiet(
-            "One click checks every server: a sample of chunks read and verified where they lie, every placement group's redundancy, the configuration, SMART, the map epochs and the off-site copy.",
-        )),
-        _ => {}
     }
-    col.add_child(card_with("Is everything OK?", Vec::new(), body).with_id(ids::id(id::CHECK)));
+    col.add_child(
+        card_help("azctl-health-check", "azctl-health-check-tip", Vec::new(), body)
+            .with_id(ids::id(id::CHECK)),
+    );
 }
 
+/// The placement groups: how many have all 6 shards, 5, 4, fewer.
 fn groups_card(col: &mut Dom, d: &RepairDoc, now: i64) {
     let mut h = Histogram { pgs: vec![0; 7] };
     let mut at_risk: Option<i64> = None;
@@ -442,23 +452,33 @@ fn groups_card(col: &mut Dom, d: &RepairDoc, now: i64) {
         Tone::Ok
     };
     // the meter's label is only its accessible name: the words are shown above it
-    let label = format!("{} of {} placement groups at 6 of 6", h.at(6), h.total());
+    let label = t_args(
+        "azctl-health-groups-whole",
+        &[
+            ("whole", Arg::from(count(h.at(6)))),
+            ("total", Arg::from(count(h.total()))),
+        ],
+    );
     body.add_child(text(label.clone()));
     body.add_child(meter(whole, &[], tone, &label));
     body.add_child(facts(vec![
-        ("6 of 6", h.at(6).to_string()),
-        ("5 of 6", h.at(5).to_string()),
-        ("4 of 6", h.at(4).to_string()),
-        ("Below 4", h.below(4).to_string()),
-        ("Chunks lost here", lost.to_string()),
+        ("azctl-health-6-of-6", count(h.at(6))),
+        ("azctl-health-5-of-6", count(h.at(5))),
+        ("azctl-health-4-of-6", count(h.at(4))),
+        ("azctl-health-below-4", count(h.below(4))),
+        ("azctl-health-lost", count(lost)),
         (
-            "At 4 of 6 since",
+            "azctl-health-at-risk-since",
             at_risk.map_or_else(|| "-".to_string(), |t| ago(now, Some(t))),
         ),
     ]));
-    col.add_child(card_with("Placement groups", Vec::new(), body).with_id(ids::id(id::GROUPS)));
+    col.add_child(
+        card_help("azctl-health-groups", "azctl-health-groups-tip", Vec::new(), body)
+            .with_id(ids::id(id::GROUPS)),
+    );
 }
 
+/// The disks, the suspect ones first, each with its scrub, its findings, SMART and what to do.
 fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
     let smart: Vec<SmartRow> = match s.doc(SMART_KEY).map(|x| &x.body) {
         Some(Body::Disks(x)) => x.disks.clone(),
@@ -494,17 +514,25 @@ fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
                 Some(x)
                     if x.state != "ok" || x.pending > 0 || x.reallocated > 0 || x.io_errors > 0 =>
                 {
-                    format!(
-                        "{}: {} pending, {} reallocated, {} I/O errors",
-                        x.state, x.pending, x.reallocated, x.io_errors
+                    t_args(
+                        "azctl-health-smart",
+                        &[
+                            ("state", Arg::from(&x.state)),
+                            ("pending", Arg::from(x.pending)),
+                            ("reallocated", Arg::from(x.reallocated)),
+                            ("errors", Arg::from(x.io_errors)),
+                        ],
                     )
                 }
-                Some(_) => "ok".to_string(),
+                Some(_) => t("azctl-word-ok"),
                 None => "-".to_string(),
             };
             let actions = if l.condition == "compacting" {
                 let stem = format!("health-abort-{}", l.disk);
-                button("Abort", &stem, app, Act::CompactAbort(l.disk))
+                tip(
+                    button("azctl-health-abort", &stem, app, Act::CompactAbort(l.disk)),
+                    "azctl-health-abort-tip",
+                )
             } else if l.condition == "in" {
                 let (compact, scrub) = (
                     format!("health-compact-{}", l.disk),
@@ -513,30 +541,42 @@ fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
                 hrow(
                     "gap: 4px;",
                     vec![
-                        button("Compact", &compact, app, Act::PlanDiskCompact(l.disk)),
-                        button("Deep scrub", &scrub, app, Act::ScrubDeep(l.disk)),
+                        tip(
+                            button("azctl-health-compact", &compact, app, Act::PlanDiskCompact(l.disk)),
+                            "azctl-health-compact-tip",
+                        ),
+                        tip(
+                            button("azctl-health-scrub", &scrub, app, Act::ScrubDeep(l.disk)),
+                            "azctl-health-scrub-tip",
+                        ),
                     ],
                 )
             } else {
                 quiet("-")
+            };
+            let scrub = if l.deep_permille > 0 {
+                t_args(
+                    "azctl-health-deep-running",
+                    &[
+                        ("ago", Arg::from(ago(now, l.deep_scrub_at))),
+                        ("percent", Arg::from(u64::from(l.deep_permille / 10))),
+                    ],
+                )
+            } else {
+                t_args("azctl-health-deep", &[("ago", Arg::from(ago(now, l.deep_scrub_at)))])
             };
             Row {
                 label: format!("{node} {} {}", l.label, l.condition),
                 cells: vec![
                     text(format!("{node}/{} (disk {})", l.label, l.disk)),
                     vcol("min-width: 0px;", state),
-                    text(format!(
-                        "deep {}{}",
-                        ago(now, l.deep_scrub_at),
-                        if l.deep_permille > 0 {
-                            format!(", running {} %", l.deep_permille / 10)
-                        } else {
-                            String::new()
-                        }
-                    )),
-                    text(format!(
-                        "{} findings, {} groups rebuilding",
-                        l.findings, l.rebuilding_pgs
+                    text(scrub),
+                    text(t_args(
+                        "azctl-health-findings",
+                        &[
+                            ("findings", Arg::from(l.findings)),
+                            ("rebuilding", Arg::from(l.rebuilding_pgs)),
+                        ],
                     )),
                     text(smart_words),
                     actions,
@@ -546,38 +586,45 @@ fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
             }
         })
         .collect();
+    let head = vec![badge(
+        t_args(
+            "azctl-health-fine",
+            &[("fine", Arg::from(fine)), ("total", Arg::from(lines.len()))],
+        ),
+        if fine == lines.len() { Tone::Ok } else { Tone::Warn },
+    )];
     let mut body = vcol("min-width: 0px;", Vec::new());
-    body.add_child(quiet(format!(
-        "The suspect disks first; {fine} of {} disks are fine.",
-        lines.len()
-    )));
     body.add_child(table(
         id::DISKS,
         &[
-            ("Disk", 18.0),
-            ("State", 22.0),
-            ("Scrub", 14.0),
-            ("Findings", 16.0),
-            ("SMART", 16.0),
+            ("azctl-health-col-disk", 18.0),
+            ("azctl-health-col-state", 22.0),
+            ("azctl-health-col-scrub", 14.0),
+            ("azctl-health-col-findings", 16.0),
+            ("azctl-health-col-smart", 16.0),
             ("", 14.0),
         ],
         rows,
         app,
     ));
-    col.add_child(card_with("Disks", Vec::new(), body).with_id(ids::id(id::DISKS)));
+    col.add_child(
+        card_help("azctl-health-disks", "azctl-health-disks-tip", head, body)
+            .with_id(ids::id(id::DISKS)),
+    );
 }
 
+/// Repair and rebalance: the backlog by priority, the bytes left, the rate, the time to go.
 fn repair_card(col: &mut Dom, d: &RepairDoc, app: &RefAny) {
     let head = vec![if d.settled {
-        badge("settled", Tone::Ok)
+        badge(tr("azctl-health-settled"), Tone::Ok)
     } else if !d.paused.is_empty() {
-        badge("paused", Tone::Warn)
+        badge(tr("azctl-health-paused"), Tone::Warn)
     } else {
-        badge("working", Tone::Warn)
+        badge(tr("azctl-health-working"), Tone::Warn)
     }];
     let mut body = vcol("min-width: 0px;", Vec::new());
     let eta = d.eta_secs.map_or_else(
-        || "unknown".to_string(),
+        || t("azctl-word-unknown"),
         |s| {
             if s >= 3600 {
                 format!("{} h {} min", s / 3600, s / 60 % 60)
@@ -587,11 +634,11 @@ fn repair_card(col: &mut Dom, d: &RepairDoc, app: &RefAny) {
         },
     );
     body.add_child(facts(vec![
-        ("To copy or rebuild", mb(d.bytes_left)),
-        ("Rate", format!("{}/s", mb(d.rate))),
-        ("Done in", eta),
+        ("azctl-health-to-copy", mb(d.bytes_left)),
+        ("azctl-health-rate", format!("{}/s", mb(d.rate))),
+        ("azctl-health-done-in", eta),
         (
-            "Paused on",
+            "azctl-health-paused-on",
             if d.paused.is_empty() {
                 "-".to_string()
             } else {
@@ -603,34 +650,49 @@ fn repair_card(col: &mut Dom, d: &RepairDoc, app: &RefAny) {
         .iter()
         .filter_map(|p| d.backlog.get(*p).map(|n| (*p, *n)))
         .filter(|(_, n)| *n > 0)
-        .map(|(p, n)| Row::texts(vec![p.to_string(), format!("{n} groups")]))
+        .map(|(p, n)| {
+            Row::texts(vec![
+                p.to_string(),
+                t_args("azctl-health-groups-waiting", &[("n", Arg::from(count(n)))]),
+            ])
+        })
         .collect();
     body.add_child(table(
         "health-backlog",
-        &[("Priority", 50.0), ("Waiting", 50.0)],
+        &[("azctl-health-col-priority", 50.0), ("azctl-health-col-waiting", 50.0)],
         rows,
         app,
     ));
-    body.add_child(quiet("Home and backfill are the rebalancing after a map change: substitutes' shards going home and positions that moved."));
     for n in d.nodes.iter().filter(|n| n.error.is_some()) {
         body.add_child(badge(
-            format!(
-                "{}: no answer ({})",
-                n.name,
-                n.error.clone().unwrap_or_default()
+            t_args(
+                "azctl-health-no-answer",
+                &[
+                    ("node", Arg::from(&n.name)),
+                    ("error", Arg::from(n.error.clone().unwrap_or_default())),
+                ],
             ),
             Tone::Bad,
         ));
     }
     body.add_child(hrow(
-        "gap: 8px;",
+        "gap: 8px; padding-top: 6px;",
         vec![
-            button("Repair now", id::REPAIR_NOW, app, Act::RepairNow),
-            button("Pause 4 h", id::PAUSE, app, Act::RepairPause),
-            button("Resume", id::RESUME, app, Act::RepairResume),
+            tip(
+                button("azctl-health-repair-now", id::REPAIR_NOW, app, Act::RepairNow),
+                "azctl-health-repair-now-tip",
+            ),
+            tip(
+                button("azctl-health-pause", id::PAUSE, app, Act::RepairPause),
+                "azctl-health-pause-tip",
+            ),
+            button("azctl-health-resume", id::RESUME, app, Act::RepairResume),
         ],
     ));
-    col.add_child(card_with("Repair & rebalance", head, body).with_id(ids::id(id::REPAIR)));
+    col.add_child(
+        card_help("azctl-health-repair", "azctl-health-repair-tip", head, body)
+            .with_id(ids::id(id::REPAIR)),
+    );
 }
 
 /// The Health page.
@@ -638,7 +700,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     check_card(&mut col, s, app);
     let now = crate::format::now();
-    match slot(s, REPAIR_KEY, "the repair status", &mut col).map(|d| &d.body) {
+    match slot(s, REPAIR_KEY, "azctl-health-repair-slot", &mut col).map(|d| &d.body) {
         Some(Body::Health(b)) => {
             if let HealthDoc::Repair(d) = &**b {
                 groups_card(&mut col, d, now);
@@ -646,7 +708,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
                 repair_card(&mut col, d, app);
             }
         }
-        _ => col.add_child(pending(s, REPAIR_KEY, "the repair status")),
+        _ => col.add_child(pending(s, REPAIR_KEY, "azctl-health-repair-slot")),
     }
     col
 }
