@@ -700,7 +700,7 @@ fn permille_text(p: u32) -> String {
 }
 
 /// The map as a tree: each datacenter, its servers with their disks by state.
-fn tree_card(col: &mut Dom, s: &AzCtl, d: &MapDoc, life: Option<&LifeDoc>, app: &RefAny) {
+fn tree_card(col: &mut Dom, d: &MapDoc, life: Option<&LifeDoc>, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let shown = d.draft.as_ref().map(|x| &x.map).or(d.published.as_ref());
     let head = vec![badge(
@@ -1460,7 +1460,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
             match slot(s, MAP_KEY, "azctl-servers-map-slot", &mut col).map(|d| &d.body) {
                 Some(Body::Servers(b)) => {
                     if let ServersBody::Map(d) = &**b {
-                        tree_card(&mut col, s, d, life_doc(s), app);
+                        tree_card(&mut col, d, life_doc(s), app);
                     }
                 }
                 _ => col.add_child(pending(s, MAP_KEY, "azctl-servers-map-slot")),
