@@ -329,6 +329,34 @@ A shard state is `ok`, `missing`, `corrupt`, `mismatch` or `unreachable`; a disk
 `failed`, `missing` or `compacting`; a backlog key `lost`, `critical`, `degraded`, `home`,
 `backfill`, `balance` or `scrub`.
 
+### `build check-inputs --all`
+
+Whether the image's pinned inputs are current: the newest release of the pinned kernel series on
+kernel.org (`releases.json`), whether that series is end of life, the kernel CVE announcements
+that name a file our configs compile (`out/<target>.files.txt`), and the other pins (Rust,
+Limine, Zig, sqld, the Debian build image). It reads kernel.org, the kernel CNA's feed,
+static.rust-lang.org, GitHub's release API, ziglang.org and Docker Hub, nothing of ours. The exit
+code is 3 when something is to do (the kernel behind or end of life, a CVE hit, an input behind),
+0 otherwise; the document is the same either way.
+
+```json
+{"contract":1,"command":"build check-inputs","env":null,"at":1792600000,
+ "kernel_pinned":"7.2.12","kernel_latest":"7.2.12","kernel_sha256":null,
+ "kernel_series_eol":false,"kernel_update":false,
+ "cve_hits":[{"id":"CVE-2026-12345","title":"net: ...","files":["net/ipv4/tcp.c"]}],
+ "inputs":[{"name":"rust","pinned":"1.99.1","latest":"1.99.1","current":true},
+   {"name":"limine","pinned":"12.9.4","latest":"12.9.4","current":true},
+   {"name":"zig","pinned":"0.17.0","latest":"0.17.0","current":true},
+   {"name":"sqld","pinned":"0.24.32","latest":"0.24.32","current":true},
+   {"name":"debian","pinned":"trixie-20261020-slim","latest":"trixie-20261020-slim","current":true}],
+ "notes":[]}
+```
+
+`kernel_latest` is null when kernel.org did not answer (then `notes` says so); `kernel_sha256` is
+the tarball's hash from kernel.org's signed sums, only when `kernel_update` is true. An input
+whose source did not answer has `latest` null and counts as current. `notes` are sentences for
+the operator (a source that failed, "series 7.2 is end of life: ... move to the next series").
+
 ### `repair status [--cluster eu1]` (also `repair` without a block)
 
 ```json
