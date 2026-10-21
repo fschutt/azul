@@ -28,16 +28,19 @@ pub const RELEASE_PUBKEYS: Option<&str> = option_env!("AZLIN_RELEASE_PUBKEY");
 /// Phase 0's throwaway dev key pair (public half); the private half is generated into the dev state by
 /// `release sign <tag> --dev` and never committed.
 pub fn trusted_pubkeys() -> Vec<String> {
-    let dev = dev_key()
-        .ok()
+    // a release build neither trusts nor makes the dev key
+    let dev_build = cfg!(feature = "dev");
+    let dev = dev_build
+        .then(|| dev_key().ok())
+        .flatten()
         .map(|k| azlin_proto::b64(k.verifying_key().as_bytes()));
-    trusted_keys_from(RELEASE_PUBKEYS, dev, cfg!(feature = "dev"))
+    trusted_keys_from(RELEASE_PUBKEYS, dev, dev_build)
 }
 
-/// The release keys of `compiled` (`AZLIN_RELEASE_PUBKEY`, comma-separated) and the local
-/// `dev` key.
+/// The release keys of `compiled` (`AZLIN_RELEASE_PUBKEY`, comma-separated), and in a dev build
+/// the local `dev` key: only there may a key from the state directory sign a release azctl
+/// verifies and publishes.
 pub fn trusted_keys_from(compiled: Option<&str>, dev: Option<String>, dev_build: bool) -> Vec<String> {
-    let _ = dev_build;
     let mut v: Vec<String> = compiled
         .map(|s| {
             s.split(',')
@@ -46,7 +49,9 @@ pub fn trusted_keys_from(compiled: Option<&str>, dev: Option<String>, dev_build:
                 .collect()
         })
         .unwrap_or_default();
-    v.extend(dev);
+    if dev_build {
+        v.extend(dev);
+    }
     v
 }
 
