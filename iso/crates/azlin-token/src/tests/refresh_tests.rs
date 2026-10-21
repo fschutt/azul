@@ -170,7 +170,8 @@ fn a_refresh_whose_answer_was_lost_is_answered_again_from_the_same_token() {
     // whoever presents the lost token had an answer the device never got: a leak
     let (r, _, seen) = refresh_once(&again, &lost);
     assert_eq!(r.status, 401, "{}", body_of(&r));
-    assert_eq!(body_of(&r)["error"], "token_reuse");
+    let said: azlin_contract::RefreshRefusal = serde_json::from_value(body_of(&r)).unwrap();
+    assert_eq!(said, azlin_contract::RefreshRefusal::TokenReuse);
     assert!(revoked(&seen));
 }
 
@@ -262,6 +263,8 @@ fn a_failure_before_the_rotation_spends_nothing_and_says_so() {
     let body = body_of(&r);
     assert_eq!(r.status, 503, "{body}");
     assert_eq!(body["spent"], json!(false), "{body}");
+    let said: azlin_contract::RefreshRefusal = serde_json::from_value(body.clone()).unwrap();
+    assert!(said.spent_nothing(), "the contract reads it as not spent: {said:?}");
     let rotated = probe
         .seen()
         .iter()
@@ -283,6 +286,8 @@ fn a_rotation_whose_answer_the_database_lost_is_retried_with_the_same_token() {
     let body = body_of(&r);
     assert_eq!(r.status, 503, "{body}");
     assert_ne!(body["spent"], json!(false), "it may have been spent: {body}");
+    let said: azlin_contract::RefreshRefusal = serde_json::from_value(body.clone()).unwrap();
+    assert!(!said.spent_nothing(), "{said:?}");
     // it was: the device's next refresh with the same token is answered
     let after = rotated(&probe.sent(), &f);
     let (r, _, seen) = refresh_once(&after, HELD);
