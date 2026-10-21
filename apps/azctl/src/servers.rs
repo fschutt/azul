@@ -1096,7 +1096,7 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             body.add_child(form_row(vec![
                 f("azctl-servers-terms", Field::CostTerms, "cost-terms", "monthly, 1 month notice"),
                 f("azctl-servers-depreciation", Field::CostDepreciation, "cost-depreciation", "none"),
-                f("azctl-servers-life", Field::CostLife, "cost-life", "36"),
+                f("azctl-servers-useful-life", Field::CostLife, "cost-life", "36"),
             ]));
             body.add_child(form_row(vec![f(
                 "azctl-servers-vat",

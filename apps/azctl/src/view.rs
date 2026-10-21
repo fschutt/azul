@@ -3071,7 +3071,7 @@ fn authority(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             "",
             vec![
                 form_row(vec![
-                    field("azctl-customers-authority", Field::AuthAuthority, s, app, ids::AUTH_AUTHORITY, "LKA Berlin", 200.0),
+                    field("azctl-customers-authority-field", Field::AuthAuthority, s, app, ids::AUTH_AUTHORITY, "LKA Berlin", 200.0),
                     field("azctl-customers-legal-basis", Field::AuthLegalBasis, s, app, ids::AUTH_LEGAL_BASIS, "§ 100j StPO", 150.0),
                     field(
                         "azctl-customers-scope",
@@ -3154,7 +3154,7 @@ fn authority_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityShowDoc
     let r = &a.request;
     col.add_child(facts(vec![
         ("azctl-customers-received", when(Some(r.received_at))),
-        ("azctl-customers-authority", r.authority.clone()),
+        ("azctl-customers-authority-field", r.authority.clone()),
         ("azctl-customers-legal-basis", r.legal_basis.clone()),
         ("azctl-customers-scope", r.scope.clone()),
         ("azctl-customers-deadline", deadline_words(r)),

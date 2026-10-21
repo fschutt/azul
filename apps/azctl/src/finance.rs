@@ -1796,7 +1796,7 @@ fn projection(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         }
         _ => costs.add_child(pending(s, "finance-costs", "azctl-finance-costs-slot")),
     }
-    col.add_child(card("azctl-finance-costs", costs));
+    col.add_child(card("azctl-finance-costs-card", costs));
 }
 
 fn project_body(col: &mut Dom, p: &ProjectDoc, app: &RefAny) {
