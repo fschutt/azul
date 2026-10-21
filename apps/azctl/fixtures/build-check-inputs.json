@@ -1,0 +1,22 @@
+{
+ "contract": 1,
+ "command": "build check-inputs",
+ "env": "dev",
+ "at": 1760500000,
+ "kernel_pinned": "7.2.12",
+ "kernel_latest": "7.2.13",
+ "kernel_sha256": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+ "kernel_series_eol": false,
+ "kernel_update": true,
+ "cve_hits": [
+  {"id": "CVE-2026-40123", "title": "net: tcp: use-after-free in the receive path", "files": ["net/ipv4/tcp_input.c", "net/ipv4/tcp.c"]}
+ ],
+ "inputs": [
+  {"name": "rust", "pinned": "1.99.1", "latest": "1.99.2", "current": false},
+  {"name": "limine", "pinned": "12.9.4", "latest": "12.9.4", "current": true},
+  {"name": "zig", "pinned": "0.17.0", "latest": "0.17.0", "current": true},
+  {"name": "sqld", "pinned": "0.24.32", "latest": null, "current": true},
+  {"name": "debian", "pinned": "trixie-20261020-slim", "latest": "trixie-20261020-slim", "current": true}
+ ],
+ "notes": ["ziglang.org: timed out"]
+}

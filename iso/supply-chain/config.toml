@@ -1,26 +1,9 @@
+
 # cargo-vet config file
-#
-# WHAT THE 610 EXEMPTIONS BELOW MEAN. `cargo vet init` exempts every crate already in the tree, so
-# the gate passes from the day it is switched on. That is the point: from now on a crate that is
-# NEW, or an existing one at a NEW VERSION, is not exempted and fails `cargo vet` until somebody
-# either audits that version or adds an exemption deliberately. The exemption list is a record of
-# the debt, not a clean bill of health, and it is meant to shrink.
-#
-# Two ways to shrink it, cheapest first:
-#   1. the imports below: other organisations publish audits of the same crates, and `cargo vet`
-#      will drop an exemption the moment an imported audit covers that exact version.
-#   2. `cargo vet certify <crate> <version>` for what we read ourselves, and
-#      `cargo vet diff <crate> <old> <new>` for a bump.
-#
-# `cargo vet --locked` (what run_all.sh calls) uses the store as committed and fetches nothing, so
-# CI and a local run judge the same set. Refreshing the imports is a deliberate, reviewable change.
 
 [cargo-vet]
 version = "0.10"
 
-# The same six sources azul imports. Each is a public audit set published by an organisation that
-# reviews crates for its own production use; importing one means trusting their review, which is
-# why the list is short and named rather than open.
 [imports.bytecode-alliance]
 url = "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml"
 
@@ -39,24 +22,22 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
-# The workspace's own crates are never resolved from crates.io: they are path dependencies, so
-# they are not audited as published crates.
-[policy.azlin-proto]
-audit-as-crates-io = false
-
-[policy.azlin-token]
-audit-as-crates-io = false
-
-[policy.azlin-tax]
+[policy.azctl]
 audit-as-crates-io = false
 
 [policy.azinit]
 audit-as-crates-io = false
 
-[policy.azctl]
+[policy.azlin-client]
 audit-as-crates-io = false
 
-[policy.azlin-client]
+[policy.azlin-proto]
+audit-as-crates-io = false
+
+[policy.azlin-tax]
+audit-as-crates-io = false
+
+[policy.azlin-token]
 audit-as-crates-io = false
 
 [[exemptions.aead]]
@@ -2256,12 +2237,14 @@ version = "1.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.webpki-root-certs]]
-version = "1.0.9"
+version = "1.0.10"
 criteria = "safe-to-deploy"
+notes = "1.0.9 -> 1.0.10 read with cargo vet diff: the emSign ECC Root CA - G3 anchor removed (RUSTSEC-2026-0381/0383) and the version and rust-version bumped; no code changed."
 
 [[exemptions.webpki-roots]]
-version = "1.0.9"
+version = "1.0.10"
 criteria = "safe-to-deploy"
+notes = "1.0.9 -> 1.0.10 read with cargo vet diff: the emSign ECC Root CA - G3 anchor removed (RUSTSEC-2026-0381/0383) and the version and rust-version bumped; no code changed."
 
 [[exemptions.widestring]]
 version = "1.2.1"

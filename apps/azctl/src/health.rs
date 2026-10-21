@@ -11,6 +11,9 @@
 //!   confirmed) or Abort, and Deep scrub.
 //! - Repair & rebalance (`azctl repair status`): the backlog by priority, the bytes left, the rate
 //!   and the time to go; Repair now, Pause 4 h, Resume.
+//! - Inputs (`azctl build check-inputs --all`): the image's pinned kernel, toolchain, bootloader
+//!   and build image against their newest releases, and the kernel CVEs that touch a file we
+//!   compile. Read when the page opens and kept a day: nothing else runs it.
 //!
 //! Everything is azctl; AzCtl never talks to a node itself.
 
@@ -191,17 +194,119 @@ pub struct RepairDoc {
     pub settled: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CveHitBody {
+    /// An announced kernel CVE and the files of it our configs compile.
+    pub id: String,
+    pub title: String,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct InputBody {
+    /// A pinned input, its newest release (none: its source did not answer) and whether they match.
+    pub name: String,
+    pub pinned: String,
+    pub latest: Option<String>,
+    pub current: bool,
+}
+
+/// `build check-inputs --all`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct InputsDoc {
+    /// The kernel: pinned, the newest of its series, whether to bump, whether the series ended.
+    pub kernel_pinned: String,
+    pub kernel_latest: Option<String>,
+    pub kernel_update: bool,
+    pub kernel_series_eol: bool,
+    pub cve_hits: Vec<CveHitBody>,
+    pub inputs: Vec<InputBody>,
+    /// Sources that did not answer, and the advice to move series.
+    pub notes: Vec<String>,
+}
+
+/// One row of the Inputs card: what, pinned, newest, `red` / `amber` / `green`, and why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputLine {
+    pub what: String,
+    pub pinned: String,
+    pub latest: String,
+    pub level: &'static str,
+    pub detail: String,
+}
+
+/// The rows of the Inputs card: the kernel first (red when behind its series or the series is
+/// out of support), one red row per CVE in a compiled file, then the other inputs (amber when
+/// behind: bumping a toolchain is a decision, not an emergency).
+#[must_use]
+pub fn input_rows(d: &InputsDoc) -> Vec<InputLine> {
+    let latest = |l: &Option<String>| l.clone().unwrap_or_else(|| "unknown".into());
+    let (level, detail) = if d.kernel_series_eol {
+        (
+            "red",
+            "the series is end of life: move to a supported series (iso/docs/KERNEL-SERIES.md)"
+                .to_string(),
+        )
+    } else if d.kernel_update {
+        (
+            "red",
+            format!(
+                "behind its series: `azctl build bump-kernel {}`, then build and boot",
+                latest(&d.kernel_latest)
+            ),
+        )
+    } else {
+        ("green", "the newest of its series".to_string())
+    };
+    let mut rows = vec![InputLine {
+        what: "kernel".into(),
+        pinned: d.kernel_pinned.clone(),
+        latest: latest(&d.kernel_latest),
+        level,
+        detail,
+    }];
+    for h in &d.cve_hits {
+        rows.push(InputLine {
+            what: h.id.clone(),
+            pinned: d.kernel_pinned.clone(),
+            latest: latest(&d.kernel_latest),
+            level: "red",
+            detail: format!("{} - in {}", h.title, h.files.join(", ")),
+        });
+    }
+    for i in &d.inputs {
+        rows.push(InputLine {
+            what: i.name.clone(),
+            pinned: i.pinned.clone(),
+            latest: latest(&i.latest),
+            level: if i.current { "green" } else { "amber" },
+            detail: if i.latest.is_none() {
+                "its source did not answer".into()
+            } else if i.current {
+                "current".into()
+            } else {
+                "a newer release exists".into()
+            },
+        });
+    }
+    rows
+}
+
 /// The page's documents.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HealthDoc {
     Check(CheckDoc),
     Repair(RepairDoc),
+    Inputs(InputsDoc),
 }
 
 /// The commands this page reads.
 #[must_use]
 pub fn handles(command: &str) -> bool {
-    matches!(command, "check" | "repair status")
+    matches!(command, "check" | "repair status" | "build check-inputs")
 }
 
 /// A document of one of [`handles`]' commands.
@@ -212,6 +317,7 @@ pub fn read_body(command: &str, v: Value) -> Result<HealthDoc, String> {
     let e = |e: serde_json::Error| e.to_string();
     Ok(match command {
         "check" => HealthDoc::Check(serde_json::from_value(v).map_err(e)?),
+        "build check-inputs" => HealthDoc::Inputs(serde_json::from_value(v).map_err(e)?),
         _ => HealthDoc::Repair(serde_json::from_value(v).map_err(e)?),
     })
 }
@@ -222,6 +328,8 @@ pub const CHECK_KEY: &str = "health-check";
 pub const REPAIR_KEY: &str = "repair-status";
 /// The SMART snapshots (`disks`), joined to the disks' lines by node and directory.
 pub const SMART_KEY: &str = "health-smart";
+/// The pinned inputs (`build check-inputs --all`), kept a day ([`crate::pages::max_age`]).
+pub const INPUTS_KEY: &str = "health-inputs";
 
 /// The priorities, most urgent first, as the backlog names them.
 pub const PRIORITIES: [&str; 7] = [
@@ -235,6 +343,7 @@ pub fn fetches(f: &Filters) -> Vec<Fetch> {
     let mut v = vec![
         Fetch::new(REPAIR_KEY, &["repair", "status"]),
         Fetch::new(SMART_KEY, &["disks"]),
+        Fetch::new(INPUTS_KEY, &["build", "check-inputs", "--all"]),
     ];
     if f.health_check {
         if f.health_deep {
@@ -367,6 +476,7 @@ pub mod id {
     pub const REPAIR_NOW: &str = "health-repair-now";
     pub const PAUSE: &str = "health-pause";
     pub const RESUME: &str = "health-resume";
+    pub const INPUTS: &str = "health-inputs";
 }
 
 fn verdict_badge(verdict: &str) -> Dom {
@@ -705,6 +815,48 @@ fn repair_card(col: &mut Dom, d: &RepairDoc, app: &RefAny) {
     );
 }
 
+fn inputs_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    match slot(s, INPUTS_KEY, "the pinned inputs", &mut body).map(|d| &d.body) {
+        Some(Body::Health(b)) => {
+            if let HealthDoc::Inputs(d) = &**b {
+                let rows = input_rows(d)
+                    .into_iter()
+                    .map(|r| {
+                        let tone = match r.level {
+                            "red" => Tone::Bad,
+                            "amber" => Tone::Warn,
+                            _ => Tone::Ok,
+                        };
+                        Row {
+                            label: format!("{} {} {} {}", r.what, r.pinned, r.latest, r.detail),
+                            cells: vec![
+                                text(r.what),
+                                text(r.pinned),
+                                text(r.latest),
+                                badge(r.detail, tone),
+                            ],
+                            pick: None,
+                            picked: false,
+                        }
+                    })
+                    .collect();
+                body.add_child(table(
+                    "health-inputs-rows",
+                    &[("Input", 18.0), ("Pinned", 18.0), ("Newest", 18.0), ("", 46.0)],
+                    rows,
+                    app,
+                ));
+                for n in &d.notes {
+                    body.add_child(quiet(n.clone()));
+                }
+            }
+        }
+        _ => body.add_child(pending(s, INPUTS_KEY, "the pinned inputs")),
+    }
+    col.add_child(card_with("Inputs", Vec::new(), body).with_id(ids::id(id::INPUTS)));
+}
+
 /// The Health page.
 pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
@@ -720,6 +872,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
         }
         _ => col.add_child(pending(s, REPAIR_KEY, "azctl-health-repair-slot")),
     }
+    inputs_card(&mut col, s, app);
     col
 }
 

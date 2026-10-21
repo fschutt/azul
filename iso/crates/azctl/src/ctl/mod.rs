@@ -93,6 +93,12 @@ use self::config::CtlConfig;
 use self::control::Ctl;
 use self::out::Action;
 
+/// The values every image `--target` takes: [`vm::Target::NAMES`], so the help lists exactly
+/// what the code accepts.
+fn image_targets() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new(vm::Target::NAMES)
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "azctl",
@@ -450,6 +456,10 @@ pub enum Cmd {
         block: Option<String>,
         #[arg(long)]
         dry_run: bool,
+        /// The downgrade permission from `azctl release allow-downgrade` (needed when the
+        /// version is below a node's floor).
+        #[arg(long)]
+        permission: Option<std::path::PathBuf>,
     },
     /// What happened to one drive: lockdowns, restores, members, revocations, events (§18.6, §18.7).
     Incident {
@@ -907,6 +917,18 @@ pub enum ReleaseCmd {
     },
     /// Print a new Ed25519 release key pair (base64); the private half goes to `gh secret set`.
     Keygen,
+    /// Sign a downgrade permission for one older release (`azctl rollback --permission <file>`):
+    /// init stages a version below a node's floor only with it.
+    AllowDowngrade {
+        version: String,
+        /// Where the permission is written.
+        #[arg(long)]
+        out: std::path::PathBuf,
+        #[arg(long)]
+        offline: bool,
+        #[arg(long)]
+        dev: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1909,8 +1931,8 @@ pub enum SiteCmd {
         provider: String,
         #[arg(long)]
         location: Option<String>,
-        /// The image target for servers at this site (sx65, cloud-x86, generic-x86, ...).
-        #[arg(long, default_value = "sx65")]
+        /// The image target for servers at this site.
+        #[arg(long, value_parser = image_targets())]
         target: String,
         /// Placement preference for new buckets (0 = never).
         #[arg(long, default_value_t = 100)]
@@ -1925,7 +1947,7 @@ pub enum SiteCmd {
         name: String,
         #[arg(long)]
         weight: Option<i64>,
-        #[arg(long)]
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         #[arg(long)]
         provider: Option<String>,
@@ -2347,7 +2369,8 @@ pub enum BlockCmd {
     },
     /// Order servers at Hetzner (§7.9): lists matching products, asks, orders, waits.
     Order {
-        #[arg(long = "type", default_value = "sx65-2")]
+        /// The provider's server type (Robot product, e.g. what `block order --dry-run` lists).
+        #[arg(long = "type")]
         server_type: String,
         #[arg(long, value_delimiter = ',')]
         locations: Vec<String>,
@@ -2421,8 +2444,9 @@ pub enum NodeCmd {
         /// The site the server stands at (its target is the default image).
         #[arg(long)]
         site: Option<String>,
-        /// The image to write (default: the site's, else sx65 / cloud-x86).
-        #[arg(long)]
+        /// The image to write (default: the site's or the node's, cloud-x86 for --cloud; a bare-metal
+        /// server needs one named, and none exists yet).
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         /// The disk the image goes to (required for a Robot server: `lsblk` in the rescue system;
         /// /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda.
@@ -2451,7 +2475,7 @@ pub enum NodeCmd {
         location: String,
         #[arg(long)]
         site: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         #[arg(long)]
         ip: Option<String>,
@@ -2486,7 +2510,7 @@ pub enum NodeCmd {
         node: String,
         #[arg(long)]
         site: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         #[arg(long)]
         datacenter: Option<String>,
@@ -2553,7 +2577,7 @@ pub enum NodeCmd {
         token: Option<String>,
         #[arg(long)]
         site: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
     },
     List,
@@ -2640,8 +2664,8 @@ pub enum DevCmd {
         /// The last node reports this release (canary routing, D53).
         #[arg(long)]
         canary_release: Option<String>,
-        /// VM mode: the kernel target (cloud-x86, sx65, qemu-arm64).
-        #[arg(long)]
+        /// VM mode: the kernel target.
+        #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         /// The plan: what starts on which ports (nothing starts).
         #[arg(long)]
@@ -2894,7 +2918,7 @@ pub enum TestCmd {
     },
     /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
     Kernel {
-        /// cloud-x86, sx65, qemu-arm64 or all (default: every kernel present in out/).
+        /// A kernel target or `all` (default: every kernel present in out/).
         #[arg(long)]
         target: Vec<String>,
         #[arg(long)]
@@ -4351,7 +4375,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 return Ok(code);
             }
             TestCmd::Kernel { target, keep } => {
-                let all = ["cloud-x86", "sx65", "qemu-arm64"];
+                let all = vm::Target::NAMES;
                 let wanted: Vec<String> = if target.is_empty() || target.iter().any(|t| t == "all")
                 {
                     all.iter()
@@ -4999,6 +5023,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )
                     .await?;
                 }
+                ReleaseCmd::AllowDowngrade {
+                    version,
+                    out: file,
+                    offline,
+                    dev,
+                } => {
+                    let kid = release::allow_downgrade(&cfg, &e, &version, &file, offline, dev)?;
+                    let a = done(
+                        "release allow-downgrade",
+                        format!("{version}: permission signed with key {kid}, in {}", file.display()),
+                        json!({ "version": version, "key_id": kid, "file": file }),
+                    );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
                 ReleaseCmd::Keygen => {
                     no_secret_documents("release keygen")?;
                     let mut seed = [0u8; 32];
@@ -5066,11 +5104,26 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             version,
             block,
             dry_run,
+            permission,
         } => {
             let e = env_of(&cfg, &env);
             live_guard_unless(dry_run, &e, yes)?;
             let ops = ops::Ops::new(cfg.clone(), e.clone())?;
-            let a = release::rollback(&ops, &version, block.as_deref(), dry_run, yes).await?;
+            let permission = match permission {
+                Some(p) => Some(std::fs::read_to_string(&p).map_err(|err| {
+                    anyhow::anyhow!("{}: {err}", p.display())
+                })?),
+                None => None,
+            };
+            let a = release::rollback(
+                &ops,
+                &version,
+                block.as_deref(),
+                permission.as_deref(),
+                dry_run,
+                yes,
+            )
+            .await?;
             out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
         }
         Cmd::Incident { cmd } => {

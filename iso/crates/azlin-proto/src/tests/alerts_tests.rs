@@ -67,6 +67,7 @@ fn healthy(k: u32, m: u32) -> Facts {
             canary_at: Some(NOW - 600),
             canary_failed_at: None,
             capacity: None,
+            ct_unknown: 0,
             open_reversals: 0,
         },
     }
@@ -257,6 +258,7 @@ fn everything_wrong() -> Facts {
         canary_at: Some(NOW - 5 * HOUR),
         canary_failed_at: Some(NOW - 5 * HOUR),
         capacity: None,
+        ct_unknown: 0,
         open_reversals: 0,
     };
     f
@@ -1209,4 +1211,37 @@ fn the_disk_failed_page_names_the_v1_replacement() {
         .expect("the disk-failed rule");
     assert!(rule.todo.contains("azctl disk replace"), "{}", rule.todo);
     assert!(!rule.todo.contains("disk evacuate"), "{}", rule.todo);
+}
+
+/// At one server the off-site copy is the only backup: a node that has none configured pages
+/// as loudly as data at risk, not only once a copy falls behind (an absent copy never lags).
+#[test]
+fn a_node_without_an_off_site_copy_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[0].offsite_missing_at = Some(NOW - HOUR);
+    assert_eq!(keys(&f), strings(&["offsite-missing:n1"]));
+    let rule = RULES
+        .iter()
+        .find(|r| r.id == "offsite-missing")
+        .expect("the offsite-missing rule");
+    assert_eq!(rule.severity, Severity::Critical);
+    assert!(rule.todo.contains("[offsite]"), "{}", rule.todo);
+    f.nodes[0].offsite_missing_at = Some(NOW - 25 * HOUR);
+    assert!(keys(&f).is_empty(), "an event the node repeats hourly: it closes when they stop");
+}
+
+/// A certificate for our names that we did not issue, in the CT logs, pages at once: it is the
+/// one sign of a mis-issued certificate anything in the stack would see.
+#[test]
+fn a_certificate_for_our_names_that_we_did_not_issue_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    assert!(keys(&f).is_empty());
+    f.service.ct_unknown = 1;
+    assert_eq!(keys(&f), strings(&["cert-unknown"]));
+    let rule = RULES
+        .iter()
+        .find(|r| r.id == "cert-unknown")
+        .expect("the cert-unknown rule");
+    assert_eq!(rule.severity, Severity::Critical);
+    assert!(rule.todo.contains("ct_certs"), "{}", rule.todo);
 }

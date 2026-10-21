@@ -37,22 +37,38 @@ pub struct ShipConfig {
     /// node.toml's `control_url`. [`control_url`] uses it only in a dev build; a release image has
     /// its URL compiled in.
     pub control_url: Option<String>,
+    /// node.toml's `[tls] control_roots`: the roots the control plane is trusted under, as s3d
+    /// trusts it (empty: the compiled-in Amazon roots).
+    pub control_roots: Vec<String>,
 }
 
 /// Reads the node id, Turso token and control URL from node.toml. It also works on a node.toml that
 /// does not parse as a whole, like a broken `[[net]]` table or a key from a newer release, because
 /// that is exactly when the logs matter most.
 pub fn ship_config(text: &str) -> Option<ShipConfig> {
+    let mut control_roots = Vec::new();
     let (node_id, token, control_url) = match toml::from_str::<toml::Table>(text) {
-        Ok(t) => (
-            t.get("node_id").and_then(|v| v.as_integer()),
-            t.get("control_token")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            t.get("control_url")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-        ),
+        Ok(t) => {
+            control_roots = t
+                .get("tls")
+                .and_then(|v| v.get("control_roots"))
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|r| r.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (
+                t.get("node_id").and_then(|v| v.as_integer()),
+                t.get("control_token")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+                t.get("control_url")
+                    .and_then(|v| v.as_str())
+                    .map(String::from),
+            )
+        }
         // Not even valid TOML: look for the three top-level keys line by line.
         Err(_) => {
             let mut found = (None, None, None);
@@ -85,6 +101,7 @@ pub fn ship_config(text: &str) -> Option<ShipConfig> {
         node_id,
         token,
         control_url,
+        control_roots,
     })
 }
 
@@ -501,9 +518,11 @@ impl Shipper {
             Some(url) => {
                 let key = (url.clone(), cfg.token.clone());
                 if self.client_for.as_ref() != Some(&key) {
-                    self.client = Some(crate::util::http::control_client(
+                    self.client = Some(crate::util::http::control_client_trusting(
                         &url,
                         Some(cfg.token.clone()),
+                        None,
+                        &cfg.control_roots,
                     ));
                     self.client_for = Some(key);
                 }
@@ -786,7 +805,8 @@ mod tests {
             Some(ShipConfig {
                 node_id: 4,
                 token: "eyJx".into(),
-                control_url: None
+                control_url: None,
+                control_roots: vec![],
             })
         );
         // [[net]] as a table instead of an array: NodeToml refuses it, logship still reports
@@ -797,7 +817,8 @@ mod tests {
             Some(ShipConfig {
                 node_id: 5,
                 token: "eyJy".into(),
-                control_url: Some("http://10.0.0.1:8080".into())
+                control_url: Some("http://10.0.0.1:8080".into()),
+                control_roots: vec![],
             })
         );
         assert_eq!(ship_config("control_token = \"x\"\n"), None, "no node id");

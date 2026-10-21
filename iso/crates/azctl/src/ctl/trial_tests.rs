@@ -1,4 +1,4 @@
-//! The pure parts of TRIAL17 (the first SX65, iso/docs/RUNBOOKS.md): the boot disk and its data
+//! The pure parts of TRIAL17 (the first dedicated server, iso/docs/RUNBOOKS.md): the boot disk and its data
 //! partition, the provisioning script's environment, the TLS of a provisioned node and where its
 //! health is probed before DNS, where a release's image comes from and the release rows that
 //! `node provision` finds. No Turso, no network.
@@ -29,7 +29,7 @@ fn a_robot_server_needs_its_boot_disk_named_and_never_gets_sda_by_default() {
     assert_eq!(b.device, "/dev/sdb");
     assert!(
         b.data,
-        "an SX65-2's boot disk is a 16 TB HDD: the rest of it holds data"
+        "a boot disk that is a 16 TB HDD: the rest of it holds data"
     );
     let by_id = "/dev/disk/by-id/ata-TOSHIBA_MG08ACA16TE_X0A0A0A0A";
     let b = fleet::boot_disk(&robot(), Some(by_id), true).unwrap();
@@ -179,8 +179,6 @@ fn sums() -> Vec<SumEntry> {
         ("cloud-x86.img.zst", "33"),
         ("cloud-x86.iso", "44"),
         ("qemu-arm64.Image", "55"),
-        ("sx65.bzImage", "66"),
-        ("sx65.img.zst", "77"),
         ("data-blank.img.zst", "88"),
     ]
     .iter()
@@ -197,26 +195,29 @@ fn a_release_has_a_row_per_kernel_and_per_disk_image_named_as_node_provision_loo
     let rows = release::release_rows(&sums(), base);
     let find = |t: &str| rows.iter().find(|r| r.0 == t).cloned();
     assert_eq!(
-        find("sx65"),
-        Some(("sx65".into(), format!("{base}/sx65.bzImage"), "66".into()))
-    );
-    assert_eq!(
-        find("sx65.img"),
+        find("cloud-x86"),
         Some((
-            "sx65.img".into(),
-            format!("{base}/sx65.img.zst"),
-            "77".into()
+            "cloud-x86".into(),
+            format!("{base}/cloud-x86.bzImage"),
+            "22".into()
         ))
     );
-    assert_eq!(find("cloud-x86.img").map(|r| r.2), Some("33".into()));
+    assert_eq!(
+        find("cloud-x86.img"),
+        Some((
+            "cloud-x86.img".into(),
+            format!("{base}/cloud-x86.img.zst"),
+            "33".into()
+        ))
+    );
     assert_eq!(find("qemu-arm64").map(|r| r.2), Some("55".into()));
     assert_eq!(
         rows.len(),
-        5,
+        3,
         "no rows for the binary, the ISO or the blank data disk: {rows:?}"
     );
     // the row `node provision` asks for (`<target>.img`, fleet::image_url_for)
-    assert!(rows.iter().any(|r| r.0 == format!("{}.img", "sx65")));
+    assert!(rows.iter().any(|r| r.0 == format!("{}.img", "cloud-x86")));
 }
 
 #[test]
@@ -247,14 +248,14 @@ fn the_rows_point_where_the_bytes_went() {
 fn an_image_on_r2_is_presigned_one_on_a_block_is_fetched_as_it_is() {
     let blocks = vec!["https://b1.s3-trial.azlin.io".to_string()];
     let r2 = Some("https://acct.r2.cloudflarestorage.com");
-    let on_block = "https://b1.s3-trial.azlin.io/azlin-releases/v1/sx65.img.zst";
+    let on_block = "https://b1.s3-trial.azlin.io/azlin-releases/v1/cloud-x86.img.zst";
     assert_eq!(
         fleet::image_source(on_block, &blocks, r2),
         ImageSource::Block
     );
-    let on_r2 = "https://acct.r2.cloudflarestorage.com/azlin-releases/v1/sx65.img.zst";
+    let on_r2 = "https://acct.r2.cloudflarestorage.com/azlin-releases/v1/cloud-x86.img.zst";
     assert_eq!(fleet::image_source(on_r2, &blocks, r2), ImageSource::R2);
-    let github = "https://github.com/fschutt/azul-apps/releases/download/v1/sx65.img.zst";
+    let github = "https://github.com/fschutt/azul-apps/releases/download/v1/cloud-x86.img.zst";
     assert_eq!(fleet::image_source(github, &blocks, r2), ImageSource::Other);
     assert_eq!(
         fleet::image_source(on_r2, &blocks, None),

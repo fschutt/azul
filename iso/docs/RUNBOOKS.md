@@ -3,8 +3,7 @@
 How to operate storage v1 at stage 0: one server, 4+2 over its 12 disks, an off-site copy at another
 provider. **None of this has run on real hardware yet**: every flow below is proven on the local
 stack (process mode, or one QEMU VM with 12 disks) unless it says otherwise; [STATUS.md](../STATUS.md)
-says which. The block store's runbooks (Hetzner SX65 blocks) are archived in
-[RUNBOOKS-BLOCK-STORE.md](../../planning/archive/RUNBOOKS-BLOCK-STORE.md).
+says which.
 
 Every command below takes `--env trial|live` (`live` asks for confirmation on anything that changes
 the fleet; `--yes` answers it, for scripts) and `--dry-run` on anything that changes something. The
@@ -62,7 +61,6 @@ prints which table or column is missing.
 ```sh
 azctl secrets init                             # age identity in the keychain + printed backup; repo layout trial/ live/
 azctl secrets set trial/cloudflare.token ...   # DNS and load balancer; zone_id
-azctl secrets set trial/release.r2_endpoint ...        # optional R2 mirror: r2_endpoint, r2_access_key, r2_secret_key
 azctl secrets set trial/watcher.discord_webhook ...  # alerts (see Alerts above)
 azctl secrets set trial/watcher.healthchecks_ping ...  # the dead-man's switch
 azctl secrets set trial/token-server.webhook_secret ...  # the payment provider's endpoint secret: the

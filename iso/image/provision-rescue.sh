@@ -8,8 +8,8 @@
 #   BOOT_DISK=/dev/sdX     the disk the image goes to (required: the rescue system's disk order is not
 #                          stable, so a missing BOOT_DISK stops here instead of writing to /dev/sda).
 #                          /dev/disk/by-id/... names work too.
-#   BOOT_DATA=1            the boot disk past its first GiB becomes GPT partition 3, XFS azlin-data0 (an
-#                          SX65-2 has four 16 TB HDDs and no NVMe: without it one disk holds only the
+#   BOOT_DATA=1            the boot disk past its first GiB becomes GPT partition 3, XFS azlin-data0 (on a
+#                          server whose disks are all HDDs, without it one disk holds only the
 #                          300 MiB image). The data disks are numbered from 1 then.
 #   KEEP_DATA=1            `node move --keep-data` (§7.14): a filesystem that already carries an
 #                          azlin-data* label is kept (the node's volumes, meta.db and Raft log are on it).

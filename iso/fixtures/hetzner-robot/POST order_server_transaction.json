@@ -1,1 +1,1 @@
-{"transaction": {"id": "B20261005-1000-1", "date": "2026-10-05T12:00:00+02:00", "status": "in process", "server_number": null, "server_ip": null, "authorized_key": [], "host_key": [], "comment": null, "product": {"id": "SX65", "name": "SX65-2", "location": "FSN1"}, "addons": []}}
+{"transaction": {"id": "B20261005-1000-1", "date": "2026-10-05T12:00:00+02:00", "status": "in process", "server_number": null, "server_ip": null, "authorized_key": [], "host_key": [], "comment": null, "product": {"id": "EX-HDD", "name": "EX-HDD12", "location": "FSN1"}, "addons": []}}

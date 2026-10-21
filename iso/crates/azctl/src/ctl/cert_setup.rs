@@ -311,7 +311,7 @@ pub async fn setup(
     // the account, and its key where the token Worker gets it from
     let key = super::cert::account(env)?;
     let http = super::testing::http_client();
-    let live = super::acme::LiveHttp(http.clone());
+    let live = super::acme::ca_http(&directory)?;
     let account_url = azlin_proto::acme::order::account_url(&live, &key, &directory)
         .await
         .map_err(|e| anyhow::anyhow!("the ACME account at {directory}: {e}"))?;

@@ -1,4 +1,4 @@
 [
-  {"product": {"id": "SX65", "name": "SX65-2", "description": ["AMD Ryzen 7 3700X", "64 GB DDR4 ECC", "4 x 16 TB SATA"], "traffic": "unlimited", "dist": ["Rescue system"], "lang": ["en"], "location": ["FSN1", "NBG1", "HEL1"], "price": {"net": "104.00", "gross": "123.76"}, "price_setup": {"net": "0.00", "gross": "0.00"}}},
+  {"product": {"id": "EX-HDD", "name": "EX-HDD12", "description": ["AMD Ryzen 7 3700X", "64 GB DDR4 ECC", "4 x 16 TB SATA"], "traffic": "unlimited", "dist": ["Rescue system"], "lang": ["en"], "location": ["FSN1", "NBG1", "HEL1"], "price": {"net": "104.00", "gross": "123.76"}, "price_setup": {"net": "0.00", "gross": "0.00"}}},
   {"product": {"id": "AX42", "name": "AX42", "description": ["AMD Ryzen 7 PRO 8700GE"], "traffic": "unlimited", "dist": ["Rescue system"], "lang": ["en"], "location": ["FSN1"], "price": {"net": "46.00", "gross": "54.74"}, "price_setup": {"net": "39.00", "gross": "46.41"}}}
 ]

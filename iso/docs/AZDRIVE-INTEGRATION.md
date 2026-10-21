@@ -49,7 +49,7 @@ is down, a client that knows the node ids still reaches them).
 ### Is it faster? (head-of-line blocking and saturation)
 
 Short answer: **about the same throughput on a good link, a little better on lossy links, not a reason
-on its own.** The numbers to measure on the stage-0 server (a Rack Rental T640; the Hetzner SX65 is no longer available) are in §9; the reasoning:
+on its own.** The numbers to measure on the stage-0 server (a Rack Rental T640) are in §9; the reasoning:
 
 - **Head-of-line blocking.** HTTP/1.1 has one request in flight per connection; AzDrive already opens
   several connections (the client crate uses a pool and 4 parallel parts/ranges), so there is no

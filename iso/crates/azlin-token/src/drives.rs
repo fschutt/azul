@@ -1149,6 +1149,13 @@ pub async fn lockdown<H: HttpPost>(
         // signed by any of the drive's recovery keys, one a token master MAC'd for it (D51,
         // AZLINSEC17 F25); the log names the key
         let signer = recovery::lockdown_signer(svc, &drive, &body, now).await?;
+        // One pending at a time: another signed request must not start the owner's 48 h to
+        // cancel over again (checked after the signature, so a stranger learns nothing).
+        if drive.lockdown_pending_until.is_some_and(|u| u > now) {
+            let mut refused = lockdown_pending(&drive);
+            refused.status = 409;
+            return Err(refused);
+        }
         let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
         recovery_nonce_once(svc, id, nonce).await?;
         format!("recovery:{}", signer.id)
@@ -1186,7 +1193,8 @@ pub async fn lockdown<H: HttpPost>(
     let master = svc.current_master().await?;
     if by_recovery {
         // Frozen for writes, not handed over: existing devices keep their tokens for 48 h and can cancel.
-        stmts.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = 'recovery', lockdown_pending_until = ? where id = ?", args![now, now + LOCKDOWN_PENDING_SECS, id]));
+        // the clock of a pending one stays where it is, also against a request racing this one
+        stmts.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = 'recovery', lockdown_pending_until = ? where id = ? and (lockdown_pending_until is null or lockdown_pending_until <= ?)", args![now, now + LOCKDOWN_PENDING_SECS, id, now]));
         let message = format!("drive {id}: recovery-key lockdown pending 48 h");
         stmts.push(azlin_proto::stmts::node_event(
             0,

@@ -616,6 +616,17 @@ impl Fetch {
 /// How old a slot's document may be before showing its page fetches it again, seconds.
 pub const STALE_SECS: i64 = 30;
 
+/// How old `key`'s document may get before its page fetches it again: [`STALE_SECS`], or a day
+/// for the pinned inputs (each read asks kernel.org and the CVE feed).
+#[must_use]
+pub fn max_age(key: &str) -> i64 {
+    if key == crate::health::INPUTS_KEY {
+        86_400
+    } else {
+        STALE_SECS
+    }
+}
+
 /// One slot: the latest document of a command, its error, the job fetching it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Slot {
@@ -675,11 +686,17 @@ impl Slot {
     /// [`STALE_SECS`], and no fetch running).
     #[must_use]
     pub fn stale(&self, now: i64) -> bool {
+        self.stale_after(now, STALE_SECS)
+    }
+
+    /// [`Slot::stale`] with its own age limit, seconds ([`max_age`]).
+    #[must_use]
+    pub fn stale_after(&self, now: i64, max_age: i64) -> bool {
         if self.running.is_some() {
             return false;
         }
         match (self.fetched_at, &self.error) {
-            (Some(at), _) => now - at > STALE_SECS,
+            (Some(at), _) => now - at > max_age,
             // tried and failed: the operator refreshes by hand (no retry loop)
             (None, Some(_)) => false,
             (None, None) => true,

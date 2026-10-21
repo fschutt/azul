@@ -981,13 +981,29 @@ fn save_local(node: &Node, st: &CopyState) {
     }
 }
 
+/// A node without an off-site client says so every hour while it leads its metadata group:
+/// an absent copy never lags, so `offsite_lag` would stay quiet forever, and at one server that
+/// copy is the only backup (the watcher pages `offsite-missing`).
+async fn missing_loop(node: Arc<Node>) {
+    loop {
+        if !node.draining.load(std::sync::atomic::Ordering::Relaxed) && node.raft.is_leader().await {
+            crate::event!(
+                log::Level::Error,
+                "offsite_missing",
+                "no off-site copy is configured ([offsite] in node.toml): a lost server loses every customer's data"
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    }
+}
+
 /// The leader copies; the others wait. A failed round is an `offsite_error` event (each error
 /// once until the copier recovers) and is tried again after a pause; a lag above node_config's
 /// [`LAG_ALERT_KEY`] (an hour by default) is an `offsite_lag` event, at most once an hour. The
 /// state is published after every attempt, a failed one too, so the status always shows the lag.
 pub async fn copier_loop(node: Arc<Node>) {
     let Some(dav) = client(&node) else {
-        return;
+        return missing_loop(node).await;
     };
     let mut st: Option<CopyState> = None;
     // when this server's copier started copying (it leads); the lag of a copier that never

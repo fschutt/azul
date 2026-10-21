@@ -102,9 +102,27 @@ python3 "$AZUL_SC/lockfile_guard.py" --lock "$ISO/Cargo.lock" --vendor "$VENDOR"
 step "2/6  Environment access from build-time code"
 # --workflows: this repository's workflow files hold the secret names that must never be read by
 # a dependency, even on a run where they are not set.
+# env_guard reports; the verdict is this tree's, so the exact exceptions in env-exceptions.txt (crate
+# and variable, each with its reason) are the only reads that do not fail it.
 python3 "$AZUL_SC/env_guard.py" --vendor "$VENDOR" --metadata "$META" \
   --workflows "$ISO/../.github/workflows" \
-  --json "$REPORTS/env.json" || rc=1
+  --json "$REPORTS/env.json" --report-only
+python3 - "$REPORTS/env.json" "$HERE/env-exceptions.txt" <<'PY' || rc=1
+import json, sys
+report = json.load(open(sys.argv[1]))
+allowed = set()
+for line in open(sys.argv[2]):
+    line = line.strip()
+    if line and not line.startswith("#"):
+        crate, var = line.split()[:2]
+        allowed.add((crate, var))
+left = [v for v in report.get("violations", []) if (v["name"], v["var"]) not in allowed]
+for v in left:
+    print("FORBIDDEN %s %s reads %s at %s" % (v["name"], v["version"], v["var"], ", ".join(v["sites"])))
+excepted = len(report.get("violations", [])) - len(left)
+print("env: %d forbidden read(s), %d of them documented exceptions" % (len(report.get("violations", [])), excepted))
+sys.exit(1 if left else 0)
+PY
 
 step "3/6  Build-time code execution policy (build.rs / proc-macro)"
 if [ -s "$HERE/build-script-policy.toml" ]; then
@@ -136,12 +154,29 @@ else
 fi
 
 step "6/6  cargo-vet (per-version audit state)"
+# The store is iso/supply-chain. `cargo vet` rewrites config.toml and drops every comment, so the
+# reasoning lives here. `cargo vet init` exempted every crate already in the tree: the gate passes
+# from the day it is switched on, and a NEW crate or an existing one at a NEW VERSION fails until
+# somebody audits that version or exempts it deliberately (with a `notes` line saying why, as the
+# trust-store bump's two exemptions do). The exemptions are a record of the debt, not a clean
+# bill of health. They shrink through the six imported audit sets (the same azul imports; public
+# sets of organisations that review for their own production use) and through
+# `cargo vet diff <crate> <old> <new>` + `cargo vet certify` for what we read ourselves.
+# `--locked` uses the committed imports.lock and fetches nothing, so every run judges the same
+# set; refreshing the imports (`cargo vet` without it) is a deliberate, reviewable change. The
+# workspace's own crates are path dependencies and carry `audit-as-crates-io = false`.
 if command -v cargo-vet >/dev/null && [ -d "$ISO/supply-chain" ]; then
   cargo vet --locked 2>&1 | tee "$REPORTS/vet.txt" | tail -30
   [ "${PIPESTATUS[0]}" = 0 ] || rc=1
 else
   echo "cargo-vet not set up for iso (cargo vet init), or not installed: skipped" >&2
 fi
+
+step "extra  The token issuer's RSA (RUSTSEC-2023-0071 is ignored only while these hold)"
+# The issuer signs client-supplied blinded messages through `rsa`. The ignore in deny.toml rests
+# on the Randomized (blinded) variant and on there being no fixed release; either changing is a
+# finding, so it is checked on every run, not remembered.
+python3 "$HERE/n19_triggers.py" || rc=1
 
 if [ "$COOLDOWN" = 1 ]; then
   step "extra  Publish-age cooldown (one crates.io request per crate — slow)"
