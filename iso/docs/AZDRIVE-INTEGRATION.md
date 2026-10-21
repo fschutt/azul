@@ -95,15 +95,15 @@ the lossy case.
 - `azinit`: `s3_serve_iroh` behind the `iroh` feature; `/admin/status` reports `iroh_id` (the Ed25519
   identity, hex) and `iroh_addrs` (the bound UDP sockets) so a client on the same network dials
   directly; `azctl test client --iroh` passes them as `AZLIN_IROH_NODE` / `AZLIN_IROH_ADDR`.
-- Not yet: the image build does not enable the feature (binary size and the musl build of `iroh`'s
-  dependency tree are unmeasured); relay or hole-punched reachability from another network; the
-  credential refresh does not list the iroh id separately (it is `sign_pubkey`, hex-encoded, which is
-  enough); CPU and MB/s numbers for §9.
+- Not yet: the binary size and idle CPU with the feature on real hardware (the image binaries build with it,
+  below); relay or hole-punched reachability from another network (the default stays n0's public relays: no
+  Azlin relay is hosted, DECISIONS-2026-10-15); CPU and MB/s numbers for §9.
 
-## 3. Integrating AzDrive: the `azcloud-api` crate (plan for the next session)
+## 3. Integrating AzDrive: the `azcloud-api` crate
 
-The integration code belongs next to the GUI, in `azul/examples/azcloud-api/` (not in this repo), so
-AzDrive, AzMeet and a CLI share one crate. It links `azlin-client` (path or git dependency on
+The integration code lives next to the GUI, in `azul/examples/azcloud-api/` (with `azcloud-kit`; not in this
+repo), so AzDrive, AzMeet and a CLI share one crate; it exists there, with the `azcloud` CLI
+(`src/bin/azcloud.rs`), and its state is tracked in the azul repo. The plan it was built from: It links `azlin-client` (path or git dependency on
 `fschutt/azul-apps`, `iso/crates/azlin-client`, features `iroh`) and adds what a GUI needs on top:
 
 | Piece | What it does | Where it exists today |

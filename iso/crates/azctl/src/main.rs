@@ -3,7 +3,8 @@
 //! as a library for the tests.
 //!
 //! - `host` feature: `ctl` (the default role), `token`
-//! - `dev` feature: `lb`, `proxy`, the fake payment provider, `--long-lived` keys
+//! - `dev` feature: `lb`, `proxy`, `acme-mock`, `pay-sandbox` (the payment sandbox), the fake
+//!   payment provider, `--long-lived` keys
 
 #![deny(unsafe_code)]
 // A CLI may stop with an error, never with a panic (REVIEW-AZCTL-2026-10 L1). The `testing`
@@ -30,6 +31,8 @@ mod ctl;
 #[cfg(feature = "dev")]
 mod lb;
 #[cfg(feature = "dev")]
+mod pay_sandbox;
+#[cfg(feature = "dev")]
 mod proxy;
 #[cfg(feature = "host")]
 mod token_native;
@@ -51,6 +54,9 @@ fn main() {
         // the local stack's ACME CA (`azctl dev up` starts it)
         #[cfg(feature = "dev")]
         Some("acme-mock") => run(ctl::testing::acme_mock::main(args[2..].to_vec())),
+        // the local stack's payment sandbox (`azctl dev up` starts it)
+        #[cfg(feature = "dev")]
+        Some("pay-sandbox") => pay_sandbox::main(args[2..].to_vec()),
         Some("version") | Some("--version") | Some("-V") => {
             println!("azctl {}{}", azlin_proto::version(), flavour());
             0
@@ -64,7 +70,7 @@ fn main() {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "dev") {
-                    "|lb|proxy|acme-mock"
+                    "|lb|proxy|acme-mock|pay-sandbox"
                 } else {
                     ""
                 }

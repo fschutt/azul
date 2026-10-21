@@ -1,11 +1,17 @@
 # Releases: build, sign, publish, roll out
 
 A release is a set of artifacts in `out/` (`azinit-x86_64`, `azinit-aarch64`, the kernels
-`cloud-x86.bzImage`, `sx65.bzImage` (the bare-metal x86 target), `qemu-arm64.Image`, the ISOs
-(`<target>.iso`: what a server boots from its remote console's virtual media) and disk images, the host
-binaries), a `SHA256SUMS` over them, a signature of `SHA256SUMS`, and one `releases` row per target in
-Turso with the download URL. Nodes trust a release by its signature, never by where it came from (D27,
-D34).
+`cloud-x86.bzImage`, `sx65.bzImage`, `qemu-arm64.Image`, the ISOs and disk images, the host binaries),
+a `SHA256SUMS` over them, a signature of `SHA256SUMS`, and one `releases` row per target in Turso with
+the download URL. Nodes trust a release by its signature, never by where it came from (D27, D34).
+
+No release has been cut yet (there is no `iso/releases/` yet). azul-apps runs no CI, so the CI path below
+(`iso-release.yml`) is written but unused; the local path without GitHub (`--offline`, below) is the one to
+take today. Upgrades are proven in process mode only; the real kexec has not run.
+
+Decided on 2026-10-21, not built yet: the images go into Turso and nodes pull them from there, with R2 as the
+mirror ([DECISIONS-2026-10-21.md](../../planning/research/DECISIONS-2026-10-21.md)). Until that is built,
+`release publish` uploads to the `azlin-releases` bucket and R2 as described below.
 
 ## One-time setup
 
@@ -57,18 +63,13 @@ credentials; the signature is what they check.
 ## Rolling out
 
 ```sh
-azctl rollout start v2                         # canary first (highest slot), one node per block, waits per node;
-                                               # at stage 0 the one node is the canary and the fleet: about a
-                                               # minute of downtime while it kexecs
+azctl rollout start v2                         # canary first (highest slot), one node per block, waits per node
 azctl rollout start v2 --block b1 --soak-secs 1200
 azctl rollout status                           # desired against running release, the halt flag, recent actions
 azctl rollout halt --reason "latency up"       # freezes every rollout (nodes honour the knob)
 azctl rollout resume
 azctl rollback v1                              # every node (of --block) back to v1 at once
 ```
-
-From stage 2 on a server holds one shard per placement group, so a rollout needs no substitutes and
-the block serves throughout; at stage 1 and 1' the block serves at 4 of 6 while a server is away.
 
 **No downgrade without the admin port (F17).** The signature names its release (`azlin-sig-v2 <key
 id> <version> <sig>` over `azlin-release-v2`, the version and `SHA256SUMS`), so a release row cannot
@@ -81,7 +82,9 @@ Release tags are ordered versions (`v1`, `v1.2`, `v1.2.3`); test labels (`v-chao
 ordered and never count as a downgrade.
 
 What a node does (`azinit s3d`, M7): on its next control poll it sees `desired_release`; it waits for the
-gate (every peer ready and not draining, no missing piece in the block, its own repair done, no halt),
+gate (every peer ready and not draining, no missing piece in the block, its own repair done, no halt; this
+is the block store's gate: the v1 gate, which puts the server into maintenance and waits until no placement
+group drops below the rule because of it, is not built yet),
 fetches `SHA256SUMS` and the signature, verifies them for that version against the compiled-in keys, refuses a version below its floor, downloads its target's
 kernel, checks the SHA-256, drains for 60 s, writes the kernel and the version to `/run/azlin/next/` and
 touches `ready`. `init` copies the kernel into the other ESP slot, records the pending promotion, loads it
@@ -107,4 +110,4 @@ kexec). `bad-release` publishes one with an untrusted signature and checks that 
 node logs an `upgrade` error. `upgrade-panic` and `upgrade-hang` make the canary die or never answer
 and check that the rollout stops with the block still serving. `mixed-versions` keeps one node on the
 new release for a while before the rest follow. The real kexec path is exercised by `azctl test e2e --vms`
-with a published release and on the first server.
+with a published release and on the first server; neither has run yet.

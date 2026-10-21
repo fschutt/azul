@@ -110,7 +110,7 @@ fn the_tick_forgets_checkouts_never_paid_and_their_evidence_first() {
         "the evidence goes while its checkout is still there"
     );
     let c = &stmts[checkouts];
-    assert!(c.sql.contains("status = 'pending'"), "{}", c.sql);
+    assert!(c.sql.contains("status in ('pending', 'expired', 'declined')"), "no sale: {}", c.sql);
     assert!(
         c.sql.contains("payment_events"),
         "never one with a payment: {}",
@@ -125,6 +125,7 @@ fn every_table_the_server_makes_on_the_fly_is_control_sqls_own() {
     for table in [
         "signup_handoff",
         "webhook_events",
+        "provider_objects",
         "recovery_keys",
         "token_issues",
         "drive_pool",

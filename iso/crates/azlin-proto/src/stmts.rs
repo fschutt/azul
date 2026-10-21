@@ -45,6 +45,15 @@ pub fn payment_without_money(day: i64, checkout_id: &str, kind: &str, reason: &s
     )
 }
 
+/// A payment attempt that failed (`declined`) at the provider: `reason` in words, `attempt` the
+/// provider's id of the attempt (once per attempt).
+pub fn payment_declined(day: i64, checkout_id: &str, reason: &str, attempt: Option<&str>) -> Stmt {
+    Stmt::new(
+        "insert into payment_events(at, checkout_id, kind, amount_cents, reason, provider_ref) values(?,?,?,0,?,?)",
+        args![day, checkout_id, "declined", reason, attempt.map(String::from)],
+    )
+}
+
 /// A long-lived S3 key's `access_keys` row (§4.9): `sig` is the token master's signature over
 /// `fields` ([`crate::master::MasterKey::sign_access_key`]); `None` writes an unsigned row (a
 /// keychain without a master), which nodes that know generations refuse.

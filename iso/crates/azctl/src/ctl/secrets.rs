@@ -240,7 +240,7 @@ pub fn lay_out(repo: &Path, pubkey: &str) -> anyhow::Result<()> {
 pub const TEMPLATES: [(&str, &str, &str); 6] = [
     ("trial", "hetzner.yaml", "robot_user: \"\"\nrobot_password: \"\"\ncloud_token: \"\"\ndns_token: \"\"\nfailover_zone_id: \"\"   # D36: the failover domain's zone at Hetzner DNS\n"),
     ("trial", "cloudflare.yaml", "token: \"\"\naccount_id: \"\"\nzone_id: \"\"\n"),
-    ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\ncash_key: \"\"   # cash by post: the activation codes' MAC key (CONTRACT cash v1)\ncash_mail_to: ''   # cash by post: the operator's postal address, JSON in single quotes: {\"name\": .., \"lines\": [..]}, no hash sign\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\nacme_account_key: \"\"   # the nodes' certificates: the ACME account key (azctl cert setup stores it)\nchallenge_zone_token: \"\"   # Cloudflare token with DNS edit on the challenge zone only\n"),
+    ("trial", "token-server.yaml", "token_master: \"\"\ncontrol_token: \"\"\nwebhook_secret: \"\"   # the payment provider's endpoint secret (x-provider-signature)\ncash_key: \"\"   # cash by post: the activation codes' MAC key (CONTRACT cash v1)\ncash_mail_to: ''   # cash by post: the operator's postal address, JSON in single quotes: {\"name\": .., \"lines\": [..]}, no hash sign\nturso_api_token: \"\"   # node tokens: a Turso Platform API token (the group, db:mint-token)\nturso_org: \"\"\nturso_database: \"\"\nacme_account_key: \"\"   # the nodes' certificates: the ACME account key (azctl cert setup stores it)\nchallenge_zone_token: \"\"   # Cloudflare token with DNS edit on the challenge zone only\nprovider_stripe_secret_key: \"\"   # Stripe: a restricted key (rk_test_ in trial, rk_live_ in live)\nprovider_stripe_webhook_secret: \"\"   # whsec_ of the endpoint /v1/webhook/stripe\nprovider_gocardless_secret_key: \"\"   # GoCardless: an access token (sandbox_ in trial, live_ in live)\nprovider_gocardless_webhook_secret: \"\"   # the endpoint secret of /v1/webhook/gocardless\nprovider_dlocal_secret_key: \"\"   # dLocal: the secret key (sandbox keys in trial, live keys in live)\nprovider_dlocal_webhook_secret: \"\"   # the same secret key: dLocal signs its notifications with it\nprovider_dlocal_login: \"\"   # dLocal's X-Login\nprovider_dlocal_trans_key: \"\"   # dLocal's X-Trans-Key\nprovider_ebanx_secret_key: \"\"   # EBANX: the integration key (sandbox in trial, live in live)\nprovider_ebanx_webhook_secret: \"\"   # a random token of 16+ characters; EBANX's notification URL is /v1/webhook/ebanx?token=<it>\nprovider_komoju_secret_key: \"\"   # KOMOJU: the secret key (a test merchant's in trial, the live merchant's in live)\nprovider_komoju_webhook_secret: \"\"   # the secret token of the webhook /v1/webhook/komoju\n"),
     ("trial", "discord.yaml", "webhook: \"\"\n"),
     ("trial", "watcher.yaml", "control_url: \"\"\ncontrol_token: \"\"   # azctl jwt --rw --expires 90d\ndiscord_webhook: \"\"\nalert_webhook: \"\"   # the second channel: a plain JSON webhook (ntfy, a Matrix hook, a mail relay)\nalert_second: \"fallback\"   # fallback: the second channels only when Discord did not take a notice; always\nalert_mail_from: \"\"\nalert_mail_to: \"\"   # e-mail through Cloudflare's send_email binding ALERT_MAIL (wrangler.toml)\nhealthchecks_ping: \"\"   # the dead-man switch; give healthchecks.io an e-mail integration too\n"),
     ("trial", "release.yaml", "r2_access_key: \"\"\nr2_secret_key: \"\"\nr2_endpoint: \"\"\nsigning_key: \"\"   # the CI key's copy for `release sign --offline` (D60)\n"),
@@ -502,6 +502,27 @@ pub const TOKEN_SERVER_SECRETS: &[(&str, &str)] = &[
     // stores here, and a Cloudflare token with DNS edit on the challenge zone only
     ("acme_account_key", "ACME_ACCOUNT_KEY"),
     ("challenge_zone_token", "CHALLENGE_ZONE_TOKEN"),
+    // the payment providers (azlin_token::providers): each one's secret API key (Stripe a
+    // restricted rk_ key) and webhook signing secret (two comma-separated while one is rolled);
+    // trial holds the test keys, live the live keys, and the Worker refuses a key in the wrong
+    // mode. Which providers run, in which mode, is the PROVIDERS var.
+    ("provider_stripe_secret_key", "PROVIDER_STRIPE_SECRET_KEY"),
+    ("provider_stripe_webhook_secret", "PROVIDER_STRIPE_WEBHOOK_SECRET"),
+    ("provider_gocardless_secret_key", "PROVIDER_GOCARDLESS_SECRET_KEY"),
+    ("provider_gocardless_webhook_secret", "PROVIDER_GOCARDLESS_WEBHOOK_SECRET"),
+    // dLocal signs every request with its secret key over its login, and sends a second key
+    // with it; its notifications are signed with the same secret key
+    ("provider_dlocal_secret_key", "PROVIDER_DLOCAL_SECRET_KEY"),
+    ("provider_dlocal_webhook_secret", "PROVIDER_DLOCAL_WEBHOOK_SECRET"),
+    ("provider_dlocal_login", "PROVIDER_DLOCAL_LOGIN"),
+    ("provider_dlocal_trans_key", "PROVIDER_DLOCAL_TRANS_KEY"),
+    // EBANX takes its integration key in every request's body; its notification URL carries
+    // our token (`?token=`), the webhook secret
+    ("provider_ebanx_secret_key", "PROVIDER_EBANX_SECRET_KEY"),
+    ("provider_ebanx_webhook_secret", "PROVIDER_EBANX_WEBHOOK_SECRET"),
+    // KOMOJU authenticates with its secret key and signs its webhooks with the endpoint's token
+    ("provider_komoju_secret_key", "PROVIDER_KOMOJU_SECRET_KEY"),
+    ("provider_komoju_webhook_secret", "PROVIDER_KOMOJU_WEBHOOK_SECRET"),
 ];
 
 /// The watcher Worker's secrets: `(key in <env>/watcher.yaml, Worker secret)`. Every one is a
@@ -1390,7 +1411,7 @@ pub async fn rotate(
     let token_server = if dev {
         std::fs::write(super::dev::state_dir().join("token-master"), &both)?;
         std::env::set_var("AZLIN_SECRET_DEV_TOKEN_MASTER", &both);
-        if super::dev::restart_token()? {
+        if super::dev::restart_token().await? {
             "restarted"
         } else {
             "none (dev up --no-token)"
@@ -1602,7 +1623,7 @@ pub async fn issuer_keys(
         state["issuer_keys"] = json!(have);
         state["year"] = json!(year);
         std::fs::write(&token_json, serde_json::to_vec_pretty(&state)?)?;
-        if super::dev::restart_token()? {
+        if super::dev::restart_token().await? {
             say!("dev token server restarted with the {year} keys");
         }
     } else {

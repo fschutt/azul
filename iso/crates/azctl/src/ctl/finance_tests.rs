@@ -28,6 +28,7 @@ fn draft(evidence: &str, gross: Cents, months: i64, day: &str) -> Entry {
         months,
         evidence: Evidence::decode(evidence).expect("evidence"),
         business_vat_id: None,
+        charged: None,
     };
     let ctx = Context {
         oss_since: Some(d("2024-01-01")),
@@ -475,6 +476,7 @@ fn the_settings_take_a_day_ist_or_soll_and_countries_outside_the_eu_only() {
         sell: vec!["ch".into()],
         block: vec!["GB".into(), "US".into()],
         register: vec!["GB:200".into()],
+        ..SettingsArgs::default()
     };
     let changes = settings_changes(&a).expect("valid");
     let keys: Vec<String> = changes.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -518,6 +520,32 @@ fn the_settings_take_a_day_ist_or_soll_and_countries_outside_the_eu_only() {
 }
 
 #[test]
+fn a_settlement_rate_permission_names_a_currency_without_an_official_rate_and_the_office_s_letter() {
+    let a = SettingsArgs {
+        settlement_rate: vec!["ars=Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000".into(), "COP=".into()],
+        ..SettingsArgs::default()
+    };
+    let changes = settings_changes(&a).expect("valid");
+    assert_eq!(changes[0], ("s3_permission:ARS".to_string(), "Finanzamt Musterstadt, 2026-11-02, St.-Nr. 0/000/0000".to_string()));
+    assert_eq!(changes[1], ("s3_permission:COP".to_string(), String::new()), "an empty letter withdraws it");
+    // the ECB quotes these: the law's own rate applies, no permission is asked for
+    for quoted in ["PLN=x", "USD=x", "EUR=x"] {
+        let r = SettingsArgs {
+            settlement_rate: vec![quoted.into()],
+            ..SettingsArgs::default()
+        };
+        assert!(settings_changes(&r).is_err(), "{quoted}");
+    }
+    for bad in ["ARS", "AR=x", "12A=x"] {
+        let r = SettingsArgs {
+            settlement_rate: vec![bad.into()],
+            ..SettingsArgs::default()
+        };
+        assert!(settings_changes(&r).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn periods_days_and_amounts_parse_as_the_commands_take_them() {
     assert_eq!(period_arg("2026-Q4").ok(), Period::parse("2026-Q4"));
     assert!(period_arg("Q4/2026").is_err());
@@ -545,4 +573,116 @@ fn the_default_costs_hold_no_tax_advisor() {
         );
     }
     assert_eq!(c.compliance_yearly_cents, 0);
+}
+
+// ---- sales in other currencies in the returns ----
+
+fn zloty_sale(day: &str, zloty: Cents, eur: Cents) -> Entry {
+    let s = SaleInput {
+        day: d(day),
+        kind: Kind::Sale,
+        checkout_id: format!("ck_pl_{day}"),
+        event_id: None,
+        provider: Some("stripe".into()),
+        method: Some("blik".into()),
+        provider_ref: None,
+        gross: eur,
+        tier: "1TB".into(),
+        months: 12,
+        evidence: Evidence::decode("PL,PL,PL").expect("evidence"),
+        business_vat_id: None,
+        charged: Some(azlin_tax::journal::Charged {
+            currency: "PLN".into(),
+            gross: zloty,
+        }),
+    };
+    let ctx = Context {
+        oss_since: Some(d("2024-01-01")),
+        totals: YearTotals::default(),
+    };
+    book_sale(&s, &ctx)
+}
+
+fn ecb(xml: &str) -> azlin_tax::fx::EcbDays {
+    let days = azul_pay_methods::currency::parse_ecb(xml).expect("rates");
+    azlin_tax::fx::EcbDays::from_parsed(&days).expect("days")
+}
+
+#[test]
+fn a_return_with_a_sale_in_another_currency_names_the_rates_it_used() {
+    let entries = chain(vec![zloty_sale("2026-10-20", 26_199, 5_994)]);
+    let view = azlin_tax::fx::vat_view(&entries, &ecb("<Cube><Cube time='2026-12-31'><Cube currency='PLN' rate='4.3000'/></Cube></Cube>"));
+    let notes = fx_notes(&view);
+    assert!(notes.iter().any(|n| n.contains("PLN") && n.contains("2026-12-31") && n.contains("4.300000")), "{notes:?}");
+    let q4 = Quarter::parse("2026-Q4").expect("a quarter");
+    let doc = with_fx(oss_doc(&view.entries, q4, &[], None), &view);
+    assert!(doc.csv.is_some(), "{:?}", doc.csv_error);
+    assert_eq!(doc.ret.lines[0].gross_cents, 6_093, "the ECB's rate of the quarter's last day");
+}
+
+#[test]
+fn an_oss_return_missing_a_rate_writes_no_csv_and_says_which() {
+    let entries = chain(vec![zloty_sale("2026-10-20", 26_199, 5_994)]);
+    let view = azlin_tax::fx::vat_view(&entries, &azlin_tax::fx::EcbDays::default());
+    let q4 = Quarter::parse("2026-Q4").expect("a quarter");
+    let doc = with_fx(oss_doc(&view.entries, q4, &[], None), &view);
+    assert_eq!(doc.csv, None);
+    assert!(doc.csv_error.as_deref().is_some_and(|e| e.contains("PLN")), "{:?}", doc.csv_error);
+}
+
+#[test]
+fn a_sale_declared_at_its_provider_s_rate_says_the_tax_office_must_allow_it() {
+    // a Colombian buyer pays in pesos, which neither the ECB nor the BMF quotes
+    let s = SaleInput {
+        day: d("2026-10-20"),
+        kind: Kind::Sale,
+        checkout_id: "ck_co".into(),
+        event_id: None,
+        provider: Some("stripe".into()),
+        method: Some("card".into()),
+        provider_ref: None,
+        gross: 5_990,
+        tier: "1TB".into(),
+        months: 12,
+        evidence: Evidence::decode("CO,CO,CO").expect("evidence"),
+        business_vat_id: None,
+        charged: Some(azlin_tax::journal::Charged {
+            currency: "COP".into(),
+            gross: 21_370_700,
+        }),
+    };
+    let ctx = Context {
+        oss_since: Some(d("2024-01-01")),
+        totals: YearTotals::default(),
+    };
+    let entries = chain(vec![book_sale(&s, &ctx)]);
+    let view = azlin_tax::fx::vat_view(&entries, &azlin_tax::fx::EcbDays::default());
+    let notes = fx_notes(&view);
+    assert!(notes.iter().any(|n| n.contains("§ 16 (6)") && n.contains("COP") || n.contains("entry 1")), "{notes:?}");
+}
+
+#[test]
+fn a_recent_period_reads_the_ecb_s_90_day_file_and_an_older_one_its_history() {
+    let today = d("2026-10-17");
+    assert_eq!(ecb_file_for(d("2026-09-30"), today), ECB_HIST_90D);
+    assert_eq!(ecb_file_for(d("2026-03-31"), today), ECB_HIST);
+}
+
+#[test]
+fn the_operator_enters_the_euros_a_provider_settled_when_its_api_does_not_say() {
+    use crate::ctl::payments::{settle_cents, settle_warning};
+    // dLocal's settlement report: 342.90 reais became 59.50 euros after its rate and fee
+    assert_eq!(settle_cents("59.50"), Ok(5_950));
+    assert_eq!(settle_cents("59,50"), Ok(5_950), "a German comma");
+    assert_eq!(settle_cents(" 59.5 "), Ok(5_950));
+    for bad in ["0", "-1", "abc", "59.505", "", "1e3"] {
+        assert!(settle_cents(bad).is_err(), "{bad}");
+    }
+    // far from what the reference rate gives: a warning, never a refusal (the provider's rate and
+    // fee are its own); a currency without a rate gets no check
+    let conv = azul_pay_methods::currency::CurrencyConverter::default();
+    assert_eq!(settle_warning(&conv, "BRL", 34_290, 5_950), None);
+    let w = settle_warning(&conv, "BRL", 34_290, 595).expect("a tenth of it");
+    assert!(w.contains("BRL 342.90") && w.contains("EUR 5.95"), "{w}");
+    assert_eq!(settle_warning(&conv, "XXX", 34_290, 595), None);
 }

@@ -25,6 +25,7 @@ fn sale(evidence: &str, gross: Cents, day: &str) -> SaleInput {
         months: if gross >= 4990 { 12 } else { 1 },
         evidence: Evidence::decode(evidence).expect("evidence"),
         business_vat_id: None,
+        charged: None,
     }
 }
 

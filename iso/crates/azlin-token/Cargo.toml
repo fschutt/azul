@@ -10,6 +10,8 @@ description = "Azlin Storage token server logic, shared by `azctl token` and the
 [dependencies]
 azlin-proto = { workspace = true }
 azlin-tax = { workspace = true }
+# the payment methods registry: what each country pays with, which provider carries it, and how
+azul-pay-methods = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 base64 = { workspace = true }
@@ -29,3 +31,11 @@ blind-rsa-signatures = { workspace = true }
 getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
 getrandom = { workspace = true, features = ["wasm_js"] }
 getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+
+[dev-dependencies]
+# the tests' RSA (EBANX's notifications and JWS), against the vectors in iso/fixtures/rsa; the hosts use
+# aws-lc natively and WebCrypto in the Worker. Already in the lock (blind-rsa-signatures uses this rsa).
+rsa = { version = "=0.10.0-rc.18", default-features = false, features = ["std", "encoding"] }
+sha1 = "=0.11.0"
+# the payment sandbox the adapters are driven against in their tests (no Azlin code in it)
+azul-pay-sandbox = { path = "../azul-pay-sandbox" }

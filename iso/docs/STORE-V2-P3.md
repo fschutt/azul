@@ -1,7 +1,8 @@
 # Storage v1, phase P3: the metadata group, mode (b) ingest, the off-site copy
 
-What phase P3 built, and the exact runs that prove it (ISOINT22 compiles and runs them; nothing here was
-compiled when it was written). The design is planning/monetization5.md (sections 3, 4, 8, 8.7, 9.3).
+What phase P3 built, and the exact runs that prove it. They passed on the process stack (2026-10-15) and
+in one QEMU VM with 12 disks (2026-10-17); [../STATUS.md](../STATUS.md) has the results. The design is
+[monetization5.md](../../planning/monetization5.md) (sections 3, 4, 8, 8.7, 9.3).
 
 ## What runs where
 
@@ -35,10 +36,11 @@ files in temp directories.
 
 ```
 cd iso
-python3 ../local/mockdav.py --port 8797 --admin 8798 --root dev/state/offsite &   # local/storetest's stand-in
-export AZLIN_DEV_DAV=http://127.0.0.1:8797/
 cargo run -p azctl --features dev -- dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12
 ```
+
+`dev up` starts the WebDAV stand-in (`local/mockdav.py` on 8797, its fault admin on 8798) as the off-site
+target unless `AZLIN_DEV_DAV` names another one.
 
 `dev up` with one node and a larger layout makes a one-slot block, starts n1 with 12 directory disks, burns
 each in through `/admin/disks/burnin` (seconds), and publishes a one-server map (rule one-server, the 12
@@ -48,7 +50,8 @@ disks `In`, n1 the metadata group's only voter) signed with the dev map key. The
   `map_epoch` 1, `placed` true, 12 `disks`, `meta.copies` with one copy (no SSD in process mode: the log
   stays on the first data directory), `offsite.target` set.
 - `azctl map show`: epoch 1, one server, 12 disks In.
-- `azctl check`: green, or amber only for the off-site row until the first copy round (30 s).
+- `azctl check`: amber only for the NIC speed and the node firewall, which process mode cannot have; the
+  off-site row turns green after the first copy round (30 s).
 
 ## 3. The existing E2E suites on stage 0
 
@@ -94,8 +97,9 @@ Each against the stage-0 stack; STORETEST's `azctl test chaos --store` carries t
 7. **Turso restore drill.** `azctl backup export --out /tmp/t.azlb` then `azctl backup drill --from
    /tmp/t.azlb` (exit 0, every table `ok`); `azctl backup restore --from /tmp/t.azlb --into-env drill` into a
    scratch environment.
-8. **Off-site lag.** `POST http://127.0.0.1:8798/_fault {"status": 503}` for over an hour (or a shortened
-   `LAG_ALERT_SECS` in a test build): an `offsite_lag` event and the `offsite-lag` alert; `{}` clears it.
+8. **Off-site lag.** `POST http://127.0.0.1:8798/_fault {"status": 503}` for longer than the alert threshold
+   (an hour; the node_config knob `offsite_lag_alert_secs` shortens it): an `offsite_lag` event and the
+   `offsite-lag` alert; `{}` clears it. The lag is the age of the last successful copy.
 
 ## 5. Not done in P3
 
@@ -103,4 +107,5 @@ Each against the stage-0 stack; STORETEST's `azctl test chaos --store` carries t
 - A command to fetch the off-site metadata snapshot into a node's snapshot directory (section 8.7 says how,
   by hand); the daily `azctl backup export --offsite` schedule and the pruning of old exports.
 - Mode (a) sessions for clients (P7); a session token for them; `x-azlin-map` epoch headers on S3 replies.
-- Deleting the block code (after ISOINT22 proves P3, section 11.4).
+- Deleting the block code (section 11.4): P3 passes the E2E suites on stage 0, but the block store is still
+  the default of `dev up` and `local/up.sh` ([../NEXT.md](../NEXT.md)).

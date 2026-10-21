@@ -191,10 +191,21 @@ fn fixture() -> Tables {
         ),
         canary: rows(&["at", "failed_at"], vec![]),
         capacity: rows(&["at", "growth", "fill", "closed"], vec![]),
+        reversals: rows(&["n"], vec![args![1i64]]),
         own_certs: rows(&["node_id", "not_after"], vec![]),
         renewals: rows(&["node_id", "phase", "attempts"], vec![]),
         missing: vec![],
     }
+}
+
+#[test]
+fn the_open_reversals_of_the_payment_side_reach_the_facts() {
+    let f = facts_from(&fixture(), NOW, 120, Some(NOW + 3 * DAY));
+    assert_eq!(f.service.open_reversals, 1);
+    let mut none = fixture();
+    none.reversals = rows(&["n"], vec![]);
+    let f = facts_from(&none, NOW, 120, Some(NOW + 3 * DAY));
+    assert_eq!(f.service.open_reversals, 0, "an older database without payments reads as none");
 }
 
 #[test]
@@ -248,6 +259,8 @@ fn fixture_turso_rows_become_the_facts_the_rules_read() {
             "dc-loss:b2",
             "disk-failed:n2",
             "dns-stale:n3",
+            // the fixture's one open SEPA return or chargeback
+            "payment-reversal",
             "token-server-errors",
             "upgrade-stuck:n4",
             "watcher-token-ending",

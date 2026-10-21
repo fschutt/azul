@@ -352,6 +352,8 @@ dependencies = [
  "azlin-proto",
  "azlin-tax",
  "azlin-token",
+ "azul-pay-methods",
+ "azul-pay-sandbox",
  "base64 0.22.1",
  "blake3",
  "brotli",
@@ -484,6 +486,7 @@ dependencies = [
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
+ "azul-pay-methods",
  "base64 0.22.1",
  "blake3",
  "chacha20poly1305",
@@ -513,6 +516,7 @@ dependencies = [
 name = "azlin-tax"
 version = "0.1.0"
 dependencies = [
+ "azul-pay-methods",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -525,6 +529,8 @@ version = "0.1.0"
 dependencies = [
  "azlin-proto",
  "azlin-tax",
+ "azul-pay-methods",
+ "azul-pay-sandbox",
  "base64 0.22.1",
  "blake3",
  "blind-rsa-signatures",
@@ -535,10 +541,32 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "hmac 0.13.0",
+ "rsa 0.10.0-rc.18",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.11.0",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azul-pay-methods"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
+name = "azul-pay-sandbox"
+version = "0.1.0"
+dependencies = [
+ "azul-pay-methods",
+ "hmac 0.13.0",
+ "rsa 0.10.0-rc.18",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.0",
 ]
 
 [[package]]
