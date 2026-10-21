@@ -79,6 +79,7 @@ pub mod cover;
 pub mod finance;
 pub mod health;
 pub mod help;
+pub mod runbooks;
 pub mod prices;
 pub mod format;
 pub mod forms;
@@ -132,7 +133,7 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 18] = [
+pub const SCREENS: [&str; 19] = [
     "overview",
     "connections",
     "capacity",
@@ -150,6 +151,7 @@ pub const SCREENS: [&str; 18] = [
     "finance",
     "prices",
     "settings",
+    "runbooks",
     "help",
 ];
 
@@ -409,6 +411,8 @@ pub struct AzCtl {
     /// The DataTables' views, by table.
     pub tables: BTreeMap<String, DataTableView>,
     pub follow: Follow,
+    /// The runbook the operator works down (its steps stay in a column beside every page).
+    pub runbook: Option<RunbookRun>,
     pub outcome: Option<Outcome>,
     /// The app's last word (the status bar).
     pub notice: String,
@@ -558,6 +562,21 @@ pub enum RowAct {
     NodeDisks,
 }
 
+/// The runbook being worked down: which one, and the steps ticked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunbookRun {
+    pub id: usize,
+    pub done: Vec<bool>,
+}
+
+impl RunbookRun {
+    /// Steps ticked.
+    #[must_use]
+    pub fn ticked(&self) -> usize {
+        self.done.iter().filter(|d| **d).count()
+    }
+}
+
 /// A button's or a row's act.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
@@ -672,6 +691,14 @@ pub enum Act {
     SetSecretsRepo,
     /// Keys & secrets: a local secrets repo, planned.
     PlanSecretsInit,
+    /// Runbooks: start working down the runbook (its index in `runbooks::ALL`).
+    RunbookStart(usize),
+    /// Runbooks: tick or untick a step of the runbook being worked down.
+    RunbookStep(usize),
+    /// Runbooks: open the page a step names.
+    RunbookGo(usize),
+    /// Runbooks: close the runbook being worked down.
+    RunbookClose,
     /// Disks / Locate: where the typed object's chunks lie.
     LocateObject,
     /// Disks / Locate: where one chunk lies (empty: the typed id).
@@ -2295,6 +2322,40 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanDeleteDrive(id) => plan(app, s, info, actions::dev_drive_delete(&id)),
         Act::Copy { what, value } => copy(s, info, &what, &value),
         Act::LogsOf(node) => node_log(app, s, info, &node),
+        Act::RunbookStart(i) => {
+            if let Some(r) = runbooks::ALL.get(i) {
+                s.runbook = Some(RunbookRun {
+                    id: i,
+                    done: vec![false; r.steps.len()],
+                });
+                println!("AZCTL_RUNBOOK {}", r.name);
+            }
+        }
+        Act::RunbookStep(i) => {
+            if let Some(d) = s.runbook.as_mut().and_then(|run| run.done.get_mut(i)) {
+                *d = !*d;
+            }
+        }
+        Act::RunbookGo(i) => {
+            let target = s
+                .runbook
+                .as_ref()
+                .and_then(|run| runbooks::ALL.get(run.id))
+                .and_then(|r| r.steps.get(i))
+                .and_then(|st| st.go);
+            if let Some((page, section)) = target {
+                s.filters.set_section(page, section);
+                if s.page == page {
+                    fetch_page(app, s, info, page, false);
+                } else {
+                    show_page(app, s, info, page);
+                }
+            }
+        }
+        Act::RunbookClose => {
+            s.runbook = None;
+            println!("AZCTL_RUNBOOK closed");
+        }
         Act::LocateObject => {
             let bucket = s.forms.get(Field::LocateBucket).trim().to_string();
             let key = s.forms.get(Field::LocateKey).trim().to_string();
@@ -2681,7 +2742,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let shell = if kit::settings_open(&s.kit) {
         MediaShell::create_player(kit::settings_page(&s.kit, Vec::new()), status)
     } else {
-        MediaShell::create(ui::sidebar(s, &app), view::page(s, &app), status)
+        MediaShell::create(ui::sidebar(s, &app), view::content(s, &app), status)
             .with_sidebar_ratio(SIDEBAR_RATIO)
     };
     let mut column = Dom::create_div()
@@ -2746,6 +2807,7 @@ pub fn start() {
         confirm: None,
         tables: BTreeMap::new(),
         follow: Follow::default(),
+        runbook: None,
         outcome: None,
         notice: String::new(),
         report_pick: None,

@@ -524,6 +524,34 @@ pub const DISK_BOX_SMALL: &str =
 pub const DISK_POP: &str =
     "display: flex; flex-direction: column; width: 420px; padding: 10px 12px; font-size: 12px;";
 
+/// The runbook column beside a page.
+pub const RUNBOOK_RAIL: &str = themed!(
+    "display: flex; flex-direction: column; width: 300px; flex-shrink: 0; min-height: 0px; \
+     overflow-y: auto; padding: 12px 12px; box-sizing: border-box; font-size: 13px;",
+    "background: #F3F5F8; border-left: 1px solid #C2C9D2; color: #1E1E1E;",
+    "background: #2A2C30; border-left: 1px solid #1E1E1E; color: #F2F2F2;",
+    "background: #F4F2ED; border-left: 1px solid #C6C3BB; color: #262521;",
+    "background: #222222; border-left: 1px solid #101010; color: #E7E7E7;",
+);
+
+/// One step of a runbook: the tick, the words, Go.
+pub const RUNBOOK_STEP: &str =
+    "display: flex; flex-direction: row; align-items: flex-start; gap: 8px; padding: 6px 0px; \
+     min-width: 0px;";
+
+/// A step's words.
+pub const RUNBOOK_WORDS: &str =
+    "flex-grow: 1; min-width: 0px; overflow-wrap: anywhere; line-height: 18px;";
+
+/// A ticked step's words.
+pub const RUNBOOK_WORDS_DONE: &str = themed!(
+    "flex-grow: 1; min-width: 0px; overflow-wrap: anywhere; line-height: 18px;",
+    "color: #7A8794;",
+    "color: #8A949F;",
+    "color: #8A877E;",
+    "color: #8F8F8F;",
+);
+
 #[cfg(test)]
 #[path = "tests/look_tests.rs"]
 mod tests;

@@ -41,12 +41,13 @@ pub enum Page {
     Prices,
     Settings,
     /// How to use AzCtl, the runbooks, what can happen: Markdown, read-only.
+    Runbooks,
     Help,
 }
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 18] = [
+    pub const ALL: [Page; 19] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
@@ -64,6 +65,7 @@ impl Page {
         Page::Finance,
         Page::Prices,
         Page::Settings,
+        Page::Runbooks,
         Page::Help,
     ];
 
@@ -88,6 +90,7 @@ impl Page {
             Page::Finance => "finance",
             Page::Prices => "prices",
             Page::Settings => "settings",
+            Page::Runbooks => "runbooks",
             Page::Help => "help",
         }
     }
@@ -114,6 +117,7 @@ impl Page {
             Page::Finance => "azctl-page-finance",
             Page::Prices => "azctl-page-prices",
             Page::Settings => "azctl-page-settings",
+            Page::Runbooks => "azctl-page-runbooks",
             Page::Help => "azctl-page-help",
         }
     }
@@ -139,6 +143,7 @@ impl Page {
             Page::Finance => "account_balance",
             Page::Prices => "sell",
             Page::Settings => "settings",
+            Page::Runbooks => "checklist",
             Page::Help => "help",
         }
     }
@@ -269,7 +274,7 @@ impl Page {
                 Fetch::new("dev-status", &["dev", "status"]),
                 Fetch::new("node-config", &["node-config"]),
             ],
-            Page::Help => Vec::new(),
+            Page::Help | Page::Runbooks => Vec::new(),
         }
     }
 }
@@ -369,9 +374,8 @@ pub const SERVERS_SECTIONS: [Section; 3] = [
 ];
 
 /// The Help page's parts (`Filters::help_tab`).
-pub const HELP_SECTIONS: [Section; 3] = [
+pub const HELP_SECTIONS: [Section; 2] = [
     section("using", "azctl-help-section-using"),
-    section("runbooks", "azctl-help-section-runbooks"),
     section("happen", "azctl-help-section-happen"),
 ];
 

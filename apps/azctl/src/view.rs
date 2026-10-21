@@ -93,6 +93,117 @@ fn head(s: &AzCtl, app: &RefAny) -> Dom {
 
 /// The page pane.
 #[must_use]
+/// The shell's content: the page, and beside it the runbook being worked down (on every page
+/// but Runbooks itself, which shows it in full).
+pub fn content(s: &AzCtl, app: &RefAny) -> Dom {
+    let pane = page(s, app);
+    match &s.runbook {
+        Some(run) if s.page != Page::Runbooks => hrow(
+            "flex-grow: 1; min-width: 0px; min-height: 0px; width: 100%; height: 100%;",
+            vec![
+                pane,
+                div(look::RUNBOOK_RAIL)
+                    .with_id(ids::id("runbook-rail"))
+                    .with_child(runbook_steps(app, run, "rail")),
+            ],
+        ),
+        _ => pane,
+    }
+}
+
+/// The steps of the runbook being worked down: a tick per step, Go to the page it names, the
+/// progress and Close. `prefix` keeps the page's and the column's ids apart.
+fn runbook_steps(app: &RefAny, run: &crate::RunbookRun, prefix: &str) -> Dom {
+    let Some(book) = crate::runbooks::ALL.get(run.id) else {
+        return vcol("", Vec::new());
+    };
+    let all = run.done.len();
+    let ticked = run.ticked();
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    col.add_child(hrow(
+        "gap: 8px; align-items: center; flex-wrap: wrap; padding-bottom: 6px;",
+        vec![
+            para(tr(book.title), "font-weight: 700; font-size: 14px; flex-grow: 1; min-width: 0px;"),
+            badge(
+                t_args("azctl-runbooks-progress", &[("done", Arg::from(ticked)), ("all", Arg::from(all))]),
+                if ticked == all { Tone::Ok } else { Tone::Muted },
+            ),
+            button("azctl-runbooks-close", &format!("{prefix}-close"), app, Act::RunbookClose),
+        ],
+    ));
+    col.add_child(quiet(tr(book.when)));
+    for (i, st) in book.steps.iter().enumerate() {
+        let done = run.done.get(i).copied().unwrap_or(false);
+        let mut row = hrow(
+            look::RUNBOOK_STEP,
+            vec![
+                button(
+                    if done { "azctl-runbooks-undo" } else { "azctl-runbooks-done" },
+                    &format!("{prefix}-step-{i}"),
+                    app,
+                    Act::RunbookStep(i),
+                ),
+                para(
+                    t_args("azctl-runbooks-step", &[("n", Arg::from(i + 1)), ("words", Arg::from(t(st.words)))]),
+                    if done { look::RUNBOOK_WORDS_DONE } else { look::RUNBOOK_WORDS },
+                ),
+            ],
+        );
+        if st.go.is_some() {
+            row.add_child(button("azctl-runbooks-go", &format!("{prefix}-go-{i}"), app, Act::RunbookGo(i)));
+        }
+        col.add_child(row);
+    }
+    col
+}
+
+/// The Runbooks page: the one being worked down in full, then the list to pick from.
+fn runbooks_page(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new());
+    if let Some(run) = &s.runbook {
+        col.add_child(ui::card_help(
+            "azctl-runbooks-working",
+            "azctl-runbooks-working-tip",
+            Vec::new(),
+            runbook_steps(app, run, "runbook"),
+        ));
+    }
+    let rows = crate::runbooks::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, r)| Row {
+            label: t(r.title),
+            cells: vec![
+                text(tr(r.title)),
+                quiet(tr(r.when)),
+                text(r.steps.len().to_string()),
+                button("azctl-runbooks-start", &format!("runbook-{}", r.name), app, Act::RunbookStart(i)),
+            ],
+            pick: None,
+            picked: s.runbook.as_ref().is_some_and(|run| run.id == i),
+            values: vec![t(r.title), t(r.when), r.steps.len().to_string()],
+            menu: vec![(t("azctl-runbooks-start"), Act::RunbookStart(i))],
+        })
+        .collect();
+    col.add_child(ui::card_help(
+        "azctl-runbooks-list",
+        "azctl-runbooks-list-tip",
+        Vec::new(),
+        table(
+            "runbooks-table",
+            &[
+                ("azctl-runbooks-col-runbook", 26.0),
+                ("azctl-runbooks-col-when", 54.0),
+                ("azctl-runbooks-col-steps", 8.0),
+                ("", 12.0),
+            ],
+            rows,
+            app,
+        ),
+    ));
+    col
+}
+
 pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
     let mut pane = Dom::create_div()
         .with_css(look::PAGE)
@@ -154,6 +265,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Finance => crate::finance::view(s, app),
         Page::Prices => crate::prices::view(s, app),
         Page::Settings => settings(s, app),
+        Page::Runbooks => runbooks_page(s, app),
         Page::Help => crate::help::view(s, app),
     };
     pane.add_child(body);

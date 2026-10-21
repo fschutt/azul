@@ -1,5 +1,5 @@
-//! The Help page: how to use AzCtl, the runbooks (what to do and where in AzCtl), and what
-//! can happen - Markdown under `apps/azctl/help/<language>/`, rendered read-only through
+//! The Help page: how to use AzCtl and what can happen (the runbooks are a page of their own, as
+//! checklists) - Markdown under `apps/azctl/help/<language>/`, rendered read-only through
 //! azul's rich text (`RichTextDoc::create_from_markdown`). The page follows the window's
 //! language: English, or German when the language is German.
 
@@ -16,15 +16,13 @@ use crate::{
     AzCtl,
 };
 
-/// The three parts, in the sidebar's order (`pages::HELP_SECTIONS` names them).
-const EN: [&str; 3] = [
+/// The two parts, in the sidebar's order (`pages::HELP_SECTIONS` names them).
+const EN: [&str; 2] = [
     include_str!("../help/en/using.md"),
-    include_str!("../help/en/runbooks.md"),
     include_str!("../help/en/happen.md"),
 ];
-const DE: [&str; 3] = [
+const DE: [&str; 2] = [
     include_str!("../help/de/using.md"),
-    include_str!("../help/de/runbooks.md"),
     include_str!("../help/de/happen.md"),
 ];
 

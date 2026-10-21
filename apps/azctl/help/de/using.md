@@ -18,7 +18,7 @@ aus, das von sich aus nichts ändert.
 Die Seiten in der Reihenfolge eines Arbeitstags: Übersicht, Verbindungen, Kapazität &
 Bestellungen, Protokolle, Festplatten, Server & Festplatten, Zustand, Netzwerk, Selbsttest,
 Schlüssel & Geheimnisse, Kunden, Releases, Alarme, Lokale Umgebung, Finanzen, Preise,
-Einstellungen, Hilfe. Eine Seite mit Unterseiten zeigt sie unter ihrer Zeile, solange sie
+Einstellungen, Runbooks, Hilfe. Eine Seite mit Unterseiten zeigt sie unter ihrer Zeile, solange sie
 offen ist. Die Tasten Mod+1 bis Mod+0 öffnen die ersten zehn Seiten, F5 aktualisiert, Mod+,
 öffnet die Einstellungen, F1 die Tastenkürzel.
 
