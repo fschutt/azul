@@ -1152,6 +1152,9 @@ pub async fn register_node(
     if let Ok(pem) = std::fs::read_to_string(&root) {
         toml.tls.extra_roots = vec![pem];
     }
+    // the local stack's nodes talk to each other and to azctl over QEMU's user network or
+    // loopback: no firewall, the one place it is turned off on purpose
+    toml.firewall.enabled = false;
     std::fs::write(ndir.join("node.toml"), toml.to_toml())?;
     Ok(DevNode {
         id: node.id,

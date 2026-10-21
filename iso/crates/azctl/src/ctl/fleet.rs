@@ -1191,8 +1191,8 @@ async fn provision_steps(
     }
     let env_cfg = cfg.env_config(env);
     toml.dns = env_cfg.node_dns();
-    // the node firewall is opt-in per environment; the admin port opens to admin_from,
-    // the cluster port to the block's other nodes until s3d's first poll names them
+    // the node firewall is on unless the environment turns it off; the admin port opens to
+    // admin_from, the cluster port to the block's other nodes until s3d's first poll names them
     let peers = ctl
         .nodes(Some(block.id))
         .await?
@@ -2358,7 +2358,15 @@ pub fn provision_firewall(
     admin_from: &[String],
     peers: Vec<String>,
 ) -> Result<azlin_proto::node_toml::Firewall, String> {
-    let _ = env;
+    // an empty admin_from opens the admin port to everyone: never written for a firewalled node
+    if enabled && admin_from.is_empty() {
+        return Err(format!(
+            "no envs.{env}.admin_from: the node firewall would open the admin port to everyone. \
+             Name where the operator works from (`azctl config set envs.{env}.admin_from <cidr>`), \
+             or turn the node firewall off for this environment on purpose \
+             (`envs.{env}.node_firewall = false`)"
+        ));
+    }
     Ok(azlin_proto::node_toml::Firewall {
         enabled,
         admin_from: admin_from.to_vec(),

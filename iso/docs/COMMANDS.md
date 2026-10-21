@@ -145,7 +145,7 @@ Keys: `env`, `secrets.repo`, `secrets.clone_dir`, `build.<field>`, `hetzner.dns_
 `cloud`: which Hetzner DNS API holds the failover zone, `legacy` until `azctl dns check` says
 otherwise), `envs.<env>.<field>` (`turso_url`, `domain`, `failover_domain`, `hetzner_project`,
 `cloudflare_zone`, `token_server`, `healthchecks_ping`, `admin_port`, `admin_from`, `dns`, `ntp`,
-`node_firewall` (`true` | `false`: `node provision` turns the node firewall on)).
+`node_firewall` (`true` | `false`: whether `node provision` turns the node firewall on; on when unset, and then `admin_from` is required)).
 
 ### `azctl schema`
 
@@ -4834,8 +4834,8 @@ unavailable with Robot's code for a server without one such as the 10G uplink) o
 Firewall (applied or not), the node firewall (node.toml `[firewall]` in azctl's copy and the node's
 `/admin/status` `net.firewall.state`: on, off, failed with the reason), and what stands in front of
 it: both, Hetzner's, the node's, NEITHER (mutual TLS and the admin token only) or unknown. Per block a
-warning naming the nodes with neither. Exits 1 unless every node has one. `envs.<env>.node_firewall
-true` makes `node provision` turn the node firewall on.
+warning naming the nodes with neither. Exits 1 unless every node has one. `node provision` turns the
+node firewall on unless `envs.<env>.node_firewall false` says otherwise.
 
 #### `azctl firewall set`
 

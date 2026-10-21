@@ -140,16 +140,17 @@ impl Default for MapToml {
     }
 }
 
-/// The optional node firewall: nf_tables rules init applies at boot, for servers
-/// without a Hetzner firewall in front (the 10G uplink has no Robot firewall). Open to everyone:
-/// the S3 port(s), the iroh UDP port; the cluster port only from the block's peers (a set s3d
-/// keeps current from Turso); the admin port from `admin_from`; replies to the node's own
-/// connections, DHCP and ICMP. A failure to apply is an event, never a stop: the node keeps
-/// serving behind mutual TLS and the admin token.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+/// The node firewall: nf_tables rules init applies at boot. It is on unless node.toml turns it
+/// off: the servers this runs on have no provider firewall in front (a 10G uplink rules it out),
+/// so it is the only filter before the admin and cluster ports. Open to everyone: the S3 port(s),
+/// the iroh UDP port; the cluster port only from the block's peers (a set s3d keeps current from
+/// Turso); the admin port from `admin_from`; replies to the node's own connections, DHCP and
+/// ICMP. A failure to apply is an event, never a stop: the node keeps serving behind mutual TLS
+/// and the admin token. The local stack turns it off (`enabled = false`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Firewall {
-    /// init applies the ruleset at boot (off: no table, nothing filtered).
-    #[serde(default)]
+    /// init applies the ruleset at boot (off: no table, nothing filtered). On when unset.
+    #[serde(default = "default_firewall_enabled")]
     pub enabled: bool,
     /// Where the admin port is open from (IPv4 CIDRs); empty: from anywhere (the admin token
     /// guards it, as on a server without any firewall).
@@ -159,6 +160,20 @@ pub struct Firewall {
     /// poll names them.
     #[serde(default)]
     pub peers: Vec<String>,
+}
+
+fn default_firewall_enabled() -> bool {
+    true
+}
+
+impl Default for Firewall {
+    fn default() -> Self {
+        Firewall {
+            enabled: default_firewall_enabled(),
+            admin_from: Vec::new(),
+            peers: Vec::new(),
+        }
+    }
 }
 
 /// The vSwitch MTU Hetzner documents for a VLAN between dedicated servers.

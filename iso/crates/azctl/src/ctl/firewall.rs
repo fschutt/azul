@@ -521,8 +521,8 @@ pub fn block_warning(block: &str, rows: &[(String, Protection)]) -> Option<Strin
     Some(format!(
         "{} of {} nodes of {block} ({}) have neither Hetzner's firewall nor the node firewall: \
          only mutual TLS on the cluster port and the token on the admin port stand in front of \
-         them (node.toml [firewall] enabled = true, `azctl node provision` with \
-         envs.<env>.node_firewall)",
+         them (node.toml [firewall] enabled = true: the default, unless \
+         envs.<env>.node_firewall = false turned it off at `azctl node provision`)",
         bare.len(),
         rows.len(),
         bare.join(", ")

@@ -211,7 +211,7 @@ pub struct EnvConfig {
 impl EnvConfig {
     /// Whether provisioned nodes get the node firewall.
     pub fn node_firewall_on(&self) -> bool {
-        self.node_firewall.unwrap_or(false)
+        self.node_firewall.unwrap_or(true)
     }
 }
 

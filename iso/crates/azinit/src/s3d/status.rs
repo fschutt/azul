@@ -863,8 +863,11 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
         ("GET", "/admin/events") => {
+            // scrubbed like the copies that go to node_events: the admin port is reachable from
+            // wherever admin_from allows, so it serves nothing of a customer either
             let ev = crate::util::logging::take_events();
-            reply(StatusCode::OK, serde_json::to_string(&ev.iter().map(|e| json!({"at": e.at, "level": e.level.to_string(), "kind": e.kind, "message": e.message})).collect::<Vec<_>>()).unwrap_or_default(), "application/json")
+            let scrub = |m: &str| crate::util::logging::EVENT_SCRUB.scrub(m);
+            reply(StatusCode::OK, serde_json::to_string(&ev.iter().map(|e| json!({"at": e.at, "level": e.level.to_string(), "kind": e.kind, "message": scrub(&e.message)})).collect::<Vec<_>>()).unwrap_or_default(), "application/json")
         }
         _ => reply(
             StatusCode::NOT_FOUND,
