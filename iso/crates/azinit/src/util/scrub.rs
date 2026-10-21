@@ -1,6 +1,7 @@
-//! The log scrubber. Every line init stores or ships (the kernel's, init's, s3d's) goes through
-//! [`scrub`] first. Logs leave the node, so no secret, no customer object key and no customer IP
-//! address may reach the durable ring, the console or Turso. Customer IP addresses stay in RAM.
+//! The log scrubber. Every line init stores or ships (the kernel's, init's, s3d's) and every event
+//! s3d reports to `node_events` goes through [`scrub`] first. Logs and events leave the node, so no
+//! secret, no customer object key and no customer IP address may reach the durable ring, the
+//! console or Turso. Customer IP addresses stay in RAM.
 //!
 //! What it replaces, in this order:
 //! - The value of a key whose name contains token, secret, password, passwd, seed, signature,

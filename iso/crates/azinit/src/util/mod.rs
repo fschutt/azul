@@ -7,6 +7,7 @@ pub mod http;
 pub mod logging;
 pub mod logrec;
 pub mod safe_fs;
+pub mod scrub;
 pub mod sqlite;
 #[cfg(target_os = "linux")]
 pub mod sys_raw;

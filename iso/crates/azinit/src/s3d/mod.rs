@@ -1904,7 +1904,7 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
             }
         };
         let Some(slot) = s3::limits::CONNECTIONS.try_open(peer.ip()) else {
-            s3::limits::refused_connection(peer.ip());
+            s3::limits::refused_connection();
             drop(stream);
             continue;
         };

@@ -158,9 +158,13 @@ impl Drop for KeySlotInner {
     }
 }
 
-/// Logs a refused connection, at most once a minute (a flood must not flood the log).
-pub fn refused_connection(addr: IpAddr) {
+/// Counts a refused connection and logs the count at most once a minute (a flood must not flood
+/// the log). The warning becomes a `node_events` row in Turso, so it names no client: how many
+/// were refused is what an operator acts on.
+pub fn refused_connection() {
     static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    REFUSED.fetch_add(1, Ordering::Relaxed);
     let t = crate::util::now();
     let last = LAST.load(Ordering::Relaxed);
     if t - last >= 60
@@ -168,7 +172,8 @@ pub fn refused_connection(addr: IpAddr) {
             .compare_exchange(last, t, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     {
-        log::warn!(target: "azlin::conn_limit", "S3 connection from {} refused: {} open on the node, at most {MAX_CONNECTIONS} (at most {MAX_CONNECTIONS_PER_ADDR} per address)", client_of(addr), CONNECTIONS.open());
+        let n = REFUSED.swap(0, Ordering::Relaxed);
+        log::warn!(target: "azlin::conn_limit", "{n} S3 connection(s) refused since the last report: {} open on the node, at most {MAX_CONNECTIONS} (at most {MAX_CONNECTIONS_PER_ADDR} per address)", CONNECTIONS.open());
     }
 }
 
@@ -225,7 +230,7 @@ mod tests {
     #[test]
     fn the_connection_limit_warning_counts_refusals_and_names_no_address() {
         crate::util::logging::init("", log::LevelFilter::Info, false);
-        refused_connection("93.184.216.34".parse().unwrap());
+        refused_connection();
         let ev: Vec<_> = crate::util::logging::take_events()
             .into_iter()
             .filter(|e| e.kind == "conn_limit")

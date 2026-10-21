@@ -1095,7 +1095,13 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             ],
         )];
         // Events: at most 60 per minute per node, repeats folded. What does not go out now waits
-        // in the queue.
+        // in the queue. The scrubber keeps the block's node addresses readable; logship's list of
+        // them is read again every minute.
+        if events_this_minute.0 != t / 60 {
+            crate::util::logging::EVENT_SCRUB.keep_allow_file(std::path::Path::new(
+                crate::util::logging::LOGSHIP_ALLOW_FILE,
+            ));
+        }
         for e in crate::util::logging::take_events()
             .into_iter()
             .chain(take_status_events())
@@ -1340,8 +1346,15 @@ impl EventQueue {
         self.items.is_empty()
     }
 
+    /// Queues `e` for `node_events`. Its message is scrubbed first, then cut to 500 characters:
+    /// a cut first could leave the front half of a client address that the scrubber no longer
+    /// recognises.
     pub fn push(&mut self, e: crate::util::logging::Event) {
-        let message: String = e.message.chars().take(500).collect();
+        let message: String = crate::util::logging::EVENT_SCRUB
+            .scrub(&e.message)
+            .chars()
+            .take(500)
+            .collect();
         if let Some(q) = self
             .items
             .iter_mut()
