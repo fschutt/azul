@@ -15,11 +15,13 @@ use azul::{
     widgets::{
         Button, ButtonType, DataTable, DataTableColumn, DataTableSortKind, DataTableView,
         MessageBox, MessageBoxKind, Modal, Segmented, StatusBar, StatusBarSegment, TextInput,
+        Tooltip,
     },
 };
 
 use crate::{
     act_ref, format, ids,
+    l10n::{self, span, t, t_args, t_label, tr, Arg},
     local::{self, LocalState},
     look,
     model::{ActionDoc, Body, Failure},
@@ -32,10 +34,22 @@ use crate::{
 
 // ==== Small pieces ====
 
-/// A run of text.
+/// A run of text: data as it is, a key of the resources (`tr`) in the window's language.
 #[must_use]
 pub fn text(s: impl Into<AzString>) -> Dom {
     Dom::create_span_with_text(s)
+}
+
+/// An (i) icon whose tooltip explains the thing beside it in the words of `key`.
+#[must_use]
+pub fn info(key: &str) -> Dom {
+    Tooltip::create(Dom::create_icon("info").with_css(look::INFO), t(key)).dom()
+}
+
+/// `anchor` (a control, a label) with a tooltip in the words of `key`.
+#[must_use]
+pub fn tip(anchor: Dom, key: &str) -> Dom {
+    Tooltip::create(anchor, t(key)).dom()
 }
 
 /// A block of text with `css` (a `<p>` without the UA margin).
@@ -104,16 +118,29 @@ pub fn badge(label: impl Into<AzString>, tone: Tone) -> Dom {
     Dom::create_span_with_text(label).with_css(format!("{} {}", look::BADGE, tone.css()))
 }
 
-/// A card: a title band over its body.
+/// A card: a title band over its body (`title`: a key of the resources, or a name).
 #[must_use]
 pub fn card(title: &str, body: Dom) -> Dom {
-    card_with(title, Vec::new(), body)
+    card_base(title, None, Vec::new(), body)
 }
 
 /// A card whose title band carries more (buttons, a badge) at its right.
 #[must_use]
 pub fn card_with(title: &str, head: Vec<Dom>, body: Dom) -> Dom {
-    let mut band = div(look::CARD_HEAD).with_child(text(title.to_string()));
+    card_base(title, None, head, body)
+}
+
+/// A card with an (i) beside its title that explains it in the words of `help`.
+#[must_use]
+pub fn card_help(title: &str, help: &str, head: Vec<Dom>, body: Dom) -> Dom {
+    card_base(title, Some(help), head, body)
+}
+
+fn card_base(title: &str, help: Option<&str>, head: Vec<Dom>, body: Dom) -> Dom {
+    let mut band = div(look::CARD_HEAD).with_child(text(tr(title)));
+    if let Some(key) = help {
+        band.add_child(info(key));
+    }
     if !head.is_empty() {
         band.add_child(spacer());
         for h in head {
@@ -135,14 +162,14 @@ pub fn card_row(cards: Vec<Dom>) -> Dom {
     row
 }
 
-/// Labels and their values.
+/// Labels (keys of the resources) and their values.
 #[must_use]
 pub fn facts(rows: Vec<(&str, String)>) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     for (label, value) in rows {
         col.add_child(
             div(look::FACT_ROW)
-                .with_child(para(label.to_string(), look::FACT_LABEL))
+                .with_child(para(tr(label), look::FACT_LABEL))
                 .with_child(para(value, look::FACT_VALUE)),
         );
     }
@@ -156,7 +183,7 @@ pub fn big(caption: &str, value: String, detail: String) -> Dom {
         "min-width: 0px;",
         vec![
             para(value, look::BIG),
-            para(caption.to_string(), "font-weight: 600;"),
+            para(tr(caption), "font-weight: 600;"),
             para(detail, look::QUIET),
         ],
     )
@@ -179,10 +206,10 @@ pub fn or_dash(v: Option<&str>) -> String {
 
 // ==== Buttons, toggles, fields, segmented controls ====
 
-/// A button doing `act`.
+/// A button doing `act` (`label`: a key of the resources, or a name).
 #[must_use]
 pub fn button(label: &str, id_stem: &str, app: &RefAny, act: Act) -> Dom {
-    Button::create(label)
+    Button::create(l10n::label(label))
         .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
         .dom()
         .with_id(ids::id(id_stem))
@@ -191,7 +218,7 @@ pub fn button(label: &str, id_stem: &str, app: &RefAny, act: Act) -> Dom {
 /// The page's main button.
 #[must_use]
 pub fn primary(label: &str, id_stem: &str, app: &RefAny, act: Act) -> Dom {
-    Button::create(label)
+    Button::create(l10n::label(label))
         .with_button_type(ButtonType::Primary)
         .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
         .dom()
@@ -201,7 +228,7 @@ pub fn primary(label: &str, id_stem: &str, app: &RefAny, act: Act) -> Dom {
 /// A button with an icon before its label.
 #[must_use]
 pub fn icon_button(label: &str, icon: &str, id_stem: &str, app: &RefAny, act: Act) -> Dom {
-    Button::create(label)
+    Button::create(l10n::label(label))
         .with_icon(icon)
         .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
         .dom()
@@ -211,21 +238,25 @@ pub fn icon_button(label: &str, icon: &str, id_stem: &str, app: &RefAny, act: Ac
 /// A button that cannot act now, and why (the button's tooltip and accessible description).
 #[must_use]
 pub fn unable(label: &str, why: &str, id_stem: &str) -> Dom {
-    Button::create(label)
-        .with_disabled(why)
+    Button::create(l10n::label(label))
+        .with_disabled(t_label(why))
         .dom()
         .with_id(ids::id(id_stem))
 }
 
 /// An on / off button.
 #[must_use]
-pub fn toggle(label: &str, on: bool, id_stem: &str, app: &RefAny, t: Toggle) -> Dom {
-    Button::create(label)
+pub fn toggle(label: &str, on: bool, id_stem: &str, app: &RefAny, toggle: Toggle) -> Dom {
+    let state = t(if on { "azctl-word-on" } else { "azctl-word-off" });
+    Button::create(l10n::label(label))
         .with_toggled(on)
-        .with_on_click(act_ref(app, Act::Toggle(t)), on_act as ButtonOnClickCallbackType)
+        .with_on_click(act_ref(app, Act::Toggle(toggle)), on_act as ButtonOnClickCallbackType)
         .dom()
         .with_id(ids::id(id_stem))
-        .with_accessibility_name(format!("{label}: {}", if on { "on" } else { "off" }))
+        .with_accessibility_name(t_args(
+            "azctl-word-toggle-name",
+            &[("label", Arg::from(t_label(label))), ("state", Arg::from(state))],
+        ))
 }
 
 /// A field: its label over its text input, `width` px wide.
@@ -240,12 +271,12 @@ pub fn field(
     width: f32,
 ) -> Dom {
     div(look::FIELD)
-        .with_child(para(label.to_string(), look::FIELD_LABEL))
+        .with_child(para(tr(label), look::FIELD_LABEL))
         .with_child(
             TextInput::create()
                 .with_text(s.forms.get(f))
-                .with_placeholder(placeholder)
-                .with_accessibility_name(label)
+                .with_placeholder(t_label(placeholder))
+                .with_accessibility_name(t_label(label))
                 .with_on_text_input(
                     RefAny::new(FieldRef {
                         app: app.clone(),
@@ -269,11 +300,10 @@ pub fn form_row(children: Vec<Dom>) -> Dom {
     row
 }
 
-/// A segmented control over `labels`.
+/// A segmented control over `labels` (keys of the resources, or names).
 #[must_use]
 pub fn segmented(labels: &[&str], selected: usize, id_stem: &str, app: &RefAny, seg: Seg) -> Dom {
-    let labels: Vec<AzString> = labels.iter().map(|l| AzString::from(*l)).collect();
-    Segmented::create(StringVec::from_vec(labels))
+    Segmented::create(l10n::labels(labels))
         .with_selected_index(selected)
         .with_on_change(
             RefAny::new(SegRef {
@@ -327,12 +357,12 @@ pub fn table(id_stem: &str, cols: &[(&str, f32)], rows: Vec<Row>, app: &RefAny) 
     let mut head = div(look::TABLE_HEAD);
     for (title, share) in cols {
         head.add_child(
-            div(&format!("{} width: {share}%;", look::CELL)).with_child(text((*title).to_string())),
+            div(&format!("{} width: {share}%;", look::CELL)).with_child(text(tr(title))),
         );
     }
     t.add_child(head);
     if rows.is_empty() {
-        t.add_child(div(look::TABLE_ROW).with_child(div(look::CELL).with_child(quiet("none"))));
+        t.add_child(div(look::TABLE_ROW).with_child(div(look::CELL).with_child(quiet(tr("azctl-word-none")))));
     }
     for row in rows {
         let mut css = look::TABLE_ROW.to_string();
@@ -394,7 +424,7 @@ pub fn data_table(
             } else {
                 DataTableSortKind::Text
             };
-            DataTableColumn::create(*title, *width, kind).with_filterable(false)
+            DataTableColumn::create(t_label(title), *width, kind).with_filterable(false)
         })
         .collect();
     let rows = u32::try_from(cells.len()).unwrap_or(u32::MAX);
@@ -405,7 +435,7 @@ pub fn data_table(
         .unwrap_or_else(DataTableView::create);
     DataTable::create(columns, rows)
         .with_id(ids::id(table))
-        .with_accessibility_name(name)
+        .with_accessibility_name(t_label(name))
         .with_view(view)
         .with_viewport(viewport.0.max(200.0), viewport.1.max(96.0))
         .with_read_only(true)
@@ -438,7 +468,7 @@ pub fn meter(fill: f64, marks: &[f64], tone: Tone, label: &str) -> Dom {
     #[allow(clippy::cast_possible_truncation)] // a percentage
     let width = (fill.clamp(0.0, 1.0) * 100.0) as f32;
     let mut track = div(look::METER)
-        .with_accessibility_name(format!("{label}: {}", format::percent(fill)))
+        .with_accessibility_name(format!("{}: {}", t_label(label), format::percent(fill)))
         .with_child(div(&format!(
             "height: 100%; width: {width}%; {}",
             tone.css()
@@ -453,19 +483,19 @@ pub fn meter(fill: f64, marks: &[f64], tone: Tone, label: &str) -> Dom {
 
 // ==== Banners and progress ====
 
-/// The words of an error kind.
+/// The words of an error kind: a key of the resources.
 #[must_use]
 pub fn kind_words(kind: &str) -> &'static str {
     match kind {
-        "usage" => "azctl did not understand",
-        "needs_confirmation" => "Needs a confirmation",
-        "no_environment" => "No dev environment",
-        "not_configured" => "Not set up",
-        "not_found" => "Not found",
-        "refused" => "Refused",
-        "unreachable" => "Unreachable",
-        "denied" => "Denied",
-        _ => "Failed",
+        "usage" => "azctl-err-usage",
+        "needs_confirmation" => "azctl-err-needs-confirmation",
+        "no_environment" => "azctl-err-no-environment",
+        "not_configured" => "azctl-err-not-configured",
+        "not_found" => "azctl-err-not-found",
+        "refused" => "azctl-err-refused",
+        "unreachable" => "azctl-err-unreachable",
+        "denied" => "azctl-err-denied",
+        _ => "azctl-err-failed",
     }
 }
 
@@ -475,7 +505,7 @@ pub fn kind_words(kind: &str) -> &'static str {
 #[must_use]
 pub fn error_banner(what: &str, f: &Failure) -> Dom {
     let mut lines = vec![para(
-        format!("{}: {what}", kind_words(&f.kind)),
+        format!("{}: {}", t(kind_words(&f.kind)), t_label(what)),
         look::BANNER_TITLE,
     )];
     if f.kind != "no_environment" {
@@ -484,22 +514,19 @@ pub fn error_banner(what: &str, f: &Failure) -> Dom {
     // a run that stopped halfway: what it had changed, and what finishes it
     if !f.completed.is_empty() {
         let mut done = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HALFWAY));
-        done.add_child(para(
-            "Done before it stopped:".to_string(),
-            "font-weight: 600;",
-        ));
+        done.add_child(para(tr("azctl-frame-halfway"), "font-weight: 600;"));
         for c in &f.completed {
             done.add_child(para(format!("\u{2022} {c}"), "overflow-wrap: anywhere;"));
         }
         if let Some(n) = &f.next {
             done.add_child(para(
-                format!("What finishes it: {n}"),
+                t_args("azctl-frame-finishes", &[("next", Arg::from(n))]),
                 "overflow-wrap: anywhere;",
             ));
         }
         lines.push(done);
     }
-    lines.push(para(crate::model::hint(&f.kind).to_string(), look::QUIET));
+    lines.push(para(tr(crate::model::hint(&f.kind)), look::QUIET));
     vcol(&format!("{} {}", look::BANNER, look::BANNER_BAD), lines).with_id(ids::id(ids::ERROR))
 }
 
@@ -509,11 +536,11 @@ pub fn findings_banner(what: &str) -> Dom {
     vcol(
         &format!("{} {}", look::BANNER, look::BANNER_WARN),
         vec![
-            para(format!("{what}: azctl found problems"), look::BANNER_TITLE),
             para(
-                "The command ran and exited 1; what it found is below.".to_string(),
-                "",
+                t_args("azctl-frame-findings", &[("what", Arg::from(t_label(what)))]),
+                look::BANNER_TITLE,
             ),
+            para(tr("azctl-frame-findings-detail"), ""),
         ],
     )
     .with_id(ids::id(ids::FINDINGS))
@@ -530,7 +557,7 @@ pub fn outcome_banner(o: &Outcome, app: &RefAny) -> Dom {
             vec![
                 para(o.title.clone(), look::BANNER_TITLE),
                 spacer(),
-                button("Dismiss", ids::OUTCOME_DISMISS, app, Act::DismissOutcome),
+                button("azctl-frame-dismiss", ids::OUTCOME_DISMISS, app, Act::DismissOutcome),
             ],
         )],
     )
@@ -551,16 +578,30 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
             "",
             vec![
                 para(
-                    format!("Running: {} ({})", job.label, format::duration(secs)),
+                    t_args(
+                        "azctl-frame-running",
+                        &[
+                            ("label", Arg::from(&job.label)),
+                            ("duration", Arg::from(format::duration(secs))),
+                        ],
+                    ),
                     "font-weight: 600;",
                 ),
                 spacer(),
-                button("Cancel", &format!("{}-{}", ids::CANCEL, job.id), app, Act::Cancel(job.id)),
+                button(
+                    "azctl-frame-cancel",
+                    &format!("{}-{}", ids::CANCEL, job.id),
+                    app,
+                    Act::Cancel(job.id),
+                ),
             ],
         )],
     )
     .with_id(ids::id(ids::PROGRESS))
-    .with_accessibility_name(format!("Running {}", job.label));
+    .with_accessibility_name(t_args(
+        "azctl-frame-running-name",
+        &[("label", Arg::from(&job.label))],
+    ));
     let lines = job.progress.lines();
     let skip = lines.len().saturating_sub(12);
     for l in lines.into_iter().skip(skip) {
@@ -637,13 +678,16 @@ pub fn local_light(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let words = vcol(
         "flex-grow: 1; min-width: 0px;",
         vec![
-            para("Local environment".to_string(), look::LIGHT_CAPTION),
+            para(tr("azctl-light-caption"), look::LIGHT_CAPTION),
             para(light.short.clone(), look::LIGHT_TEXT),
         ],
     );
     let name = match &light.detail {
-        Some(d) => format!("{}: {d}. Opens the Local environment page.", light.text),
-        None => format!("{}. Opens the Local environment page.", light.text),
+        Some(d) => t_args(
+            "azctl-light-opens-detail",
+            &[("text", Arg::from(&light.text)), ("detail", Arg::from(d))],
+        ),
+        None => t_args("azctl-light-opens", &[("text", Arg::from(&light.text))]),
     };
     let row = hrow(look::LIGHT_ROW, vec![dot, words])
         .with_id(ids::id(ids::LOCAL_LIGHT))
@@ -657,20 +701,24 @@ pub fn local_light(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let mut buttons = Vec::new();
     match light.state {
         LocalState::NoAzctl => buttons.push(button(
-            "Find azctl",
+            "azctl-light-find-azctl",
             ids::LOCAL_FIND,
             app,
             Act::Page(Page::Settings),
         )),
-        st if st.busy() => buttons.push(unable("Start", "a start or a stop runs", ids::LOCAL_START)),
-        st if st.startable() => buttons.push(button("Start", ids::LOCAL_START, app, Act::LocalUp)),
-        _ => buttons.push(button("Stop", ids::LOCAL_STOP, app, Act::LocalDown)),
+        st if st.busy() => {
+            buttons.push(unable("azctl-light-start", "azctl-light-busy", ids::LOCAL_START));
+        }
+        st if st.startable() => {
+            buttons.push(button("azctl-light-start", ids::LOCAL_START, app, Act::LocalUp));
+        }
+        _ => buttons.push(button("azctl-light-stop", ids::LOCAL_STOP, app, Act::LocalDown)),
     }
     if light.state.runs() {
         buttons.push(if s.local_everywhere() {
-            button("Back to default", ids::LOCAL_DEFAULT, app, Act::PlanUseDefault)
+            button("azctl-light-default", ids::LOCAL_DEFAULT, app, Act::PlanUseDefault)
         } else {
-            button("Use local everywhere", ids::LOCAL_EVERYWHERE, app, Act::PlanUseLocal)
+            button("azctl-light-use-local", ids::LOCAL_EVERYWHERE, app, Act::PlanUseLocal)
         });
     }
     let mut col = vcol(look::LIGHT, vec![row]);
@@ -696,17 +744,23 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
     let env_line = if s.is_live() {
         hrow(
             "",
-            vec![text("Environment "), div(look::PILL_ALERT).with_child(text("LIVE"))],
+            vec![
+                text(tr("azctl-sidebar-env-live")),
+                div(look::PILL_ALERT).with_child(text(tr("azctl-sidebar-live"))),
+            ],
         )
     } else {
-        hrow("", vec![text(format!("Environment {env}"))])
+        hrow("", vec![span("azctl-sidebar-env", &[("env", Arg::from(env))])])
     };
     let azctl = s
         .lookup
         .path
         .as_ref()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-        .map_or_else(|| "no azctl".to_string(), |n| format!("drives {n}"));
+        .map_or_else(
+            || t("azctl-sidebar-no-azctl"),
+            |n| t_args("azctl-sidebar-drives", &[("azctl", Arg::from(n))]),
+        );
     let light = s.light();
     let head = vcol(
         look::SIDEBAR_HEAD,
@@ -719,7 +773,7 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
     );
     let mut list = div(look::SIDEBAR_LIST)
         .with_id(ids::id(ids::SIDEBAR))
-        .with_accessibility_name("Pages");
+        .with_accessibility_name(t("azctl-sidebar-pages"));
     for page in Page::ALL {
         if page == Page::Local && !local_listed(s, &light) {
             continue;
@@ -735,9 +789,9 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
             .with_id(ids::nav(page.name()))
             .with_tab_index(TabIndex::Auto)
             .with_accessibility_name(if current {
-                format!("{} (shown)", page.title())
+                t_args("azctl-sidebar-shown", &[("page", Arg::from(t(page.title())))])
             } else {
-                page.title().to_string()
+                t(page.title())
             })
             .with_callback(
                 EventFilter::Hover(HoverEventFilter::Click),
@@ -745,7 +799,7 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
                 on_act,
             )
             .with_child(Dom::create_icon(page.icon()).with_css(look::NAV_ICON))
-            .with_child(div(look::NAV_LABEL).with_child(text(page.title())));
+            .with_child(div(look::NAV_LABEL).with_child(text(tr(page.title()))));
         if let Some((count, alert)) = nav_badge(s, page) {
             row.add_child(div(if alert { look::PILL_ALERT } else { look::PILL }).with_child(text(count)));
         }
@@ -759,10 +813,10 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
 /// The window's title: the page and the environment.
 #[must_use]
 pub fn window_title(s: &AzCtl) -> String {
-    format!(
-        "AzCtl - {} ({})",
-        s.page.title(),
-        if s.is_live() { "LIVE" } else { s.env_or_dev() }
+    let env = if s.is_live() { "LIVE" } else { s.env_or_dev() };
+    t_args(
+        "azctl-title",
+        &[("page", Arg::from(t(s.page.title()))), ("env", Arg::from(env))],
     )
 }
 
@@ -770,15 +824,17 @@ pub fn window_title(s: &AzCtl) -> String {
 #[must_use]
 pub fn status_bar(s: &AzCtl) -> Dom {
     let env = match (&s.env, s.is_live()) {
-        (_, true) => "LIVE environment".to_string(),
-        (Some(e), false) => format!("Environment {e} ({})", s.env_source.describe()),
-        (None, false) => "Environment: asking azctl...".to_string(),
+        (_, true) => t("azctl-status-live"),
+        (Some(e), false) => t_args(
+            "azctl-status-env",
+            &[("env", Arg::from(e)), ("source", Arg::from(t(s.env_source.key())))],
+        ),
+        (None, false) => t("azctl-status-env-asking"),
     };
-    let azctl = s
-        .lookup
-        .path
-        .as_ref()
-        .map_or_else(|| "azctl: not found".to_string(), |p| format!("azctl: {}", p.display()));
+    let azctl = s.lookup.path.as_ref().map_or_else(
+        || t("azctl-status-azctl-none"),
+        |p| t_args("azctl-status-azctl", &[("path", Arg::from(p.display().to_string()))]),
+    );
     // the light's own poll is no news
     let poll = crate::pages::QUICK.join(" ");
     let names: Vec<String> = s
@@ -788,9 +844,9 @@ pub fn status_bar(s: &AzCtl) -> Dom {
         .map(|j| j.label.clone())
         .collect();
     let running = if names.is_empty() {
-        "Idle".to_string()
+        t("azctl-status-idle")
     } else {
-        format!("Running: {}", names.join(", "))
+        t_args("azctl-status-running", &[("jobs", Arg::from(names.join(", ")))])
     };
     let light = s.light();
     let mut segments = vec![
@@ -813,23 +869,23 @@ pub fn status_bar(s: &AzCtl) -> Dom {
 pub fn confirm_text(plan: &ActionDoc, live: bool) -> String {
     let mut what = Vec::new();
     if live {
-        what.push("It runs against the LIVE environment.");
+        what.push(t("azctl-confirm-live"));
     }
     if plan.costs_money {
-        what.push("It costs money.");
+        what.push(t("azctl-confirm-costs"));
     }
     if plan.destructive {
-        what.push("It cannot be undone.");
+        what.push(t("azctl-confirm-destructive"));
     }
     let mut paragraphs = Vec::new();
     if !what.is_empty() {
         paragraphs.push(what.join(" "));
     }
     for w in &plan.warnings {
-        paragraphs.push(format!("Before you confirm: {w}"));
+        paragraphs.push(t_args("azctl-confirm-before", &[("warning", Arg::from(w))]));
     }
     if !plan.steps.is_empty() {
-        paragraphs.push("What happens:".to_string());
+        paragraphs.push(t("azctl-confirm-steps"));
     }
     paragraphs.join("\n\n")
 }
@@ -841,18 +897,21 @@ pub fn confirm_text(plan: &ActionDoc, live: bool) -> String {
 pub fn confirm_warning(plan: &ActionDoc, live: bool) -> Option<String> {
     let mut what = Vec::new();
     if plan.costs_money {
-        what.push("costs money");
+        what.push(t("azctl-confirm-warn-costs"));
     }
     if plan.destructive {
-        what.push("cannot be undone");
+        what.push(t("azctl-confirm-warn-destructive"));
     }
     if live {
-        what.push("runs against the LIVE environment");
+        what.push(t("azctl-confirm-warn-live"));
     }
     match what.as_slice() {
         [] => None,
-        [one] => Some(format!("This {one}.")),
-        [rest @ .., last] => Some(format!("This {} and {last}.", rest.join(", "))),
+        [one] => Some(t_args("azctl-confirm-warn-one", &[("what", Arg::from(one))])),
+        [rest @ .., last] => Some(t_args(
+            "azctl-confirm-warn-many",
+            &[("rest", Arg::from(rest.join(", "))), ("last", Arg::from(last))],
+        )),
     }
 }
 
@@ -865,7 +924,7 @@ pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
     let plan = &c.plan;
     let live = s.is_live();
     let title = if live {
-        format!("LIVE: {}", plan.summary)
+        t_args("azctl-confirm-live-title", &[("summary", Arg::from(&plan.summary))])
     } else {
         plan.summary.clone()
     };
@@ -876,21 +935,22 @@ pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
         MessageBoxKind::Question
     };
     let steps: Vec<AzString> = plan.steps.iter().map(|x| AzString::from(x.as_str())).collect();
-    let buttons: Vec<AzString> = CONFIRM_BUTTONS.iter().map(|b| AzString::from(*b)).collect();
     let mut message = MessageBox::create(kind, title, confirm_text(plan, live))
         .with_steps(StringVec::from_vec(steps))
-        .with_detail(format!(
-            "azctl {} --yes ({} environment)",
-            c.request.args.join(" "),
-            s.env_or_dev()
+        .with_detail(t_args(
+            "azctl-confirm-command",
+            &[
+                ("args", Arg::from(c.request.args.join(" "))),
+                ("env", Arg::from(s.env_or_dev())),
+            ],
         ))
-        .with_buttons(StringVec::from_vec(buttons), CONFIRM_BUTTON)
+        .with_buttons(l10n::labels(&CONFIRM_BUTTONS), CONFIRM_BUTTON)
         .with_on_event(app.clone(), on_confirm_answer as StandardDialogOnEventCallbackType);
     if let Some(w) = warning {
         message = message.with_destructive_button(CONFIRM_BUTTON, w);
     }
     Modal::create(message.dom().with_id(ids::id(ids::CONFIRM)))
-        .with_title(format!("{} - plan", c.request.label()))
+        .with_title(t_args("azctl-confirm-title", &[("label", Arg::from(c.request.label()))]))
         .with_open(true)
         .with_on_close(app.clone(), on_confirm_closed as ModalOnCloseCallbackType)
         .dom()

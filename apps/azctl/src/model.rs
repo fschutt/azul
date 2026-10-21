@@ -2024,18 +2024,15 @@ pub fn parse_line(line: &str) -> Option<FollowLine> {
 #[must_use]
 pub fn hint(kind: &str) -> &'static str {
     match kind {
-        "usage" => "azctl did not take the arguments: is it older than AzCtl? (Settings)",
-        "needs_confirmation" => "azctl wants a confirmation: plan it first, then confirm.",
-        "no_environment" => {
-            "The local environment is stopped: Start in the sidebar (or on the Local environment \
-             page) brings it up, or pick another environment (Settings)."
-        }
-        "not_configured" => "Something azctl needs is not set up yet; the message says what.",
-        "not_found" => "azctl found no such thing; check the name.",
-        "refused" => "azctl held the action back; the message says why.",
-        "unreachable" => "Turso, a node or a provider did not answer: check the network page.",
-        "denied" => "Turso or a provider refused the credentials: check Keys & secrets.",
-        _ => "azctl failed; the message says why.",
+        "usage" => "azctl-hint-usage",
+        "needs_confirmation" => "azctl-hint-needs-confirmation",
+        "no_environment" => "azctl-hint-no-environment",
+        "not_configured" => "azctl-hint-not-configured",
+        "not_found" => "azctl-hint-not-found",
+        "refused" => "azctl-hint-refused",
+        "unreachable" => "azctl-hint-unreachable",
+        "denied" => "azctl-hint-denied",
+        _ => "azctl-hint-failed",
     }
 }
 

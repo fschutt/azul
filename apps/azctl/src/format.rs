@@ -1,5 +1,8 @@
-//! How AzCtl writes numbers, sizes, times and durations: plain Rust, no azul types, no clock
-//! crate (UTC from unix seconds by the civil-from-days algorithm).
+//! How AzCtl writes numbers, sizes, times and durations: no clock crate (UTC from unix seconds
+//! by the civil-from-days algorithm). A decimal mark and money follow the window's language
+//! (`l10n`); a date stays ISO, which every language reads.
+
+use crate::l10n::{self, t, t_args, Arg};
 
 /// The decimal units of [`bytes`].
 const UNITS: [&str; 6] = ["B", "kB", "MB", "GB", "TB", "PB"];
@@ -24,7 +27,7 @@ fn scaled(value: f64) -> String {
         v /= 1_000.0;
         unit += 1;
     }
-    format!("{v:.1} {}", UNITS[unit])
+    l10n::decimal(&format!("{v:.1} {}", UNITS[unit]))
 }
 
 /// A rate in bytes per second: `46.2 MB/s`.
@@ -66,9 +69,9 @@ pub fn duration(secs: i64) -> String {
 pub fn ago(then: i64, now: i64) -> String {
     let secs = now - then;
     if secs <= 0 {
-        return "just now".to_string();
+        return t("azctl-word-just-now");
     }
-    format!("{} ago", duration(secs))
+    t_args("azctl-word-ago", &[("duration", Arg::from(duration(secs)))])
 }
 
 /// `(year, month, day)` of day `days` since 1970-01-01 (Howard Hinnant's civil_from_days).
@@ -117,22 +120,21 @@ pub fn percent(fraction: f64) -> String {
     if !fraction.is_finite() {
         return "-".to_string();
     }
-    format!("{:.1} %", fraction * 100.0)
+    l10n::decimal(&format!("{:.1} %", fraction * 100.0))
 }
 
-/// An amount in euro cents: `EUR 4.99`, `-EUR 0.50`.
+/// An amount in euro cents as the language writes it: `EUR 4.99`, `-EUR 0.50`; `4,99 EUR` in
+/// German.
 #[must_use]
 pub fn eur(cents: i64) -> String {
-    let sign = if cents < 0 { "-" } else { "" };
-    let c = cents.unsigned_abs();
-    format!("{sign}EUR {}.{:02}", c / 100, c % 100)
+    l10n::money(cents, "EUR")
 }
 
 /// A probe's time: `12.3 ms`, `-` when there is none.
 #[must_use]
 pub fn millis(ms: Option<f64>) -> String {
     match ms {
-        Some(v) if v.is_finite() => format!("{v:.1} ms"),
+        Some(v) if v.is_finite() => l10n::decimal(&format!("{v:.1} ms")),
         _ => "-".to_string(),
     }
 }

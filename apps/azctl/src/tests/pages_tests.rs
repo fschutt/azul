@@ -205,5 +205,5 @@ fn the_local_page_reveals_the_test_drives_secrets_only_when_asked() {
     );
     assert_eq!(keys_fetch(&shown).key, "dev-keys");
     assert_eq!(Page::named("local"), Some(Page::Local));
-    assert_eq!(Page::Local.title(), "Local environment");
+    assert_eq!(Page::Local.title(), "azctl-page-local");
 }

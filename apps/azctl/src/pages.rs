@@ -88,27 +88,28 @@ impl Page {
         }
     }
 
-    /// The sidebar's label.
+    /// The sidebar's label: a key of the resources (`l10n::tr` for the DOM, `l10n::t` for a
+    /// title).
     #[must_use]
     pub fn title(self) -> &'static str {
         match self {
-            Page::Overview => "Overview",
-            Page::Connections => "Connections",
-            Page::Capacity => "Capacity & orders",
-            Page::Logs => "Logs",
-            Page::Disks => "Disks",
-            Page::Servers => "Servers & disks",
-            Page::Health => "Health",
-            Page::Network => "Network",
-            Page::SelfTest => "Self-test",
-            Page::Keys => "Keys & secrets",
-            Page::Customers => "Customers",
-            Page::Releases => "Releases",
-            Page::Alerts => "Alerts",
-            Page::Local => "Local environment",
-            Page::Finance => "Finance",
-            Page::Prices => "Prices",
-            Page::Settings => "Settings",
+            Page::Overview => "azctl-page-overview",
+            Page::Connections => "azctl-page-connections",
+            Page::Capacity => "azctl-page-capacity",
+            Page::Logs => "azctl-page-logs",
+            Page::Disks => "azctl-page-disks",
+            Page::Servers => "azctl-page-servers",
+            Page::Health => "azctl-page-health",
+            Page::Network => "azctl-page-network",
+            Page::SelfTest => "azctl-page-selftest",
+            Page::Keys => "azctl-page-keys",
+            Page::Customers => "azctl-page-customers",
+            Page::Releases => "azctl-page-releases",
+            Page::Alerts => "azctl-page-alerts",
+            Page::Local => "azctl-page-local",
+            Page::Finance => "azctl-page-finance",
+            Page::Prices => "azctl-page-prices",
+            Page::Settings => "azctl-page-settings",
         }
     }
 

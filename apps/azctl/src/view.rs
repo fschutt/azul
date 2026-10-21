@@ -10,6 +10,7 @@ use crate::{
     format,
     forms::{Field, Toggle},
     ids,
+    l10n::{span, t, t_args, t_label, tr, Arg},
     local::{self, LocalState},
     look,
     model::{
@@ -39,27 +40,29 @@ fn main_slot(page: Page, s: &AzCtl) -> Option<String> {
 /// "fetched 05:06:40 UTC, 12 s ago", "fetching...", "not fetched yet".
 fn fetched_words(s: &AzCtl, key: Option<&str>) -> String {
     let Some(key) = key else {
-        return "runs on its buttons".to_string();
+        return t("azctl-frame-on-buttons");
     };
     let Some(slot) = s.slots.get(key) else {
         return if s.env.is_none() {
-            "waiting for azctl's environment".to_string()
+            t("azctl-frame-waiting-env")
         } else {
-            "not fetched yet".to_string()
+            t("azctl-frame-not-fetched")
         };
     };
     let when = slot.fetched_at.map(|at| {
-        format!(
-            "fetched {} UTC, {}",
-            format::utc_time(at),
-            format::ago(at, format::now())
+        t_args(
+            "azctl-frame-fetched",
+            &[
+                ("time", Arg::from(format::utc_time(at))),
+                ("ago", Arg::from(format::ago(at, format::now()))),
+            ],
         )
     });
     match (slot.running.is_some(), when) {
-        (true, Some(w)) => format!("{w}; fetching again..."),
-        (true, None) => "fetching...".to_string(),
+        (true, Some(w)) => t_args("azctl-frame-fetched-again", &[("fetched", Arg::from(w))]),
+        (true, None) => t("azctl-frame-fetching"),
         (false, Some(w)) => w,
-        (false, None) => "no data".to_string(),
+        (false, None) => t("azctl-frame-no-data"),
     }
 }
 
@@ -67,15 +70,15 @@ fn fetched_words(s: &AzCtl, key: Option<&str>) -> String {
 fn head(s: &AzCtl, app: &RefAny) -> Dom {
     let key = main_slot(s.page, s);
     let mut children = vec![
-        para(s.page.title().to_string(), look::PAGE_TITLE).with_id(ids::id(ids::PAGE_TITLE)),
+        para(tr(s.page.title()), look::PAGE_TITLE).with_id(ids::id(ids::PAGE_TITLE)),
         quiet(fetched_words(s, key.as_deref())).with_id(ids::id(ids::FETCHED)),
         ui::spacer(),
     ];
     if s.is_live() {
-        children.push(badge("LIVE", Tone::Bad).with_css("margin-right: 8px;"));
+        children.push(badge(tr("azctl-sidebar-live"), Tone::Bad).with_css("margin-right: 8px;"));
     }
     if key.is_some() {
-        children.push(icon_button("Refresh", "refresh", ids::REFRESH, app, Act::Refresh));
+        children.push(icon_button("azctl-frame-refresh", "refresh", ids::REFRESH, app, Act::Refresh));
     }
     hrow(look::PAGE_HEAD, children)
 }
@@ -95,23 +98,30 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
     }
     if s.lookup.path.is_none() && s.page != Page::Settings {
         pane.add_child(
-            ShellEmptyState::create("AzCtl found no azctl")
+            ShellEmptyState::create(t("azctl-frame-no-azctl"))
                 .with_icon("terminal")
-                .with_detail(format!(
-                    "{}. It looked at: {}",
-                    s.lookup.rule.describe(),
-                    s.lookup
-                        .tried
-                        .iter()
-                        .map(|p| p.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                .with_detail(t_args(
+                    "azctl-frame-no-azctl-detail",
+                    &[
+                        ("rule", Arg::from(t(s.lookup.rule.key()))),
+                        (
+                            "tried",
+                            Arg::from(
+                                s.lookup
+                                    .tried
+                                    .iter()
+                                    .map(|p| p.display().to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            ),
+                        ),
+                    ],
                 ))
                 .dom()
                 .with_id(ids::id(ids::EMPTY)),
         );
         pane.add_child(form_row(vec![primary(
-            "Set azctl's path (Settings)",
+            "azctl-frame-set-path",
             ids::AZCTL_MISSING,
             app,
             Act::Page(Page::Settings),
@@ -141,7 +151,8 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
     pane
 }
 
-/// The slot `key`'s document and its error banner (if its last fetch failed); `what` names it.
+/// The slot `key`'s document and its error banner (if its last fetch failed); `what` names it
+/// (a key of the resources).
 pub(crate) fn slot<'a>(s: &'a AzCtl, key: &str, what: &str, col: &mut Dom) -> Option<&'a Document> {
     if let Some(f) = s.slots.get(key).and_then(|slot| slot.error.as_ref()) {
         col.add_child(ui::error_banner(what, f));
@@ -155,14 +166,15 @@ pub(crate) fn slot<'a>(s: &'a AzCtl, key: &str, what: &str, col: &mut Dom) -> Op
     doc
 }
 
-/// What a page shows before its first document.
+/// What a page shows before its first document (`what` names it: a key of the resources).
 pub(crate) fn pending(s: &AzCtl, key: &str, what: &str) -> Dom {
+    let what = [("what", Arg::from(t_label(what)))];
     let (title, detail) = if s.fetching(key) {
-        (format!("Fetching {what}\u{2026}"), "azctl runs on a background thread.".to_string())
+        (t_args("azctl-frame-fetching-what", &what), t("azctl-frame-fetching-bg"))
     } else if s.slots.get(key).is_some_and(|slot| slot.error.is_some()) {
-        (format!("No {what}"), "The error above says why; Refresh tries again.".to_string())
+        (t_args("azctl-frame-none", &what), t("azctl-frame-none-why"))
     } else {
-        (format!("No {what} yet"), "Refresh fetches it.".to_string())
+        (t_args("azctl-frame-none-yet", &what), t("azctl-frame-refresh-fetches"))
     };
     ShellEmptyState::create(title)
         .with_icon("hourglass_empty")
@@ -174,12 +186,13 @@ pub(crate) fn pending(s: &AzCtl, key: &str, what: &str) -> Dom {
 /// A probe's cell: ok and its time, or what went wrong.
 fn probe_words(p: &Probe) -> String {
     if p.ok {
+        let ms = ("ms", Arg::from(format::millis(p.ms)));
         match p.status {
-            Some(st) => format!("{st} in {}", format::millis(p.ms)),
-            None => format!("ok in {}", format::millis(p.ms)),
+            Some(st) => t_args("azctl-probe-status", &[("status", Arg::from(st)), ms]),
+            None => t_args("azctl-probe-ok", &[ms]),
         }
     } else {
-        format!("FAILED: {}", or_dash(p.error.as_deref()))
+        t_args("azctl-probe-failed", &[("error", Arg::from(or_dash(p.error.as_deref())))])
     }
 }
 
@@ -190,7 +203,10 @@ fn probe_cell(p: Option<&Probe>) -> Dom {
         Some(p) => hrow(
             "gap: 4px; min-width: 0px;",
             vec![
-                badge(if p.ok { "ok" } else { "fail" }, if p.ok { Tone::Ok } else { Tone::Bad }),
+                badge(
+                    tr(if p.ok { "azctl-word-ok" } else { "azctl-word-fail" }),
+                    if p.ok { Tone::Ok } else { Tone::Bad },
+                ),
                 text(probe_words(p)),
             ],
         ),
@@ -199,7 +215,7 @@ fn probe_cell(p: Option<&Probe>) -> Dom {
 
 /// `yes` / `no`.
 fn yes_no(v: bool) -> String {
-    if v { "yes" } else { "no" }.to_string()
+    t(if v { "azctl-word-yes" } else { "azctl-word-no" })
 }
 
 /// A time as `2026-10-08 05:06:40 UTC (3 h ago)`, `-` for none.
@@ -3213,7 +3229,7 @@ fn local_processes(s: &AzCtl, app: &RefAny) -> Dom {
         }
         for x in q.services.iter().filter(|x| x.pid.is_some()) {
             let url = x.url.as_deref().unwrap_or("-");
-            rows.push(process_row(local::service_title(&x.name), x.pid, x.alive, url, &x.log));
+            rows.push(process_row(&local::service_title(&x.name), x.pid, x.alive, url, &x.log));
         }
         body.add_child(table(
             "local-processes-table",

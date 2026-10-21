@@ -294,15 +294,15 @@ pub const COPY: &str = "copy";
 pub const OPEN_AZDRIVE: &str = "open-azdrive";
 
 // ---- Settings ----
-pub const AZCTL_PATH: &str = "azctl-path";
+pub const AZCTL_PATH: &str = "binary-path";
 pub const ENV: &str = "env";
 pub const CONFIG: &str = "config";
 pub const DEV_STATUS: &str = "dev-status";
 pub const KIT_SETTINGS: &str = "kit-settings";
-pub const AZCTL_PATH_FIELD: &str = "azctl-path-field";
-pub const AZCTL_SET: &str = "azctl-set";
+pub const AZCTL_PATH_FIELD: &str = "binary-path-field";
+pub const AZCTL_SET: &str = "binary-set";
 /// The pages' button to the Settings page when there is no azctl.
-pub const AZCTL_MISSING: &str = "azctl-missing";
+pub const AZCTL_MISSING: &str = "binary-missing";
 
 // ---- the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage") ----
 pub const PLACEMENT: &str = "placement";

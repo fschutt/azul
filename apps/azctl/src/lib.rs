@@ -81,6 +81,7 @@ pub mod prices;
 pub mod format;
 pub mod forms;
 pub mod ids;
+pub mod l10n;
 pub mod local;
 pub mod look;
 pub mod model;
@@ -118,6 +119,7 @@ use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as ki
 
 use crate::{
     actions::{ActionKind, ActionRequest, OverflowForm, ProvisionForm},
+    l10n::{t, t_args, t_label, Arg},
     args::{Lookup, AZCTL_KEY, ENVS},
     forms::{Field, Forms, Toggle},
     model::{ActionDoc, Body, Document, Failure, FollowLine, LogEvent, LogRollup, Parsed},
@@ -220,7 +222,17 @@ pub fn initial_env(flag: Option<String>, remembered: Option<String>) -> (Option<
 }
 
 impl EnvSource {
-    /// The word on the Settings page and in `AZCTL_ENV`.
+    /// The word on the page: a key of the resources.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            EnvSource::Flag => "azctl-env-source-flag",
+            EnvSource::Setting => "azctl-env-source-setting",
+            EnvSource::Fallback => "azctl-env-source-fallback",
+        }
+    }
+
+    /// The word in `AZCTL_ENV` (the scripts read it).
     #[must_use]
     pub fn describe(self) -> &'static str {
         match self {
@@ -267,7 +279,7 @@ pub struct Confirm {
 }
 
 /// The confirm's buttons, left to right.
-pub const CONFIRM_BUTTONS: [&str; 2] = ["Cancel", "Confirm"];
+pub const CONFIRM_BUTTONS: [&str; 2] = ["azctl-confirm-cancel", "azctl-confirm-confirm"];
 
 /// The confirm's Confirm: its place among [`CONFIRM_BUTTONS`].
 pub const CONFIRM_BUTTON: usize = 1;
@@ -285,11 +297,15 @@ impl Outcome {
     fn failed(page: Page, title: &str, f: &Failure) -> Self {
         let mut lines = vec![f.message.clone()];
         // a run that stopped halfway: what it had changed, and what finishes it
-        lines.extend(f.completed.iter().map(|c| format!("Done before it stopped: {c}")));
+        lines.extend(
+            f.completed
+                .iter()
+                .map(|c| t_args("azctl-outcome-halfway", &[("step", Arg::from(c))])),
+        );
         if let Some(n) = &f.next {
-            lines.push(format!("What finishes it: {n}"));
+            lines.push(t_args("azctl-frame-finishes", &[("next", Arg::from(n))]));
         }
-        lines.push(model::hint(&f.kind).to_string());
+        lines.push(t(model::hint(&f.kind)));
         Self {
             page,
             ok: false,
@@ -316,9 +332,9 @@ impl Outcome {
             page,
             ok,
             title: if ok {
-                format!("Done: {}", a.summary)
+                t_args("azctl-outcome-done", &[("summary", Arg::from(&a.summary))])
             } else {
-                format!("Not done: {}", a.summary)
+                t_args("azctl-outcome-not-done", &[("summary", Arg::from(&a.summary))])
             },
             lines,
         }
@@ -328,7 +344,7 @@ impl Outcome {
         Self {
             page,
             ok: false,
-            title: "Check the form".to_string(),
+            title: t("azctl-outcome-form"),
             lines: vec![why.to_string()],
         }
     }
@@ -349,9 +365,9 @@ impl Outcome {
             page,
             ok,
             title: if ok {
-                format!("Done: {}", a.summary)
+                t_args("azctl-outcome-done", &[("summary", Arg::from(&a.summary))])
             } else {
-                format!("Not done: {}", a.summary)
+                t_args("azctl-outcome-not-done", &[("summary", Arg::from(&a.summary))])
             },
             lines,
         }
@@ -712,6 +728,8 @@ pub enum Seg {
     PricesTab,
     /// The Add-server wizard's steps (Servers & disks).
     ServersStep,
+    /// The language of the app's words (Settings): appkit's choice.
+    Language,
 }
 
 /// The app and a segmented control.
@@ -753,9 +771,9 @@ struct JobSpec {
 /// Starts azctl with `spec` on a Thread; the job's id, `None` when there is no azctl.
 fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec) -> Option<u64> {
     let Some(program) = s.lookup.path.clone() else {
-        s.say(format!(
-            "No azctl binary ({}): pass --azctl, set AZCTL_BIN or build azctl",
-            s.lookup.rule.describe()
+        s.say(t_args(
+            "azctl-notice-no-azctl",
+            &[("rule", Arg::from(t(s.lookup.rule.key())))],
         ));
         return None;
     };
@@ -903,7 +921,7 @@ fn plan(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, request: Result<Ac
     let request = match request {
         Ok(r) => r,
         Err(why) => {
-            s.say(format!("Check the form: {why}"));
+            s.say(t_args("azctl-notice-form", &[("why", Arg::from(&why))]));
             s.outcome = Some(Outcome::form(page, &why));
             return;
         }
@@ -941,7 +959,7 @@ fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
 fn decline(s: &mut AzCtl) {
     if let Some(c) = s.confirm.take() {
         println!("AZCTL_DECLINED {}", c.request.label());
-        s.say(format!("Not done: {}", c.request.label()));
+        s.say(t_args("azctl-notice-not-done", &[("label", Arg::from(c.request.label()))]));
     }
 }
 
@@ -1070,7 +1088,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             Purpose::Follow => s.follow.job = None,
             _ => {}
         }
-        s.say(format!("Cancelled: {}", job.label));
+        s.say(t_args("azctl-notice-cancelled", &[("label", Arg::from(&job.label))]));
         return;
     }
     let parsed = match &done.spawn_error {
@@ -1278,7 +1296,7 @@ fn submit_on(
 
 /// A form that does not check out: why, on `page`.
 fn form_error(s: &mut AzCtl, page: Page, why: &str) {
-    s.say(format!("Check the form: {why}"));
+    s.say(t_args("azctl-notice-form", &[("why", Arg::from(why))]));
     s.outcome = Some(Outcome::form(page, why));
 }
 
@@ -1296,7 +1314,7 @@ fn copy(s: &mut AzCtl, info: &mut CallbackInfo, what: &str, value: &str) {
         concealed: true,
     });
     println!("AZCTL_COPIED {what}");
-    s.say(format!("Copied {what}"));
+    s.say(t_args("azctl-notice-copied", &[("what", Arg::from(t_label(what)))]));
 }
 
 /// The azctl path typed on the Settings page: kept (empty: forgotten) and looked up again.
@@ -1316,8 +1334,11 @@ fn set_azctl(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         .lookup
         .path
         .as_ref()
-        .map_or_else(|| "no azctl".to_string(), |p| p.display().to_string());
-    s.say(format!("azctl: {found} ({})", s.lookup.rule.describe()));
+        .map_or_else(|| t("azctl-sidebar-no-azctl"), |p| p.display().to_string());
+    s.say(t_args(
+        "azctl-notice-azctl",
+        &[("found", Arg::from(found)), ("rule", Arg::from(t(s.lookup.rule.key())))],
+    ));
     let page = s.page;
     fetch_page(app, s, info, page, true);
     poll_light(app, s, info);
@@ -1386,7 +1407,7 @@ fn finish_change(s: &mut AzCtl, page: Page, label: &str, parsed: Parsed) -> bool
         Parsed::Error(f) => {
             println!("AZCTL_ACTION {label} failed");
             println!("AZCTL_ERROR {} {}", page.name(), f.kind);
-            s.outcome = Some(Outcome::failed(page, &format!("{label} failed"), &f));
+            s.outcome = Some(Outcome::failed(page, &t_args("azctl-outcome-failed", &[("label", Arg::from(label))]), &f));
             false
         }
         Parsed::Doc(_) => {
@@ -1400,7 +1421,7 @@ fn finish_change(s: &mut AzCtl, page: Page, label: &str, parsed: Parsed) -> bool
         }
         Parsed::Bad(why) => {
             println!("AZCTL_ACTION {label} failed");
-            s.outcome = Some(Outcome::failed(page, &format!("{label} failed"), &bad(why)));
+            s.outcome = Some(Outcome::failed(page, &t_args("azctl-outcome-failed", &[("label", Arg::from(label))]), &bad(why)));
             false
         }
     }
@@ -1566,7 +1587,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::Trace => {
             let id = s.forms.get(Field::TraceId).trim().to_string();
             if id.is_empty() {
-                s.say("Type a request id (n1-4711) to trace".to_string());
+                s.say(t("azctl-notice-trace-id"));
             } else {
                 fetch(app, s, info, Fetch::new("trace", &["trace", id.as_str()]), Page::Logs, false);
             }
@@ -1577,7 +1598,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 .map(|(n, _)| n)
                 .unwrap_or_else(|| s.forms.get(Field::DiskNode).trim().to_string());
             if node.is_empty() {
-                s.say("Pick a disk in the table (or type a node) first".to_string());
+                s.say(t("azctl-notice-pick-disk"));
             } else {
                 fetch(
                     app,
@@ -1665,7 +1686,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 }
             }
             Err(why) => {
-                s.say(format!("Check the form: {why}"));
+                s.say(t_args("azctl-notice-form", &[("why", Arg::from(&why))]));
                 s.outcome = Some(Outcome::form(Page::Customers, &why));
             }
         },
@@ -1715,7 +1736,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                     fetch_page(app, s, info, Page::Finance, true);
                 }
                 Err(why) => {
-                    s.say(format!("Check the form: {why}"));
+                    s.say(t_args("azctl-notice-form", &[("why", Arg::from(&why))]));
                     s.outcome = Some(Outcome::form(Page::Finance, &why));
                 }
             }
@@ -1747,7 +1768,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                     fetch_page(app, s, info, Page::Finance, true);
                 }
                 Err(why) => {
-                    s.say(format!("Check the form: {why}"));
+                    s.say(t_args("azctl-notice-form", &[("why", Arg::from(&why))]));
                     s.outcome = Some(Outcome::form(Page::Finance, &why));
                 }
             }
@@ -1758,7 +1779,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 fetch_page(app, s, info, Page::Finance, true);
             }
             Err(why) => {
-                s.say(format!("Check the form: {why}"));
+                s.say(t_args("azctl-notice-form", &[("why", Arg::from(&why))]));
                 s.outcome = Some(Outcome::form(Page::Finance, &why));
             }
         },
@@ -1768,7 +1789,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 fetch_page(app, s, info, Page::Finance, true);
             }
             Err(why) => {
-                s.say(format!("Check the form: {why}"));
+                s.say(t_args("azctl-notice-form", &[("why", Arg::from(&why))]));
                 s.outcome = Some(Outcome::form(Page::Finance, &why));
             }
         },
@@ -1806,7 +1827,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 fetch_page(app, s, info, Page::Prices, true);
             }
             Err(why) => {
-                s.say(format!("Check the form: {why}"));
+                s.say(t_args("azctl-notice-form", &[("why", Arg::from(&why))]));
                 s.outcome = Some(Outcome::form(Page::Prices, &why));
             }
         },
@@ -1933,7 +1954,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 }
             }
             Err(why) => {
-                s.say(format!("Check the form: {why}"));
+                s.say(t_args("azctl-notice-form", &[("why", Arg::from(&why))]));
                 s.outcome = Some(Outcome::form(Page::Customers, &why));
             }
         },
@@ -2186,7 +2207,7 @@ fn run_check(
             fetch(app, s, info, f, page, true);
         }
         Err(why) => {
-            s.say(format!("Check the form: {why}"));
+            s.say(t_args("azctl-notice-form", &[("why", Arg::from(&why))]));
             s.outcome = Some(Outcome::form(page, &why));
         }
     }
@@ -2195,7 +2216,7 @@ fn run_check(
 /// `incident drive <id>`.
 fn show_drive(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: &str) {
     if id.is_empty() {
-        s.say("Type a drive id (d_...) first".to_string());
+        s.say(t("azctl-notice-drive-id"));
         return;
     }
     // a banned drive picked on the Bans tab shows where every drive shows: Incidents
@@ -2260,6 +2281,11 @@ pub extern "C" fn on_seg(mut data: RefAny, mut info: CallbackInfo, state: Segmen
             fetch_page(&handle, s, &mut info, Page::Prices, false);
         }
         Seg::ServersStep => s.filters.servers_step = index.min(servers::STEPS.len() - 1),
+        Seg::Language => {
+            let all = azul_appkit::args::LanguagePref::ALL;
+            let kit_ref = s.kit.clone();
+            kit::choose_language(&kit_ref, &mut info, all[index.min(all.len() - 1)]);
+        }
     }
     Update::RefreshDom
 }
@@ -2482,7 +2508,9 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
 /// The window: the shell (sidebar | page, the status bar) in the theme scope, the confirm over
 /// it while a plan waits, the keys on the window.
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    // Reading the mode makes a light / dark switch rebuild the window.
+    // The window's language for this pass; reading the mode makes a light / dark switch
+    // rebuild the window.
+    l10n::begin_layout(&info);
     let _mode = info.get_mode();
     let window = (info.get_window_width(), info.get_window_height());
     let app = data.clone();
@@ -2583,7 +2611,8 @@ pub fn start() {
         prices_pick: None,
         price_charts: prices::ChartImages::default(),
     };
-    let config = kit::app_config(&kit_ref);
+    let mut config = kit::app_config(&kit_ref);
+    l10n::register(&mut config);
     let window = kit::window_options(
         &kit_ref,
         layout,
@@ -2646,6 +2675,7 @@ mod tests {
 
     #[test]
     fn a_local_changes_outcome_lists_its_plain_values_not_the_whole_environment() {
+        l10n::in_english();
         let up = action(include_str!("../fixtures/dev-up-done.json"));
         let o = Outcome::brief(Page::Local, &up, true);
         assert_eq!(o.title, "Done: Started the local environment: 3 of 3 nodes up");

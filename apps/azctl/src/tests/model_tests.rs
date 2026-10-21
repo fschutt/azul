@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// The hint of `kind` in English (the module's `hint` names a key).
+fn hint(kind: &str) -> String {
+    crate::l10n::in_english();
+    azul_appkit::l10n::t(super::hint(kind))
+}
+
 macro_rules! fixture {
     ($name:literal) => {
         include_str!(concat!("../../fixtures/", $name))
@@ -673,7 +679,7 @@ fn a_stopped_environment_tells_the_operator_where_to_start_it_without_a_shell_co
     let hint = hint("no_environment");
     assert!(hint.contains("Start"), "{hint}");
     for kind in ["usage", "needs_confirmation", "no_environment", "not_configured", "denied"] {
-        assert!(!hint_has_command(kind), "{kind}: {}", super::hint(kind));
+        assert!(!hint_has_command(kind), "{kind}: {}", hint(kind));
     }
 }
 

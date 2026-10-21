@@ -1,0 +1,200 @@
+# AzCtl's words. Every key the source names (`azctl-...`) is here and in de.ftl
+# (src/tests/l10n_tests.rs); appkit's words (`kit-...`) are registered with these.
+# Grouped by page. What azctl's documents say (names, hints, log lines) is data, not here.
+
+## The pages (the sidebar, the window title)
+azctl-page-overview = Overview
+azctl-page-connections = Connections
+azctl-page-capacity = Capacity & orders
+azctl-page-logs = Logs
+azctl-page-disks = Disks
+azctl-page-servers = Servers & disks
+azctl-page-health = Health
+azctl-page-network = Network
+azctl-page-selftest = Self-test
+azctl-page-keys = Keys & secrets
+azctl-page-customers = Customers
+azctl-page-releases = Releases
+azctl-page-alerts = Alerts
+azctl-page-local = Local environment
+azctl-page-finance = Finance
+azctl-page-prices = Prices
+azctl-page-settings = Settings
+azctl-page-help = Help
+
+## The sidebar
+azctl-sidebar-pages = Pages
+azctl-sidebar-shown = { $page } (shown)
+azctl-sidebar-env = Environment { $env }
+azctl-sidebar-env-live = Environment
+azctl-sidebar-live = LIVE
+azctl-sidebar-drives = drives { $azctl }
+azctl-sidebar-no-azctl = no azctl
+azctl-light-caption = Local environment
+azctl-light-opens = { $text }. Opens the Local environment page.
+azctl-light-opens-detail = { $text }: { $detail }. Opens the Local environment page.
+azctl-light-find-azctl = Find azctl
+azctl-light-start = Start
+azctl-light-stop = Stop
+azctl-light-busy = A start or a stop is running.
+azctl-light-use-local = Use local everywhere
+azctl-light-default = Back to default
+
+## The local environment's light (the status bar, the Local environment page)
+azctl-light-checking = Checking…
+azctl-light-none = No azctl
+azctl-light-stopped = Stopped
+azctl-light-starting = Starting…
+azctl-light-stopping = Stopping…
+azctl-light-running = Running, { $up } of { $total } nodes
+azctl-light-degraded = { $up } of { $total } nodes up
+azctl-light-failed = Failed
+azctl-light-text-checking = Local environment: checking…
+azctl-light-text-none = Local environment: no azctl
+azctl-light-text-stopped = Local environment: stopped
+azctl-light-text-starting = Local environment: starting…
+azctl-light-text-stopping = Local environment: stopping…
+azctl-light-text-running = Local environment: running ({ $up } of { $total } nodes)
+azctl-light-text-degraded = Local environment: { $up } of { $total } nodes up
+azctl-light-text-failed = Local environment: failed
+azctl-light-no-azctl-detail = No azctl to start it with (Settings).
+azctl-light-down-one = { $name } is down
+azctl-light-down-many = { $names } and { $last } are down
+azctl-light-down-some = a process is down
+azctl-service-sqld = the control plane (sqld)
+azctl-service-lb = the load balancer
+azctl-service-token = the token server
+azctl-service-proxy = the fault proxy
+
+## The window title and the status bar
+azctl-title = AzCtl - { $page } ({ $env })
+azctl-status-live = LIVE environment
+azctl-status-env = Environment { $env } ({ $source })
+azctl-status-env-asking = Environment: asking azctl…
+azctl-status-azctl = azctl: { $path }
+azctl-status-azctl-none = azctl: not found
+azctl-status-idle = Idle
+azctl-status-running = Running: { $jobs }
+azctl-env-source-flag = switch
+azctl-env-source-setting = setting
+azctl-env-source-fallback = default
+
+## Every page's frame: the title row, what shows before the data, the banners
+azctl-frame-refresh = Refresh
+azctl-frame-fetched = fetched { $time } UTC, { $ago }
+azctl-frame-fetched-again = { $fetched }; fetching again…
+azctl-frame-fetching = fetching…
+azctl-frame-no-data = no data
+azctl-frame-not-fetched = not fetched yet
+azctl-frame-waiting-env = waiting for azctl's environment
+azctl-frame-on-buttons = runs on its buttons
+azctl-frame-no-azctl = No azctl found
+azctl-frame-no-azctl-detail = { $rule }. Looked at: { $tried }
+azctl-frame-set-path = Set azctl's path
+azctl-frame-fetching-what = Fetching { $what }…
+azctl-frame-fetching-bg = azctl runs in the background.
+azctl-frame-none = No { $what }
+azctl-frame-none-why = The error above says why. Refresh tries again.
+azctl-frame-none-yet = No { $what } yet
+azctl-frame-refresh-fetches = Refresh fetches it.
+azctl-frame-findings = { $what }: azctl found problems
+azctl-frame-findings-detail = The command exited 1; what it found is below.
+azctl-frame-halfway = Done before it stopped:
+azctl-frame-finishes = What finishes it: { $next }
+azctl-frame-dismiss = Dismiss
+azctl-frame-running = Running: { $label } ({ $duration })
+azctl-frame-running-name = Running { $label }
+azctl-frame-cancel = Cancel
+
+## What an error document's kind means, and the hint under it
+azctl-err-usage = azctl did not understand
+azctl-err-needs-confirmation = Needs a confirmation
+azctl-err-no-environment = No dev environment
+azctl-err-not-configured = Not set up
+azctl-err-not-found = Not found
+azctl-err-refused = Refused
+azctl-err-unreachable = Unreachable
+azctl-err-denied = Denied
+azctl-err-failed = Failed
+azctl-hint-usage = azctl did not take the arguments: is it older than AzCtl? (Settings)
+azctl-hint-needs-confirmation = Plan it first, then confirm.
+azctl-hint-no-environment = The local environment is stopped: Start in the sidebar, or pick another environment (Settings).
+azctl-hint-not-configured = Something azctl needs is not set up; the message says what.
+azctl-hint-not-found = No such thing; check the name.
+azctl-hint-refused = azctl held the action back; the message says why.
+azctl-hint-unreachable = Turso, a node or a provider did not answer (Network).
+azctl-hint-denied = Turso or a provider refused the credentials (Keys & secrets).
+azctl-hint-failed = azctl failed; the message says why.
+
+## A plan's confirm
+azctl-confirm-cancel = Cancel
+azctl-confirm-confirm = Confirm
+azctl-confirm-title = { $label } - plan
+azctl-confirm-live-title = LIVE: { $summary }
+azctl-confirm-live = It runs against the LIVE environment.
+azctl-confirm-costs = It costs money.
+azctl-confirm-destructive = It cannot be undone.
+azctl-confirm-before = Before you confirm: { $warning }
+azctl-confirm-steps = What happens:
+azctl-confirm-command = azctl { $args } --yes ({ $env } environment)
+azctl-confirm-warn-costs = costs money
+azctl-confirm-warn-destructive = cannot be undone
+azctl-confirm-warn-live = runs against the LIVE environment
+azctl-confirm-warn-one = This { $what }.
+azctl-confirm-warn-many = This { $rest } and { $last }.
+
+## An action's outcome
+azctl-outcome-done = Done: { $summary }
+azctl-outcome-not-done = Not done: { $summary }
+azctl-outcome-failed = { $label } failed
+azctl-outcome-form = Check the form
+
+## Words
+azctl-word-yes = yes
+azctl-word-no = no
+azctl-word-none = none
+azctl-word-ok = ok
+azctl-word-fail = fail
+azctl-word-failed = FAILED
+azctl-word-up = up
+azctl-word-down = DOWN
+azctl-word-never = never
+azctl-word-just-now = just now
+azctl-word-ago = { $duration } ago
+azctl-word-not-found = not found
+azctl-word-unknown = unknown
+azctl-word-all-ok = all ok
+azctl-word-problems = problems
+azctl-word-passed = passed
+azctl-word-pending = pending
+azctl-word-missing = missing
+azctl-word-fetching = fetching
+azctl-word-on = on
+azctl-word-off = off
+azctl-word-toggle-name = { $label }: { $state }
+
+## The notices of the status bar
+azctl-notice-no-azctl = No azctl ({ $rule }): pass --azctl, set AZCTL_BIN or build azctl
+azctl-notice-form = Check the form: { $why }
+azctl-notice-not-done = Not done: { $label }
+azctl-notice-cancelled = Cancelled: { $label }
+azctl-notice-copied = Copied { $what }
+azctl-notice-azctl = azctl: { $found } ({ $rule })
+azctl-notice-trace-id = Type a request id (n1-4711) to trace.
+azctl-notice-pick-disk = Pick a disk in the table or type a node first.
+azctl-notice-drive-id = Type a drive id (d_…) first.
+azctl-outcome-halfway = Done before it stopped: { $step }
+
+## How the azctl binary was found
+azctl-rule-flag = the --azctl switch
+azctl-rule-env-var = the AZCTL_BIN variable
+azctl-rule-setting = the path set on the Settings page
+azctl-rule-beside = next to AzCtl
+azctl-rule-path = azctl on PATH
+azctl-rule-repo = the repository's own build (iso/target)
+azctl-rule-none = not found: AzCtl looked next to itself, on PATH and in this repository's build
+
+## A probe's cell (Network, Overview)
+azctl-probe-status = { $status } in { $ms }
+azctl-probe-ok = ok in { $ms }
+azctl-probe-failed = FAILED: { $error }

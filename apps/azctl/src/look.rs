@@ -185,6 +185,15 @@ pub const PAGE_TITLE: &str = themed!(
      color: #E7E7E7;",
 );
 
+/// The (i) icon beside a title or a control: its tooltip explains the thing.
+pub const INFO: &str = themed!(
+    "font-size: 14px; flex-shrink: 0; margin-left: 6px; cursor: help;",
+    "color: #5A6878;",
+    "color: #9AA6B5;",
+    "color: #66645C;",
+    "color: #A8A8A8;",
+);
+
 /// Secondary text: when the data came, a caption.
 pub const QUIET: &str = themed!(
     "font-size: 12px;",
