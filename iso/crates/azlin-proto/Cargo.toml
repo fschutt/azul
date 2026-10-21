@@ -8,6 +8,8 @@ rust-version.workspace = true
 description = "Azlin Storage: types shared by the node, the token server, ctl and the Workers"
 
 [dependencies]
+# the error codes (errors.rs re-exports them) and the ids the apps and the services share
+azlin-contract = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }
