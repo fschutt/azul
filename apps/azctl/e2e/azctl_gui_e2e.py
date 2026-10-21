@@ -1059,7 +1059,10 @@ def fake_body(args, logs, out):
                 "the ladder function with its charts")
         page(app, "settings", "LOADED dev-status")
         sub(app, "settings", "azctl", "azctl")
-        must_show(app, "libsql://127.0.0.1:8080?tls=0", FAKE)
+        # the Settings page shows the home directory as ~ (no user's name in a picture)
+        home = os.path.expanduser("~")
+        shown = "~" + FAKE[len(home):] if FAKE.startswith(home) else FAKE
+        must_show(app, "libsql://127.0.0.1:8080?tls=0", shown)
         app.screenshot(os.path.join(out, "15-settings.png"))
 
         # ---- 5c. the local environment ----
