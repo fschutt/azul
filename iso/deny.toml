@@ -26,13 +26,9 @@ yanked = "deny"
 # Every id here carries the reason it does not reach the node, the token server or azctl, and
 # the version that fixes it. An entry without a fix version is reviewed at every weekly run.
 #
-# DELIBERATELY NOT LISTED, so this gate stays red until they are fixed (audit N-18):
-#   RUSTSEC-2026-0381  webpki-roots 1.0.9       -> bump to >= 1.0.10
-#   RUSTSEC-2026-0383  webpki-root-certs 1.0.9  -> bump to >= 1.0.10
-#   RUSTSEC-2026-0382  rustls-webpki 0.103.15   -> bump to >= 0.103.16
-# All three are "certificate verification may trust distrusted intermediates", and the node
-# trusts this bundle for its control-plane connection. A trust-store update is data, not new
-# code, so the publish-age argument for waiting does not apply to it.
+# The trust store and its verifier are pinned at or above the releases that drop the distrusted
+# emSign intermediates (webpki-roots / webpki-root-certs 1.0.10, rustls-webpki 0.103.16). Those
+# three advisories are never ignored: a trust-store update is data, not new code.
 ignore = [
     # rustls 0.23.45: the four advisories of 2026-10-14 are fixed in 0.23.46, published the same
     # day and so inside the 14-day cooldown for new versions. Bump on or after 2026-10-28 and

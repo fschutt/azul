@@ -46,7 +46,7 @@ rustls = { version = "=0.23.45", default-features = false, features = ["aws-lc-r
 aws-lc-rs = "=1.18.1"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws-lc-rs", "tls12", "logging"] }
 rcgen = { version = "=0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
-webpki-roots = "=1.0.9"
+webpki-roots = "=1.0.10"
 rustls-pki-types = "1"
 
 # storage
