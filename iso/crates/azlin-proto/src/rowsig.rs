@@ -1970,6 +1970,7 @@ mod tests {
             created_at: T0 - 86_400,
             last_used_at: Some(T0),
             revoked_at: None,
+            current_used: true,
         }
     }
 
@@ -2047,7 +2048,9 @@ mod tests {
             generation: 4,
             ..f.clone()
         };
-        let mac = text_arg(&family_rotate(&m1, &new), 4);
+        let seen = VerifiedFamily::check(&held, f.clone(), Some(&row_mac(&m1, &family_msg(&f))))
+            .expect("its own MAC");
+        let mac = text_arg(&family_rotate(&m1, &seen, &new), 4);
         assert!(mac_ok(&held, &family_msg(&new), Some(&mac)));
         assert!(!mac_ok(&held, &family_msg(&f), Some(&mac)));
         let pending = FamilyRow {
@@ -2060,6 +2063,97 @@ mod tests {
         assert!(!mac_ok(&held, &family_msg(&pending), Some(&mac)));
         let inserted = text_arg(&family_insert(&m1, &f), 9);
         assert!(mac_ok(&held, &family_msg(&f), Some(&inserted)));
+    }
+
+    #[test]
+    fn a_family_whose_current_token_was_never_presented_is_maced_as_such() {
+        let m1 = master(1, 2);
+        let held = vec![m1.clone()];
+        let used = family();
+        // a row from before the flag reads the same as before: its MAC still verifies
+        let before = Msg::new("drive_tokens")
+            .text(&used.family)
+            .text(&used.drive)
+            .text(&used.member)
+            .text(&used.current_hash)
+            .int(used.generation)
+            .text(&used.used_hashes)
+            .int(used.created_at)
+            .opt_int(used.last_used_at)
+            .opt_int(used.revoked_at)
+            .bytes();
+        assert_eq!(family_msg(&used), before);
+        // a writer cannot open the lost-answer grace of a family by clearing the flag
+        let unused = FamilyRow {
+            current_used: false,
+            ..used.clone()
+        };
+        let mac = row_mac(&m1, &family_msg(&used));
+        assert!(!mac_ok(&held, &family_msg(&unused), Some(&mac)));
+        assert!(VerifiedFamily::check(&held, unused.clone(), Some(&mac)).is_none());
+        let own = row_mac(&m1, &family_msg(&unused));
+        assert!(VerifiedFamily::check(&held, unused, Some(&own)).is_some());
+    }
+
+    #[test]
+    fn a_row_without_the_flag_counts_as_used() {
+        let cols: Vec<String> = ["family", "drive", "member", "current_hash", "generation"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        let values = vec![
+            Value::Text("f_abc".into()),
+            Value::Text("d_x".into()),
+            Value::Text("owner".into()),
+            Value::Text("a1b2".into()),
+            Value::Integer(3),
+        ];
+        let row = Row { cols: &cols, values: &values };
+        assert!(row_family(&row).current_used, "the safe side: no grace");
+        let mut cols = cols.clone();
+        cols.push("current_used".into());
+        let mut values = values.clone();
+        values.push(Value::Integer(0));
+        let row = Row { cols: &cols, values: &values };
+        assert!(!row_family(&row).current_used);
+    }
+
+    #[test]
+    fn a_rotation_changes_only_the_row_it_saw_and_marks_the_new_token_unused() {
+        let m1 = master(1, 2);
+        let held = vec![m1.clone()];
+        let f = family();
+        let seen = VerifiedFamily::check(&held, f.clone(), Some(&row_mac(&m1, &family_msg(&f))))
+            .expect("its own MAC");
+        let new = FamilyRow {
+            current_hash: "e5".into(),
+            generation: 4,
+            current_used: false,
+            ..f.clone()
+        };
+        let update = family_rotate(&m1, &seen, &new);
+        let sql = update.sql.to_ascii_lowercase();
+        let filter = sql.split(" where ").nth(1).expect("a where clause");
+        assert!(filter.contains("current_hash = ?"), "{sql}");
+        assert!(filter.contains("generation = ?"), "{sql}");
+        assert!(update.args.contains(&Value::Text(f.current_hash.clone())), "the hash it saw");
+        assert!(update.args.contains(&Value::Integer(f.generation)), "the generation it saw");
+        let set = sql.split(" where ").next().unwrap_or_default();
+        assert!(set.contains("current_used = ?"), "{sql}");
+        assert!(update.args.contains(&Value::Integer(0)), "the new token is not used yet");
+        // the first use of a fresh token: flagged, MAC'd again, only on the row it saw
+        let fresh = VerifiedFamily::check(&held, new.clone(), Some(&row_mac(&m1, &family_msg(&new))))
+            .expect("its own MAC");
+        let mark = family_mark_used(&m1, &fresh);
+        let sql = mark.sql.to_ascii_lowercase();
+        assert!(sql.contains("current_used = 1"), "{sql}");
+        assert!(sql.contains("current_hash = ?") && sql.contains("generation = ?"), "{sql}");
+        let used = FamilyRow {
+            current_used: true,
+            ..new
+        };
+        let mac = text_arg(&mark, 0);
+        assert!(mac_ok(&held, &family_msg(&used), Some(&mac)));
     }
 
     #[test]

@@ -1889,3 +1889,7 @@ mod tests {
 #[cfg(test)]
 #[path = "tests/pending_tests.rs"]
 pub(crate) mod pending_tests;
+
+#[cfg(test)]
+#[path = "tests/refresh_tests.rs"]
+mod refresh_tests;
