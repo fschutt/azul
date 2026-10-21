@@ -121,3 +121,41 @@ fn a_chunk_is_whole_with_all_six_at_home_and_readable_with_four_held() {
     w.shards[5] = found(5, "missing", None);
     assert!(!w.readable(), "three held: lost until repaired");
 }
+
+#[test]
+fn losing_what_the_stage_promises_to_survive_leaves_four_shards_of_every_chunk() {
+    // stage 0: any two disks; stage 1: any one server; stage 1': any one datacenter
+    let one = grid(1, 1, 12, Rule::ONE_SERVER, even);
+    let placer = Placer::new(&one);
+    for pg in (0..PG_COUNT).step_by(97) {
+        let p = placer.place(pg).expect("placed");
+        for a in 0..6 {
+            for b in (a + 1)..6 {
+                let left = p.disks.iter().enumerate().filter(|(i, _)| *i != a && *i != b).count();
+                assert!(left >= 4, "group {pg}: disks {a} and {b} dead leave {left}");
+            }
+        }
+    }
+    let three = grid(1, 3, 12, Rule::THREE_SERVERS, even);
+    let placer = Placer::new(&three);
+    for pg in (0..PG_COUNT).step_by(97) {
+        let p = placer.place(pg).expect("placed");
+        for s in three.servers.iter().map(|s| s.id) {
+            let left = p
+                .disks
+                .iter()
+                .filter(|d| three.disk(**d).map(|k| k.server) != Some(s))
+                .count();
+            assert!(left >= 4, "group {pg}: server {s} lost leaves {left} shards");
+        }
+    }
+    let dcs = grid(3, 2, 12, Rule::THREE_DCS_TWO_SERVERS, even);
+    let placer = Placer::new(&dcs);
+    for pg in (0..PG_COUNT).step_by(97) {
+        let p = placer.place(pg).expect("placed");
+        for dc in dcs.dcs.iter().map(|d| d.id) {
+            let left = p.disks.iter().filter(|d| dcs.dc_of_disk(**d) != Some(dc)).count();
+            assert!(left >= 4, "group {pg}: datacenter {dc} lost leaves {left} shards");
+        }
+    }
+}

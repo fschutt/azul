@@ -800,6 +800,7 @@ def fake_body(args, logs, out):
         # ---- 4. a paid action: plan, Cancel runs nothing, Confirm runs it ----
         page(app, "capacity", "LOADED capacity")
         sub(app, "capacity", "fill", "Fill")
+        app.screenshot(os.path.join(out, "03a-capacity-fill.png"))
         app.click(selector=P + "suggestion-0")
         window = plan_window(app, "block order")
         confirm_numbers_the_steps(app, window, plan_steps("block-order"))
@@ -823,6 +824,8 @@ def fake_body(args, logs, out):
 
         # ---- 5. node provision: Escape declines; rotate and decide after Confirm ----
         sub(app, "capacity", "growth", "Growth")
+        must_show(app, "0: one server")
+        app.screenshot(os.path.join(out, "03b-capacity-growth.png"))
         app.text_input(P + "prov-server", "2345003")
         app.text_input(P + "prov-block", "b1")
         app.click(selector=P + "prov-plan")
