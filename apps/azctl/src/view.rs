@@ -1065,7 +1065,12 @@ fn log_events(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ]
             })
             .collect();
-        let height = (s.window.1 - 360.0).max(220.0);
+        let rollups = match doc.map(|d| &d.body) {
+            Some(Body::Logs(l)) => l.rollups.len(),
+            _ => 0,
+        };
+        let capped = matches!(doc.map(|d| &d.body), Some(Body::Logs(l)) if l.truncated);
+        let height = logs_table_height(s.window.1, rollups, capped, s.follow.error.is_some());
         let mut title = t_args("azctl-logs-events-count", &[("n", Arg::from(rows.len()))]);
         if following {
             title.push(' ');
@@ -1212,15 +1217,27 @@ fn disks(s: &AzCtl, app: &RefAny) -> Dom {
 /// The events table's viewport height: the page under the filters, less the rollups card, the
 /// capped line and the follow error when they show.
 pub(crate) fn logs_table_height(window_h: f32, rollup_rows: usize, capped: bool, follow_error: bool) -> f32 {
-    let _ = (rollup_rows, capped, follow_error);
-    (window_h - 360.0).max(220.0)
+    // the page's padding, its head, the filters' row, the card's band and padding, the status bar
+    let mut taken = 232.0;
+    if rollup_rows > 0 {
+        #[allow(clippy::cast_precision_loss)] // a count of rollups
+        let rows = rollup_rows as f32;
+        taken += 72.0 + 24.0 * rows;
+    }
+    if capped {
+        taken += 22.0;
+    }
+    if follow_error {
+        taken += 64.0;
+    }
+    (window_h - taken).max(220.0)
 }
 
 /// The disks table's viewport: its card's width, a row per disk up to a screen's worth.
 pub(crate) fn disks_table_viewport(content_w: f32, rows: usize) -> (f32, f32) {
     #[allow(clippy::cast_precision_loss)] // a count of disks
     let height = (34.0 + 24.0 * rows as f32).clamp(120.0, 340.0);
-    ((content_w - 24.0).min(860.0), height)
+    ((content_w - 24.0).max(200.0), height)
 }
 
 fn disks_table(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &DisksDoc) {
@@ -1250,7 +1267,8 @@ fn disks_table(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &DisksDoc) {
         })
         .collect();
     let failed = d.disks.iter().filter(|x| x.state != "ok").count();
-    let height = (34.0 + 24.0 * d.disks.len() as f32).clamp(120.0, 340.0);
+    let (table_w, height) = disks_table_viewport(width, d.disks.len());
+    let seen_w = (table_w - 630.0).max(200.0);
     col.add_child(ui::card_help(
         &t_args("azctl-disks-worst-first", &[("n", Arg::from(d.disks.len()))]),
         "azctl-disks-worst-first-tip",
@@ -1273,10 +1291,10 @@ fn disks_table(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &DisksDoc) {
                 ("azctl-disks-col-temp", 60.0, true),
                 ("azctl-disks-col-hours", 70.0, true),
                 ("azctl-disks-col-io-errors", 80.0, true),
-                ("azctl-disks-col-seen", 200.0, false),
+                ("azctl-disks-col-seen", seen_w, false),
             ],
             cells,
-            ((width - 24.0).min(860.0), height),
+            (table_w, height),
         ),
     ));
 }
