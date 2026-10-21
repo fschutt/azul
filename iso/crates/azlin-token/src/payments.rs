@@ -1254,21 +1254,29 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             if !consume_code(svc, hash.as_deref()).await? {
                 return Err(voucher_invalid());
             }
-            // from a day's start (D37): a lapsed drive's new period says nothing finer than the day
+            // from a day's start (D37): a lapsed drive's new period says nothing finer than the day.
+            // The days are added by the database to the row as it stands, so a period token
+            // redeemed at the same time is not overwritten.
             let tomorrow = azlin_proto::time::day_start(now) + 86_400;
-            let base = d.period_until.unwrap_or(0).max(tomorrow);
-            let until = base + days * 86_400;
-            let set = svc
-                .db
-                .execute(
-                    "update drives set period_until = ?, status = 'active' where id = ?",
-                    args![until, id],
-                )
-                .await;
-            if let Err(e) = set {
-                give_back_code(svc, hash.as_deref()).await;
-                return Err(db_err(e));
-            }
+            let stmts = [
+                Stmt::new(
+                    "update drives set period_until = max(coalesce(period_until, 0), ?) + ?, \
+                     status = 'active' where id = ?",
+                    args![tomorrow, days * 86_400, id.clone()],
+                ),
+                Stmt::new("select period_until from drives where id = ?", args![id.clone()]),
+            ];
+            let until = match svc.db.transaction(&stmts).await {
+                Ok(rows) => rows
+                    .get(1)
+                    .and_then(|r| r.first())
+                    .and_then(|r| r.opt_i64("period_until"))
+                    .unwrap_or(tomorrow + days * 86_400),
+                Err(e) => {
+                    give_back_code(svc, hash.as_deref()).await;
+                    return Err(db_err(e));
+                }
+            };
             // paid: writable again, unless a recovery-key lockdown pending freezes it (D42)
             let frozen = d.lockdown_pending_until.is_some();
             drives::change_bucket(svc, &d.bucket, |b| b.read_only = frozen).await?;
