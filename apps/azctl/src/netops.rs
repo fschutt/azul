@@ -12,6 +12,7 @@ use crate::{
     actions::{ActionKind, ActionRequest},
     forms::{Field, Forms},
     ids,
+    l10n::{t_args, tr, Arg},
     model::Body,
     ui::{badge, button, card_with, facts, field, form_row, primary, quiet, table, text, unable, vcol, Row, Tone},
     view::{pending, slot},
@@ -711,7 +712,12 @@ fn firewall_doc(s: &AzCtl) -> Option<&FirewallDoc> {
 #[must_use]
 pub fn block_badge(s: &AzCtl, block: &str) -> Option<Dom> {
     let bare = bare_nodes(firewall_doc(s)?, block);
-    (!bare.is_empty()).then(|| badge(format!("{} without a firewall", bare.len()), Tone::Bad))
+    (!bare.is_empty()).then(|| {
+        badge(
+            t_args("azctl-overview-no-firewall-count", &[("count", Arg::from(bare.len()))]),
+            Tone::Bad,
+        )
+    })
 }
 
 /// A node's name in the Overview's table, with the badge when it has neither firewall.
@@ -721,7 +727,7 @@ pub fn node_cell(s: &AzCtl, block: &str, node: &str) -> Dom {
     if bare {
         crate::ui::hrow(
             "gap: 6px; align-items: center;",
-            vec![text(node.to_string()), badge("no firewall", Tone::Bad)],
+            vec![text(node.to_string()), badge(tr("azctl-overview-no-firewall"), Tone::Bad)],
         )
     } else {
         text(node.to_string())

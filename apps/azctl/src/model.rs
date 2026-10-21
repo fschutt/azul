@@ -7,6 +7,7 @@
 //! Every struct takes missing fields as their defaults and ignores unknown ones: the contract
 //! may grow fields without breaking AzCtl.
 
+use crate::l10n::{t_args, Arg};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -1768,9 +1769,9 @@ pub fn placement_warnings(status: &StatusDoc, placement: &PlacementDoc) -> Vec<S
     for b in &status.blocks {
         let pieces = b.nodes.len();
         let Some(p) = placement.blocks.iter().find(|p| p.name == b.name) else {
-            out.push(format!(
-                "{}: its placement is not known: whether it survives the loss of a datacenter is not known",
-                b.name
+            out.push(t_args(
+                "azctl-placement-unknown-block",
+                &[("block", Arg::from(&b.name))],
             ));
             continue;
         };
@@ -1778,18 +1779,24 @@ pub fn placement_warnings(status: &StatusDoc, placement: &PlacementDoc) -> Vec<S
         for n in &b.nodes {
             match p.nodes.iter().find(|x| x.name == n.name).map(|x| x.datacenter.trim()) {
                 Some(dc) if !dc.is_empty() => *per_dc.entry(dc).or_insert(0) += 1,
-                _ => out.push(format!(
-                    "{}: the datacenter of {} is not known: whether it survives the loss of a datacenter is not known",
-                    b.name, n.name
+                _ => out.push(t_args(
+                    "azctl-placement-unknown-node",
+                    &[("block", Arg::from(&b.name)), ("node", Arg::from(&n.name))],
                 )),
             }
         }
         let m = usize::try_from(b.m).unwrap_or(usize::MAX);
         for (dc, held) in per_dc {
             if held > m {
-                out.push(format!(
-                    "{} cannot survive the loss of {dc}: {held} of its {pieces} pieces are there, it can lose {m}",
-                    b.name
+                out.push(t_args(
+                    "azctl-placement-cannot-survive",
+                    &[
+                        ("block", Arg::from(&b.name)),
+                        ("dc", Arg::from(dc)),
+                        ("held", Arg::from(held)),
+                        ("pieces", Arg::from(pieces)),
+                        ("m", Arg::from(m)),
+                    ],
                 ));
             }
         }

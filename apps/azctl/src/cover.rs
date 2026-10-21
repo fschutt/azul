@@ -12,11 +12,15 @@ use crate::{
     format,
     forms::Toggle,
     ids,
+    l10n::{t, t_args, tr, Arg},
     model::{
         placement_warnings, Body, CapacityDoc, CertState, ConnectionsDoc, IncidentDriveDoc,
         SecretsStatusDoc,
     },
-    ui::{badge, button, card, card_with, facts, form_row, para, primary, quiet, table, toggle, vcol, Row, Tone},
+    ui::{
+        badge, button, card, card_help, card_with, facts, form_row, para, primary, quiet, table,
+        toggle, vcol, Row, Tone,
+    },
     view::{pending, slot},
     Act, AzCtl,
 };
@@ -43,22 +47,37 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let Some(p) = placed else {
         let why = match failed {
-            Some(f) if f.kind == "usage" => {
-                "This azctl has no `block placement` yet: where each block's nodes stand is not known here.".to_string()
-            }
-            Some(f) => format!("block placement failed: {}", f.message),
-            None => "Fetching where each block's nodes stand\u{2026}".to_string(),
+            Some(f) if f.kind == "usage" => t("azctl-overview-placement-old"),
+            Some(f) => t_args(
+                "azctl-overview-placement-failed",
+                &[("message", Arg::from(&f.message))],
+            ),
+            None => t("azctl-frame-fetching"),
         };
         body.add_child(quiet(why));
-        col.add_child(card("Placement per datacenter", body).with_id(ids::id(ids::PLACEMENT)));
+        col.add_child(
+            card_help(
+                "azctl-overview-placement",
+                "azctl-overview-placement-tip",
+                Vec::new(),
+                body,
+            )
+            .with_id(ids::id(ids::PLACEMENT)),
+        );
         return;
     };
     let warnings = placement_warnings(st, p);
     let mut head = Vec::new();
     if warnings.is_empty() {
-        head.push(badge("every block survives the loss of one datacenter", Tone::Ok));
+        head.push(badge(tr("azctl-overview-placement-ok"), Tone::Ok));
     } else {
-        head.push(badge(format!("{} warning(s)", warnings.len()), Tone::Bad));
+        head.push(badge(
+            t_args(
+                "azctl-overview-placement-warnings",
+                &[("count", Arg::from(warnings.len()))],
+            ),
+            Tone::Bad,
+        ));
         let mut w = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PLACEMENT_WARNING));
         for line in &warnings {
             w.add_child(para(
@@ -77,7 +96,7 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     b.name.clone(),
                     n.name.clone(),
                     if n.datacenter.is_empty() {
-                        "not known".to_string()
+                        t("azctl-overview-not-known")
                     } else {
                         n.datacenter.clone()
                     },
@@ -90,16 +109,24 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     body.add_child(table(
         "placement-table",
         &[
-            ("Block", 14.0),
-            ("Node", 14.0),
-            ("Datacenter", 26.0),
-            ("Site", 24.0),
-            ("Location", 22.0),
+            ("azctl-overview-col-block", 14.0),
+            ("azctl-overview-col-node", 14.0),
+            ("azctl-overview-col-datacenter", 26.0),
+            ("azctl-overview-col-site", 24.0),
+            ("azctl-overview-col-location", 22.0),
         ],
         rows,
         app,
     ));
-    col.add_child(card_with("Placement per datacenter", head, body).with_id(ids::id(ids::PLACEMENT)));
+    col.add_child(
+        card_help(
+            "azctl-overview-placement",
+            "azctl-overview-placement-tip",
+            head,
+            body,
+        )
+        .with_id(ids::id(ids::PLACEMENT)),
+    );
 }
 
 // ==== Logs: the operator's actions, a node's own log ====

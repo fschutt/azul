@@ -462,7 +462,7 @@ def coverage(app, fake_log, out):
     # FSN1-DC8, a 2+1 block can lose one)
     page(app, "overview", "LOADED status")
     app.until("the placement", lambda: count(app, "LOADED placement", "overview") > 0)
-    must_show(app, "Placement per datacenter", "NBG1-DC3")
+    must_show(app, "Placement", "NBG1-DC3")
     must_show(app, "b1 cannot survive the loss of FSN1-DC8: 2 of its 3 pieces are there, it can lose 1")
     app.screenshot(os.path.join(out, "16a-placement.png"))
     # Logs: the operator's actions, then n1's own log and its boots; Follow fetches it again

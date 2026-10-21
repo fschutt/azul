@@ -232,34 +232,38 @@ fn when(at: Option<i64>) -> String {
 
 fn health_badge(health: &str) -> Dom {
     match health {
-        "healthy" => badge("healthy", Tone::Ok),
-        "degraded" => badge("degraded", Tone::Warn),
-        "cannot_serve" => badge("CANNOT SERVE", Tone::Bad),
+        "healthy" => badge(tr("azctl-overview-healthy"), Tone::Ok),
+        "degraded" => badge(tr("azctl-overview-degraded"), Tone::Warn),
+        "cannot_serve" => badge(tr("azctl-overview-cannot-serve"), Tone::Bad),
         other => badge(other.to_string(), Tone::Muted),
     }
 }
 
 fn state_badge(state: &str) -> Dom {
     match state {
-        "up" => badge("up", Tone::Ok),
-        "not_ready" => badge("not ready", Tone::Warn),
-        "down" => badge("DOWN", Tone::Bad),
+        "up" => badge(tr("azctl-word-up"), Tone::Ok),
+        "not_ready" => badge(tr("azctl-overview-not-ready"), Tone::Warn),
+        "down" => badge(tr("azctl-word-down"), Tone::Bad),
         other => badge(other.to_string(), Tone::Muted),
     }
 }
 
+/// A block's card: its health, its fill against the target, its nodes; its live figures on a
+/// button.
 fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
     let mut body = vcol("min-width: 0px;", Vec::new());
     body.add_child(facts(vec![
-        ("Endpoint", b.endpoint.clone()),
-        ("Layout", format!("{}+{} ({})", b.k, b.m, b.backend)),
+        ("azctl-overview-endpoint", b.endpoint.clone()),
+        ("azctl-overview-layout", format!("{}+{} ({})", b.k, b.m, b.backend)),
         (
-            "Fill",
-            format!(
-                "{} of the target ({} of {} raw)",
-                format::percent(b.fill),
-                format::bytes(b.used_bytes),
-                format::bytes(b.total_bytes)
+            "azctl-overview-fill",
+            t_args(
+                "azctl-overview-fill-value",
+                &[
+                    ("fill", Arg::from(format::percent(b.fill))),
+                    ("used", Arg::from(format::bytes(b.used_bytes))),
+                    ("total", Arg::from(format::bytes(b.total_bytes))),
+                ],
             ),
         ),
     ]));
@@ -270,25 +274,36 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
     } else {
         Tone::Ok
     };
-    body.add_child(ui::meter(b.fill, &[0.4, 0.5, 0.85], tone, &format!("Fill of {}", b.name)));
+    body.add_child(ui::meter(
+        b.fill,
+        &[0.4, 0.5, 0.85],
+        tone,
+        &t_args("azctl-overview-fill-of", &[("block", Arg::from(&b.name))]),
+    ));
     if let Some(page) = &b.page {
-        body.add_child(
-            vcol(
-                &format!("{} {}", look::BANNER, look::BANNER_BAD),
-                vec![para(format!("PAGE: {page}"), look::BANNER_TITLE)],
-            ),
-        );
+        body.add_child(vcol(
+            &format!("{} {}", look::BANNER, look::BANNER_BAD),
+            vec![para(
+                t_args("azctl-overview-page", &[("page", Arg::from(page))]),
+                look::BANNER_TITLE,
+            )],
+        ));
     }
     let rows: Vec<Row> = b
         .nodes
         .iter()
         .map(|n| {
             let repair = if n.missing_pieces > 0 {
-                format!(
-                    "{} pieces, {} left, eta {}",
-                    n.missing_pieces,
-                    format::bytes(n.repair_bytes_left),
-                    n.repair_eta_secs.map_or_else(|| "-".to_string(), format::duration)
+                t_args(
+                    "azctl-overview-repair",
+                    &[
+                        ("pieces", Arg::from(n.missing_pieces)),
+                        ("left", Arg::from(format::bytes(n.repair_bytes_left))),
+                        (
+                            "eta",
+                            Arg::from(n.repair_eta_secs.map_or_else(|| "-".to_string(), format::duration)),
+                        ),
+                    ],
                 )
             } else {
                 "-".to_string()
@@ -299,8 +314,16 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
             };
             let mut disk = format!("{} / {}", format::bytes(n.disk_used), format::bytes(n.disk_total));
             if !n.failed_disks.is_empty() {
-                disk.push_str(&format!(" FAILED {}", n.failed_disks.join(",")));
+                disk.push(' ');
+                disk.push_str(&t_args(
+                    "azctl-overview-failed-disks",
+                    &[("disks", Arg::from(n.failed_disks.join(",")))],
+                ));
             }
+            let seen = n.heartbeat_age_secs.map_or_else(
+                || t("azctl-word-never"),
+                |a| t_args("azctl-word-ago", &[("duration", Arg::from(format!("{a} s")))]),
+            );
             Row {
                 label: format!("{} {}", n.name, n.state),
                 cells: vec![
@@ -311,10 +334,7 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                     text(n.term.map_or_else(|| "-".to_string(), |t| t.to_string())),
                     text(n.applied_index.map_or_else(|| "-".to_string(), |t| t.to_string())),
                     text(release),
-                    text(
-                        n.heartbeat_age_secs
-                            .map_or_else(|| "never".to_string(), |a| format!("{a} s ago")),
-                    ),
+                    text(seen),
                     text(disk),
                     text(repair),
                 ],
@@ -326,16 +346,16 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
     body.add_child(table(
         &format!("nodes-{}", b.name),
         &[
-            ("Node", 8.0),
-            ("Slot", 5.0),
-            ("State", 10.0),
-            ("Role", 9.0),
-            ("Term", 6.0),
-            ("Applied", 8.0),
-            ("Release", 12.0),
-            ("Heartbeat", 10.0),
-            ("Disk", 16.0),
-            ("Repair", 16.0),
+            ("azctl-overview-col-node", 8.0),
+            ("azctl-overview-col-slot", 5.0),
+            ("azctl-overview-col-state", 10.0),
+            ("azctl-overview-col-role", 9.0),
+            ("azctl-overview-col-term", 6.0),
+            ("azctl-overview-col-applied", 8.0),
+            ("azctl-overview-col-release", 12.0),
+            ("azctl-overview-col-seen", 10.0),
+            ("azctl-overview-col-disk", 16.0),
+            ("azctl-overview-col-repair", 16.0),
         ],
         rows,
         app,
@@ -358,22 +378,22 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                         l.s3_connections.map_or_else(|| "-".to_string(), |c| c.to_string()),
                         yes_no(l.control_fresh),
                     ]),
-                    None => Row::texts(vec![n.name.clone(), "did not answer".to_string()]),
+                    None => Row::texts(vec![n.name.clone(), t("azctl-overview-no-answer")]),
                 })
                 .collect();
-            body.add_child(para("Live figures".to_string(), "font-weight: 600; padding-top: 10px;"));
+            body.add_child(para(tr("azctl-overview-live"), "font-weight: 600; padding-top: 10px;"));
             body.add_child(table(
                 &format!("live-table-{}", b.name),
                 &[
-                    ("Node", 10.0),
-                    ("Uptime", 12.0),
-                    ("Objects", 10.0),
-                    ("Stored", 12.0),
-                    ("Garbage", 11.0),
-                    ("Requests", 11.0),
-                    ("Errors", 9.0),
-                    ("S3 conns", 12.0),
-                    ("Control fresh", 13.0),
+                    ("azctl-overview-col-node", 10.0),
+                    ("azctl-overview-col-uptime", 12.0),
+                    ("azctl-overview-col-objects", 10.0),
+                    ("azctl-overview-col-stored", 12.0),
+                    ("azctl-overview-col-garbage", 11.0),
+                    ("azctl-overview-col-requests", 11.0),
+                    ("azctl-overview-col-errors", 9.0),
+                    ("azctl-overview-col-s3", 12.0),
+                    ("azctl-overview-col-control", 13.0),
                 ],
                 rows,
                 app,
@@ -381,29 +401,36 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
         }
     }
     let live_button = if s.fetching(&live_key) {
-        unable("Live figures", "fetching", &format!("live-{}", b.name))
+        unable("azctl-overview-live", "azctl-word-fetching", &format!("live-{}", b.name))
     } else {
-        button(
-            "Live figures",
-            &format!("live-{}", b.name),
-            app,
-            Act::Live(b.name.clone()),
+        ui::tip(
+            button(
+                "azctl-overview-live",
+                &format!("live-{}", b.name),
+                app,
+                Act::Live(b.name.clone()),
+            ),
+            "azctl-overview-live-tip",
         )
     };
     let mut head = vec![health_badge(&b.health)];
     // a node with neither Hetzner's firewall nor its own, once the Network page checked
     head.extend(crate::netops::block_badge(s, &b.name));
     head.push(live_button);
-    card_with(&format!("Block {}", b.name), head, body)
+    ui::card_help(
+        &t_args("azctl-overview-block", &[("name", Arg::from(&b.name))]),
+        "azctl-overview-block-tip",
+        head,
+        body,
+    )
 }
 
 fn overview(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::BLOCKS));
-    let Some(Body::Status(st)) = slot(s, "status", "the fleet's status", &mut col).map(|d| &d.body) else {
-        col.add_child(pending(s, "status", "status"));
+    let Some(Body::Status(st)) = slot(s, "status", "azctl-overview-status", &mut col).map(|d| &d.body) else {
+        col.add_child(pending(s, "status", "azctl-overview-status"));
         return col;
     };
-    col.add_child(quiet(format!("Control plane: {}", st.control_url)));
     if !st.open_pages.is_empty() {
         let rows = st
             .open_pages
@@ -411,20 +438,42 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
             .map(|p| Row::texts(vec![p.kind.clone(), p.message.clone(), when(Some(p.sent_at))]))
             .collect();
         col.add_child(
-            card(
-                "Open pages",
-                table("open-pages-table", &[("Kind", 18.0), ("Message", 52.0), ("Since", 30.0)], rows, app),
+            ui::card_help(
+                "azctl-overview-open-pages",
+                "azctl-overview-open-pages-tip",
+                Vec::new(),
+                table(
+                    "open-pages-table",
+                    &[
+                        ("azctl-overview-col-kind", 18.0),
+                        ("azctl-overview-col-message", 52.0),
+                        ("azctl-overview-col-since", 30.0),
+                    ],
+                    rows,
+                    app,
+                ),
             )
             .with_id(ids::id(ids::OPEN_PAGES)),
         );
     }
     if st.blocks.is_empty() {
-        col.add_child(quiet("No blocks yet: order servers on Capacity & orders, or start the local environment."));
+        col.add_child(hrow(
+            "gap: 8px; padding: 4px 0px 12px 0px;",
+            vec![
+                quiet(tr("azctl-overview-no-blocks")),
+                ui::info("azctl-overview-no-blocks-tip"),
+                button("azctl-overview-order", "overview-order", app, Act::Page(Page::Capacity)),
+            ],
+        ));
     }
     for b in &st.blocks {
         col.add_child(block_card(s, app, b));
     }
     crate::cover::placement(&mut col, s, app);
+    col.add_child(div(look::QUIET).with_child(span(
+        "azctl-overview-control",
+        &[("url", Arg::from(&st.control_url))],
+    )));
     col
 }
 
