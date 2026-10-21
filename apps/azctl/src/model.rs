@@ -2206,7 +2206,7 @@ pub fn plain_message(message: &str) -> String {
         let mut next = trimmed;
         for lead in ["run", "use", "try", "with", "see", "or"] {
             if let Some(stem) = trimmed.strip_suffix(lead) {
-                if stem.is_empty() || stem.ends_with(' ') {
+                if !stem.ends_with(|c: char| c.is_alphanumeric()) {
                     next = stem.trim_end();
                     break;
                 }
