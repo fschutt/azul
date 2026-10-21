@@ -44,3 +44,21 @@ fn switching_the_language_changes_a_label_and_how_money_is_written() {
     assert_eq!(count(1_234_567), "1.234.567");
     set_locale("en-US");
 }
+
+/// Fluent keeps the first of two messages with one id and the window shows the wrong words
+/// (a disks card titled like a cost field). The ids of a resource are unique.
+#[test]
+fn no_message_id_is_defined_twice_in_a_resource() {
+    for (lang, source) in [("en", EN), ("de", DE)] {
+        let mut seen = std::collections::BTreeSet::new();
+        let twice: Vec<&str> = source
+            .lines()
+            .filter_map(|line| {
+                let (id, _) = line.split_once(" = ")?;
+                let id = id.trim();
+                (id.starts_with("azctl-") && !seen.insert(id)).then_some(id)
+            })
+            .collect();
+        assert!(twice.is_empty(), "{lang}: {twice:?}");
+    }
+}
