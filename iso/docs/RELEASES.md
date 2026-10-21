@@ -17,7 +17,7 @@ the download URL. Nodes trust a release by its signature, never by where it came
 ## Building everything locally (D59)
 
 ```sh
-azctl build fetch                 # pinned inputs into ~/.cache/azlin/build: kernel 7.2.9, Limine, Zig, sqld, vendored crates, Debian image
+azctl build fetch                 # pinned inputs into ~/.cache/azlin/build: kernel 7.2.12, Limine, Zig, sqld, vendored crates, Debian image
 azctl build --all                 # host binaries, image binaries (musl, reproducible), kernels, ISOs, disk images -> out/, SHA256SUMS, manifest.json
 azctl build --offline             # the same from the input cache only (D60)
 azctl build --kernels --images --target cloud-x86    # one target

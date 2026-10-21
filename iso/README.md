@@ -42,8 +42,8 @@ cargo test --workspace --features azctl/dev,azinit/dev           # unit tests
 inside the pinned Debian container (`image/Dockerfile`, Docker / colima / OrbStack). CI calls the same
 commands (`.github/workflows/iso.yml`).
 
-Pinned versions (§8.4): Rust 1.99.0 (`rust-toolchain.toml`), kernel 7.2.9, Limine 12.9.2, Zig 0.17.0 /
-cargo-zigbuild 0.23.4, sqld 0.24.32, Debian trixie-20260918-slim. The SHA-256 of every input is in
+Pinned versions (§8.4): Rust 1.99.1 (`rust-toolchain.toml`), kernel 7.2.12, Limine 12.9.4, Zig 0.17.0 /
+cargo-zigbuild 0.23.4, sqld 0.24.32, Debian trixie-20261020-slim. The SHA-256 of every input is in
 `crates/azctl/src/ctl/build.rs` and `image/build.sh`.
 
 ## Run locally (phase 0, §10)

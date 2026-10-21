@@ -25,27 +25,27 @@ pub struct Input {
 pub const INPUTS: &[Input] = &[
     Input {
         name: "kernel",
-        version: "7.2.9",
-        url: "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.9.tar.xz",
-        sha256: "b4c5dfbe51a364a6c7f03869200f88c8e1f77403539005f14b7fc6bc91b8d8ba",
-        file: "linux-7.2.9.tar.xz",
+        version: "7.2.12",
+        url: "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.12.tar.xz",
+        sha256: "bb18468a8dc8978aa00caa6446e753f7b6da3fee56b6b7f38b16f9430ba02d4f",
+        file: "linux-7.2.12.tar.xz",
         host: None,
     },
     Input {
         name: "limine",
-        version: "12.9.2",
-        url: "https://github.com/limine-bootloader/limine/releases/download/v12.9.2/limine-12.9.2.tar.gz",
-        sha256: "416bfd0368a66044bed0060415752377e11b7513190a1b2c62f865f652a5ac9e",
-        file: "limine-12.9.2.tar.gz",
+        version: "12.9.4",
+        url: "https://github.com/limine-bootloader/limine/releases/download/v12.9.4/limine-12.9.4.tar.gz",
+        sha256: "4f75ffca8e11a1030e43e2b9ab82fac1a0f8985e1c40d429fea9fd2972693447",
+        file: "limine-12.9.4.tar.gz",
         host: None,
     },
     // the image's static mkfs.xfs (image/mkxfs.sh): xfsprogs and the libraries it links
     Input {
         name: "xfsprogs",
-        version: "7.2.0",
-        url: "https://mirrors.edge.kernel.org/pub/linux/utils/fs/xfs/xfsprogs/xfsprogs-7.2.0.tar.xz",
-        sha256: "501dfa363cd8e19997a4a1a71f70ded88241b45e9db233e8875c23b80520cc83",
-        file: "xfsprogs-7.2.0.tar.xz",
+        version: "7.2.1",
+        url: "https://mirrors.edge.kernel.org/pub/linux/utils/fs/xfs/xfsprogs/xfsprogs-7.2.1.tar.xz",
+        sha256: "c45f5fd81fdebcdae61938fcfdff86c9960b39fc89a06df633730d93876cd27d",
+        file: "xfsprogs-7.2.1.tar.xz",
         host: None,
     },
     Input {
@@ -123,8 +123,8 @@ pub const WARP_URL: &str =
     "https://github.com/minio/warp/releases/download/v1.3.0/warp_Linux_x86_64.tar.gz";
 pub const WARP_SHA256: &str = "e406bf04136ac1545b2a61d8d2b01823ec6e5f039d1af1b762a585e210a1b245";
 
-pub const DEBIAN_IMAGE: &str = "debian:trixie-20260918-slim";
-pub const RUST_VERSION: &str = "1.99.0";
+pub const DEBIAN_IMAGE: &str = "debian:trixie-20261020-slim";
+pub const RUST_VERSION: &str = "1.99.1";
 pub const ZIGBUILD_VERSION: &str = "0.23.4";
 
 pub fn cache_dir() -> PathBuf {
