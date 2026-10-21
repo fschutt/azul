@@ -1499,3 +1499,41 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), St
 #[cfg(test)]
 #[path = "offsite_tests.rs"]
 mod tests;
+
+/// Whether the copy holds the newest version of `bucket`/`key`: one byte of its file is asked
+/// for. `POST /admin/offsite/locate`; `present` is null when this node has no `[offsite]` url or
+/// the target did not answer (then `detail` says so).
+pub async fn locate_object(
+    node: &Node,
+    bucket: &str,
+    key: &str,
+) -> Result<serde_json::Value, String> {
+    let meta = node
+        .sm
+        .lock()
+        .object(bucket, key, true)
+        .map_err(|e| e.to_string())?
+        .ok_or("no such object")?;
+    let Some(dav) = client(node) else {
+        return Ok(json!({
+            "target": null,
+            "version": meta.version,
+            "path": null,
+            "present": null,
+            "detail": "this node has no [offsite] url",
+        }));
+    };
+    let path = object_path(bucket, key, meta.version);
+    let (present, detail) = match dav.get(&path, Some((0, 0)), 1).await {
+        Ok(Some(_)) => (Some(true), String::new()),
+        Ok(None) => (Some(false), String::new()),
+        Err(e) => (None, e.to_string()),
+    };
+    Ok(json!({
+        "target": dav.target(),
+        "version": meta.version,
+        "path": path,
+        "present": present,
+        "detail": detail,
+    }))
+}

@@ -43,6 +43,7 @@ pub mod http;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
+pub mod locate;
 pub mod map;
 pub mod net;
 pub mod netops;
@@ -373,6 +374,13 @@ pub enum Cmd {
     },
     /// Find a request id (`<node>-<seq>`) in the node's events and live ring.
     Trace { request_id: String },
+    /// Where data lies: an object's chunks, one chunk or a disk's shards - the disk, server and
+    /// datacenter of every shard, what the nodes hold, the spread against the rule, the
+    /// off-site copy. The proof, after a test upload, that the data landed apart and is backed up.
+    Locate {
+        #[command(subcommand)]
+        cmd: locate::LocateCmd,
+    },
     /// The watcher, natively: evaluate the alert rules once (or every --interval seconds) and send
     /// the due notices through this machine's channels.
     Watch {
@@ -7174,6 +7182,38 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
             let d = ops.trace_doc(&request_id).await?;
             out::emit(&d, ops::trace_text)?;
+        }
+        Cmd::Locate { cmd } => {
+            let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
+            match cmd {
+                locate::LocateCmd::Object {
+                    bucket,
+                    key,
+                    cluster,
+                } => {
+                    let d = locate::object(&ops, &cluster, &bucket, &key).await?;
+                    let copy_missing = matches!(d.offsite.as_ref().map(|o| o.present), Some(Some(false)));
+                    let ok = d.summary.ok() && !copy_missing;
+                    out::emit(&d, locate::object_text)?;
+                    return Ok(finding(ok));
+                }
+                locate::LocateCmd::Chunk { chunk, cluster } => {
+                    let d = locate::chunk(&ops, &cluster, &chunk).await?;
+                    let ok = d.chunk.whole && d.chunk.spread.rule_kept;
+                    out::emit(&d, locate::chunk_text)?;
+                    return Ok(finding(ok));
+                }
+                locate::LocateCmd::Disk {
+                    node,
+                    disk,
+                    limit,
+                    after_pg,
+                    cluster,
+                } => {
+                    let d = locate::disk(&ops, &cluster, &node, &disk, limit, after_pg).await?;
+                    out::emit(&d, locate::disk_text)?;
+                }
+            }
         }
         Cmd::Watch { dry_run, interval } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;

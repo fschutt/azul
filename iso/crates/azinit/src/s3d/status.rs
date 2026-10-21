@@ -687,6 +687,26 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 ),
             }
         }
+        ("POST", "/admin/offsite/locate") => {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let bucket = v.get("bucket").and_then(|b| b.as_str()).unwrap_or_default();
+            let key = v.get("key").and_then(|k| k.as_str()).unwrap_or_default();
+            if bucket.is_empty() || key.is_empty() {
+                return reply(
+                    StatusCode::BAD_REQUEST,
+                    "{\"error\":\"bucket and key\"}".into(),
+                    "application/json",
+                );
+            }
+            match super::offsite::locate_object(&node, bucket, key).await {
+                Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
+                Err(e) => reply(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": e }).to_string(),
+                    "application/json",
+                ),
+            }
+        }
         ("POST", "/admin/offsite/restore") => {
             let running = node
                 .offsite

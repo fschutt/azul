@@ -287,6 +287,45 @@ hardware reports (empty without the inventory key).
 `out-now`. `advice`: the next commands (`azctl disk burnin n1 azlin-data2`, `azctl disk weight 12
 500`, `azctl disk state 12 draining`, ...). `stale`: the row is older than 30 minutes.
 
+### `locate object <bucket> <key>` / `locate chunk <id>` / `locate disk <node> <disk> [--limit 200] [--after-pg P]`
+
+Where data lies: the proof, after a test upload, that it landed on separate disks, servers and
+datacenters as the stage's rule allows, and reached the off-site copy. Every chunk's six shard
+positions as the map places them (disk, server, datacenter), what the nodes actually hold (`ok`
+at its home, `substitute` held elsewhere, `missing`, `unreachable`; `unknown` when no node
+answered), the spread against the rule, and the copy's answer. `whole`: all six at home;
+`readable`: at least four held. No data leaves the servers: the nodes are asked what they hold.
+Exit 1 unless every chunk is whole and keeps the rule and (an object) the copy does not say the
+version is missing.
+
+```json
+{"contract":1,"command":"locate object","env":"dev","at":1759900000,"cluster":"eu1","epoch":4,
+ "rule":{"name":"one-server","max_per_dc":6,"max_per_server":6},
+ "bucket":"d-devtest","key":"photos/2026/a.jpg","version":7,"size":12582912,"deleted_at":null,
+ "node":"ams1-s1",
+ "chunks":[{"chunk":"<32 hex>","pg":7,"len":4194304,
+   "shards":[{"pos":0,"disk":3,"disk_tag":"azlin-data3","server":1,"server_name":"ams1-s1","dc":1,"dc_name":"ams1","state":"ok","at":3,"len":1048576}],
+   "spread":{"disks":6,"servers":1,"datacenters":1,"max_per_disk":1,"max_per_server":6,"max_per_dc":6,"rule_kept":true},
+   "relax":0,"whole":true,"readable":true,"asked":"ams1-s1","errors":[]}],
+ "offsite":{"node":"ams1-s1","target":"https://u1.your-storagebox.de/azlin/","version":7,"present":true,"detail":""},
+ "summary":{"chunks":3,"whole":3,"readable":3,"rule_kept":3,"disks":12,"servers":1,"datacenters":1},
+ "errors":[]}
+```
+
+`locate chunk` answers `cluster`, `epoch`, `rule` and one `chunk` of the same shape (`len`
+null). `locate disk` lists the live shards a disk holds, a page at a time:
+
+```json
+{"contract":1,"command":"locate disk","env":"dev","at":1759900000,"cluster":"eu1","epoch":4,
+ "node":"ams1-s1","disk":3,"disk_tag":"azlin-data3","total_shards":8192,"groups":2730,
+ "shown":200,"more":true,"next_pg":61,
+ "entries":[{"pg":2,"chunk":"<32 hex>","pos":4,"len":1048576,"epoch":4}],"errors":[]}
+```
+
+The nodes answer `POST /admin/pg/object` (the object's chunks), `POST /admin/pg/locate` (one
+chunk's shards), `POST /admin/pg/disk` (a disk's shards) and `POST /admin/offsite/locate` (the
+copy); azctl joins them with the map's placement (`azlin_proto::placement::locate`).
+
 ### `repair <block>`
 
 ```json
