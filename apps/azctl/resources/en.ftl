@@ -198,3 +198,23 @@ azctl-rule-none = not found: AzCtl looked next to itself, on PATH and in this re
 azctl-probe-status = { $status } in { $ms }
 azctl-probe-ok = ok in { $ms }
 azctl-probe-failed = FAILED: { $error }
+
+## The sub-pages of Customers, Finance and Prices (the sidebar)
+azctl-customers-reports = Reports
+azctl-customers-incidents = Incidents
+azctl-customers-links = Links
+azctl-customers-payments = Payments
+azctl-customers-authority = Authority
+azctl-customers-cash = Cash by post
+azctl-customers-vouchers = Vouchers
+azctl-customers-bans = Bans
+azctl-finance-overview = Overview
+azctl-finance-returns = Returns
+azctl-finance-evidence = Evidence
+azctl-finance-projection = Projection
+azctl-finance-costs = Costs & assets
+azctl-finance-books = Books
+azctl-finance-abroad = Abroad
+azctl-prices-ladder = Ladder
+azctl-prices-compute = Compute
+azctl-prices-changes = Changes

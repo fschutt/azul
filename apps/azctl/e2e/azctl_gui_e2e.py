@@ -831,7 +831,7 @@ def fake_body(args, logs, out):
             raise Failure("Confirm did not run `payments accept 7 --yes`")
         app.log("payment event #7: accepted after Confirm")
 
-        app.click_within(P + "customers-tab", "Authority requests")
+        app.click_within(P + "customers-tab", "Authority")
         app.until("the authority requests", lambda: count(app, "LOADED authority", "customers") > 0)
         app.frame(2)
         must_show(app, "LKA Berlin", "overdue")
@@ -1094,7 +1094,7 @@ def real_body(args, logs, out):
         page(app, "customers", "LOADED reports")
         app.click_within(P + "customers-tab", "Payments")
         app.until("the payment events", lambda: count(app, "LOADED payments", "customers") > 0)
-        app.click_within(P + "customers-tab", "Authority requests")
+        app.click_within(P + "customers-tab", "Authority")
         app.until("the authority requests",
                   lambda: count(app, "LOADED authority", "customers") > 0)
         app.screenshot(os.path.join(out, "r-customers-legal.png"))

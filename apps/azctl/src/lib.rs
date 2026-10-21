@@ -512,6 +512,8 @@ impl AzCtl {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
     Page(Page),
+    /// A sub-page of a page (the sidebar's row under it).
+    Section(Page, usize),
     Refresh,
     Cancel(u64),
     DismissOutcome,
@@ -719,13 +721,8 @@ pub enum Seg {
     Env,
     LogsSince,
     LogsLevel,
-    CustomersTab,
     /// The local environment's nodes: processes or VMs.
     LocalMode,
-    /// The Finance page's tabs.
-    FinanceTab,
-    /// The Prices page's tabs.
-    PricesTab,
     /// The Add-server wizard's steps (Servers & disks).
     ServersStep,
     /// The language of the app's words (Settings): appkit's choice.
@@ -1527,6 +1524,20 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
     let page = s.page;
     match act {
         Act::Page(p) => show_page(app, s, info, p),
+        Act::Section(page, i) => {
+            s.filters.set_section(page, i);
+            // the Compute sub-page's first fetch takes the fields as they are
+            if page == Page::Prices && s.filters.prices_tab == 1 && s.filters.prices_compute.is_empty() {
+                if let Ok(args) = prices::compute_args(&s.forms) {
+                    s.filters.prices_compute = args;
+                }
+            }
+            if s.page == page {
+                fetch_page(app, s, info, page, false);
+            } else {
+                show_page(app, s, info, page);
+            }
+        }
         Act::Refresh => fetch_page(app, s, info, page, true),
         Act::Cancel(id) => cancel_job(s, id),
         Act::DismissOutcome => s.outcome = None,
@@ -2262,24 +2273,7 @@ pub extern "C" fn on_seg(mut data: RefAny, mut info: CallbackInfo, state: Segmen
             s.filters.logs_level = index.min(LOG_LEVELS.len() - 1);
             fetch_page(&handle, s, &mut info, Page::Logs, true);
         }
-        Seg::CustomersTab => {
-            s.filters.customers_tab = index.min(pages::CUSTOMER_TABS.len() - 1);
-            fetch_page(&handle, s, &mut info, Page::Customers, false);
-        }
         Seg::LocalMode => s.forms.local_vms = index == 1,
-        Seg::FinanceTab => {
-            s.filters.finance_tab = index.min(finance::TABS.len() - 1);
-            fetch_page(&handle, s, &mut info, Page::Finance, false);
-        }
-        Seg::PricesTab => {
-            s.filters.prices_tab = index.min(prices::TABS.len() - 1);
-            if s.filters.prices_tab == 1 && s.filters.prices_compute.is_empty() {
-                if let Ok(args) = prices::compute_args(&s.forms) {
-                    s.filters.prices_compute = args;
-                }
-            }
-            fetch_page(&handle, s, &mut info, Page::Prices, false);
-        }
         Seg::ServersStep => s.filters.servers_step = index.min(servers::STEPS.len() - 1),
         Seg::Language => {
             let all = azul_appkit::args::LanguagePref::ALL;

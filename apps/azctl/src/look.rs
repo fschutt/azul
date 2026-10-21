@@ -93,6 +93,30 @@ pub const NAV_ROW_CURRENT: &str = themed!(
     "box-shadow: inset 0px 1px 0px rgba(255, 255, 255, 0.10), 0px 1px 3px rgba(0, 0, 0, 0.60);",
 );
 
+/// The sub-pages under the current page's row.
+pub const NAV_SUBLIST: &str =
+    "display: flex; flex-direction: column; flex-shrink: 0; padding: 0px 0px 3px 0px;";
+
+/// A sub-page's row: indented under its page, a step smaller.
+pub const NAV_SUBROW: &str = themed!(
+    "display: flex; flex-direction: row; align-items: center; height: 24px; flex-shrink: 0; \
+     margin: 0px 6px 1px 34px; padding: 0px 8px; border-radius: 4px; font-size: 12px; \
+     cursor: pointer;",
+    ":hover { background: #F2F5F9; } :focus { box-shadow: inset 0px 0px 0px 2px #4286F4; }",
+    ":hover { background: #3A3D43; } :focus { box-shadow: inset 0px 0px 0px 2px #4683D6; }",
+    ":hover { background: #F6F5F1; } :focus { box-shadow: inset 0px 0px 0px 2px #8AA0B0; }",
+    ":hover { background: #323232; } :focus { box-shadow: inset 0px 0px 0px 2px #8AA0B0; }",
+);
+
+/// The shown sub-page's row (after [`NAV_SUBROW`]).
+pub const NAV_SUBROW_CURRENT: &str = themed!(
+    "font-weight: 600;",
+    "background: #DDEBFD; :hover { background: #DDEBFD; }",
+    "background: #2E4A6E; :hover { background: #2E4A6E; }",
+    "background: var(--az-accent-soft, #DEE3E7); :hover { background: var(--az-accent-soft, #DEE3E7); }",
+    "background: var(--az-accent-soft, #2B3640); :hover { background: var(--az-accent-soft, #2B3640); }",
+);
+
 /// A row's icon.
 pub const NAV_ICON: &str = "font-size: 17px; width: 20px; flex-shrink: 0; margin-right: 8px;";
 
@@ -188,6 +212,15 @@ pub const PAGE_TITLE: &str = themed!(
 /// The (i) icon beside a title or a control: its tooltip explains the thing.
 pub const INFO: &str = themed!(
     "font-size: 14px; flex-shrink: 0; margin-left: 6px; cursor: help;",
+    "color: #5A6878;",
+    "color: #9AA6B5;",
+    "color: #66645C;",
+    "color: #A8A8A8;",
+);
+
+/// The sub-page's name after the page's title.
+pub const PAGE_SUBTITLE: &str = themed!(
+    "font-size: 16px; margin: 0px 12px 0px 0px;",
     "color: #5A6878;",
     "color: #9AA6B5;",
     "color: #66645C;",

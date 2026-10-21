@@ -106,8 +106,9 @@ fn the_logs_and_customers_controls_change_their_fetches() {
 
 #[test]
 fn the_customers_page_lists_payment_events_and_authority_requests() {
-    assert_eq!(CUSTOMER_TABS.len(), 8);
-    assert_eq!(&CUSTOMER_TABS[3..6], ["Payments", "Authority requests", "Cash by post"]);
+    let names: Vec<&str> = Page::Customers.sections().iter().map(|x| x.name).collect();
+    assert_eq!(names.len(), 8);
+    assert_eq!(&names[3..6], ["payments", "authority", "cash"]);
     // cash by post: the checkouts waiting (a code is checked on demand)
     let cash = Filters { customers_tab: 5, ..Filters::default() };
     assert_eq!(keys(&Page::Customers.fetches(&cash)), ["cash-list"]);

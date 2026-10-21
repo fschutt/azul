@@ -195,7 +195,7 @@ fn each_tab_fetches_its_documents() {
         keys_and_args(6),
         ["finance-jurisdictions: finance jurisdictions"]
     );
-    assert_eq!(TABS.len(), 7);
+    assert_eq!(crate::pages::Page::Finance.sections().len(), 7);
 }
 
 #[test]

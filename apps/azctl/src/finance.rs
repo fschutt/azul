@@ -35,13 +35,13 @@ use serde_json::Value;
 use azul::prelude::*;
 
 use crate::forms::{Field, Forms};
-use crate::pages::{Fetch, Filters};
+use crate::pages::{Fetch, Filters, Page};
 use crate::ui::{
     badge, big, button, card, card_row, facts, field, form_row, meter, para, primary, quiet,
-    segmented, table, text, vcol, Row, Tone,
+    table, text, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
-use crate::{format, ids, look, model::Body, Act, AzCtl, Seg};
+use crate::{format, ids, look, model::Body, Act, AzCtl};
 
 // ==== the documents ====
 
@@ -907,17 +907,6 @@ pub fn read_body(command: &str, v: Value) -> Result<FinanceBody, String> {
 
 // ==== the page's fetches ====
 
-/// The tabs.
-pub const TABS: [&str; 7] = [
-    "Overview",
-    "Returns",
-    "Evidence",
-    "Projection",
-    "Costs & assets",
-    "Books",
-    "Abroad",
-];
-
 /// The year the Books tab opens on at `now` (unix seconds): the last one, the one to close.
 #[must_use]
 pub fn default_year(now: i64) -> String {
@@ -1256,15 +1245,7 @@ pub fn datev_args(quarter: &str) -> Result<Vec<String>, String> {
 #[must_use]
 pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    let tab = s.filters.finance_tab;
-    col.add_child(form_row(vec![segmented(
-        &TABS,
-        tab,
-        ids::FINANCE_TAB,
-        app,
-        Seg::FinanceTab,
-    )]));
-    match tab {
+    match s.filters.section(Page::Finance) {
         1 => returns(&mut col, s, app),
         2 => evidence(&mut col, s, app),
         3 => projection(&mut col, s, app),

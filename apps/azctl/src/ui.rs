@@ -804,8 +804,51 @@ pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
             row.add_child(div(if alert { look::PILL_ALERT } else { look::PILL }).with_child(text(count)));
         }
         list.add_child(row);
+        if current {
+            if let Some(group) = section_rows(s, app, page) {
+                list.add_child(group);
+            }
+        }
     }
     div(look::SIDEBAR).with_child(head).with_child(list)
+}
+
+/// The sub-pages of `page` as rows under its own (the shown one marked); `None` for a page
+/// that is one piece. The group carries the page's tab id: a script clicks a sub-page by its
+/// words inside it.
+fn section_rows(s: &AzCtl, app: &RefAny, page: Page) -> Option<Dom> {
+    let sections = page.sections();
+    if sections.is_empty() {
+        return None;
+    }
+    let shown = s.filters.section(page);
+    let mut group = div(look::NAV_SUBLIST).with_id(ids::id(&page.tab_id()));
+    for (i, section) in sections.iter().enumerate() {
+        let css = if i == shown {
+            format!("{} {}", look::NAV_SUBROW, look::NAV_SUBROW_CURRENT)
+        } else {
+            look::NAV_SUBROW.to_string()
+        };
+        let name = t(section.title);
+        group.add_child(
+            Dom::create_div()
+                .with_css(css)
+                .with_id(ids::id(&format!("nav-{}-{}", page.name(), section.name)))
+                .with_tab_index(TabIndex::Auto)
+                .with_accessibility_name(if i == shown {
+                    t_args("azctl-sidebar-shown", &[("page", Arg::from(name))])
+                } else {
+                    name
+                })
+                .with_callback(
+                    EventFilter::Hover(HoverEventFilter::Click),
+                    act_ref(app, Act::Section(page, i)),
+                    on_act,
+                )
+                .with_child(div(look::NAV_LABEL).with_child(text(tr(section.title)))),
+        );
+    }
+    Some(group)
 }
 
 // ==== The status bar and the title ====

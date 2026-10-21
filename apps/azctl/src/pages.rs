@@ -137,6 +137,24 @@ impl Page {
         }
     }
 
+    /// The page's sub-pages, in the sidebar's order (none: the page is one piece).
+    #[must_use]
+    pub fn sections(self) -> &'static [Section] {
+        match self {
+            Page::Customers => &CUSTOMER_SECTIONS,
+            Page::Finance => &FINANCE_SECTIONS,
+            Page::Prices => &PRICES_SECTIONS,
+            _ => &[],
+        }
+    }
+
+    /// The id stem of the sidebar's group of sub-pages (`customers-tab`: the scripts click
+    /// a sub-page by its words inside it).
+    #[must_use]
+    pub fn tab_id(self) -> String {
+        format!("{}-tab", self.name())
+    }
+
     /// The page named `name`, any case.
     #[must_use]
     pub fn named(name: &str) -> Option<Page> {
@@ -279,16 +297,47 @@ pub const LOG_SINCE: [&str; 4] = ["1h", "24h", "3d", "30d"];
 /// The `--level` choices of the Logs page (`all`: none given).
 pub const LOG_LEVELS: [&str; 3] = ["all", "warn", "error"];
 
-/// The tabs of the Customers page.
-pub const CUSTOMER_TABS: [&str; 8] = [
-    "Content reports",
-    "Incidents",
-    "Link blocks",
-    "Payments",
-    "Authority requests",
-    "Cash by post",
-    "Vouchers",
-    "Bans",
+/// A sub-page: the sidebar lists it under its page, and the page shows only its part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Section {
+    /// The name in the row's id (`nav-customers-payments`).
+    pub name: &'static str,
+    /// The row's words: a key of the resources.
+    pub title: &'static str,
+}
+
+const fn section(name: &'static str, title: &'static str) -> Section {
+    Section { name, title }
+}
+
+/// The Customers page's sub-pages (`Filters::customers_tab` indexes them).
+pub const CUSTOMER_SECTIONS: [Section; 8] = [
+    section("reports", "azctl-customers-reports"),
+    section("incidents", "azctl-customers-incidents"),
+    section("links", "azctl-customers-links"),
+    section("payments", "azctl-customers-payments"),
+    section("authority", "azctl-customers-authority"),
+    section("cash", "azctl-customers-cash"),
+    section("vouchers", "azctl-customers-vouchers"),
+    section("bans", "azctl-customers-bans"),
+];
+
+/// The Finance page's sub-pages (`Filters::finance_tab`).
+pub const FINANCE_SECTIONS: [Section; 7] = [
+    section("overview", "azctl-finance-overview"),
+    section("returns", "azctl-finance-returns"),
+    section("evidence", "azctl-finance-evidence"),
+    section("projection", "azctl-finance-projection"),
+    section("costs", "azctl-finance-costs"),
+    section("books", "azctl-finance-books"),
+    section("abroad", "azctl-finance-abroad"),
+];
+
+/// The Prices page's sub-pages (`Filters::prices_tab`).
+pub const PRICES_SECTIONS: [Section; 3] = [
+    section("ladder", "azctl-prices-ladder"),
+    section("compute", "azctl-prices-compute"),
+    section("changes", "azctl-prices-changes"),
 ];
 
 /// What the pages' own controls choose (the arguments of their fetches).
@@ -302,7 +351,7 @@ pub struct Filters {
     pub logs_node: String,
     /// Every report, not only the open ones.
     pub reports_all: bool,
-    /// An index into [`CUSTOMER_TABS`].
+    /// An index into [`CUSTOMER_SECTIONS`].
     pub customers_tab: usize,
     /// The days `incident list` looks back.
     pub incident_days: u32,
@@ -312,7 +361,7 @@ pub struct Filters {
     pub authority_all: bool,
     /// The test drives' secrets are shown (`dev keys --show-secrets`).
     pub dev_secrets: bool,
-    /// An index into [`crate::finance::TABS`].
+    /// An index into [`FINANCE_SECTIONS`].
     pub finance_tab: usize,
     /// The UStVA's month and the OSS return's quarter the Returns tab shows.
     pub finance_month: String,
@@ -325,7 +374,7 @@ pub struct Filters {
     pub finance_year: String,
     /// The jurisdiction whose checklist the Abroad tab shows; "" for none.
     pub finance_code: String,
-    /// An index into [`crate::prices::TABS`].
+    /// An index into [`PRICES_SECTIONS`].
     pub prices_tab: usize,
     /// `prices compute`'s flags (the Compute tab's Compute).
     pub prices_compute: Vec<String>,
@@ -367,6 +416,36 @@ impl Default for Filters {
             servers_server: String::new(),
             health_check: false,
             health_deep: false,
+        }
+    }
+}
+
+impl Filters {
+    /// The sub-page of `page` shown now (0 for a page without any).
+    #[must_use]
+    pub fn section(&self, page: Page) -> usize {
+        let n = page.sections().len();
+        let i = match page {
+            Page::Customers => self.customers_tab,
+            Page::Finance => self.finance_tab,
+            Page::Prices => self.prices_tab,
+            _ => 0,
+        };
+        i.min(n.saturating_sub(1))
+    }
+
+    /// Shows sub-page `index` of `page` (past the end: the last).
+    pub fn set_section(&mut self, page: Page, index: usize) {
+        let n = page.sections().len();
+        if n == 0 {
+            return;
+        }
+        let i = index.min(n - 1);
+        match page {
+            Page::Customers => self.customers_tab = i,
+            Page::Finance => self.finance_tab = i,
+            Page::Prices => self.prices_tab = i,
+            _ => {}
         }
     }
 }

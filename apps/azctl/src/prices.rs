@@ -28,13 +28,13 @@ use azul::prelude::*;
 use azul::svg::{ParsedSvg, SvgFitTo, SvgParseOptions, SvgRenderOptions};
 
 use crate::forms::{Field, Forms};
-use crate::pages::{Fetch, Filters};
+use crate::pages::{Fetch, Filters, Page};
 use crate::ui::{
     badge, big, button, card, card_row, facts, field, form_row, meter, para, primary, quiet,
-    segmented, table, vcol, Row, Tone,
+    table, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
-use crate::{format, ids, model::Body, Act, AzCtl, Seg};
+use crate::{format, ids, model::Body, Act, AzCtl};
 
 // ==== the documents ====
 
@@ -379,7 +379,6 @@ pub fn read_body(command: &str, v: Value) -> Result<PricesBody, String> {
 
 // ==== the page's fetches and fields ====
 
-pub const TABS: [&str; 3] = ["Ladder", "Compute", "Changes"];
 pub const SHOW_KEY: &str = "prices-show";
 pub const COMPUTE_KEY: &str = "prices-compute";
 pub const PLAN_KEY: &str = "prices-plan";
@@ -578,15 +577,7 @@ pub fn render_charts(s: &mut AzCtl) {
 #[must_use]
 pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    let tab = s.filters.prices_tab;
-    col.add_child(form_row(vec![segmented(
-        &TABS,
-        tab,
-        ids::PRICES_TAB,
-        app,
-        Seg::PricesTab,
-    )]));
-    match tab {
+    match s.filters.section(Page::Prices) {
         1 => compute(&mut col, s, app),
         2 => changes(&mut col, s, app),
         _ => ladder(&mut col, s, app),

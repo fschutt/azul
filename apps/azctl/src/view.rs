@@ -21,7 +21,7 @@ use crate::{
         ReportShowDoc, ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
         TestDrive,
     },
-    pages::{Page, CUSTOMER_TABS, LOG_LEVELS, LOG_SINCE},
+    pages::{Page, LOG_LEVELS, LOG_SINCE},
     ui::{
         self, badge, big, button, card, card_row, card_with, data_table, div, facts, field,
         form_row, hrow, icon_button, or_dash, para, primary, quiet, segmented, table, text, toggle,
@@ -69,11 +69,13 @@ fn fetched_words(s: &AzCtl, key: Option<&str>) -> String {
 /// The page's head: its title, when its data came, Refresh.
 fn head(s: &AzCtl, app: &RefAny) -> Dom {
     let key = main_slot(s.page, s);
-    let mut children = vec![
-        para(tr(s.page.title()), look::PAGE_TITLE).with_id(ids::id(ids::PAGE_TITLE)),
-        quiet(fetched_words(s, key.as_deref())).with_id(ids::id(ids::FETCHED)),
-        ui::spacer(),
-    ];
+    let mut children = vec![para(tr(s.page.title()), look::PAGE_TITLE).with_id(ids::id(ids::PAGE_TITLE))];
+    // a sub-page: its name after the page's
+    if let Some(section) = s.page.sections().get(s.filters.section(s.page)) {
+        children.push(para(tr(section.title), look::PAGE_SUBTITLE));
+    }
+    children.push(quiet(fetched_words(s, key.as_deref())).with_id(ids::id(ids::FETCHED)));
+    children.push(ui::spacer());
     if s.is_live() {
         children.push(badge(tr("azctl-sidebar-live"), Tone::Bad).with_css("margin-right: 8px;"));
     }
@@ -1871,14 +1873,7 @@ fn trust_badge(mode: &str) -> Dom {
 
 fn customers(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    col.add_child(form_row(vec![segmented(
-        &CUSTOMER_TABS,
-        s.filters.customers_tab,
-        ids::CUSTOMERS_TAB,
-        app,
-        Seg::CustomersTab,
-    )]));
-    match s.filters.customers_tab {
+    match s.filters.section(Page::Customers) {
         1 => incidents(&mut col, s, app),
         2 => link_blocks(&mut col, s, app),
         3 => payments(&mut col, s, app),

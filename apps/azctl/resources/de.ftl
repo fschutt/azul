@@ -196,3 +196,23 @@ azctl-rule-none = nicht gefunden: AzCtl hat neben sich, auf dem PATH und im Buil
 azctl-probe-status = { $status } in { $ms }
 azctl-probe-ok = ok in { $ms }
 azctl-probe-failed = FEHLER: { $error }
+
+## Die Unterseiten von Kunden, Finanzen und Preise (Seitenleiste)
+azctl-customers-reports = Meldungen
+azctl-customers-incidents = Vorfälle
+azctl-customers-links = Links
+azctl-customers-payments = Zahlungen
+azctl-customers-authority = Behörden
+azctl-customers-cash = Bargeld per Post
+azctl-customers-vouchers = Gutscheine
+azctl-customers-bans = Sperren
+azctl-finance-overview = Übersicht
+azctl-finance-returns = Erklärungen
+azctl-finance-evidence = Nachweise
+azctl-finance-projection = Prognose
+azctl-finance-costs = Kosten & Anlagen
+azctl-finance-books = Bücher
+azctl-finance-abroad = Ausland
+azctl-prices-ladder = Preisleiter
+azctl-prices-compute = Berechnen
+azctl-prices-changes = Änderungen

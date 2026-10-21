@@ -312,8 +312,8 @@ fn the_pages_fetch_the_new_views() {
         "bans",
         &["drives", "bans"]
     ));
-    assert_eq!(crate::pages::CUSTOMER_TABS[6], "Vouchers");
-    assert_eq!(crate::pages::CUSTOMER_TABS[7], "Bans");
+    assert_eq!(crate::pages::CUSTOMER_SECTIONS[6].name, "vouchers");
+    assert_eq!(crate::pages::CUSTOMER_SECTIONS[7].name, "bans");
 }
 
 #[test]
