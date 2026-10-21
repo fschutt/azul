@@ -113,18 +113,7 @@ pub fn check(history: &[Event], initial: Option<String>) -> Result<(), String> {
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by_key(|&i| history[i].start);
     let hist: Vec<&Event> = order.iter().map(|&i| &history[i]).collect();
-    let mut linearized = vec![false; n];
-    let mut seen: HashSet<(Vec<bool>, Option<String>)> = HashSet::new();
-    let mut stack: Vec<usize> = Vec::new();
-    let found = search(
-        &hist,
-        &mut linearized,
-        State { etag: initial },
-        &mut seen,
-        &mut stack,
-        0,
-    );
-    if found {
+    if search(&hist, State { etag: initial }) {
         Ok(())
     } else {
         Err(format!(
@@ -133,40 +122,102 @@ pub fn check(history: &[Event], initial: Option<String>) -> Result<(), String> {
     }
 }
 
-fn search(
-    hist: &[&Event],
-    lin: &mut Vec<bool>,
-    state: State,
-    seen: &mut HashSet<(Vec<bool>, Option<String>)>,
-    stack: &mut Vec<usize>,
-    done: usize,
-) -> bool {
-    if done == hist.len() {
-        return true;
+/// Which operations are linearized, one bit each: the memo keeps one per visited state, so a
+/// long history must not cost a byte per operation there.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Linearized(Vec<u64>);
+
+impl Linearized {
+    fn new(n: usize) -> Linearized {
+        Linearized(vec![0; n.div_ceil(64)])
     }
-    if !seen.insert((lin.clone(), state.etag.clone())) {
-        return false;
+    fn has(&self, i: usize) -> bool {
+        self.0[i / 64] & (1 << (i % 64)) != 0
     }
-    // The earliest end among not-yet-linearized completed operations bounds what may go next.
-    let min_end = hist
-        .iter()
-        .enumerate()
-        .filter(|(i, e)| !lin[*i] && e.outcome != Outcome::Unknown)
-        .map(|(_, e)| e.end)
-        .min()
-        .unwrap_or(u128::MAX);
-    for i in 0..hist.len() {
-        if lin[i] || hist[i].start > min_end {
-            continue;
+    fn set(&mut self, i: usize, on: bool) {
+        if on {
+            self.0[i / 64] |= 1 << (i % 64);
+        } else {
+            self.0[i / 64] &= !(1 << (i % 64));
         }
-        for next in step(&state, hist[i]) {
-            lin[i] = true;
-            stack.push(i);
-            if search(hist, lin, next, seen, stack, done + 1) {
+    }
+}
+
+/// One state of the search: the register after the operations linearized so far.
+struct Frame {
+    state: State,
+    /// The earliest end among the completed operations not linearized yet: no operation that
+    /// starts after it may go next (the real-time order).
+    min_end: u128,
+    /// The next operation to try from this state.
+    cursor: usize,
+    /// The operation being tried (linearized while its successor states are explored) and the
+    /// successor states still to explore.
+    trying: Option<usize>,
+    pending: Vec<State>,
+}
+
+/// Depth-first over the orders the real-time constraint allows, with an explicit stack: the
+/// depth is the history's length, too deep for the call stack in a long run.
+fn search(hist: &[&Event], initial: State) -> bool {
+    let n = hist.len();
+    let mut lin = Linearized::new(n);
+    let mut seen: HashSet<(Linearized, Option<String>)> = HashSet::new();
+    let min_end = |lin: &Linearized| {
+        hist.iter()
+            .enumerate()
+            .filter(|(i, e)| !lin.has(*i) && e.outcome != Outcome::Unknown)
+            .map(|(_, e)| e.end)
+            .min()
+            .unwrap_or(u128::MAX)
+    };
+    seen.insert((lin.clone(), initial.etag.clone()));
+    let mut frames = vec![Frame {
+        min_end: min_end(&lin),
+        state: initial,
+        cursor: 0,
+        trying: None,
+        pending: Vec::new(),
+    }];
+    while let Some(top) = frames.last_mut() {
+        if let Some(next) = top.pending.pop() {
+            // every operation of the frames below and this one's is linearized
+            if frames.len() == n {
                 return true;
             }
-            stack.pop();
-            lin[i] = false;
+            if seen.insert((lin.clone(), next.etag.clone())) {
+                frames.push(Frame {
+                    min_end: min_end(&lin),
+                    state: next,
+                    cursor: 0,
+                    trying: None,
+                    pending: Vec::new(),
+                });
+            }
+            continue;
+        }
+        if let Some(i) = top.trying.take() {
+            lin.set(i, false);
+        }
+        while top.cursor < n {
+            let i = top.cursor;
+            top.cursor += 1;
+            if lin.has(i) || hist[i].start > top.min_end {
+                continue;
+            }
+            let mut after = step(&top.state, hist[i]);
+            if after.is_empty() {
+                continue;
+            }
+            // popped from the end: the successors in the order `step` gives them
+            after.reverse();
+            lin.set(i, true);
+            top.trying = Some(i);
+            top.pending = after;
+            break;
+        }
+        if top.trying.is_none() {
+            frames.pop();
         }
     }
     false
