@@ -854,7 +854,10 @@ fn target_of(file: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{image_target_arch, release_keys_ok, DEBIAN_IMAGE, INPUTS, RUST_VERSION};
+    use super::{
+        image_rustflags, image_target_arch, release_keys_ok, static_pie_check, DEBIAN_IMAGE, INPUTS,
+        RUST_VERSION,
+    };
 
     /// The kernel options s3d cannot run without. Under `CONFIG_EXPERT` allnoconfig turns off
     /// everything with a prompt, so each must be named in the common fragment.
