@@ -565,6 +565,25 @@ fn azctl_builds_its_http_clients_in_one_place() {
     }
 }
 
+/// The clients whose far end is known trust only that far end's CA: the off-site upload goes
+/// through the Storage Box's pinned client, and the Turso Platform API through the control plane's
+/// Amazon roots, never through a client with the whole public set.
+#[test]
+fn the_offsite_upload_and_the_turso_platform_api_use_pinned_clients() {
+    let main = include_str!("mod.rs");
+    assert!(
+        !main.contains("DavClient::new(&target, reqwest::Client::new())"),
+        "the off-site upload builds a client with the public roots"
+    );
+    assert!(main.contains("azinit::s3d::offsite::http_client(&target, None)"));
+    let fleet = include_str!("fleet.rs");
+    assert!(
+        !fleet.contains("Reqwest::new("),
+        "fleet.rs calls the Turso Platform API with the public roots"
+    );
+    assert!(fleet.contains("Reqwest::turso_platform("));
+}
+
 #[test]
 fn the_shared_client_is_built_once_and_a_timeout_of_its_own_is_honoured() {
     super::http::init().unwrap();

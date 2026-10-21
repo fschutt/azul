@@ -320,4 +320,100 @@ mod tests {
         assert_eq!(get(&plus, at_other).await, Ok(200));
         assert!(get(&TrustPolicy::WebPki, at_pinned).await.is_err());
     }
+
+    /// Every root of `policy` is also a root of the public set (same key, same subject).
+    fn assert_public_roots(policy: &TrustPolicy) {
+        for anchor in &roots_for(policy).roots {
+            assert!(
+                webpki_roots::TLS_SERVER_ROOTS.iter().any(|p| {
+                    p.subject_public_key_info.as_ref() == anchor.subject_public_key_info.as_ref()
+                        && p.subject.as_ref() == anchor.subject.as_ref()
+                }),
+                "a pinned root that is not a public root in {policy:?}"
+            );
+        }
+    }
+
+    /// The Storage Box is served under DigiCert (checked 2026-10-22: *.your-storagebox.de ->
+    /// Thawte TLS RSA CA G1 -> DigiCert Global Root G2). DigiCert's four current roots are pinned;
+    /// node.toml `[offsite] roots` replaces them for a target under another CA.
+    #[test]
+    fn the_offsite_copy_pins_digicert_s_four_roots_or_the_operator_s() {
+        let policy = TrustPolicy::offsite(&[]).unwrap();
+        assert_eq!(roots_for(&policy).len(), 4);
+        assert_public_roots(&policy);
+        let own = ca("our webdav");
+        assert_eq!(
+            TrustPolicy::offsite(std::slice::from_ref(&own.pem)).unwrap(),
+            TrustPolicy::Pinned(vec![own.der.clone()])
+        );
+        assert!(TrustPolicy::offsite(&["not a certificate".into()]).is_err());
+    }
+
+    /// The default encrypted DNS fallback, Quad9 and Cloudflare (checked 2026-10-22:
+    /// dns.quad9.net -> DigiCert Global Root G3, cloudflare-dns.com -> SSL.com Root ECC), trusts
+    /// DigiCert's and SSL.com's current roots: eight, all public.
+    #[test]
+    fn the_default_dns_fallback_pins_the_roots_quad9_and_cloudflare_use() {
+        let policy = TrustPolicy::public_dns().unwrap();
+        assert_eq!(roots_for(&policy).len(), 8);
+        assert_public_roots(&policy);
+    }
+
+    /// api.turso.tech, where azctl mints node tokens, is served under the same Amazon roots as the
+    /// databases (checked 2026-10-22: Amazon RSA 2048 M01 -> Amazon Root CA 1).
+    #[test]
+    fn the_turso_platform_api_is_trusted_under_the_control_plane_s_roots() {
+        assert_eq!(
+            crate::util::http::turso_platform_policy(),
+            TrustPolicy::control_plane(&[]).unwrap()
+        );
+    }
+
+    /// The off-site client reaches a target under its pinned root and refuses one under any
+    /// other; with no `roots` it trusts DigiCert's only, so a test CA is refused too.
+    #[tokio::test]
+    async fn the_offsite_client_refuses_a_target_under_another_ca() {
+        let (pinned, other) = (ca("our webdav"), ca("another trusted root"));
+        let (at_pinned, at_other) = (serve(&pinned).await, serve(&other).await);
+        let fetch = |roots: Vec<String>, port: u16| async move {
+            let cfg = azlin_proto::node_toml::OffsiteToml {
+                url: Some(format!("https://localhost:{port}/azlin/")),
+                roots,
+                ..Default::default()
+            };
+            let client = crate::s3d::offsite::http_client(&cfg, None)?;
+            client
+                .get(format!("https://localhost:{port}/"))
+                .send()
+                .await
+                .map(|r| r.status().as_u16())
+                .map_err(|e| format!("{e:?}"))
+        };
+        assert_eq!(fetch(vec![pinned.pem.clone()], at_pinned).await, Ok(200));
+        assert!(fetch(vec![pinned.pem.clone()], at_other).await.is_err());
+        assert!(fetch(vec![], at_pinned).await.is_err());
+        assert!(fetch(vec!["not a certificate".into()], at_pinned).await.is_err());
+    }
+
+    /// DNS over TLS with a pinned policy completes a handshake only with a resolver whose
+    /// certificate chains to a pinned root.
+    #[tokio::test]
+    async fn the_dns_over_tls_client_refuses_a_resolver_under_another_ca() {
+        let (pinned, other) = (ca("our resolver"), ca("another trusted root"));
+        let (at_pinned, at_other) = (serve(&pinned).await, serve(&other).await);
+        let policy = TrustPolicy::Pinned(vec![pinned.der.clone()]);
+        let cfg = crate::util::dns::tls_client_config(&policy).expect("a TLS config");
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+        let handshake = |port: u16| {
+            let connector = connector.clone();
+            async move {
+                let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+                connector.connect(name, tcp).await.map(|_| ())
+            }
+        };
+        assert!(handshake(at_pinned).await.is_ok());
+        assert!(handshake(at_other).await.is_err());
+    }
 }

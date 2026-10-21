@@ -1694,4 +1694,21 @@ mod tests {
         assert!(enc.is_empty() && plain.is_empty());
         assert!(fallback_servers(&strings(&["nonsense"])).is_err());
     }
+
+    /// The default fallback's far ends are known, so its TLS trusts their CAs only; servers the
+    /// operator names (a fallback or the primary tier) are unknown and keep the public set.
+    #[test]
+    fn the_encrypted_fallback_pins_its_providers_roots_only_when_it_is_the_default() {
+        use crate::util::trust::TrustPolicy;
+        assert_eq!(fallback_policy(&[]), TrustPolicy::public_dns().unwrap());
+        assert_eq!(
+            fallback_policy(&strings(&["tls://9.9.9.9#dns.quad9.net"])),
+            TrustPolicy::WebPki
+        );
+        // a broken entry falls back to the default servers, and with them to their roots
+        assert_eq!(
+            fallback_policy(&strings(&["nonsense"])),
+            TrustPolicy::public_dns().unwrap()
+        );
+    }
 }
