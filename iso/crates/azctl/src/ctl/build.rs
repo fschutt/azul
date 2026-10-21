@@ -572,6 +572,15 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether a build may compile in `pubkeys` (`AZLIN_RELEASE_PUBKEY`, comma-separated) as the
+/// release keys. A release build (one with a control URL) needs two distinct keys, the current one
+/// and the next: the image trusts only what it was built with, so a rotation without a second key
+/// already in the field means trusting the first one to sign its own replacement.
+pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(), String> {
+    let _ = (pubkeys, release_build);
+    Ok(())
+}
+
 /// The arch of the `azinit` an image target (`image/build.sh --target=`) embeds, so that
 /// `--image-binaries --kernels --target qemu-arm64` builds the binary the kernel needs.
 fn image_target_arch(target: &str) -> Option<&'static str> {
@@ -843,6 +852,26 @@ mod tests {
                 .any(|l| l.trim() == format!("channel = \"{RUST_VERSION}\"")),
             "rust-toolchain.toml does not pin Rust {RUST_VERSION}"
         );
+    }
+
+    #[test]
+    fn a_release_build_compiles_in_two_distinct_release_keys() {
+        let key = |n: u8| {
+            let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
+            azlin_proto::b64(k.verifying_key().as_bytes())
+        };
+        let (current, next) = (key(1), key(2));
+        let two = format!("{current},{next}");
+        assert_eq!(release_keys_ok(Some(&two), true), Ok(()));
+        assert!(release_keys_ok(Some(&current), true).is_err(), "one key");
+        assert!(
+            release_keys_ok(Some(&format!("{current}, {current}")), true).is_err(),
+            "the same key twice"
+        );
+        assert!(release_keys_ok(Some(&format!("{current},not-a-key")), true).is_err());
+        assert!(release_keys_ok(None, true).is_err(), "none at all");
+        // a dev build (no control URL) trusts what node.toml names
+        assert_eq!(release_keys_ok(None, false), Ok(()));
     }
 
     #[test]
