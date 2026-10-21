@@ -102,9 +102,27 @@ python3 "$AZUL_SC/lockfile_guard.py" --lock "$ISO/Cargo.lock" --vendor "$VENDOR"
 step "2/6  Environment access from build-time code"
 # --workflows: this repository's workflow files hold the secret names that must never be read by
 # a dependency, even on a run where they are not set.
+# env_guard reports; the verdict is this tree's, so the exact exceptions in env-exceptions.txt (crate
+# and variable, each with its reason) are the only reads that do not fail it.
 python3 "$AZUL_SC/env_guard.py" --vendor "$VENDOR" --metadata "$META" \
   --workflows "$ISO/../.github/workflows" \
-  --json "$REPORTS/env.json" || rc=1
+  --json "$REPORTS/env.json" --report-only
+python3 - "$REPORTS/env.json" "$HERE/env-exceptions.txt" <<'PY' || rc=1
+import json, sys
+report = json.load(open(sys.argv[1]))
+allowed = set()
+for line in open(sys.argv[2]):
+    line = line.strip()
+    if line and not line.startswith("#"):
+        crate, var = line.split()[:2]
+        allowed.add((crate, var))
+left = [v for v in report.get("violations", []) if (v["name"], v["var"]) not in allowed]
+for v in left:
+    print("FORBIDDEN %s %s reads %s at %s" % (v["name"], v["version"], v["var"], ", ".join(v["sites"])))
+excepted = len(report.get("violations", [])) - len(left)
+print("env: %d forbidden read(s), %d of them documented exceptions" % (len(report.get("violations", [])), excepted))
+sys.exit(1 if left else 0)
+PY
 
 step "3/6  Build-time code execution policy (build.rs / proc-macro)"
 if [ -s "$HERE/build-script-policy.toml" ]; then
