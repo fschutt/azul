@@ -822,6 +822,29 @@ mod tests {
         }
     }
 
+    /// The build container and the toolchain file carry their own copy of two pins: a bump of
+    /// the table alone would build with the old image or the old compiler.
+    #[test]
+    fn the_build_image_and_the_toolchain_file_pin_what_the_table_pins() {
+        let iso = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dockerfile = std::fs::read_to_string(iso.join("image/Dockerfile")).expect("Dockerfile");
+        let from = dockerfile
+            .lines()
+            .find_map(|l| l.strip_prefix("FROM "))
+            .expect("a FROM line");
+        assert!(
+            from.starts_with(&format!("{DEBIAN_IMAGE}@sha256:")),
+            "image/Dockerfile builds FROM {from}, the table pins {DEBIAN_IMAGE} (with its digest)"
+        );
+        let toolchain = std::fs::read_to_string(iso.join("rust-toolchain.toml")).expect("toolchain");
+        assert!(
+            toolchain
+                .lines()
+                .any(|l| l.trim() == format!("channel = \"{RUST_VERSION}\"")),
+            "rust-toolchain.toml does not pin Rust {RUST_VERSION}"
+        );
+    }
+
     #[test]
     fn an_image_target_names_the_azinit_its_kernel_embeds() {
         assert_eq!(image_target_arch("qemu-arm64"), Some("aarch64"));
