@@ -26,6 +26,7 @@ built. `azctl build --host` does this for you and copies the binaries into `out/
 
 ```sh
 ./target/debug/azctl dev up --processes            # sqld, 3 x azinit s3d (2+1), the token server, the load balancer
+./target/debug/azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12   # stage 0 as in production: one node, 12 disks
 ./target/debug/azctl dev status
 ./target/debug/azctl --env dev status              # every operator command works against it with --env dev
 ./target/debug/azctl test e2e --processes --no-up  # the acceptance suites against the running cluster
@@ -36,6 +37,10 @@ built. `azctl build --host` does this for you and copies the binaries into `out/
 Flags worth knowing: `--layout 4+2 --nodes 6`, `--fault-proxy` (partitions and latency through `azctl proxy`),
 `--canary-release v9` (the last node reports another release), `--vms --target cloud-x86` (one QEMU per node,
 needs `azctl build --kernels --images` first). A second `dev up` after a plain `dev down` starts clean.
+The stage-0 stack (one node, 12 directory disks, the WebDAV stand-in `local/mockdav.py` as the off-site
+target) is what `azctl test chaos --store` and `azctl test soak` start; [STORAGE-TESTS.md](STORAGE-TESTS.md)
+describes it. The dev nodes' node.toml carries `[firewall] enabled = false`: a local stack has no public
+address, a real node's firewall is on.
 
 S3 clients talk to `http://127.0.0.1:9000` (the balancer) with credentials from `azctl --env dev creds
 --bucket d-devtest`, from the token server (`curl -X POST 127.0.0.1:8081/v1/drives -d '{"tier":"100GB"}'`),
@@ -45,8 +50,8 @@ or a long-lived key from `azctl --env dev key create --bucket d-devtest`. `aws s
 ## 3. The fully local stack
 
 Everything production talks to, on this machine: the apps, `azctl` and the test scripts run against it
-without Turso, Hetzner or Cloudflare. [HARDCODED.md](HARDCODED.md) (and azul's `docs/HARDCODED.md`)
-lists every value that used to point elsewhere and what replaces it.
+without Turso, Cloudflare or a hosting provider. [HARDCODED.md](HARDCODED.md) (and azul's
+`docs/HARDCODED.md`) lists every value fixed in code and what replaces it.
 
 | Service | Address | Started by |
 |---|---|---|
@@ -56,7 +61,8 @@ lists every value that used to point elsewhere and what replaces it.
 | meet Worker (AzMeet's rooms) | `http://127.0.0.1:8790` | `cd cf-workers/meet && node dev-server.mjs --port 8790` (or `npx wrangler dev --port 8790`) |
 | iroh relay | `http://127.0.0.1:3340` | `iroh-relay --dev` |
 | the token Worker build in place of the native one (optional) | `:8081` | `azctl dev up --no-token`, then `cd iso/azworker/token && npx wrangler dev --env local --port 8081` (secrets in `.dev.vars`, see the `[env.local]` comments); the watcher: `cd iso/azworker/watcher && npx wrangler dev --env local --port 8788` |
-| a Hetzner / Cloudflare stand-in (optional) | e.g. `http://127.0.0.1:8099` | any HTTP mock answering `/<fixture folder><path>` (`fixtures/README.md`); `AZLIN_PROVIDER_API` sends `ctl`'s provider calls there |
+| a provider API stand-in (Cloudflare, Hetzner; optional) | e.g. `http://127.0.0.1:8099` | any HTTP mock answering `/<fixture folder><path>` (`fixtures/README.md`); `AZLIN_PROVIDER_API` sends `ctl`'s provider calls there |
+| the off-site copy's WebDAV stand-in (stage 0) | `http://127.0.0.1:8797` (faults on `:8798`) | `local/mockdav.py`, started by `azctl test chaos --store` / `test soak` as the stack's `dav` process; `AZLIN_DEV_DAV` names it |
 | a tile server (optional) | e.g. `http://127.0.0.1:8099/{z}/{x}/{y}.pbf` | AzMaps reads it from `--tiles`, `AZMAPS_TILES` or `endpoints.tiles` |
 
 Then make the profile and load it into the shell that starts the apps and the scripts:
@@ -91,7 +97,7 @@ of this: `azctl --env dev ...` reads `iso/dev/state/dev.json`.
 What the profile cannot redirect (yet): the OS keyring (every app's secrets are entries of one service;
 run headless or with `AZ_E2E_TEST` to get the in-memory store); AzMail's sending route (per account,
 `sending.json`: the default is direct delivery to the recipients' mail servers); the iroh endpoints of
-the nodes and of azlin-client (n0's public relays, being made configurable); the engine's own folders
+the nodes and of azlin-client (n0's public relays); the engine's own folders
 (`~/.azul`, the shader cache) - point `HOME` at a temporary folder to re-root those too.
 
 ## 4. First-time setup for a real environment
@@ -100,10 +106,14 @@ the nodes and of azlin-client (n0's public relays, being made configurable); the
 azctl init                       # asks for the Turso URL and token, creates the keys, stores them in the OS keychain
 azctl config set secrets.repo git@github.com:you/azlin-secrets.git   # or a local path / USB stick
 azctl secrets init               # your age identity (keychain + printed backup), the repo layout trial/ live/
-azctl secrets set trial/hetzner.robot_user ...   # see RUNBOOKS.md "Secrets" for the full list
+azctl secrets set trial/cloudflare.token ...     # see RUNBOOKS.md "Secrets" for the full list
 azctl secrets set trial/token-server.turso_api_token ...   # node tokens: Turso Cloud takes only its own
+azctl secrets set trial/offsite.url ...          # stage 0: the off-site copy's WebDAV target; offsite.user, offsite.password
+azctl config set envs.trial.admin_from <your IP>/32   # the nodes' admin port and SSH answer this address only
+azctl config set envs.trial.node_firewall true   # the node's own firewall is on: there is no provider firewall on a 10 Gbit/s uplink
 azctl --env trial schema apply   # schema/control.sql
-azctl --env trial cert issue     # the block certificate, once a block exists (RUNBOOKS "The first SX65")
+azctl map key init               # the operator's map key; its anchor goes into every node.toml
+azctl --env trial cert issue     # the block certificate, once a block exists (RUNBOOKS "The first server")
 ```
 
 Node tokens for Turso Cloud are minted at Turso's Platform API (`<env>/token-server.turso_api_token`,
@@ -120,8 +130,12 @@ container) an argon2id-encrypted file with `AZLIN_KEYCHAIN_PASSPHRASE` is used;
 
 ## 5. The first server
 
-See [RUNBOOKS.md](RUNBOOKS.md) "The first SX65" for the full sequence: order, build the image, publish a
-release, create the block, provision, `lb sync`, create a bucket, run `aws s3api` and `azctl verify`.
+Stage 0 is one server in one datacenter: 12 disks with 4+2 spread across them (the failure domain is the
+disk), a small SSD for the metadata, a 10 Gbit/s link, and an off-site copy of the ciphertext at another
+provider. See [RUNBOOKS.md](RUNBOOKS.md) "The first server" for the full sequence: order the box, build the
+ISO, publish a release, create the block, `server add`, boot from the remote console's virtual media,
+admission and burn-in of the disks, the signed map, the off-site copy, the firewall with the operator's
+address, `lb sync`, create a bucket, run `aws s3api` and `azctl verify`.
 
 ## 6. Where things are
 
@@ -136,9 +150,9 @@ image/               Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, limin
 kernel/              config fragments per target, probes/, initramfs.list
 azworker/token       the production token server (workers-rs)
 azworker/watcher     paging, dead-man's switch, status.json
-fixtures/            recorded Hetzner / Cloudflare answers for `azctl test providers`
+fixtures/            recorded provider API answers (Hetzner, Cloudflare) for `azctl test providers`
 releases/<tag>/      SHA256SUMS of every prepared release (committed)
 dev/state/           local state (ignored);  out/  build artifacts (ignored)
 docs/                this folder
-../local/            the `local` profile: mkprofile.py, the config template, the environment file
+../local/            the `local` profile: mkprofile.py, the config template, the environment file; drills/ (the VM drills), mockdav.py
 ```

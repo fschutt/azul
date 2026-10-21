@@ -1,9 +1,11 @@
 # Releases: build, sign, publish, roll out
 
 A release is a set of artifacts in `out/` (`azinit-x86_64`, `azinit-aarch64`, the kernels
-`cloud-x86.bzImage`, `sx65.bzImage`, `qemu-arm64.Image`, the ISOs and disk images, the host binaries),
-a `SHA256SUMS` over them, a signature of `SHA256SUMS`, and one `releases` row per target in Turso with
-the download URL. Nodes trust a release by its signature, never by where it came from (D27, D34).
+`cloud-x86.bzImage`, `sx65.bzImage` (the bare-metal x86 target), `qemu-arm64.Image`, the ISOs
+(`<target>.iso`: what a server boots from its remote console's virtual media) and disk images, the host
+binaries), a `SHA256SUMS` over them, a signature of `SHA256SUMS`, and one `releases` row per target in
+Turso with the download URL. Nodes trust a release by its signature, never by where it came from (D27,
+D34).
 
 ## One-time setup
 
@@ -55,13 +57,18 @@ credentials; the signature is what they check.
 ## Rolling out
 
 ```sh
-azctl rollout start v2                         # canary first (highest slot), one node per block, waits per node
+azctl rollout start v2                         # canary first (highest slot), one node per block, waits per node;
+                                               # at stage 0 the one node is the canary and the fleet: about a
+                                               # minute of downtime while it kexecs
 azctl rollout start v2 --block b1 --soak-secs 1200
 azctl rollout status                           # desired against running release, the halt flag, recent actions
 azctl rollout halt --reason "latency up"       # freezes every rollout (nodes honour the knob)
 azctl rollout resume
 azctl rollback v1                              # every node (of --block) back to v1 at once
 ```
+
+From stage 2 on a server holds one shard per placement group, so a rollout needs no substitutes and
+the block serves throughout; at stage 1 and 1' the block serves at 4 of 6 while a server is away.
 
 **No downgrade without the admin port (F17).** The signature names its release (`azlin-sig-v2 <key
 id> <version> <sig>` over `azlin-release-v2`, the version and `SHA256SUMS`), so a release row cannot
@@ -100,4 +107,4 @@ kexec). `bad-release` publishes one with an untrusted signature and checks that 
 node logs an `upgrade` error. `upgrade-panic` and `upgrade-hang` make the canary die or never answer
 and check that the rollout stops with the block still serving. `mixed-versions` keeps one node on the
 new release for a while before the rest follow. The real kexec path is exercised by `azctl test e2e --vms`
-with a published release and on the first SX65.
+with a published release and on the first server.
