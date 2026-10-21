@@ -18,10 +18,11 @@ use serde_json::Value;
 
 use crate::actions::{ActionKind, ActionRequest};
 use crate::forms::{Field, Forms};
-use crate::pages::{Fetch, Filters};
+use crate::l10n::{count, decimal, t, t_args, tr, Arg};
+use crate::pages::{Fetch, Filters, Page};
 use crate::ui::{
-    badge, button, card_with, facts, field, form_row, para, primary, quiet, segmented, table, text,
-    vcol, Row, Tone,
+    badge, button, card_help, facts, field, form_row, info, para, primary, quiet, segmented,
+    table, text, tip, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{ids, look, model::Body, Act, AzCtl, Seg};
@@ -420,12 +421,12 @@ pub const ADDED_KEY: &str = "server-added";
 /// Where the answer of `server confirm` is kept.
 pub const CONFIRMED_KEY: &str = "server-confirmed";
 
-/// The wizard's steps.
+/// The wizard's steps: keys of the resources.
 pub const STEPS: [&str; 4] = [
-    "1 Details",
-    "2 Costs",
-    "3 Register & boot",
-    "4 Check & confirm",
+    "azctl-servers-step-details",
+    "azctl-servers-step-costs",
+    "azctl-servers-step-register",
+    "azctl-servers-step-check",
 ];
 
 /// What the page fetches: the map, the draft's plan, the spread; the wizard's server once named.
@@ -460,10 +461,10 @@ pub fn add_request(f: &Forms) -> Result<ActionRequest, String> {
     let name = f.get(Field::SrvName).trim();
     let dc = f.get(Field::SrvDc).trim();
     if name.is_empty() {
-        return Err("the server's name is missing".into());
+        return Err(t("azctl-servers-err-name"));
     }
     if dc.is_empty() {
-        return Err("the datacenter is missing".into());
+        return Err(t("azctl-servers-err-dc"));
     }
     let mut args = vec![
         "server".to_string(),
@@ -506,7 +507,7 @@ pub fn add_request(f: &Forms) -> Result<ActionRequest, String> {
             .filter(|a| !a.is_empty())
         {
             if a.parse::<std::net::IpAddr>().is_err() {
-                return Err(format!("{a} is not an IP address"));
+                return Err(t_args("azctl-servers-err-ip", &[("address", Arg::from(a))]));
             }
             args.push(flag.to_string());
             args.push(a.to_string());
@@ -548,7 +549,7 @@ pub fn replace_request(f: &Forms) -> Result<ActionRequest, String> {
         None => (raw, false),
     };
     if serial.is_empty() {
-        return Err("the serial of the disk to replace is missing".into());
+        return Err(t("azctl-servers-err-replace-serial"));
     }
     let mut args = vec!["disk".to_string(), "replace".into(), serial.to_string()];
     if dead {
@@ -571,8 +572,9 @@ pub const LIFE_KEY: &str = "disk-life";
 pub fn burnin_request(node: &str, disk: &str, typed: &str) -> Result<ActionRequest, String> {
     let typed = typed.trim();
     if typed.is_empty() {
-        return Err(format!(
-            "type the serial of {disk} on {node} to confirm that its free space is overwritten"
+        return Err(t_args(
+            "azctl-servers-err-burnin-serial",
+            &[("disk", Arg::from(disk)), ("node", Arg::from(node))],
         ));
     }
     Ok(ActionRequest {
@@ -686,45 +688,57 @@ pub mod id {
 
 fn gb(n: u64) -> String {
     if n >= 1000 {
-        format!("{:.1} TB", n as f64 / 1000.0)
+        decimal(&format!("{:.1} TB", n as f64 / 1000.0))
     } else {
-        format!("{n} GB")
+        format!("{} GB", count(n))
     }
 }
 
+/// `17.5 %` as the language writes it.
+fn permille_text(p: u32) -> String {
+    decimal(&format!("{}.{}", p / 10, p % 10))
+}
+
+/// The map as a tree: each datacenter, its servers with their disks by state.
 fn tree_card(col: &mut Dom, s: &AzCtl, d: &MapDoc, life: Option<&LifeDoc>, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let shown = d.draft.as_ref().map(|x| &x.map).or(d.published.as_ref());
     let head = vec![badge(
         match (&d.published, &d.draft) {
-            (Some(p), Some(x)) => format!("epoch {}, draft {}", p.epoch, x.map.epoch),
-            (Some(p), None) => format!("epoch {}", p.epoch),
-            (None, Some(x)) => format!("draft {}", x.map.epoch),
-            (None, None) => "no map".to_string(),
+            (Some(p), Some(x)) => t_args(
+                "azctl-servers-epoch-draft",
+                &[("epoch", Arg::from(p.epoch)), ("draft", Arg::from(x.map.epoch))],
+            ),
+            (Some(p), None) => t_args("azctl-servers-epoch", &[("epoch", Arg::from(p.epoch))]),
+            (None, Some(x)) => t_args("azctl-servers-draft", &[("draft", Arg::from(x.map.epoch))]),
+            (None, None) => t("azctl-servers-no-map"),
         },
         Tone::Muted,
     )];
     let Some(map) = shown else {
-        body.add_child(quiet(
-            "No map yet: add a server (below) or `azctl map init`.",
-        ));
-        col.add_child(card_with("Servers & disks", head, body).with_id(ids::id(id::TREE)));
+        body.add_child(quiet(tr("azctl-servers-no-map-yet")));
+        col.add_child(
+            card_help("azctl-servers-map", "azctl-servers-map-tip", head, body)
+                .with_id(ids::id(id::TREE)),
+        );
         return;
     };
-    body.add_child(quiet(format!(
-        "Cluster {}, rule: at most {} shards per datacenter and {} per server; a disk never holds two.",
-        d.cluster, map.rule.max_per_dc, map.rule.max_per_server
+    body.add_child(quiet(t_args(
+        "azctl-servers-rule",
+        &[
+            ("cluster", Arg::from(&d.cluster)),
+            ("dc", Arg::from(map.rule.max_per_dc)),
+            ("server", Arg::from(map.rule.max_per_server)),
+        ],
     )));
     for dc in &map.dcs {
         body.add_child(para(
-            format!(
-                "Datacenter {} ({})",
-                dc.name,
-                if dc.metro.is_empty() {
-                    "-"
-                } else {
-                    dc.metro.as_str()
-                }
+            t_args(
+                "azctl-servers-datacenter",
+                &[
+                    ("name", Arg::from(&dc.name)),
+                    ("metro", Arg::from(if dc.metro.is_empty() { "-" } else { dc.metro.as_str() })),
+                ],
             ),
             look::FIELD_LABEL,
         ));
@@ -734,39 +748,50 @@ fn tree_card(col: &mut Dom, s: &AzCtl, d: &MapDoc, life: Option<&LifeDoc>, app: 
             let mut line = vec![text(format!("{} ({})", srv.name, srv.id))];
             if let Some(x) = sum {
                 line.push(badge(
-                    format!(
-                        "{} in, {} burn-in, {} draining, {}",
-                        x.in_disks,
-                        x.burn_in,
-                        x.draining,
-                        gb(x.capacity_gb)
+                    t_args(
+                        "azctl-servers-summary",
+                        &[
+                            ("in", Arg::from(x.in_disks)),
+                            ("burnin", Arg::from(x.burn_in)),
+                            ("draining", Arg::from(x.draining)),
+                            ("size", Arg::from(gb(x.capacity_gb))),
+                        ],
                     ),
                     Tone::Muted,
                 ));
             }
             if waiting {
-                line.push(badge("waiting for its report", Tone::Warn));
+                line.push(badge(tr("azctl-servers-waiting"), Tone::Warn));
             }
             let stem = format!("server-{}", srv.id);
-            line.push(button(
-                "Check",
-                &format!("{stem}-check"),
-                app,
-                Act::ServerWatch(srv.id.to_string()),
+            line.push(tip(
+                button(
+                    "azctl-servers-check",
+                    &format!("{stem}-check"),
+                    app,
+                    Act::ServerWatch(srv.id.to_string()),
+                ),
+                "azctl-servers-check-tip",
             ));
-            line.push(button(
-                "Drain",
-                &format!("{stem}-drain"),
-                app,
-                Act::PlanServerDrain(srv.id),
+            line.push(tip(
+                button(
+                    "azctl-servers-drain",
+                    &format!("{stem}-drain"),
+                    app,
+                    Act::PlanServerDrain(srv.id),
+                ),
+                "azctl-servers-drain-tip",
             ));
-            line.push(button(
-                "Remove",
-                &format!("{stem}-remove"),
-                app,
-                Act::PlanServerRemove(srv.id),
+            line.push(tip(
+                button(
+                    "azctl-servers-remove",
+                    &format!("{stem}-remove"),
+                    app,
+                    Act::PlanServerRemove(srv.id),
+                ),
+                "azctl-servers-remove-tip",
             ));
-            body.add_child(crate::ui::hrow("gap: 6px; min-width: 0px;", line));
+            body.add_child(crate::ui::hrow("gap: 6px; min-width: 0px; flex-wrap: wrap;", line));
             let rows = map
                 .disks
                 .iter()
@@ -775,12 +800,20 @@ fn tree_card(col: &mut Dom, s: &AzCtl, d: &MapDoc, life: Option<&LifeDoc>, app: 
                     // the node's view says how far a burn-in is (`disk life`)
                     let burnin = k.burnin_permille.or_else(|| burnin_progress(life, &k.tag));
                     let progress = match (k.state.as_str(), burnin) {
-                        ("burn-in", Some(p)) => format!("burn-in {}.{} %", p / 10, p % 10),
-                        ("burn-in", None) if life.is_some() => "burn-in not running".to_string(),
-                        ("burn-in", None) => "burn-in running".to_string(),
+                        ("burn-in", Some(p)) => t_args(
+                            "azctl-servers-burnin-at",
+                            &[("percent", Arg::from(permille_text(p)))],
+                        ),
+                        ("burn-in", None) if life.is_some() => t("azctl-servers-burnin-idle"),
+                        ("burn-in", None) => t("azctl-servers-burnin-running"),
                         _ => k
                             .fill_permille
-                            .map(|p| format!("{}.{} % full", p / 10, p % 10))
+                            .map(|p| {
+                                t_args(
+                                    "azctl-servers-full",
+                                    &[("percent", Arg::from(permille_text(p)))],
+                                )
+                            })
                             .unwrap_or_default(),
                     };
                     Row {
@@ -801,12 +834,12 @@ fn tree_card(col: &mut Dom, s: &AzCtl, d: &MapDoc, life: Option<&LifeDoc>, app: 
             body.add_child(table(
                 &format!("servers-disks-{}", srv.id),
                 &[
-                    ("Disk", 8.0),
-                    ("Tag", 26.0),
-                    ("State", 14.0),
-                    ("Weight", 12.0),
-                    ("Size", 14.0),
-                    ("Fill / burn-in", 26.0),
+                    ("azctl-servers-col-disk", 8.0),
+                    ("azctl-servers-col-tag", 26.0),
+                    ("azctl-servers-col-state", 14.0),
+                    ("azctl-servers-col-weight", 12.0),
+                    ("azctl-servers-col-size", 14.0),
+                    ("azctl-servers-col-fill", 26.0),
                 ],
                 rows,
                 app,
@@ -815,47 +848,46 @@ fn tree_card(col: &mut Dom, s: &AzCtl, d: &MapDoc, life: Option<&LifeDoc>, app: 
     }
     if let Some(x) = &d.draft {
         for r in &x.refused {
-            body.add_child(quiet(format!(
-                "Refused on server {}: {} ({}): {}",
-                r.server, r.dev, r.model, r.why
+            body.add_child(quiet(t_args(
+                "azctl-servers-refused-on",
+                &[
+                    ("server", Arg::from(r.server)),
+                    ("dev", Arg::from(&r.dev)),
+                    ("model", Arg::from(&r.model)),
+                    ("why", Arg::from(&r.why)),
+                ],
             )));
         }
     }
-    let mut replace = form_row(Vec::new());
-    replace.add_child(field(
-        "Replace the disk with serial (add \" dead\" if it died)",
-        Field::DiskSerial,
-        s,
-        app,
-        "servers-replace-serial",
-        "ZL2ABC05",
-        260.0,
-    ));
-    body.add_child(replace);
-    body.add_child(button(
-        "Plan the replacement",
-        id::REPLACE,
-        app,
-        Act::PlanDiskReplace,
-    ));
-    col.add_child(card_with("Servers & disks", head, body).with_id(ids::id(id::TREE)));
+    col.add_child(
+        card_help("azctl-servers-map", "azctl-servers-map-tip", head, body)
+            .with_id(ids::id(id::TREE)),
+    );
 }
 
+/// The draft's pending changes: what moves, how long it takes, what holds it back; Apply.
 fn pending_card(col: &mut Dom, p: &PlanDoc, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let head = vec![badge(
-        if p.ok { "ready to apply" } else { "not ready" },
+        tr(if p.ok { "azctl-servers-ready" } else { "azctl-servers-not-ready" }),
         if p.ok { Tone::Ok } else { Tone::Warn },
     )];
-    body.add_child(quiet(format!(
-        "Epoch {} -> {} (rule {}).",
-        p.from_epoch, p.to_epoch, p.rule
+    body.add_child(quiet(t_args(
+        "azctl-servers-epochs",
+        &[
+            ("from", Arg::from(p.from_epoch)),
+            ("to", Arg::from(p.to_epoch)),
+            ("rule", Arg::from(&p.rule)),
+        ],
     )));
     for c in p.changes.iter().take(30) {
         body.add_child(text(format!("- {c}")));
     }
     if p.changes.len() > 30 {
-        body.add_child(quiet(format!("... and {} more", p.changes.len() - 30)));
+        body.add_child(quiet(t_args(
+            "azctl-servers-more",
+            &[("n", Arg::from(p.changes.len() - 30))],
+        )));
     }
     if let Some(m) = &p.plan {
         let ratio = if m.optimum > 0 {
@@ -864,40 +896,48 @@ fn pending_card(col: &mut Dom, p: &PlanDoc, app: &RefAny) {
             1.0
         };
         let sv = &m.survival;
-        let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
+        let yes = |b: bool| t(if b { "azctl-word-yes" } else { "azctl-word-no" });
         body.add_child(facts(vec![
             (
-                "Shard positions that move",
-                format!(
-                    "{} in {} groups ({ratio:.2}x the fewest possible)",
-                    m.moved, m.groups_touched
+                "azctl-servers-moves",
+                t_args(
+                    "azctl-servers-moves-value",
+                    &[
+                        ("moved", Arg::from(count(u64::from(m.moved)))),
+                        ("groups", Arg::from(count(u64::from(m.groups_touched)))),
+                        ("ratio", Arg::from(decimal(&format!("{ratio:.2}")))),
+                    ],
                 ),
             ),
-            ("Bytes to copy", gb(p.bytes_to_move / 1_000_000_000)),
+            ("azctl-servers-bytes", gb(p.bytes_to_move / 1_000_000_000)),
+            ("azctl-servers-time", duration(p.seconds, p.link_bytes_per_sec)),
+            ("azctl-servers-survives-disk", yes(sv.survives_disk)),
+            ("azctl-servers-survives-server", yes(sv.survives_server)),
             (
-                "Time at the link's speed",
-                duration(p.seconds, p.link_bytes_per_sec),
-            ),
-            ("Survives a lost disk", yes(sv.survives_disk)),
-            ("Survives a lost server", yes(sv.survives_server)),
-            (
-                "Survives a lost datacenter",
+                "azctl-servers-survives-dc",
                 if sv.datacenters >= 3 {
                     yes(sv.survives_dc)
                 } else {
-                    "needs three datacenters".to_string()
+                    t("azctl-servers-three-dcs")
                 },
             ),
         ]));
     }
     if let Some(e) = &p.error {
-        body.add_child(badge(format!("cannot be placed: {e}"), Tone::Bad));
+        body.add_child(badge(
+            t_args("azctl-servers-cannot-place", &[("error", Arg::from(e))]),
+            Tone::Bad,
+        ));
     }
     for g in &p.gate {
         body.add_child(badge(
-            format!(
-                "disk {} (server {}) may not come in: {}",
-                g.disk, g.server, g.why
+            t_args(
+                "azctl-servers-gate",
+                &[
+                    ("disk", Arg::from(g.disk)),
+                    ("server", Arg::from(g.server)),
+                    ("why", Arg::from(&g.why)),
+                ],
             ),
             Tone::Bad,
         ));
@@ -905,14 +945,14 @@ fn pending_card(col: &mut Dom, p: &PlanDoc, app: &RefAny) {
     for w in &p.warnings {
         body.add_child(badge(w.clone(), Tone::Warn));
     }
-    body.add_child(primary(
-        "Confirm: sign and publish",
-        id::APPLY,
-        app,
-        Act::PlanMapApply,
-    ));
-    body.add_child(quiet("Confirm plans `map apply` first: the plan's steps and warnings show before anything is signed."));
-    col.add_child(card_with("Pending changes", head, body).with_id(ids::id(id::PENDING)));
+    body.add_child(form_row(vec![tip(
+        primary("azctl-servers-apply", id::APPLY, app, Act::PlanMapApply),
+        "azctl-servers-apply-tip",
+    )]));
+    col.add_child(
+        card_help("azctl-servers-pending", "azctl-servers-pending-tip", head, body)
+            .with_id(ids::id(id::PENDING)),
+    );
 }
 
 fn duration(secs: u64, rate: u64) -> String {
@@ -924,16 +964,24 @@ fn duration(secs: u64, rate: u64) -> String {
     } else {
         format!("{m} min")
     };
-    format!("{t} at {} MB/s", rate / 1_000_000)
+    format!("{t} ({} MB/s)", count(rate / 1_000_000))
 }
 
+/// How far the published epoch has spread over the nodes.
 fn progress_card(col: &mut Dom, p: &ProgressDoc, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let total = p.nodes.len().max(1);
     match p.epoch {
         Some(e) => {
             // the meter's label is only its accessible name: the words are shown above it
-            let label = format!("{} of {} nodes hold epoch {e}", p.current, p.nodes.len());
+            let label = t_args(
+                "azctl-servers-hold",
+                &[
+                    ("current", Arg::from(p.current)),
+                    ("total", Arg::from(p.nodes.len())),
+                    ("epoch", Arg::from(e)),
+                ],
+            );
             body.add_child(text(label.clone()));
             body.add_child(crate::ui::meter(
                 p.current as f64 / total as f64,
@@ -942,7 +990,7 @@ fn progress_card(col: &mut Dom, p: &ProgressDoc, app: &RefAny) {
                 &label,
             ));
         }
-        None => body.add_child(quiet("No map published yet.")),
+        None => body.add_child(quiet(tr("azctl-servers-no-published"))),
     }
     let rows = p
         .nodes
@@ -951,22 +999,25 @@ fn progress_card(col: &mut Dom, p: &ProgressDoc, app: &RefAny) {
             Row::texts(vec![
                 n.name.clone(),
                 n.epoch
-                    .map(|e| format!("epoch {e}"))
+                    .map(|e| t_args("azctl-servers-epoch", &[("epoch", Arg::from(e))]))
                     .unwrap_or_else(|| "-".into()),
             ])
         })
         .collect();
     body.add_child(table(
         "servers-progress-table",
-        &[("Node", 50.0), ("Holds", 50.0)],
+        &[("azctl-servers-col-node", 50.0), ("azctl-servers-col-holds", 50.0)],
         rows,
         app,
     ));
     body.add_child(quiet(match p.moves_left {
-        Some(n) => format!("{n} shard moves left."),
-        None => "The shard moves of a new epoch are reported by the nodes' placement-group engine once it runs.".to_string(),
+        Some(n) => t_args("azctl-servers-moves-left", &[("n", Arg::from(count(n)))]),
+        None => t("azctl-servers-moves-unknown"),
     }));
-    col.add_child(card_with("Rebalance", Vec::new(), body).with_id(ids::id(id::PROGRESS)));
+    col.add_child(
+        card_help("azctl-servers-rebalance", "azctl-servers-rebalance-tip", Vec::new(), body)
+            .with_id(ids::id(id::PROGRESS)),
+    );
 }
 
 /// Check rows as a table: the level, what was found and what it means, the fix. The Health page
@@ -990,12 +1041,14 @@ pub(crate) fn check_rows(body: &mut Dom, rows: &[CheckRow], table_id: &str, app:
         .collect();
     body.add_child(table(
         table_id,
-        &[("", 10.0), ("Found", 55.0), ("Fix", 35.0)],
+        &[("", 10.0), ("azctl-servers-col-found", 55.0), ("azctl-servers-col-fix", 35.0)],
         table_rows,
         app,
     ));
 }
 
+/// The Add-server wizard: the details, the costs, Register with the boot instructions, the
+/// report with its check and the disks' confirm into burn-in.
 fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let step = s.filters.servers_step.min(STEPS.len() - 1);
     let mut body = vcol("min-width: 0px;", Vec::new());
@@ -1005,150 +1058,88 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     match step {
         0 => {
             body.add_child(form_row(vec![
-                f("Name", Field::SrvName, "srv-name", "ams1-s2"),
-                f(
-                    "Datacenter (new or from the map)",
-                    Field::SrvDc,
-                    "srv-dc",
-                    "ams1",
-                ),
-                f("Metro", Field::SrvMetro, "srv-metro", "ams"),
+                f("azctl-servers-name", Field::SrvName, "srv-name", "ams1-s2"),
+                f("azctl-servers-dc", Field::SrvDc, "srv-dc", "ams1"),
+                f("azctl-servers-metro", Field::SrvMetro, "srv-metro", "ams"),
             ]));
             body.add_child(form_row(vec![
-                f(
-                    "Provider",
-                    Field::SrvProvider,
-                    "srv-provider",
-                    "rackrental",
-                ),
-                f(
-                    "Order / contract",
-                    Field::SrvProviderRef,
-                    "srv-provider-ref",
-                    "WS-123456",
-                ),
-                f("Uplink, Gbit/s", Field::SrvLinkGbit, "srv-link", "10"),
+                f("azctl-servers-provider", Field::SrvProvider, "srv-provider", "rackrental"),
+                f("azctl-servers-provider-ref", Field::SrvProviderRef, "srv-provider-ref", "WS-123456"),
+                f("azctl-servers-link", Field::SrvLinkGbit, "srv-link", "10"),
             ]));
             body.add_child(form_row(vec![
-                f(
-                    "Public IPs",
-                    Field::SrvPublicIp,
-                    "srv-public-ip",
-                    "198.51.100.4",
-                ),
-                f(
-                    "Private IPs",
-                    Field::SrvPrivateIp,
-                    "srv-private-ip",
-                    "10.0.0.4",
-                ),
-                f(
-                    "Boot (virtual-media or rescue)",
-                    Field::SrvBoot,
-                    "srv-boot",
-                    "virtual-media",
-                ),
+                f("azctl-servers-public-ip", Field::SrvPublicIp, "srv-public-ip", "198.51.100.4"),
+                f("azctl-servers-private-ip", Field::SrvPrivateIp, "srv-private-ip", "10.0.0.4"),
+                f("azctl-servers-boot", Field::SrvBoot, "srv-boot", "virtual-media"),
             ]));
             body.add_child(form_row(vec![
-                f(
-                    "IPMI / iDRAC address",
-                    Field::SrvIpmiAddr,
-                    "srv-ipmi-addr",
-                    "10.1.2.4",
-                ),
-                f("IPMI user", Field::SrvIpmiUser, "srv-ipmi-user", "root"),
-                f("Notes", Field::SrvNotes, "srv-notes", ""),
+                f("azctl-servers-ipmi-addr", Field::SrvIpmiAddr, "srv-ipmi-addr", "10.1.2.4"),
+                f("azctl-servers-ipmi-user", Field::SrvIpmiUser, "srv-ipmi-user", "root"),
+                f("azctl-servers-notes", Field::SrvNotes, "srv-notes", ""),
             ]));
-            body.add_child(quiet(
-                "The IPMI password never goes through AzCtl: store it in the secrets repo with \
-                 `azctl secrets set <env>/ipmi.<name>_password -` in a terminal.",
+            body.add_child(crate::ui::hrow(
+                "gap: 4px;",
+                vec![quiet(tr("azctl-servers-ipmi-note")), info("azctl-servers-ipmi-tip")],
             ));
         }
         1 => {
             body.add_child(form_row(vec![
-                f("Purchase price", Field::CostPrice, "cost-price", "2499.00"),
-                f("Currency", Field::CostCurrency, "cost-currency", "EUR"),
-                f("Purchase date", Field::CostDate, "cost-date", "2026-10-15"),
+                f("azctl-servers-price", Field::CostPrice, "cost-price", "2499.00"),
+                f("azctl-servers-currency", Field::CostCurrency, "cost-currency", "EUR"),
+                f("azctl-servers-date", Field::CostDate, "cost-date", "2026-10-15"),
             ]));
             body.add_child(form_row(vec![
-                f(
-                    "Invoice",
-                    Field::CostInvoice,
-                    "cost-invoice",
-                    "INV-2026-0042",
-                ),
-                f(
-                    "Supplier",
-                    Field::CostSupplier,
-                    "cost-supplier",
-                    "Rack Rental B.V.",
-                ),
-                f("Monthly rent", Field::CostRent, "cost-rent", "514.00"),
+                f("azctl-servers-invoice", Field::CostInvoice, "cost-invoice", "INV-2026-0042"),
+                f("azctl-servers-supplier", Field::CostSupplier, "cost-supplier", "Rack Rental B.V."),
+                f("azctl-servers-rent", Field::CostRent, "cost-rent", "514.00"),
             ]));
             body.add_child(form_row(vec![
-                f(
-                    "Contract terms",
-                    Field::CostTerms,
-                    "cost-terms",
-                    "monthly, 1 month notice",
-                ),
-                f(
-                    "Depreciation (straight-line, immediate, none)",
-                    Field::CostDepreciation,
-                    "cost-depreciation",
-                    "none",
-                ),
-                f("Useful life, months", Field::CostLife, "cost-life", "36"),
+                f("azctl-servers-terms", Field::CostTerms, "cost-terms", "monthly, 1 month notice"),
+                f("azctl-servers-depreciation", Field::CostDepreciation, "cost-depreciation", "none"),
+                f("azctl-servers-life", Field::CostLife, "cost-life", "36"),
             ]));
             body.add_child(form_row(vec![f(
-                "VAT (reverse-charge, domestic-19, domestic-7, none)",
+                "azctl-servers-vat",
                 Field::CostVat,
                 "cost-vat",
                 "reverse-charge",
             )]));
-            body.add_child(quiet("The costs go sealed into the assets table (the books and the write-off read them); nobody but this keychain opens them."));
+            body.add_child(crate::ui::hrow(
+                "gap: 4px;",
+                vec![quiet(tr("azctl-servers-costs-note")), info("azctl-servers-costs-tip")],
+            ));
         }
         2 => {
-            body.add_child(primary(
-                "Register the server",
-                id::REGISTER,
-                app,
-                Act::PlanServerAdd,
-            ));
-            body.add_child(quiet(
-                "Register plans `server add` first: its steps show before anything is created.",
-            ));
+            body.add_child(form_row(vec![tip(
+                primary("azctl-servers-register", id::REGISTER, app, Act::PlanServerAdd),
+                "azctl-servers-register-tip",
+            )]));
             if let Some(Body::Action(a)) = s.doc(ADDED_KEY).map(|d| &d.body) {
                 if let Some((sid, boot)) = added(&a.result) {
                     body.add_child(para(
-                        format!("Server {sid} is registered. Boot it:"),
+                        t_args("azctl-servers-registered", &[("server", Arg::from(sid))]),
                         look::FIELD_LABEL,
                     ));
-                    body.add_child(crate::view::copyable("the boot instructions", &boot, app));
+                    body.add_child(crate::view::copyable("azctl-servers-boot-instructions", &boot, app));
                 }
             }
         }
         _ => {
-            body.add_child(form_row(vec![f(
-                "Server id",
-                Field::SrvWatchId,
-                "srv-watch-id",
-                "4",
-            )]));
-            body.add_child(button(
-                "Look for its report",
-                id::WATCH,
-                app,
-                Act::ServerWatch(String::new()),
-            ));
+            body.add_child(form_row(vec![
+                f("azctl-servers-id", Field::SrvWatchId, "srv-watch-id", "4"),
+                tip(
+                    button("azctl-servers-watch", id::WATCH, app, Act::ServerWatch(String::new())),
+                    "azctl-servers-watch-tip",
+                ),
+            ]));
             match s.doc(SERVER_KEY).map(|d| &d.body) {
                 Some(Body::Servers(b)) => {
                     if let ServersBody::Server(d) = &**b {
                         if d.waiting {
                             body.add_child(badge(
-                                format!(
-                                    "waiting for {} ({}): boot it with the instructions of step 3",
-                                    d.name, d.server
+                                t_args(
+                                    "azctl-servers-waiting-for",
+                                    &[("name", Arg::from(&d.name)), ("server", Arg::from(d.server))],
                                 ),
                                 Tone::Warn,
                             ));
@@ -1159,38 +1150,48 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                                 .map(|i| i.disks.iter().filter(|x| x.role == "data").count())
                                 .unwrap_or(0);
                             body.add_child(badge(
-                                format!("{} reported: {n} disks found", d.name),
+                                t_args(
+                                    "azctl-servers-reported",
+                                    &[("name", Arg::from(&d.name)), ("n", Arg::from(n))],
+                                ),
                                 Tone::Ok,
                             ));
                             check_rows(&mut body, &d.check, id::CHECK, app);
-                            body.add_child(primary(
-                                "Confirm: put the admitted disks into burn-in",
-                                id::CONFIRM,
-                                app,
-                                Act::ServerConfirm(d.server.to_string()),
-                            ));
+                            body.add_child(form_row(vec![tip(
+                                primary(
+                                    "azctl-servers-confirm",
+                                    id::CONFIRM,
+                                    app,
+                                    Act::ServerConfirm(d.server.to_string()),
+                                ),
+                                "azctl-servers-confirm-tip",
+                            )]));
                         }
                     }
                 }
-                _ => body.add_child(quiet(
-                    "Name the server's id (step 3 shows it) and look for its report.",
-                )),
+                _ => body.add_child(quiet(tr("azctl-servers-id-note"))),
             }
             if let Some(Body::Servers(b)) = s.doc(CONFIRMED_KEY).map(|d| &d.body) {
                 if let ServersBody::Server(d) = &**b {
                     if let Some(c) = &d.confirmed {
                         body.add_child(badge(
-                            format!(
-                                "{} disks into burn-in, {} refused",
-                                c.added.len(),
-                                c.refused.len()
+                            t_args(
+                                "azctl-servers-confirmed",
+                                &[
+                                    ("added", Arg::from(c.added.len())),
+                                    ("refused", Arg::from(c.refused.len())),
+                                ],
                             ),
                             Tone::Ok,
                         ));
                         for r in &c.refused {
-                            body.add_child(quiet(format!(
-                                "refused {} ({}): {}",
-                                r.dev, r.model, r.why
+                            body.add_child(quiet(t_args(
+                                "azctl-servers-refused",
+                                &[
+                                    ("dev", Arg::from(&r.dev)),
+                                    ("model", Arg::from(&r.model)),
+                                    ("why", Arg::from(&r.why)),
+                                ],
                             )));
                         }
                     }
@@ -1198,7 +1199,10 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             }
         }
     }
-    col.add_child(card_with("Add a server", Vec::new(), body).with_id(ids::id(id::WIZARD)));
+    col.add_child(
+        card_help("azctl-servers-add", "azctl-servers-add-tip", Vec::new(), body)
+            .with_id(ids::id(id::WIZARD)),
+    );
 }
 
 fn life_tone(lifecycle: &str) -> Tone {
@@ -1213,15 +1217,22 @@ fn life_tone(lifecycle: &str) -> Tone {
 /// A burn-in in words: its share and phase while it runs, its result once it ended.
 fn burnin_text(b: &BurnInBody) -> String {
     match &b.result {
-        None => format!(
-            "{}.{} % ({}){}",
-            b.permille / 10,
-            b.permille % 10,
-            b.phase,
-            b.eta_secs
-                .map(|s| format!(", about {} h left", (s + 1800) / 3600))
-                .unwrap_or_default()
-        ),
+        None => {
+            let mut words = t_args(
+                "azctl-servers-burnin-phase",
+                &[
+                    ("percent", Arg::from(permille_text(b.permille))),
+                    ("phase", Arg::from(&b.phase)),
+                ],
+            );
+            if let Some(s) = b.eta_secs {
+                words.push_str(&t_args(
+                    "azctl-servers-burnin-left",
+                    &[("hours", Arg::from((s + 1800) / 3600))],
+                ));
+            }
+            words
+        }
         Some(r) if b.reason.is_empty() => r.clone(),
         Some(r) => format!("{r}: {}", b.reason),
     }
@@ -1243,7 +1254,8 @@ fn smart_text(m: &SmartBody) -> String {
         t.push_str(&format!(", {h} h"));
     }
     if m.passed == Some(false) {
-        t.push_str(", health failed");
+        t.push_str(", ");
+        t.push_str(&crate::l10n::t("azctl-servers-smart-failed"));
     }
     t
 }
@@ -1255,7 +1267,7 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
             cells: vec![
                 text(r.node.clone()),
                 text("-".to_string()),
-                badge("not trusted", Tone::Bad),
+                badge(tr("azctl-servers-not-trusted"), Tone::Bad),
                 quiet(why.clone()),
                 text(String::new()),
                 text(String::new()),
@@ -1274,7 +1286,7 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
     let stem = format!("disk-{}-{}", r.node, r.label);
     let next = match r.lifecycle.as_str() {
         "burn-in" => button(
-            "Stop",
+            "azctl-servers-stop",
             &format!("{stem}-stop"),
             app,
             Act::PlanDiskBurninAbort {
@@ -1283,7 +1295,7 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
             },
         ),
         "untested" | "burn-in-failed" | "ready" if !in_use => button(
-            "Burn in",
+            "azctl-servers-burn-in",
             &format!("{stem}-burnin"),
             app,
             Act::PlanDiskBurnin {
@@ -1296,17 +1308,20 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
     let mut health = vec![text(
         r.level
             .clone()
-            .unwrap_or_else(|| "not read yet".to_string()),
+            .unwrap_or_else(|| t("azctl-servers-not-read")),
     )];
     if !r.reasons.is_empty() {
         health.push(quiet(r.reasons.join("; ")));
     }
     if r.hot {
-        health.push(badge("hotter than 55 C", Tone::Warn));
+        health.push(badge(tr("azctl-servers-hot"), Tone::Warn));
     }
     if let (Some(b), Some("draining" | "drained" | "out")) = (r.live_bytes, r.map_state.as_deref())
     {
-        health.push(quiet(format!("{} GB left to move", b / 1_000_000_000)));
+        health.push(quiet(t_args(
+            "azctl-servers-left-to-move",
+            &[("gb", Arg::from(count(b / 1_000_000_000)))],
+        )));
     }
     let mut smart = vec![text(
         r.smart
@@ -1315,11 +1330,11 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
             .unwrap_or_else(|| "-".into()),
     )];
     if let Some(t) = r.smart.as_ref().and_then(|m| m.last_self_test.clone()) {
-        smart.push(quiet(format!("last self-test: {t}")));
+        smart.push(quiet(t_args("azctl-servers-self-test", &[("when", Arg::from(t))])));
     }
     let mut state = vec![badge(r.lifecycle.clone(), life_tone(&r.lifecycle))];
     if r.stale {
-        state.push(badge("stale", Tone::Warn));
+        state.push(badge(tr("azctl-servers-stale"), Tone::Warn));
     }
     if let Some(p) = &r.safe_to_remove {
         state.push(quiet(p.clone()));
@@ -1332,7 +1347,7 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
                 vec![
                     text(format!("{} {}", r.node, r.label)),
                     quiet(if r.slot.is_empty() {
-                        "bay unknown".to_string()
+                        t("azctl-servers-bay-unknown")
                     } else {
                         r.slot.clone()
                     }),
@@ -1350,12 +1365,17 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
     }
 }
 
+/// The disks' life on every node: burn-in, SMART, health, what to pull; Burn in with the
+/// serial typed, Replace.
 fn life_card(col: &mut Dom, s: &AzCtl, d: &LifeDoc, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     let head = vec![if d.safe_to_remove.is_empty() {
-        badge("nothing to pull", Tone::Muted)
+        badge(tr("azctl-servers-nothing-to-pull"), Tone::Muted)
     } else {
-        badge(format!("{} to pull", d.safe_to_remove.len()), Tone::Bad)
+        badge(
+            t_args("azctl-servers-to-pull", &[("n", Arg::from(d.safe_to_remove.len()))]),
+            Tone::Bad,
+        )
     }];
     let mut pull = vcol("min-width: 0px;", Vec::new());
     for line in &d.safe_to_remove {
@@ -1366,33 +1386,47 @@ fn life_card(col: &mut Dom, s: &AzCtl, d: &LifeDoc, app: &RefAny) {
     body.add_child(table(
         id::LIFE_TABLE,
         &[
-            ("Disk", 16.0),
-            ("Serial", 13.0),
-            ("State", 15.0),
-            ("Burn-in", 15.0),
-            ("SMART", 17.0),
-            ("Health", 14.0),
-            ("Next", 10.0),
+            ("azctl-servers-col-disk", 16.0),
+            ("azctl-servers-col-serial", 13.0),
+            ("azctl-servers-col-state", 15.0),
+            ("azctl-servers-col-burnin", 15.0),
+            ("azctl-servers-col-smart", 17.0),
+            ("azctl-servers-col-health", 14.0),
+            ("azctl-servers-col-next", 10.0),
         ],
         rows,
         app,
     ));
-    body.add_child(form_row(vec![field(
-        "Type the serial of the disk to burn in (its free space is overwritten)",
-        Field::BurninConfirm,
-        s,
-        app,
-        id::BURNIN_CONFIRM,
-        "ZL2ABC14",
-        300.0,
-    )]));
-    body.add_child(quiet(
-        "Type the disk's serial, then press its Burn in: the plan shows first, and nothing is \
-         written before its Confirm. A burn-in takes 3 to 4 days; a passed disk can come in with \
-         the next map plan.",
-    ));
+    body.add_child(form_row(vec![
+        field(
+            "azctl-servers-burnin-serial",
+            Field::BurninConfirm,
+            s,
+            app,
+            id::BURNIN_CONFIRM,
+            "ZL2ABC14",
+            220.0,
+        ),
+        info("azctl-servers-burnin-serial-tip"),
+    ]));
+    body.add_child(form_row(vec![
+        field(
+            "azctl-servers-replace-serial",
+            Field::DiskSerial,
+            s,
+            app,
+            "servers-replace-serial",
+            "ZL2ABC05",
+            220.0,
+        ),
+        tip(
+            button("azctl-servers-replace", id::REPLACE, app, Act::PlanDiskReplace),
+            "azctl-servers-replace-tip",
+        ),
+    ]));
     col.add_child(
-        card_with("Disks: burn-in, health, drains", head, body).with_id(ids::id(id::LIFE)),
+        card_help("azctl-servers-life", "azctl-servers-life-tip", head, body)
+            .with_id(ids::id(id::LIFE)),
     );
 }
 
@@ -1407,34 +1441,42 @@ fn life_doc(s: &AzCtl) -> Option<&LifeDoc> {
     }
 }
 
-/// The Servers & disks page.
+/// The Servers & disks page: its sub-page Map (the tree, the pending changes, the rebalance),
+/// Disks (the disks' life) or Add a server (the wizard).
 pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    match slot(s, MAP_KEY, "the cluster map", &mut col).map(|d| &d.body) {
-        Some(Body::Servers(b)) => {
-            if let ServersBody::Map(d) = &**b {
-                tree_card(&mut col, s, d, life_doc(s), app);
+    match s.filters.section(Page::Servers) {
+        1 => {
+            if let Some(Body::Servers(b)) = slot(s, LIFE_KEY, "azctl-servers-life-slot", &mut col).map(|d| &d.body) {
+                if let ServersBody::Life(d) = &**b {
+                    life_card(&mut col, s, d, app);
+                }
+            } else {
+                col.add_child(pending(s, LIFE_KEY, "azctl-servers-life-slot"));
             }
         }
-        _ => col.add_child(pending(s, MAP_KEY, "the cluster map")),
-    }
-    if let Some(Body::Servers(b)) = slot(s, LIFE_KEY, "the disks' life", &mut col).map(|d| &d.body)
-    {
-        if let ServersBody::Life(d) = &**b {
-            life_card(&mut col, s, d, app);
+        2 => wizard_card(&mut col, s, app),
+        _ => {
+            match slot(s, MAP_KEY, "azctl-servers-map-slot", &mut col).map(|d| &d.body) {
+                Some(Body::Servers(b)) => {
+                    if let ServersBody::Map(d) = &**b {
+                        tree_card(&mut col, s, d, life_doc(s), app);
+                    }
+                }
+                _ => col.add_child(pending(s, MAP_KEY, "azctl-servers-map-slot")),
+            }
+            if let Some(Body::Servers(b)) = slot(s, PLAN_KEY, "azctl-servers-plan-slot", &mut col).map(|d| &d.body) {
+                if let ServersBody::Plan(p) = &**b {
+                    pending_card(&mut col, p, app);
+                }
+            }
+            if let Some(Body::Servers(b)) = slot(s, PROGRESS_KEY, "azctl-servers-progress-slot", &mut col).map(|d| &d.body) {
+                if let ServersBody::Progress(p) = &**b {
+                    progress_card(&mut col, p, app);
+                }
+            }
         }
     }
-    if let Some(Body::Servers(b)) = slot(s, PLAN_KEY, "the plan", &mut col).map(|d| &d.body) {
-        if let ServersBody::Plan(p) = &**b {
-            pending_card(&mut col, p, app);
-        }
-    }
-    if let Some(Body::Servers(b)) = slot(s, PROGRESS_KEY, "the spread", &mut col).map(|d| &d.body) {
-        if let ServersBody::Progress(p) = &**b {
-            progress_card(&mut col, p, app);
-        }
-    }
-    wizard_card(&mut col, s, app);
     col
 }
 

@@ -141,6 +141,7 @@ impl Page {
     #[must_use]
     pub fn sections(self) -> &'static [Section] {
         match self {
+            Page::Servers => &SERVERS_SECTIONS,
             Page::Customers => &CUSTOMER_SECTIONS,
             Page::Finance => &FINANCE_SECTIONS,
             Page::Prices => &PRICES_SECTIONS,
@@ -310,6 +311,13 @@ const fn section(name: &'static str, title: &'static str) -> Section {
     Section { name, title }
 }
 
+/// The Servers & disks page's sub-pages (`Filters::servers_tab`).
+pub const SERVERS_SECTIONS: [Section; 3] = [
+    section("map", "azctl-servers-section-map"),
+    section("disks", "azctl-servers-section-disks"),
+    section("add", "azctl-servers-section-add"),
+];
+
 /// The Customers page's sub-pages (`Filters::customers_tab` indexes them).
 pub const CUSTOMER_SECTIONS: [Section; 8] = [
     section("reports", "azctl-customers-reports"),
@@ -378,6 +386,8 @@ pub struct Filters {
     pub prices_tab: usize,
     /// `prices compute`'s flags (the Compute tab's Compute).
     pub prices_compute: Vec<String>,
+    /// An index into [`SERVERS_SECTIONS`].
+    pub servers_tab: usize,
     /// An index into [`crate::servers::STEPS`]: the Add-server wizard's step.
     pub servers_step: usize,
     /// The server whose report and check the wizard shows (`server status <id>`); "" for none.
@@ -412,6 +422,7 @@ impl Default for Filters {
             finance_code: String::new(),
             prices_tab: 0,
             prices_compute: Vec::new(),
+            servers_tab: 0,
             servers_step: 0,
             servers_server: String::new(),
             health_check: false,
@@ -426,6 +437,7 @@ impl Filters {
     pub fn section(&self, page: Page) -> usize {
         let n = page.sections().len();
         let i = match page {
+            Page::Servers => self.servers_tab,
             Page::Customers => self.customers_tab,
             Page::Finance => self.finance_tab,
             Page::Prices => self.prices_tab,
@@ -442,6 +454,7 @@ impl Filters {
         }
         let i = index.min(n - 1);
         match page {
+            Page::Servers => self.servers_tab = i,
             Page::Customers => self.customers_tab = i,
             Page::Finance => self.finance_tab = i,
             Page::Prices => self.prices_tab = i,

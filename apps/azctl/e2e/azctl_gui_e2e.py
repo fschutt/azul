@@ -565,12 +565,16 @@ def servers(app, fake_log, out):
     check (green, amber and red rows with their fixes), and Confirm puts the disks into burn-in."""
     page(app, "servers", "LOADED map-show", "FINDINGS map-plan", "LOADED map-progress",
          "LOADED disk-life")
+    # the Map sub-page: the tree, the pending changes, the rebalance
     must_show(app, "Servers & disks", "Datacenter ams1", "ams1-s2 (4)", "Pending changes",
-              "may not come in", "Rebalance", "2 of 3 nodes hold epoch 3", "Add a server",
-              "burn-in 17.5 %", "Disks: burn-in, health, drains",
+              "may not come in", "Rebalance", "2 of 3 nodes hold epoch 3", "burn-in 17.5 %")
+    app.screenshot(os.path.join(out, "16g-servers.png"))
+    # the Disks sub-page: the disks' life
+    app.click_within(P + "servers-tab", "Disks")
+    must_show(app, "Burn-in, health, drains",
               "ams1-s1: safe to remove: Slot 07, serial ZL2ABC07", "17.5 % (write)",
               "SMART 197 (pending sectors) grew by 2 within a week", "not trusted")
-    app.screenshot(os.path.join(out, "16g-servers.png"))
+    app.screenshot(os.path.join(out, "16g1-servers-disks.png"))
     # a burn-in overwrites a disk: without its serial typed it is not even planned
     burn = P + "disk-ams1-s2-azlin-data2-burnin"
     app.click(selector=burn)
@@ -591,6 +595,8 @@ def servers(app, fake_log, out):
         raise Failure("Confirm did not run `disk burnin ... --confirm ZL2ABC14 --yes`: %s"
                       % calls(fake_log)[-2:])
     app.screenshot(os.path.join(out, "16g2-servers-burnin.png"))
+    # back on Map: Apply plans, Cancel signs nothing, Confirm runs it; Drain declined
+    app.click_within(P + "servers-tab", "Map")
     window = next_plan_window(app, "map apply", lambda: app.click(selector=P + "servers-apply"))
     app.click_exact("Cancel", window=window)
     app.frame(3)
@@ -606,7 +612,9 @@ def servers(app, fake_log, out):
     app.frame(3)
     if called(fake_log, "server", "drain", "1", "--yes"):
         raise Failure("Cancel drained server 1")
-    # the wizard: details, costs, register
+    # the wizard (the Add a server sub-page): details, costs, register
+    app.click_within(P + "servers-tab", "Add a server")
+    must_show(app, "Add a server")
     replace_text(app, "srv-name", "ams1-s2")
     replace_text(app, "srv-dc", "ams1")
     replace_text(app, "srv-public-ip", "198.51.100.4")
