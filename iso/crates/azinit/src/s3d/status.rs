@@ -1560,6 +1560,39 @@ mod tests {
         assert_eq!(token_until(None), None);
     }
 
+    /// `node_events` is in Turso and its rollups are kept a year: an event reaches it scrubbed the
+    /// same way init scrubs a log line. A client's public address becomes a tag, the object key
+    /// after a drive bucket a placeholder, and nothing is cut in the middle of an address.
+    #[test]
+    fn an_event_reaches_node_events_with_client_addresses_and_object_keys_scrubbed() {
+        let mut q = EventQueue::default();
+        q.push(ev(
+            "conn_limit",
+            "S3 connection from 93.184.216.34 refused: 4097 open on the node",
+        ));
+        q.push(ev(
+            "cold_export",
+            "cold export: d-7f3a9c/holiday/passport-scan.jpg v3: chunk 0a1b has 3 of the 4 pieces",
+        ));
+        q.push(ev(
+            "upgrade",
+            &format!("{} 2a01:4f8:c17:1234::1", "x".repeat(480)),
+        ));
+        let b = q.batch(10);
+        assert_eq!(b.len(), 3);
+        assert!(!b[0].message.contains("93.184.216.34"), "{}", b[0].message);
+        assert!(b[0].message.contains("ip:"), "{}", b[0].message);
+        assert!(!b[1].message.contains("passport-scan"), "{}", b[1].message);
+        assert!(b[1].message.contains("<key>"), "{}", b[1].message);
+        assert!(!b[2].message.contains("2a01:4f8"), "{}", b[2].message);
+        // loopback and documentation addresses stay readable
+        q.sent(3);
+        q.push(ev("x", "peer 127.0.0.1:9000 and 203.0.113.9 timed out"));
+        assert!(q.batch(10)[0]
+            .message
+            .contains("127.0.0.1:9000 and 203.0.113.9"));
+    }
+
     #[test]
     fn events_wait_for_turso_folded_and_bounded_and_say_what_they_dropped() {
         // Events wait in the queue until Turso takes them; nothing is lost when it does not

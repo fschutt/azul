@@ -220,6 +220,25 @@ pub fn writes() -> &'static Arc<tokio::sync::Semaphore> {
 mod tests {
     use super::*;
 
+    /// The warning goes to `node_events` in Turso, which keeps no client address: a count of
+    /// refusals is the operational signal, and it needs no address.
+    #[test]
+    fn the_connection_limit_warning_counts_refusals_and_names_no_address() {
+        crate::util::logging::init("", log::LevelFilter::Info, false);
+        refused_connection("93.184.216.34".parse().unwrap());
+        let ev: Vec<_> = crate::util::logging::take_events()
+            .into_iter()
+            .filter(|e| e.kind == "conn_limit")
+            .collect();
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert!(!ev[0].message.contains("93.184"), "{}", ev[0].message);
+        assert!(
+            ev[0].message.contains("1 S3 connection(s) refused"),
+            "{}",
+            ev[0].message
+        );
+    }
+
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
     }
