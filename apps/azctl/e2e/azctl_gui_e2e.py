@@ -1062,6 +1062,12 @@ def fake_body(args, logs, out):
         alerts(app, fake_log, out)
         servers(app, fake_log, out)
         health(app, fake_log, out)
+        # the Help page: Markdown rendered, its three parts
+        page(app, "help")
+        must_show(app, "Using AzCtl", "plan, confirm, run")
+        app.click_within(P + "help-tab", "Runbooks")
+        must_show(app, "A disk dies, or shows trouble")
+        app.screenshot(os.path.join(out, "16l-help.png"))
         page(app, "overview")
         app.must("set_mode", mode="dark")
         app.must("wait_settled")

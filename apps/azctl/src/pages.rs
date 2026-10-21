@@ -40,11 +40,13 @@ pub enum Page {
     /// function with its charts, apply (signed), changes for existing customers.
     Prices,
     Settings,
+    /// How to use AzCtl, the runbooks, what can happen: Markdown, read-only.
+    Help,
 }
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 17] = [
+    pub const ALL: [Page; 18] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
@@ -62,6 +64,7 @@ impl Page {
         Page::Finance,
         Page::Prices,
         Page::Settings,
+        Page::Help,
     ];
 
     /// The name `--screen` takes and the scripts read (`AZCTL_PAGE <name>`).
@@ -85,6 +88,7 @@ impl Page {
             Page::Finance => "finance",
             Page::Prices => "prices",
             Page::Settings => "settings",
+            Page::Help => "help",
         }
     }
 
@@ -110,6 +114,7 @@ impl Page {
             Page::Finance => "azctl-page-finance",
             Page::Prices => "azctl-page-prices",
             Page::Settings => "azctl-page-settings",
+            Page::Help => "azctl-page-help",
         }
     }
 
@@ -134,6 +139,7 @@ impl Page {
             Page::Finance => "account_balance",
             Page::Prices => "sell",
             Page::Settings => "settings",
+            Page::Help => "help",
         }
     }
 
@@ -145,6 +151,7 @@ impl Page {
             Page::Logs => &LOGS_SECTIONS,
             Page::Servers => &SERVERS_SECTIONS,
             Page::Keys => &KEYS_SECTIONS,
+            Page::Help => &HELP_SECTIONS,
             Page::Network => &NETWORK_SECTIONS,
             Page::Settings => &SETTINGS_SECTIONS,
             Page::Customers => &CUSTOMER_SECTIONS,
@@ -257,6 +264,7 @@ impl Page {
                 Fetch::new("dev-status", &["dev", "status"]),
                 Fetch::new("node-config", &["node-config"]),
             ],
+            Page::Help => Vec::new(),
         }
     }
 }
@@ -338,6 +346,13 @@ pub const SERVERS_SECTIONS: [Section; 3] = [
     section("add", "azctl-servers-section-add"),
 ];
 
+/// The Help page's parts (`Filters::help_tab`).
+pub const HELP_SECTIONS: [Section; 3] = [
+    section("using", "azctl-help-section-using"),
+    section("runbooks", "azctl-help-section-runbooks"),
+    section("happen", "azctl-help-section-happen"),
+];
+
 /// The Network page's sub-pages (`Filters::network_tab`).
 pub const NETWORK_SECTIONS: [Section; 5] = [
     section("checks", "azctl-network-section-checks"),
@@ -413,6 +428,8 @@ pub struct Filters {
     pub network_tab: usize,
     /// An index into [`SETTINGS_SECTIONS`].
     pub settings_tab: usize,
+    /// An index into [`HELP_SECTIONS`].
+    pub help_tab: usize,
     /// Every report, not only the open ones.
     pub reports_all: bool,
     /// An index into [`CUSTOMER_SECTIONS`].
@@ -468,6 +485,7 @@ impl Default for Filters {
             keys_tab: 0,
             network_tab: 0,
             settings_tab: 0,
+            help_tab: 0,
             reports_all: false,
             customers_tab: 0,
             incident_days: 7,
@@ -502,6 +520,7 @@ impl Filters {
             Page::Keys => self.keys_tab,
             Page::Network => self.network_tab,
             Page::Settings => self.settings_tab,
+            Page::Help => self.help_tab,
             Page::Logs => self.logs_tab,
             Page::Servers => self.servers_tab,
             Page::Customers => self.customers_tab,
@@ -524,6 +543,7 @@ impl Filters {
             Page::Keys => self.keys_tab = i,
             Page::Network => self.network_tab = i,
             Page::Settings => self.settings_tab = i,
+            Page::Help => self.help_tab = i,
             Page::Logs => self.logs_tab = i,
             Page::Servers => self.servers_tab = i,
             Page::Customers => self.customers_tab = i,

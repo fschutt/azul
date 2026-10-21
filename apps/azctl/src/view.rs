@@ -75,7 +75,10 @@ fn head(s: &AzCtl, app: &RefAny) -> Dom {
     if let Some(section) = s.page.sections().get(s.filters.section(s.page)) {
         children.push(para(tr(section.title), look::PAGE_SUBTITLE));
     }
-    children.push(quiet(fetched_words(s, key.as_deref())).with_id(ids::id(ids::FETCHED)));
+    // a page of its own words (Help) fetches nothing and says so with nothing
+    if s.page != Page::Help {
+        children.push(quiet(fetched_words(s, key.as_deref())).with_id(ids::id(ids::FETCHED)));
+    }
     children.push(ui::spacer());
     if s.is_live() {
         children.push(badge(tr("azctl-sidebar-live"), Tone::Bad).with_css("margin-right: 8px;"));
@@ -149,6 +152,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Finance => crate::finance::view(s, app),
         Page::Prices => crate::prices::view(s, app),
         Page::Settings => settings(s, app),
+        Page::Help => crate::help::view(s, app),
     };
     pane.add_child(body);
     pane

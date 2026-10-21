@@ -1859,3 +1859,8 @@ azctl-alerts-webhook = Zweiter Webhook (dieser Rechner)
 azctl-alerts-ping = healthchecks.io-Ping (dieser Rechner)
 azctl-alerts-test = Testalarm senden
 azctl-alerts-test-tip = Führt `alerts test` sofort aus: der Wächter sendet beim nächsten Lauf einen Test über jeden Kanal.
+
+## Hilfe
+azctl-help-section-using = AzCtl benutzen
+azctl-help-section-runbooks = Runbooks
+azctl-help-section-happen = Was passieren kann

@@ -77,6 +77,7 @@ pub mod args;
 pub mod cover;
 pub mod finance;
 pub mod health;
+pub mod help;
 pub mod prices;
 pub mod format;
 pub mod forms;
@@ -130,7 +131,7 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 17] = [
+pub const SCREENS: [&str; 18] = [
     "overview",
     "connections",
     "capacity",
@@ -148,6 +149,7 @@ pub const SCREENS: [&str; 17] = [
     "finance",
     "prices",
     "settings",
+    "help",
 ];
 
 /// What azul-appkit's switches know about AzCtl.

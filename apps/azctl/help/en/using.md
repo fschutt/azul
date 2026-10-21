@@ -1,0 +1,49 @@
+# Using AzCtl
+
+AzCtl is the operator console of Azlin. Every page runs `azctl` for you and shows what it
+answers; AzCtl itself never talks to a server or a database.
+
+## The rule: plan, confirm, run
+
+Anything that costs money, deletes something or changes the fleet is **planned first**: the
+button shows the plan in a window with its steps. Nothing happens until you press **Confirm**;
+**Cancel** or Escape runs nothing. The Confirm button is red when the action costs money,
+cannot be undone or runs against the live environment.
+
+A plain button (Check, Run, Show, Refresh) only reads, or runs something that changes nothing
+of its own.
+
+## The sidebar
+
+The pages, in order of a day's work: Overview, Connections, Capacity & orders, Logs, Disks,
+Servers & disks, Health, Network, Self-test, Keys & secrets, Customers, Releases, Alerts,
+Local environment, Finance, Prices, Settings, Help. A page with sub-pages shows them under its
+row while it is open. The keys Mod+1 to Mod+0 open the first ten pages, F5 refreshes, Mod+,
+opens the settings, F1 the shortcuts.
+
+A count on a row means something waits there: open pages on Overview, open alerts on Alerts,
+open reports or overdue requests on Customers. A red **!** means the page's data could not be
+fetched; the page says why.
+
+## The environment
+
+The sidebar's head names the environment every command runs against: **dev** is the local
+test environment on this computer, **trial** and **live** are Turso and real servers. The
+Settings page changes it. On live, the window says **LIVE** in red wherever an action can
+reach the fleet.
+
+## The local environment
+
+The light in the sidebar shows the local test environment on this computer: Start brings it up
+as processes, Stop ends it. The Local environment page has its processes and logs, its access
+keys and test drives, and the switch that points every Azlin app on this computer at it.
+
+## The (i) icons
+
+An (i) beside a title or a control explains it on hover: what the card shows, what a button
+runs, what a number means. The explanations that used to be on the pages live there now.
+
+## When azctl is missing
+
+The page says so and offers the Settings page, where you type the path of the azctl binary.
+AzCtl otherwise looks next to itself, on PATH and in the repository's build.

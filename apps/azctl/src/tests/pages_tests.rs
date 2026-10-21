@@ -34,7 +34,7 @@ fn every_page_has_a_name_a_title_an_icon_and_a_place() {
     }
     assert_eq!(Page::named("SelfTest"), Some(Page::SelfTest), "any case");
     assert_eq!(Page::named("nope"), None);
-    assert_eq!(Page::at(99), Page::Settings, "past the end: the last");
+    assert_eq!(Page::at(99), Page::Help, "past the end: the last");
     assert_eq!(Page::default(), Page::Overview);
 }
 

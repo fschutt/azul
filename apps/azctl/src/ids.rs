@@ -298,6 +298,8 @@ pub const AZCTL_PATH: &str = "binary-path";
 pub const ENV: &str = "env";
 pub const CONFIG: &str = "config";
 pub const DEV_STATUS: &str = "dev-status";
+/// The Help page's document.
+pub const HELP: &str = "help";
 /// The Language choice on the Settings page.
 pub const LANGUAGE: &str = "language";
 pub const KIT_SETTINGS: &str = "kit-settings";
