@@ -223,9 +223,14 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
             "delete from drive_tokens where revoked_at is not null and revoked_at < ?",
             args![now - kept::REVOKED_FAMILIES_SECS],
         ),
+        // a family of a drive paid or in its read-only grace does not run out idle
         Stmt::new(
-            "delete from drive_tokens where revoked_at is null and last_used_at < ?",
-            args![now - kept::IDLE_FAMILIES_SECS],
+            "delete from drive_tokens where revoked_at is null and last_used_at < ? and not exists (select 1 from drives d where d.id = drive_tokens.drive and d.period_until >= ?)",
+            args![
+                now - kept::IDLE_FAMILIES_SECS,
+                now - crate::drives::READ_ONLY_GRACE_SECS
+                    - (kept::IDLE_FAMILIES_SECS - crate::drives::FAMILY_IDLE_SECS)
+            ],
         ),
         Stmt::new(
             "delete from access_keys where expires_at < ?",

@@ -249,6 +249,7 @@ pub async fn provision<H: HttpPost>(
             created_at: at,
             last_used_at: Some(at),
             revoked_at: None,
+            current_used: false,
         };
         stmts.push(rowsig::family_insert(&master, &owner));
         // each pick-up its own family later (CASHBAN17): only the ticket's hash, MAC'd

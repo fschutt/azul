@@ -46,6 +46,8 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("restore_requests", "sig", "text"),
     // AZLINSEC17 F25: the token server's own rows carry a token master's MAC (rowsig::row_mac)
     ("drive_tokens", "mac", "text"),
+    // a family's current token not presented yet: the token before it may refresh again
+    ("drive_tokens", "current_used", "integer not null default 1"),
     ("drives", "recovery_mac", "text"),
     // AZLINSEC17 F24: period tokens need the issue key of the sealed signup
     ("checkouts", "issue_key_hash", "text"),
