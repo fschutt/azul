@@ -268,6 +268,45 @@ pub fn release_sources(
     out
 }
 
+/// Where a release file can come from: the control database's `release_blobs`, or an HTTP
+/// [`Source`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// The control database (`azlin_proto::release::read_blob`).
+    Control,
+    /// A URL, perhaps pinned to an address.
+    Http(Source),
+}
+
+/// The origins of a release file, in the order they are tried: [`release_sources`] as HTTP.
+pub fn release_origins(
+    url: &str,
+    block_host: Option<&str>,
+    node_ips: &[IpAddr],
+    mirror: Option<&str>,
+) -> Vec<Origin> {
+    release_sources(url, block_host, node_ips, mirror)
+        .into_iter()
+        .map(Origin::Http)
+        .collect()
+}
+
+/// The bytes of the first of `origins` that `get` serves, or every error in order.
+pub async fn first_that_serves<F, Fut>(origins: Vec<Origin>, mut get: F) -> Result<(Vec<u8>, Origin), String>
+where
+    F: FnMut(Origin) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
+{
+    let mut errors = Vec::new();
+    for o in origins {
+        match get(o.clone()).await {
+            Ok(bytes) => return Ok((bytes, o)),
+            Err(e) => errors.push(e),
+        }
+    }
+    Err(errors.join("; "))
+}
+
 /// A release file from the first of [`release_sources`] that serves it.
 async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
     let (block_host, ips, mirror) = {
@@ -729,6 +768,43 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The control database is asked first; when it cannot answer (down, or no rows for the
+    /// version) the URL, the block's nodes and the mirror still serve, so a control-plane outage
+    /// is not also an outage of fixes.
+    #[tokio::test]
+    async fn a_release_file_comes_from_the_control_database_first_and_falls_back_to_the_peers() {
+        let origins = release_origins(
+            URL,
+            Some("b1.s3.example"),
+            &[ip("203.0.113.10")],
+            None,
+        );
+        assert_eq!(origins.first(), Some(&Origin::Control), "{origins:?}");
+        assert_eq!(origins.len(), 3, "the control database, the URL, one node: {origins:?}");
+        // the control plane serves
+        let (bytes, from) = first_that_serves(origins.clone(), |o| async move {
+            match o {
+                Origin::Control => Ok(b"from turso".to_vec()),
+                Origin::Http(_) => Err("not asked".to_string()),
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!((bytes.as_slice(), from), (&b"from turso"[..], Origin::Control));
+        // it does not: the URL is down too, the block's node serves
+        let (bytes, from) = first_that_serves(origins, |o| async move {
+            match o {
+                Origin::Control => Err("control plane unreachable".to_string()),
+                Origin::Http(Source { pin: None, .. }) => Err("503".to_string()),
+                Origin::Http(Source { pin: Some(_), .. }) => Ok(b"from a peer".to_vec()),
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(bytes, b"from a peer");
+        assert!(matches!(from, Origin::Http(Source { pin: Some(_), .. })));
     }
 
     #[test]

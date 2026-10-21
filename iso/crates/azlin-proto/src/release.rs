@@ -270,6 +270,32 @@ pub fn handover_allowed(
     })
 }
 
+/// A release file stored in the control database is split into rows of this size
+/// (`release_blobs`): Hrana is JSON, so a blob travels as base64, and one row per message keeps
+/// each answer small.
+pub const BLOB_CHUNK: usize = 1 << 20;
+/// How many chunks one query reads.
+pub const BLOB_ROWS_PER_READ: usize = 8;
+/// The `target` a release's `SHA256SUMS` is stored under, beside its kernels.
+pub const SUMS_TARGET: &str = "SHA256SUMS";
+
+/// The statements that store `bytes` as release `version`'s file for `target`.
+pub fn blob_stmts(version: &str, target: &str, bytes: &[u8]) -> Vec<crate::hrana::Stmt> {
+    let _ = (version, target, bytes);
+    Vec::new()
+}
+
+/// Release `version`'s file for `target` from the control database, at most `cap` bytes.
+pub async fn read_blob<H: crate::hrana::HttpPost>(
+    c: &crate::hrana::Client<H>,
+    version: &str,
+    target: &str,
+    cap: usize,
+) -> Result<Vec<u8>, String> {
+    let _ = (c, version, target, cap);
+    Err("not stored in the control database".into())
+}
+
 /// `manifest.json` next to the artifacts: what `ctl test release` and the nodes (M7) read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -375,6 +401,119 @@ mod tests {
         assert!(!is_downgrade("v1", "0.1.0"));
         assert!(!is_downgrade("v-chaos-1", "v2"), "a label is not ordered");
         assert!(!is_downgrade("v1", "v-mixed-7"));
+    }
+
+    /// A control database holding only `release_blobs`, answering the statements the blob
+    /// helpers send.
+    #[derive(Default, Clone)]
+    struct Blobs {
+        rows: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<(String, String, i64), Vec<u8>>>>,
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    impl crate::hrana::HttpPost for Blobs {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _bearer: Option<&'a str>,
+            body: Vec<u8>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>,
+        > {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let text = |a: &serde_json::Value| a["value"].as_str().unwrap_or("").to_string();
+            let int = |a: &serde_json::Value| text(a).parse::<i64>().unwrap_or(-1);
+            let mut results = Vec::new();
+            for r in v["requests"].as_array().unwrap() {
+                if r["type"] != "execute" {
+                    results.push(serde_json::json!({"type": "ok", "response": {"type": "close"}}));
+                    continue;
+                }
+                let sql = r["stmt"]["sql"].as_str().unwrap_or("");
+                let a = r["stmt"]["args"].as_array().cloned().unwrap_or_default();
+                let mut rows = self.rows.lock().unwrap();
+                let mut out = Vec::new();
+                if sql.starts_with("delete from release_blobs") {
+                    rows.retain(|(v, t, _), _| !(*v == text(&a[0]) && *t == text(&a[1])));
+                } else if sql.starts_with("insert into release_blobs") {
+                    let bytes = crate::b64_decode(a[3]["base64"].as_str().unwrap()).unwrap();
+                    rows.insert((text(&a[0]), text(&a[1]), int(&a[2])), bytes);
+                } else if sql.starts_with("select seq, bytes from release_blobs") {
+                    let (v, t, from) = (text(&a[0]), text(&a[1]), int(&a[2]));
+                    for ((rv, rt, seq), b) in rows.iter() {
+                        if *rv == v && *rt == t && *seq >= from && out.len() < BLOB_ROWS_PER_READ {
+                            out.push(serde_json::json!([
+                                {"type": "integer", "value": seq.to_string()},
+                                {"type": "blob", "base64": crate::b64(b)}
+                            ]));
+                        }
+                    }
+                }
+                let result = serde_json::json!({
+                    "cols": [{"name": "seq"}, {"name": "bytes"}],
+                    "rows": out,
+                    "affected_row_count": 1
+                });
+                results.push(serde_json::json!({"type": "ok", "response": {"type": "execute", "result": result}}));
+            }
+            let body = serde_json::to_vec(&serde_json::json!({ "results": results })).unwrap();
+            Box::pin(async move { Ok((200, body)) })
+        }
+    }
+
+    fn file(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    fn stored(bytes: &[u8]) -> crate::hrana::Client<Blobs> {
+        let c = crate::hrana::Client::new(Blobs::default(), "http://127.0.0.1:1", None);
+        crate::hrana::ready(c.execute_many(&blob_stmts("v9", "cloud-x86", bytes))).unwrap();
+        c
+    }
+
+    /// The image in the control database comes back byte for byte, in 1 MiB rows; a version
+    /// without rows is an error, so the node goes on to its other sources.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_release_file_stored_in_the_control_database_comes_back_from_its_chunks() {
+        let bytes = file(5 * BLOB_CHUNK / 2);
+        let c = stored(&bytes);
+        assert_eq!(c.http().rows.lock().unwrap().len(), 3);
+        let back = crate::hrana::ready(read_blob(&c, "v9", "cloud-x86", 64 << 20)).unwrap();
+        assert_eq!(crate::sha256(&back), crate::sha256(&bytes));
+        assert!(crate::hrana::ready(read_blob(&c, "v8", "cloud-x86", 64 << 20)).is_err());
+        // a second store of the same file replaces it, it does not append
+        crate::hrana::ready(c.execute_many(&blob_stmts("v9", "cloud-x86", &bytes[..10]))).unwrap();
+        let back = crate::hrana::ready(read_blob(&c, "v9", "cloud-x86", 64 << 20)).unwrap();
+        assert_eq!(back, &bytes[..10]);
+    }
+
+    /// The signed hash catches what the chunks get wrong: a missing row is refused outright, two
+    /// rows in each other's place give bytes whose SHA-256 is not the signed one.
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_missing_or_reordered_chunk_never_passes_for_the_release() {
+        let bytes = file(5 * BLOB_CHUNK / 2);
+        let c = stored(&bytes);
+        let key = |s: i64| ("v9".to_string(), "cloud-x86".to_string(), s);
+        let second = c.http().rows.lock().unwrap().remove(&key(1)).unwrap();
+        assert!(crate::hrana::ready(read_blob(&c, "v9", "cloud-x86", 64 << 20)).is_err());
+        {
+            let mut rows = c.http().rows.lock().unwrap();
+            let first = rows.insert(key(0), second).unwrap();
+            rows.insert(key(1), first);
+        }
+        let swapped = crate::hrana::ready(read_blob(&c, "v9", "cloud-x86", 64 << 20)).unwrap();
+        assert_eq!(swapped.len(), bytes.len());
+        assert_ne!(crate::sha256(&swapped), crate::sha256(&bytes));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_stored_release_file_over_the_cap_is_refused() {
+        let c = stored(&file(5 * BLOB_CHUNK / 2));
+        let err = crate::hrana::ready(read_blob(&c, "v9", "cloud-x86", 2 * BLOB_CHUNK)).unwrap_err();
+        assert!(err.contains("over"), "{err}");
     }
 
     fn release_key() -> (ed25519_dalek::SigningKey, Vec<String>) {
