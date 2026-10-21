@@ -207,6 +207,10 @@ pub struct EntryRow {
     pub conflict: bool,
     pub service: String,
     pub provider_ref: Option<String>,
+    /// What the payer was charged when it was not euros (the currency and its minor units);
+    /// `gross_cents` is then the euros its provider settled, and the returns convert this amount
+    /// at the law's rates instead. Null for a sale in euros.
+    pub charged: Option<journal::Charged>,
 }
 
 /// `e` as a row.
@@ -230,6 +234,7 @@ pub fn entry_row(e: &Entry) -> EntryRow {
         conflict: e.conflict,
         service: e.service.clone(),
         provider_ref: e.provider_ref.clone(),
+        charged: None,
     }
 }
 
@@ -524,6 +529,12 @@ pub struct UstvaDoc {
     pub xml_path: Option<String>,
     /// Purchase invoices of the period whose record looks wrong.
     pub purchase_findings: Vec<String>,
+    /// The rates the sales in other currencies were converted with, once each (the notes say
+    /// the same in words); what lets a reader recompute the figures from the journal.
+    pub rates: Vec<azlin_tax::fx::UsedRate>,
+    /// The entries (by `seq`) declared at their provider's euros: no rate is published for
+    /// their currency.
+    pub by_settlement: Vec<i64>,
 }
 
 /// The UStVA of `period` (TAX-PLAN.md §9) with only Kz 66 given for the purchase side.
@@ -580,6 +591,8 @@ pub fn ustva_doc_with(
         checks: Vec::new(),
         xml_path: None,
         purchase_findings: Vec::new(),
+        rates: Vec::new(),
+        by_settlement: Vec::new(),
         notes,
     }
 }
@@ -720,6 +733,13 @@ pub fn fx_notes(view: &azlin_tax::fx::VatView) -> Vec<String> {
         out.push(format!("missing rate: {m}"));
     }
     out
+}
+
+/// The UStVA `doc` with what `view` converted: its notes and the rates and entries behind them.
+#[must_use]
+pub fn ustva_with_fx(mut doc: UstvaDoc, view: &azlin_tax::fx::VatView) -> UstvaDoc {
+    doc.notes.extend(fx_notes(view));
+    doc
 }
 
 /// `doc` with its notes on other currencies; a missing rate writes no CSV.
@@ -1508,15 +1528,17 @@ pub async fn ustva(
     }
     // sales in other currencies at the rates the law names
     let view = vat_view_for(&b.entries, b.today).await?;
-    let mut doc = ustva_doc_with(
-        &view.entries,
-        period,
-        &purchases,
-        special,
-        &b.cfg,
-        filed.clone(),
+    let mut doc = ustva_with_fx(
+        ustva_doc_with(
+            &view.entries,
+            period,
+            &purchases,
+            special,
+            &b.cfg,
+            filed.clone(),
+        ),
+        &view,
     );
-    doc.notes.extend(fx_notes(&view));
     let previous = match period {
         Period::Month(m) => Some(Period::Month(m.prev())),
         Period::Quarter(q) => Some(Period::Quarter(q.prev())),

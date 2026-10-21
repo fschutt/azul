@@ -646,6 +646,51 @@ fn a_return_with_a_sale_in_another_currency_names_the_rates_it_used() {
 }
 
 #[test]
+fn a_journal_row_of_a_sale_in_another_currency_names_what_the_payer_was_charged() {
+    let entries = chain(vec![
+        zloty_sale("2026-10-20", 26_199, 5_994),
+        draft("DE,DE,DE", 499, 1, "2026-10-21"),
+    ]);
+    let doc = journal_doc(&entries, None, None);
+    let charged = doc.entries[0].charged.as_ref().expect("charged in zloty");
+    assert_eq!((charged.currency.as_str(), charged.gross), ("PLN", 26_199));
+    assert_eq!(
+        doc.entries[0].gross_cents, 5_994,
+        "the euros its provider settled"
+    );
+    assert_eq!(doc.entries[1].charged, None, "a sale in euros");
+    let row = serde_json::to_value(&doc.entries[0]).expect("json");
+    assert_eq!(row["charged"], json!({"currency": "PLN", "gross": 26_199}));
+}
+
+#[test]
+fn a_ustva_names_the_rates_its_sales_in_other_currencies_were_converted_with() {
+    let entries = chain(vec![zloty_sale("2026-10-20", 26_199, 5_994)]);
+    let view = azlin_tax::fx::vat_view(
+        &entries,
+        &ecb("<Cube><Cube time='2026-12-31'><Cube currency='PLN' rate='4.3000'/></Cube></Cube>"),
+    );
+    assert!(!view.rates.is_empty(), "the zloty sale is converted");
+    let october_2026 = Period::parse("2026-10").expect("a period");
+    let cfg = FinanceConfig::default();
+    let doc = ustva_with_fx(
+        ustva_doc(&view.entries, october_2026, 0, 0, &cfg, None),
+        &view,
+    );
+    assert_eq!(doc.rates, view.rates);
+    assert_eq!(doc.rates[0].currency, "PLN");
+    assert_eq!(doc.rates[0].per_eur_micro, 4_300_000);
+    assert!(
+        doc.notes.iter().any(|n| n.contains("PLN")),
+        "{:?}",
+        doc.notes
+    );
+    assert!(doc.by_settlement.is_empty());
+    let json = serde_json::to_value(&doc).expect("json");
+    assert_eq!(json["rates"][0]["currency"], "PLN");
+}
+
+#[test]
 fn an_oss_return_missing_a_rate_writes_no_csv_and_says_which() {
     let entries = chain(vec![zloty_sale("2026-10-20", 26_199, 5_994)]);
     let view = azlin_tax::fx::vat_view(&entries, &azlin_tax::fx::EcbDays::default());
