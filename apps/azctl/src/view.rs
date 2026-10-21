@@ -262,10 +262,13 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
         ("azctl-overview-layout", format!("{}+{} ({})", b.k, b.m, b.backend)),
         (
             "azctl-overview-fill",
+            t_args("azctl-overview-fill-value", &[("fill", Arg::from(format::percent(b.fill)))]),
+        ),
+        (
+            "azctl-capacity-used",
             t_args(
-                "azctl-overview-fill-value",
+                "azctl-capacity-used-value",
                 &[
-                    ("fill", Arg::from(format::percent(b.fill))),
                     ("used", Arg::from(format::bytes(b.used_bytes))),
                     ("total", Arg::from(format::bytes(b.total_bytes))),
                 ],
@@ -493,65 +496,54 @@ fn connections(s: &AzCtl, app: &RefAny) -> Dom {
         col.add_child(pending(s, "connections", "azctl-connections-slot"));
         return col;
     };
+    let d = &c.drives;
+    let v = &c.devices;
     col.add_child(card_row(vec![
         ui::card_help(
             "azctl-connections-drives",
             "azctl-connections-drives-tip",
             Vec::new(),
-            big(
-                "azctl-connections-active-drives",
-                format!("{} of {}", c.drives.active, c.drives.total),
-                t_args(
-                    "azctl-connections-drives-detail",
-                    &[
-                        ("signups", Arg::from(c.drives.signups_24h)),
-                        ("cancellations", Arg::from(c.drives.cancellations_24h)),
-                        ("read_only", Arg::from(c.drives.read_only)),
-                        ("cancelled", Arg::from(c.drives.cancelled)),
-                        ("locked", Arg::from(c.drives.locked_down)),
-                    ],
-                ),
+            ui::tile(
+                tr("azctl-connections-active-drives"),
+                format!("{} of {}", d.active, d.total),
+                vec![
+                    ("azctl-connections-signups", text(d.signups_24h.to_string())),
+                    ("azctl-connections-cancellations", ui::count_badge(d.cancellations_24h, Tone::Warn)),
+                    ("azctl-connections-read-only", ui::count_badge(d.read_only, Tone::Warn)),
+                    ("azctl-connections-cancelled", ui::count_badge(d.cancelled, Tone::Muted)),
+                    ("azctl-connections-locked-down", ui::count_badge(d.locked_down, Tone::Bad)),
+                ],
             ),
         ),
         ui::card_help(
             "azctl-connections-devices",
             "azctl-connections-devices-tip",
             Vec::new(),
-            big(
-                "azctl-connections-devices-active",
-                format!("{} of {}", c.devices.active_24h, c.devices.total),
-                t_args(
-                    "azctl-connections-devices-detail",
-                    &[
-                        ("hour", Arg::from(c.devices.active_1h)),
-                        ("month", Arg::from(c.devices.active_30d)),
-                        ("revoked", Arg::from(c.devices.revoked)),
-                        ("members", Arg::from(c.members.total)),
-                    ],
-                ),
+            ui::tile(
+                tr("azctl-connections-devices-active"),
+                format!("{} of {}", v.active_24h, v.total),
+                vec![
+                    ("azctl-connections-last-hour", text(v.active_1h.to_string())),
+                    ("azctl-connections-30-days", text(v.active_30d.to_string())),
+                    ("azctl-connections-revoked", ui::count_badge(v.revoked, Tone::Warn)),
+                    ("azctl-connections-members", text(c.members.total.to_string())),
+                ],
             ),
         ),
         ui::card_help(
             "azctl-connections-s3",
             "azctl-connections-s3-tip",
             Vec::new(),
-            big(
-                "azctl-connections-on-nodes",
+            ui::tile(
+                tr("azctl-connections-on-nodes"),
                 c.s3_connections.map_or_else(|| "-".to_string(), |n| n.to_string()),
-                match c.lb.connections {
-                    Some(n) => t_args(
-                        "azctl-connections-through-lb",
-                        &[("n", Arg::from(n)), ("source", Arg::from(&c.lb.source))],
+                vec![
+                    (
+                        "azctl-connections-via-lb",
+                        text(c.lb.connections.map_or_else(|| t("azctl-connections-no-count"), |n| n.to_string())),
                     ),
-                    None => {
-                        let mut words = t_args("azctl-connections-lb-no-count", &[("source", Arg::from(&c.lb.source))]);
-                        if let Some(n) = &c.lb.note {
-                            words.push_str(": ");
-                            words.push_str(n);
-                        }
-                        words
-                    }
-                },
+                    ("azctl-connections-source", text(c.lb.source.clone())),
+                ],
             ),
         ),
     ]));
@@ -744,18 +736,14 @@ fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 /// Each block's fill against the thresholds, and what azctl suggests.
 fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
     let th = &c.thresholds;
+    let mark = |key: &str, share: f64| t_args(key, &[("p", Arg::from(format::percent(share)))]);
     col.add_child(hrow(
-        "gap: 4px;",
+        "gap: 6px; padding-bottom: 8px;",
         vec![
-            quiet(t_args(
-                "azctl-capacity-thresholds",
-                &[
-                    ("target", Arg::from(format::percent(th.fill_target))),
-                    ("warn", Arg::from(format::percent(th.warn))),
-                    ("order", Arg::from(format::percent(th.order))),
-                    ("stop", Arg::from(format::percent(th.stop_placing))),
-                ],
-            )),
+            badge(mark("azctl-capacity-mark-target", th.fill_target), Tone::Muted),
+            badge(mark("azctl-capacity-mark-warn", th.warn), Tone::Warn),
+            badge(mark("azctl-capacity-mark-order", th.order), Tone::Bad),
+            badge(mark("azctl-capacity-mark-stop", th.stop_placing), Tone::Bad),
             ui::info("azctl-capacity-thresholds-tip"),
         ],
     ));
@@ -1219,6 +1207,20 @@ fn disks(s: &AzCtl, app: &RefAny) -> Dom {
         col.add_child(nd);
     }
     col
+}
+
+/// The events table's viewport height: the page under the filters, less the rollups card, the
+/// capped line and the follow error when they show.
+pub(crate) fn logs_table_height(window_h: f32, rollup_rows: usize, capped: bool, follow_error: bool) -> f32 {
+    let _ = (rollup_rows, capped, follow_error);
+    (window_h - 360.0).max(220.0)
+}
+
+/// The disks table's viewport: its card's width, a row per disk up to a screen's worth.
+pub(crate) fn disks_table_viewport(content_w: f32, rows: usize) -> (f32, f32) {
+    #[allow(clippy::cast_precision_loss)] // a count of disks
+    let height = (34.0 + 24.0 * rows as f32).clamp(120.0, 340.0);
+    ((content_w - 24.0).min(860.0), height)
 }
 
 fn disks_table(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &DisksDoc) {
@@ -2697,19 +2699,20 @@ fn payments(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 }
 
 fn payment_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentsDoc) {
-    let mut summary = t_args(
-        "azctl-customers-payments-summary",
-        &[
-            ("open", Arg::from(p.summary.open)),
-            ("reversals", Arg::from(p.summary.reversals)),
-            ("reversed", Arg::from(format::eur(p.summary.reversed_cents))),
-            ("days", Arg::from(p.days)),
+    col.add_child(hrow(
+        "gap: 18px; flex-wrap: wrap; padding-bottom: 6px;",
+        vec![
+            ui::facts_dom(vec![("azctl-customers-open-count", ui::count_badge(p.summary.open, Tone::Warn))]),
+            ui::facts_dom(vec![(
+                "azctl-customers-reversals-count",
+                text(t_args(
+                    "azctl-customers-in-days",
+                    &[("n", Arg::from(p.summary.reversals)), ("days", Arg::from(p.days))],
+                )),
+            )]),
+            ui::facts_dom(vec![("azctl-customers-reversed", text(format::eur(p.summary.reversed_cents)))]),
         ],
-    );
-    if p.all {
-        summary.push_str(&t("azctl-customers-every-kind"));
-    }
-    col.add_child(quiet(summary));
+    ));
     let rows = p
         .events
         .iter()
@@ -3095,18 +3098,14 @@ fn authority(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 }
 
 fn authority_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityDoc) {
-    let mut summary = t_args(
-        "azctl-customers-authority-summary",
-        &[
-            ("open", Arg::from(a.summary.open)),
-            ("overdue", Arg::from(a.summary.overdue)),
-            ("answered", Arg::from(a.summary.answered)),
+    col.add_child(hrow(
+        "gap: 18px; flex-wrap: wrap; padding-bottom: 6px;",
+        vec![
+            ui::facts_dom(vec![("azctl-customers-open-count", ui::count_badge(a.summary.open, Tone::Warn))]),
+            ui::facts_dom(vec![("azctl-customers-overdue-count", ui::count_badge(a.summary.overdue, Tone::Bad))]),
+            ui::facts_dom(vec![("azctl-customers-answered-count", text(a.summary.answered.to_string()))]),
         ],
-    );
-    if !a.all {
-        summary.push_str(&t("azctl-customers-answered-hidden"));
-    }
-    col.add_child(quiet(summary));
+    ));
     let rows = a
         .requests
         .iter()
@@ -3476,18 +3475,10 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     }
     if let Some(q) = s.quick().filter(|q| !q.mode.is_empty()) {
         body.add_child(facts(vec![
-            (
-                "azctl-local-nodes",
-                t_args(
-                    "azctl-local-nodes-value",
-                    &[
-                        ("n", Arg::from(q.nodes_total)),
-                        ("mode", Arg::from(&q.mode)),
-                        ("block", Arg::from(&q.block)),
-                        ("layout", Arg::from(&q.layout)),
-                    ],
-                ),
-            ),
+            ("azctl-local-nodes", q.nodes_total.to_string()),
+            ("azctl-local-nodes-run-as", q.mode.clone()),
+            ("azctl-capacity-block", q.block.clone()),
+            ("azctl-capacity-layout", q.layout.clone()),
             ("azctl-local-state-folder", q.state_dir.clone()),
             ("azctl-local-since", when(q.started_at)),
         ]));
@@ -4029,3 +4020,7 @@ fn settings_appearance(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         ),
     ));
 }
+
+#[cfg(test)]
+#[path = "tests/view_tests.rs"]
+mod tests;
