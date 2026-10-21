@@ -75,6 +75,7 @@ pub enum Class {
     DiskAttention,
     MetaCorrupt,
     OffsiteLag,
+    OffsiteMissing,
     ControlStale,
     TokenServerErrors,
     TokenServerStalled,
@@ -97,7 +98,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 42] = [
+    pub const ALL: [Class; 43] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -122,6 +123,7 @@ impl Class {
         Class::DiskAttention,
         Class::MetaCorrupt,
         Class::OffsiteLag,
+        Class::OffsiteMissing,
         Class::ControlStale,
         Class::TokenServerErrors,
         Class::TokenServerStalled,
@@ -252,7 +254,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 42] = [
+pub static RULES: [Rule; 43] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -561,6 +563,19 @@ pub static RULES: [Rule; 42] = [
         cleared: "",
         todo: "A disaster now would lose more than the last hour of writes. `azctl offsite status --node {node}` shows the lag and the last error (the Storage Box unreachable, full, or its password changed).",
         when: "the node reported the off-site copy more than an hour behind in the last 24 hours",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
+        class: Class::OffsiteMissing,
+        id: "offsite-missing",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) has no off-site copy configured",
+        cleared: "",
+        todo: "With one server the off-site copy is the only backup: a lost server now loses every customer's data. Add the [offsite] section to node {node}'s node.toml (url, user, password from `<env>/offsite.*` in the secrets repo), then `azctl offsite status --node {node}` until the first round is copied, and run a restore drill (`azctl offsite restore`).",
+        when: "the node that leads its metadata group reported in the last 24 hours that no [offsite] is configured (it says so every hour)",
         dedup_secs: 6 * HOUR,
         clear_secs: 0,
         event: true,
@@ -1419,6 +1434,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     }
     if within(n.offsite_lag_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::OffsiteLag));
+    }
+    if within(n.offsite_missing_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::OffsiteMissing));
     }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)
