@@ -75,6 +75,20 @@ pub fn cmdline_value(key: &str) -> Option<String> {
         .find_map(|kv| kv.strip_prefix(&format!("{key}=")).map(String::from))
 }
 
+/// The command line init kexecs the next kernel with: this one's (`current`, `/proc/cmdline`)
+/// with `azlin.slot` set to `next_slot`.
+pub fn kexec_cmdline(current: &str, next_slot: &str) -> String {
+    current
+        .split_whitespace()
+        .filter(|kv| !kv.starts_with("azlin.slot="))
+        .chain(std::iter::once(""))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string()
+        + &format!(" azlin.slot={next_slot}")
+}
+
 /// The image target (`azlin.target=` on the kernel command line); `None` as a plain process.
 pub fn image_target() -> Option<String> {
     cmdline_value("azlin.target")
@@ -761,6 +775,39 @@ mod tests {
         let url = serve_once(64 * 1024 * 1024, 64 * 1024 * 1024).await;
         let bytes = get_capped(&http, &url, KERNEL_MAX).await.expect("at the cap");
         assert_eq!(bytes.len(), 64 * 1024 * 1024);
+    }
+
+    /// x86 puts the kernel's built-in command line before the one it is handed, so each kexec
+    /// would add it again: the line keeps one token per azlin key and no repeated token, and
+    /// stays the same length over any number of upgrades (at 2048 bytes the kernel cuts the
+    /// tail, where `azlin.slot` sits).
+    #[test]
+    fn a_kexec_command_line_holds_each_key_once() {
+        let builtin = "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86";
+        let mut line = format!("{builtin} console=tty0 azlin.slot=a");
+        let first = line.len();
+        for i in 0..40 {
+            let next = if i % 2 == 0 { "b" } else { "a" };
+            line = format!("{builtin} {}", kexec_cmdline(&line, next));
+        }
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(
+            tokens.iter().filter(|t| t.starts_with("azlin.slot=")).count(),
+            1,
+            "{line}"
+        );
+        assert_eq!(
+            tokens.iter().filter(|t| t.starts_with("azlin.target=")).count(),
+            1
+        );
+        assert!(tokens.contains(&"console=tty0") && tokens.contains(&"console=ttyS0,115200"));
+        assert!(line.len() <= first + builtin.len(), "{} bytes: {line}", line.len());
+        assert_eq!(cmdline_value_in(&line, "azlin.slot").as_deref(), Some("a"));
+    }
+
+    fn cmdline_value_in(line: &str, key: &str) -> Option<String> {
+        line.split_whitespace()
+            .find_map(|kv| kv.strip_prefix(&format!("{key}=")).map(String::from))
     }
 
     fn ip(s: &str) -> IpAddr {

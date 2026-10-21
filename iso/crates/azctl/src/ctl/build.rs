@@ -900,6 +900,24 @@ mod tests {
         assert_eq!(release_keys_ok(None, false), Ok(()));
     }
 
+    /// `azctl build` sets RUSTFLAGS, which replaces any `target.<triple>.rustflags`: the cargo
+    /// config must not claim flags the image binaries are not built with (a `target-cpu` the
+    /// arm64 dev VM cannot run, `relocation-model=static` taking ASLR from PID 1).
+    #[test]
+    fn the_cargo_config_claims_no_image_flags_the_build_overrides() {
+        let iso = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = std::fs::read_to_string(iso.join(".cargo/config.toml")).expect("config");
+        for dead in ["target-cpu", "relocation-model", "rustflags"] {
+            assert!(
+                !config
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with('#'))
+                    .any(|l| l.contains(dead)),
+                ".cargo/config.toml sets {dead}, which azctl build's RUSTFLAGS replaces"
+            );
+        }
+    }
+
     #[test]
     fn an_image_target_names_the_azinit_its_kernel_embeds() {
         assert_eq!(image_target_arch("qemu-arm64"), Some("aarch64"));

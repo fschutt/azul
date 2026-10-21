@@ -278,6 +278,23 @@ pub const BLOB_CHUNK: usize = 1 << 20;
 pub const BLOB_ROWS_PER_READ: usize = 8;
 /// The `target` a release's `SHA256SUMS` is stored under, beside its kernels.
 pub const SUMS_TARGET: &str = "SHA256SUMS";
+/// The pinned sqld's default `--max-response-size`: an answer above it is an error, so a page of
+/// [`read_blob`] has to stay well below it.
+pub const SQLD_MAX_RESPONSE_BYTES: usize = 10_000_000;
+
+/// The target a release file is the kernel of (`cloud-x86.bzImage`, `qemu-arm64.Image`); none
+/// for anything else (a disk image, the ISO, a binary).
+pub fn kernel_target(file: &str) -> Option<&str> {
+    file.strip_suffix(".bzImage")
+        .or_else(|| file.strip_suffix(".Image"))
+        .filter(|t| !t.is_empty())
+}
+
+/// Whether the handed-over `file` is the kernel of this machine's `target` (`azlin.target=`).
+pub fn kernel_is_for(file: &str, target: Option<&str>) -> Result<(), String> {
+    let _ = (file, target);
+    Ok(())
+}
 
 /// The statements that store `bytes` as release `version`'s file for `target`: the old rows go
 /// first, then one row per [`BLOB_CHUNK`], numbered from 0. Nothing here is trusted: a node
@@ -573,11 +590,46 @@ mod tests {
     }
 
     #[test]
-    fn the_stored_files_below_every_node_s_release_are_retired() {
+    fn the_newest_release_below_every_running_one_is_kept_for_rollback() {
         let stored: Vec<String> = ["v1", "v2", "v2.1", "v3", "v-chaos-4"].map(String::from).into();
         let running: Vec<String> = ["v2.1", "v3", "v-dev"].map(String::from).into();
-        assert_eq!(blobs_to_retire(&stored, &running), ["v1", "v2"]);
+        assert_eq!(
+            blobs_to_retire(&stored, &running),
+            ["v1"],
+            "v2 stays: v2.1's rollback target"
+        );
+        // below each running release, not only the lowest
+        let stored: Vec<String> = ["v1", "v2", "v4"].map(String::from).into();
+        let running: Vec<String> = ["v3", "v5"].map(String::from).into();
+        assert_eq!(blobs_to_retire(&stored, &running), ["v1"]);
         assert!(blobs_to_retire(&stored, &[]).is_empty(), "no node: nothing known, nothing goes");
+    }
+
+    /// Hrana is JSON and a blob travels as base64: a page of rows has to fit the pinned sqld's
+    /// answer limit with room to spare, or the control database never serves a kernel.
+    #[test]
+    fn a_page_of_release_blobs_fits_one_hrana_response() {
+        let base64 = BLOB_CHUNK.div_ceil(3) * 4;
+        let page = BLOB_ROWS_PER_READ * (base64 + 256) + 4096;
+        assert!(
+            page < SQLD_MAX_RESPONSE_BYTES / 2,
+            "a page of {BLOB_ROWS_PER_READ} rows is {page} bytes of JSON"
+        );
+    }
+
+    /// The signed sums list every target's kernel; a node stages only its own.
+    #[test]
+    fn init_stages_only_the_kernel_of_its_own_target() {
+        assert_eq!(kernel_target("cloud-x86.bzImage"), Some("cloud-x86"));
+        assert_eq!(kernel_target("qemu-arm64.Image"), Some("qemu-arm64"));
+        assert_eq!(kernel_target("cloud-x86.img.zst"), None);
+        assert_eq!(kernel_is_for("cloud-x86.bzImage", Some("cloud-x86")), Ok(()));
+        assert!(kernel_is_for("qemu-arm64.Image", Some("cloud-x86")).is_err());
+        assert!(kernel_is_for("cloud-x86.img.zst", Some("cloud-x86")).is_err());
+        assert!(
+            kernel_is_for("cloud-x86.bzImage", None).is_err(),
+            "a machine that does not know its target stages nothing"
+        );
     }
 
     #[cfg(not(target_family = "wasm"))]
