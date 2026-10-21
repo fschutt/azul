@@ -259,6 +259,7 @@ create table if not exists recovery_keys (     -- §18.7, D51: a drive's recover
   mac text);                                               -- a token master's MAC of (id, drive, pubkey, label): rowsig::recovery_key_msg
 create index if not exists recovery_keys_drive on recovery_keys(drive);
 create index if not exists recovery_keys_pubkey on recovery_keys(pubkey);   -- POST /v1/recovery/lookup
+create unique index if not exists recovery_keys_drive_pubkey on recovery_keys(drive, pubkey);   -- a drive holds each key once (two adds at once)
 create index if not exists drives_recovery_pubkey on drives(recovery_pubkey);
 create table if not exists drive_claims (      -- CASHBAN17: a paid drive's pick-ups, each its own token family; day starts (D37)
   drive text primary key references drives(id),

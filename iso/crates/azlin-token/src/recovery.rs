@@ -244,12 +244,53 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
     key_consent(svc, &drive, &have, &body, &what, now).await?;
     let master = svc.current_master().await?;
     let mut key = new_key(id, pubkey, label, now);
+    // The checks above answer the common case; the insert repeats both, so two adds at once
+    // cannot make an eleventh key or the same key twice (the way `remove` keeps the last one).
+    let mac = rowsig::row_mac(&master, &key.msg());
+    let guarded = Stmt::new(
+        format!(
+            "insert into recovery_keys(id, drive, pubkey, label, created_at, mac) \
+             select ?,?,?,?,?,? \
+             where (select count(*) from recovery_keys k where k.drive = ?) \
+             + (select count(*) from drives d where d.id = ? and d.recovery_pubkey is not null) \
+             < {MAX_KEYS} \
+             and not exists(select 1 from recovery_keys k where k.drive = ? and k.pubkey = ?)"
+        ),
+        args![
+            key.id.as_str(),
+            key.drive.as_str(),
+            key.pubkey.as_str(),
+            key.label.as_str(),
+            key.created_at,
+            mac.clone(),
+            id,
+            id,
+            id,
+            key.pubkey.as_str()
+        ],
+    );
     let stmts = [
         Stmt::new(crate::schema_table("recovery_keys"), vec![]),
-        insert(&master, &key),
+        guarded,
     ];
-    svc.db.execute_many(&stmts).await.map_err(db_err)?;
-    key.mac = Some(rowsig::row_mac(&master, &key.msg()));
+    let done = svc.db.execute_many(&stmts).await.map_err(db_err)?;
+    if done.get(1).map_or(0, |r| r.affected_rows) == 0 {
+        // another add won meanwhile: whichever refusal holds now
+        let have = keys_of(svc, &drive).await?;
+        return Err(
+            if have
+                .iter()
+                .any(|k| canonical(&k.pubkey).as_deref() == Some(key.pubkey.as_str()))
+            {
+                let why = "this key is a recovery key of the drive already";
+                Response::error(409, "recovery_key_exists", why)
+            } else {
+                let why = "a drive has at most 10 recovery keys; remove one first";
+                Response::error(409, "too_many_recovery_keys", why)
+            },
+        );
+    }
+    key.mac = Some(mac);
     Ok(Response::json(
         201,
         key.json(&svc.verifying_masters(now).await?),
