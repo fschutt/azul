@@ -120,6 +120,14 @@ create table if not exists releases (
   version text not null, target text not null, url text not null,
   sha256 text not null, sig text not null, created_at integer not null,
   primary key (version, target));
+create table if not exists ct_certs (            -- the CT logs' unexpired certificates for our names (the watcher, daily from crt.sh); known = 0 pages cert-unknown
+  serial text primary key,                      -- lower-case hex without leading zeros
+  names text not null, issuer text not null,
+  not_before integer not null, not_after integer not null,
+  seen_at integer not null,                     -- when the watcher first or last recorded it
+  known integer not null default 0);            -- 1: one of ours (tls_certs, tls_node_certs), or logged before the watcher first looked
+create table if not exists ct_state (            -- the watcher's CT check: when it first looked (older certificates count as known) and last ran
+  id integer primary key check (id = 1), baseline integer not null, last_run integer not null);
 create table if not exists release_blobs (       -- a release's kernels and its SHA256SUMS (target 'SHA256SUMS') in 1 MiB rows; nodes read them first, checked against the signed sums
   version text not null, target text not null, seq integer not null, bytes blob not null,
   primary key (version, target, seq));

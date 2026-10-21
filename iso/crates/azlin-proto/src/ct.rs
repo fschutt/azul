@@ -26,22 +26,66 @@ pub struct CtEntry {
     pub not_after: i64,
 }
 
+/// crt.sh's query for every certificate under `domain` that has not expired.
+pub fn crtsh_url(domain: &str) -> String {
+    format!("https://crt.sh/?q=%25.{domain}&output=json&exclude=expired")
+}
+
+/// A serial as hex in one form: lower case, without leading zeros.
+fn normal_serial(hex: &str) -> Option<String> {
+    let h = hex.trim().to_ascii_lowercase();
+    if h.is_empty() || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let t = h.trim_start_matches('0');
+    Some(if t.is_empty() { "0".into() } else { t.to_string() })
+}
+
 /// The entries of a crt.sh JSON answer (`?q=%.<domain>&output=json`); malformed ones are skipped.
 pub fn parse_crtsh(answer: &Value) -> Vec<CtEntry> {
-    let _ = answer;
-    Vec::new()
+    let Some(list) = answer.as_array() else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|e| {
+            let field = |k: &str| e.get(k).and_then(|v| v.as_str()).unwrap_or("");
+            Some(CtEntry {
+                serial: normal_serial(field("serial_number"))?,
+                names: field("name_value")
+                    .split('\n')
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(","),
+                issuer: field("issuer_name").to_string(),
+                not_before: crate::time::parse_iso(field("not_before"))?,
+                not_after: crate::time::parse_iso(field("not_after"))?,
+            })
+        })
+        .collect()
 }
 
 /// The serial number of a DER certificate, lower-case hex without leading zeros.
 pub fn cert_serial(der: &[u8]) -> Option<String> {
-    let _ = der;
-    None
+    let (_, cert) = crate::der::expect(der, 0x30)?;
+    let (_, tbs) = crate::der::expect(cert, 0x30)?;
+    let mut rest = tbs;
+    // the explicit [0] version, present in every v3 certificate
+    if rest.first() == Some(&0xa0) {
+        let (n, _) = crate::der::tlv(rest)?;
+        rest = rest.get(n..)?;
+    }
+    let (_, serial) = crate::der::expect(rest, 0x02)?;
+    normal_serial(&crate::hex(serial))
 }
 
 /// The serials of every certificate in `pems` (chains included).
 pub fn serials_of(pems: &[String]) -> HashSet<String> {
-    let _ = pems;
-    HashSet::new()
+    pems.iter()
+        .filter_map(|p| crate::der::pem_blocks(p, "CERTIFICATE"))
+        .flatten()
+        .filter_map(|der| cert_serial(&der))
+        .collect()
 }
 
 /// The statements that record `entries` at `now`: unexpired ones only, known when their serial
@@ -53,8 +97,114 @@ pub fn record_stmts(
     baseline: i64,
     now: i64,
 ) -> Vec<Stmt> {
-    let _ = (entries, ours, baseline, now);
-    Vec::new()
+    use crate::hrana::Value;
+    entries
+        .iter()
+        .filter(|e| e.not_after > now)
+        .map(|e| {
+            let known = ours.contains(&e.serial) || e.not_before < baseline;
+            Stmt::new(
+                "insert into ct_certs(serial, names, issuer, not_before, not_after, seen_at, known) \
+                 values(?, ?, ?, ?, ?, ?, ?) on conflict(serial) do update set \
+                 known = max(known, excluded.known), not_after = excluded.not_after",
+                vec![
+                    Value::from(e.serial.as_str()),
+                    Value::from(e.names.as_str()),
+                    Value::from(e.issuer.as_str()),
+                    Value::Integer(e.not_before),
+                    Value::Integer(e.not_after),
+                    Value::Integer(now),
+                    Value::Integer(i64::from(known)),
+                ],
+            )
+        })
+        .collect()
+}
+
+/// The statements that mark every recorded certificate whose serial is in `ours` known: a
+/// certificate we got after crt.sh listed it.
+pub fn known_stmts(ours: &HashSet<String>) -> Vec<Stmt> {
+    ours.iter()
+        .map(|s| {
+            Stmt::new(
+                "update ct_certs set known = 1 where serial = ?",
+                crate::args![s.as_str()],
+            )
+        })
+        .collect()
+}
+
+/// The CT check runs once a day: crt.sh is a free public service, and a mis-issued certificate
+/// is worth a page within a day, not within minutes.
+pub const CT_INTERVAL_SECS: i64 = 86_400;
+
+/// The baseline when a CT check is due at `now` (the watcher's first look, or `now` itself before
+/// it ever looked), none when the last one ran less than [`CT_INTERVAL_SECS`] ago.
+pub async fn due<H: crate::hrana::HttpPost>(
+    db: &crate::hrana::Client<H>,
+    now: i64,
+) -> Result<Option<i64>, crate::hrana::HranaError> {
+    let rows = db
+        .query("select baseline, last_run from ct_state where id = 1", vec![])
+        .await?;
+    Ok(match rows.first() {
+        None => Some(now),
+        Some(r) if now.saturating_sub(r.i64("last_run")) >= CT_INTERVAL_SECS => {
+            Some(r.i64("baseline"))
+        }
+        Some(_) => None,
+    })
+}
+
+/// The domains our certificates are for: the signed `tls_domains` node setting.
+pub async fn domains<H: crate::hrana::HttpPost>(
+    db: &crate::hrana::Client<H>,
+) -> Result<Vec<String>, crate::hrana::HranaError> {
+    let rows = db
+        .query(
+            "select value from node_config where key = ?",
+            crate::args![crate::acme::node::TLS_DOMAINS_KEY],
+        )
+        .await?;
+    Ok(rows
+        .first()
+        .map(|r| crate::acme::node::parse_domains(&r.str("value")))
+        .unwrap_or_default())
+}
+
+/// The serials of the certificates we hold: every block's and every node's.
+pub async fn our_serials<H: crate::hrana::HttpPost>(
+    db: &crate::hrana::Client<H>,
+) -> Result<HashSet<String>, crate::hrana::HranaError> {
+    let mut pems = Vec::new();
+    for sql in [
+        "select cert_pem from tls_certs",
+        "select cert_pem from tls_node_certs",
+    ] {
+        pems.extend(db.query(sql, vec![]).await?.iter().map(|r| r.str("cert_pem")));
+    }
+    Ok(serials_of(&pems))
+}
+
+/// Records one check's `entries` at `now` and that it ran.
+pub async fn record<H: crate::hrana::HttpPost>(
+    db: &crate::hrana::Client<H>,
+    entries: &[CtEntry],
+    ours: &HashSet<String>,
+    baseline: i64,
+    now: i64,
+) -> Result<(), crate::hrana::HranaError> {
+    let mut stmts = record_stmts(entries, ours, baseline, now);
+    stmts.extend(known_stmts(ours));
+    stmts.push(Stmt::new(
+        "insert into ct_state(id, baseline, last_run) values(1, ?, ?) \
+         on conflict(id) do update set last_run = excluded.last_run",
+        crate::args![baseline, now],
+    ));
+    for chunk in stmts.chunks(40) {
+        db.execute_many(chunk).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

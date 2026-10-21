@@ -91,11 +91,12 @@ pub enum Class {
     DailyReport,
     CanaryFailed,
     CanaryStalled,
+    CertUnknown,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 40] = [
+    pub const ALL: [Class; 41] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -136,6 +137,7 @@ impl Class {
         Class::DailyReport,
         Class::CanaryFailed,
         Class::CanaryStalled,
+        Class::CertUnknown,
     ];
 
     /// The class's entry in the text table.
@@ -766,6 +768,19 @@ pub static RULES: [Rule; 40] = [
         todo: "Nobody checks the stored bytes around the clock until it runs. Start it again (`azctl canary --loop`) on its host and read why it stopped.",
         when: "the canary has not finished a round for 3 hours (once it has run at all)",
         dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::CertUnknown,
+        id: "cert-unknown",
+        severity: Severity::Critical,
+        subject: SubjectKind::None,
+        title: "a certificate for our names was issued that we did not ask for",
+        cleared: "no unknown certificate for our names is valid any more",
+        todo: "The CT logs list a certificate for our names whose serial is none of ours (`select * from ct_certs where known = 0`: names, issuer, dates; crt.sh shows it whole). Treat it as a stolen challenge or a mis-issuing CA: check the _acme-challenge CNAMEs and the CAA records (`azctl cert setup`), rotate the challenge-zone token, and ask the issuer to revoke it. Once explained, `update ct_certs set known = 1 where serial = ...`.",
+        when: "the daily CT check (crt.sh, every domain of tls_domains) found an unexpired certificate whose serial is not in tls_certs or tls_node_certs and that was logged after the watcher first looked",
+        dedup_secs: DAY,
         clear_secs: 0,
         event: false,
     },
@@ -1412,6 +1427,9 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     let mut out = Vec::new();
     if s.server_errors > 0 {
         out.push(Alert::plain(Class::TokenServerErrors));
+    }
+    if s.ct_unknown > 0 {
+        out.push(Alert::plain(Class::CertUnknown));
     }
     if s.token_server_tick_at
         .is_some_and(|t| now.saturating_sub(t) >= TOKEN_SERVER_STALLED_SECS)

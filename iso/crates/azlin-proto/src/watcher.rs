@@ -147,6 +147,8 @@ pub struct Tables {
     pub canary: Rows,
     /// `at, growth, fill, closed` of the token server's capacity status (one row, or none).
     pub capacity: Rows,
+    /// `n`: unexpired certificates for our names in the CT logs that are not ours (`ct_certs`).
+    pub ct: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
     pub missing: Vec<String>,
 }
@@ -213,6 +215,8 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     // the token server's capacity gate and alerts (its tick writes the one row)
     let sql = "select at, growth, fill, closed from capacity_status where id = 1";
     t.capacity = rows_or_none(db, sql, vec![], m).await?;
+    let sql = "select count(*) as n from ct_certs where known = 0 and not_after > ?";
+    t.ct = rows_or_none(db, sql, args![now], m).await?;
     Ok(t)
 }
 
@@ -387,7 +391,7 @@ pub fn facts_from(
                 fill: r.bool("fill"),
                 closed: r.i64("closed"),
             }),
-            ct_unknown: 0,
+            ct_unknown: t.ct.first().map(|r| r.i64("n")).unwrap_or(0),
         },
     }
 }
