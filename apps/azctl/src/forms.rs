@@ -195,6 +195,10 @@ pub enum Field {
     CostVat,
     /// The secrets repo to use (Keys & secrets): a git URL or a path.
     SecretsRepo,
+    /// Disks / Locate: the object's bucket and key, or a chunk id.
+    LocateBucket,
+    LocateKey,
+    LocateChunk,
 }
 
 /// Every on / off choice of the pages.

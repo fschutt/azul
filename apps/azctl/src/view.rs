@@ -17,7 +17,8 @@ use crate::{
     model::{
         self, AuthorityDoc, AuthorityRequest, AuthorityShowDoc, BlockStatus, Body, CapacityDoc,
         CashShowDoc,
-        DevKeysDoc, DiskStatusDoc, DisksDoc, Document, HetznerDoc, IncidentDriveDoc,
+        DevKeysDoc, DiskStatusDoc, DisksDoc, Document, HetznerDoc, IncidentDriveDoc, LocateDiskDoc,
+        LocateDoc,
         IncidentListDoc, LinkListDoc, LogEvent, NetDoc, PaymentShowDoc, PaymentsDoc, Probe,
         ReportShowDoc, ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
         TestDrive,
@@ -1327,6 +1328,10 @@ impl DiskView<'_> {
 /// evacuate and rebalance.
 fn disks(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
+    if s.filters.section(Page::Disks) == 1 {
+        locate_page(&mut col, s, app);
+        return col;
+    }
     let doc = slot(s, "disks", "azctl-disks-slot", &mut col);
     let boxes = s.filters.disks_view == 0;
     let mut controls = Vec::new();
@@ -1402,6 +1407,257 @@ fn disks(s: &AzCtl, app: &RefAny) -> Dom {
         col.add_child(nd);
     }
     col
+}
+
+/// The tone of a shard's state as a node found it.
+fn shard_tone(state: &str) -> Tone {
+    match state {
+        "ok" => Tone::Ok,
+        "substitute" => Tone::Warn,
+        "missing" | "unreachable" => Tone::Bad,
+        _ => Tone::Muted,
+    }
+}
+
+/// Disks / Locate: where an object's chunks or one chunk lie (the map's placement, what the
+/// nodes hold, the spread against the rule, the off-site copy), and what a disk holds.
+fn locate_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let run = if s.fetching("locate") {
+        unable("azctl-locate-run", "azctl-network-check-runs", ids::LOCATE_RUN)
+    } else {
+        ui::tip(
+            primary("azctl-locate-run", ids::LOCATE_RUN, app, Act::LocateObject),
+            "azctl-locate-run-tip",
+        )
+    };
+    col.add_child(ui::card_help(
+        "azctl-locate-object",
+        "azctl-locate-object-tip",
+        Vec::new(),
+        vcol(
+            "min-width: 0px;",
+            vec![
+                form_row(vec![
+                    field("azctl-locate-bucket", Field::LocateBucket, s, app, ids::LOCATE_BUCKET, "d-devtest", 160.0),
+                    field("azctl-locate-key", Field::LocateKey, s, app, ids::LOCATE_KEY, "photos/2026/a.jpg", 280.0),
+                    run,
+                ]),
+                form_row(vec![
+                    field("azctl-locate-chunk", Field::LocateChunk, s, app, ids::LOCATE_CHUNK, "", 300.0),
+                    ui::tip(
+                        button("azctl-locate-chunk-run", ids::LOCATE_CHUNK_RUN, app, Act::LocateChunk(String::new())),
+                        "azctl-locate-chunk-run-tip",
+                    ),
+                ]),
+            ],
+        ),
+    ));
+    let mut out = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCATE));
+    match slot(s, "locate", "azctl-locate-slot", &mut out).map(|d| &d.body) {
+        Some(Body::Locate(d)) => locate_result(&mut out, app, d),
+        _ => {
+            if !s.fetching("locate") && !s.slots.contains_key("locate") {
+                out.add_child(quiet(tr("azctl-locate-nothing-yet")));
+            }
+        }
+    }
+    col.add_child(out);
+    let mut disk = vcol("min-width: 0px;", Vec::new());
+    if let Some(Body::LocateDisk(d)) = slot(s, "locate-disk", "azctl-locate-disk-slot", &mut disk).map(|d| &d.body) {
+        locate_disk_result(&mut disk, app, d);
+        col.add_child(card(
+            &t_args(
+                "azctl-locate-disk-of",
+                &[("node", Arg::from(&d.node)), ("disk", Arg::from(&d.disk_tag))],
+            ),
+            disk,
+        ));
+    } else if s.slots.contains_key("locate-disk") {
+        col.add_child(disk);
+    }
+}
+
+/// A count of `n` chunks that are `what`: all of them in green, fewer in red.
+fn of_all(n: u64, all: u64) -> Dom {
+    let words = t_args("azctl-locate-of-all", &[("n", Arg::from(n)), ("all", Arg::from(all))]);
+    badge(words, if n == all && all > 0 { Tone::Ok } else { Tone::Bad })
+}
+
+/// The spread in three badges: disks, servers, datacenters.
+fn spread_badges(disks: u64, servers: u64, dcs: u64) -> Dom {
+    hrow(
+        "gap: 6px; flex-wrap: wrap;",
+        vec![
+            badge(t_args("azctl-locate-n-disks", &[("n", Arg::from(disks))]), Tone::Muted),
+            badge(t_args("azctl-locate-n-servers", &[("n", Arg::from(servers))]), Tone::Muted),
+            badge(t_args("azctl-locate-n-dcs", &[("n", Arg::from(dcs))]), Tone::Muted),
+        ],
+    )
+}
+
+/// The located object or chunk: the summary, the copy, then a card per chunk with its six
+/// shards as boxes.
+fn locate_result(col: &mut Dom, app: &RefAny, d: &LocateDoc) {
+    let chunks = d.chunks();
+    let mut rows: Vec<(&str, Dom)> = Vec::new();
+    if !d.bucket.is_empty() {
+        rows.push(("azctl-locate-object-row", text(format!("{}/{}", d.bucket, d.key))));
+        rows.push((
+            "azctl-locate-version",
+            text(t_args(
+                "azctl-locate-version-value",
+                &[("version", Arg::from(d.version)), ("size", Arg::from(format::bytes(i64::try_from(d.size).unwrap_or(i64::MAX))))],
+            )),
+        ));
+        if let Some(when) = d.deleted_at {
+            rows.push(("azctl-locate-deleted", badge(format::utc(when), Tone::Warn)));
+        }
+    }
+    rows.push((
+        "azctl-locate-rule",
+        text(t_args(
+            "azctl-locate-rule-value",
+            &[
+                ("name", Arg::from(&d.rule.name)),
+                ("dc", Arg::from(u32::from(d.rule.max_per_dc))),
+                ("server", Arg::from(u32::from(d.rule.max_per_server))),
+                ("epoch", Arg::from(d.epoch)),
+            ],
+        )),
+    ));
+    if let Some(sm) = &d.summary {
+        rows.push(("azctl-locate-chunks", text(sm.chunks.to_string())));
+        rows.push(("azctl-locate-whole", of_all(sm.whole, sm.chunks)));
+        rows.push(("azctl-locate-readable", of_all(sm.readable, sm.chunks)));
+        rows.push(("azctl-locate-rule-kept", of_all(sm.rule_kept, sm.chunks)));
+        rows.push(("azctl-locate-spread", spread_badges(sm.disks, sm.servers, sm.datacenters)));
+    }
+    if let Some(o) = &d.offsite {
+        let mut cell = hrow("gap: 6px; align-items: center; flex-wrap: wrap;", vec![match o.present {
+            Some(true) => badge(tr("azctl-locate-copy-present"), Tone::Ok),
+            Some(false) => badge(tr("azctl-locate-copy-missing"), Tone::Bad),
+            None => badge(tr("azctl-locate-copy-unknown"), Tone::Muted),
+        }]);
+        if let Some(target) = &o.target {
+            cell.add_child(quiet(target.clone()));
+        }
+        if !o.detail.is_empty() {
+            cell.add_child(quiet(o.detail.clone()));
+        }
+        rows.push(("azctl-locate-copy", cell));
+    }
+    let mut body = vcol("min-width: 0px;", vec![ui::facts_dom(rows)]);
+    for e in &d.errors {
+        body.add_child(ui::note(e.clone(), Tone::Warn));
+    }
+    col.add_child(ui::card_help("azctl-locate-result", "azctl-locate-result-tip", Vec::new(), body));
+    for c in chunks {
+        let mut head = vec![if c.whole {
+            badge(tr("azctl-locate-whole-badge"), Tone::Ok)
+        } else if c.readable {
+            badge(tr("azctl-locate-readable-badge"), Tone::Warn)
+        } else {
+            badge(tr("azctl-locate-not-readable"), Tone::Bad)
+        }];
+        head.push(if c.spread.rule_kept {
+            badge(tr("azctl-locate-rule-held"), Tone::Ok)
+        } else {
+            badge(tr("azctl-locate-rule-broken"), Tone::Bad)
+        });
+        let mut boxes = div(look::DISK_BOXES);
+        for sh in &c.shards {
+            let mut b = vcol(
+                &format!("{} {}", look::DISK_BOX, shard_tone(&sh.state).css()),
+                vec![
+                    para(t_args("azctl-locate-pos", &[("pos", Arg::from(u32::from(sh.pos)))]), look::DISK_BOX_SMALL),
+                    para(format!("{} / {}", sh.server_name, sh.disk_tag), look::DISK_BOX_LABEL),
+                    para(sh.dc_name.clone(), look::DISK_BOX_SMALL),
+                    para(sh.state.clone(), look::DISK_BOX_SMALL),
+                ],
+            );
+            if let Some(at) = sh.at.filter(|a| *a != sh.disk) {
+                b.add_child(para(t_args("azctl-locate-held-on", &[("disk", Arg::from(at))]), look::DISK_BOX_SMALL));
+            }
+            boxes.add_child(b);
+        }
+        let mut body = vcol("min-width: 0px;", vec![boxes]);
+        body.add_child(ui::facts_dom(vec![
+            (
+                "azctl-locate-spread",
+                spread_badges(u64::from(c.spread.disks), u64::from(c.spread.servers), u64::from(c.spread.datacenters)),
+            ),
+            (
+                "azctl-locate-most-on-one",
+                text(t_args(
+                    "azctl-locate-most-on-one-value",
+                    &[
+                        ("disk", Arg::from(u32::from(c.spread.max_per_disk))),
+                        ("server", Arg::from(u32::from(c.spread.max_per_server))),
+                        ("dc", Arg::from(u32::from(c.spread.max_per_dc))),
+                    ],
+                )),
+            ),
+            ("azctl-locate-asked", text(c.asked.clone().unwrap_or_else(|| "-".to_string()))),
+        ]));
+        for e in &c.errors {
+            body.add_child(ui::note(e.clone(), Tone::Warn));
+        }
+        let short: String = c.chunk.chars().take(12).collect();
+        col.add_child(ui::card_help(
+            &t_args("azctl-locate-chunk-title", &[("chunk", Arg::from(short)), ("pg", Arg::from(c.pg))]),
+            "azctl-locate-chunk-tip",
+            head,
+            body,
+        ));
+    }
+}
+
+/// What a disk holds: the totals and a page of its live shards; a row's menu locates its chunk.
+fn locate_disk_result(col: &mut Dom, app: &RefAny, d: &LocateDiskDoc) {
+    col.add_child(ui::facts_dom(vec![
+        ("azctl-locate-total-shards", text(d.total_shards.to_string())),
+        ("azctl-locate-groups", text(d.groups.to_string())),
+        (
+            "azctl-locate-shown",
+            text(if d.more {
+                t_args(
+                    "azctl-locate-shown-more",
+                    &[("n", Arg::from(d.shown)), ("pg", Arg::from(d.next_pg.unwrap_or(0)))],
+                )
+            } else {
+                d.shown.to_string()
+            }),
+        ),
+    ]));
+    let rows = d
+        .entries
+        .iter()
+        .map(|e| {
+            Row::texts(vec![
+                e.pg.to_string(),
+                e.chunk.clone(),
+                e.pos.to_string(),
+                format::bytes(i64::try_from(e.len).unwrap_or(i64::MAX)),
+                e.epoch.to_string(),
+            ])
+            .with_menu(vec![(t("azctl-locate-chunk-run"), Act::LocateChunk(e.chunk.clone()))])
+        })
+        .collect();
+    col.add_child(table(
+        "locate-disk-table",
+        &[
+            ("azctl-locate-col-group", 10.0),
+            ("azctl-locate-col-chunk", 50.0),
+            ("azctl-locate-col-position", 10.0),
+            ("azctl-locate-col-bytes", 15.0),
+            ("azctl-prices-map-epoch", 15.0),
+        ],
+        rows,
+        app,
+    ));
+    for e in &d.errors {
+        col.add_child(ui::note(e.clone(), Tone::Warn));
+    }
 }
 
 /// Every disk as a box, grouped by node: the SMART rows, the life rows the map knows, the node's
@@ -1560,6 +1816,15 @@ fn disk_details(app: &RefAny, v: &DiskView<'_>) -> Dom {
             },
         ),
         button("azctl-menu-node-log", &format!("{stem}-log"), app, Act::LogsOf(node.clone())),
+        button(
+            "azctl-locate-disk-button",
+            &format!("{stem}-shards"),
+            app,
+            Act::LocateDisk {
+                node: node.clone(),
+                disk: disk.clone(),
+            },
+        ),
     ];
     if let Some(l) = v.life {
         let in_use = matches!(l.map_state.as_deref(), Some("in" | "draining"));

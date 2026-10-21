@@ -672,6 +672,12 @@ pub enum Act {
     SetSecretsRepo,
     /// Keys & secrets: a local secrets repo, planned.
     PlanSecretsInit,
+    /// Disks / Locate: where the typed object's chunks lie.
+    LocateObject,
+    /// Disks / Locate: where one chunk lies (empty: the typed id).
+    LocateChunk(String),
+    /// A disk's live shards (a disk box's window, a row's menu): Disks / Locate shows them.
+    LocateDisk { node: String, disk: String },
     /// A disk box's window: the node's disks read.
     DiskStatusOf(String),
     /// A disk box's window: the node's rebalance planned.
@@ -2289,6 +2295,40 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanDeleteDrive(id) => plan(app, s, info, actions::dev_drive_delete(&id)),
         Act::Copy { what, value } => copy(s, info, &what, &value),
         Act::LogsOf(node) => node_log(app, s, info, &node),
+        Act::LocateObject => {
+            let bucket = s.forms.get(Field::LocateBucket).trim().to_string();
+            let key = s.forms.get(Field::LocateKey).trim().to_string();
+            if bucket.is_empty() || key.is_empty() {
+                s.say(t("azctl-notice-locate-fields"));
+            } else {
+                s.filters.set_section(Page::Disks, 1);
+                let args = vec!["locate".to_string(), "object".to_string(), bucket, key];
+                run_check(app, s, info, "locate", Ok(args), Page::Disks);
+            }
+        }
+        Act::LocateChunk(id) => {
+            let id = if id.is_empty() {
+                s.forms.get(Field::LocateChunk).trim().to_string()
+            } else {
+                id
+            };
+            if id.is_empty() {
+                s.say(t("azctl-notice-locate-chunk"));
+            } else {
+                s.forms.set(Field::LocateChunk, &id);
+                s.filters.set_section(Page::Disks, 1);
+                let args = vec!["locate".to_string(), "chunk".to_string(), id];
+                run_check(app, s, info, "locate", Ok(args), Page::Disks);
+            }
+        }
+        Act::LocateDisk { node, disk } => {
+            s.filters.set_section(Page::Disks, 1);
+            if s.page != Page::Disks {
+                show_page(app, s, info, Page::Disks);
+            }
+            let args = vec!["locate".to_string(), "disk".to_string(), node, disk];
+            run_check(app, s, info, "locate-disk", Ok(args), Page::Disks);
+        }
         Act::DiskStatusOf(node) => fetch(
             app,
             s,

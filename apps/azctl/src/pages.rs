@@ -157,6 +157,7 @@ impl Page {
             Page::Customers => &CUSTOMER_SECTIONS,
             Page::Finance => &FINANCE_SECTIONS,
             Page::Prices => &PRICES_SECTIONS,
+            Page::Disks => &DISKS_SECTIONS,
             _ => &[],
         }
     }
@@ -315,6 +316,12 @@ pub const LOG_SINCE: [&str; 4] = ["1h", "24h", "3d", "30d"];
 /// The `--level` choices of the Logs page (`all`: none given).
 pub const LOG_LEVELS: [&str; 3] = ["all", "warn", "error"];
 
+/// The Disks page: the disks, and Locate (where an object's chunks or a disk's shards lie).
+pub const DISKS_SECTIONS: [Section; 2] = [
+    section("disks", "azctl-disks-section-disks"),
+    section("locate", "azctl-disks-section-locate"),
+];
+
 /// What the Disks page's boxes show: every disk, the problems, the burn-ins, the drains.
 pub const DISK_FILTERS: [&str; 4] = [
     "azctl-disks-filter-all",
@@ -443,6 +450,8 @@ pub struct Filters {
     pub network_tab: usize,
     /// An index into [`SETTINGS_SECTIONS`].
     pub settings_tab: usize,
+    /// The Disks page's sub-page: 0 the disks, 1 Locate.
+    pub disks_tab: usize,
     /// The Disks page: 0 all, 1 problems, 2 burn-in, 3 draining.
     pub disks_filter: usize,
     /// The Disks page: 0 boxes, 1 the table.
@@ -504,6 +513,7 @@ impl Default for Filters {
             keys_tab: 0,
             network_tab: 0,
             settings_tab: 0,
+            disks_tab: 0,
             disks_filter: 0,
             disks_view: 0,
             help_tab: 0,
@@ -547,6 +557,7 @@ impl Filters {
             Page::Customers => self.customers_tab,
             Page::Finance => self.finance_tab,
             Page::Prices => self.prices_tab,
+            Page::Disks => self.disks_tab,
             _ => 0,
         };
         i.min(n.saturating_sub(1))
@@ -570,6 +581,7 @@ impl Filters {
             Page::Customers => self.customers_tab = i,
             Page::Finance => self.finance_tab = i,
             Page::Prices => self.prices_tab = i,
+            Page::Disks => self.disks_tab = i,
             _ => {}
         }
     }

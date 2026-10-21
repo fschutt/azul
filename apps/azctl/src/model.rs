@@ -117,6 +117,10 @@ pub enum Body {
     DnsCheck(crate::netops::DnsCheckDoc),
     /// `firewall status`: what stands in front of every node.
     Firewall(crate::netops::FirewallDoc),
+    /// `locate object` and `locate chunk`.
+    Locate(LocateDoc),
+    /// `locate disk`.
+    LocateDisk(LocateDiskDoc),
     /// `vswitch status`: every node's row and VLAN.
     Vswitch(crate::netops::VswitchDoc),
     /// `dns stale`: the names each node serves from a stale answer.
@@ -1910,6 +1914,8 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "authority list" => Body::Authority(read(v)?),
         "authority show" => Body::AuthorityShow(read(v)?),
         "rollout status" => Body::RolloutStatus(read(v)?),
+        "locate object" | "locate chunk" => Body::Locate(read(v)?),
+        "locate disk" => Body::LocateDisk(read(v)?),
         "secrets status" => Body::SecretsStatus(read(v)?),
         "secrets list" => Body::SecretsList(read(v)?),
         "hetzner status" => Body::Hetzner(read(v)?),
@@ -2041,6 +2047,145 @@ pub fn hint(kind: &str) -> &'static str {
         "denied" => "azctl-hint-denied",
         _ => "azctl-hint-failed",
     }
+}
+
+/// The map's rule, as `locate` states it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateRule {
+    pub name: String,
+    pub max_per_dc: u8,
+    pub max_per_server: u8,
+}
+
+/// One shard position: where the map puts it and what the node found there.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateShard {
+    pub pos: u8,
+    pub disk: u32,
+    pub disk_tag: String,
+    pub server: u32,
+    pub server_name: String,
+    pub dc: u32,
+    pub dc_name: String,
+    /// `ok`, `substitute`, `missing`, `unreachable`, `unknown`.
+    pub state: String,
+    pub at: Option<u32>,
+    pub len: Option<u32>,
+}
+
+/// How far a chunk is spread: distinct disks, servers, datacenters; the most on any one.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateSpread {
+    pub disks: u8,
+    pub servers: u8,
+    pub datacenters: u8,
+    pub max_per_disk: u8,
+    pub max_per_server: u8,
+    pub max_per_dc: u8,
+    pub rule_kept: bool,
+}
+
+/// One chunk as `locate` reports it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateChunk {
+    pub chunk: String,
+    pub pg: u32,
+    pub len: Option<u32>,
+    pub shards: Vec<LocateShard>,
+    pub spread: LocateSpread,
+    pub relax: u8,
+    pub whole: bool,
+    pub readable: bool,
+    pub asked: Option<String>,
+    pub errors: Vec<String>,
+}
+
+/// The whole object in numbers.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateSummary {
+    pub chunks: u64,
+    pub whole: u64,
+    pub readable: u64,
+    pub rule_kept: u64,
+    pub disks: u64,
+    pub servers: u64,
+    pub datacenters: u64,
+}
+
+/// The off-site copy's answer.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateOffsite {
+    pub node: String,
+    pub target: Option<String>,
+    pub version: Option<u64>,
+    pub present: Option<bool>,
+    pub detail: String,
+}
+
+/// `locate object` (every chunk) and `locate chunk` (one, in `chunk`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateDoc {
+    pub cluster: String,
+    pub epoch: u64,
+    pub rule: LocateRule,
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    pub size: u64,
+    pub deleted_at: Option<i64>,
+    pub node: String,
+    pub chunks: Vec<LocateChunk>,
+    pub chunk: Option<LocateChunk>,
+    pub offsite: Option<LocateOffsite>,
+    pub summary: Option<LocateSummary>,
+    pub errors: Vec<String>,
+}
+
+impl LocateDoc {
+    /// The chunks reported: the object's, or the one chunk.
+    #[must_use]
+    pub fn chunks(&self) -> Vec<&LocateChunk> {
+        match &self.chunk {
+            Some(c) => vec![c],
+            None => self.chunks.iter().collect(),
+        }
+    }
+}
+
+/// One live shard on a disk.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateDiskShard {
+    pub pg: u32,
+    pub chunk: String,
+    pub pos: u8,
+    pub len: u64,
+    pub epoch: u64,
+}
+
+/// `locate disk`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateDiskDoc {
+    pub cluster: String,
+    pub epoch: u64,
+    pub node: String,
+    pub disk: u32,
+    pub disk_tag: String,
+    pub total_shards: u64,
+    pub groups: u64,
+    pub shown: u64,
+    pub more: bool,
+    pub next_pg: Option<u32>,
+    pub entries: Vec<LocateDiskShard>,
+    pub errors: Vec<String>,
 }
 
 /// azctl's message without the commands it quotes: the words before the first quoted command

@@ -161,6 +161,10 @@ READS = [
     (("firewall", "status"), "firewall-status.json"),
     (("vswitch", "status"), "vswitch-status.json"),
     (("dns", "stale"), "dns-stale.json"),
+    # where data lies
+    (("locate", "object"), "locate-object.json"),
+    (("locate", "chunk"), "locate-chunk.json"),
+    (("locate", "disk"), "locate-disk.json"),
     (("config", "set"), "config-set-done.json"),
     # the watcher's alerts
     (("alerts", "list"), "alerts-list.json"),

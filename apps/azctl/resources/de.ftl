@@ -1952,3 +1952,73 @@ azctl-network-nodes-not-filtering = { $n ->
     [one] ein Knoten filtert nicht
    *[other] { $n } Knoten filtern nicht
 }
+
+## Disks / Finden (wo Daten liegen)
+azctl-disks-section-disks = Disks
+azctl-disks-section-locate = Finden
+azctl-locate-object = Wo liegt es?
+azctl-locate-object-tip = Die Chunks eines Objekts (seine neueste Version) oder ein Chunk nach seiner ID: je Shard die Platte, der Server und das Rechenzentrum laut Karte, ob der Knoten ihn hält, wie weit die sechs gegen die Regel verteilt sind, und ob die Außer-Haus-Kopie die Version hat. Der Beweis nach einem Test-Upload, dass die Daten getrennt gelandet und gesichert sind. Keine Daten verlassen die Server.
+azctl-locate-bucket = Bucket
+azctl-locate-key = Schlüssel
+azctl-locate-run = Finden
+azctl-locate-run-tip = Fragt die Knoten, wo jeder Chunk des Objekts liegt. Dauert einen Moment je Chunk.
+azctl-locate-chunk = Chunk-ID
+azctl-locate-chunk-run = Chunk finden
+azctl-locate-chunk-run-tip = Ein Chunk nach seiner ID (32 Hex-Ziffern), wie die Liste einer Platte sie nennt.
+azctl-locate-slot = Fundort
+azctl-locate-disk-slot = Shards einer Platte
+azctl-locate-nothing-yet = Bucket und Schlüssel eingeben, oder eine Chunk-ID.
+azctl-locate-result = Gefunden
+azctl-locate-result-tip = Vollständig: alle sechs Shards auf ihrer Heimatplatte. Lesbar: mindestens vier vorhanden (ein Chunk liest sich aus beliebigen vier). Regel eingehalten: die sechs liegen, wie die Regel der Karte es will (eine je Platte; in Stufe 0 alle auf dem einen Server). Die Streuung zählt die verschiedenen Platten, Server und Rechenzentren über alle Chunks.
+azctl-locate-object-row = Objekt
+azctl-locate-version = Version
+azctl-locate-version-value = { $version }, { $size }
+azctl-locate-deleted = Gelöscht
+azctl-locate-rule = Regel
+azctl-locate-rule-value = { $name }: höchstens { $dc } je Rechenzentrum, { $server } je Server, einer je Platte (Karten-Epoche { $epoch })
+azctl-locate-chunks = Chunks
+azctl-locate-whole = Vollständig
+azctl-locate-readable = Lesbar
+azctl-locate-rule-kept = Regel eingehalten
+azctl-locate-of-all = { $n } von { $all }
+azctl-locate-spread = Streuung
+azctl-locate-n-disks = { $n ->
+    [one] 1 Platte
+   *[other] { $n } Platten
+}
+azctl-locate-n-servers = { $n ->
+    [one] 1 Server
+   *[other] { $n } Server
+}
+azctl-locate-n-dcs = { $n ->
+    [one] 1 Rechenzentrum
+   *[other] { $n } Rechenzentren
+}
+azctl-locate-copy = Außer-Haus-Kopie
+azctl-locate-copy-present = vorhanden
+azctl-locate-copy-missing = fehlt
+azctl-locate-copy-unknown = nicht bekannt
+azctl-locate-whole-badge = vollständig
+azctl-locate-readable-badge = lesbar, nicht vollständig
+azctl-locate-not-readable = NICHT LESBAR
+azctl-locate-rule-held = Regel eingehalten
+azctl-locate-rule-broken = Regel verletzt
+azctl-locate-pos = Shard { $pos }
+azctl-locate-held-on = auf Platte { $disk } gehalten
+azctl-locate-most-on-one = Höchstens auf einer
+azctl-locate-most-on-one-value = Platte { $disk }, Server { $server }, Rechenzentrum { $dc }
+azctl-locate-asked = Gefragt
+azctl-locate-chunk-title = Chunk { $chunk }… (Gruppe { $pg })
+azctl-locate-chunk-tip = Ein Kästchen je Shard-Position, gefärbt nach dem Fund des Knotens: grün auf der Heimatplatte, gelb von einer Ersatzplatte gehalten, rot fehlend oder nicht erreichbar. Darunter Server / Platte und das Rechenzentrum.
+azctl-locate-disk-of = Shards auf { $node } / { $disk }
+azctl-locate-disk-button = Shards
+azctl-locate-total-shards = Lebende Shards
+azctl-locate-groups = Platzierungsgruppen
+azctl-locate-shown = Gezeigt
+azctl-locate-shown-more = { $n }, weitere ab Gruppe { $pg }
+azctl-locate-col-group = Gruppe
+azctl-locate-col-chunk = Chunk
+azctl-locate-col-position = Position
+azctl-locate-col-bytes = Bytes
+azctl-notice-locate-fields = Erst Bucket und Schlüssel eingeben.
+azctl-notice-locate-chunk = Erst die Chunk-ID eingeben.

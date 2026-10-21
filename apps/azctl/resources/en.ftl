@@ -1954,3 +1954,73 @@ azctl-network-nodes-not-filtering = { $n ->
     [one] one node does not filter
    *[other] { $n } nodes do not filter
 }
+
+## Disks / Locate (where data lies)
+azctl-disks-section-disks = Disks
+azctl-disks-section-locate = Locate
+azctl-locate-object = Where does it lie?
+azctl-locate-object-tip = An object's chunks (its newest version) or one chunk by its id: for every shard the disk, server and datacenter the map places it on, whether the node holds it, how far the six are spread against the rule, and whether the off-site copy has the version. The proof after a test upload that the data landed apart and is backed up. No data leaves the servers.
+azctl-locate-bucket = Bucket
+azctl-locate-key = Key
+azctl-locate-run = Locate
+azctl-locate-run-tip = Asks the nodes where every chunk of the object lies. Takes a moment per chunk.
+azctl-locate-chunk = Chunk id
+azctl-locate-chunk-run = Locate chunk
+azctl-locate-chunk-run-tip = One chunk by its id (32 hex digits), as a disk's list names them.
+azctl-locate-slot = where it lies
+azctl-locate-disk-slot = a disk's shards
+azctl-locate-nothing-yet = Type a bucket and key, or a chunk id.
+azctl-locate-result = Found
+azctl-locate-result-tip = Whole: all six shards at their home disk. Readable: at least four held (a chunk reads from any four). Rule kept: the six lie as the map's rule wants (one per disk; at stage 0 all on the one server). The spread counts the distinct disks, servers and datacenters over every chunk.
+azctl-locate-object-row = Object
+azctl-locate-version = Version
+azctl-locate-version-value = { $version }, { $size }
+azctl-locate-deleted = Deleted
+azctl-locate-rule = Rule
+azctl-locate-rule-value = { $name }: at most { $dc } per datacenter, { $server } per server, one per disk (map epoch { $epoch })
+azctl-locate-chunks = Chunks
+azctl-locate-whole = Whole
+azctl-locate-readable = Readable
+azctl-locate-rule-kept = Rule kept
+azctl-locate-of-all = { $n } of { $all }
+azctl-locate-spread = Spread
+azctl-locate-n-disks = { $n ->
+    [one] 1 disk
+   *[other] { $n } disks
+}
+azctl-locate-n-servers = { $n ->
+    [one] 1 server
+   *[other] { $n } servers
+}
+azctl-locate-n-dcs = { $n ->
+    [one] 1 datacenter
+   *[other] { $n } datacenters
+}
+azctl-locate-copy = Off-site copy
+azctl-locate-copy-present = present
+azctl-locate-copy-missing = missing
+azctl-locate-copy-unknown = not known
+azctl-locate-whole-badge = whole
+azctl-locate-readable-badge = readable, not whole
+azctl-locate-not-readable = NOT READABLE
+azctl-locate-rule-held = rule kept
+azctl-locate-rule-broken = rule broken
+azctl-locate-pos = shard { $pos }
+azctl-locate-held-on = held on disk { $disk }
+azctl-locate-most-on-one = Most on one
+azctl-locate-most-on-one-value = disk { $disk }, server { $server }, datacenter { $dc }
+azctl-locate-asked = Asked
+azctl-locate-chunk-title = Chunk { $chunk }… (group { $pg })
+azctl-locate-chunk-tip = A box per shard position, coloured by what the node found: green at its home disk, amber held by a substitute disk, red missing or unreachable. Server / disk and the datacenter under each.
+azctl-locate-disk-of = Shards on { $node } / { $disk }
+azctl-locate-disk-button = Shards
+azctl-locate-total-shards = Live shards
+azctl-locate-groups = Placement groups
+azctl-locate-shown = Shown
+azctl-locate-shown-more = { $n }, more from group { $pg }
+azctl-locate-col-group = Group
+azctl-locate-col-chunk = Chunk
+azctl-locate-col-position = Position
+azctl-locate-col-bytes = Bytes
+azctl-notice-locate-fields = Type the bucket and the key first.
+azctl-notice-locate-chunk = Type the chunk id first.

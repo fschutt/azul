@@ -750,6 +750,17 @@ def fake_body(args, logs, out):
         page(app, "disks", "LOADED disks")
         must_show(app, "azlin-data1", "failed")
         app.screenshot(os.path.join(out, "05-disks.png"))
+        # Locate: where the object's chunks lie, the spread, the copy
+        sub(app, "disks", "locate", "Locate")
+        app.text_input(P + "locate-bucket", "d-devtest")
+        app.text_input(P + "locate-key", "photos/2026/a.jpg")
+        app.click(selector=P + "locate-run")
+        app.until("the object located", lambda: "locate" in app.printed("AZCTL_LOADED"))
+        app.frame(2)
+        must_show(app, "12 disks", "1 datacenter", "present", "substitute")
+        app.screenshot(os.path.join(out, "05b-disks-locate.png"))
+        if not called(fake_log, "locate", "object", "d-devtest", "photos/2026/a.jpg"):
+            raise Failure("Locate did not run `locate object d-devtest photos/2026/a.jpg`")
         page(app, "network")
         sub(app, "network", "checks", "Checks")
         app.click(selector=P + "net-run")
