@@ -189,6 +189,7 @@ pub fn verify_handover(
     keys: &[String],
     running: &str,
     floor: &HandoverFloor,
+    target: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     // the version goes into the ESP's `pending` and into log lines: a plain token only
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
@@ -211,6 +212,7 @@ pub fn verify_handover(
     let file = String::from_utf8(read("file", SMALL_CAP)?)
         .map_err(|_| "`file` is not text".to_string())?;
     let file = file.trim();
+    azlin_proto::release::kernel_is_for(file, target)?;
     azlin_proto::release::verify_release(keys, version, &sums, &sig)
         .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
     let listed = azlin_proto::release::parse_sums(&String::from_utf8_lossy(&sums))
@@ -244,6 +246,7 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
         keys,
         azlin_proto::version(),
         &floor,
+        crate::s3d::upgrade::image_target().as_deref(),
     )?;
     let cur = current_slot();
     let next = other_slot(&cur);
@@ -264,16 +267,10 @@ pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
     } else {
         initlog!("upgrade: no ESP (direct kernel boot); kexec without a slot");
     }
-    let cmdline = std::fs::read_to_string("/proc/cmdline")
-        .unwrap_or_default()
-        .split_whitespace()
-        .filter(|kv| !kv.starts_with("azlin.slot="))
-        .chain(std::iter::once(""))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_string()
-        + &format!(" azlin.slot={next}");
+    let cmdline = crate::s3d::upgrade::kexec_cmdline(
+        &std::fs::read_to_string("/proc/cmdline").unwrap_or_default(),
+        next,
+    );
     let c = std::ffi::CString::new(cmdline.clone()).map_err(|e| e.to_string())?;
     // kexec_file_load takes a file descriptor. Writing the checked bytes to a root-owned file
     // means s3d cannot swap the kernel between the check and the load.
@@ -606,7 +603,7 @@ mod tests {
 
     /// A hand-over as s3d leaves it: the kernel, SHA256SUMS, its signature and the file name.
     fn handover(dir: &Path, version: &str, kernel: &[u8], signer: &ed25519_dalek::SigningKey) {
-        let file = format!("azlin-{version}-cloud-x86.kernel");
+        let file = "cloud-x86.bzImage".to_string();
         let sums = azlin_proto::release::format_sums(&[
             azlin_proto::release::SumEntry {
                 sha256: crate::util::sha256_hex(kernel),
@@ -631,25 +628,25 @@ mod tests {
         handover(d.path(), "v2.1.0", b"the kernel", &k);
         let keys = vec![public.clone()];
         assert_eq!(
-            verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open).as_deref(),
+            verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).as_deref(),
             Ok(&b"the kernel"[..])
         );
         // the kernel s3d leaves is not the one listed
         std::fs::write(d.path().join("kernel"), b"another kernel").unwrap();
-        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open).is_err());
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
         // signed for another version
         handover(d.path(), "v2.0.9", b"the kernel", &k);
-        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open).is_err());
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
         // a key the image does not trust
         let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
         handover(d.path(), "v2.1.0", b"the kernel", &other);
-        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open).is_err());
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
         // no trusted key at all
         handover(d.path(), "v2.1.0", b"the kernel", &k);
-        assert!(verify_handover(d.path(), "v2.1.0", &[], "v1", &HandoverFloor::Open).is_err());
+        assert!(verify_handover(d.path(), "v2.1.0", &[], "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
         // a file name SHA256SUMS does not list
         std::fs::write(d.path().join("file"), "azlin-unlisted.kernel").unwrap();
-        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open).is_err());
+        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
     }
 
     /// s3d is the half that asks; init has the last word on which version runs. A validly signed
@@ -662,22 +659,22 @@ mod tests {
         let keys = vec![public];
         handover(d.path(), "v2.0.9", b"the old kernel", &k);
         let open = HandoverFloor::Open;
-        let why = verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &open).unwrap_err();
+        let why = verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &open, Some("cloud-x86")).unwrap_err();
         assert!(why.contains("below"), "{why}");
         let floor = HandoverFloor::At("v2.1.0".into());
-        assert!(verify_handover(d.path(), "v2.0.9", &keys, "v2.0.0", &floor).is_err());
+        assert!(verify_handover(d.path(), "v2.0.9", &keys, "v2.0.0", &floor, Some("cloud-x86")).is_err());
         std::fs::write(
             d.path().join(DOWNGRADE_FILE),
             azlin_proto::release::sign_downgrade(&k, "v2.0.9"),
         )
         .unwrap();
         assert_eq!(
-            verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &floor).as_deref(),
+            verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &floor, Some("cloud-x86")).as_deref(),
             Ok(&b"the old kernel"[..])
         );
         // a label the floor cannot order, even signed
         handover(d.path(), "v-chaos-3", b"k", &k);
-        assert!(verify_handover(d.path(), "v-chaos-3", &keys, "v2.1.0", &open).is_err());
+        assert!(verify_handover(d.path(), "v-chaos-3", &keys, "v2.1.0", &open, Some("cloud-x86")).is_err());
     }
 
     #[test]
@@ -701,13 +698,13 @@ mod tests {
         let keys = vec![public];
         handover(d.path(), "v3", b"k", &k);
         std::fs::remove_file(d.path().join("SHA256SUMS.sig")).unwrap();
-        assert!(verify_handover(d.path(), "v3", &keys, "v1", &HandoverFloor::Open).is_err());
+        assert!(verify_handover(d.path(), "v3", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
         handover(d.path(), "v3", b"k", &k);
         std::fs::remove_file(d.path().join("SHA256SUMS")).unwrap();
-        assert!(verify_handover(d.path(), "v3", &keys, "v1", &HandoverFloor::Open).is_err());
+        assert!(verify_handover(d.path(), "v3", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
         for bad in ["v3\nslot b", "", "../v3", "v3 x"] {
             handover(d.path(), bad, b"k", &k);
-            assert!(verify_handover(d.path(), bad, &keys, "v1", &HandoverFloor::Open).is_err(), "{bad:?}");
+            assert!(verify_handover(d.path(), bad, &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err(), "{bad:?}");
         }
     }
 }

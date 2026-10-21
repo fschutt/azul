@@ -76,17 +76,26 @@ pub fn cmdline_value(key: &str) -> Option<String> {
 }
 
 /// The command line init kexecs the next kernel with: this one's (`current`, `/proc/cmdline`)
-/// with `azlin.slot` set to `next_slot`.
+/// rebuilt with each token once and `azlin.slot` set to `next_slot`. x86 puts the kernel's
+/// built-in line before the one it is handed, so passing `/proc/cmdline` on as it is would grow
+/// it by the built-in line on every upgrade until the kernel cut its tail. An `azlin.*` key keeps
+/// its last value; any other token is kept once, so `console=` lines that differ all stay.
 pub fn kexec_cmdline(current: &str, next_slot: &str) -> String {
-    current
-        .split_whitespace()
-        .filter(|kv| !kv.starts_with("azlin.slot="))
-        .chain(std::iter::once(""))
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_string()
-        + &format!(" azlin.slot={next_slot}")
+    let mut out: Vec<&str> = Vec::new();
+    for kv in current.split_whitespace() {
+        match kv.split_once('=') {
+            Some(("azlin.slot", _)) => continue,
+            Some((key, _)) if key.starts_with("azlin.") => {
+                out.retain(|t| t.split_once('=').map(|(k, _)| k) != Some(key));
+            }
+            _ if out.contains(&kv) => continue,
+            _ => {}
+        }
+        out.push(kv);
+    }
+    let slot = format!("azlin.slot={next_slot}");
+    out.push(&slot);
+    out.join(" ")
 }
 
 /// The image target (`azlin.target=` on the kernel command line); `None` as a plain process.

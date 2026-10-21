@@ -274,8 +274,9 @@ pub fn handover_allowed(
 /// (`release_blobs`): Hrana is JSON, so a blob travels as base64, and one row per message keeps
 /// each answer small.
 pub const BLOB_CHUNK: usize = 1 << 20;
-/// How many chunks one query reads.
-pub const BLOB_ROWS_PER_READ: usize = 8;
+/// How many chunks one query reads: two rows are about 2.8 MB of JSON, well under the pinned
+/// sqld's answer limit ([`SQLD_MAX_RESPONSE_BYTES`]).
+pub const BLOB_ROWS_PER_READ: usize = 2;
 /// The `target` a release's `SHA256SUMS` is stored under, beside its kernels.
 pub const SUMS_TARGET: &str = "SHA256SUMS";
 /// The pinned sqld's default `--max-response-size`: an answer above it is an error, so a page of
@@ -291,9 +292,17 @@ pub fn kernel_target(file: &str) -> Option<&str> {
 }
 
 /// Whether the handed-over `file` is the kernel of this machine's `target` (`azlin.target=`).
+/// Whoever writes `releases` rows can hand a node any signed file of a release; only the kernel
+/// built for this machine may be staged.
 pub fn kernel_is_for(file: &str, target: Option<&str>) -> Result<(), String> {
-    let _ = (file, target);
-    Ok(())
+    let Some(target) = target else {
+        return Err("this machine's target (azlin.target=) is unknown: no kernel is staged".into());
+    };
+    match kernel_target(file) {
+        Some(t) if t == target => Ok(()),
+        Some(t) => Err(format!("{file} is the {t} kernel, this machine is {target}")),
+        None => Err(format!("{file} is not a kernel")),
+    }
 }
 
 /// The statements that store `bytes` as release `version`'s file for `target`: the old rows go
@@ -364,15 +373,24 @@ pub async fn read_blob<H: crate::hrana::HttpPost>(
 }
 
 /// The versions whose stored files can go: every ordered version below the lowest release a node
-/// runs. A node never installs one of those without a release key's downgrade permission, and
-/// the URL and the mirror still have it then.
+/// runs or is told to run, except the newest one below each of those, the version a rollback
+/// goes back to. Anything older needs a release key's downgrade permission to run again.
 pub fn blobs_to_retire(stored: &[String], running: &[String]) -> Vec<String> {
-    let Some(lowest) = running.iter().filter_map(|r| version_key(r)).min() else {
+    let running: Vec<(u64, u64, u64)> = running.iter().filter_map(|r| version_key(r)).collect();
+    let Some(lowest) = running.iter().min().copied() else {
         return Vec::new();
     };
+    let ordered: Vec<(u64, u64, u64)> = stored.iter().filter_map(|v| version_key(v)).collect();
+    // the rollback target of each running release: the newest stored version below it
+    let rollback: Vec<(u64, u64, u64)> = running
+        .iter()
+        .filter_map(|r| ordered.iter().filter(|k| *k < r).max().copied())
+        .collect();
     stored
         .iter()
-        .filter(|v| version_key(v).is_some_and(|k| k < lowest))
+        .filter(|v| {
+            version_key(v).is_some_and(|k| k < lowest && !rollback.contains(&k))
+        })
         .cloned()
         .collect()
 }

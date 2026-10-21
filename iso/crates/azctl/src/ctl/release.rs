@@ -443,8 +443,9 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
     Ok(())
 }
 
-/// Deletes the stored files of every version below the lowest release a node runs
-/// ([`release::blobs_to_retire`]), so `release_blobs` holds a few releases, not all of them.
+/// Deletes the stored files of every version below the lowest release a node runs or is told
+/// to run, keeping each one's rollback target ([`release::blobs_to_retire`]), so
+/// `release_blobs` holds a few releases, not all of them.
 async fn retire_blobs(ctl: &Ctl) -> anyhow::Result<()> {
     let stored: Vec<String> = ctl
         .rows("select distinct version from release_blobs", vec![])
@@ -452,12 +453,19 @@ async fn retire_blobs(ctl: &Ctl) -> anyhow::Result<()> {
         .iter()
         .filter_map(|r| r.get("version").cloned())
         .collect();
-    let running: Vec<String> = ctl
+    // what runs, and what the nodes are told to run next: both keep their rollback target
+    let mut running: Vec<String> = ctl
         .statuses()
         .await?
         .into_iter()
         .filter_map(|s| s.release)
         .collect();
+    running.extend(
+        ctl.nodes(None)
+            .await?
+            .into_iter()
+            .filter_map(|n| n.desired_release),
+    );
     for version in release::blobs_to_retire(&stored, &running) {
         ctl.client
             .execute(
