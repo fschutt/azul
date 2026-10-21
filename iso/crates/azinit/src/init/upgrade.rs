@@ -16,12 +16,12 @@ use rustix::mount::MountFlags;
 
 use super::config::ESP_MOUNT;
 use super::sys;
-use crate::s3d::upgrade::{cmdline_value, NEXT_DIR};
+use crate::s3d::upgrade::{cmdline_value, KERNEL_MAX, NEXT_DIR};
 use crate::util::safe_fs;
 use crate::{initlog, initwarn};
 
-/// The largest kernel init stages. The real ones are under 16 MiB.
-const KERNEL_CAP: u64 = 64 << 20;
+/// The largest kernel init stages: the same limit s3d downloads up to.
+const KERNEL_CAP: u64 = KERNEL_MAX as u64;
 /// `ready` and `file` hold one short line: a version or a file name.
 const SMALL_CAP: u64 = 256;
 

@@ -206,7 +206,10 @@ pub fn placed_gate(h: &azlin_proto::pghealth::PgHealth, map_epoch: u64) -> Resul
 
 /// `SHA256SUMS` and the kernel are read up to these sizes, because their URLs come from Turso.
 pub const SUMS_MAX: usize = 1024 * 1024;
-pub const KERNEL_MAX: usize = MAX_RELEASE_FILE_BYTES;
+/// The largest kernel a node downloads and init stages: one limit for both halves. The download
+/// lands in `/run`, which is RAM, so a release row naming anything larger is refused on its
+/// `Content-Length` before the body is read. A built kernel with its initramfs is about 18 MiB.
+pub const KERNEL_MAX: usize = 64 * 1024 * 1024;
 
 /// What a node tells its peers in `ping.ready`: ready, and not preparing an upgrade. So two nodes
 /// never pass the gate and drain at the same time.
@@ -262,9 +265,6 @@ pub fn release_sources(
     }
     out
 }
-
-/// The largest release file a node downloads (a kernel with its initramfs is about 60 MiB).
-const MAX_RELEASE_FILE_BYTES: usize = 512 * 1024 * 1024;
 
 /// A release file from the first of [`release_sources`] that serves it.
 async fn fetch(node: &Node, url: &str, cap: usize) -> Result<Vec<u8>, String> {
@@ -605,7 +605,7 @@ mod tests {
         }
         const {
             assert!(
-                SUMS_MAX <= 1024 * 1024 && KERNEL_MAX <= 512 * 1024 * 1024,
+                SUMS_MAX <= 1024 * 1024 && KERNEL_MAX <= 64 * 1024 * 1024,
                 "RC21"
             )
         };
