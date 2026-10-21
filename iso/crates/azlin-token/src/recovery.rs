@@ -252,7 +252,7 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
             "insert into recovery_keys(id, drive, pubkey, label, created_at, mac) \
              select ?,?,?,?,?,? \
              where (select count(*) from recovery_keys k where k.drive = ?) \
-             + (select count(*) from drives d where d.id = ? and d.recovery_pubkey is not null) \
+             + (select count(*) from drives where id = ? and recovery_pubkey is not null) \
              < {MAX_KEYS} \
              and not exists(select 1 from recovery_keys k where k.drive = ? and k.pubkey = ?)"
         ),
