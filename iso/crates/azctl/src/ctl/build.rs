@@ -546,14 +546,22 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             if let Some(url) = control_url {
                 env3.push(("AZLIN_CONTROL_URL".into(), url));
             }
+            // the target's flags join the reproducibility flags (a later RUSTFLAGS wins)
+            let remap = env
+                .iter()
+                .find(|(k, _)| k == "RUSTFLAGS")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            env3.push(("RUSTFLAGS".into(), image_rustflags(target, &remap)));
             run(&mut cmd, &iso, &env3)?;
-            std::fs::copy(
-                iso.join("target")
-                    .join(target)
-                    .join("release")
-                    .join("azinit"),
-                out.join(format!("azinit-{arch}")),
-            )?;
+            let built = iso
+                .join("target")
+                .join(target)
+                .join("release")
+                .join("azinit");
+            static_pie_check(&std::fs::read(&built)?)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", built.display()))?;
+            std::fs::copy(&built, out.join(format!("azinit-{arch}")))?;
             say!("   {}", out.join(format!("azinit-{arch}")).display());
         }
     }
@@ -578,15 +586,61 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
 }
 
 /// The RUSTFLAGS of an image binary for `triple`: `remap` (the reproducibility flags every build
-/// gets) and the target's own flags.
+/// gets) and the target's own flags, in one explicit set, because RUSTFLAGS replaces the cargo
+/// config's `target.<triple>.rustflags`. A static PIE (`crt-static` with `relocation-model=pie`)
+/// gives PID 1 and the network-facing s3d address-space randomisation; packed relative
+/// relocations keep its relocation table small. The CPU is the architecture's baseline: a higher
+/// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us.
 pub fn image_rustflags(triple: &str, remap: &str) -> String {
-    let _ = triple;
-    remap.to_string()
+    let cpu = if triple.starts_with("aarch64") {
+        "generic"
+    } else {
+        "x86-64"
+    };
+    format!(
+        "{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie \
+         -C link-arg=-Wl,-z,pack-relative-relocs"
+    )
 }
 
-/// Whether `elf` (a built azinit) is a static position-independent executable.
+/// Whether `elf` (a built azinit) is a static position-independent executable: a 64-bit ELF of
+/// type `ET_DYN` with no `PT_INTERP` (no dynamic loader). `azctl build` refuses the binary
+/// otherwise, so a toolchain that quietly links a fixed-address or dynamic binary fails the build.
 pub fn static_pie_check(elf: &[u8]) -> Result<(), String> {
-    let _ = elf;
+    let u16_at = |at: usize| elf.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |at: usize| {
+        elf.get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let u64_at = |at: usize| {
+        elf.get(at..at + 8).map(|b| {
+            let mut a = [0u8; 8];
+            a.copy_from_slice(b);
+            u64::from_le_bytes(a)
+        })
+    };
+    if elf.get(..4) != Some(b"\x7fELF".as_slice()) || elf.get(4) != Some(&2) || elf.get(5) != Some(&1) {
+        return Err("not a 64-bit little-endian ELF".into());
+    }
+    match u16_at(16) {
+        Some(3) => {}
+        Some(2) => return Err("ET_EXEC: linked at a fixed address, no ASLR".into()),
+        other => return Err(format!("ELF type {other:?}, not an executable")),
+    }
+    let (Some(phoff), Some(phentsize), Some(phnum)) = (u64_at(32), u16_at(54), u16_at(56)) else {
+        return Err("a truncated ELF header".into());
+    };
+    for i in 0..usize::from(phnum) {
+        let at = usize::try_from(phoff)
+            .ok()
+            .and_then(|o| o.checked_add(i * usize::from(phentsize)))
+            .ok_or("a program header out of range")?;
+        match u32_at(at) {
+            Some(3) => return Err("PT_INTERP: dynamically linked".into()),
+            Some(_) => {}
+            None => return Err("a truncated program header table".into()),
+        }
+    }
     Ok(())
 }
 
