@@ -9,7 +9,7 @@
 use azul::prelude::{AppConfig, LayoutCallbackInfo};
 use azul_appkit::l10n;
 
-pub use azul_appkit::l10n::{label, labels, span, t, t_args, t_label, tr, Arg};
+pub use azul_appkit::l10n::{label, labels, locale, span, t, t_args, t_label, tr, Arg};
 
 /// AzCtl's words in English.
 pub const EN: &str = include_str!("../resources/en.ftl");
