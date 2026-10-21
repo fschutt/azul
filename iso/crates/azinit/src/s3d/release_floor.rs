@@ -96,8 +96,22 @@ mod tests {
         assert!(f.ran("v2.1"));
         f.save(&p).unwrap();
         assert_eq!(Floor::load(&p).highest.as_deref(), Some("v2.1"));
+    }
+
+    /// Deleting nothing and corrupting one file must not remove the downgrade protection: a
+    /// floor file that exists and does not read refuses every upgrade until an operator looks.
+    #[test]
+    fn a_floor_file_that_does_not_read_lifts_nothing_and_refuses_every_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join(FILE);
         std::fs::write(&p, "not json").unwrap();
-        assert_eq!(Floor::load(&p), Floor::default());
+        let mut f = Floor::load(&p);
+        assert!(f.refuses("v3").is_some(), "a corrupt floor is no open floor");
+        assert!(f.refuses("v0.1").is_some());
+        assert!(!f.ran("v9"), "running a release does not paper over it");
+        assert!(f.refuses("v9.1").is_some());
+        // missing: the first boot, legitimately open
+        assert_eq!(Floor::load(&dir.path().join("none")).refuses("v1"), None);
     }
 
     #[test]

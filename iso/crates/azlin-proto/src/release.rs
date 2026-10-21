@@ -163,6 +163,68 @@ pub fn is_downgrade(want: &str, floor: &str) -> bool {
     }
 }
 
+/// What a downgrade permission covers (`azlin-downgrade-v1`): one release version that may run
+/// again on a node whose floor is above it.
+pub fn downgrade_message(version: &str) -> Vec<u8> {
+    format!("azlin-downgrade-v1\n{version}\n").into_bytes()
+}
+
+/// A downgrade permission for `version`, signed with a release key:
+/// `azlin-downgrade-v1 <key id> <version> <base64 signature>\n`.
+pub fn sign_downgrade(signing_key: &ed25519_dalek::SigningKey, version: &str) -> String {
+    let pubkey = crate::b64(signing_key.verifying_key().as_bytes());
+    let sig = ed::sign_b64(signing_key, &downgrade_message(version));
+    format!("azlin-downgrade-v1 {} {version} {sig}\n", key_id(&pubkey))
+}
+
+/// Verifies a downgrade permission for `version` against the trusted release keys. Returns the
+/// key id used.
+pub fn verify_downgrade(
+    trusted_pubkeys: &[String],
+    version: &str,
+    permission: &str,
+) -> Result<String, KeyError> {
+    let mut parts = permission.split_whitespace();
+    if parts.next() != Some("azlin-downgrade-v1") {
+        return Err(KeyError::Encoding);
+    }
+    let kid = parts.next().ok_or(KeyError::Encoding)?;
+    let named = parts.next().ok_or(KeyError::Encoding)?;
+    let sig_b64 = parts.next().ok_or(KeyError::Encoding)?;
+    if named != version {
+        return Err(KeyError::Signature);
+    }
+    let key = trusted_pubkeys
+        .iter()
+        .find(|k| key_id(k) == kid)
+        .ok_or(KeyError::Signature)?;
+    ed::verify_b64(key, &downgrade_message(version), sig_b64)?;
+    Ok(kid.to_string())
+}
+
+/// The release floor `init` keeps in the ESP, as it read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandoverFloor {
+    /// No floor recorded yet: the first boot of this ESP.
+    Open,
+    /// The highest release this node promoted.
+    At(String),
+    /// The floor file exists and does not read; the reason.
+    Unreadable(String),
+}
+
+/// Whether `init` may stage `version` on a node that runs `running` under `floor`.
+pub fn handover_allowed(
+    version: &str,
+    running: &str,
+    floor: &HandoverFloor,
+    permission: Option<&str>,
+    trusted_pubkeys: &[String],
+) -> Result<(), String> {
+    let _ = (version, running, floor, permission, trusted_pubkeys);
+    Ok(())
+}
+
 /// `manifest.json` next to the artifacts: what `ctl test release` and the nodes (M7) read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
@@ -268,5 +330,71 @@ mod tests {
         assert!(!is_downgrade("v1", "0.1.0"));
         assert!(!is_downgrade("v-chaos-1", "v2"), "a label is not ordered");
         assert!(!is_downgrade("v1", "v-mixed-7"));
+    }
+
+    fn release_key() -> (ed25519_dalek::SigningKey, Vec<String>) {
+        let k = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        let public = crate::b64(k.verifying_key().as_bytes());
+        (k, vec![public])
+    }
+
+    /// Every release ever published stays validly signed, so the version check is what keeps an
+    /// old kernel out: `init` refuses a signed release below what runs, or below the floor it
+    /// keeps, unless a release key signed a permission for that very version.
+    #[test]
+    fn init_refuses_an_older_signed_release_unless_a_release_key_allowed_that_version() {
+        let (k, keys) = release_key();
+        let open = HandoverFloor::Open;
+        assert_eq!(handover_allowed("v2.1.0", "v2.0.0", &open, None, &keys), Ok(()));
+        assert_eq!(
+            handover_allowed("v2.0.0", "v2.0.0", &open, None, &keys),
+            Ok(()),
+            "the running release again"
+        );
+        let why = handover_allowed("v1.9.0", "v2.0.0", &open, None, &keys).unwrap_err();
+        assert!(why.contains("below"), "{why}");
+        // the ESP's floor counts where it is above what runs (a rollback booted the old slot)
+        let at = HandoverFloor::At("v2.1.0".into());
+        assert!(handover_allowed("v2.0.5", "v2.0.0", &at, None, &keys).is_err());
+        assert_eq!(handover_allowed("v2.1.0", "v2.0.0", &at, None, &keys), Ok(()));
+
+        let p = sign_downgrade(&k, "v1.9.0");
+        assert_eq!(
+            handover_allowed("v1.9.0", "v2.0.0", &open, Some(&p), &keys),
+            Ok(())
+        );
+        assert!(
+            handover_allowed("v1.8.0", "v2.0.0", &open, Some(&p), &keys).is_err(),
+            "a permission names one version"
+        );
+        let other = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
+        let foreign = sign_downgrade(&other, "v1.9.0");
+        assert!(
+            handover_allowed("v1.9.0", "v2.0.0", &open, Some(&foreign), &keys).is_err(),
+            "a key the image does not trust"
+        );
+        let release_sig = sign_release(&k, "v1.9.0", b"sums");
+        assert!(
+            handover_allowed("v1.9.0", "v2.0.0", &open, Some(&release_sig), &keys).is_err(),
+            "a release signature is not a downgrade permission"
+        );
+    }
+
+    #[test]
+    fn init_installs_nothing_while_its_floor_does_not_read_and_nothing_it_cannot_order() {
+        let (_, keys) = release_key();
+        let broken = HandoverFloor::Unreadable("not a version".into());
+        assert!(handover_allowed("v3", "v2", &broken, None, &keys).is_err());
+        for label in ["v-chaos-12", "1.2.3-rc1", "v2.x", ""] {
+            assert!(
+                handover_allowed(label, "v2", &HandoverFloor::Open, None, &keys).is_err(),
+                "{label:?}"
+            );
+        }
+        // a running label (a dev image) has no order: the floor alone decides
+        assert_eq!(
+            handover_allowed("v2", "v-dev", &HandoverFloor::Open, None, &keys),
+            Ok(())
+        );
     }
 }
