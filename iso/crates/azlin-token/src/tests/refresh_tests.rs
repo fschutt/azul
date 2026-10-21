@@ -215,11 +215,11 @@ fn a_grant_with_the_token_of_a_lost_refresh_is_no_reuse() {
     let probe = db.probe();
     let svc = service_on(db);
     let caller = ready(crate::drives::authenticate(&svc, "d_x", &refresh_with(HELD), T));
+    let refused = caller.as_ref().err().map(body_of);
     assert_eq!(
         caller.as_ref().map(|(f, m)| (f.as_str(), m.as_str())).ok(),
         Some(("f_r", "owner")),
-        "{:?}",
-        caller.err().map(|r| body_of(&r))
+        "{refused:?}"
     );
     assert!(!revoked(&probe.seen()));
 }
