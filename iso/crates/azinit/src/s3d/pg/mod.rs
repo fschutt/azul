@@ -786,8 +786,9 @@ pub fn my_server(node: &Node) -> Option<ServerId> {
     u32::try_from(node.node_id).ok()
 }
 
-/// [`View::build`] for the async code. Placing every group of a map, and of the epochs before
-/// it, is CPU work of up to seconds (a big map, a debug build).
+/// [`View::build`] for the async code, on the blocking pool. Placing every group of a map, and
+/// of the epochs before it, is CPU work of up to seconds (a big map, a debug build); on a runtime
+/// worker it would hold up every request that worker serves, the node's `/health` included.
 pub(crate) async fn view_of(
     map: Arc<ClusterMap>,
     me: ServerId,
@@ -796,7 +797,12 @@ pub(crate) async fn view_of(
     earlier: Vec<Arc<ClusterMap>>,
     draining: BTreeSet<DiskId>,
 ) -> View {
-    View::build(map, me, &entries, now, &earlier, &draining)
+    let build = move || View::build(map, me, &entries, now, &earlier, &draining);
+    match tokio::task::spawn_blocking(build).await {
+        Ok(view) => view,
+        // a panic in the placement code stays the caller's panic
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
 }
 
 /// The engine's loop on a node: a pass every 30 seconds, every 5 while work is left, at once
