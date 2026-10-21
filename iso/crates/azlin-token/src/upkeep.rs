@@ -565,12 +565,8 @@ mod tests {
         Client<crate::tests::Scripted>,
         std::sync::Arc<Mutex<Vec<serde_json::Value>>>,
     ) {
-        let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let db = crate::tests::Scripted {
-            answers,
-            seen: std::sync::Arc::new(Mutex::new(Vec::new())),
-            sent: sent.clone(),
-        };
+        let db = crate::tests::Scripted::new(answers);
+        let sent = db.sent.clone();
         (Client::new(db, "http://127.0.0.1:1", None), sent)
     }
 
