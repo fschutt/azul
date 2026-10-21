@@ -62,7 +62,8 @@
 //!
 //! On stdout, for scripts (`apps/azctl/e2e/azctl_gui_e2e.py`): `AZCTL_READY <azctl path|none>`
 //! when the window is up, `AZCTL_AZCTL <rule>` (how the binary was found), `AZCTL_ENV <env>
-//! <source>`, `AZCTL_LAYOUT <n>` for every layout, `AZCTL_PAGE <page>`, `AZCTL_RUN <job> <args>`
+//! <source>`, `AZCTL_LAYOUT <n>` for every layout, `AZCTL_PAGE <page>`, `AZCTL_SECTION <page>
+//! <sub-page>` when a sub-page is chosen, `AZCTL_RUN <job> <args>`
 //! when a command starts, `AZCTL_DONE <job> <exit|cancelled|killed> <label>` when it ends,
 //! `AZCTL_LOADED <page> <slot>` / `AZCTL_FINDINGS <page> <slot>` / `AZCTL_ERROR <page> <kind>`
 //! for what a command answered, `AZCTL_PLANNING <action>`, `AZCTL_PLAN <action>` (the confirm
@@ -1528,6 +1529,9 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::Page(p) => show_page(app, s, info, p),
         Act::Section(page, i) => {
             s.filters.set_section(page, i);
+            if let Some(section) = page.sections().get(s.filters.section(page)) {
+                println!("AZCTL_SECTION {} {}", page.name(), section.name);
+            }
             // the Compute sub-page's first fetch takes the fields as they are
             if page == Page::Prices && s.filters.prices_tab == 1 && s.filters.prices_compute.is_empty() {
                 if let Ok(args) = prices::compute_args(&s.forms) {
