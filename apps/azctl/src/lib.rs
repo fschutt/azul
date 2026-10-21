@@ -2534,12 +2534,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     };
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(
-            shell
-                .office_shell()
-                .with_title_row(kit::title_row(&ui::window_title(s)))
-                .dom(),
-        );
+        .with_child(shell.office_shell().dom());
     if let Some(c) = s.confirm.as_ref() {
         column.add_child(ui::confirm_dom(s, c, &app));
     }

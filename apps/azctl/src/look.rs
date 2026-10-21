@@ -209,9 +209,12 @@ pub const PAGE_TITLE: &str = themed!(
      color: #E7E7E7;",
 );
 
-/// The (i) icon beside a title or a control: its tooltip explains the thing.
+/// A node with a tooltip: the OS tooltip window opens under it on hover.
+pub const TIP_WRAP: &str = "display: inline-flex; flex-shrink: 0; align-items: center;";
+
+/// The (i) icon at a card head's far edge or beside a control: its tooltip explains the thing.
 pub const INFO: &str = themed!(
-    "font-size: 14px; flex-shrink: 0; margin-left: 6px; cursor: help;",
+    "font-size: 15px; flex-shrink: 0; margin: 0px 2px 0px 8px; cursor: help;",
     "color: #5A6878;",
     "color: #9AA6B5;",
     "color: #66645C;",

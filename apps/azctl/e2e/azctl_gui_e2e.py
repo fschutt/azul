@@ -388,8 +388,7 @@ def local_environment(app, fake_log, out):
     use local everywhere, teardown with its data, create."""
     app.until("the light running", lambda: light_says(app, "running"))
     # the sidebar's few words, the status bar's whole sentence
-    must_show(app, "Running, 3 of 3 nodes", "Local environment: running (3 of 3 nodes)",
-              "Use local everywhere")
+    must_show(app, "Running, 3 of 3 nodes", "Use local everywhere")
     shown = len(app.printed("AZCTL_PAGE", re_escape("local")))
     app.click(selector=P + "local-light")
     app.until("the light opens the Local environment page",
@@ -397,8 +396,10 @@ def local_environment(app, fake_log, out):
     for m in ("LOADED dev-keys", "LOADED dev-logs"):
         app.until("%s on local" % m, lambda m=m: count(app, m, "local") > 0)
     app.frame(2)
-    must_show(app, "http://127.0.0.1:8081", "http://127.0.0.1:9000", "n1 directly",
-              "AZKQ4F2RZ7TQ", MASK, "leader for term 3", "the token server")
+    # the page says the whole sentence the sidebar's light shortens
+    must_show(app, "Local environment: running (3 of 3 nodes)", "http://127.0.0.1:8081",
+              "http://127.0.0.1:9000", "n1 directly", "AZKQ4F2RZ7TQ", MASK, "leader for term 3",
+              "the token server")
     if app.shows(SECRET):
         raise Failure("the test drive's secret shows before Reveal")
     no_shell_command(app)

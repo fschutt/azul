@@ -19,6 +19,8 @@ pub fn nav(page: &str) -> String {
 
 // ---- the window's parts ----
 pub const SIDEBAR: &str = "sidebar";
+/// The environment switch in the sidebar's head.
+pub const ENV_SIDEBAR: &str = "env-sidebar";
 pub const PAGE: &str = "page";
 pub const PAGE_TITLE: &str = "page-title";
 pub const FETCHED: &str = "fetched";

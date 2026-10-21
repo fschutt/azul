@@ -10,18 +10,18 @@ use azul::{
     },
     dom::TabIndex,
     prelude::*,
+    window::LogicalPosition,
     str::String as AzString,
     vec::StringVec,
     widgets::{
         Button, ButtonType, DataTable, DataTableColumn, DataTableSortKind, DataTableView,
         MessageBox, MessageBoxKind, Modal, Segmented, StatusBar, StatusBarSegment, TextInput,
-        Tooltip,
     },
 };
 
 use crate::{
     act_ref, format, ids,
-    l10n::{self, span, t, t_args, t_label, tr, Arg},
+    l10n::{self, t, t_args, t_label, tr, Arg},
     local::{self, LocalState},
     look,
     model::{ActionDoc, Body, Failure},
@@ -40,16 +40,51 @@ pub fn text(s: impl Into<AzString>) -> Dom {
     Dom::create_span_with_text(s)
 }
 
-/// An (i) icon whose tooltip explains the thing beside it in the words of `key`.
-#[must_use]
-pub fn info(key: &str) -> Dom {
-    Tooltip::create(Dom::create_icon("info").with_css(look::INFO), t(key)).dom()
+/// What a tooltip says, carried by its hover handlers.
+struct TipText(String);
+
+/// The pointer entered a tipped node: the OS tooltip window opens under it with the words.
+extern "C" fn on_tip_enter(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(words) = data.downcast_ref::<TipText>().map(|x| x.0.clone()) else {
+        return Update::DoNothing;
+    };
+    match info.get_hit_node_rect().into_option() {
+        Some(rect) => info.show_tooltip_at(
+            words,
+            LogicalPosition::create(rect.origin.x, rect.origin.y + rect.size.height + 4.0),
+        ),
+        None => info.show_tooltip(words),
+    }
+    Update::DoNothing
 }
 
-/// `anchor` (a control, a label) with a tooltip in the words of `key`.
+/// The pointer left: the tooltip window closes.
+extern "C" fn on_tip_leave(_data: RefAny, mut info: CallbackInfo) -> Update {
+    info.hide_tooltip();
+    Update::DoNothing
+}
+
+/// `anchor` with a tooltip in the words of `key`: the OS tooltip window on hover, nothing in
+/// the page.
 #[must_use]
 pub fn tip(anchor: Dom, key: &str) -> Dom {
-    Tooltip::create(anchor, t(key)).dom()
+    let words = RefAny::new(TipText(t(key)));
+    div(look::TIP_WRAP)
+        .with_child(anchor)
+        .with_callback(
+            EventFilter::Hover(HoverEventFilter::MouseEnter),
+            words.clone(),
+            on_tip_enter,
+        )
+        .with_callback(EventFilter::Hover(HoverEventFilter::MouseLeave), words, on_tip_leave)
+}
+
+/// An (i) icon whose tooltip explains the thing it stands by, in the words of `key`.
+#[must_use]
+pub fn info(key: &str) -> Dom {
+    tip(Dom::create_icon("info").with_css(look::INFO), key)
+        .with_accessibility_name(t(key))
+        .with_tab_index(TabIndex::Auto)
 }
 
 /// A block of text with `css` (a `<p>` without the UA margin).
@@ -144,14 +179,13 @@ pub fn card_help(title: &str, help: &str, head: Vec<Dom>, body: Dom) -> Dom {
 
 fn card_base(title: &str, help: Option<&str>, head: Vec<Dom>, body: Dom) -> Dom {
     let mut band = div(look::CARD_HEAD).with_child(text(tr(title)));
-    if let Some(key) = help {
-        band.add_child(info(key));
+    band.add_child(spacer());
+    for h in head {
+        band.add_child(h.with_css("margin-left: 6px;"));
     }
-    if !head.is_empty() {
-        band.add_child(spacer());
-        for h in head {
-            band.add_child(h.with_css("margin-left: 6px;"));
-        }
+    // the (i) at the band's far edge, clear of the title and the buttons
+    if let Some(key) = help {
+        band.add_child(info(key).with_css("margin-left: 12px;"));
     }
     div(look::CARD)
         .with_child(band)
@@ -746,18 +780,18 @@ pub fn local_listed(s: &AzCtl, light: &local::Light) -> bool {
 /// environment's light, the pages.
 #[must_use]
 pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
-    let env = s.env_or_dev().to_string();
-    let env_line = if s.is_live() {
-        hrow(
-            "",
-            vec![
-                text(tr("azctl-sidebar-env-live")),
-                div(look::PILL_ALERT).with_child(text(tr("azctl-sidebar-live"))),
-            ],
-        )
-    } else {
-        hrow("", vec![span("azctl-sidebar-env", &[("env", Arg::from(env))])])
-    };
+    // the environment every command runs against: the switch itself, LIVE marked
+    let env_index = crate::args::ENVS
+        .iter()
+        .position(|e| Some(*e) == s.env.as_deref())
+        .unwrap_or(0);
+    let mut env_line = hrow(
+        "gap: 6px; padding: 4px 0px;",
+        vec![segmented(&crate::args::ENVS, env_index, ids::ENV_SIDEBAR, app, Seg::Env)],
+    );
+    if s.is_live() {
+        env_line.add_child(div(look::PILL_ALERT).with_child(text(tr("azctl-sidebar-live"))));
+    }
     let azctl = s
         .lookup
         .path
@@ -857,33 +891,11 @@ fn section_rows(s: &AzCtl, app: &RefAny, page: Page) -> Option<Dom> {
     Some(group)
 }
 
-// ==== The status bar and the title ====
-
-/// The window's title: the page and the environment.
-#[must_use]
-pub fn window_title(s: &AzCtl) -> String {
-    let env = if s.is_live() { "LIVE" } else { s.env_or_dev() };
-    t_args(
-        "azctl-title",
-        &[("page", Arg::from(t(s.page.title()))), ("env", Arg::from(env))],
-    )
-}
+// ==== The status bar ====
 
 /// The status bar: the environment, the azctl binary, what runs, the last word.
 #[must_use]
 pub fn status_bar(s: &AzCtl) -> Dom {
-    let env = match (&s.env, s.is_live()) {
-        (_, true) => t("azctl-status-live"),
-        (Some(e), false) => t_args(
-            "azctl-status-env",
-            &[("env", Arg::from(e)), ("source", Arg::from(t(s.env_source.key())))],
-        ),
-        (None, false) => t("azctl-status-env-asking"),
-    };
-    let azctl = s.lookup.path.as_ref().map_or_else(
-        || t("azctl-status-azctl-none"),
-        |p| t_args("azctl-status-azctl", &[("path", Arg::from(p.display().to_string()))]),
-    );
     // the light's own poll is no news
     let poll = crate::pages::QUICK.join(" ");
     let names: Vec<String> = s
@@ -897,13 +909,12 @@ pub fn status_bar(s: &AzCtl) -> Dom {
     } else {
         t_args("azctl-status-running", &[("jobs", Arg::from(names.join(", ")))])
     };
-    let light = s.light();
-    let mut segments = vec![
-        StatusBarSegment::create(env).with_icon(if s.is_live() { "warning" } else { "dns" }),
-        StatusBarSegment::create(light.text).with_icon("computer"),
-        StatusBarSegment::create(azctl),
-        StatusBarSegment::create(running),
-    ];
+    // the environment, the azctl and the light stand in the sidebar: here what runs and the
+    // last word only
+    let mut segments = vec![StatusBarSegment::create(running)];
+    if s.is_live() {
+        segments.insert(0, StatusBarSegment::create(t("azctl-status-live")).with_icon("warning"));
+    }
     if !s.notice.is_empty() {
         segments.push(StatusBarSegment::create(s.notice.clone()));
     }
