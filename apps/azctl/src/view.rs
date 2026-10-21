@@ -1609,7 +1609,7 @@ fn spread_badges(disks: u64, servers: u64, dcs: u64) -> Dom {
 
 /// The located object or chunk: the summary, the copy, then a card per chunk with its six
 /// shards as boxes.
-fn locate_result(col: &mut Dom, app: &RefAny, d: &LocateDoc) {
+fn locate_result(col: &mut Dom, _app: &RefAny, d: &LocateDoc) {
     let chunks = d.chunks();
     let mut rows: Vec<(&str, Dom)> = Vec::new();
     if !d.bucket.is_empty() {

@@ -84,10 +84,10 @@ fn an_amount_is_euro_and_cents() {
 
 #[test]
 fn a_path_under_the_home_directory_shows_as_tilde() {
-    let home = std::env::var("HOME").unwrap_or_default();
-    if home.is_empty() {
+    let dir = std::env::var("HOME").unwrap_or_default();
+    if dir.is_empty() {
         return;
     }
-    assert_eq!(home(&format!("{home}/bin/azctl")), "~/bin/azctl");
+    assert_eq!(home(&format!("{dir}/bin/azctl")), "~/bin/azctl");
     assert_eq!(home("/usr/local/bin/azctl"), "/usr/local/bin/azctl");
 }
