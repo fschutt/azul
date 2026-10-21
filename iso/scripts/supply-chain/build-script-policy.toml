@@ -109,7 +109,7 @@ reviewed = ["0.45.0:6646230187cf3b7d498e31e69c5307714c07805ec900f36164a695f233bb
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO (flagged for the owner): cc-compiles its bundled SIMD asm/C and appends -fno-lto to CFLAGS, which is fine; but on Windows-gnu targets it deletes four named .asm files from its package root, a write outside OUT_DIR. Linux and macOS builds never take that branch."
+reason = "build.rs cc-compiles its bundled SIMD asm/C (CFLAGS gets -fno-lto, BLAKE3_CI turns warnings into errors). Accepted limitation: on Windows-gnu targets it deletes four named .asm files that clang-cl leaves in its package root, a write outside OUT_DIR; no node target is Windows, so Linux and macOS builds never take that branch"
 reviewed = ["1.8.7:63fe760143201b02b68fcde1a7e23cb7e8414d21aba534387f06d15375fef372"]
 
 [crate."borsh"]  # build-script
@@ -977,7 +977,7 @@ reviewed = ["0.2.129:8e87ceb9d124f40ffcaa75aeef54bf4aea1f3d25b25939c9f7aedf12c4b
 allow = true
 risk = "low"
 review = "audited"
-reason = "TODO (flagged for the owner): hashes its own schema files, then runs `git rev-parse HEAD` in its package dir; inside a vendor tree git walks up to the enclosing repository and 9 chars of that HEAD go into WBG_VERSION. That reads state outside its package. Only built for wasm targets, never for ours."
+reason = "build.rs hashes its own schema files into SCHEMA_FILE_HASH. Accepted limitation: it also runs `git rev-parse HEAD` in its package dir, which inside a vendor tree resolves to the enclosing repository, and puts 9 chars of that HEAD into WBG_VERSION; it is built only for wasm targets, none of which is a node target"
 reviewed = ["0.2.129:6ad7e16e46cbb21c4a509582da0c3870fd8704b07a17a5c309561a82c157d88b"]
 
 [crate."winapi"]  # build-script
