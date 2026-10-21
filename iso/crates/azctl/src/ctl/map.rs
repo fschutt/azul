@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use azlin_proto::args;
 use azlin_proto::control::rows;
-use azlin_proto::inventory::{admit, BurnInRecord, DiskRole, Inventory, Verdict};
+use azlin_proto::inventory::{BurnInRecord, DiskRole, Inventory, Verdict};
 use azlin_proto::master::{GenerationRow, Trust};
 use azlin_proto::placement::diff::{self, Plan};
 use azlin_proto::placement::gate::{self, Evidence, Stopped};
@@ -369,7 +369,7 @@ pub fn confirm_server(
             out.known.push(d.tag.clone());
             continue;
         }
-        match admit(d, !inv.disks_are_hardware()) {
+        match inv.admit_disk(d) {
             Verdict::Refuse { why } => {
                 let r = RefusedDisk {
                     server,
@@ -428,6 +428,124 @@ pub fn promote_burned_in(draft: &mut Draft, evidence: &[Evidence]) -> Vec<DiskId
         }
     }
     promoted
+}
+
+/// What the node of a disk in burn-in last said of its run (its signed `disk_states` row).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BurnInState {
+    /// It passed on the node; its record is on its way to Turso (the node sends it when the run
+    /// ends) or was not sent yet.
+    Passed,
+    /// Still running, at this many permille.
+    Running(u32),
+    /// It failed or was aborted, with why.
+    Failed(String),
+    /// The node has not said anything about the disk yet.
+    Unknown,
+}
+
+/// What `row` (the node's newest row for the disk, if any) says of the disk's burn-in.
+pub fn burnin_state(row: Option<&azlin_proto::disklife::DiskRow>) -> BurnInState {
+    use azlin_proto::inventory::BurnInResult;
+    let Some(p) = row.and_then(|r| r.burnin.as_ref()) else {
+        return BurnInState::Unknown;
+    };
+    match p.result {
+        Some(BurnInResult::Passed) => BurnInState::Passed,
+        Some(_) if p.reason.is_empty() => BurnInState::Failed("no reason given".into()),
+        Some(_) => BurnInState::Failed(p.reason.clone()),
+        None => BurnInState::Running(p.total_permille()),
+    }
+}
+
+/// One sentence per disk of the draft that stays in burn-in, saying why.
+pub fn burnin_notes(states: &[(DiskId, BurnInState)]) -> Vec<String> {
+    states
+        .iter()
+        .map(|(id, s)| match s {
+            BurnInState::Passed => format!(
+                "disk {id} stays in burn-in: its burn-in passed, but its record is not in Turso yet \
+                 (its node sends it when the run ends); `map apply` again takes it in"
+            ),
+            BurnInState::Running(permille) => format!(
+                "disk {id} stays in burn-in: its burn-in runs, {}.{} % done",
+                permille / 10,
+                permille % 10
+            ),
+            BurnInState::Failed(why) => {
+                format!("disk {id} stays in burn-in: its burn-in failed: {why}")
+            }
+            BurnInState::Unknown => format!(
+                "disk {id} stays in burn-in: its node has reported no burn-in of it (`azctl disk \
+                 burnin` starts one)"
+            ),
+        })
+        .collect()
+}
+
+/// The draft's disks in burn-in, each with what its node last said of its run.
+pub async fn burnin_states(ctl: &Ctl, d: &Draft) -> anyhow::Result<Vec<(DiskId, BurnInState)>> {
+    let waiting: Vec<&Disk> = d
+        .map
+        .disks
+        .iter()
+        .filter(|k| k.state == DiskState::BurnIn)
+        .collect();
+    if waiting.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys: BTreeMap<i64, (String, String)> = ctl
+        .nodes(None)
+        .await?
+        .into_iter()
+        .map(|n| (n.id, (n.name, n.sign_pubkey)))
+        .collect();
+    let raw = ctl
+        .rows(
+            "select node_id, disk_tag, lifecycle, updated_at, body, sig from disk_states order by node_id, disk_tag limit 4096",
+            vec![],
+        )
+        .await?;
+    let rows: Vec<azlin_proto::disklife::DiskRow> = super::disklife::verified_rows(&raw, &keys)
+        .into_iter()
+        .filter_map(|(_, r)| r.ok())
+        .collect();
+    Ok(waiting
+        .into_iter()
+        .map(|k| {
+            let row = rows
+                .iter()
+                .find(|r| r.node_id == u64::from(k.server) && r.tag == k.tag);
+            (k.id, burnin_state(row))
+        })
+        .collect())
+}
+
+/// How long `map plan` and `map apply` wait for the record of a burn-in that passed on its
+/// node: the node sends it when the run ends, so it is in Turso within seconds.
+const RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Promotes the draft's burned-in disks; a disk whose burn-in passed on its node and whose
+/// record is not in Turso yet is waited for (at most [`RECORD_WAIT`]). Returns the evidence,
+/// the disks promoted and a sentence for every disk that stays in burn-in.
+pub async fn promote_waiting(
+    ctl: &Ctl,
+    env: &str,
+    d: &mut Draft,
+) -> anyhow::Result<(Vec<Evidence>, Vec<DiskId>, Vec<String>)> {
+    let deadline = std::time::Instant::now() + RECORD_WAIT;
+    let mut ev = evidence(ctl, env, d).await?;
+    let mut promoted = promote_burned_in(d, &ev);
+    loop {
+        let states = burnin_states(ctl, d).await?;
+        let passed = states.iter().any(|(_, s)| *s == BurnInState::Passed);
+        if !passed || std::time::Instant::now() >= deadline {
+            return Ok((ev, promoted, burnin_notes(&states)));
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        ev = evidence(ctl, env, d).await?;
+        promoted.extend(promote_burned_in(d, &ev));
+    }
 }
 
 /// `disk replace`: the old disk drains (or, `dead`, goes out at once), and the server's newest
@@ -923,6 +1041,64 @@ pub async fn publish(ctl: &Ctl, row: &MapRow) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The published epochs not every live node has settled under yet: those above the lowest epoch
+/// the nodes report settled (`settled`: each node's, none for one that never settled). Without a
+/// live node nothing waits.
+pub fn unsettled_epochs(published: &[u64], settled: &[Option<u64>]) -> Vec<u64> {
+    let Some(lowest) = settled.iter().map(|s| s.unwrap_or(0)).min() else {
+        return Vec::new();
+    };
+    let mut out: Vec<u64> = published.iter().copied().filter(|e| *e > lowest).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// A node counts for the settled epochs while its heartbeat is this fresh: a server that is
+/// gone (a lost datacenter) must not hold every map change back.
+const SETTLED_FRESH_SECS: i64 = 600;
+
+/// The cluster's published epochs above the lowest one its live servers settled under, from the
+/// placement-group engines' reports in their heartbeats (`node_status.pg_health`).
+pub async fn unsettled(ctl: &Ctl, published: &ClusterMap) -> anyhow::Result<Vec<u64>> {
+    let servers: Vec<i64> = published.servers.iter().map(|s| i64::from(s.id)).collect();
+    let t = now();
+    let rows = ctl
+        .rows(
+            "select node_id, reported_at, pg_health from node_status",
+            vec![],
+        )
+        .await?;
+    let settled: Vec<Option<u64>> = rows
+        .iter()
+        .filter(|r| {
+            r.get("node_id")
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some_and(|id| servers.contains(&id))
+        })
+        .filter(|r| {
+            r.get("reported_at")
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_some_and(|at| t.saturating_sub(at) <= SETTLED_FRESH_SECS)
+        })
+        .map(|r| {
+            r.get("pg_health")
+                .and_then(|b| serde_json::from_str::<azlin_proto::pghealth::PgHealth>(b).ok())
+                .and_then(|h| h.settled_epoch)
+        })
+        .collect();
+    let epochs: Vec<u64> = ctl
+        .rows(
+            "select epoch from cluster_maps where cluster = ? order by epoch desc limit 16",
+            args![published.cluster.as_str()],
+        )
+        .await?
+        .iter()
+        .filter_map(|r| r.get("epoch").and_then(|v| v.parse::<u64>().ok()))
+        .collect();
+    Ok(unsettled_epochs(&epochs, &settled))
+}
+
 /// `map apply`: the plan, then (with --yes) the signature and the insert.
 pub async fn apply(
     ctl: &Ctl,
@@ -944,8 +1120,7 @@ pub async fn apply(
             ),
         ));
     }
-    let ev = evidence(ctl, env, &d).await?;
-    let mut promoted = promote_burned_in(&mut d, &ev);
+    let (ev, mut promoted, waits) = promote_waiting(ctl, env, &mut d).await?;
     if dev_skip_burnin && env == "dev" {
         // the dev stack's process-mode "disks" are directories: nothing to burn in
         for k in d
@@ -959,6 +1134,10 @@ pub async fn apply(
         }
     }
     let mut plan = plan_doc(published.as_ref(), &d, &ev, stored_bytes(ctl).await, link);
+    // the disks the skip did not take in say why they stay in burn-in
+    if !(dev_skip_burnin && env == "dev") {
+        plan.warnings.extend(waits);
+    }
     if dev_skip_burnin {
         if env != "dev" {
             return Err(out::err(
@@ -995,6 +1174,19 @@ pub async fn apply(
             out::REFUSED,
             format!("the draft cannot be applied:\n{}", plan_text(&plan)),
         ));
+    }
+    // no third placement change while two are unsettled: old epochs must never pile up
+    let moves = plan.plan.as_ref().is_some_and(|p| p.moved > 0);
+    if let (true, Some(base)) = (moves, published.as_ref()) {
+        let waiting = unsettled(ctl, base).await?;
+        if waiting.len() >= 2 {
+            return Err(out::err(
+                out::REFUSED,
+                format!(
+                    "epochs {waiting:?} are unsettled: the servers still move their shards; `azctl map progress` shows when they settle, then apply this one"
+                ),
+            ));
+        }
     }
     if dry_run {
         return Ok(a);

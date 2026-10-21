@@ -73,6 +73,7 @@ pub enum Class {
     MapRefused,
     DiskFailed,
     DiskAttention,
+    DisksServerWide,
     MetaCorrupt,
     OffsiteLag,
     ControlStale,
@@ -96,7 +97,7 @@ pub enum Class {
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 41] = [
+    pub const ALL: [Class; 42] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -119,6 +120,7 @@ impl Class {
         Class::MapRefused,
         Class::DiskFailed,
         Class::DiskAttention,
+        Class::DisksServerWide,
         Class::MetaCorrupt,
         Class::OffsiteLag,
         Class::ControlStale,
@@ -250,7 +252,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 41] = [
+pub static RULES: [Rule; 42] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -538,6 +540,19 @@ pub static RULES: [Rule; 41] = [
         event: true,
     },
     Rule {
+        class: Class::DisksServerWide,
+        id: "disks-server-wide",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}): most of its data disks show the same fault at once",
+        cleared: "",
+        todo: "One symptom on most disks at the same time is the server's: a controller, a backplane, a cable, the kernel or its driver, not that many disks failing together, so no disk was advised to drain for it (draining them all at once has nowhere to go). `azctl disk life {node}` shows the symptom on each disk; read the kernel's log (`azctl logs --node {node} --level warn`), check the controller, its firmware and the cables. Drain no disk by hand for it.",
+        when: "the node reported one symptom on most of its data disks at once in the last 24 hours",
+        dedup_secs: DAY,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
         class: Class::MetaCorrupt,
         id: "meta-corrupt",
         severity: Severity::Critical,
@@ -557,7 +572,7 @@ pub static RULES: [Rule; 41] = [
         subject: SubjectKind::Node,
         title: "node {node} (block {block}): the off-site copy is more than an hour behind",
         cleared: "",
-        todo: "A disaster now would lose more than the last hour of writes. `azctl offsite status --node {node}` shows the lag and the last error (the Storage Box unreachable, full, or its password changed).",
+        todo: "A disaster now would lose more than the last hour of writes. `azctl offsite status --node {node}` shows the lag and the last error (the WebDAV target unreachable, full, or its password changed).",
         when: "the node reported the off-site copy more than an hour behind in the last 24 hours",
         dedup_secs: 6 * HOUR,
         clear_secs: 0,
@@ -1026,6 +1041,9 @@ pub struct NodeFacts {
     /// drain, is safe to pull, failed its burn-in, runs hot, or the map lets in a disk the node
     /// never burned in).
     pub disk_attention_at: Option<i64>,
+    /// The node's newest `disks_server_wide` event: one symptom on most of its data disks at
+    /// once, which the node pages instead of draining them (repeated daily while it lasts).
+    pub disks_server_wide_at: Option<i64>,
     /// The node's newest `meta_corrupt` event: a copy of its metadata group's files is damaged
     /// or was left out.
     pub meta_corrupt_at: Option<i64>,
@@ -1392,6 +1410,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     }
     if within(n.disk_attention_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::DiskAttention));
+    }
+    if within(n.disks_server_wide_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::DisksServerWide));
     }
     if within(n.meta_corrupt_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::MetaCorrupt));

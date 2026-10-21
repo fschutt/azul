@@ -14,10 +14,56 @@ use serde::{Deserialize, Serialize};
 use super::control::{self, Ctl};
 
 pub const DEV_ENV: &str = "dev";
-pub const SQLD_PORT: u16 = 8080;
-pub const TOKEN_PORT: u16 = 8081;
-pub const LB_PORT: u16 = 9000;
-pub const LB_ADMIN_PORT: u16 = 9090;
+
+/// Added to every port the dev stack listens on (`AZLIN_DEV_PORT_SHIFT`, 0 when unset), so a
+/// test harness's stack runs beside a developer's on ports of its own.
+pub const PORT_SHIFT_ENV: &str = "AZLIN_DEV_PORT_SHIFT";
+
+pub fn port_shift() -> u16 {
+    std::env::var(PORT_SHIFT_ENV)
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// A dev stack's port: its default, shifted by [`port_shift`].
+pub fn dev_port(default: u16) -> u16 {
+    default.saturating_add(port_shift())
+}
+
+pub fn sqld_port() -> u16 {
+    dev_port(8080)
+}
+
+pub fn token_port() -> u16 {
+    dev_port(8081)
+}
+
+pub fn lb_port() -> u16 {
+    dev_port(9000)
+}
+
+pub fn lb_admin_port() -> u16 {
+    dev_port(9090)
+}
+
+pub fn proxy_admin_port() -> u16 {
+    dev_port(9095)
+}
+
+pub fn proxy_base_port() -> u16 {
+    dev_port(18001)
+}
+
+/// The WebDAV stand-in of the off-site copy and its fault admin.
+pub fn dav_ports() -> (u16, u16) {
+    (dev_port(8797), dev_port(8798))
+}
+
+/// The mock ACME CA.
+pub fn acme_port() -> u16 {
+    dev_port(super::testing::acme_mock::ACME_PORT)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct DevJson {
@@ -101,9 +147,6 @@ pub const DEV_DAV_ENV: &str = "AZLIN_DEV_DAV";
 /// `[meta] dir`), so its Raft log is mirrored onto its first data disk as at stage 0.
 pub const DEV_META_SSD_ENV: &str = "AZLIN_DEV_META_SSD";
 
-pub const PROXY_ADMIN_PORT: u16 = 9095;
-pub const PROXY_BASE_PORT: u16 = 18001;
-
 /// Where the state lives: `$AZLIN_DEV_STATE`, else `<workspace>/iso/dev/state`, else `~/.local/share/azlin/dev`.
 pub fn state_dir() -> PathBuf {
     if let Ok(d) = std::env::var("AZLIN_DEV_STATE") {
@@ -154,7 +197,7 @@ pub fn load_dev() -> anyhow::Result<DevJson> {
 }
 
 pub fn control_url() -> String {
-    format!("libsql://127.0.0.1:{SQLD_PORT}?tls=0")
+    format!("libsql://127.0.0.1:{}?tls=0", sqld_port())
 }
 
 /// The sqld binary: `$AZLIN_SQLD`, `sqld` in PATH, or the cached download (`ctl build fetch`).
@@ -333,6 +376,27 @@ pub fn azinit_exe() -> anyhow::Result<PathBuf> {
         p.display()
     );
     Ok(p)
+}
+
+/// Waits until `url` answers at all, whatever its status: the process is up, ready or not.
+async fn wait_answer(url: &str, timeout: Duration) -> bool {
+    let client = super::http::shared();
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if client
+            .get(url)
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 pub async fn wait_http(url: &str, timeout: Duration) -> bool {
@@ -616,9 +680,9 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     })?;
     stop(&dir, "sqld");
     spawn_sqld_at(&dir, &sqld)?;
-    say!("sqld: starting on 127.0.0.1:{SQLD_PORT}");
+    say!("sqld: starting on 127.0.0.1:{}", sqld_port());
     if !wait_http(
-        &format!("http://127.0.0.1:{SQLD_PORT}/health"),
+        &format!("http://127.0.0.1:{}/health", sqld_port()),
         Duration::from_secs(30),
     )
     .await
@@ -636,7 +700,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     let ctl = Ctl::with_token(&control_url(), Some(admin_jwt), DEV_ENV);
     let n_stmts = ctl.apply_schema().await?;
     say!("schema: {n_stmts} statements applied");
-    let endpoint = format!("http://127.0.0.1:{LB_PORT}");
+    let endpoint = format!("http://127.0.0.1:{}", lb_port());
     let (block, box_key) = ctl.block_create("b1", &endpoint, k, m, "local").await?;
     let master = ctl.token_master()?;
     let epochs = ctl.block_secrets_rotate(&block, &master).await?;
@@ -650,7 +714,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     // the nodes' own certificates: the mock CA's root for their [tls] extra_roots (register_node
     // reads it), and their names under a test domain (signed tls_domains), ordered by the token
     // server from the mock
-    super::testing::acme_mock::TestCa::load_or_make(Some(dir.as_path()))?;
+    super::testing::acme_mock::make_root(&dir)?;
     ctl.node_config_set(
         azlin_proto::acme::node::TLS_DOMAINS_KEY,
         super::testing::acme_mock::LOCAL_DOMAIN,
@@ -667,7 +731,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
             slot,
             name: format!("n{}", slot + 1),
             idx: slot as u16,
-            proxy_port: opts.fault_proxy.then_some(PROXY_BASE_PORT + slot as u16),
+            proxy_port: opts.fault_proxy.then_some(proxy_base_port() + slot as u16),
             release_override: (slot + 1 == n)
                 .then(|| opts.canary_release.clone())
                 .flatten(),
@@ -689,7 +753,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     ctl.bucket_create("azlin-releases", &block, quota, false, 3650)
         .await?;
 
-    let token_url = format!("http://127.0.0.1:{TOKEN_PORT}");
+    let token_url = format!("http://127.0.0.1:{}", token_port());
     let mut dev = DevJson {
         mode: if vm_target.is_some() {
             "vms".into()
@@ -711,7 +775,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         extra_node_args: opts.extra_node_args.clone(),
         proxy_admin: opts
             .fault_proxy
-            .then(|| format!("127.0.0.1:{PROXY_ADMIN_PORT}")),
+            .then(|| format!("127.0.0.1:{}", proxy_admin_port())),
         canary_release: opts.canary_release.clone(),
         disks_per_node: opts.disks_per_node.max(1),
         vm_memory_mb: env_u32("AZLIN_VM_MEMORY_MB"),
@@ -723,7 +787,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     // 3. the fault proxy, then the nodes
     if opts.fault_proxy {
         spawn_proxy(&dir, &dev)?;
-        say!("fault proxy: admin 127.0.0.1:{PROXY_ADMIN_PORT}");
+        say!("fault proxy: admin 127.0.0.1:{}", proxy_admin_port());
     }
     if stage0 {
         if let Some(nd) = nodes.first() {
@@ -745,14 +809,14 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     let mut cmd = Command::new(self_exe());
     cmd.arg("lb")
         .arg("--listen")
-        .arg(format!("127.0.0.1:{LB_PORT}"))
+        .arg(format!("127.0.0.1:{}", lb_port()))
         .arg("--admin")
-        .arg(format!("127.0.0.1:{LB_ADMIN_PORT}"));
+        .arg(format!("127.0.0.1:{}", lb_admin_port()));
     for nd in &nodes {
         cmd.arg("--backend").arg(format!("127.0.0.1:{}", nd.s3));
     }
     spawn(&dir, "lb", cmd)?;
-    say!("load balancer: starting on 127.0.0.1:{LB_PORT}");
+    say!("load balancer: starting on 127.0.0.1:{}", lb_port());
 
     // 5. the mock ACME CA, then the token server that renews against it
     spawn_acme(&dir)?;
@@ -810,7 +874,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     let mut lb_healthy = false;
     for _ in 0..60 {
         if let Ok(r) = lb_client
-            .get(format!("http://127.0.0.1:{LB_ADMIN_PORT}/status"))
+            .get(format!("http://127.0.0.1:{}/status", lb_admin_port()))
             .send()
             .await
         {
@@ -825,7 +889,8 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     }
     if !lb_healthy {
         say!(
-            "load balancer: NOT every node healthy behind 127.0.0.1:{LB_PORT}; see {}",
+            "load balancer: NOT every node healthy behind 127.0.0.1:{}; see {}",
+            lb_port(),
             dir.join("lb.log").display()
         );
         ok = false;
@@ -881,7 +946,7 @@ fn offsite_for_dev(nd: &DevNode, vm: bool) -> anyhow::Result<()> {
         .filter(|u| !u.trim().is_empty());
     let url = match set {
         Some(url) => url,
-        None => match start_dav(8797, 8798) {
+        None => match start_dav(dav_ports().0, dav_ports().1) {
             Ok(url) => {
                 std::env::set_var(DEV_DAV_ENV, &url);
                 url
@@ -919,16 +984,11 @@ async fn admin_get(nd: &DevNode, path: &str) -> Result<serde_json::Value, String
 /// land on this computer's disk; the number only feeds placement weights and the gate.
 const STAGE0_DISK_GB: u32 = 16_000;
 
-/// Stage 0: every directory disk of the node is burned in (a directory takes seconds), then a
-/// one-server map with them `In` and the node as the metadata group's only voter is signed with
-/// the dev map key and published. The node takes it on its next poll, opens the disks, and its
-/// Raft group forms with itself as the voter.
-/// The stage 0 map of `nd`, the operator's flow in a few seconds: the node's `disks` data disks
-/// as its disk monitor reports them (label and tag; directories in process mode, the VM's
-/// virtual disks as init mounted them), each burned in with the wipe confirmed by its tag, then
-/// a one-server map with all of them `In`, signed and published.
-async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()> {
-    use azlin_proto::placement::map::{ClusterMap, Disk, DiskState, Rule};
+/// Burns in the `disks` data disks of `nd` as an operator does, as its disk monitor reports them
+/// (label and tag; directories in process mode, the VM's virtual disks as init mounted them), each
+/// with its wipe confirmed by its tag (a directory or a virtual disk takes seconds), and returns
+/// them as (label, tag) once every burn-in passed.
+async fn burn_in_all(nd: &DevNode, disks: usize) -> anyhow::Result<Vec<(String, String)>> {
     // the disk monitor reports the disks once the node read its control rows and init mounted
     // them; a VM boots first
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
@@ -993,6 +1053,16 @@ async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()>
         );
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+    Ok(rows)
+}
+
+/// The stage 0 map of `nd`, the operator's flow in a few seconds: its disks burned in
+/// ([`burn_in_all`]), then a one-server map with all of them `In`, signed with the dev map key and
+/// published. The node takes it on its next poll, opens the disks, and its Raft group forms with
+/// itself as the voter.
+async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()> {
+    use azlin_proto::placement::map::{ClusterMap, Disk, DiskState, Rule};
+    let rows = burn_in_all(nd, disks).await?;
     let (key, _) = super::map::key_init(ctl, DEV_ENV).await?;
     let row = ctl.node_by_name(&nd.name).await?;
     let mut m = ClusterMap::first(DEV_CLUSTER, Rule::ONE_SERVER, azinit::util::now());
@@ -1011,7 +1081,8 @@ async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()>
             weight_milli: 1000,
         });
     }
-    m.meta_voters = vec![id];
+    // no named voters: every server of the map votes, so the servers `dev add-server` adds later
+    // join this one's metadata group when a map lists them
     let signed = key
         .sign(&m)
         .map_err(|e| anyhow::anyhow!("signing the stage-0 map: {e}"))?;
@@ -1072,9 +1143,9 @@ pub async fn register_node(
         })
         .collect();
     let ports = Ports {
-        s3: 9001 + spec.idx,
-        cluster: 17001 + spec.idx,
-        admin: 9101 + spec.idx,
+        s3: dev_port(9001) + spec.idx,
+        cluster: dev_port(17001) + spec.idx,
+        admin: dev_port(9101) + spec.idx,
     };
     // peers reach this node through the proxy listener when there is one
     let advertised_cluster = spec.proxy_port.unwrap_or(ports.cluster);
@@ -1176,6 +1247,26 @@ pub async fn add_block(
     backend: &str,
     remote: Option<(String, String, String, String)>,
 ) -> anyhow::Result<Vec<DevNode>> {
+    add_block_until(name, layout, backend, remote, Up::Healthy).await
+}
+
+/// How far [`add_block`] waits for the nodes it started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Up {
+    /// Until `/health` answers 200: a block's nodes form their group and serve.
+    Healthy,
+    /// Until the node answers at all: a v1 server serves only once a map takes it into the
+    /// metadata group, which the operator does after its burn-in.
+    Answering,
+}
+
+async fn add_block_until(
+    name: &str,
+    layout: &str,
+    backend: &str,
+    remote: Option<(String, String, String, String)>,
+    up: Up,
+) -> anyhow::Result<Vec<DevNode>> {
     let dir = state_dir();
     dev_secret_env(&dir);
     let mut dev = load_dev()?;
@@ -1184,7 +1275,7 @@ pub async fn add_block(
     let n = k + m;
     let ctl = dev_ctl(&dev);
     let port_offset = next_port_index(&dev);
-    let endpoint = format!("http://127.0.0.1:{}", 9001 + port_offset);
+    let endpoint = format!("http://127.0.0.1:{}", dev_port(9001) + port_offset);
     let (block, box_key) = ctl.block_create(name, &endpoint, k, m, backend).await?;
     let master = ctl.token_master()?;
     ctl.block_secrets_rotate(&block, &master).await?;
@@ -1221,15 +1312,37 @@ pub async fn add_block(
     let boot = Duration::from_secs(if vm { 600 } else { 120 });
     for nd in &added {
         let url = format!("http://127.0.0.1:{}/health", nd.admin);
-        anyhow::ensure!(
-            wait_http(&url, boot).await,
-            "{} did not become healthy",
-            nd.name
-        );
+        match up {
+            Up::Healthy => anyhow::ensure!(
+                wait_http(&url, boot).await,
+                "{} did not become healthy",
+                nd.name
+            ),
+            Up::Answering => {
+                anyhow::ensure!(wait_answer(&url, boot).await, "{} did not start", nd.name)
+            }
+        }
     }
     dev.nodes.extend(added.clone());
     std::fs::write(dev_json_path(), serde_json::to_vec_pretty(&dev)?)?;
     Ok(added)
+}
+
+/// `dev add-server`: one more server for the v1 store's growth, as a rented server joins: a node
+/// with the environment's disks per node in a one-node block of its own (what `server add` makes
+/// of a server), started, every disk burned in with its wipe confirmed by its tag. It stays out of
+/// the map, and out of the metadata group, until the operator takes it in (`server adopt <id>
+/// --dc <dc>`, `server confirm <id>`, `map apply`); the group's leader adds it once a map lists it.
+pub async fn add_server(dc: &str) -> anyhow::Result<DevNode> {
+    let dev = load_dev()?;
+    let name = format!("server-{dc}-{}", next_port_index(&dev) + 1);
+    let added = add_block_until(&name, "1+0", "local", None, Up::Answering).await?;
+    let nd = added
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("block {name}: no node was added"))?;
+    burn_in_all(&nd, dev.disks_per_node.max(1) as usize).await?;
+    Ok(nd)
 }
 
 /// The next free port index of the environment (after every node it has and had).
@@ -1324,7 +1437,7 @@ async fn lb_follow(dev: &DevJson) {
         .iter()
         .map(|n| format!("127.0.0.1:{}", n.s3))
         .collect();
-    let url = format!("http://127.0.0.1:{LB_ADMIN_PORT}/backends");
+    let url = format!("http://127.0.0.1:{}/backends", lb_admin_port());
     let sent = super::http::shared()
         .put(&url)
         .timeout(std::time::Duration::from_secs(5))
@@ -1348,7 +1461,7 @@ fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {
         "--db-path",
         &dir.join("sqld").to_string_lossy(),
         "--http-listen-addr",
-        &format!("127.0.0.1:{SQLD_PORT}"),
+        &format!("127.0.0.1:{}", sqld_port()),
         "--auth-jwt-key-file",
         &dir.join("jwt.pub.pem").to_string_lossy(),
     ])
@@ -1421,8 +1534,7 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
         node_toml: ndir.join("node.toml"),
         disks,
         forwards: vec![(nd.s3, 9000), (nd.cluster, 7000), (nd.admin, 9100)],
-        // three VMs of the default size want 3 GiB and 6 cores: a smaller host sets less
-        memory_mb: dev.vm_memory_mb.unwrap_or(1024),
+        memory_mb: vm_memory_mb(dev.vm_memory_mb, dev.disks_per_node),
         cpus: dev.vm_cpus.unwrap_or(2),
         monitor: ndir.join("monitor.sock"),
         // `local/drills/` starts the stack with AZLIN_VM_DRILLS=1 to reach the disks
@@ -1432,27 +1544,35 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     spawn(&ndir, "s3d", cmd).map(|_| ())
 }
 
+/// The disks from which a VM serves as a server of the v1 store (stage 0: twelve under 4+2),
+/// not as a node of the 2+1 block layout.
+const SERVER_DISKS: u32 = 6;
+
+/// A VM's memory: `AZLIN_VM_MEMORY_MB` at `up` when set; else 2.5 GB for a VM that serves the
+/// v1 store's disks (a heal under load needs about 2 GiB: at 1.5 GB it was OOM-killed), 1 GiB for
+/// a node of the block layout.
+pub fn vm_memory_mb(asked: Option<u32>, disks: u32) -> u32 {
+    asked.unwrap_or(if disks >= SERVER_DISKS { 2560 } else { 1024 })
+}
+
 fn env_u32(name: &str) -> Option<u32> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
 
-/// The mock ACME CA's directory (`azctl acme-mock` on [`super::testing::acme_mock::ACME_PORT`]).
+/// The mock ACME CA's directory (`azctl acme-mock` on [`acme_port`]).
 pub fn acme_directory() -> String {
-    format!(
-        "http://127.0.0.1:{}/acme/directory",
-        super::testing::acme_mock::ACME_PORT
-    )
+    format!("http://127.0.0.1:{}/acme/directory", acme_port())
 }
 
 /// Starts the mock ACME CA: its key and root in the state dir, the local challenge zone and its
 /// token.
 pub fn spawn_acme(dir: &Path) -> anyhow::Result<()> {
-    use super::testing::acme_mock::{ACME_PORT, ZONE};
+    use super::testing::acme_mock::ZONE;
     stop(dir, "acme");
     let mut cmd = Command::new(self_exe());
     cmd.arg("acme-mock")
         .arg("--listen")
-        .arg(format!("127.0.0.1:{ACME_PORT}"))
+        .arg(format!("127.0.0.1:{}", acme_port()))
         .arg("--state")
         .arg(dir)
         .arg("--zone")
@@ -1467,7 +1587,7 @@ pub fn sandbox_port() -> u16 {
     std::env::var("AZLIN_PAY_SANDBOX_PORT")
         .ok()
         .and_then(|p| p.trim().parse().ok())
-        .unwrap_or(azul_pay_sandbox::DEFAULT_PORT)
+        .unwrap_or_else(|| dev_port(azul_pay_sandbox::DEFAULT_PORT))
 }
 
 /// Where the payment sandbox answers.
@@ -1607,7 +1727,7 @@ pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 /// The dev token server's command line: the dev state's secrets, and the renewal of the nodes'
 /// certificates against the mock CA with short waits (it answers at once).
 pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
-    use super::testing::acme_mock::{ACME_PORT, ZONE, ZONE_ID};
+    use super::testing::acme_mock::{ZONE, ZONE_ID};
     let listen = dev.token_url.trim_start_matches("http://").to_string();
     let mut cmd = Command::new(self_exe());
     cmd.arg("token")
@@ -1634,7 +1754,7 @@ pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
         .arg("--acme-directory")
         .arg(acme_directory())
         .arg("--challenge-api")
-        .arg(format!("http://127.0.0.1:{ACME_PORT}/client/v4"))
+        .arg(format!("http://127.0.0.1:{}/client/v4", acme_port()))
         .arg("--challenge-zone")
         .arg(ZONE)
         .arg("--challenge-zone-id")
@@ -2237,6 +2357,17 @@ pub fn is_dev(env: &str) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// A VM that serves stage 0 (one server with its twelve data disks under 4+2) needs about
+    /// 2.5 GB: at 1.5 GB a heal under the soak was OOM-killed on the drill VM. A VM of the 2+1
+    /// block layout (two disks) keeps 1 GiB, and `AZLIN_VM_MEMORY_MB` at `up` wins.
+    #[test]
+    fn a_vm_serving_stage_0_gets_the_memory_its_heal_needs() {
+        assert_eq!(vm_memory_mb(None, 12), 2560);
+        assert_eq!(vm_memory_mb(None, 6), 2560);
+        assert_eq!(vm_memory_mb(None, 2), 1024);
+        assert_eq!(vm_memory_mb(Some(768), 12), 768);
+    }
 
     /// A node that `test chaos` started is its child: once it exits it stays a zombie until
     /// reaped, and `kill -0` still answers for it. It has stopped all the same.

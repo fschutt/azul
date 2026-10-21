@@ -2,7 +2,7 @@
 //! commits objects with their shards' receipts.
 //!
 //! - [`meta_paths`]: where the metadata group keeps its files (the SSD, a mirror of the Raft log).
-//! - [`map_voters`]: the metadata group's voters are the map's `meta_voters`.
+//! - [`map_voters`]: the metadata group's voters are the map's `meta_voters`, or all its servers.
 //! - [`MapCache`]: the newest verified map, prepared for placing and checking receipts; the shard
 //!   RPCs check puts against it.
 //! - [`try_open`]: once the map names this server's disks, their shard store opens and the node
@@ -98,15 +98,22 @@ pub fn meta_paths(meta: &MetaToml, first_data: &Path) -> MetaPaths {
     }
 }
 
-/// The metadata group's voters as the map names them, at their servers' cluster addresses. None
-/// when the map names no voters (the block's rows decide then) or a voter it does not list: a
-/// voter set with a member nobody can reach would never elect a leader.
+/// The metadata group's voters as the map names them, at their servers' cluster addresses; when
+/// it names none, every server it lists. So a server added after the first map waits for the
+/// group's leader to add it, and never forms a group of its own from its one-node block. None
+/// when the map lists no server (the block's rows decide then) or names a voter it does not
+/// list: a voter set with a member nobody can reach would never elect a leader.
 pub fn map_voters(map: &ClusterMap) -> Option<BTreeMap<u64, BasicNode>> {
-    if map.meta_voters.is_empty() {
+    let named: Vec<u32> = if map.meta_voters.is_empty() {
+        map.servers.iter().map(|s| s.id).collect()
+    } else {
+        map.meta_voters.clone()
+    };
+    if named.is_empty() {
         return None;
     }
     let mut out = BTreeMap::new();
-    for v in &map.meta_voters {
+    for v in &named {
         let s = map.server(*v)?;
         out.insert(
             u64::from(s.id),
@@ -140,25 +147,49 @@ pub fn map_pins(map: &ClusterMap) -> Vec<(u64, String, [u8; 32])> {
         .collect()
 }
 
-/// Whether a liveness report speaks only of the reporter's own disks: what a server that does not
-/// lead may report. Other servers and the datacenters are the leader's judgement alone, so a
-/// server cut off from the others cannot declare them down.
+/// Whether a liveness report speaks only of the reporter's own disks, and of its own server only
+/// to put it into maintenance: what a server that does not lead may report. Other servers and
+/// the datacenters are the leader's judgement alone, so a server cut off from the others cannot
+/// declare them down.
 pub fn own_report_ok(map: &ClusterMap, server: u32, entries: &[(Subject, Liveness)]) -> bool {
-    entries.iter().all(|(s, _)| match s {
+    entries.iter().all(|(s, l)| match s {
         Subject::Disk(d) => map.disk(*d).is_some_and(|k| k.server == server),
-        Subject::Server(_) | Subject::Dc(_) => false,
+        Subject::Server(id) => *id == server && matches!(l, Liveness::Maintenance { .. }),
+        Subject::Dc(_) => false,
     })
+}
+
+/// This server's own maintenance fact while its flag holds (`until`, unix seconds; 0 for none):
+/// its report carries it, and once the flag ended or the server restarted (the flag lives in
+/// memory) its next report no longer does, which clears it in the group's table.
+pub fn own_server(me: u32, until: i64, now: i64) -> Option<(Subject, Liveness)> {
+    (until > now).then_some((Subject::Server(me), Liveness::Maintenance { until }))
+}
+
+/// The maintenance flags the group's table holds for servers, by server, with their ends.
+pub fn maintenance_flags(committed: &[(Subject, Liveness)]) -> BTreeMap<u32, i64> {
+    committed
+        .iter()
+        .filter_map(|(s, l)| match (s, l) {
+            (Subject::Server(id), Liveness::Maintenance { until }) => Some((*id, *until)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The leader's judgement of the other servers from whether they answered its pings: up, or down
 /// since they first did not answer (`down_since`); a datacenter whose servers are all down is
-/// down since the last of them went. The leader never judges itself or its own datacenter: it
-/// answers, and Raft keeps a leader only with a majority behind it.
+/// down since the last of them went. A server whose maintenance flag holds (`maintenance`, from
+/// the group's table) stays in maintenance, answering or not, until the flag ends: it is going
+/// down on purpose (an upgrade), so nothing is rebuilt for it meanwhile. The leader never judges
+/// itself or its own datacenter: it answers, and Raft keeps a leader only with a majority behind
+/// it.
 pub fn judge_servers(
     map: &ClusterMap,
     leader: u32,
     reach: &[(u32, bool)],
     down_since: &BTreeMap<u32, i64>,
+    maintenance: &BTreeMap<u32, i64>,
     now: i64,
 ) -> Vec<(Subject, Liveness)> {
     let mut out = Vec::new();
@@ -171,6 +202,10 @@ pub fn judge_servers(
             .is_none_or(|(_, ok)| *ok);
         let e = dc_down.entry(s.dc).or_insert((0, 0, 0));
         e.0 += 1;
+        if let Some(until) = maintenance.get(&s.id).copied().filter(|u| *u > now) {
+            out.push((Subject::Server(s.id), Liveness::Maintenance { until }));
+            continue;
+        }
         if answered {
             out.push((Subject::Server(s.id), Liveness::Up));
         } else {
@@ -595,35 +630,12 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
         return Ok(false);
     }
     let process_mode = super::upgrade::image_target().is_none();
-    let local: Vec<(String, PathBuf)> = node
-        .store
-        .disks()
-        .iter()
-        .filter_map(|d| {
-            super::inventory::data_disk_tag(&node.cfg.seed, &d.dir, process_mode)
-                .map(|t| (t, d.dir.clone()))
-        })
-        .collect();
+    let local = local_disks(node);
     let mut specs = Vec::new();
     let mut unmatched = Vec::new();
     for d in mine {
         match local.iter().find(|(t, _)| *t == d.tag) {
-            Some((_, dir)) => {
-                let index = node
-                    .meta_paths
-                    .indexes
-                    .as_ref()
-                    .map(|i| i.join(format!("disk-{}.db", d.id)));
-                if let Some(ix) = &index {
-                    forget_stale_index(dir, ix);
-                }
-                specs.push(DiskSpec {
-                    id: d.id,
-                    dir: dir.clone(),
-                    index,
-                    tag: d.tag.clone(),
-                });
-            }
+            Some((_, dir)) => specs.push(disk_spec(node, d.id, dir.clone(), d.tag.clone())),
             None => unmatched.push(d.id),
         }
     }
@@ -687,6 +699,120 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The disks the map gives server `me` that the shard store should open now: in or draining
+/// (the states that hold shards), matched to a local data disk by its tag in `local`, and not
+/// `known` to the store (open, or taken out on purpose by a compaction or a returning disk's
+/// open). Returns them as (id, directory, tag), and the placed disks not mounted here.
+pub fn new_disks(
+    map: &ClusterMap,
+    me: u32,
+    local: &[(String, PathBuf)],
+    known: &dyn Fn(DiskId) -> bool,
+) -> (Vec<(DiskId, PathBuf, String)>, Vec<DiskId>) {
+    let mut open = Vec::new();
+    let mut unmatched = Vec::new();
+    for d in map.disks.iter().filter(|d| d.server == me) {
+        if !matches!(d.state, DiskState::In | DiskState::Draining) || known(d.id) {
+            continue;
+        }
+        match local.iter().find(|(t, _)| *t == d.tag) {
+            Some((_, dir)) => open.push((d.id, dir.clone(), d.tag.clone())),
+            None => unmatched.push(d.id),
+        }
+    }
+    (open, unmatched)
+}
+
+/// This node's data disks by tag: the block store's directories, tagged as the inventory tags
+/// them (the serial's keyed hash; the directory in process mode).
+fn local_disks(node: &Node) -> Vec<(String, PathBuf)> {
+    let process_mode = super::upgrade::image_target().is_none();
+    node.store
+        .disks()
+        .iter()
+        .filter_map(|d| {
+            super::inventory::data_disk_tag(&node.cfg.seed, &d.dir, process_mode)
+                .map(|t| (t, d.dir.clone()))
+        })
+        .collect()
+}
+
+/// A shard disk's spec: its index on the SSD when the node has one (an index left by a disk
+/// wiped since is removed first).
+fn disk_spec(node: &Node, id: DiskId, dir: PathBuf, tag: String) -> DiskSpec {
+    let index = node
+        .meta_paths
+        .indexes
+        .as_ref()
+        .map(|i| i.join(format!("disk-{id}.db")));
+    if let Some(ix) = &index {
+        forget_stale_index(&dir, ix);
+    }
+    DiskSpec {
+        id,
+        dir,
+        index,
+        tag,
+    }
+}
+
+/// Opens the disks the current map gave this server since placed storage opened (filled bays,
+/// a replacement disk): see [`new_disks`]. A disk whose burn-in is running is left to it. Each
+/// open is an event, and the PG engine is woken so the backfill onto it starts. Returns the
+/// disks opened.
+pub async fn open_new_disks(node: &Arc<Node>) -> Vec<DiskId> {
+    let (Some(svc), Some(cur)) = (
+        node.shards.get(),
+        node.control.map().and_then(|m| m.current()),
+    ) else {
+        return Vec::new();
+    };
+    let Ok(me) = u32::try_from(node.node_id) else {
+        return Vec::new();
+    };
+    let local = local_disks(node);
+    let store = svc.store.clone();
+    let known = |id: DiskId| store.known(id);
+    let (todo, _) = new_disks(&cur.map, me, &local, &known);
+    let mut opened = Vec::new();
+    for (id, dir, tag) in todo {
+        let label = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if node.burnins.running(&label) {
+            continue;
+        }
+        let spec = disk_spec(node, id, dir, tag);
+        let store = svc.store.clone();
+        let res = tokio::task::spawn_blocking(move || store.attach(&spec)).await;
+        match res {
+            Ok(Ok(())) => {
+                super::status::status_event(
+                    "shard_disk",
+                    format!(
+                        "map disk {id} ({label}) opened: map epoch {} gives it to this server",
+                        cur.map.epoch
+                    ),
+                );
+                opened.push(id);
+            }
+            Ok(Err(e)) => crate::event!(
+                log::Level::Error,
+                "shard_disk",
+                "map disk {id} ({label}) does not open: {e}"
+            ),
+            Err(e) => {
+                log::warn!(target: "azlin::shard_disk", "map disk {id}: the open's thread: {e}")
+            }
+        }
+    }
+    if !opened.is_empty() {
+        node.pg.repair_now(None);
+    }
+    opened
+}
+
 /// An index on the SSD outlives its disk: a disk wiped by a burn-in (or a new disk under a
 /// reused file name) has no shard directory id any more, and its old index would name shards
 /// that are gone. Such an index is removed before the disk opens, so the store builds a new one
@@ -715,12 +841,13 @@ fn forget_stale_index(dir: &Path, index: &Path) {
     }
 }
 
-/// Opens placed storage as soon as the map allows it.
+/// Opens placed storage as soon as the map allows it, and from then on the disks later maps
+/// give this server ([`open_new_disks`]).
 pub async fn placed_loop(node: Arc<Node>) {
     let mut said = String::new();
     loop {
         match try_open(&node) {
-            Ok(true) => return,
+            Ok(true) => break,
             Ok(false) => {}
             Err(e) => {
                 if e != said {
@@ -730,6 +857,12 @@ pub async fn placed_loop(node: Arc<Node>) {
             }
         }
         tokio::time::sleep(OPEN_EVERY).await;
+    }
+    loop {
+        tokio::time::sleep(OPEN_EVERY).await;
+        if !node.draining.load(Ordering::Relaxed) {
+            open_new_disks(&node).await;
+        }
     }
 }
 
@@ -803,12 +936,18 @@ pub async fn liveness_loop(node: Arc<Node>) {
             continue;
         };
         let t = now();
-        let own: Vec<(Subject, Liveness)> = match node.shards.get() {
+        let mut own: Vec<(Subject, Liveness)> = match node.shards.get() {
             Some(svc) => node.pg.overlay.entries(&cur.map, me, &svc.store, t),
             None => Vec::new(),
         };
+        own.extend(own_server(
+            me,
+            node.maintenance_until.load(Ordering::Relaxed),
+            t,
+        ));
         let mut report = own.clone();
         if node.raft.is_leader().await {
+            let flags = maintenance_flags(&node.sm.lock().liveness().unwrap_or_default());
             let others: Vec<u32> = cur
                 .map
                 .servers
@@ -832,7 +971,7 @@ pub async fn liveness_loop(node: Arc<Node>) {
                     down_since.entry(*id).or_insert(t);
                 }
             }
-            report.extend(judge_servers(&cur.map, me, &reach, &down_since, t));
+            report.extend(judge_servers(&cur.map, me, &reach, &down_since, &flags, t));
         } else {
             down_since.clear();
         }
@@ -881,6 +1020,8 @@ pub async fn care_loop(node: Arc<Node>) {
             }
         }
         let sm = node.sm.clone();
+        let _ = tokio::task::spawn_blocking(move || sm.heal_snapshots()).await;
+        let sm = node.sm.clone();
         let checked = tokio::task::spawn_blocking(move || sm.quick_check()).await;
         match checked {
             Ok(Ok(problems)) if problems.is_empty() => {}
@@ -920,6 +1061,14 @@ pub fn status_json(node: &Node) -> serde_json::Value {
             "snapshots": node.sm.snapshots_json(),
         },
         "offsite": super::offsite::status_json(node),
+        // what this node counts up, down or in maintenance (disks, servers, datacenters): the
+        // group's table with this server's own disks as it sees them now
+        "liveness": node
+            .maps
+            .overlay()
+            .into_iter()
+            .map(|(subject, state)| json!({ "subject": subject, "state": state }))
+            .collect::<Vec<_>>(),
     })
 }
 

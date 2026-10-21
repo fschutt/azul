@@ -297,6 +297,31 @@ fn every_command_the_boot_instructions_name_parses() {
     }
 }
 
+/// `server add --offsite` writes the one-server stage's off-site target into node.toml, and its
+/// plan names the target without its password.
+#[test]
+fn server_add_with_offsite_writes_the_target_into_node_toml() {
+    let mut spec = servers::AddSpec {
+        name: "ams1-s1".into(),
+        out_dir: "/tmp/n".into(),
+        ..Default::default()
+    };
+    let plain = servers::add_steps(&spec, "trial");
+    assert!(!plain.iter().any(|s| s.contains("[offsite]")), "{plain:?}");
+    spec.offsite = Some(azlin_proto::node_toml::OffsiteToml {
+        url: Some("https://dav.example.net/azlin/".into()),
+        user: Some("u1".into()),
+        password: Some("pw-secret".into()),
+    });
+    let steps = servers::add_steps(&spec, "trial");
+    let step = steps.iter().find(|s| s.contains("[offsite]"));
+    assert!(
+        step.is_some_and(|s| s.contains("https://dav.example.net/azlin/")),
+        "{steps:?}"
+    );
+    assert!(!steps.iter().any(|s| s.contains("pw-secret")), "{steps:?}");
+}
+
 #[test]
 fn the_boot_instructions_bring_node_toml_on_an_azlinesp_volume() {
     let spec = servers::AddSpec {
@@ -336,4 +361,101 @@ fn confirm_takes_a_vm_s_virtual_disks_and_refuses_the_same_disk_on_hardware() {
     let mut d = draft_with_server(&seed);
     let vm = map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
     assert_eq!(vm.added.len(), 1, "{:?}", vm.refused);
+}
+
+/// `map apply` right after a burn-in passed could miss its record (it reached Turso at the
+/// node's next look, minutes later) and left the disk in burn-in without a word. What each disk
+/// that stays in burn-in waits for is said: a passed run whose record is not in Turso yet, a
+/// run still going (how far), a failed one (why), a disk its node has not reported.
+#[test]
+fn every_disk_that_stays_in_burn_in_is_named_with_why() {
+    use azlin_proto::disklife::burnin::Progress;
+    use azlin_proto::disklife::{DiskRow, Lifecycle};
+    use azlin_proto::inventory::BurnInResult;
+    let row = |result: Option<BurnInResult>, reason: Option<&str>| {
+        let mut p = Progress::start("br_1", "t1", "azlin-data12", 4_000_000_000, 1_000);
+        p.result = result;
+        p.reason = reason.unwrap_or_default().to_string();
+        DiskRow {
+            node_id: 1,
+            tag: "t1".into(),
+            label: "azlin-data12".into(),
+            dev: "sdm".into(),
+            slot: String::new(),
+            map_disk: None,
+            map_state: None,
+            lifecycle: Lifecycle::BurnIn,
+            burnin: Some(p),
+            health: None,
+            assessment: None,
+            live: None,
+            live_bytes: None,
+            updated_at: 1_000,
+        }
+    };
+    let passed = row(Some(BurnInResult::Passed), None);
+    let failed = row(Some(BurnInResult::Failed), Some("SMART 5 grew by 40"));
+    let running = row(None, None);
+    assert_eq!(map::burnin_state(Some(&passed)), map::BurnInState::Passed);
+    assert_eq!(
+        map::burnin_state(Some(&failed)),
+        map::BurnInState::Failed("SMART 5 grew by 40".into())
+    );
+    assert!(matches!(
+        map::burnin_state(Some(&running)),
+        map::BurnInState::Running(_)
+    ));
+    assert_eq!(map::burnin_state(None), map::BurnInState::Unknown);
+    let notes = map::burnin_notes(&[
+        (13, map::BurnInState::Passed),
+        (14, map::BurnInState::Running(420)),
+        (15, map::BurnInState::Failed("SMART 5 grew by 40".into())),
+        (16, map::BurnInState::Unknown),
+    ]);
+    assert_eq!(notes.len(), 4, "{notes:?}");
+    assert!(
+        notes[0].contains("disk 13") && notes[0].contains("record"),
+        "{}",
+        notes[0]
+    );
+    assert!(
+        notes[1].contains("disk 14") && notes[1].contains("42"),
+        "{}",
+        notes[1]
+    );
+    assert!(
+        notes[2].contains("disk 15") && notes[2].contains("SMART 5"),
+        "{}",
+        notes[2]
+    );
+    assert!(notes[3].contains("disk 16"), "{}", notes[3]);
+}
+
+/// `map apply` signs no third placement change while two are unsettled (monetization5 §2.2): an
+/// epoch is settled once every live node reported every group in place under it or a later one;
+/// a node that never settled holds every epoch open.
+#[test]
+fn the_epochs_above_the_lowest_settled_one_are_unsettled() {
+    let published = [3, 4, 5];
+    assert_eq!(
+        map::unsettled_epochs(&published, &[Some(5), Some(5)]),
+        Vec::<u64>::new()
+    );
+    assert_eq!(
+        map::unsettled_epochs(&published, &[Some(5), Some(4)]),
+        vec![5]
+    );
+    assert_eq!(
+        map::unsettled_epochs(&published, &[Some(3), Some(5)]),
+        vec![4, 5]
+    );
+    assert_eq!(
+        map::unsettled_epochs(&published, &[None, Some(5)]),
+        vec![3, 4, 5]
+    );
+    assert_eq!(
+        map::unsettled_epochs(&published, &[]),
+        Vec::<u64>::new(),
+        "no node: nothing waits"
+    );
 }

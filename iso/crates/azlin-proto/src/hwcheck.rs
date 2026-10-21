@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::inventory::{admit, DiskRole, Inventory, Verdict};
+use crate::inventory::{DiskRole, Inventory, Verdict};
 use crate::placement::balance::{
     local_heal, ONE_SERVER_HEAL_ONE_PERMILLE, ONE_SERVER_HEAL_TWO_PERMILLE,
 };
@@ -142,7 +142,7 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
     let mut refused = Vec::new();
     let mut models: Vec<String> = Vec::new();
     for d in &data {
-        if let Verdict::Refuse { why } = admit(d, !inv.disks_are_hardware()) {
+        if let Verdict::Refuse { why } = inv.admit_disk(d) {
             refused.push(why);
         }
         let years = d

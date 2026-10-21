@@ -76,6 +76,8 @@ pub mod feature {
 pub mod kind {
     /// A disk's write or read failed and the disk was marked failed (exists today).
     pub const DISK_FAILED: &str = "disk_failed";
+    /// A failed disk answered again on a rescan and was taken back under its map id.
+    pub const DISK_RETURNED: &str = "disk_returned";
     /// A disk refused a write for space (exists today).
     pub const DISK_FULL: &str = "disk_full";
     // A value `a|b` means any of these kinds counts: the read path, the scrub and the check each
@@ -218,6 +220,10 @@ pub struct DiskStatus {
     pub index_digest: Option<String>,
     /// Shards on the disk.
     pub shards: u64,
+    /// The shard store counted `shards` itself; a node that does not count them leaves the count
+    /// to the disk monitor's row.
+    #[serde(skip)]
+    pub counted: bool,
     /// Why the disk takes no shards (no valid burn-in marker of this node); None when it does.
     pub burnin: Option<String>,
     /// Shards written to it since the node started.
@@ -334,7 +340,11 @@ pub fn from_store_v1(v: &Value) -> StoreStatus {
             .as_array()
             .map(|a| {
                 a.iter()
-                    .filter_map(|d| serde_json::from_value(d.clone()).ok())
+                    .filter_map(|d| {
+                        let mut disk: DiskStatus = serde_json::from_value(d.clone()).ok()?;
+                        disk.counted = d.get("shards").is_some_and(Value::is_u64);
+                        Some(disk)
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -343,7 +353,14 @@ pub fn from_store_v1(v: &Value) -> StoreStatus {
         meta: field(v, "meta"),
     };
     if v["placed"].as_bool().unwrap_or(false) {
-        for f in [feature::RECEIPTS, feature::INGEST, feature::SESSIONS] {
+        // placed storage takes servers in by the map: every server of a map without named voters
+        // votes in the metadata group, a new one is added by its leader
+        for f in [
+            feature::RECEIPTS,
+            feature::INGEST,
+            feature::SESSIONS,
+            feature::MULTI_SERVER,
+        ] {
             add_feature(&mut st, f);
         }
     }
@@ -362,6 +379,8 @@ pub fn from_store_v1(v: &Value) -> StoreStatus {
 /// Each disk's shards and state from the disk monitor's rows, its usage from `/admin/disks`; a
 /// monitor that reports rows stands for the disk lifecycle.
 pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
+    // the shard store's own count (each status request) is newer than the monitor's row (each
+    // look); the row's stands for the disks the store did not count
     for row in rows {
         let at = match st.disks.iter().position(|d| d.label == row.label) {
             Some(i) => i,
@@ -377,7 +396,7 @@ pub fn with_disks(st: &mut StoreStatus, rows: &[DiskRow], usage: &Value) {
             if d.id.is_none() {
                 d.id = row.map_disk;
             }
-            if let Some(live) = row.live {
+            if let Some(live) = row.live.filter(|_| !d.counted) {
                 d.shards = live;
             }
             // a disk the rules say to drain is drained by the node itself while the map still
@@ -433,6 +452,7 @@ pub fn with_pg_health(st: &mut StoreStatus, h: &PgHealth, now: i64) {
     st.repair.bytes_left = h.bytes_left;
     st.repair.bytes_per_sec = h.rate;
     st.repair.shards_repaired = h.repaired;
+    st.repair.bytes_moved = h.bytes_moved;
     st.repair.running = !h.paused && (st.repair.queued > 0 || h.bytes_left > 0);
     st.repair.pgs_at_4_over_1h = if h.at_risk_since.is_some_and(|t| now - t >= 3600) {
         (0..=4).map(at).sum()
@@ -450,9 +470,19 @@ pub fn with_pg_health(st: &mut StoreStatus, h: &PgHealth, now: i64) {
 /// Whether the environment runs the v1 store (its first node reports `store_v1`).
 pub async fn is_v1(dev: &DevView) -> bool {
     match dev.nodes.first() {
-        Some(n) => status(n).await.is_some(),
+        Some(n) => runs_v1(
+            &admin_json(n, "/admin/status").await,
+            pg_health(n).await.is_some(),
+        ),
         None => false,
     }
+}
+
+/// Whether a node runs the v1 store, from its `/admin/status` (`all`: every node reports
+/// `store_v1`, a block-store node with `placed` false) and whether its PG engine reports under a
+/// map (`pg`).
+pub fn runs_v1(all: &Value, pg: bool) -> bool {
+    all["store_v1"]["placed"].as_bool().unwrap_or(false) || pg
 }
 
 /// The map a node holds, from `/admin/status` `cluster_map`: its epoch and hash, and whether the
@@ -517,6 +547,35 @@ pub async fn disk_labels(n: &DevNode) -> Vec<String> {
 /// Sets one disk's fault through `/admin/fault`.
 pub async fn disk_fault(n: &DevNode, label: &str, fault: Value) -> Result<(), String> {
     super::dev_helpers::set_fault(n, json!({"disk": label, "fault": fault})).await
+}
+
+/// Waits until every node's PG engine reports every group in place (settled: whole, with no
+/// shard left to move) under map epoch `epoch` or later.
+pub async fn wait_settled(dev: &DevView, epoch: u64, timeout: Duration) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let mut waiting = Vec::new();
+        for n in &dev.nodes {
+            match pg_health(n).await {
+                Some(h) if h.settled && h.epoch.is_some_and(|e| e >= epoch) => {}
+                Some(h) => waiting.push(format!(
+                    "{}: epoch {:?}, {} groups to work on, {} bytes left",
+                    n.name,
+                    h.epoch,
+                    h.backlog.values().sum::<u64>(),
+                    h.bytes_left
+                )),
+                None => waiting.push(format!("{}: no report", n.name)),
+            }
+        }
+        if waiting.is_empty() {
+            return Ok(format!("settled under epoch {epoch} or later"));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(waiting.join("; "));
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
 }
 
 /// Waits until no PG of any node is below `min` shards (6: fully healed) and none is lost.
@@ -744,10 +803,29 @@ mod tests {
         let d3 = st.disk("azlin-data3").unwrap();
         assert_eq!((d3.state.as_str(), d3.id), ("untested", None));
         assert!(st.has(feature::LIFECYCLE));
+        // a store that counts its shards on each status request is newer than the monitor's look
+        let mut counted =
+            from_store_v1(&json!({"disks": [{"disk": 1, "label": "azlin-data1", "shards": 7}]}));
+        with_disks(&mut counted, &rows, &usage);
+        assert_eq!(counted.disk("azlin-data1").map(|d| d.shards), Some(7));
         // a field of another shape leaves the rest
         let odd =
             from_store_v1(&json!({"map_epoch": null, "meta": 7, "disks": [1, {"label": "a"}]}));
         assert_eq!((odd.map_epoch, odd.disks.len()), (0, 1));
+    }
+
+    /// Every node reports `store_v1`, a block-store node with `placed` false: only a node that
+    /// runs placed storage (or whose PG engine reports under a map) is judged by the v1 store's
+    /// invariants. A block node judged so had its pages read as the v1 store's alerts and its
+    /// healing as empty placement groups.
+    #[test]
+    fn only_a_node_running_placed_storage_is_a_v1_node() {
+        let block = json!({"store_v1": {"map_epoch": null, "placed": false, "disks": null}});
+        assert!(!runs_v1(&block, false));
+        let placed = json!({"store_v1": {"map_epoch": 1, "placed": true, "disks": []}});
+        assert!(runs_v1(&placed, false));
+        assert!(runs_v1(&block, true), "a PG engine under a map");
+        assert!(!runs_v1(&json!({}), false));
     }
 
     /// The PG engine's report becomes the counts and figures the scenarios read: PGs below 4 of 6

@@ -1251,30 +1251,50 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
             .await;
         }
         "revoked-key" => {
-            let creds = dev::dev_creds_for(&cx.dev.dev, &cx.target.bucket, "d_revoke")
-                .map_err(|e| e.to_string())
-                .ok();
-            suite
-                .run("a revocation cuts the drive off within 30 s", || async {
-                    let creds = creds.ok_or("creds")?;
-                    let c = azlin_proto::s3req::S3Client::new(
-                        &cx.target.endpoint,
-                        &cx.target.bucket,
-                        &creds,
-                    );
-                    let r = send(
-                        &cx.target.http,
-                        c.put_object(
-                            (cx.target.now)(),
-                            "chaos/revoke.txt",
-                            b"x".to_vec(),
-                            "",
-                            vec![],
-                        ),
-                    )
+            // a drive of its own, as the token server makes one: the drive `d_revoke` owns the
+            // bucket `d-revoke` of this block, which is how a node knows a revocation is one of
+            // its own block's drives and keeps it
+            let drive = async {
+                let ctl = dev.ctl();
+                let block = ctl
+                    .block_by_name(&dev.block)
                     .await
                     .map_err(|e| e.to_string())?;
-                    expect(r.0 == 200, format!("before: {}", r.0))?;
+                let quota = super::super::control::parse_size("1GB").map_err(|e| e.to_string())?;
+                ctl.bucket_create("d-revoke", &block, quota, false, 14)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                dev::dev_creds_for(&cx.dev.dev, "d-revoke", "d_revoke").map_err(|e| e.to_string())
+            }
+            .await;
+            suite
+                .run("a revocation cuts the drive off within 30 s", || async {
+                    let creds = drive.clone()?;
+                    let c =
+                        azlin_proto::s3req::S3Client::new(&cx.target.endpoint, "d-revoke", &creds);
+                    // the nodes serve the new bucket from their next poll of Turso on
+                    let made = std::time::Instant::now();
+                    loop {
+                        let r = send(
+                            &cx.target.http,
+                            c.put_object(
+                                (cx.target.now)(),
+                                "chaos/revoke.txt",
+                                b"x".to_vec(),
+                                "",
+                                vec![],
+                            ),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                        if r.0 == 200 {
+                            break;
+                        }
+                        if made.elapsed() > Duration::from_secs(30) {
+                            return Err(format!("before: {} 30 s after the drive was made", r.0));
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     dev.ctl()
                         .revoke("d_revoke", None)
@@ -2745,8 +2765,19 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         "big-object-kill" => {
             let load = cx.load(name);
             tokio::time::sleep(cx.hold(2)).await;
-            let victim = dev.nodes[0].clone();
-            let c = cx.target.client.clone();
+            // a follower dies under the PUT; the PUT goes to the leader itself, not through the
+            // balancer, which could hand its connection to the very node killed
+            let leader = dev.leader().await.unwrap_or_else(|| "n1".into());
+            let follower = dev
+                .followers(&leader)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "n2".into());
+            let victim = dev.node(&follower).expect("node").clone();
+            let receiver = dev.node(&leader).expect("node").clone();
+            let c = cx
+                .target
+                .for_node(&format!("http://127.0.0.1:{}", receiver.s3));
             suite
                 .run(
                     "a 150 MiB PUT with a follower killed 1 s in, then read back whole",
@@ -3081,7 +3112,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                     let v: serde_json::Value = cx
                         .target
                         .http
-                        .get(format!("http://127.0.0.1:{}/status", dev::LB_ADMIN_PORT))
+                        .get(format!("http://127.0.0.1:{}/status", dev::lb_admin_port()))
                         .send()
                         .await
                         .map_err(|e| e.to_string())?
@@ -3963,12 +3994,15 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
             .await;
         return;
     }
-    let Some(victim) = dev.nodes.get(1).cloned() else {
+    // a block's second node, so the others serve while it restarts; a server of the v1 store's
+    // stage 0 is its whole cluster and is the one whose resolvers fail (store-dns-outage)
+    let Some(victim) = dev.nodes.get(1).or(dev.nodes.first()).cloned() else {
         suite
-            .run("a second node", || async { Err("one node only".into()) })
+            .run("a node", || async { Err("no node".into()) })
             .await;
         return;
     };
+    let alone = dev.nodes.len() == 1;
     let toml_path = std::path::Path::new(&victim.dir).join("node.toml");
     let original = match std::fs::read_to_string(&toml_path) {
         Ok(t) => t,
@@ -4091,7 +4125,8 @@ async fn dns_outage(cx: &Ctx, suite: &mut Suite) {
         Expect {
             nodes_down: 1,
             m: dev.m as usize,
-            expect_serving: true,
+            // the only server's three restarts are its downtime; with others they serve on
+            expect_serving: !alone,
             expect_page: false,
             ..Default::default()
         },

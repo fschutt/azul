@@ -407,11 +407,17 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
         Err((status, why)) => return reply(status, format!("{why}\n"), "text/plain"),
     };
     match (method.as_str(), path.as_str()) {
-        ("GET", "/admin/status") => reply(
-            StatusCode::OK,
-            status_json(&node).to_string(),
-            "application/json",
-        ),
+        ("GET", "/admin/status") => {
+            // each disk's live shards, counted from its index for `store_v1.disks[].shards`
+            if let Some(p) = node.placed.get() {
+                p.shards.store.count_shards().await;
+            }
+            reply(
+                StatusCode::OK,
+                status_json(&node).to_string(),
+                "application/json",
+            )
+        }
         ("GET", "/admin/logs") => reply(StatusCode::OK, crate::util::logging::ring(), "text/plain"),
         ("POST", "/admin/admin-token") => {
             let hash = serde_json::from_slice::<serde_json::Value>(&body)
@@ -498,10 +504,10 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             disk_answer(super::disklife::abort_burnin(&node, &body).await)
         }
         ("POST", "/admin/disks/rescan") => {
-            let added = super::disks::rescan(&node).await;
+            let found = super::disks::rescan(&node).await;
             reply(
                 StatusCode::OK,
-                serde_json::json!({ "added": added }).to_string(),
+                serde_json::json!(found).to_string(),
                 "application/json",
             )
         }
@@ -817,6 +823,21 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 if let Some(svc) = node.shards.get() {
                     if svc.store.mark_failed(d) {
                         node.pg.interrupt();
+                    }
+                }
+            }
+            // the power goes right after the next write, before its sync
+            if let Some(how) = v.get("power_cut_at_write") {
+                match serde_json::from_value::<super::store::PowerCut>(how.clone()) {
+                    Ok(h) => {
+                        node.store
+                            .faults
+                            .abort_on_crash
+                            .store(true, Ordering::SeqCst);
+                        node.store.faults.arm_power_cut(h);
+                    }
+                    Err(e) => {
+                        return reply(StatusCode::BAD_REQUEST, format!("{e}\n"), "text/plain")
                     }
                 }
             }
@@ -1327,8 +1348,9 @@ pub struct EventQueue {
     dropped: u64,
     /// Failed sends of the current batch. After [`EVENT_SEND_TRIES`] the batch is dropped.
     failures: u32,
-    /// How many queued events the last batch held, so `sent` and `failed` know what to remove.
-    last_batch: usize,
+    /// Where the last batch's events stand in the queue, so `sent` and `failed` know what to
+    /// remove.
+    last_picks: Vec<usize>,
 }
 
 impl EventQueue {
@@ -1351,8 +1373,15 @@ impl EventQueue {
             return;
         }
         if self.items.len() >= EVENT_QUEUE_MAX {
-            self.items.pop_front();
-            self.dropped = self.dropped.saturating_add(1);
+            // the oldest warning goes first: an error is what the watcher pages on
+            let at = self
+                .items
+                .iter()
+                .position(|q| q.level != "error")
+                .unwrap_or(0);
+            if self.items.remove(at).is_some() {
+                self.dropped = self.dropped.saturating_add(1);
+            }
         }
         self.items.push_back(QueuedEvent {
             level: e.level.to_string().to_lowercase(),
@@ -1363,10 +1392,23 @@ impl EventQueue {
         });
     }
 
-    /// The next `budget` events, and one that says how many were dropped since the last send.
+    /// The next `budget` events, the errors first (each kind oldest first), and one that says how
+    /// many were dropped since the last send.
     pub fn batch(&mut self, budget: usize) -> Vec<QueuedEvent> {
-        let mut v: Vec<QueuedEvent> = self.items.iter().take(budget).cloned().collect();
-        self.last_batch = v.len();
+        let at = |error: bool| {
+            self.items
+                .iter()
+                .enumerate()
+                .filter(move |(_, q)| (q.level == "error") == error)
+                .map(|(i, _)| i)
+        };
+        let picks: Vec<usize> = at(true).chain(at(false)).take(budget).collect();
+        self.last_picks = picks;
+        let mut v: Vec<QueuedEvent> = self
+            .last_picks
+            .iter()
+            .filter_map(|&i| self.items.get(i).cloned())
+            .collect();
         if self.dropped > 0 && budget > 0 {
             v.push(QueuedEvent {
                 level: "warn".into(),
@@ -1384,16 +1426,27 @@ impl EventQueue {
 
     /// How many queued events the last batch held (the dropped summary not counted).
     pub fn last_batch(&self) -> usize {
-        self.last_batch
+        self.last_picks.len()
     }
 
-    /// The first `n` went out.
+    /// The first `n` events of the last batch went out.
     pub fn sent(&mut self, n: usize) {
-        for _ in 0..n.min(self.items.len()) {
-            self.items.pop_front();
-        }
+        self.remove_picked(n);
         self.dropped = 0;
         self.failures = 0;
+    }
+
+    /// Takes the first `n` events of the last batch out of the queue.
+    fn remove_picked(&mut self, n: usize) {
+        let mut gone: Vec<usize> = self.last_picks.iter().take(n).copied().collect();
+        // from the back, so each index still names its event
+        gone.sort_unstable_by(|a, b| b.cmp(a));
+        for i in gone {
+            if self.items.remove(i).is_none() {
+                break;
+            }
+        }
+        self.last_picks.clear();
     }
 
     /// The last batch did not go out; `true` when it was dropped after [`EVENT_SEND_TRIES`].
@@ -1402,10 +1455,8 @@ impl EventQueue {
         if self.failures < EVENT_SEND_TRIES {
             return false;
         }
-        let n = self.last_batch.min(self.items.len());
-        for _ in 0..n {
-            self.items.pop_front();
-        }
+        let n = self.last_picks.len();
+        self.remove_picked(n);
         self.dropped = self.dropped.saturating_add(n as u64);
         self.failures = 0;
         true
@@ -1523,6 +1574,42 @@ mod tests {
             kind: kind.into(),
             message: msg.into(),
         }
+    }
+
+    fn err(kind: &str, msg: &str) -> crate::util::logging::Event {
+        crate::util::logging::Event {
+            level: log::Level::Error,
+            ..ev(kind, msg)
+        }
+    }
+
+    /// A flood of warnings must not hold back the errors the watcher pages on. Three disks
+    /// pulled under load warned on every read that met them, the queue sent 60 events a minute
+    /// oldest first, and the error that said chunks were lost reached Turso minutes after it
+    /// was raised (chaos three-disks-die: no chunks-lost page within 3 minutes). The errors go
+    /// out first, oldest first among them, and a full queue drops a warning before an error.
+    #[test]
+    fn errors_go_out_before_a_flood_of_warnings_and_are_dropped_last() {
+        let mut q = EventQueue::default();
+        for i in 0..500 {
+            q.push(ev("disk", &format!("read v1@{i}: disk removed")));
+        }
+        q.push(err("piece_lost", "8 chunks have fewer than 4 shards"));
+        let b = q.batch(60);
+        assert_eq!((b.len(), b[0].kind.as_str()), (60, "piece_lost"));
+        q.sent(q.last_batch());
+        assert_eq!(q.len(), 441);
+        assert!(
+            q.batch(1000).iter().all(|e| e.kind == "disk"),
+            "the error went out once"
+        );
+        let mut q = EventQueue::default();
+        q.push(err("piece_lost", "first"));
+        for i in 0..EVENT_QUEUE_MAX {
+            q.push(ev("disk", &format!("w{i}")));
+        }
+        assert_eq!(q.len(), EVENT_QUEUE_MAX);
+        assert_eq!(q.batch(1)[0].kind, "piece_lost", "the error stayed");
     }
 
     #[test]

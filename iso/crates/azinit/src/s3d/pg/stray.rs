@@ -1,9 +1,9 @@
 //! Shards on this server's disks that their position's home does not have: a substitute's
 //! shards once the home is back (Dynamo's hinted handoff), an old holder's after a map change
 //! moved the position, a draining disk's. This server pushes each one home (one read, one
-//! write, no decoding) and deletes its own copy only after the home holds the same bytes, so a
+//! write, no decoding) and drops its own copy only after the home holds the same bytes, so a
 //! shard always has a copy somewhere. While the home cannot be written, the copy stays and keeps
-//! serving reads.
+//! serving reads. Dropping a copy leaves no tombstone: a tombstone means the chunk was deleted.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,7 +20,7 @@ pub struct Pushed {
     /// Shards copied home.
     pub copied: u64,
     pub bytes: u64,
-    /// Local copies deleted after their home held them.
+    /// Local copies dropped after their home held them.
     pub deleted: u64,
     /// Strays left: their home cannot be written now, or holds other bytes.
     pub left: u64,
@@ -163,7 +163,10 @@ async fn push_page(
             if !safe {
                 continue;
             }
-            match members.delete_local(disk, k).await {
+            // the copy is dropped, not deleted: a tombstone here would say the chunk itself was
+            // deleted, and when this disk is the position's home again (its disk fails once
+            // more) the engine would never rebuild the shard on it
+            match members.forget_local(disk, k, Some(e.blake3)).await {
                 Ok(_) => out.deleted = out.deleted.saturating_add(1),
                 Err(e) => out.errors.push(e),
             }

@@ -1,10 +1,12 @@
 # Hardware probes (§8.1)
 
-**The stage-0 server is not an SX65:** it is a Dell PowerEdge T640 at Rack Rental (monetization5 §10.1), and no
-kernel target exists for it yet ([../../NEXT.md](../../NEXT.md)). Probe it the same way before writing one: boot a
-live Linux from the iDRAC's virtual media, run the commands below (add `lspci -nnk | grep -i -A3 -e sas -e raid
--e ethernet` for the HBA and the 10 Gbit/s NIC), and commit the output here as `t640.txt`. The SX65 notes below
-are kept for the block store's Hetzner servers.
+**The stage-0 server is not an SX65:** it is a Dell PowerEdge T640 at Rack Rental (monetization5 §10.1). Its
+target `t640` (`../t640.config`) takes its driver list from Dell's documentation: the HBA330 (mpt3sas) or a PERC
+in HBA mode (megaraid_sas), ahci, Broadcom (bnxt_en, tg3) and Intel (ixgbe, i40e, ice) NICs, the C620's iTCO
+watchdog. Probe the first one to narrow it: boot the `t640` ISO, or any live Linux, from the iDRAC's virtual
+media, run the commands below (add `lspci -nnk | grep -i -A3 -e sas -e raid -e ethernet` for the HBA and the
+10 Gbit/s NIC), and commit the output here as `t640.txt`. The SX65 notes below are kept for the block store's
+Hetzner servers.
 
 Hetzner does not document the SX65's NIC or mainboard. Boot the rescue system of the first one
 (`azctl node rescue <node>`, or Robot -> Rescue before `node provision`) and run:

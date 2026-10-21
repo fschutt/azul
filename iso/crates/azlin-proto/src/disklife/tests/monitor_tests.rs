@@ -266,3 +266,130 @@ fn the_history_keeps_a_week_and_a_bounded_number_of_samples() {
     );
     assert_eq!(h.len(), n + 1);
 }
+
+// ---- the bound across a server's disks ----------------------------------------------------
+
+/// A server of `n` quiet disks.
+fn server(n: usize) -> Vec<ServerDisk> {
+    (0..n).map(|_| ServerDisk::default()).collect()
+}
+
+fn drains(d: &mut ServerDisk, symptom: Symptom) {
+    d.findings.push(Finding {
+        level: Level::Drain,
+        symptom,
+        reason: format!("{symptom:?} grew past its limit"),
+    });
+}
+
+fn level(d: &ServerDisk) -> Level {
+    verdict(d.findings.clone(), None, &Limits::default()).level
+}
+
+fn draining(disks: &[ServerDisk]) -> Vec<usize> {
+    (0..disks.len())
+        .filter(|i| level(&disks[*i]) >= Level::Drain)
+        .collect()
+}
+
+/// The same symptom on most of a server's disks at the same time is the server's: a controller,
+/// a backplane, a cable or the kernel, not ten disks failing together (the kernel's I/O error
+/// counter once grew on every disk alike, and ten of eleven disks were advised to drain). No
+/// disk drains for it; the bound names it, so the node pages instead.
+#[test]
+fn the_same_symptom_on_most_disks_at_once_is_the_server_s_and_drains_none() {
+    let mut disks = server(11);
+    for d in disks.iter_mut().take(10) {
+        drains(d, Symptom::IoErrors);
+    }
+    let b = bound_server(&mut disks, 2);
+    assert_eq!(
+        b.server_wide,
+        vec![ServerWide {
+            symptom: Symptom::IoErrors,
+            disks: 10,
+            of: 11
+        }]
+    );
+    assert!(draining(&disks).is_empty(), "{:?}", draining(&disks));
+    assert!(b.held.is_empty());
+    let reasons = verdict(disks[0].findings.clone(), None, &Limits::default()).reasons;
+    assert!(
+        reasons.iter().any(|r| r.contains("10 of 11")),
+        "the disk's row says why it does not drain: {reasons:?}"
+    );
+}
+
+/// No more disks of a server are advised to drain at once than the layout's parity can lose:
+/// with 4+2 two. The worst go first; the rest wait (suspect, with the reason) for the next
+/// look after a drain is done.
+#[test]
+fn at_most_the_parity_s_disks_of_a_server_are_advised_to_drain_at_once() {
+    let mut disks = server(12);
+    drains(&mut disks[3], Symptom::Pending);
+    drains(&mut disks[5], Symptom::Reallocated);
+    drains(&mut disks[5], Symptom::ScrubBad);
+    drains(&mut disks[8], Symptom::ScrubBad);
+    let b = bound_server(&mut disks, 2);
+    assert!(b.server_wide.is_empty(), "{:?}", b.server_wide);
+    assert_eq!(
+        draining(&disks),
+        vec![3, 5],
+        "the disk with two findings first, then by bay"
+    );
+    assert_eq!(b.held, vec![8]);
+    assert_eq!(level(&disks[8]), Level::Suspect);
+    let reasons = verdict(disks[8].findings.clone(), None, &Limits::default()).reasons;
+    assert!(reasons.iter().any(|r| r.contains("waits")), "{reasons:?}");
+}
+
+/// A disk out already (its writes failed) and one the map drains count against the cap.
+#[test]
+fn disks_out_or_draining_already_count_against_the_cap() {
+    let mut disks = server(12);
+    disks[0].findings.push(Finding {
+        level: Level::OutNow,
+        symptom: Symptom::WriteFailed,
+        reason: "writes to it failed".into(),
+    });
+    drains(&mut disks[4], Symptom::Pending);
+    drains(&mut disks[7], Symptom::Pending);
+    let b = bound_server(&mut disks, 2);
+    assert_eq!(draining(&disks), vec![0, 4]);
+    assert_eq!(b.held, vec![7]);
+    let mut disks = server(12);
+    disks[1].draining = true;
+    disks[2].draining = true;
+    drains(&mut disks[4], Symptom::Pending);
+    let b = bound_server(&mut disks, 2);
+    assert!(draining(&disks).is_empty());
+    assert_eq!(b.held, vec![4]);
+}
+
+/// An advice given at an earlier look keeps its place: a worse disk found later waits, so the
+/// drains under way are not swapped around every ten minutes.
+#[test]
+fn an_advice_given_before_keeps_its_place_under_the_cap() {
+    let mut disks = server(12);
+    drains(&mut disks[2], Symptom::Pending);
+    drains(&mut disks[2], Symptom::Reallocated);
+    drains(&mut disks[6], Symptom::Pending);
+    drains(&mut disks[9], Symptom::Pending);
+    disks[9].advised_before = true;
+    disks[6].advised_before = true;
+    let b = bound_server(&mut disks, 2);
+    assert_eq!(draining(&disks), vec![6, 9]);
+    assert_eq!(b.held, vec![2]);
+}
+
+/// A symptom a few disks share is theirs: two of twelve with I/O errors both drain.
+#[test]
+fn a_symptom_a_few_disks_share_is_still_theirs() {
+    let mut disks = server(12);
+    drains(&mut disks[1], Symptom::IoErrors);
+    drains(&mut disks[2], Symptom::IoErrors);
+    let b = bound_server(&mut disks, 2);
+    assert!(b.server_wide.is_empty());
+    assert_eq!(draining(&disks), vec![1, 2]);
+    assert!(b.held.is_empty());
+}

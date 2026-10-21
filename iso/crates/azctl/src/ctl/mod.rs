@@ -1070,14 +1070,26 @@ pub enum BackupCmd {
     /// Exports every table of Turso, compressed and encrypted to the secrets repo's recipients.
     Export {
         /// The file (default `turso-<env>-<date>.azlb` here).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "dir")]
         out: Option<std::path::PathBuf>,
-        /// Also upload it to the off-site target (`backups/`).
+        /// A folder for it under its default name, where exports older than the environment's
+        /// `backup_keep_days` are deleted (the newest always stays).
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+        /// Also upload it to the off-site target (`backups/`), where exports older than the
+        /// environment's `backup_keep_days` are deleted (the newest always stays).
         #[arg(long)]
         offsite: bool,
         /// The off-site target's URL (default: the secrets repo's `<env>/offsite.url`).
         #[arg(long)]
         to: Option<String>,
+    },
+    /// `export --offsite` every day on this machine at the environment's `backup_at` (03:30 by
+    /// default), into <config>/backups/<env>: a launchd agent (macOS) or a systemd user timer,
+    /// written; the plan names the command that loads it.
+    Schedule {
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Opens an export, loads it into an in-memory SQLite and checks every table's rows.
     Drill {
@@ -2220,6 +2232,10 @@ pub enum ServerCmd {
         /// Where node.toml and boot.txt go (default: <config>/<env>/servers/<name>).
         #[arg(long)]
         out: Option<std::path::PathBuf>,
+        /// Write the one-server stage's off-site target into node.toml's [offsite]: the secrets
+        /// repo's `<env>/offsite.url`, `.user`, `.password`.
+        #[arg(long)]
+        offsite: bool,
         /// Purchase price, e.g. 2499.00 (in --currency).
         #[arg(long)]
         price: Option<String>,
@@ -2632,7 +2648,7 @@ pub enum DevCmd {
         /// The last node reports this release (canary routing, D53).
         #[arg(long)]
         canary_release: Option<String>,
-        /// VM mode: the kernel target (cloud-x86, sx65, qemu-arm64).
+        /// VM mode: the kernel target (cloud-x86, sx65, t640, qemu-arm64).
         #[arg(long)]
         target: Option<String>,
         /// The plan: what starts on which ports (nothing starts).
@@ -2667,6 +2683,15 @@ pub enum DevCmd {
         name: String,
         #[arg(long)]
         keep_old: bool,
+    },
+    /// One more server for the v1 store's growth, in datacenter `--dc` (a name the drills and
+    /// `server adopt` use): a node with the environment's disks per node, its own one-node block
+    /// (as `server add` registers a rented server), started and its disks burned in. It joins the
+    /// map, and the metadata group, when the operator takes it in: `server adopt <id> --dc <dc>`,
+    /// `server confirm <id>`, `map apply`.
+    AddServer {
+        #[arg(long)]
+        dc: String,
     },
     /// A second block next to the running one (scale-up is a new block, §7.3): `--layout 2+1`
     /// (three more nodes) or `1+0` (one; a test layout without parity, for a 4th VM).
@@ -2886,7 +2911,7 @@ pub enum TestCmd {
     },
     /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
     Kernel {
-        /// cloud-x86, sx65, qemu-arm64 or all (default: every kernel present in out/).
+        /// cloud-x86, sx65, t640, qemu-arm64 or all (default: every kernel present in out/).
         #[arg(long)]
         target: Vec<String>,
         #[arg(long)]
@@ -3916,6 +3941,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     return Ok(1);
                 }
             }
+            DevCmd::AddServer { dc } => {
+                let nd = dev::add_server(&dc).await?;
+                let a = done(
+                    "dev add-server",
+                    format!(
+                        "{} (node {}) in {dc}: its disks burned in; `azctl server adopt {} --dc {dc}`, `server confirm {}`, `map apply` take it in",
+                        nd.name, nd.id, nd.id, nd.id
+                    ),
+                    json!({"name": nd.name, "id": nd.id, "dc": dc, "s3": nd.s3, "admin": nd.admin}),
+                );
+                out::emit(&a, |a| format!("{}\n", a.summary))?;
+            }
             DevCmd::AddBlock { name, layout } => {
                 let added = dev::add_block(&name, &layout, "local", None).await?;
                 let names: Vec<String> = added.iter().map(|n| n.name.clone()).collect();
@@ -4343,7 +4380,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 return Ok(code);
             }
             TestCmd::Kernel { target, keep } => {
-                let all = ["cloud-x86", "sx65", "qemu-arm64"];
+                let all: Vec<&str> = vm::Target::ALL.iter().map(|t| t.name()).collect();
                 let wanted: Vec<String> = if target.is_empty() || target.iter().any(|t| t == "all")
                 {
                     all.iter()
@@ -5160,6 +5197,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             match cmd {
                 BackupCmd::Export {
                     out: file,
+                    dir,
                     offsite: upload,
                     to,
                 } => {
@@ -5171,30 +5209,45 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let repo = secrets::repo(&cfg, false)?;
                     let sealed = secrets::encrypt(&repo, &packed)?;
                     let name = backup::file_name(&e, t);
-                    let path = file.unwrap_or_else(|| std::path::PathBuf::from(&name));
+                    let path = match (&dir, file) {
+                        (Some(d), _) => {
+                            std::fs::create_dir_all(d)?;
+                            d.join(&name)
+                        }
+                        (None, f) => f.unwrap_or_else(|| std::path::PathBuf::from(&name)),
+                    };
                     config::write_private(&path, &sealed)?;
-                    let mut uploaded = None;
+                    let (mut uploaded, mut pruned_offsite) = (None, Vec::new());
                     if upload {
-                        let target = offsite::target(&cfg, &e, to)?;
-                        let dav =
-                            azinit::s3d::offsite::DavClient::new(&target, reqwest::Client::new())
-                                .map_err(|e| anyhow::anyhow!(e))?;
-                        let at = format!("backups/{name}");
-                        dav.put_bytes(&at, bytes::Bytes::from(sealed.clone()))
-                            .await
-                            .map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
-                        uploaded = Some(format!("{}{at}", dav.target()));
+                        let (url, gone) =
+                            offsite::upload_export(&cfg, &e, to, &name, sealed.clone(), t).await?;
+                        uploaded = Some(url);
+                        pruned_offsite = gone;
                     }
+                    let pruned = match &dir {
+                        Some(d) => backup::prune_dir(d, &e, t, cfg.backup_keep_days(&e))?,
+                        None => Vec::new(),
+                    };
                     let doc = json!({
                         "file": path,
                         "tables": ex.tables.len(),
                         "rows": rows,
                         "bytes": sealed.len(),
                         "offsite": uploaded,
+                        "pruned": pruned,
+                        "pruned_offsite": pruned_offsite,
                     });
                     out::emit(&doc, |d| {
+                        let deleted = |k: &str, place: &str| {
+                            let n = d[k].as_array().map_or(0, Vec::len);
+                            if n == 0 {
+                                String::new()
+                            } else {
+                                format!("; {n} older export(s) deleted {place}")
+                            }
+                        };
                         format!(
-                            "{}: {} tables, {} rows, {} bytes{}\n",
+                            "{}: {} tables, {} rows, {} bytes{}{}{}\n",
                             d["file"].as_str().unwrap_or_default(),
                             d["tables"],
                             d["rows"],
@@ -5202,8 +5255,21 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             d["offsite"]
                                 .as_str()
                                 .map(|u| format!(", copied to {u}"))
-                                .unwrap_or_default()
+                                .unwrap_or_default(),
+                            deleted("pruned", "here"),
+                            deleted("pruned_offsite", "off site")
                         )
+                    })?;
+                }
+                BackupCmd::Schedule { dry_run } => {
+                    let a = backup::schedule(&cfg, &e, dry_run)?;
+                    out::emit(&a, |a| {
+                        action_text(a, |a| {
+                            format!(
+                                "written; load it with: {}\n",
+                                a.result["load"].as_str().unwrap_or("")
+                            )
+                        })
                     })?;
                 }
                 BackupCmd::Drill { from } => {
@@ -5863,15 +5929,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 MapCmd::Plan { cluster, link_mbps } => {
                     let (mut d, published) = map::draft(&ctl, &e, &cluster).await?;
-                    let ev = map::evidence(&ctl, &e, &d).await?;
-                    map::promote_burned_in(&mut d, &ev);
-                    let p = map::plan_doc(
+                    let (ev, _, waits) = map::promote_waiting(&ctl, &e, &mut d).await?;
+                    let mut p = map::plan_doc(
                         published.as_ref(),
                         &d,
                         &ev,
                         map::stored_bytes(&ctl).await,
                         link(link_mbps),
                     );
+                    p.warnings.extend(waits);
                     let ok = p.ok;
                     out::emit(&p, map::plan_text)?;
                     return Ok(finding(ok));
@@ -6015,6 +6081,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     slot,
                     boot,
                     out: out_dir,
+                    offsite: with_offsite,
                     price,
                     currency,
                     purchase_date,
@@ -6075,6 +6142,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         block,
                         slot,
                         boot,
+                        offsite: if with_offsite {
+                            Some(offsite::target(&cfg, &e, None)?)
+                        } else {
+                            None
+                        },
                     };
                     let a = servers::add(&cfg, &ctl, &e, spec, yes, dry_run).await?;
                     out::emit(&a, |a| {
@@ -7453,6 +7525,19 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
         match testing::chaos_v1::bootstrap_stage0(&cx.dev).await {
             Ok(what) => say!("== stage 0: {what}"),
             Err(e) => say!("== stage 0 not reached ({e}): the scenarios that need it stay pending"),
+        }
+        // a scenario of stage 1' run on its own grows the environment to three servers first
+        let stage1 = o
+            .scenario
+            .as_deref()
+            .and_then(testing::chaos_v1::find)
+            .is_some_and(|s| s.stage == testing::chaos_v1::Stage::OnePrime);
+        if stage1 && cx.dev.nodes.len() < 3 {
+            match testing::chaos_v1::bootstrap_stage1(&cx.dev).await {
+                Ok(what) => say!("== stage 1': {what}"),
+                Err(e) => say!("== stage 1' not reached ({e}): the scenario stays pending"),
+            }
+            cx.dev = testing::dev_helpers::DevView::load()?;
         }
         let names: Vec<&'static str> = match &o.scenario {
             Some(name) => testing::chaos_v1::find(name)

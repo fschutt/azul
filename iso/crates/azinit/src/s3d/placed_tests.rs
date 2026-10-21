@@ -103,14 +103,34 @@ fn the_raft_voters_are_the_maps_meta_voters_at_their_cluster_addresses() {
 }
 
 #[test]
-fn a_map_without_voters_or_naming_an_unknown_one_gives_none() {
+fn a_map_naming_an_unknown_voter_or_no_server_gives_none() {
     let mut m = map(1);
-    m.meta_voters.clear();
-    assert!(map_voters(&m).is_none(), "the block's rows decide then");
     m.meta_voters = vec![1, 9];
     assert!(
         map_voters(&m).is_none(),
         "never a voter set without an address"
+    );
+    let mut empty = map(0);
+    empty.meta_voters.clear();
+    assert!(map_voters(&empty).is_none(), "the block's rows decide then");
+}
+
+/// A map that names no voters makes every server it lists a voter. A server registered after
+/// the first map (its own one-node block, as `server add` makes it) then waits for the group's
+/// leader to add it, instead of forming a metadata group of its own from its block's rows: a
+/// second group would split the cluster's metadata. From three servers the group survives one.
+#[test]
+fn a_map_without_named_voters_makes_every_server_a_voter() {
+    let mut m = map(3);
+    m.meta_voters.clear();
+    let v = map_voters(&m).expect("voters");
+    assert_eq!(v.keys().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
+    let mut one = map(1);
+    one.meta_voters.clear();
+    assert_eq!(
+        map_voters(&one).map(|v| v.len()),
+        Some(1),
+        "stage 0: the one server"
     );
 }
 
@@ -289,7 +309,14 @@ fn the_liveness_a_server_reports_is_its_own_disks_and_the_leader_judges_the_serv
         !own_report_ok(&m, 2, &foreign),
         "a server reports only its own disks"
     );
-    let judged = judge_servers(&m, 1, &[(2, true), (3, false)], &BTreeMap::new(), 1000);
+    let judged = judge_servers(
+        &m,
+        1,
+        &[(2, true), (3, false)],
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        1000,
+    );
     assert!(judged.contains(&(Subject::Server(2), Liveness::Up)));
     assert!(judged.contains(&(
         Subject::Server(3),
@@ -302,4 +329,108 @@ fn the_liveness_a_server_reports_is_its_own_disks_and_the_leader_judges_the_serv
         !judged.iter().any(|(s, _)| *s == Subject::Server(1)),
         "the leader does not judge itself"
     );
+}
+
+/// The map gives a server disks after its placed storage opened (the free bays filled, a
+/// replacement): they are opened then, matched to the local data disks by their tag, so they
+/// take shards. Before, the store opened its disks once and a new disk stayed out until a
+/// restart, so filling the bays moved nothing. Disks open already or taken out on purpose (a
+/// compaction, a returning disk being opened) and disks the map does not place (in burn-in,
+/// out) are left alone; a placed disk not mounted here is named.
+#[test]
+fn disks_the_map_adds_later_are_opened_and_the_rest_left_alone() {
+    let mut m = map(1);
+    for d in m.disks.iter_mut() {
+        d.state = match d.id {
+            11 => DiskState::Draining,
+            12 => DiskState::BurnIn,
+            _ => DiskState::In,
+        };
+    }
+    m.disks.push(Disk {
+        id: 13,
+        server: 1,
+        tag: "t13".into(),
+        capacity_gb: 16_000,
+        state: DiskState::In,
+        weight_milli: 1000,
+    });
+    m.disks.push(Disk {
+        id: 14,
+        server: 1,
+        tag: "t14".into(),
+        capacity_gb: 16_000,
+        state: DiskState::Out,
+        weight_milli: 1000,
+    });
+    let local: Vec<(String, PathBuf)> = [1, 2, 9, 10, 11, 12, 14]
+        .iter()
+        .map(|i| {
+            (
+                format!("t{i}"),
+                PathBuf::from(format!("/data/azlin-data{i}")),
+            )
+        })
+        .collect();
+    let known = |id: DiskId| id <= 9;
+    let (open, unmatched) = new_disks(&m, 1, &local, &known);
+    let ids: Vec<DiskId> = open.iter().map(|(id, _, _)| *id).collect();
+    assert_eq!(ids, vec![10, 11]);
+    assert_eq!(open[0].1, PathBuf::from("/data/azlin-data10"));
+    assert_eq!(open[0].2, "t10");
+    assert_eq!(unmatched, vec![13]);
+}
+
+/// A server going down for its upgrade sets its maintenance flag first (the v1 gate, from two
+/// servers on), so the others count it in maintenance, not down: writes go to substitutes, no
+/// rebuild starts. The leader keeps the flag while it holds, answering or not, and judges the
+/// server down once it ended; the server's own report carries the flag while it holds and,
+/// after its restart, no longer, which clears it.
+#[test]
+fn a_server_in_maintenance_is_judged_in_maintenance_until_its_flag_ends() {
+    let m = map(3);
+    let until = 1000 + 1800;
+    let flags = BTreeMap::from([(3u32, until)]);
+    let judged = judge_servers(
+        &m,
+        1,
+        &[(2, true), (3, false)],
+        &BTreeMap::from([(3u32, 1000)]),
+        &flags,
+        1100,
+    );
+    assert!(
+        judged.contains(&(Subject::Server(3), Liveness::Maintenance { until })),
+        "{judged:?}"
+    );
+    let still_up = judge_servers(
+        &m,
+        1,
+        &[(2, true), (3, true)],
+        &BTreeMap::new(),
+        &flags,
+        1100,
+    );
+    assert!(still_up.contains(&(Subject::Server(3), Liveness::Maintenance { until })));
+    let ended = judge_servers(
+        &m,
+        1,
+        &[(2, true), (3, false)],
+        &BTreeMap::from([(3u32, 1000)]),
+        &flags,
+        until + 1,
+    );
+    assert!(ended.contains(&(
+        Subject::Server(3),
+        Liveness::Down {
+            since: 1000,
+            io_errors: false
+        }
+    )));
+    assert_eq!(
+        own_server(3, until, 1100),
+        Some((Subject::Server(3), Liveness::Maintenance { until }))
+    );
+    assert_eq!(own_server(3, until, until + 1), None, "it ends by itself");
+    assert_eq!(own_server(3, 0, 1100), None, "after the restart: no flag");
 }

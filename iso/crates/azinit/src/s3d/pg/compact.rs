@@ -922,7 +922,7 @@ pub async fn schedule_loop(node: Arc<Node>) {
             continue;
         };
         let mut best: Option<(u64, DiskId)> = None;
-        for disk in svc.store.disk_ids() {
+        for disk in svc.store.serving_ids() {
             let Ok(vs) = svc.store.volumes(disk).await else {
                 continue;
             };

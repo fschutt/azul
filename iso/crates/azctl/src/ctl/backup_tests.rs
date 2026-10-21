@@ -147,3 +147,94 @@ fn a_child_table_loads_after_the_table_its_foreign_key_names() {
     let d = drill(&e).unwrap();
     assert!(d.ok, "{d:?}");
 }
+
+/// The off-site copy keeps an environment's exports for its days, and the newest always; another
+/// environment's exports and any other file are never touched.
+#[test]
+fn the_copy_keeps_an_environments_exports_for_their_days_and_the_newest_always() {
+    let day = 86_400;
+    let today = azlin_proto::time::days_from_civil(2026, 10, 19) * day;
+    let now = today + 3600;
+    let names: Vec<String> = [
+        "turso-trial-2026-09-01.azlb",
+        "turso-trial-2026-09-18.azlb",
+        "turso-trial-2026-09-19.azlb",
+        "turso-trial-2026-10-19.azlb",
+        "turso-live-2026-01-01.azlb",
+        "turso-trial-x-2026-01-01.azlb",
+        "turso-trial-2026-13-01.azlb",
+        "notes.txt",
+    ]
+    .map(String::from)
+    .to_vec();
+    let mut gone = expired("trial", &names, now, 30);
+    gone.sort();
+    assert_eq!(
+        gone,
+        vec!["turso-trial-2026-09-01.azlb", "turso-trial-2026-09-18.azlb"],
+        "31 and 48 days old go, 30 days old stays"
+    );
+    let old = vec![
+        "turso-trial-2025-01-02.azlb".to_string(),
+        "turso-trial-2025-01-01.azlb".to_string(),
+    ];
+    assert_eq!(
+        expired("trial", &old, now, 30),
+        vec!["turso-trial-2025-01-01.azlb".to_string()],
+        "the newest stays however old"
+    );
+    assert_eq!(
+        export_day("trial", "turso-trial-2026-10-19.azlb"),
+        Some(today)
+    );
+    assert_eq!(export_day("trial", "turso-trial-x-2026-10-19.azlb"), None);
+    assert_eq!(
+        export_day("trial", "turso-trial-2026-10-19.azlb.part"),
+        None
+    );
+}
+
+/// The daily export runs at its hour, goes off site and into its folder, and its output goes to
+/// a log; launchd on macOS, a systemd user timer elsewhere.
+#[test]
+fn the_daily_export_runs_at_its_hour_and_goes_off_site() {
+    let f = schedule_files(
+        "/opt/azctl",
+        "trial",
+        (4, 5),
+        "/home/op/.config/azlin/backups/trial",
+        "/home/op/.local/state/azlin",
+    )
+    .unwrap();
+    let cmd = "'/opt/azctl' backup export --offsite --dir '/home/op/.config/azlin/backups/trial' --env trial --yes";
+    assert_eq!(f.launchd.0, "io.azlin.backup-export.trial.plist");
+    assert!(f.launchd.1.contains(cmd), "{}", f.launchd.1);
+    assert!(
+        f.launchd
+            .1
+            .contains("<key>Hour</key>\n    <integer>4</integer>")
+            && f.launchd
+                .1
+                .contains("<key>Minute</key>\n    <integer>5</integer>"),
+        "{}",
+        f.launchd.1
+    );
+    assert!(f
+        .launchd
+        .1
+        .contains("/home/op/.local/state/azlin/azlin-backup-export-trial.log"));
+    assert_eq!(f.systemd_service.0, "azlin-backup-export-trial.service");
+    assert!(
+        f.systemd_service.1.contains(&format!("ExecStart={cmd}")),
+        "{}",
+        f.systemd_service.1
+    );
+    assert_eq!(f.systemd_timer.0, "azlin-backup-export-trial.timer");
+    assert!(
+        f.systemd_timer.1.contains("OnCalendar=*-*-* 04:05:00"),
+        "{}",
+        f.systemd_timer.1
+    );
+    assert!(schedule_files("/opt/azctl", "a b", (4, 5), "/x", "/y").is_err());
+    assert!(schedule_files("/opt/azctl", "trial", (24, 0), "/x", "/y").is_err());
+}

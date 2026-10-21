@@ -71,12 +71,13 @@ pub struct NodeToml {
 }
 
 /// node.toml's `[offsite]`: where the one-server stage copies its committed objects and its
-/// metadata snapshots (a Hetzner Storage Box over WebDAV). node.toml is the node's private,
-/// provisioned file, so the target's password lives here and never in Turso.
+/// metadata snapshots, any WebDAV server (RFC 4918 class 1) at another provider. node.toml is the
+/// node's private, provisioned file, so the target's password lives here and never in Turso.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct OffsiteToml {
-    /// The target's base URL, ending in `/` (`https://u123.your-storagebox.de/azlin/`); none:
-    /// no off-site copy (from stage 1' on, or in tests).
+    /// The target's base URL, ending in `/` (`https://dav.example.net/azlin/`), without the user
+    /// and the password (they have fields of their own); https unless the target is this
+    /// machine. None: no off-site copy (from stage 1' on, or in tests).
     #[serde(default)]
     pub url: Option<String>,
     /// The WebDAV user.

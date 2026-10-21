@@ -325,6 +325,9 @@ pub enum ShardState {
     Mismatch,
     /// Its server did not answer.
     Unreachable,
+    /// Its header on the disk names another epoch than the store recorded for it: the bytes there
+    /// are not the write the store indexed (a shard placed under an epoch its group moved on from).
+    Stale,
 }
 
 /// One shard of a sampled chunk.
@@ -464,6 +467,10 @@ pub struct PgHealth {
     pub eta_secs: Option<u64>,
     /// Shards copied or rebuilt since the node started.
     pub repaired: u64,
+    /// Bytes of those shards: what the growth and drain drills compare with `map plan`'s
+    /// estimate, and the Health page's progress. Absent from older nodes' reports.
+    #[serde(default)]
+    pub bytes_moved: u64,
     /// The operator paused repair (`azctl repair pause`).
     pub paused: bool,
     /// When the last survey of every acting group finished.
@@ -476,6 +483,11 @@ pub struct PgHealth {
     /// Absent from older nodes' reports.
     #[serde(default)]
     pub in_flight: u64,
+    /// The newest map epoch under which every group this node acts for was whole and in place
+    /// (none before the first settled pass): `azctl map apply` counts the epochs above it as
+    /// unsettled. Absent from older nodes' reports.
+    #[serde(default)]
+    pub settled_epoch: Option<u64>,
 }
 
 /// One node's answer to `azctl check`.

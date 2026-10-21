@@ -64,12 +64,14 @@ impl LocalOverlay {
         store: &ShardStore,
         now: i64,
     ) -> Vec<(Subject, Liveness)> {
-        let failed: Vec<DiskId> = store
+        // a disk a rejoin could not open again is as failed as before
+        let mut failed: Vec<DiskId> = store
             .stats()
             .iter()
             .filter(|s| s.failed)
             .map(|s| s.disk)
             .collect();
+        failed.extend(store.lost_ids());
         let maintenance = self
             .maintenance
             .lock()

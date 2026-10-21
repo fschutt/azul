@@ -1,6 +1,7 @@
-//! The off-site copy: a WebDAV client that copes with a Storage Box's answers, and a copier that
-//! follows the committed versions in order, drops purged ones, uploads verified snapshots and
-//! keeps its place in the copy itself.
+//! The off-site copy: a WebDAV client that works with any server speaking RFC 4918 class 1 and
+//! copes with the quirks of servers in the field, and a copier that follows the committed
+//! versions in order, drops purged ones, uploads verified snapshots and keeps its place in the
+//! copy itself.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -15,17 +16,36 @@ use hyper::{Request, Response, StatusCode};
 use super::*;
 use crate::s3d::meta::db::MetaDb;
 
-/// An in-memory WebDAV server: PUT (409 when the parent collection is missing), GET with a
-/// Range (or the whole file when `ignore_range`), DELETE, MKCOL, PROPFIND at depth 1.
+/// An in-memory WebDAV server as RFC 4918 has it: OPTIONS with its classes, PUT and MKCOL
+/// answered 409 while the parent collection is missing, MKCOL 405 on one that exists, GET with a
+/// Range, DELETE, MOVE, PROPFIND at Depth 0, 1 and infinity (a request without a Depth is one at
+/// infinity). The quirks of servers in the field can be switched on.
 #[derive(Default)]
 struct Dav {
     files: BTreeMap<String, Vec<u8>>,
     dirs: std::collections::BTreeSet<String>,
+    /// A ranged GET is answered with the whole file.
     ignore_range: bool,
     /// Every request is answered with this status (a target that is down or full).
     refuse: Option<u16>,
     /// Every request waits this long first (a slow target).
     delay_ms: u64,
+    /// OPTIONS answers without a DAV header: a plain HTTP server, not a WebDAV one.
+    no_dav: bool,
+    /// The methods OPTIONS names in its Allow header (empty: no Allow header); none: all of them.
+    allow: Option<&'static str>,
+    /// A PROPFIND at Depth: infinity is refused (403 propfind-finite-depth), as many servers do.
+    finite_depth: bool,
+    /// The bytes the target may hold: a PUT past them is answered 507 Insufficient Storage.
+    quota: Option<usize>,
+    /// The body of each PROPFIND, in order.
+    propfinds: Vec<String>,
+}
+
+/// Takes `dir` and everything in it away, as an operator tidying the target would.
+fn remove_tree(d: &mut Dav, dir: &str) {
+    d.dirs.retain(|k| !k.starts_with(dir));
+    d.files.retain(|k, _| !k.starts_with(dir));
 }
 
 type Shared = Arc<Mutex<Dav>>;
@@ -41,9 +61,21 @@ fn parent(path: &str) -> String {
 async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    // MOVE names its target as a whole URL: its path is what counts here
+    let destination = req
+        .headers()
+        .get("destination")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|u| u.split_once("://").map(|(_, rest)| rest.to_string()))
+        .and_then(|rest| rest.find('/').map(|i| rest[i..].to_string()));
     let range = req
         .headers()
         .get("range")
+        .and_then(|v| v.to_str().ok())
+        .map(String::from);
+    let depth = req
+        .headers()
+        .get("depth")
         .and_then(|v| v.to_str().ok())
         .map(String::from);
     // what arrived, even of a body that broke off: some WebDAV servers keep a broken upload
@@ -75,10 +107,34 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
         return reply(StatusCode::from_u16(code).unwrap(), vec![]);
     }
     match method.as_str() {
+        "OPTIONS" => {
+            let mut r = Response::builder().status(StatusCode::OK);
+            if !d.no_dav {
+                r = r.header("dav", "1, 2");
+            }
+            let allow = d.allow.unwrap_or(
+                "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND, PROPPATCH, COPY, MOVE, LOCK, UNLOCK",
+            );
+            if !allow.is_empty() {
+                r = r.header("allow", allow);
+            }
+            Ok(r.body(Full::new(Bytes::new())).unwrap())
+        }
         "PUT" => {
             let par = parent(&path);
             if par != "/" && !d.dirs.contains(&par) {
                 return reply(StatusCode::CONFLICT, vec![]);
+            }
+            if let Some(quota) = d.quota {
+                let held: usize = d
+                    .files
+                    .iter()
+                    .filter(|(k, _)| **k != path)
+                    .map(|(_, f)| f.len())
+                    .sum();
+                if held + body.len() > quota {
+                    return reply(StatusCode::INSUFFICIENT_STORAGE, vec![]);
+                }
             }
             d.files.insert(path, body.to_vec());
             reply(StatusCode::CREATED, vec![])
@@ -106,6 +162,24 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
                 None => reply(StatusCode::OK, f.clone()),
             },
         },
+        "MOVE" => match (d.files.remove(&path), destination) {
+            (Some(f), Some(to)) => {
+                let existed = d.files.insert(to, f).is_some();
+                reply(
+                    if existed {
+                        StatusCode::NO_CONTENT
+                    } else {
+                        StatusCode::CREATED
+                    },
+                    vec![],
+                )
+            }
+            (Some(f), None) => {
+                d.files.insert(path, f);
+                reply(StatusCode::BAD_REQUEST, vec![])
+            }
+            (None, _) => reply(StatusCode::NOT_FOUND, vec![]),
+        },
         "DELETE" => {
             if d.files.remove(&path).is_some() {
                 reply(StatusCode::NO_CONTENT, vec![])
@@ -114,17 +188,34 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
             }
         }
         "PROPFIND" => {
-            let dir = format!("{}/", path.trim_end_matches('/'));
-            if !d.dirs.contains(&dir) {
-                return reply(StatusCode::NOT_FOUND, vec![]);
+            d.propfinds
+                .push(String::from_utf8_lossy(&body).into_owned());
+            // RFC 4918 9.1: a PROPFIND without a Depth is one at infinity
+            let depth = depth.unwrap_or_else(|| "infinity".into());
+            if depth == "infinity" && d.finite_depth {
+                let xml = "<?xml version=\"1.0\"?><d:error xmlns:d=\"DAV:\"><d:propfind-finite-depth/></d:error>";
+                return reply(StatusCode::FORBIDDEN, xml.as_bytes().to_vec());
             }
+            let dir = format!("{}/", path.trim_end_matches('/'));
+            let own = if d.dirs.contains(&dir) {
+                dir.clone()
+            } else if d.files.contains_key(&path) {
+                path.clone()
+            } else {
+                return reply(StatusCode::NOT_FOUND, vec![]);
+            };
             let mut xml = String::from("<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\">");
-            xml.push_str(&format!("<d:response><d:href>{dir}</d:href></d:response>"));
+            xml.push_str(&format!("<d:response><d:href>{own}</d:href></d:response>"));
             let kids = d
                 .files
                 .keys()
                 .chain(d.dirs.iter())
-                .filter(|k| parent(k) == dir && **k != dir)
+                .filter(|k| match depth.as_str() {
+                    "0" => false,
+                    "1" => parent(k) == dir,
+                    _ => k.starts_with(&dir),
+                })
+                .filter(|k| **k != dir && own == dir)
                 .cloned()
                 .collect::<Vec<_>>();
             for k in kids {
@@ -139,8 +230,14 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
 
 /// Starts the stand-in; returns its base URL (with a `/copy/` prefix collection) and its state.
 async fn dav_server() -> (String, Shared) {
-    let dav: Shared = Arc::new(Mutex::new(Dav::default()));
+    let (root, dav) = dav_server_empty().await;
     dav.lock().unwrap().dirs.insert("/copy/".into());
+    (format!("{root}copy/"), dav)
+}
+
+/// The stand-in without any collection; returns its root URL and its state.
+async fn dav_server_empty() -> (String, Shared) {
+    let dav: Shared = Arc::new(Mutex::new(Dav::default()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let shared = dav.clone();
@@ -159,7 +256,7 @@ async fn dav_server() -> (String, Shared) {
             });
         }
     });
-    (format!("http://{addr}/copy/"), dav)
+    (format!("http://{addr}/"), dav)
 }
 
 fn client(url: &str) -> DavClient {
@@ -624,8 +721,47 @@ async fn a_version_whose_read_breaks_off_leaves_nothing_in_the_copy() {
     assert!(!dav.lock().unwrap().files.contains_key(&path), "{path}");
 }
 
+/// A version the copy holds whole is never lost to a later copy of it that breaks off. After a
+/// restart the copier went over versions it had copied before (its cursor in the copy stood
+/// behind), and one whose chunk had meanwhile lost three shards broke off mid-upload: the
+/// target kept the stump in place of the good copy, the copier deleted it, and the chunk could
+/// never come back from the copy (chaos offsite-single-chunk-repair: 416, then "not in the
+/// copy", for 300 s).
+#[tokio::test]
+async fn a_copy_that_breaks_off_never_takes_the_place_of_a_whole_one() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let v = src.put("b", b"two", 101);
+    let mut st = CopyState::default();
+    step(&src, &c, &mut st, 50, 200).await.unwrap();
+    let path = object_path("b", "b", v);
+    assert_eq!(
+        c.get(&path, None, 1 << 20).await.unwrap(),
+        Some(Bytes::from_static(b"two"))
+    );
+    // the copier goes over it again with a cursor from before it, and now its read breaks off
+    src.broken.lock().unwrap().insert(v);
+    let mut again = CopyState::default();
+    step(&src, &c, &mut again, 50, 300).await.unwrap();
+    assert_eq!(again.unreadable.len(), 1, "set aside");
+    assert_eq!(
+        c.get(&path, None, 1 << 20).await.unwrap(),
+        Some(Bytes::from_static(b"two")),
+        "the whole copy stays"
+    );
+    assert!(
+        dav.lock()
+            .unwrap()
+            .files
+            .keys()
+            .all(|k| !k.ends_with(".part")),
+        "no stump stays behind"
+    );
+}
+
 /// A round with nothing new writes nothing to the target: the copier can look often (its lag
-/// is the window a disaster loses) without a request to the Storage Box every few seconds.
+/// is the window a disaster loses) without a request to the target every few seconds.
 #[tokio::test]
 async fn a_round_with_nothing_new_writes_nothing_to_the_target() {
     let (url, dav) = dav_server().await;
@@ -658,4 +794,214 @@ fn a_lost_chunk_is_asked_again_once_the_copy_moved_on() {
         ask_again(asked, 1000 + REPAIR_AGAIN_SECS, 990),
         "long enough"
     );
+}
+
+/// A WebDAV server (RFC 4918 class 1) with the verbs the copy uses is what the probe wants; a
+/// target that is not one is refused before anything is written to it.
+#[tokio::test]
+async fn the_probe_wants_webdav_class_1_and_the_verbs_the_copy_uses() {
+    let (url, dav) = dav_server().await;
+    let caps = client(&url).probe().await.unwrap();
+    assert!(caps.classes.iter().any(|c| c == "1"), "{caps:?}");
+    dav.lock().unwrap().no_dav = true;
+    let e = client(&url).probe().await.unwrap_err().to_string();
+    assert!(e.contains("not a WebDAV server"), "{e}");
+    let src = Mem::new();
+    src.put("a", b"one", 100);
+    let mut st = CopyState::default();
+    assert!(round(&src, &client(&url), &mut st, 200).await.is_err());
+    assert!(
+        dav.lock().unwrap().files.is_empty(),
+        "nothing is written to a target that is not WebDAV"
+    );
+    {
+        let mut d = dav.lock().unwrap();
+        d.no_dav = false;
+        d.allow = Some("OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND");
+    }
+    let e = client(&url).probe().await.unwrap_err().to_string();
+    assert!(e.contains("MOVE"), "{e}");
+}
+
+/// A base collection that is not there yet is made, its parents first: a strict server answers
+/// MKCOL with 409 while the parent is missing.
+#[tokio::test]
+async fn a_missing_base_collection_is_made_parents_first() {
+    let (root, dav) = dav_server_empty().await;
+    let c = client(&format!("{root}a/b/copy/"));
+    c.probe().await.unwrap();
+    let dirs = dav.lock().unwrap().dirs.clone();
+    for d in ["/a/", "/a/b/", "/a/b/copy/"] {
+        assert!(dirs.contains(d), "{d}: {dirs:?}");
+    }
+    let src = Mem::new();
+    src.put("a", b"one", 100);
+    round(&src, &c, &mut CopyState::default(), 200)
+        .await
+        .unwrap();
+    assert!(dav
+        .lock()
+        .unwrap()
+        .files
+        .contains_key("/a/b/copy/cursor.json"));
+}
+
+/// A full target (507 Insufficient Storage) is named full, in the copier's error too, so the
+/// operator frees space or raises the quota instead of looking for a network fault.
+#[tokio::test]
+async fn a_full_target_is_named_full() {
+    let (url, dav) = dav_server().await;
+    dav.lock().unwrap().quota = Some(64);
+    let c = client(&url);
+    let e = c
+        .put_bytes("big", Bytes::from(vec![1u8; 100]))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, DavError::Full { .. }), "{e:?}");
+    let src = Mem::new();
+    src.put("a", &[2u8; 200], 100);
+    let e = round(&src, &c, &mut CopyState::default(), 200)
+        .await
+        .unwrap_err();
+    assert!(e.contains("full"), "{e}");
+}
+
+/// A listing asks for one level and the resource type only: many servers refuse a PROPFIND at
+/// Depth: infinity, and an allprop answer grows with every property the server keeps.
+#[tokio::test]
+async fn a_listing_asks_one_level_for_the_resource_type_only() {
+    let (url, dav) = dav_server().await;
+    dav.lock().unwrap().finite_depth = true;
+    let c = client(&url);
+    c.put_bytes("objects/ab/1.obj", Bytes::from_static(b"x"))
+        .await
+        .unwrap();
+    assert_eq!(
+        c.list("objects/ab/").await.unwrap(),
+        vec!["1.obj".to_string()]
+    );
+    let bodies = dav.lock().unwrap().propfinds.clone();
+    assert!(
+        bodies
+            .last()
+            .is_some_and(|b| b.contains("resourcetype") && !b.contains("allprop")),
+        "{bodies:?}"
+    );
+}
+
+/// A collection taken away behind the client's back (the operator tidied the target): the PUT
+/// into it is refused with 409 once, and the next one makes it again; the base too.
+#[tokio::test]
+async fn a_collection_removed_behind_the_clients_back_is_made_again() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    c.ready().await.unwrap();
+    c.put_bytes("objects/ab/1.obj", Bytes::from_static(b"1"))
+        .await
+        .unwrap();
+    remove_tree(&mut dav.lock().unwrap(), "/copy/objects/");
+    assert!(c
+        .put_bytes("objects/ab/2.obj", Bytes::from_static(b"2"))
+        .await
+        .is_err());
+    c.put_bytes("objects/ab/2.obj", Bytes::from_static(b"2"))
+        .await
+        .unwrap();
+    // the base itself: the round that meets the conflict fails, the next one makes it again
+    let src = Mem::new();
+    src.put("a", b"one", 100);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    remove_tree(&mut dav.lock().unwrap(), "/copy/");
+    src.put("b", b"two", 300);
+    assert!(round(&src, &c, &mut st, 400).await.is_err());
+    round(&src, &c, &mut st, 500).await.unwrap();
+    assert!(dav.lock().unwrap().files.contains_key("/copy/cursor.json"));
+}
+
+/// Credentials travel only over https, or over plain http to this machine; and never in the URL,
+/// which the status shows.
+#[test]
+fn credentials_go_only_over_https_or_to_this_machine() {
+    crate::util::install_crypto_provider();
+    let new = |url: &str, user: Option<&str>| {
+        let cfg = azlin_proto::node_toml::OffsiteToml {
+            url: Some(url.into()),
+            user: user.map(String::from),
+            password: Some("pw".into()),
+        };
+        DavClient::new(&cfg, reqwest::Client::new()).map(|_| ())
+    };
+    assert!(new("https://dav.example.net/azlin/", Some("u")).is_ok());
+    for local in [
+        "http://127.0.0.1:8797/",
+        "http://localhost:8797/",
+        "http://[::1]:8797/",
+    ] {
+        assert!(new(local, Some("u")).is_ok(), "{local}");
+    }
+    let e = new("http://dav.example.net/azlin/", Some("u")).unwrap_err();
+    assert!(e.contains("https"), "{e}");
+    assert!(
+        new("http://dav.example.net/azlin/", None).is_ok(),
+        "without credentials there is nothing to protect"
+    );
+    let e = new("https://u:secret@dav.example.net/azlin/", None).unwrap_err();
+    assert!(e.contains("own fields") && !e.contains("secret"), "{e}");
+}
+
+/// The quirks of servers in the field, each alone and all at once, with the base there or not:
+/// the copy, the listing a restore walks and a ranged read work on every one.
+#[tokio::test]
+async fn the_copy_works_on_every_known_server_quirk() {
+    type Quirk = fn(&mut Dav);
+    let quirks: [(&str, Quirk); 5] = [
+        ("strict RFC 4918", |_| {}),
+        ("no PROPFIND at Depth: infinity", |d| d.finite_depth = true),
+        ("ranges answered whole", |d| d.ignore_range = true),
+        ("OPTIONS without an Allow header", |d| d.allow = Some("")),
+        ("all of them", |d| {
+            d.finite_depth = true;
+            d.ignore_range = true;
+            d.allow = Some("");
+        }),
+    ];
+    for (name, quirk) in quirks {
+        for base_there in [true, false] {
+            let case = format!("{name}, base there: {base_there}");
+            let (root, dav) = dav_server_empty().await;
+            if base_there {
+                dav.lock().unwrap().dirs.insert("/copy/".into());
+            }
+            quirk(&mut dav.lock().unwrap());
+            let c = client(&format!("{root}copy/"));
+            let src = Mem::new();
+            let v1 = src.put("a", b"0123456789", 100);
+            src.put("b", b"second", 101);
+            let done = round(&src, &c, &mut CopyState::default(), 200)
+                .await
+                .unwrap_or_else(|e| panic!("{case}: {e}"));
+            assert_eq!(done.objects, 2, "{case}");
+            // what a restore walks: the buckets, their groups, the files of a group
+            let buckets = c.list("objects/").await.unwrap();
+            assert_eq!(buckets.len(), 1, "{case}: {buckets:?}");
+            let groups = c.list(&format!("objects/{}/", buckets[0])).await.unwrap();
+            let files = c
+                .list(&format!("objects/{}/{}/", buckets[0], groups[0]))
+                .await
+                .unwrap();
+            assert_eq!(
+                files.len(),
+                4,
+                "{case}: two objects, two sidecars: {files:?}"
+            );
+            assert_eq!(
+                c.get(&object_path("b", "a", v1), Some((2, 5)), 1 << 20)
+                    .await
+                    .unwrap(),
+                Some(Bytes::from_static(b"2345")),
+                "{case}"
+            );
+        }
+    }
 }

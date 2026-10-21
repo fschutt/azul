@@ -206,7 +206,20 @@ pub struct EnvConfig {
     /// servers without Hetzner's firewall in front (the 10G uplink). Off by default.
     #[serde(default)]
     pub node_firewall: bool,
+    /// How many days `backup export --offsite` keeps the older exports in the off-site copy (and
+    /// in `--dir`); none: [`DEFAULT_BACKUP_KEEP_DAYS`].
+    #[serde(default)]
+    pub backup_keep_days: Option<u32>,
+    /// When `backup schedule`'s daily export runs, `HH:MM` on this computer's clock; none:
+    /// [`DEFAULT_BACKUP_AT`].
+    #[serde(default)]
+    pub backup_at: Option<String>,
 }
+
+/// How long the off-site copy keeps an export by default.
+pub const DEFAULT_BACKUP_KEEP_DAYS: u32 = 30;
+/// When the daily export runs by default.
+pub const DEFAULT_BACKUP_AT: (u8, u8) = (3, 30);
 
 /// What a provisioned node asks unless `dns` says otherwise: Hetzner's resolver (inside Hetzner's
 /// network), Quad9 and Cloudflare - three operators, so one operator's outage leaves two (PLAN §4.8
@@ -283,15 +296,31 @@ impl CtlConfig {
     }
 
     /// The public domain of the environment's blocks and nodes (`b1.<domain>`, `n1.<domain>`):
-    /// `AZLIN_DOMAIN` wins (CI, a local stack), then the environment's `domain`, then live's
-    /// `s3.azlin.io` or every other environment's `s3-trial.azlin.io`. One answer for every command
-    /// (`node provision`, `overflow up`, `lb sync`, `dns rdns`).
+    /// `AZLIN_DOMAIN` wins (CI, a local stack), then the environment's `domain`, then the built-in
+    /// [`default_domain`]. One answer for every command (`node provision`, `overflow up`,
+    /// `lb sync`, `dns rdns`, `cert status`).
     pub fn domain(&self, env: &str) -> String {
         domain_from(
             std::env::var("AZLIN_DOMAIN").ok().as_deref(),
             self.env_config(env).domain.as_deref(),
             env,
         )
+    }
+
+    /// The days the off-site copy keeps `env`'s older exports.
+    pub fn backup_keep_days(&self, env: &str) -> u32 {
+        self.env_config(env)
+            .backup_keep_days
+            .unwrap_or(DEFAULT_BACKUP_KEEP_DAYS)
+    }
+
+    /// When `env`'s daily export runs (hour, minute).
+    pub fn backup_at(&self, env: &str) -> (u8, u8) {
+        self.env_config(env)
+            .backup_at
+            .as_deref()
+            .and_then(hour_minute)
+            .unwrap_or(DEFAULT_BACKUP_AT)
     }
 
     /// `key=value` from `ctl config set`: dotted keys `env`, `envs.<env>.<field>`, `secrets.repo`,
@@ -323,6 +352,21 @@ impl CtlConfig {
                     "admin_from" => e.admin_from = list(value),
                     "dns" => e.dns = list(value),
                     "ntp" => e.ntp = list(value),
+                    "backup_keep_days" => {
+                        e.backup_keep_days = match value.trim().parse::<u32>() {
+                            Ok(n) if n >= 1 => Some(n),
+                            _ => anyhow::bail!(
+                                "envs.{env}.backup_keep_days is a number of days, 1 or more, not {value:?}"
+                            ),
+                        }
+                    }
+                    "backup_at" => {
+                        anyhow::ensure!(
+                            hour_minute(value).is_some(),
+                            "envs.{env}.backup_at is a time of day as HH:MM, not {value:?}"
+                        );
+                        e.backup_at = some(value.trim());
+                    }
                     "node_firewall" => {
                         e.node_firewall = match value.trim() {
                             "true" | "on" | "yes" | "1" => true,
@@ -339,6 +383,16 @@ impl CtlConfig {
         }
         Ok(())
     }
+}
+
+/// `HH:MM` as (hour, minute); none for anything else.
+pub fn hour_minute(v: &str) -> Option<(u8, u8)> {
+    let (h, m) = v.trim().split_once(':')?;
+    if h.len() != 2 || m.len() != 2 {
+        return None;
+    }
+    let (h, m): (u8, u8) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
 }
 
 fn some(v: &str) -> Option<String> {
@@ -363,12 +417,14 @@ fn domain_from(var: Option<&str>, configured: Option<&str>, env: &str) -> String
         .unwrap_or_else(|| default_domain(env).to_string())
 }
 
-/// The built-in public domain of an environment: live's, or the trial's for every other one.
+/// The built-in public domain of an environment: live's, the local stack's test domain (where its
+/// nodes get their own certificates, so no production name shows in a local log), or the trial's
+/// for every other one.
 pub fn default_domain(env: &str) -> &'static str {
-    if env == "live" {
-        "s3.azlin.io"
-    } else {
-        "s3-trial.azlin.io"
+    match env {
+        "live" => "s3.azlin.io",
+        super::dev::DEV_ENV => super::testing::acme_mock::LOCAL_DOMAIN,
+        _ => "s3-trial.azlin.io",
     }
 }
 
@@ -631,6 +687,34 @@ mod tests {
         assert_eq!(
             domain_from(None, cfg.env_config("trial").domain.as_deref(), "trial"),
             "s3-trial.azlin.io"
+        );
+    }
+
+    #[test]
+    fn the_backups_keep_their_days_and_run_at_their_hour_as_configured() {
+        let mut cfg = CtlConfig::default();
+        assert_eq!(cfg.backup_keep_days("trial"), DEFAULT_BACKUP_KEEP_DAYS);
+        assert_eq!(cfg.backup_at("trial"), DEFAULT_BACKUP_AT);
+        cfg.set("envs.trial.backup_keep_days", "90").unwrap();
+        cfg.set("envs.trial.backup_at", "04:05").unwrap();
+        assert_eq!(cfg.backup_keep_days("trial"), 90);
+        assert_eq!(cfg.backup_at("trial"), (4, 5));
+        assert_eq!(cfg.backup_keep_days("live"), DEFAULT_BACKUP_KEEP_DAYS);
+        assert!(
+            cfg.set("envs.trial.backup_keep_days", "0").is_err(),
+            "an export is kept a day at least"
+        );
+        for bad in ["25:00", "4", "04:60", "x"] {
+            assert!(cfg.set("envs.trial.backup_at", bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_local_stack_names_its_blocks_and_nodes_under_its_test_domain() {
+        // where its nodes get their own certificates: no production name in a local log
+        assert_eq!(
+            domain_from(None, None, crate::ctl::dev::DEV_ENV),
+            crate::ctl::testing::acme_mock::LOCAL_DOMAIN
         );
     }
 

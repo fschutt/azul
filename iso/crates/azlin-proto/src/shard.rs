@@ -196,6 +196,10 @@ pub struct ShardInfo {
     pub chunk_blake3: Option<[u8; 32]>,
     /// When it was written, unix seconds.
     pub written_at: i64,
+    /// The epoch the shard's header on the disk names (whole-shard reads only), which a whole
+    /// read compares with `epoch`, the one the store recorded for it. Absent from older nodes.
+    #[serde(default)]
+    pub header_epoch: Option<u64>,
 }
 
 /// The head of a get's answer.

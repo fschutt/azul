@@ -46,6 +46,7 @@ fn service(dir: &std::path::Path, map: Arc<TestMap>) -> ShardService {
             threads: 1,
             queue: 16,
             direct: false,
+            ..ReadConfig::default()
         },
         index: IndexConfig { cache_kib: 1024 },
         burnin: crate::s3d::store::shard::BurnInGate::Off,
