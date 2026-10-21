@@ -240,6 +240,40 @@ mod tests {
         assert!(check(&h, None).is_ok());
     }
 
+    /// A long run writes the same hot key tens of thousands of times: the check walks the history
+    /// as deep as it is long, so it may not use the call stack for that (the chaos run's azctl
+    /// died of a stack overflow in I3 after a 14-minute scenario).
+    #[test]
+    fn a_history_of_twenty_thousand_operations_checks_without_running_out_of_stack() {
+        let n = 20_000u128;
+        let mut h = Vec::new();
+        let mut prev: Option<String> = None;
+        for i in 0..n {
+            let etag = Some(format!("e{i}"));
+            h.push(ev(
+                (i % 4) as usize,
+                Op::Cas {
+                    expect: prev.clone(),
+                    value: format!("v{i}"),
+                },
+                i * 10,
+                i * 10 + 5,
+                Outcome::Ok(etag.clone()),
+            ));
+            prev = etag;
+        }
+        assert!(check(&h, None).is_ok());
+        // and the last write lost: no order explains a read of the first version at the end
+        h.push(ev(
+            0,
+            Op::Read,
+            n * 10 + 1,
+            n * 10 + 2,
+            Outcome::Ok(Some("e0".into())),
+        ));
+        assert!(check(&h, None).is_err());
+    }
+
     #[test]
     fn lost_write_is_caught() {
         let h = vec![
