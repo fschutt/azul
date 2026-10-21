@@ -1,0 +1,25 @@
+# cooldown-exempt.txt — crates exempt from the publish-age floor for the iso tree.
+#
+# THE FLOOR AND WHAT IT DEFENDS AGAINST. A malicious version published from a stolen maintainer
+# credential is typically yanked within hours. Refusing any locked version younger than 14 days
+# makes that window irrelevant: the bad release is gone before a build is allowed to resolve it.
+# (The arrayref / internment / append-only-vec compromise of 2026-08-20 was 86 to 107 minutes
+# from publish to yank.)
+#
+# WHY THIS FILE IS NEARLY EMPTY, AND SHOULD STAY THAT WAY. The floor only makes trouble for
+# crates this project publishes itself, where the publish and the lockfile bump are the same
+# change by the same person. The iso tree has none of those: azlin-proto, azlin-token, azlin-tax,
+# azinit, azctl and azlin-client are PATH dependencies inside this workspace, never resolved from
+# crates.io, so the floor never looks at them. Every other crate here is third-party.
+#
+# A third-party crate does NOT belong in this file. If a third-party bump is urgent enough to
+# skip the floor — a security patch published three days ago, say — pass it on that one run and
+# say why in the commit message, so the exception is visible and temporary:
+#
+#     python3 .../lockfile_guard.py --check cooldown --exempt <crate>
+#
+# A self-expiring date condition in the runner is the pattern azul uses for the same case
+# (see .github/workflows/supply-chain.yml there): the exception turns itself off.
+#
+# Verified 2026-10-21: the iso lockfile holds no first-party crates.io dependency, so this file
+# is intentionally empty of entries.
