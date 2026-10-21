@@ -601,158 +601,193 @@ fn level_tone(level: &str) -> Tone {
     }
 }
 
+/// The Capacity & orders page: Fill (the blocks against the thresholds, what to do), Orders
+/// (order servers, provision one, an overflow block), Hetzner (its servers next to ours) or
+/// Buckets (the buckets and the cold archive).
 fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CAPACITY));
-    match slot(s, "capacity", "the capacity", &mut col).map(|d| &d.body) {
-        Some(Body::Capacity(c)) => capacity_blocks(&mut col, c, app),
-        _ => col.add_child(pending(s, "capacity", "capacity figures")),
+    match s.filters.section(Page::Capacity) {
+        1 => capacity_orders(&mut col, s, app),
+        2 => {
+            let mut hz = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HETZNER));
+            match slot(s, "hetzner", "azctl-capacity-hetzner-slot", &mut hz).map(|d| &d.body) {
+                Some(Body::Hetzner(h)) => hetzner_tables(&mut hz, h, app),
+                _ => hz.add_child(pending(s, "hetzner", "azctl-capacity-hetzner-slot")),
+            }
+            col.add_child(ui::card_help(
+                "azctl-capacity-hetzner",
+                "azctl-capacity-hetzner-tip",
+                Vec::new(),
+                hz,
+            ));
+        }
+        3 => {
+            crate::cover::buckets(&mut col, s, app);
+            crate::cover::cold(&mut col, s, app);
+        }
+        _ => match slot(s, "capacity", "azctl-capacity-slot", &mut col).map(|d| &d.body) {
+            Some(Body::Capacity(c)) => capacity_blocks(&mut col, c, app),
+            _ => col.add_child(pending(s, "capacity", "azctl-capacity-slot")),
+        },
     }
-    // ---- order servers ----
-    let f = &s.forms;
-    col.add_child(card(
-        "Order servers at Hetzner (Robot)",
-        vcol(
-            "",
-            vec![
-                form_row(vec![
-                    field("Server type", Field::OrderType, s, app, ids::ORDER_TYPE, "sx65-2", 120.0),
-                    field("Count", Field::OrderCount, s, app, ids::ORDER_COUNT, "3", 60.0),
-                    field(
-                        "Locations",
-                        Field::OrderLocations,
-                        s,
-                        app,
-                        ids::ORDER_LOCATIONS,
-                        "fsn1,hel1",
-                        140.0,
-                    ),
-                    toggle("10G uplink", f.order_uplink, ids::ORDER_UPLINK, app, Toggle::OrderUplink),
-                    primary("Plan the order", ids::ORDER_PLAN, app, Act::PlanOrder),
-                ]),
-                quiet(
-                    "The plan lists the matching products and prices; nothing is ordered until you \
-                     confirm. Delivered servers appear under Hetzner below.",
-                ),
-            ],
-        ),
-    ));
-    // ---- provision a server ----
-    col.add_child(card(
-        "Provision a server into a block slot",
-        vcol(
-            "",
-            vec![
-                form_row(vec![
-                    field(
-                        "Server (Robot number or Cloud name)",
-                        Field::ProvServer,
-                        s,
-                        app,
-                        ids::PROV_SERVER,
-                        "2345003",
-                        200.0,
-                    ),
-                    field("Block", Field::ProvBlock, s, app, ids::PROV_BLOCK, "b2", 70.0),
-                    field("Slot", Field::ProvSlot, s, app, ids::PROV_SLOT, "0", 50.0),
-                    field(
-                        "Cloud type (empty: Robot)",
-                        Field::ProvCloud,
-                        s,
-                        app,
-                        ids::PROV_CLOUD,
-                        "cx32",
-                        150.0,
-                    ),
-                    field("Location", Field::ProvLocation, s, app, ids::PROV_LOCATION, "fsn1", 80.0),
-                    field("IPv4 (optional)", Field::ProvIp, s, app, ids::PROV_IP, "", 130.0),
-                    primary("Plan provisioning", ids::PROV_PLAN, app, Act::PlanProvision),
-                ]),
-                quiet(
-                    "Provisioning wipes the server's disks and writes the image; with a Cloud type the \
-                     server is created first (that costs money).",
-                ),
-            ],
-        ),
-    ));
-    // ---- overflow ----
-    col.add_child(card(
-        "Overflow to Backblaze B2",
-        vcol(
-            "",
-            vec![
-                form_row(vec![
-                    field(
-                        "S3 endpoint",
-                        Field::OvfEndpoint,
-                        s,
-                        app,
-                        ids::OVF_ENDPOINT,
-                        "https://s3.eu-central-003.backblazeb2.com",
-                        280.0,
-                    ),
-                    field("Bucket", Field::OvfBucket, s, app, ids::OVF_BUCKET, "azlin-overflow", 150.0),
-                    field("Block name", Field::OvfName, s, app, ids::OVF_NAME, "b-overflow", 110.0),
-                    field("Layout", Field::OvfLayout, s, app, ids::OVF_LAYOUT, "2+1", 60.0),
-                    primary("Plan the overflow block", ids::OVF_PLAN, app, Act::PlanOverflow),
-                ]),
-                quiet(
-                    "The B2 key comes from azctl's secrets (<env>/backblaze.key_id and \
-                     application_key), never from AzCtl. Empty fields take azctl's defaults.",
-                ),
-            ],
-        ),
-    ));
-    // ---- Hetzner's view ----
-    let mut hz = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HETZNER));
-    match slot(s, "hetzner", "Hetzner's view", &mut hz).map(|d| &d.body) {
-        Some(Body::Hetzner(h)) => hetzner_tables(&mut hz, h, app),
-        _ => hz.add_child(pending(s, "hetzner", "Hetzner view")),
-    }
-    col.add_child(card("Hetzner's servers next to ours", hz));
-    crate::cover::cold(&mut col, s, app);
-    crate::cover::buckets(&mut col, s, app);
     col
 }
 
+/// The three order forms: servers at Hetzner, a server into a block slot, an overflow block.
+fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let f = &s.forms;
+    col.add_child(ui::card_help(
+        "azctl-capacity-order",
+        "azctl-capacity-order-tip",
+        Vec::new(),
+        vcol(
+            "",
+            vec![form_row(vec![
+                field("azctl-capacity-server-type", Field::OrderType, s, app, ids::ORDER_TYPE, "sx65-2", 120.0),
+                field("azctl-capacity-count", Field::OrderCount, s, app, ids::ORDER_COUNT, "3", 60.0),
+                field(
+                    "azctl-capacity-locations",
+                    Field::OrderLocations,
+                    s,
+                    app,
+                    ids::ORDER_LOCATIONS,
+                    "fsn1,hel1",
+                    140.0,
+                ),
+                toggle("azctl-capacity-uplink", f.order_uplink, ids::ORDER_UPLINK, app, Toggle::OrderUplink),
+                ui::tip(
+                    primary("azctl-capacity-order-button", ids::ORDER_PLAN, app, Act::PlanOrder),
+                    "azctl-capacity-order-button-tip",
+                ),
+            ])],
+        ),
+    ));
+    col.add_child(ui::card_help(
+        "azctl-capacity-provision",
+        "azctl-capacity-provision-tip",
+        Vec::new(),
+        vcol(
+            "",
+            vec![
+                form_row(vec![
+                    field("azctl-capacity-server", Field::ProvServer, s, app, ids::PROV_SERVER, "2345003", 200.0),
+                    field("azctl-capacity-block", Field::ProvBlock, s, app, ids::PROV_BLOCK, "b2", 70.0),
+                    field("azctl-capacity-slot-field", Field::ProvSlot, s, app, ids::PROV_SLOT, "0", 50.0),
+                    field("azctl-capacity-cloud-type", Field::ProvCloud, s, app, ids::PROV_CLOUD, "cx32", 150.0),
+                    field("azctl-capacity-location", Field::ProvLocation, s, app, ids::PROV_LOCATION, "fsn1", 80.0),
+                    field("azctl-capacity-ipv4", Field::ProvIp, s, app, ids::PROV_IP, "", 130.0),
+                    ui::tip(
+                        primary("azctl-capacity-provision-button", ids::PROV_PLAN, app, Act::PlanProvision),
+                        "azctl-capacity-provision-button-tip",
+                    ),
+                ]),
+                quiet(tr("azctl-capacity-provision-note")),
+            ],
+        ),
+    ));
+    col.add_child(ui::card_help(
+        "azctl-capacity-overflow",
+        "azctl-capacity-overflow-tip",
+        Vec::new(),
+        vcol(
+            "",
+            vec![form_row(vec![
+                field(
+                    "azctl-capacity-s3-endpoint",
+                    Field::OvfEndpoint,
+                    s,
+                    app,
+                    ids::OVF_ENDPOINT,
+                    "https://s3.eu-central-003.backblazeb2.com",
+                    280.0,
+                ),
+                field("azctl-capacity-bucket", Field::OvfBucket, s, app, ids::OVF_BUCKET, "azlin-overflow", 150.0),
+                field("azctl-capacity-block-name", Field::OvfName, s, app, ids::OVF_NAME, "b-overflow", 110.0),
+                field("azctl-capacity-layout", Field::OvfLayout, s, app, ids::OVF_LAYOUT, "2+1", 60.0),
+                ui::tip(
+                    primary("azctl-capacity-overflow-button", ids::OVF_PLAN, app, Act::PlanOverflow),
+                    "azctl-capacity-overflow-button-tip",
+                ),
+            ])],
+        ),
+    ));
+}
+
+/// Each block's fill against the thresholds, and what azctl suggests.
 fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
     let t = &c.thresholds;
-    col.add_child(quiet(format!(
-        "Fill is the share of the {} target; warn at {}, order the next block at {}, stop placing \
-         buckets at {}.",
-        format::percent(t.fill_target),
-        format::percent(t.warn),
-        format::percent(t.order),
-        format::percent(t.stop_placing)
-    )));
+    col.add_child(hrow(
+        "gap: 4px;",
+        vec![
+            quiet(t_args(
+                "azctl-capacity-thresholds",
+                &[
+                    ("target", Arg::from(format::percent(t.fill_target))),
+                    ("warn", Arg::from(format::percent(t.warn))),
+                    ("order", Arg::from(format::percent(t.order))),
+                    ("stop", Arg::from(format::percent(t.stop_placing))),
+                ],
+            )),
+            ui::info("azctl-capacity-thresholds-tip"),
+        ],
+    ));
     for b in &c.blocks {
         let tone = level_tone(&b.level);
         let body = vcol(
             "",
             vec![
-                ui::meter(b.fill, &[t.warn, t.order, t.stop_placing], tone, &format!("Fill of {}", b.name)),
+                ui::meter(
+                    b.fill,
+                    &[t.warn, t.order, t.stop_placing],
+                    tone,
+                    &t_args("azctl-overview-fill-of", &[("block", Arg::from(&b.name))]),
+                ),
                 facts(vec![
-                    ("Fill", format::percent(b.fill)),
+                    ("azctl-overview-fill", format::percent(b.fill)),
                     (
-                        "Used",
-                        format!("{} of {} raw", format::bytes(b.used_bytes), format::bytes(b.total_bytes)),
+                        "azctl-capacity-used",
+                        t_args(
+                            "azctl-capacity-used-value",
+                            &[
+                                ("used", Arg::from(format::bytes(b.used_bytes))),
+                                ("total", Arg::from(format::bytes(b.total_bytes))),
+                            ],
+                        ),
                     ),
-                    ("Sellable", format::bytes(b.sellable_bytes)),
-                    ("Quota sold", format::bytes(b.quota_sold_bytes)),
-                    ("Growth", format!("{} a day", format::rate(b.growth_bytes_per_day).replace("/s", ""))),
+                    ("azctl-capacity-sellable", format::bytes(b.sellable_bytes)),
+                    ("azctl-capacity-quota-sold", format::bytes(b.quota_sold_bytes)),
                     (
-                        "Order the next block",
+                        "azctl-capacity-growth",
+                        t_args(
+                            "azctl-capacity-growth-value",
+                            &[("bytes", Arg::from(format::rate(b.growth_bytes_per_day).replace("/s", "")))],
+                        ),
+                    ),
+                    (
+                        "azctl-capacity-order-by",
                         match b.order_by.as_deref() {
-                            Some("now") => "now".to_string(),
-                            Some(d) => format!("by {d}"),
-                            None => "no growth data yet".to_string(),
+                            Some("now") => t("azctl-capacity-now"),
+                            Some(d) => t_args("azctl-capacity-by", &[("date", Arg::from(d))]),
+                            None => t("azctl-capacity-no-growth"),
                         },
                     ),
-                    ("Layout", format!("{}+{} on {} nodes ({})", b.k, b.m, b.nodes, b.backend)),
+                    (
+                        "azctl-overview-layout",
+                        t_args(
+                            "azctl-capacity-layout-value",
+                            &[
+                                ("k", Arg::from(b.k)),
+                                ("m", Arg::from(b.m)),
+                                ("nodes", Arg::from(b.nodes)),
+                                ("backend", Arg::from(&b.backend)),
+                            ],
+                        ),
+                    ),
                 ]),
             ],
         );
         col.add_child(card_with(
-            &format!("Block {}", b.name),
+            &t_args("azctl-overview-block", &[("name", Arg::from(&b.name))]),
             vec![badge(b.flag.clone(), tone)],
             body,
         ));
@@ -767,14 +802,20 @@ fn capacity_blocks(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
                     text(format!("{}: {}", sug.block, sug.message)),
                     ui::spacer(),
                     quiet(format!("azctl {}", sug.command.join(" "))),
-                    primary("Plan", &format!("suggestion-{i}"), app, Act::Suggestion(i)),
+                    primary("azctl-capacity-plan", &format!("suggestion-{i}"), app, Act::Suggestion(i)),
                 ],
             ));
         }
-        col.add_child(card("What to do", list));
+        col.add_child(ui::card_help(
+            "azctl-capacity-what-to-do",
+            "azctl-capacity-what-to-do-tip",
+            Vec::new(),
+            list,
+        ));
     }
 }
 
+/// Hetzner's dedicated (Robot) and cloud servers, each marked when it is one of ours.
 fn hetzner_tables(col: &mut Dom, h: &HetznerDoc, app: &RefAny) {
     if let Some(e) = &h.robot_error {
         col.add_child(quiet(format!("Robot: {e}")));
@@ -794,17 +835,17 @@ fn hetzner_tables(col: &mut Dom, h: &HetznerDoc, app: &RefAny) {
             ])
         })
         .collect();
-    col.add_child(para("Dedicated (Robot)".to_string(), "font-weight: 600;"));
+    col.add_child(para(tr("azctl-capacity-robot"), "font-weight: 600;"));
     col.add_child(table(
         "hetzner-robot",
         &[
-            ("Server", 13.0),
-            ("IP", 17.0),
-            ("Product", 15.0),
-            ("DC", 13.0),
-            ("Status", 14.0),
-            ("Cancelled", 12.0),
-            ("Ours", 16.0),
+            ("azctl-capacity-col-server", 13.0),
+            ("azctl-capacity-col-ip", 17.0),
+            ("azctl-capacity-col-product", 15.0),
+            ("azctl-capacity-col-dc", 13.0),
+            ("azctl-capacity-col-status", 14.0),
+            ("azctl-capacity-col-cancelled", 12.0),
+            ("azctl-capacity-col-ours", 16.0),
         ],
         robot,
         app,
@@ -826,21 +867,21 @@ fn hetzner_tables(col: &mut Dom, h: &HetznerDoc, app: &RefAny) {
             ])
         })
         .collect();
-    col.add_child(para("Cloud".to_string(), "font-weight: 600; padding-top: 8px;"));
+    col.add_child(para(tr("azctl-capacity-cloud"), "font-weight: 600; padding-top: 8px;"));
     col.add_child(table(
         "hetzner-cloud",
         &[
-            ("Server", 14.0),
-            ("IP", 20.0),
-            ("Type", 14.0),
-            ("Location", 14.0),
-            ("Status", 18.0),
-            ("Ours", 20.0),
+            ("azctl-capacity-col-server", 14.0),
+            ("azctl-capacity-col-ip", 20.0),
+            ("azctl-capacity-col-type", 14.0),
+            ("azctl-capacity-col-location", 14.0),
+            ("azctl-capacity-col-status", 18.0),
+            ("azctl-capacity-col-ours", 20.0),
         ],
         cloud,
         app,
     ));
-    col.add_child(quiet(format!("{} API calls", h.calls)));
+    col.add_child(quiet(t_args("azctl-capacity-api-calls", &[("n", Arg::from(h.calls))])));
 }
 
 // ==== Logs ====

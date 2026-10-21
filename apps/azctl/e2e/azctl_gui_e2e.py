@@ -526,7 +526,8 @@ def coverage(app, fake_log, out):
     # Capacity: the buckets and the cold archive; Connections: the drive pool
     page(app, "capacity", "LOADED capacity")
     app.until("the buckets", lambda: count(app, "LOADED buckets", "capacity") > 0)
-    must_show(app, "Buckets", "Cold archive (D58)", "d-devtest")
+    app.click_within(P + "capacity-tab", "Buckets")
+    must_show(app, "Buckets", "Cold archive", "d-devtest")
     page(app, "connections", "LOADED connections")
     must_show(app, "Drive pool", "1 tier(s) empty: paid signups wait")
     app.screenshot(os.path.join(out, "16e-pool.png"))
@@ -723,7 +724,9 @@ def fake_body(args, logs, out):
         must_show(app, "connection refused", "dev-lb", "3 of 4")
         app.screenshot(os.path.join(out, "02-connections.png"))
         page(app, "capacity", "LOADED capacity", "LOADED hetzner")
-        must_show(app, "ORDER THE NEXT BLOCK (50 %)", "#2345003", "cx32")
+        must_show(app, "ORDER THE NEXT BLOCK (50 %)")
+        app.click_within(P + "capacity-tab", "Hetzner")
+        must_show(app, "#2345003", "cx32")
         app.screenshot(os.path.join(out, "03-capacity.png"))
         page(app, "logs", "LOADED logs")
         must_show(app, "repair_started", "s3_error")
@@ -752,6 +755,7 @@ def fake_body(args, logs, out):
 
         # ---- 4. a paid action: plan, Cancel runs nothing, Confirm runs it ----
         page(app, "capacity", "LOADED capacity")
+        app.click_within(P + "capacity-tab", "Fill")
         app.click(selector=P + "suggestion-0")
         window = plan_window(app, "block order")
         confirm_numbers_the_steps(app, window, plan_steps("block-order"))
@@ -774,6 +778,7 @@ def fake_body(args, logs, out):
         app.screenshot(os.path.join(out, "10-ordered.png"))
 
         # ---- 5. node provision: Escape declines; rotate and decide after Confirm ----
+        app.click_within(P + "capacity-tab", "Orders")
         app.text_input(P + "prov-server", "2345003")
         app.text_input(P + "prov-block", "b1")
         app.click(selector=P + "prov-plan")

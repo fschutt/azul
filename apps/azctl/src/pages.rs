@@ -141,6 +141,7 @@ impl Page {
     #[must_use]
     pub fn sections(self) -> &'static [Section] {
         match self {
+            Page::Capacity => &CAPACITY_SECTIONS,
             Page::Logs => &LOGS_SECTIONS,
             Page::Servers => &SERVERS_SECTIONS,
             Page::Customers => &CUSTOMER_SECTIONS,
@@ -312,6 +313,14 @@ const fn section(name: &'static str, title: &'static str) -> Section {
     Section { name, title }
 }
 
+/// The Capacity & orders page's sub-pages (`Filters::capacity_tab`).
+pub const CAPACITY_SECTIONS: [Section; 4] = [
+    section("fill", "azctl-capacity-section-fill"),
+    section("orders", "azctl-capacity-section-orders"),
+    section("hetzner", "azctl-capacity-section-hetzner"),
+    section("buckets", "azctl-capacity-section-buckets"),
+];
+
 /// The Logs page's sub-pages (`Filters::logs_tab`).
 pub const LOGS_SECTIONS: [Section; 3] = [
     section("events", "azctl-logs-section-events"),
@@ -367,6 +376,8 @@ pub struct Filters {
     pub logs_node: String,
     /// An index into [`LOGS_SECTIONS`].
     pub logs_tab: usize,
+    /// An index into [`CAPACITY_SECTIONS`].
+    pub capacity_tab: usize,
     /// Every report, not only the open ones.
     pub reports_all: bool,
     /// An index into [`CUSTOMER_SECTIONS`].
@@ -418,6 +429,7 @@ impl Default for Filters {
             logs_level: 0,
             logs_node: String::new(),
             logs_tab: 0,
+            capacity_tab: 0,
             reports_all: false,
             customers_tab: 0,
             incident_days: 7,
@@ -448,6 +460,7 @@ impl Filters {
     pub fn section(&self, page: Page) -> usize {
         let n = page.sections().len();
         let i = match page {
+            Page::Capacity => self.capacity_tab,
             Page::Logs => self.logs_tab,
             Page::Servers => self.servers_tab,
             Page::Customers => self.customers_tab,
@@ -466,6 +479,7 @@ impl Filters {
         }
         let i = index.min(n - 1);
         match page {
+            Page::Capacity => self.capacity_tab = i,
             Page::Logs => self.logs_tab = i,
             Page::Servers => self.servers_tab = i,
             Page::Customers => self.customers_tab = i,

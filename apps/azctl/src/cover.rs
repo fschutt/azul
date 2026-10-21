@@ -641,7 +641,7 @@ pub fn knobs(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 pub fn buckets(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    match slot(s, "buckets", "the buckets", &mut body).map(|d| &d.body) {
+    match slot(s, "buckets", "azctl-capacity-buckets-slot", &mut body).map(|d| &d.body) {
         Some(Body::Buckets(b)) => {
             let rows = b
                 .buckets
@@ -649,40 +649,54 @@ pub fn buckets(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 .map(|x| {
                     let mut flags = Vec::new();
                     if x.read_only {
-                        flags.push("read-only".to_string());
+                        flags.push(t("azctl-capacity-read-only"));
                     }
                     if x.canary {
-                        flags.push("canary".to_string());
+                        flags.push(t("azctl-capacity-canary"));
                     }
                     if let Some(t) = x.lockdown_until {
-                        flags.push(format!("lockdown until {}", format::utc_date(t)));
+                        flags.push(t_args(
+                            "azctl-capacity-lockdown-until",
+                            &[("date", Arg::from(format::utc_date(t)))],
+                        ));
                     }
                     if let Some(t) = x.ban_until {
-                        flags.push(format!("banned until {}", format::utc_date(t)));
+                        flags.push(t_args(
+                            "azctl-capacity-banned-until",
+                            &[("date", Arg::from(format::utc_date(t)))],
+                        ));
                     }
                     if x.deleted_at.is_some() {
-                        flags.push("deleted".to_string());
+                        flags.push(t("azctl-capacity-deleted"));
                     }
                     Row::texts(vec![
                         x.name.clone(),
                         format!("b{}", x.block_id),
                         format::bytes(x.quota_bytes),
-                        format!("{} days", x.retention_days),
+                        t_args("azctl-capacity-days", &[("n", Arg::from(x.retention_days))]),
                         if flags.is_empty() { "-".to_string() } else { flags.join(", ") },
                     ])
                 })
                 .collect();
             body.add_child(table(
                 "buckets-table",
-                &[("Bucket", 24.0), ("Block", 10.0), ("Quota", 14.0), ("Retention", 12.0), ("", 40.0)],
+                &[
+                    ("azctl-capacity-col-bucket", 24.0),
+                    ("azctl-overview-col-block", 10.0),
+                    ("azctl-capacity-col-quota", 14.0),
+                    ("azctl-capacity-col-retention", 12.0),
+                    ("", 40.0),
+                ],
                 rows,
                 app,
             ));
-            body.add_child(quiet("A bucket's own use is on its nodes; the block's use is above."));
         }
-        _ => body.add_child(pending(s, "buckets", "buckets")),
+        _ => body.add_child(pending(s, "buckets", "azctl-capacity-buckets-slot")),
     }
-    col.add_child(card("Buckets", body).with_id(ids::id(ids::BUCKETS)));
+    col.add_child(
+        card_help("azctl-capacity-buckets", "azctl-capacity-buckets-tip", Vec::new(), body)
+            .with_id(ids::id(ids::BUCKETS)),
+    );
 }
 
 pub fn cold(col: &mut Dom, s: &AzCtl, app: &RefAny) {
@@ -709,11 +723,19 @@ fn cold_of(col: &mut Dom, c: &CapacityDoc, app: &RefAny) {
         })
         .collect();
     col.add_child(
-        card(
-            "Cold archive (D58)",
+        card_help(
+            "azctl-capacity-cold",
+            "azctl-capacity-cold-tip",
+            Vec::new(),
             table(
                 "cold-table",
-                &[("Block", 16.0), ("Bundles", 14.0), ("Bytes", 18.0), ("Waiting upload", 22.0), ("Last upload", 30.0)],
+                &[
+                    ("azctl-overview-col-block", 16.0),
+                    ("azctl-capacity-col-bundles", 14.0),
+                    ("azctl-capacity-col-bytes", 18.0),
+                    ("azctl-capacity-col-waiting", 22.0),
+                    ("azctl-capacity-col-last-upload", 30.0),
+                ],
                 rows,
                 app,
             ),
