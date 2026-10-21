@@ -23,6 +23,7 @@ use crate::{
         TestDrive,
     },
     pages::{Page, LOG_LEVELS, LOG_SINCE},
+    RowAct,
     ui::{
         self, badge, button, card, card_row, card_with, data_table, div, facts, field,
         form_row, hrow, icon_button, or_dash, para, primary, quiet, segmented, table, text, toggle,
@@ -348,6 +349,8 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: ui::node_menu(&n.name),
             }
         })
         .collect();
@@ -567,6 +570,8 @@ fn connections(s: &AzCtl, app: &RefAny) -> Dom {
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: ui::node_menu(&n.name),
         })
         .collect();
     col.add_child(card(
@@ -903,7 +908,7 @@ fn hetzner_tables(col: &mut Dom, h: &HetznerDoc, app: &RefAny) {
 // ==== Logs ====
 
 /// The rows of the logs table: the fetched events, then what `--follow` brought (newer ids).
-fn log_rows(s: &AzCtl) -> Vec<LogEvent> {
+pub(crate) fn log_rows(s: &AzCtl) -> Vec<LogEvent> {
     let mut rows: Vec<LogEvent> = match s.doc("logs").map(|d| &d.body) {
         Some(Body::Logs(l)) => l.events.clone(),
         _ => Vec::new(),
@@ -1096,7 +1101,16 @@ fn log_events(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ],
                 cells,
                 (width - 24.0, height),
-            ),
+            )
+            .with_context_menu(ui::table_menu(
+                app,
+                ids::LOGS_TABLE,
+                &[
+                    ("azctl-menu-copy-row", RowAct::Copy),
+                    ("azctl-menu-node-log", RowAct::NodeLog),
+                    ("azctl-menu-node-disks", RowAct::NodeDisks),
+                ],
+            )),
         ));
     }
     let mut tr_col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::TRACE));
@@ -1295,7 +1309,16 @@ fn disks_table(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &DisksDoc) {
             ],
             cells,
             (table_w, height),
-        ),
+        )
+        .with_context_menu(ui::table_menu(
+            app,
+            ids::DISKS_TABLE,
+            &[
+                ("azctl-menu-copy-row", RowAct::Copy),
+                ("azctl-menu-node-disks", RowAct::NodeDisks),
+                ("azctl-menu-node-log", RowAct::NodeLog),
+            ],
+        )),
     ));
 }
 
@@ -1319,6 +1342,8 @@ fn node_disks(col: &mut Dom, d: &DiskStatusDoc, app: &RefAny) {
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         })
         .collect();
     col.add_child(table(
@@ -1486,6 +1511,8 @@ fn net_tables(col: &mut Dom, n: &NetDoc, app: &RefAny) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             })
             .collect();
         col.add_child(para(tr("azctl-network-names"), "font-weight: 600;"));
@@ -1546,6 +1573,8 @@ fn net_tables(col: &mut Dom, n: &NetDoc, app: &RefAny) {
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         })
         .collect();
     col.add_child(para(tr("azctl-network-nodes"), "font-weight: 600; padding-top: 8px;"));
@@ -1575,6 +1604,8 @@ fn net_tables(col: &mut Dom, n: &NetDoc, app: &RefAny) {
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         })
         .collect();
     col.add_child(para(tr("azctl-network-endpoints"), "font-weight: 600; padding-top: 8px;"));
@@ -1618,6 +1649,8 @@ fn speed_table(col: &mut Dom, sd: &SpeedDoc, app: &RefAny) {
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         })
         .collect();
     col.add_child(table(
@@ -1704,6 +1737,8 @@ fn selftest_targets(col: &mut Dom, t: &SelfTestDoc, app: &RefAny) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             })
             .collect();
         let mut title = format!("{} ({})", target.target, target.url);
@@ -1865,6 +1900,8 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         })
         .collect();
     let trust = st
@@ -1894,6 +1931,8 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         })
         .collect();
     col.add_child(card_row(vec![
@@ -1970,6 +2009,8 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
                 cells: vec![text(n.node.clone()), hrow("gap: 4px;", token), action],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             }
         })
         .collect();
@@ -2192,6 +2233,8 @@ fn report_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, r: &ReportsDoc) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             }
             .picks(Act::ShowReport(x.id), s.report_pick == Some(x.id))
         })
@@ -2651,6 +2694,8 @@ fn link_rows(col: &mut Dom, app: &RefAny, l: &LinkListDoc) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             }
         })
         .collect();
@@ -2759,6 +2804,8 @@ fn payment_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentsDoc) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             }
             .picks(Act::ShowPayment(e.id), s.payment_pick == Some(e.id))
         })
@@ -3146,6 +3193,8 @@ fn authority_rows(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityDoc) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             }
             .picks(Act::ShowAuthority(r.id), s.authority_pick == Some(r.id))
         })
@@ -3207,6 +3256,8 @@ fn authority_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityShowDoc
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         })
         .collect();
     col.add_child(para(tr("azctl-customers-what-we-hold"), "font-weight: 600; padding-top: 8px;"));
@@ -3343,6 +3394,8 @@ fn rollout_tables(col: &mut Dom, _s: &AzCtl, app: &RefAny, r: &RolloutStatusDoc)
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             });
         }
     }
@@ -3553,6 +3606,14 @@ fn process_row(name: &str, pid: Option<i64>, alive: bool, url: &str, log: &str) 
         ],
         pick: None,
         picked: false,
+        values: vec![
+            name.to_string(),
+            pid.map_or_else(|| "-".to_string(), |p| p.to_string()),
+            String::new(),
+            url.to_string(),
+            log.to_string(),
+        ],
+        menu: Vec::new(),
     }
 }
 
@@ -3689,6 +3750,8 @@ fn endpoints_table(k: &DevKeysDoc, app: &RefAny) -> Dom {
             cells: vec![text(label.clone()), copyable(what, value, app)],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         })
         .collect();
     table(
@@ -3707,6 +3770,8 @@ fn drive_card(d: &TestDrive, app: &RefAny) -> Dom {
             cells: vec![text(tr(label)), copyable(&format!("{} {what}", d.id), value, app)],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         }
     };
     let secret = |what: &str, label: &str, value: &str| -> Row {
@@ -3723,6 +3788,8 @@ fn drive_card(d: &TestDrive, app: &RefAny) -> Dom {
             cells: vec![text(tr(label)), cell],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         }
     };
     let rows = vec![
@@ -3973,6 +4040,8 @@ fn settings_environment(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             })
             .collect();
         dev.add_child(table(

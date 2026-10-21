@@ -1333,6 +1333,8 @@ fn deadline_rows(deadlines: &[Deadline]) -> Vec<Row> {
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         })
         .collect()
 }
@@ -1373,22 +1375,22 @@ fn summary(col: &mut Dom, d: &SummaryDoc, app: &RefAny) {
     let net = t_args("azctl-finance-net", &[("amount", Arg::from(format::eur(d.net_cents)))]);
     col.add_child(card_row(vec![
         big(
-            &t_args("azctl-finance-gross-year", &[("year", Arg::from(d.year))]),
+            t_args("azctl-finance-gross-year", &[("year", Arg::from(d.year))]).into(),
             format::eur(d.gross_cents),
             net,
         ),
         big(
-            "azctl-finance-vat-inside",
+            tr("azctl-finance-vat-inside"),
             format::eur(d.vat_cents),
             t_args("azctl-finance-sales", &[("n", Arg::from(d.sales))]),
         ),
-        big(
-            "azctl-finance-reversals",
+        crate::ui::tile(
+            tr("azctl-finance-reversals"),
             d.reversals.to_string(),
-            t_args(
-                "azctl-finance-review-conflicts",
-                &[("review", Arg::from(d.review)), ("conflicts", Arg::from(d.conflicts))],
-            ),
+            vec![
+                ("azctl-finance-for-review", crate::ui::count_badge(d.review, Tone::Warn)),
+                ("azctl-finance-conflicts-count", crate::ui::count_badge(d.conflicts, Tone::Bad)),
+            ],
         ),
     ]));
     col.add_child(facts(vec![
@@ -1472,6 +1474,8 @@ fn summary(col: &mut Dom, d: &SummaryDoc, app: &RefAny) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             })
             .collect();
         let cols = [
@@ -1612,7 +1616,7 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 fn oss_body(col: &mut Dom, o: &OssDoc, app: &RefAny) {
     let r = &o.ret;
     col.add_child(big(
-        "azctl-finance-to-pay",
+        tr("azctl-finance-to-pay"),
         format::eur(r.total_vat_cents),
         if r.nil {
             t("azctl-finance-nil-return")
@@ -1806,17 +1810,17 @@ fn project_body(col: &mut Dom, p: &ProjectDoc, app: &RefAny) {
         .map_or_else(|| t("azctl-finance-not-within"), |m| t_args("azctl-finance-month-n", &[("n", Arg::from(m))]));
     col.add_child(card_row(vec![
         big(
-            &t_args("azctl-finance-margin-over", &[("n", Arg::from(pr.rows.len()))]),
+            t_args("azctl-finance-margin-over", &[("n", Arg::from(pr.rows.len()))]).into(),
             format::eur(pr.margin_cents),
             first,
         ),
         big(
-            "azctl-finance-gross",
+            tr("azctl-finance-gross"),
             format::eur(pr.gross_cents),
             t_args("azctl-finance-vat-amount", &[("amount", Arg::from(format::eur(pr.vat_cents)))]),
         ),
         big(
-            "azctl-finance-fees",
+            tr("azctl-finance-fees"),
             format::eur(pr.fees_cents),
             t_args("azctl-finance-costs-amount", &[("amount", Arg::from(format::eur(pr.costs_cents)))]),
         ),
@@ -1965,19 +1969,19 @@ fn model_body(col: &mut Dom, m: &ModelDoc, app: &RefAny) {
         |n| t_args("azctl-finance-months-n", &[("n", Arg::from(n))]),
     );
     col.add_child(card_row(vec![
-        big("azctl-finance-break-even", users(&r.break_even), with_yearly),
+        big(tr("azctl-finance-break-even"), users(&r.break_even), with_yearly),
         big(
-            &t_args("azctl-finance-a-month-at", &[("n", Arg::from(r.now.customers))]),
+            t_args("azctl-finance-a-month-at", &[("n", Arg::from(r.now.customers))]).into(),
             format::eur(r.now.margin_cents),
             t_args("azctl-finance-each-user-leaves", &[("amount", Arg::from(format::eur(r.contribution_cents)))]),
         ),
         big(
-            "azctl-finance-runway",
+            tr("azctl-finance-runway"),
             runway,
             t_args("azctl-finance-burning", &[("amount", Arg::from(format::eur(r.burn_cents)))]),
         ),
         big(
-            "azctl-finance-needed-upfront",
+            tr("azctl-finance-needed-upfront"),
             format::eur(r.upfront_cents),
             t("azctl-finance-needed-upfront-detail"),
         ),
@@ -2047,24 +2051,21 @@ fn model_body(col: &mut Dom, m: &ModelDoc, app: &RefAny) {
 fn month_body(col: &mut Dom, m: &MonthCosts, app: &RefAny) {
     let or_dash = |v: Option<i64>| v.map_or_else(|| "-".to_string(), format::eur);
     col.add_child(card_row(vec![
-        big(
-            "azctl-finance-actual-costs",
+        crate::ui::tile(
+            tr("azctl-finance-actual-costs"),
             format::eur(m.actual_cents),
-            t_args(
-                "azctl-finance-invoices-write-offs",
-                &[
-                    ("invoices", Arg::from(format::eur(m.invoice_cents))),
-                    ("depreciation", Arg::from(format::eur(m.depreciation_cents))),
-                ],
-            ),
+            vec![
+                ("azctl-finance-invoices", text(format::eur(m.invoice_cents))),
+                ("azctl-finance-write-offs", text(format::eur(m.depreciation_cents))),
+            ],
         ),
         big(
-            "azctl-finance-per-stored-tb",
+            tr("azctl-finance-per-stored-tb"),
             or_dash(m.per_tb_cents),
             t_args("azctl-finance-tb-stored", &[("tb", Arg::from(decimal(&format!("{:.1}", m.stored_tb))))]),
         ),
         big(
-            "azctl-finance-per-customer",
+            tr("azctl-finance-per-customer"),
             or_dash(m.per_customer_cents),
             t_args("azctl-finance-n-paying", &[("n", Arg::from(m.customers))]),
         ),
@@ -2118,17 +2119,17 @@ fn assets_body(col: &mut Dom, a: &AssetsDoc, app: &RefAny) {
     let tot = &a.totals;
     col.add_child(card_row(vec![
         big(
-            "azctl-finance-at-start",
+            tr("azctl-finance-at-start"),
             format::eur(tot.opening_cents),
             t_args("azctl-finance-bought", &[("amount", Arg::from(format::eur(tot.additions_cents)))]),
         ),
         big(
-            "azctl-finance-written-off",
+            tr("azctl-finance-written-off"),
             format::eur(tot.depreciation_cents),
             t_args("azctl-finance-disposed", &[("amount", Arg::from(format::eur(tot.disposals_cents)))]),
         ),
         big(
-            "azctl-finance-at-end",
+            tr("azctl-finance-at-end"),
             format::eur(tot.closing_cents),
             t_args("azctl-finance-assets-n", &[("n", Arg::from(a.lines.len()))]),
         ),
@@ -2301,17 +2302,17 @@ fn yearend_body(col: &mut Dom, y: &YearEndDoc, app: &RefAny) {
     let taxes = tx.corporate_tax_cents + tx.solidarity_cents + tx.trade_tax_cents;
     col.add_child(card_row(vec![
         big(
-            "azctl-finance-net-income",
+            tr("azctl-finance-net-income"),
             format::eur(y.net_income_cents),
             t(if y.posted { "azctl-finance-posted" } else { "azctl-finance-not-posted" }),
         ),
         big(
-            "azctl-finance-income-taxes",
+            tr("azctl-finance-income-taxes"),
             format::eur(taxes),
             t_args("azctl-finance-loss-carried", &[("amount", Arg::from(format::eur(tx.loss_carried_cents)))]),
         ),
         big(
-            "azctl-finance-ug-reserve",
+            tr("azctl-finance-ug-reserve"),
             format::eur(y.reserve.total_cents),
             t_args("azctl-finance-this-year", &[("amount", Arg::from(format::eur(y.reserve.allocation_cents)))]),
         ),
@@ -2352,12 +2353,12 @@ fn annual_body(col: &mut Dom, a: &AnnualDoc, app: &RefAny) {
     let carried = |cents: i64| t_args("azctl-finance-loss-carried", &[("amount", Arg::from(format::eur(cents)))]);
     col.add_child(card_row(vec![
         big(
-            "azctl-finance-vat-to-settle",
+            tr("azctl-finance-vat-to-settle"),
             format::eur(a.vat.remaining_cents),
             t_args("azctl-finance-ustvas", &[("amount", Arg::from(format::eur(a.vat.prepaid_cents)))]),
         ),
-        big("azctl-finance-corporate-to-settle", format::eur(a.corporate.remaining_cents), carried(a.corporate.loss_carried_cents)),
-        big("azctl-finance-trade-to-settle", format::eur(a.trade.remaining_cents), carried(a.trade.loss_carried_cents)),
+        big(tr("azctl-finance-corporate-to-settle"), format::eur(a.corporate.remaining_cents), carried(a.corporate.loss_carried_cents)),
+        big(tr("azctl-finance-trade-to-settle"), format::eur(a.trade.remaining_cents), carried(a.trade.loss_carried_cents)),
     ]));
     let cols = [("azctl-finance-col-line", 70.0), ("azctl-finance-col-value", 30.0)];
     for (what, id, r) in [
@@ -2467,6 +2468,8 @@ fn abroad(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     ],
                     pick: None,
                     picked: false,
+                    values: Vec::new(),
+                    menu: Vec::new(),
                 })
                 .collect();
             let cols = [

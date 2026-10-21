@@ -396,17 +396,17 @@ fn check_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         if let HealthDoc::Check(d) = &**b {
             body.add_child(verdict_badge(&d.verdict));
             let chunks: usize = d.nodes.iter().map(|n| n.chunks.len()).sum();
-            body.add_child(quiet(t_args(
-                "azctl-health-checked",
-                &[
-                    ("chunks", Arg::from(chunks)),
-                    ("servers", Arg::from(d.nodes.len())),
-                    (
-                        "epoch",
-                        Arg::from(d.epoch.map(|e| e.to_string()).unwrap_or_else(|| "-".into())),
-                    ),
+            body.add_child(hrow(
+                "gap: 18px; flex-wrap: wrap; padding: 4px 0px;",
+                vec![
+                    crate::ui::facts_dom(vec![("azctl-health-chunks-checked", text(chunks.to_string()))]),
+                    crate::ui::facts_dom(vec![("azctl-health-servers", text(d.nodes.len().to_string()))]),
+                    crate::ui::facts_dom(vec![(
+                        "azctl-prices-map-epoch",
+                        text(d.epoch.map(|e| e.to_string()).unwrap_or_else(|| "-".into())),
+                    )]),
                 ],
-            )));
+            ));
             check_rows(&mut body, &d.rows, id::ROWS, app);
             for n in &d.nodes {
                 for e in n.errors.iter().take(3) {
@@ -565,6 +565,14 @@ fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
             } else {
                 t_args("azctl-health-deep", &[("ago", Arg::from(ago(now, l.deep_scrub_at)))])
             };
+            let menu = match l.condition.as_str() {
+                "compacting" => vec![(t("azctl-health-abort"), Act::CompactAbort(l.disk))],
+                "in" => vec![
+                    (t("azctl-health-compact"), Act::PlanDiskCompact(l.disk)),
+                    (t("azctl-health-scrub"), Act::ScrubDeep(l.disk)),
+                ],
+                _ => Vec::new(),
+            };
             Row {
                 label: format!("{node} {} {}", l.label, l.condition),
                 cells: vec![
@@ -583,6 +591,8 @@ fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu,
             }
         })
         .collect();

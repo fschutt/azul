@@ -508,6 +508,8 @@ fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     ],
                     pick: None,
                     picked: false,
+                    values: Vec::new(),
+                    menu: Vec::new(),
                 }
             })
             .collect();
@@ -596,6 +598,8 @@ fn vswitch_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             })
             .collect();
         body.add_child(table(
@@ -666,6 +670,8 @@ fn stale_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                         ],
                         pick: None,
                         picked: false,
+                        values: Vec::new(),
+                        menu: Vec::new(),
                     });
                 }
             }

@@ -503,6 +503,45 @@ impl AzCtl {
         }
     }
 
+    /// The row the cursor of a DataTable is on: its node and its cells' text.
+    fn table_row(&self, table: &str) -> Option<(String, Vec<String>)> {
+        let row = self.tables.get(table)?.cursor_row().into_option()? as usize;
+        match table {
+            ids::LOGS_TABLE => {
+                let e = view::log_rows(self).into_iter().nth(row)?;
+                let cells = vec![
+                    format::utc(e.at),
+                    e.node.clone(),
+                    e.level,
+                    e.kind,
+                    e.message,
+                    e.count.to_string(),
+                ];
+                Some((e.node, cells))
+            }
+            ids::DISKS_TABLE => match &self.doc("disks")?.body {
+                Body::Disks(d) => {
+                    let x = d.disks.get(row)?;
+                    let opt = |v: Option<i64>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+                    let cells = vec![
+                        x.node.clone(),
+                        x.disk.clone(),
+                        x.state.clone(),
+                        x.pending.to_string(),
+                        x.reallocated.to_string(),
+                        opt(x.temp_c),
+                        opt(x.power_on_hours),
+                        x.io_errors.to_string(),
+                        format::utc(x.at),
+                    ];
+                    Some((x.node.clone(), cells))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn say(&mut self, notice: String) {
         println!("AZCTL_NOTICE {notice}");
         self.notice = notice;
@@ -510,6 +549,14 @@ impl AzCtl {
 }
 
 // ==== What the callbacks carry ====
+
+/// What a DataTable's context menu does with the row the cursor is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowAct {
+    Copy,
+    NodeLog,
+    NodeDisks,
+}
 
 /// A button's or a row's act.
 #[derive(Debug, Clone, PartialEq)]
@@ -615,6 +662,12 @@ pub enum Act {
     PlanDeleteDrive(String),
     /// A copy button: what it copies (the notice names it), the value.
     Copy { what: String, value: String },
+    /// The Logs page's Node log of the node (a row's context menu).
+    LogsOf(String),
+    /// The Disks page with the node's disks read (a row's context menu).
+    DisksOf(String),
+    /// A DataTable's context menu: `what` on the row the cursor is on.
+    TableRow { table: &'static str, what: RowAct },
     /// "Use local everywhere": `dev use-local`, planned; once it ran AzCtl works on dev too.
     PlanUseLocal,
     /// "Back to default": `dev use-default`, planned; once it ran AzCtl goes back to the
@@ -890,6 +943,30 @@ fn show_page(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, page: Page) {
     }
     println!("AZCTL_PAGE {}", page.name());
     fetch_page(app, s, info, page, false);
+}
+
+/// The Logs page's Node log of `node`.
+fn node_log(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, node: &str) {
+    s.filters.logs_node = node.to_string();
+    s.forms.set(Field::LogsNode, node);
+    s.filters.set_section(Page::Logs, 1);
+    s.page = Page::Logs;
+    println!("AZCTL_PAGE {}", Page::Logs.name());
+    fetch_page(app, s, info, Page::Logs, true);
+}
+
+/// The Disks page with `node`'s disks read.
+fn node_disks(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, node: &str) {
+    s.forms.set(Field::DiskNode, node);
+    show_page(app, s, info, Page::Disks);
+    fetch(
+        app,
+        s,
+        info,
+        Fetch::new("disk-status", &["disk", "status", node]),
+        Page::Disks,
+        false,
+    );
 }
 
 /// Every command runs against `env` from now on: the documents of the old one go.
@@ -2198,6 +2275,16 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         }
         Act::PlanDeleteDrive(id) => plan(app, s, info, actions::dev_drive_delete(&id)),
         Act::Copy { what, value } => copy(s, info, &what, &value),
+        Act::LogsOf(node) => node_log(app, s, info, &node),
+        Act::DisksOf(node) => node_disks(app, s, info, &node),
+        Act::TableRow { table, what } => match s.table_row(table) {
+            None => s.say(t("azctl-notice-pick-row")),
+            Some((node, values)) => match what {
+                RowAct::Copy => copy(s, info, &t("azctl-menu-row"), &values.join(", ")),
+                RowAct::NodeLog => node_log(app, s, info, &node),
+                RowAct::NodeDisks => node_disks(app, s, info, &node),
+            },
+        },
         Act::PlanUseLocal => plan(app, s, info, Ok(actions::dev_use_local())),
         Act::PlanUseDefault => plan(app, s, info, Ok(actions::dev_use_default())),
         Act::OpenAzDrive => submit(app, s, info, local::open_azdrive_args(), "dev open-azdrive", false),

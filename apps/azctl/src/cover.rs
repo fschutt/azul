@@ -103,6 +103,7 @@ pub fn placement(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     n.site.clone().unwrap_or_else(|| "-".to_string()),
                     n.location.clone().unwrap_or_else(|| "-".to_string()),
                 ])
+                .with_menu(crate::ui::node_menu(&n.name))
             })
         })
         .collect();
@@ -291,14 +292,14 @@ pub fn vouchers(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     match slot(s, "vouchers", "azctl-customers-vouchers-slot", &mut body).map(|d| &d.body) {
         Some(Body::Vouchers(v)) => {
-            body.add_child(quiet(t_args(
-                "azctl-customers-vouchers-summary",
-                &[
-                    ("issued", Arg::from(v.summary.issued)),
-                    ("redeemed", Arg::from(v.summary.redeemed)),
-                    ("voided", Arg::from(v.summary.voided)),
+            body.add_child(crate::ui::hrow(
+                "gap: 18px; flex-wrap: wrap; padding-bottom: 6px;",
+                vec![
+                    crate::ui::facts_dom(vec![("azctl-customers-issued", crate::ui::text(v.summary.issued.to_string()))]),
+                    crate::ui::facts_dom(vec![("azctl-customers-redeemed-count", crate::ui::text(v.summary.redeemed.to_string()))]),
+                    crate::ui::facts_dom(vec![("azctl-customers-voided-count", crate::ui::count_badge(v.summary.voided, Tone::Muted))]),
                 ],
-            )));
+            ));
             let rows = v
                 .vouchers
                 .iter()
@@ -396,14 +397,17 @@ pub fn cash_waiting(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     match slot(s, "cash-list", "azctl-customers-cash-list-slot", &mut body).map(|d| &d.body) {
         Some(Body::CashList(c)) => {
-            body.add_child(quiet(t_args(
-                "azctl-customers-cash-summary",
-                &[
-                    ("waiting", Arg::from(c.waiting.len())),
-                    ("amount", Arg::from(format::eur(c.waiting_cents))),
-                    ("expired", Arg::from(c.expired.len())),
+            body.add_child(crate::ui::hrow(
+                "gap: 18px; flex-wrap: wrap; padding-bottom: 6px;",
+                vec![
+                    crate::ui::facts_dom(vec![("azctl-customers-waiting-count", crate::ui::text(c.waiting.len().to_string()))]),
+                    crate::ui::facts_dom(vec![("azctl-customers-waiting-amount", crate::ui::text(format::eur(c.waiting_cents)))]),
+                    crate::ui::facts_dom(vec![(
+                        "azctl-customers-expired-count",
+                        crate::ui::count_badge(i64::try_from(c.expired.len()).unwrap_or(i64::MAX), Tone::Warn),
+                    )]),
                 ],
-            )));
+            ));
             let rows = c
                 .waiting
                 .iter()

@@ -229,6 +229,15 @@ fn open_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: vec![(
+                    t("azctl-alerts-mute"),
+                    Act::AlertMute {
+                        class: a.class.clone(),
+                        node: a.node,
+                        block: a.block,
+                    },
+                )],
             }
         })
         .collect();
@@ -279,6 +288,8 @@ fn mutes_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
                 ],
                 pick: None,
                 picked: false,
+                values: Vec::new(),
+                menu: Vec::new(),
             }
         })
         .collect();

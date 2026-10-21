@@ -9,9 +9,10 @@ use azul::{
         TextInputOnTextInputCallbackType,
     },
     dom::TabIndex,
+    menu::{Menu, MenuItem, StringMenuItem},
     prelude::*,
     str::String as AzString,
-    vec::StringVec,
+    vec::{MenuItemVec, StringVec},
     widgets::{
         Button, ButtonType, DataTable, DataTableColumn, DataTableSortKind, DataTableView,
         MessageBox, MessageBoxKind, Modal, Segmented, StatusBar, StatusBarSegment, TextInput,
@@ -26,8 +27,8 @@ use crate::{
     model::{ActionDoc, Body, Failure},
     on_act, on_confirm_answer, on_confirm_closed, on_field, on_seg, on_table,
     pages::Page,
-    table_cell, Act, AzCtl, Confirm, FieldRef, Job, Outcome, Seg, SegRef, TableRef, TableRows,
-    CONFIRM_BUTTON, CONFIRM_BUTTONS,
+    table_cell, Act, AzCtl, Confirm, FieldRef, Job, Outcome, RowAct, Seg, SegRef, TableRef,
+    TableRows, CONFIRM_BUTTON, CONFIRM_BUTTONS,
     forms::{Field, Toggle},
 };
 
@@ -402,6 +403,10 @@ pub struct Row {
     pub picked: bool,
     /// What a screen reader names the row.
     pub label: String,
+    /// The cells' text when it is known: the context menu copies one.
+    pub values: Vec<String>,
+    /// The context menu's own items (words and the act), before the copies.
+    pub menu: Vec<(String, Act)>,
 }
 
 impl Row {
@@ -410,11 +415,20 @@ impl Row {
     pub fn texts(cells: Vec<String>) -> Self {
         let label = cells.join(", ");
         Self {
-            cells: cells.into_iter().map(text).collect(),
+            cells: cells.iter().cloned().map(text).collect(),
             pick: None,
             picked: false,
             label,
+            values: cells,
+            menu: Vec::new(),
         }
+    }
+
+    /// The row's own context menu items.
+    #[must_use]
+    pub fn with_menu(mut self, items: Vec<(String, Act)>) -> Self {
+        self.menu = items;
+        self
     }
 
     /// The row acts on a click.
@@ -441,17 +455,27 @@ pub fn table(id_stem: &str, cols: &[(&str, f32)], rows: Vec<Row>, app: &RefAny) 
         t.add_child(div(look::TABLE_ROW).with_child(div(look::CELL).with_child(quiet(tr("azctl-word-none")))));
     }
     for row in rows {
+        let Row {
+            cells,
+            pick,
+            picked,
+            label,
+            values,
+            menu,
+        } = row;
         let mut css = look::TABLE_ROW.to_string();
-        if row.pick.is_some() {
+        if pick.is_some() {
             css.push(' ');
             css.push_str(look::TABLE_ROW_PICK);
         }
-        if row.picked {
+        if picked {
             css.push(' ');
             css.push_str(look::TABLE_ROW_PICKED);
         }
-        let mut r = Dom::create_div().with_css(css);
-        for (i, cell) in row.cells.into_iter().enumerate() {
+        let mut r = Dom::create_div()
+            .with_css(css)
+            .with_context_menu(row_menu(cols, menu, &values, &label, pick.clone(), app));
+        for (i, cell) in cells.into_iter().enumerate() {
             let share = cols.get(i).map_or(10.0, |c| c.1);
             let wrap = if i + 1 == cols.len() {
                 look::CELL_WRAP
@@ -460,10 +484,10 @@ pub fn table(id_stem: &str, cols: &[(&str, f32)], rows: Vec<Row>, app: &RefAny) 
             };
             r.add_child(div(&format!("{wrap} width: {share}%;")).with_child(cell));
         }
-        if let Some(act) = row.pick {
+        if let Some(act) = pick {
             r = r
                 .with_tab_index(TabIndex::Auto)
-                .with_accessibility_name(row.label)
+                .with_accessibility_name(label)
                 .with_callback(
                     EventFilter::Hover(HoverEventFilter::Click),
                     act_ref(app, act),
@@ -473,6 +497,92 @@ pub fn table(id_stem: &str, cols: &[(&str, f32)], rows: Vec<Row>, app: &RefAny) 
         t.add_child(r);
     }
     t
+}
+
+/// What a right-click on a row offers: Open when a click opens it, the row's own items, then a
+/// copy of the row and of each cell whose text is known.
+fn row_menu(
+    cols: &[(&str, f32)],
+    own: Vec<(String, Act)>,
+    values: &[String],
+    label: &str,
+    pick: Option<Act>,
+    app: &RefAny,
+) -> Menu {
+    let mut items: Vec<MenuItem> = Vec::new();
+    if let Some(act) = pick {
+        items.push(menu_item(t("azctl-menu-open"), app, act));
+    }
+    for (words, act) in own {
+        items.push(menu_item(words, app, act));
+    }
+    if !items.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items.push(menu_item(
+        t("azctl-menu-copy-row"),
+        app,
+        Act::Copy {
+            what: t("azctl-menu-row"),
+            value: label.to_string(),
+        },
+    ));
+    for (i, value) in values.iter().enumerate() {
+        let Some((title, _)) = cols.get(i) else {
+            break;
+        };
+        if title.is_empty() || value.is_empty() || value == "-" {
+            continue;
+        }
+        let column = t(title);
+        items.push(menu_item(
+            t_args(
+                "azctl-menu-copy-cell",
+                &[("column", Arg::from(&column)), ("value", Arg::from(shorten(value)))],
+            ),
+            app,
+            Act::Copy {
+                what: column.clone(),
+                value: value.clone(),
+            },
+        ));
+    }
+    Menu::create(MenuItemVec::from_vec(items))
+}
+
+/// A context menu item doing `act`.
+#[must_use]
+pub fn menu_item(words: String, app: &RefAny, act: Act) -> MenuItem {
+    MenuItem::string(StringMenuItem::create(words).with_callback(act_ref(app, act), on_act))
+}
+
+/// A cell's text as a menu item shows it: its first line, at most 40 characters.
+fn shorten(value: &str) -> String {
+    let line = value.lines().next().unwrap_or("");
+    let mut out: String = line.chars().take(40).collect();
+    if line.chars().count() > 40 {
+        out.push('\u{2026}');
+    }
+    out
+}
+
+/// What a node's row offers: its log, its disks.
+#[must_use]
+pub fn node_menu(node: &str) -> Vec<(String, Act)> {
+    vec![
+        (t("azctl-menu-node-log"), Act::LogsOf(node.to_string())),
+        (t("azctl-menu-node-disks"), Act::DisksOf(node.to_string())),
+    ]
+}
+
+/// The context menu of a DataTable: each item acts on the row the cursor is on.
+#[must_use]
+pub fn table_menu(app: &RefAny, table: &'static str, items: &[(&str, RowAct)]) -> Menu {
+    let items: Vec<MenuItem> = items
+        .iter()
+        .map(|(key, what)| menu_item(t(key), app, Act::TableRow { table, what: *what }))
+        .collect();
+    Menu::create(MenuItemVec::from_vec(items))
 }
 
 /// A DataTable column: its title, its width in px, whether it holds numbers.

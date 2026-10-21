@@ -828,6 +828,8 @@ fn tree_card(col: &mut Dom, d: &MapDoc, life: Option<&LifeDoc>, app: &RefAny) {
                         ],
                         pick: None,
                         picked: false,
+                        values: Vec::new(),
+                        menu: Vec::new(),
                     }
                 })
                 .collect();
@@ -1037,6 +1039,8 @@ pub(crate) fn check_rows(body: &mut Dom, rows: &[CheckRow], table_id: &str, app:
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         })
         .collect();
     body.add_child(table(
@@ -1275,6 +1279,8 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
             ],
             pick: None,
             picked: false,
+            values: Vec::new(),
+            menu: Vec::new(),
         };
     }
     let who = if r.serial.is_empty() {
@@ -1362,6 +1368,8 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
         ],
         pick: None,
         picked: false,
+        values: Vec::new(),
+        menu: Vec::new(),
     }
 }
 
