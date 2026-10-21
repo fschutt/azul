@@ -569,6 +569,30 @@ mod tests {
         v["error"].as_str().unwrap_or("").to_string()
     }
 
+    /// An issuer key is private key material: it comes from `azctl token keys` (the Worker's
+    /// secret, the native server's `--issuer-keys`), never from a request. A native server with a
+    /// state directory answers a missing one the way the Worker does and writes nothing.
+    #[test]
+    fn a_native_server_makes_no_issuer_key_for_a_request() {
+        let dir = std::env::temp_dir().join(format!(
+            "azlin-token-issuer-{}",
+            azlin_proto::hex(&azlin_proto::random_vec(8))
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = crate::tests::service(false).config();
+        cfg.state_dir = Some(dir.to_string_lossy().to_string());
+        let svc = Service::new(
+            azlin_proto::hrana::Client::new(crate::tests::NoDb, "http://127.0.0.1:1", None),
+            cfg,
+        );
+        let r = issuer_for(&svc, "100GB", 2026).expect_err("no key made");
+        assert_eq!((r.status, error_of(&r).as_str()), (503, "issuer_key_missing"));
+        assert!(svc.config().issuer_keys.is_empty());
+        let written = std::fs::read_dir(&dir).unwrap().count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(written, 0, "nothing written to the state directory");
+    }
+
     #[test]
     fn a_token_issue_names_the_key_it_blinded_for_and_a_changed_key_signs_nothing() {
         let (key, hash) = crate::payments::new_issue_key();
