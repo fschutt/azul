@@ -1882,3 +1882,27 @@ azctl-menu-copy-cell = { $column } kopieren: { $value }
 azctl-menu-node-log = Knoten-Log
 azctl-menu-node-disks = Disks des Knotens
 azctl-notice-pick-row = Erst eine Zeile wählen (Pfeile oder Klick).
+
+## Disks als Kästchen
+azctl-disks-filter = Zeigen
+azctl-disks-filter-all = Alle
+azctl-disks-filter-problems = Probleme
+azctl-disks-filter-burn-in = Burn-in
+azctl-disks-filter-draining = Leerend
+azctl-disks-view = Ansicht
+azctl-disks-view-boxes = Kästchen
+azctl-disks-view-table = Tabelle
+azctl-disks-filters-tip = Probleme: SMART failed oder unhealthy, Gesundheit suspect oder drain, ein gescheiterter Burn-in, eine zu ziehende Disk. Burn-in: ungetestet oder im Burn-in. Leerend: Shards ziehen von der Disk, oder sie ist bereit zum Ziehen. Tabelle: jede SMART-Zeile, sortierbar; dort eine Zeile wählen für die Aktionen des Knotens unten.
+azctl-disks-boxes = { $n } Disks auf { $nodes } Knoten
+azctl-disks-boxes-tip = Ein Kästchen je Disk, gefärbt nach Zustand: erst SMART, dann das Wort des Knotens, dann der Lebenszyklus (burn-in, serving, draining). Ein Klick öffnet die Fakten und Aktionen der Disk in einem Fenster. Die SMART-Zeilen kommen von den Knoten, der Lebenszyklus von der Map.
+azctl-disks-none-shown = Keine Disk passt zum Filter.
+azctl-disks-unknown = unbekannt
+azctl-disks-state = Zustand
+azctl-disks-bay = Schacht
+azctl-disks-model = Modell
+azctl-disks-lifecycle = Lebenszyklus
+azctl-disks-health = Gesundheit
+azctl-disks-live-data = Live-Daten
+azctl-disks-safe-to-remove = Sicher zu ziehen
+azctl-disks-row = Zeile
+azctl-disks-smart-state = SMART

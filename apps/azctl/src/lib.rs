@@ -668,6 +668,12 @@ pub enum Act {
     DisksOf(String),
     /// A DataTable's context menu: `what` on the row the cursor is on.
     TableRow { table: &'static str, what: RowAct },
+    /// A disk box's window: the node's disks read.
+    DiskStatusOf(String),
+    /// A disk box's window: the node's rebalance planned.
+    PlanRebalanceOf(String),
+    /// A disk box's window: the disk's evacuation planned.
+    PlanEvacuateOf { node: String, disk: String },
     /// "Use local everywhere": `dev use-local`, planned; once it ran AzCtl works on dev too.
     PlanUseLocal,
     /// "Back to default": `dev use-default`, planned; once it ran AzCtl goes back to the
@@ -783,6 +789,10 @@ pub enum Seg {
     ServersStep,
     /// The language of the app's words (Settings): appkit's choice.
     Language,
+    /// The Disks page's boxes: every disk, the problems, the burn-ins, the drains.
+    DisksFilter,
+    /// The Disks page: boxes or the table.
+    DisksView,
 }
 
 /// The app and a segmented control.
@@ -2276,6 +2286,16 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanDeleteDrive(id) => plan(app, s, info, actions::dev_drive_delete(&id)),
         Act::Copy { what, value } => copy(s, info, &what, &value),
         Act::LogsOf(node) => node_log(app, s, info, &node),
+        Act::DiskStatusOf(node) => fetch(
+            app,
+            s,
+            info,
+            Fetch::new("disk-status", &["disk", "status", node.as_str()]),
+            Page::Disks,
+            false,
+        ),
+        Act::PlanRebalanceOf(node) => plan(app, s, info, actions::disk_rebalance(&node)),
+        Act::PlanEvacuateOf { node, disk } => plan(app, s, info, actions::disk_evacuate(&node, &disk)),
         Act::DisksOf(node) => node_disks(app, s, info, &node),
         Act::TableRow { table, what } => match s.table_row(table) {
             None => s.say(t("azctl-notice-pick-row")),
@@ -2368,6 +2388,8 @@ pub extern "C" fn on_seg(mut data: RefAny, mut info: CallbackInfo, state: Segmen
         }
         Seg::LocalMode => s.forms.local_vms = index == 1,
         Seg::ServersStep => s.filters.servers_step = index.min(servers::STEPS.len() - 1),
+        Seg::DisksFilter => s.filters.disks_filter = index.min(pages::DISK_FILTERS.len() - 1),
+        Seg::DisksView => s.filters.disks_view = index.min(pages::DISK_VIEWS.len() - 1),
         Seg::Language => {
             let all = azul_appkit::args::LanguagePref::ALL;
             let kit_ref = s.kit.clone();

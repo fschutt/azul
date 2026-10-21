@@ -137,7 +137,9 @@ pub enum Tone {
 }
 
 impl Tone {
-    fn css(self) -> &'static str {
+    /// The tone's colours.
+    #[must_use]
+    pub fn css(self) -> &'static str {
         match self {
             Tone::Ok => look::TONE_OK,
             Tone::Warn => look::TONE_WARN,

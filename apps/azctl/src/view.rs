@@ -4,7 +4,7 @@
 //! outcome of the last action on it; the progress of its long commands (with Cancel); the error
 //! of a slot whose fetch failed (over the data it still holds); then its body.
 
-use azul::{prelude::*, shells::ShellEmptyState};
+use azul::{prelude::*, shells::ShellEmptyState, widgets::Popover};
 use azul_appkit::ui as kit;
 
 use crate::{
@@ -22,7 +22,7 @@ use crate::{
         ReportShowDoc, ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
         TestDrive,
     },
-    pages::{Page, LOG_LEVELS, LOG_SINCE},
+    pages::{Page, DISK_FILTERS, DISK_VIEWS, LOG_LEVELS, LOG_SINCE},
     RowAct,
     ui::{
         self, badge, button, card, card_row, card_with, data_table, div, facts, field,
@@ -1169,11 +1169,107 @@ fn disk_state_tone(state: &str) -> Tone {
     }
 }
 
-/// The Disks page: every disk's SMART, worst first; a node's disks with evacuate and rebalance.
+/// A disk as the Disks page shows it: its SMART row, its life row, its node's view of it.
+struct DiskView<'a> {
+    node: &'a str,
+    label: &'a str,
+    smart: Option<&'a model::DiskHealth>,
+    life: Option<&'a crate::servers::LifeRowBody>,
+    status: Option<&'a model::NodeDisk>,
+}
+
+impl DiskView<'_> {
+    /// The disk's state in a word and its tone: the SMART state first, then the node's word,
+    /// then the lifecycle.
+    fn state(&self) -> (String, Tone) {
+        if let Some(x) = self.smart {
+            if x.state != "ok" {
+                return (x.state.clone(), disk_state_tone(&x.state));
+            }
+        }
+        if let Some(st) = self.status {
+            if st.failed {
+                return (t("azctl-word-failed"), Tone::Bad);
+            }
+            if st.evacuating {
+                return (t("azctl-disks-evacuating"), Tone::Warn);
+            }
+        }
+        if let Some(l) = self.life {
+            let tone = match l.level.as_deref() {
+                Some("out-now" | "drain") => Tone::Bad,
+                Some("suspect") => Tone::Warn,
+                _ => crate::servers::life_tone(&l.lifecycle),
+            };
+            return (l.lifecycle.clone(), tone);
+        }
+        match self.smart {
+            Some(x) => (x.state.clone(), disk_state_tone(&x.state)),
+            None => (t("azctl-disks-unknown"), Tone::Muted),
+        }
+    }
+
+    /// Whether the filter (`pages::DISK_FILTERS`) shows the disk.
+    fn shown(&self, filter: usize) -> bool {
+        let lifecycle = self.life.map_or("", |l| l.lifecycle.as_str());
+        let level = self.life.and_then(|l| l.level.as_deref()).unwrap_or("");
+        match filter {
+            1 => {
+                self.smart.is_some_and(|x| x.state != "ok")
+                    || self.status.is_some_and(|st| st.failed)
+                    || matches!(level, "suspect" | "drain" | "out-now")
+                    || matches!(
+                        lifecycle,
+                        "burn-in-failed" | "suspect" | "drain-advised" | "safe-to-remove" | "unknown"
+                    )
+                    || self.life.is_some_and(|l| {
+                        l.hot || l.smart.as_ref().is_some_and(|m| m.passed == Some(false))
+                    })
+            }
+            2 => {
+                matches!(lifecycle, "burn-in" | "untested")
+                    || self
+                        .life
+                        .and_then(|l| l.burnin.as_ref())
+                        .is_some_and(|b| b.result.is_none())
+            }
+            3 => {
+                matches!(lifecycle, "draining" | "drained" | "out" | "safe-to-remove")
+                    || self.life.is_some_and(|l| l.map_state.as_deref() == Some("draining"))
+                    || self.status.is_some_and(|st| st.evacuating)
+            }
+            _ => true,
+        }
+    }
+}
+
+/// The Disks page: every disk as a box (or the SMART table), the filters, a node's disks with
+/// evacuate and rebalance.
 fn disks(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     let doc = slot(s, "disks", "azctl-disks-slot", &mut col);
+    let boxes = s.filters.disks_view == 0;
+    let mut controls = Vec::new();
+    if boxes {
+        controls.push(vcol(
+            "",
+            vec![
+                para(tr("azctl-disks-filter"), look::FIELD_LABEL),
+                segmented(&DISK_FILTERS, s.filters.disks_filter, ids::DISKS_FILTER, app, Seg::DisksFilter),
+            ],
+        ));
+    }
+    controls.push(vcol(
+        "",
+        vec![
+            para(tr("azctl-disks-view"), look::FIELD_LABEL),
+            segmented(&DISK_VIEWS, s.filters.disks_view, ids::DISKS_VIEW, app, Seg::DisksView),
+        ],
+    ));
+    controls.push(ui::info("azctl-disks-filters-tip"));
+    col.add_child(form_row(controls));
     match doc.map(|d| &d.body) {
+        Some(Body::Disks(d)) if boxes => disk_boxes(&mut col, s, app, d),
         Some(Body::Disks(d)) => disks_table(&mut col, s, app, d),
         _ => col.add_child(pending(s, "disks", "azctl-disks-slot")),
     }
@@ -1226,6 +1322,197 @@ fn disks(s: &AzCtl, app: &RefAny) -> Dom {
         col.add_child(nd);
     }
     col
+}
+
+/// Every disk as a box, grouped by node: the SMART rows, the life rows the map knows, the node's
+/// own view when it was read.
+fn disk_boxes(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &DisksDoc) {
+    let mut views: std::collections::BTreeMap<(&str, &str), DiskView<'_>> = std::collections::BTreeMap::new();
+    for x in &d.disks {
+        views.insert(
+            (x.node.as_str(), x.disk.as_str()),
+            DiskView {
+                node: &x.node,
+                label: &x.disk,
+                smart: Some(x),
+                life: None,
+                status: None,
+            },
+        );
+    }
+    if let Some(life) = crate::servers::life_doc(s) {
+        for l in life.disks.iter().filter(|l| l.unverified.is_none() && !l.label.is_empty()) {
+            views
+                .entry((l.node.as_str(), l.label.as_str()))
+                .or_insert(DiskView {
+                    node: &l.node,
+                    label: &l.label,
+                    smart: None,
+                    life: None,
+                    status: None,
+                })
+                .life = Some(l);
+        }
+    }
+    if let Some(Body::DiskStatus(ds)) = s.doc("disk-status").map(|x| &x.body) {
+        for st in &ds.disks {
+            if let Some(v) = views.get_mut(&(ds.node.as_str(), st.label.as_str())) {
+                v.status = Some(st);
+            }
+        }
+    }
+    let shown: Vec<&DiskView<'_>> = views.values().filter(|v| v.shown(s.filters.disks_filter)).collect();
+    let nodes = shown.iter().map(|v| v.node).collect::<std::collections::BTreeSet<_>>();
+    let problems = views.values().filter(|v| v.shown(1)).count();
+    let head = vec![if problems == 0 {
+        badge(tr("azctl-word-all-ok"), Tone::Ok)
+    } else {
+        badge(t_args("azctl-disks-not-ok", &[("n", Arg::from(problems))]), Tone::Bad)
+    }];
+    let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::DISK_BOXES));
+    if shown.is_empty() {
+        body.add_child(quiet(tr("azctl-disks-none-shown")));
+    }
+    for node in nodes {
+        body.add_child(para(node.to_string(), look::DISK_NODE));
+        let mut row = div(look::DISK_BOXES);
+        for v in shown.iter().filter(|v| v.node == node) {
+            row.add_child(disk_box(app, v));
+        }
+        body.add_child(row);
+    }
+    col.add_child(ui::card_help(
+        &t_args(
+            "azctl-disks-boxes",
+            &[("n", Arg::from(views.len())), ("nodes", Arg::from(views.values().map(|v| v.node).collect::<std::collections::BTreeSet<_>>().len()))],
+        ),
+        "azctl-disks-boxes-tip",
+        head,
+        body,
+    ));
+}
+
+/// A disk's box: its name, its state, its bay; a click opens its details in a window.
+fn disk_box(app: &RefAny, v: &DiskView<'_>) -> Dom {
+    let (word, tone) = v.state();
+    let mut anchor = vcol(
+        &format!("{} {}", look::DISK_BOX, tone.css()),
+        vec![para(v.label.to_string(), look::DISK_BOX_LABEL), para(word, look::DISK_BOX_SMALL)],
+    );
+    if let Some(l) = v.life {
+        if !l.slot.is_empty() {
+            anchor.add_child(para(l.slot.clone(), look::DISK_BOX_SMALL));
+        }
+    }
+    let anchor = anchor.with_id(ids::id(&format!("disk-box-{}-{}", slug(v.node), slug(v.label))));
+    Popover::create(anchor, disk_details(app, v)).dom()
+}
+
+/// What a disk's window shows: every fact the three documents hold, then the actions.
+fn disk_details(app: &RefAny, v: &DiskView<'_>) -> Dom {
+    let (word, tone) = v.state();
+    let mut rows: Vec<(&str, Dom)> = vec![("azctl-disks-state", badge(word, tone))];
+    if let Some(l) = v.life {
+        if !l.slot.is_empty() {
+            rows.push(("azctl-disks-bay", text(l.slot.clone())));
+        }
+        if !l.serial.is_empty() {
+            rows.push(("azctl-servers-col-serial", text(l.serial.clone())));
+        }
+        if !l.model.is_empty() {
+            rows.push(("azctl-disks-model", text(l.model.clone())));
+        }
+        rows.push((
+            "azctl-disks-lifecycle",
+            badge(l.lifecycle.clone(), crate::servers::life_tone(&l.lifecycle)),
+        ));
+        if let Some(level) = &l.level {
+            let mut health = vcol("min-width: 0px;", vec![text(level.clone())]);
+            if !l.reasons.is_empty() {
+                health.add_child(quiet(l.reasons.join("; ")));
+            }
+            if l.hot {
+                health.add_child(badge(tr("azctl-servers-hot"), Tone::Warn));
+            }
+            rows.push(("azctl-disks-health", health));
+        }
+        if let Some(b) = &l.burnin {
+            rows.push(("azctl-servers-col-burnin", text(crate::servers::burnin_text(b))));
+        }
+        if let Some(bytes) = l.live_bytes {
+            rows.push(("azctl-disks-live-data", text(format::bytes(i64::try_from(bytes).unwrap_or(i64::MAX)))));
+        }
+        if let Some(p) = &l.safe_to_remove {
+            rows.push(("azctl-disks-safe-to-remove", badge(p.clone(), Tone::Bad)));
+        }
+        if l.stale {
+            rows.push(("azctl-disks-row", badge(tr("azctl-servers-stale"), Tone::Warn)));
+        }
+    }
+    if let Some(x) = v.smart {
+        let opt = |v: Option<i64>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+        rows.push(("azctl-disks-smart-state", text(x.state.clone())));
+        rows.push(("azctl-disks-col-pending", text(x.pending.to_string())));
+        rows.push(("azctl-disks-col-realloc", text(x.reallocated.to_string())));
+        rows.push(("azctl-disks-col-temp", text(opt(x.temp_c))));
+        rows.push(("azctl-disks-col-hours", text(opt(x.power_on_hours))));
+        rows.push(("azctl-disks-col-io-errors", text(x.io_errors.to_string())));
+        rows.push(("azctl-disks-col-seen", text(format::utc(x.at))));
+    }
+    if let Some(st) = v.status {
+        rows.push((
+            "azctl-disks-col-used",
+            text(format!("{} / {}", format::bytes(st.used), format::bytes(st.total))),
+        ));
+    }
+    let stem = format!("box-{}-{}", slug(v.node), slug(v.label));
+    let (node, disk) = (v.node.to_string(), v.label.to_string());
+    let mut actions = vec![
+        button("azctl-disks-show", &format!("{stem}-show"), app, Act::DiskStatusOf(node.clone())),
+        button("azctl-disks-rebalance", &format!("{stem}-rebalance"), app, Act::PlanRebalanceOf(node.clone())),
+        primary(
+            "azctl-disks-evacuate",
+            &format!("{stem}-evacuate"),
+            app,
+            Act::PlanEvacuateOf {
+                node: node.clone(),
+                disk: disk.clone(),
+            },
+        ),
+        button("azctl-menu-node-log", &format!("{stem}-log"), app, Act::LogsOf(node.clone())),
+    ];
+    if let Some(l) = v.life {
+        let in_use = matches!(l.map_state.as_deref(), Some("in" | "draining"));
+        match l.lifecycle.as_str() {
+            "burn-in" => actions.push(button(
+                "azctl-servers-stop",
+                &format!("{stem}-stop"),
+                app,
+                Act::PlanDiskBurninAbort {
+                    node: node.clone(),
+                    disk: disk.clone(),
+                },
+            )),
+            "untested" | "burn-in-failed" | "ready" if !in_use => actions.push(button(
+                "azctl-servers-burn-in",
+                &format!("{stem}-burnin"),
+                app,
+                Act::PlanDiskBurnin {
+                    node: node.clone(),
+                    disk: disk.clone(),
+                },
+            )),
+            _ => {}
+        }
+    }
+    vcol(
+        look::DISK_POP,
+        vec![
+            para(format!("{node} / {disk}"), "font-weight: 600; font-size: 14px; padding-bottom: 6px;"),
+            ui::facts_dom(rows),
+            form_row(actions),
+        ],
+    )
 }
 
 /// The events table's viewport height: the page under the filters, less the rollups card, the

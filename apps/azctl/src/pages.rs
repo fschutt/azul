@@ -212,7 +212,10 @@ impl Page {
                 }
                 v
             }
-            Page::Disks => vec![Fetch::new("disks", &["disks"])],
+            Page::Disks => vec![
+                Fetch::new("disks", &["disks"]),
+                Fetch::new(crate::servers::LIFE_KEY, &["disk", "life"]),
+            ],
             Page::Servers => crate::servers::fetches(f),
             Page::Health => crate::health::fetches(f),
             Page::Network => vec![
@@ -310,6 +313,17 @@ pub const LOG_SINCE: [&str; 4] = ["1h", "24h", "3d", "30d"];
 
 /// The `--level` choices of the Logs page (`all`: none given).
 pub const LOG_LEVELS: [&str; 3] = ["all", "warn", "error"];
+
+/// What the Disks page's boxes show: every disk, the problems, the burn-ins, the drains.
+pub const DISK_FILTERS: [&str; 4] = [
+    "azctl-disks-filter-all",
+    "azctl-disks-filter-problems",
+    "azctl-disks-filter-burn-in",
+    "azctl-disks-filter-draining",
+];
+
+/// The Disks page's views: boxes, the sortable table.
+pub const DISK_VIEWS: [&str; 2] = ["azctl-disks-view-boxes", "azctl-disks-view-table"];
 
 /// A sub-page: the sidebar lists it under its page, and the page shows only its part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,6 +442,10 @@ pub struct Filters {
     pub network_tab: usize,
     /// An index into [`SETTINGS_SECTIONS`].
     pub settings_tab: usize,
+    /// The Disks page: 0 all, 1 problems, 2 burn-in, 3 draining.
+    pub disks_filter: usize,
+    /// The Disks page: 0 boxes, 1 the table.
+    pub disks_view: usize,
     /// An index into [`HELP_SECTIONS`].
     pub help_tab: usize,
     /// Every report, not only the open ones.
@@ -485,6 +503,8 @@ impl Default for Filters {
             keys_tab: 0,
             network_tab: 0,
             settings_tab: 0,
+            disks_filter: 0,
+            disks_view: 0,
             help_tab: 0,
             reports_all: false,
             customers_tab: 0,

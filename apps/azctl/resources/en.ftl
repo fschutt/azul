@@ -1884,3 +1884,27 @@ azctl-menu-copy-cell = Copy { $column }: { $value }
 azctl-menu-node-log = Node log
 azctl-menu-node-disks = Disks of the node
 azctl-notice-pick-row = Pick a row first (arrows or a click).
+
+## Disks as boxes
+azctl-disks-filter = Show
+azctl-disks-filter-all = All
+azctl-disks-filter-problems = Problems
+azctl-disks-filter-burn-in = Burn-in
+azctl-disks-filter-draining = Draining
+azctl-disks-view = View
+azctl-disks-view-boxes = Boxes
+azctl-disks-view-table = Table
+azctl-disks-filters-tip = Problems: a failed or unhealthy SMART, a suspect or drain health level, a failed burn-in, a disk to pull. Burn-in: untested or in burn-in. Draining: shards moving off the disk, or a disk ready to pull. Table: every SMART row, sortable; pick a row there for the node's actions below.
+azctl-disks-boxes = { $n } disks on { $nodes } nodes
+azctl-disks-boxes-tip = A box per disk, coloured by its state: the SMART state first, then the node's word, then the lifecycle (burn-in, serving, draining). A click opens the disk's facts and actions in a window. The SMART rows come from the nodes, the lifecycle from the map.
+azctl-disks-none-shown = No disk matches the filter.
+azctl-disks-unknown = unknown
+azctl-disks-state = State
+azctl-disks-bay = Bay
+azctl-disks-model = Model
+azctl-disks-lifecycle = Lifecycle
+azctl-disks-health = Health
+azctl-disks-live-data = Live data
+azctl-disks-safe-to-remove = Safe to remove
+azctl-disks-row = Row
+azctl-disks-smart-state = SMART

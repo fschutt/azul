@@ -48,7 +48,7 @@ fn each_page_fetches_its_commands() {
     assert_eq!(keys(&capacity), ["capacity", "hetzner", "buckets"]);
     assert_eq!(args(&capacity, "hetzner"), v(&["hetzner", "status"]));
     assert_eq!(args(&Page::Logs.fetches(&f), "logs"), v(&["logs", "--since", "24h"]));
-    assert_eq!(keys(&Page::Disks.fetches(&f)), ["disks"]);
+    assert_eq!(keys(&Page::Disks.fetches(&f)), ["disks", "disk-life"], "the SMART rows and the lifecycle");
     assert_eq!(
         keys(&Page::Network.fetches(&f)),
         ["failover", "vswitch", "dns-stale"],

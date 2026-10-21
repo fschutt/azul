@@ -1209,7 +1209,7 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     );
 }
 
-fn life_tone(lifecycle: &str) -> Tone {
+pub(crate) fn life_tone(lifecycle: &str) -> Tone {
     match lifecycle {
         "serving" | "ready" => Tone::Ok,
         "burn-in" | "untested" | "draining" | "drained" | "out" | "suspect" => Tone::Warn,
@@ -1219,7 +1219,7 @@ fn life_tone(lifecycle: &str) -> Tone {
 }
 
 /// A burn-in in words: its share and phase while it runs, its result once it ended.
-fn burnin_text(b: &BurnInBody) -> String {
+pub(crate) fn burnin_text(b: &BurnInBody) -> String {
     match &b.result {
         None => {
             let mut words = t_args(
@@ -1439,7 +1439,7 @@ fn life_card(col: &mut Dom, s: &AzCtl, d: &LifeDoc, app: &RefAny) {
 }
 
 /// The `disk life` document, when it arrived.
-fn life_doc(s: &AzCtl) -> Option<&LifeDoc> {
+pub(crate) fn life_doc(s: &AzCtl) -> Option<&LifeDoc> {
     match s.doc(LIFE_KEY).map(|d| &d.body) {
         Some(Body::Servers(b)) => match &**b {
             ServersBody::Life(d) => Some(d),

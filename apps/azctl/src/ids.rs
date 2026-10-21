@@ -333,3 +333,6 @@ pub const BUCKETS: &str = "buckets";
 pub const COLD: &str = "cold";
 pub const POOL: &str = "pool";
 pub const HALFWAY: &str = "halfway";
+pub const DISKS_FILTER: &str = "disks-filter";
+pub const DISKS_VIEW: &str = "disks-view";
+pub const DISK_BOXES: &str = "disk-boxes";

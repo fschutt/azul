@@ -500,6 +500,30 @@ pub const PROGRESS: &str = themed!(
 
 // The confirm is azul's MessageBox: the widget's own look in the theme AzCtl pins.
 
+/// A node's disks as boxes, wrapping.
+pub const DISK_BOXES: &str =
+    "display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; min-width: 0px;";
+
+/// A node's name over its boxes.
+pub const DISK_NODE: &str = "font-weight: 600; font-size: 13px; padding: 6px 0px 4px 0px;";
+
+/// A disk as a box; its tone's colours follow.
+pub const DISK_BOX: &str =
+    "display: flex; flex-direction: column; width: 118px; min-height: 58px; margin: 0px 8px 8px 0px; \
+     padding: 6px 8px; border-radius: 4px; box-sizing: border-box; cursor: pointer; flex-shrink: 0;";
+
+/// The disk's name in its box.
+pub const DISK_BOX_LABEL: &str =
+    "font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;";
+
+/// A small line in a box (the state, the bay).
+pub const DISK_BOX_SMALL: &str =
+    "font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;";
+
+/// A disk's details in its popover.
+pub const DISK_POP: &str =
+    "display: flex; flex-direction: column; width: 420px; padding: 10px 12px; font-size: 12px;";
+
 #[cfg(test)]
 #[path = "tests/look_tests.rs"]
 mod tests;
