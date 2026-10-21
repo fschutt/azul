@@ -62,8 +62,6 @@ pub enum ActionKind {
     VswitchSet,
     /// `dns forget <name> --node <n>`: a stale name forgotten.
     DnsForget,
-    /// `firewall set --node <n> --enabled true|false`: the node firewall on or off.
-    FirewallSet,
     /// `prices apply <draft> [--from ..]`: the draft signed as the next price ladder version.
     PricesApply,
     /// `prices schedule ...`: a version's customers moved to another version's prices.
@@ -134,7 +132,6 @@ impl ActionKind {
             ActionKind::CertSchedule => "cert schedule",
             ActionKind::VswitchSet => "vswitch set",
             ActionKind::DnsForget => "dns forget",
-            ActionKind::FirewallSet => "firewall set",
             ActionKind::PricesApply => "prices apply",
             ActionKind::PricesSchedule => "prices schedule",
             ActionKind::PricesDraftSeed => "prices draft seed",

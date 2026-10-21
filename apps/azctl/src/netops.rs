@@ -86,10 +86,11 @@ pub struct NodeFirewall {
     pub hetzner_state: String,
     /// Hetzner's firewall is in front of it (none: not known).
     pub hetzner_active: Option<bool>,
-    /// node.toml `[firewall] enabled` in azctl's copy.
-    pub node_configured: Option<bool>,
-    /// What the node says: `on`, `off`, `failed`.
+    /// What the node says: `on` (always, since the firewall has no switch), else `off` or
+    /// `failed` on an image from before.
     pub node_state: Option<String>,
+    /// Where the admin port answers from (IPv4 CIDRs); empty: anyone.
+    pub admin_from: Vec<String>,
     /// Why it is not on, or why the node did not answer.
     pub node_error: Option<String>,
     /// `both`, `hetzner`, `node`, `neither` or `unknown`.
@@ -265,72 +266,31 @@ pub fn vswitch_request(forms: &Forms, off: bool) -> Result<ActionRequest, String
     })
 }
 
-/// The slot that keeps the last `firewall set` run's document: the Firewalls card shows its
-/// result until the next one.
-pub const FIREWALL_SET_KEY: &str = "firewall-set";
-
-/// What the row's button sets: `false` (Disable) for a node whose firewall is on or failed to
-/// apply, `true` (Enable) for one whose firewall is off; without the node's answer, the opposite
-/// of azctl's copy of its node.toml.
+/// Why a node's firewall is a fault: the node's own firewall is always on, so a node saying
+/// `off` or `failed`, or not answering, needs the operator (an old image, a ruleset that did
+/// not apply, a node that is down). None: it is on.
 #[must_use]
-pub fn firewall_toggle(n: &NodeFirewall) -> bool {
-    match n.node_state.as_deref() {
-        Some("on" | "failed") => false,
-        Some(_) => true,
-        None => n.node_configured != Some(true),
+pub fn firewall_fault(n: &NodeFirewall) -> Option<String> {
+    match (n.node_state.as_deref(), &n.node_error) {
+        (Some("on"), _) => None,
+        (Some(state), Some(e)) => Some(format!("{state}: {e}")),
+        (Some(state), None) => Some(state.to_string()),
+        (None, Some(e)) => Some(e.clone()),
+        (None, None) => Some(crate::l10n::t("azctl-keys-no-answer")),
     }
 }
 
-/// Enable or Disable on a node's row: `firewall set --node <node> --enabled <true|false>`,
-/// planned (the confirm shows the plan: what opens, to whom, and what goes away).
-pub fn firewall_set_request(node: &str, enabled: bool) -> Result<ActionRequest, String> {
-    let node = node.trim();
-    if node.is_empty() {
-        return Err("which node".into());
+/// Where a node's admin port answers from: the CIDRs of `admin_from`, or anyone (a fault to
+/// fix: the token alone guards the port then).
+#[must_use]
+pub fn admin_from_words(n: &NodeFirewall) -> String {
+    if n.admin_from.is_empty() {
+        crate::l10n::t("azctl-network-admin-anyone")
+    } else {
+        n.admin_from.join(", ")
     }
-    Ok(ActionRequest {
-        kind: ActionKind::FirewallSet,
-        args: vec![
-            "firewall".into(),
-            "set".into(),
-            "--node".into(),
-            node.to_string(),
-            "--enabled".into(),
-            enabled.to_string(),
-        ],
-    })
 }
 
-/// The last `firewall set` run in lines, one per node it reached: its state, where the admin
-/// port answers from, or why the firewall is not on.
-#[must_use]
-pub fn change_lines(a: &crate::model::ActionDoc) -> Vec<String> {
-    let nodes = a.result["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    nodes
-        .iter()
-        .map(|n| {
-            let node = n["node"].as_str().unwrap_or("?");
-            let state = n["state"].as_str().unwrap_or("unknown");
-            if let Some(e) = n["error"].as_str() {
-                return format!("{node}: {state}: {e}");
-            }
-            if state != "on" {
-                return format!("{node}: {state}");
-            }
-            let from: Vec<&str> = n["admin_from"]
-                .as_array()
-                .map(|l| l.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            let from = if from.is_empty() {
-                "anyone (the token guards it)".to_string()
-            } else {
-                from.join(", ")
-            };
-            let peers = n["peers"].as_u64().unwrap_or(0);
-            format!("{node}: on, the admin port from {from}, the cluster port from {peers} peer(s)")
-        })
-        .collect()
-}
 
 /// "Forget" on a stale name: `dns forget <name> --node <node>`, planned (the plan's question is
 /// the operator's: this name really does not exist any more - forget it).
@@ -370,8 +330,6 @@ pub mod id {
     pub const DNS_CHECK_RUN: &str = "dns-check-run";
     pub const FIREWALL: &str = "firewall";
     pub const FIREWALL_RUN: &str = "firewall-run";
-    /// A row's Enable / Disable: `firewall-set-<node>-on` or `-off`.
-    pub const FIREWALL_SET: &str = "firewall-set";
     pub const VSWITCH: &str = "vswitch";
     pub const VSWITCH_VLAN: &str = "vswitch-vlan";
     pub const VSWITCH_SUBNET: &str = "vswitch-subnet";
@@ -463,7 +421,9 @@ fn protection_badge(p: &str) -> Dom {
     }
 }
 
-/// The firewalls of every node: on a button (it asks Robot per server).
+/// The firewalls of every node, on a button (it asks the provider per server): the node's own
+/// firewall is always on, so the card shows its state, where the admin port answers from and
+/// what the provider puts in front; a node not filtering is a fault, not a choice.
 fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     body.add_child(form_row(vec![if s.fetching("firewall") {
@@ -480,75 +440,74 @@ fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             .nodes
             .iter()
             .map(|n| {
-                let enable = firewall_toggle(n);
-                let (label, stem) = if enable {
-                    ("azctl-network-enable", format!("{}-{}-on", id::FIREWALL_SET, n.node))
-                } else {
-                    ("azctl-network-disable", format!("{}-{}-off", id::FIREWALL_SET, n.node))
+                let state = match firewall_fault(n) {
+                    None => badge(tr("azctl-network-fw-on"), Tone::Ok),
+                    Some(why) => crate::ui::note(
+                        t_args("azctl-network-fw-fault", &[("why", Arg::from(why))]),
+                        Tone::Bad,
+                    ),
                 };
-                let act = Act::PlanNodeFirewall {
-                    node: n.node.clone(),
-                    enabled: enable,
+                let admin = if n.admin_from.is_empty() {
+                    badge(tr("azctl-network-admin-anyone"), Tone::Warn)
+                } else {
+                    text(admin_from_words(n))
+                };
+                let provider = if n.hetzner_kind == "none" || n.hetzner_kind.is_empty() {
+                    quiet(tr("azctl-network-provider-none"))
+                } else {
+                    text(format!("{} {}", n.hetzner_kind, n.hetzner_state))
                 };
                 Row {
                     label: format!("{} {}", n.node, n.protection),
                     cells: vec![
                         text(n.node.clone()),
                         text(n.block.clone()),
-                        text(format!("{} {}", n.hetzner_kind, n.hetzner_state)),
-                        text(match (&n.node_state, n.node_configured) {
-                            (Some(st), Some(true)) => t_args("azctl-network-configured-on", &[("state", Arg::from(st))]),
-                            (Some(st), _) => st.clone(),
-                            (None, Some(true)) => t("azctl-network-configured-no-answer"),
-                            (None, _) => t("azctl-keys-no-answer"),
-                        }),
+                        state,
+                        admin,
+                        provider,
                         protection_badge(&n.protection),
-                        crate::ui::tip(button(label, &stem, app, act), "azctl-network-enable-tip"),
-                        text(n.node_error.clone().unwrap_or_default()),
                     ],
                     pick: None,
                     picked: false,
-                    values: Vec::new(),
-                    menu: Vec::new(),
+                    values: vec![
+                        n.node.clone(),
+                        n.block.clone(),
+                        n.node_state.clone().unwrap_or_default(),
+                        n.admin_from.join(", "),
+                        format!("{} {}", n.hetzner_kind, n.hetzner_state),
+                        n.protection.clone(),
+                    ],
+                    menu: crate::ui::node_menu(&n.node),
                 }
             })
             .collect();
         body.add_child(table(
             "firewall-nodes",
             &[
-                ("azctl-overview-col-node", 8.0),
-                ("azctl-overview-col-block", 7.0),
-                ("azctl-network-col-hetzner", 26.0),
-                ("azctl-network-col-node-firewall", 18.0),
-                ("azctl-network-col-in-front", 11.0),
-                ("", 10.0),
-                ("", 20.0),
+                ("azctl-overview-col-node", 10.0),
+                ("azctl-overview-col-block", 8.0),
+                ("azctl-network-col-node-firewall", 24.0),
+                ("azctl-network-col-admin-from", 22.0),
+                ("azctl-network-col-hetzner", 24.0),
+                ("azctl-network-col-in-front", 12.0),
             ],
             rows,
             app,
         ));
         for b in &d.blocks {
             if let Some(w) = &b.warning {
-                body.add_child(quiet(t_args("azctl-network-warning", &[("warning", Arg::from(w))])));
+                body.add_child(crate::ui::note(w.clone(), Tone::Bad));
             }
         }
-        head.push(if d.ok {
-            badge(tr("azctl-network-every-node-has-one"), Tone::Ok)
+        let faults = d.nodes.iter().filter(|n| firewall_fault(n).is_some()).count();
+        head.push(if faults == 0 && d.ok {
+            badge(tr("azctl-network-every-node-filters"), Tone::Ok)
         } else {
-            badge(tr("azctl-network-a-node-has-none"), Tone::Bad)
+            badge(
+                t_args("azctl-network-nodes-not-filtering", &[("n", Arg::from(faults.max(usize::from(!d.ok))))]),
+                Tone::Bad,
+            )
         });
-    }
-    // the last Enable / Disable: its result per node, until the next one
-    if let Some(Body::Action(a)) = s.doc(FIREWALL_SET_KEY).map(|d| &d.body) {
-        let title = if a.done {
-            t_args("azctl-network-last-change", &[("summary", Arg::from(&a.summary))])
-        } else {
-            t_args("azctl-network-last-change-not-done", &[("summary", Arg::from(&a.summary))])
-        };
-        body.add_child(text(title));
-        for line in change_lines(a) {
-            body.add_child(quiet(line));
-        }
     }
     col.add_child(
         card_help("azctl-network-firewalls", "azctl-network-firewalls-tip", head, body)

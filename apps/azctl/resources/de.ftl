@@ -1578,22 +1578,12 @@ azctl-network-hetzners = des Anbieters
 azctl-network-the-nodes = die des Knotens
 azctl-network-neither = keine
 azctl-network-firewalls = Firewalls
-azctl-network-firewalls-tip = Je Knoten: Robots Firewall (oder die Cloud-Firewall des Blocks), die Knoten-Firewall (node.toml [firewall]) und was davor steht. Die Prüfung fragt Robot einmal je Server. Aktivieren oder Deaktivieren ändert die eigene Firewall des Knotens im Lauf; der Plan sagt, was sich öffnet, für wen, und was wegfällt.
+azctl-network-firewalls-tip = Je Knoten: seine eigene Firewall (immer an: S3 für jeden, der Cluster-Port für die Peers des Blocks, der Admin-Port für admin_from), woher der Admin-Port antwortet, die Firewall des Anbieters, wo es eine gibt (Hetzner Robot, eine Cloud-Firewall), und was davor steht. Ein Knoten, der „off“ oder „failed“ sagt, läuft mit einem Image von früher oder sein Regelwerk griff nicht: ein Fehler zum Beheben, keine Wahl. Die Prüfung fragt den Anbieter einmal je Server.
 azctl-network-check-firewalls = Prüfen
 azctl-network-check-firewalls-tip = Fragt den Anbieter und jeden Knoten nach ihren Firewalls.
-azctl-network-enable = Aktivieren
-azctl-network-disable = Deaktivieren
-azctl-network-enable-tip = Plant die Änderung der eigenen Firewall des Knotens. Bestätigen führt sie aus.
-azctl-network-configured-on = { $state } (eingerichtet an)
-azctl-network-configured-no-answer = eingerichtet an, keine Antwort
 azctl-network-col-hetzner = Anbieter
 azctl-network-col-node-firewall = Knoten-Firewall
 azctl-network-col-in-front = Davor
-azctl-network-warning = Warnung: { $warning }
-azctl-network-every-node-has-one = jeder Knoten hat eine
-azctl-network-a-node-has-none = ein Knoten hat keine
-azctl-network-last-change = Letzte Änderung: { $summary }
-azctl-network-last-change-not-done = Letzte Änderung, nicht erledigt: { $summary }
 azctl-network-vswitch = vSwitch
 azctl-network-vswitch-tip = Eine Funktion von Hetzner Robot, auf der Hardware der Stufe 0 nicht verfügbar. Opt-in: erst den vSwitch in Robot bestellen und jeden Server des Blocks hinzufügen; jeder Knoten bekommt das Subnetz plus seine ID. Die Knoten wählen einander dort nur an, wenn beide eine Adresse darauf haben und er antwortet; für einen Knoten ohne ändert sich nichts.
 azctl-network-vlan = VLAN-ID
@@ -1951,3 +1941,15 @@ azctl-capacity-next-2-growing = Ein zweiter Server in den übrigen Rechenzentren
 azctl-capacity-next-2 = Ein dritter Server je Rechenzentrum (Stufe 3): ein verlorener Server baut sich in seinem Rechenzentrum wieder auf.
 azctl-capacity-next-3 = Ein viertes Rechenzentrum (Stufe 4): ein endgültig verlorenes Rechenzentrum wird überstanden.
 azctl-capacity-next-4 = Mehr Server je Rechenzentrum; die Regel bleibt.
+
+## Die Firewalls (immer an)
+azctl-network-fw-on = an
+azctl-network-fw-fault = nicht an: { $why }
+azctl-network-col-admin-from = Admin-Port von
+azctl-network-admin-anyone = jedem
+azctl-network-provider-none = keine
+azctl-network-every-node-filters = jeder Knoten filtert
+azctl-network-nodes-not-filtering = { $n ->
+    [one] ein Knoten filtert nicht
+   *[other] { $n } Knoten filtern nicht
+}

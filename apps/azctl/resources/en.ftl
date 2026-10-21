@@ -1580,22 +1580,12 @@ azctl-network-hetzners = the provider's
 azctl-network-the-nodes = the node's
 azctl-network-neither = neither
 azctl-network-firewalls = Firewalls
-azctl-network-firewalls-tip = Per node: Robot's firewall (or the block's Cloud Firewall), the node firewall (node.toml [firewall]) and what stands in front of it. The check asks Robot once per server. Enable or Disable changes the node's own firewall while it runs; the plan says what opens, to whom, and what goes away.
+azctl-network-firewalls-tip = Per node: its own firewall (always on: S3 to anyone, the cluster port to the block's peers, the admin port to admin_from), where the admin port answers from, the provider's firewall where one exists (Hetzner Robot, a Cloud Firewall) and what stands in front. A node that says off or failed runs an image from before, or its ruleset did not apply: a fault to fix, not a choice. The check asks the provider once per server.
 azctl-network-check-firewalls = Check
 azctl-network-check-firewalls-tip = Asks the provider and every node about their firewalls.
-azctl-network-enable = Enable
-azctl-network-disable = Disable
-azctl-network-enable-tip = Plans the change of the node's own firewall. Confirm runs it.
-azctl-network-configured-on = { $state } (configured on)
-azctl-network-configured-no-answer = configured on, no answer
 azctl-network-col-hetzner = Provider
 azctl-network-col-node-firewall = Node firewall
 azctl-network-col-in-front = In front
-azctl-network-warning = Warning: { $warning }
-azctl-network-every-node-has-one = every node has one
-azctl-network-a-node-has-none = a node has none
-azctl-network-last-change = Last change: { $summary }
-azctl-network-last-change-not-done = Last change, not done: { $summary }
 azctl-network-vswitch = vSwitch
 azctl-network-vswitch-tip = A Hetzner Robot feature, not available on the stage-0 hardware. Opt-in: order the vSwitch in Robot and add every server of the block to it first; each node gets the subnet plus its id. The nodes dial each other there only when both have an address on it and it answers; nothing changes for a node without one.
 azctl-network-vlan = VLAN id
@@ -1953,3 +1943,15 @@ azctl-capacity-next-2-growing = A second server in the remaining datacenters (st
 azctl-capacity-next-2 = A third server per datacenter (stage 3): a lost server rebuilds inside its datacenter.
 azctl-capacity-next-3 = A fourth datacenter (stage 4): a datacenter lost for good is survived.
 azctl-capacity-next-4 = More servers per datacenter; the rule stays.
+
+## The firewalls (always on)
+azctl-network-fw-on = on
+azctl-network-fw-fault = not on: { $why }
+azctl-network-col-admin-from = Admin port from
+azctl-network-admin-anyone = anyone
+azctl-network-provider-none = none
+azctl-network-every-node-filters = every node filters
+azctl-network-nodes-not-filtering = { $n ->
+    [one] one node does not filter
+   *[other] { $n } nodes do not filter
+}
