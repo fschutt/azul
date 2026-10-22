@@ -138,6 +138,7 @@ fn the_capacity_rows_say_which_tiers_are_sold_and_which_wait() {
     let PricesBody::Show(show) = prices(fixture!("prices-show.json")) else {
         panic!("prices show")
     };
+    crate::l10n::in_english();
     let rows = capacity_lines(show.capacity.as_ref().expect("status"));
     let twenty = rows.iter().find(|r| r.0 == "20TB").expect("20TB");
     assert_eq!(twenty.1, "temporarily unavailable (full)");

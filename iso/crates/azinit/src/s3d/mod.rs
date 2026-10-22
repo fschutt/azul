@@ -1225,7 +1225,12 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         cfg.dev.dns_min_ttl_secs,
     );
     let client = control_url.as_deref().map(|u| {
-        crate::util::http::control_client_with(u, Some(cfg.control_token.clone()), Some(&dns))
+        crate::util::http::control_client_trusting(
+            u,
+            Some(cfg.control_token.clone()),
+            Some(&dns),
+            &cfg.tls.control_roots,
+        )
     });
     if client.is_none() {
         log::warn!(target: "azlin::control", "no control URL: serving from the cache only");
@@ -1281,6 +1286,13 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the release floor: what runs now raises it
     let floor_path = dirs[0].join(release_floor::FILE);
     let mut floor = release_floor::Floor::load(&floor_path);
+    if let Some(why) = &floor.unreadable {
+        crate::event!(
+            log::Level::Error,
+            "upgrade",
+            "the release floor does not read ({why}): every upgrade is refused until an operator allows one"
+        );
+    }
     if floor.ran(&release) {
         if let Err(e) = floor.save(&floor_path) {
             log::warn!(target: "azlin::upgrade", "{}: {e}", floor_path.display());
@@ -1855,7 +1867,32 @@ fn iroh_builder(cfg: &azlin_proto::node_toml::Iroh) -> Result<iroh::endpoint::Bu
             .collect::<Result<Vec<_>, _>>()?;
         b = b.relay_mode(iroh::RelayMode::Custom(iroh::RelayMap::from_iter(urls)));
     }
-    Ok(b)
+    // the relays, pkarr and DNS-over-HTTPS servers iroh reaches over TLS: pinned roots, as the
+    // control plane's, never the whole public set
+    let roots = crate::util::trust::TrustPolicy::relays(&cfg.relay_roots)
+        .map_err(|e| format!("[iroh] relay_roots: {e}"))?;
+    b = b.ca_tls_config(relay_ca_config(&roots));
+    // the same caps as the TCP path: a bounded number of S3 streams per connection, and an
+    // idle connection closed instead of held open
+    let idle = Duration::from_secs(IROH_IDLE_SECS)
+        .try_into()
+        .map_err(|e| format!("iroh idle timeout: {e:?}"))?;
+    let transport = iroh::endpoint::QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(iroh::endpoint::VarInt::from_u32(H2_MAX_STREAMS))
+        .max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(0))
+        .max_idle_timeout(Some(idle))
+        .build();
+    Ok(b.transport_config(transport))
+}
+
+/// A connection of the S3-over-iroh endpoint closes after this long without traffic.
+#[cfg(feature = "iroh")]
+const IROH_IDLE_SECS: u64 = 30;
+
+/// iroh's TLS trust for its relays and DNS servers: exactly the roots `policy` names.
+#[cfg(feature = "iroh")]
+pub(crate) fn relay_ca_config(policy: &crate::util::trust::TrustPolicy) -> iroh::tls::CaTlsConfig {
+    iroh::tls::CaTlsConfig::custom_roots(policy.certs().iter().cloned())
 }
 
 #[cfg(feature = "iroh")]
@@ -1888,8 +1925,17 @@ async fn s3_serve_iroh(node: Arc<Node>) {
     let service = s3_service(&node);
     while let Some(incoming) = ep.accept().await {
         let service = service.clone();
+        let node = node.clone();
         tokio::spawn(async move {
             let Ok(conn) = incoming.await else { return };
+            // the same public endpoint as TCP: the per-client and node caps, counted per peer id
+            let Some(_slot) = s3::limits::CONNECTIONS.try_open_peer(*conn.remote_id().as_bytes())
+            else {
+                s3::limits::refused_connection();
+                conn.close(iroh::endpoint::VarInt::from_u32(0), b"too many connections");
+                return;
+            };
+            let _open = OpenConnection::new(&node);
             loop {
                 let Ok((send, recv)) = conn.accept_bi().await else {
                     break;
@@ -1980,7 +2026,7 @@ async fn s3_serve(node: Arc<Node>, listener: tokio::net::TcpListener, port: S3Po
             }
         };
         let Some(slot) = s3::limits::CONNECTIONS.try_open(peer.ip()) else {
-            s3::limits::refused_connection(peer.ip());
+            s3::limits::refused_connection();
             drop(stream);
             continue;
         };

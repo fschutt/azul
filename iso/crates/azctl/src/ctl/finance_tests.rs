@@ -336,11 +336,11 @@ fn the_deadlines_carry_the_amount_to_pay_and_whether_they_were_filed() {
 #[test]
 fn the_hetzner_servers_cost_their_products_price() {
     let robot = vec![
-        json!({"server_number": 2345001, "server_name": "n1", "product": "SX65-2"}),
-        json!({"server_number": 2345002, "server_name": "n2", "product": "SX65-2"}),
+        json!({"server_number": 2345001, "server_name": "n1", "product": "EX-HDD12"}),
+        json!({"server_number": 2345002, "server_name": "n2", "product": "EX-HDD12"}),
         json!({"server_number": 2345003, "server_name": "x", "product": "EX101"}),
     ];
-    let products = vec![json!({"id": "SX65", "name": "SX65-2", "price": {"net": "104.00"}})];
+    let products = vec![json!({"id": "EX-HDD", "name": "EX-HDD12", "price": {"net": "104.00"}})];
     let cloud = vec![json!({"id": 42, "name": "watch", "server_type": {"name": "cx22"}})];
     let types: BTreeMap<String, Cents> = [("cx22".to_string(), 399)].into_iter().collect();
     let lines = hetzner_lines(&robot, &products, &cloud, &types);

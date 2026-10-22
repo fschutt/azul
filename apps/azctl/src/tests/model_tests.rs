@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// The hint of `kind` in English (the module's `hint` names a key).
+fn hint(kind: &str) -> String {
+    crate::l10n::in_english();
+    azul_appkit::l10n::t(super::hint(kind))
+}
+
 macro_rules! fixture {
     ($name:literal) => {
         include_str!(concat!("../../fixtures/", $name))
@@ -83,6 +89,21 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("dev-open-azdrive-done", fixture!("dev-open-azdrive-done.json"), 0),
     ("finance-summary", fixture!("finance-summary.json"), 0),
     ("finance-deadlines", fixture!("finance-deadlines.json"), 0),
+    ("image-list", fixture!("image-list.json"), 0),
+    ("profile-list", fixture!("profile-list.json"), 0),
+    ("release-key-status", fixture!("release-key-status.json"), 0),
+    ("approvers-list", fixture!("approvers-list.json"), 0),
+    ("image-activate-plan", fixture!("image-activate-plan.json"), 0),
+    ("image-retire-plan", fixture!("image-retire-plan.json"), 0),
+    ("image-gc-plan", fixture!("image-gc-plan.json"), 0),
+    ("image-verify-done", fixture!("image-verify-done.json"), 0),
+    ("image-sign-done", fixture!("image-sign-done.json"), 0),
+    ("image-upload-done", fixture!("image-upload-done.json"), 0),
+    ("image-import-ci-done", fixture!("image-import-ci-done.json"), 0),
+    ("image-reproduce-done", fixture!("image-reproduce-done.json"), 0),
+    ("locate-object", fixture!("locate-object.json"), 0),
+    ("locate-chunk", fixture!("locate-chunk.json"), 0),
+    ("locate-disk", fixture!("locate-disk.json"), 0),
     ("finance-ustva", fixture!("finance-ustva.json"), 0),
     ("finance-oss", fixture!("finance-oss.json"), 0),
     ("finance-datev", fixture!("finance-datev.json"), 0),
@@ -92,8 +113,6 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("finance-project", fixture!("finance-project.json"), 0),
     ("finance-filed-plan", fixture!("finance-filed-plan.json"), 0),
     ("finance-post-plan", fixture!("finance-post-plan.json"), 0),
-    ("firewall-set-plan", fixture!("firewall-set-plan.json"), 0),
-    ("firewall-set-done", fixture!("firewall-set-done.json"), 0),
 ];
 
 fn doc(text: &str) -> Document {
@@ -670,10 +689,10 @@ fn the_logs_of_the_local_environment_come_per_process() {
 
 #[test]
 fn a_stopped_environment_tells_the_operator_where_to_start_it_without_a_shell_command() {
-    let hint = hint("no_environment");
-    assert!(hint.contains("Start"), "{hint}");
+    let words = hint("no_environment");
+    assert!(words.contains("Start"), "{words}");
     for kind in ["usage", "needs_confirmation", "no_environment", "not_configured", "denied"] {
-        assert!(!hint_has_command(kind), "{kind}: {}", super::hint(kind));
+        assert!(!hint_has_command(kind), "{kind}: {}", hint(kind));
     }
 }
 
@@ -739,4 +758,17 @@ fn a_drive_s_ban_shows_and_its_actions_plan_first() {
     }
     let plan = fixture!("drives-delete-objects-plan.json");
     assert!(!plan.contains(".mkv") && !plan.contains("name"), "no file names: the operator never sees them");
+}
+
+#[test]
+fn a_message_quoting_commands_keeps_its_words_and_loses_the_commands() {
+    assert_eq!(
+        plain_message(
+            "no secrets repo: `azctl config set secrets.repo <git-url|path>` or `azctl secrets init --local`"
+        ),
+        "no secrets repo"
+    );
+    assert_eq!(plain_message("the key is missing (run `azctl keys make`)"), "the key is missing");
+    assert_eq!(plain_message("`azctl` is too old"), "azctl is too old", "no words before: the backticks go");
+    assert_eq!(plain_message("connection refused"), "connection refused");
 }

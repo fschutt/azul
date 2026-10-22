@@ -170,7 +170,7 @@ Cloudflare's DNS-only balancer keeps none).
    "used_bytes":123456,"total_bytes":206158430208,"sellable_bytes":109951162777,
    "quota_sold_bytes":400000000000,"growth_bytes_per_day":0.0,"order_by":null,"level":"ok","flag":"ok"}],
  "suggestions":[{"block":"b1","level":"order","message":"ORDER THE NEXT BLOCK (50 %)",
-   "command":["block","order","--type","sx65-2","--count","3"]}]}
+   "command":["block","order","--count","3"]}]}
 ```
 
 - `order_by`: `"YYYY-MM-DD"` (when the fill reaches the order threshold at the growth of the last 14
@@ -287,6 +287,45 @@ hardware reports (empty without the inventory key).
 `out-now`. `advice`: the next commands (`azctl disk burnin n1 azlin-data2`, `azctl disk weight 12
 500`, `azctl disk state 12 draining`, ...). `stale`: the row is older than 30 minutes.
 
+### `locate object <bucket> <key>` / `locate chunk <id>` / `locate disk <node> <disk> [--limit 200] [--after-pg P]`
+
+Where data lies: the proof, after a test upload, that it landed on separate disks, servers and
+datacenters as the stage's rule allows, and reached the off-site copy. Every chunk's six shard
+positions as the map places them (disk, server, datacenter), what the nodes actually hold (`ok`
+at its home, `substitute` held elsewhere, `missing`, `unreachable`; `unknown` when no node
+answered), the spread against the rule, and the copy's answer. `whole`: all six at home;
+`readable`: at least four held. No data leaves the servers: the nodes are asked what they hold.
+Exit 1 unless every chunk is whole and keeps the rule and (an object) the copy does not say the
+version is missing.
+
+```json
+{"contract":1,"command":"locate object","env":"dev","at":1759900000,"cluster":"eu1","epoch":4,
+ "rule":{"name":"one-server","max_per_dc":6,"max_per_server":6},
+ "bucket":"d-devtest","key":"photos/2026/a.jpg","version":7,"size":12582912,"deleted_at":null,
+ "node":"ams1-s1",
+ "chunks":[{"chunk":"<32 hex>","pg":7,"len":4194304,
+   "shards":[{"pos":0,"disk":3,"disk_tag":"azlin-data3","server":1,"server_name":"ams1-s1","dc":1,"dc_name":"ams1","state":"ok","at":3,"len":1048576}],
+   "spread":{"disks":6,"servers":1,"datacenters":1,"max_per_disk":1,"max_per_server":6,"max_per_dc":6,"rule_kept":true},
+   "relax":0,"whole":true,"readable":true,"asked":"ams1-s1","errors":[]}],
+ "offsite":{"node":"ams1-s1","target":"https://u1.your-storagebox.de/azlin/","version":7,"present":true,"detail":""},
+ "summary":{"chunks":3,"whole":3,"readable":3,"rule_kept":3,"disks":12,"servers":1,"datacenters":1},
+ "errors":[]}
+```
+
+`locate chunk` answers `cluster`, `epoch`, `rule` and one `chunk` of the same shape (`len`
+null). `locate disk` lists the live shards a disk holds, a page at a time:
+
+```json
+{"contract":1,"command":"locate disk","env":"dev","at":1759900000,"cluster":"eu1","epoch":4,
+ "node":"ams1-s1","disk":3,"disk_tag":"azlin-data3","total_shards":8192,"groups":2730,
+ "shown":200,"more":true,"next_pg":61,
+ "entries":[{"pg":2,"chunk":"<32 hex>","pos":4,"len":1048576,"epoch":4}],"errors":[]}
+```
+
+The nodes answer `POST /admin/pg/object` (the object's chunks), `POST /admin/pg/locate` (one
+chunk's shards), `POST /admin/pg/disk` (a disk's shards) and `POST /admin/offsite/locate` (the
+copy); azctl joins them with the map's placement (`azlin_proto::placement::locate`).
+
 ### `repair <block>`
 
 ```json
@@ -335,6 +374,34 @@ only), `smart`, then `<server>/<id>` for every row of each server's configuratio
 A shard state is `ok`, `missing`, `corrupt`, `mismatch` or `unreachable`; a disk condition `in`,
 `failed`, `missing` or `compacting`; a backlog key `lost`, `critical`, `degraded`, `home`,
 `backfill`, `balance` or `scrub`.
+
+### `build check-inputs --all`
+
+Whether the image's pinned inputs are current: the newest release of the pinned kernel series on
+kernel.org (`releases.json`), whether that series is end of life, the kernel CVE announcements
+that name a file our configs compile (`out/<target>.files.txt`), and the other pins (Rust,
+Limine, Zig, sqld, the Debian build image). It reads kernel.org, the kernel CNA's feed,
+static.rust-lang.org, GitHub's release API, ziglang.org and Docker Hub, nothing of ours. The exit
+code is 3 when something is to do (the kernel behind or end of life, a CVE hit, an input behind),
+0 otherwise; the document is the same either way.
+
+```json
+{"contract":1,"command":"build check-inputs","env":null,"at":1792600000,
+ "kernel_pinned":"7.2.12","kernel_latest":"7.2.12","kernel_sha256":null,
+ "kernel_series_eol":false,"kernel_update":false,
+ "cve_hits":[{"id":"CVE-2026-12345","title":"net: ...","files":["net/ipv4/tcp.c"]}],
+ "inputs":[{"name":"rust","pinned":"1.99.1","latest":"1.99.1","current":true},
+   {"name":"limine","pinned":"12.9.4","latest":"12.9.4","current":true},
+   {"name":"zig","pinned":"0.17.0","latest":"0.17.0","current":true},
+   {"name":"sqld","pinned":"0.24.32","latest":"0.24.32","current":true},
+   {"name":"debian","pinned":"trixie-20261020-slim","latest":"trixie-20261020-slim","current":true}],
+ "notes":[]}
+```
+
+`kernel_latest` is null when kernel.org did not answer (then `notes` says so); `kernel_sha256` is
+the tarball's hash from kernel.org's signed sums, only when `kernel_update` is true. An input
+whose source did not answer has `latest` null and counts as current. `notes` are sentences for
+the operator (a source that failed, "series 7.2 is end of life: ... move to the next series").
 
 ### `repair status [--cluster eu1]` (also `repair` without a block)
 
@@ -584,7 +651,7 @@ promoted:<v>; `last_error`: init's newest warning; `dropped`: lines lost before 
 {"contract":1,"command":"rollout status","env":"dev","at":1759900000,"halted":false,
  "blocks":[{"name":"b1","nodes":[{"name":"n1","running":"v0.1.0","desired":null,"pending":false}]}],
  "recent":[{"at":1759800000,"action":"rollout","detail":"b1 n3: v0.1.0 -> v0.2.0"}],
- "releases":[{"version":"v0.2.0","created_at":1759700000,"targets":["sx65.img","cloud-x86.img"]}]}
+ "releases":[{"version":"v0.2.0","created_at":1759700000,"targets":["cloud-x86.img"]}]}
 ```
 
 `releases`: the published versions, newest first (what `rollout start` and `rollback` accept).
@@ -654,7 +721,7 @@ Fails with `not_configured` when there is no secrets repo.
 
 ```json
 {"contract":1,"command":"hetzner status","env":"dev","at":1759900000,
- "robot":[{"server_number":2345001,"ip":"203.0.113.10","product":"SX65","dc":"FSN1-DC8","status":"ready","cancelled":false,"ours":"n1"}],
+ "robot":[{"server_number":2345001,"ip":"203.0.113.10","product":"EX-HDD","dc":"FSN1-DC8","status":"ready","cancelled":false,"ours":"n1"}],
  "cloud":[{"id":42,"ip":"203.0.113.20","type":"cx32","location":"fsn1","status":"running","ours":null}],
  "robot_error":null,"cloud_error":null,"calls":2}
 ```
@@ -1266,7 +1333,7 @@ Each answers with the action document; `details` and `result` per command:
 
 | command | details | result |
 |---|---|---|
-| `block order --type sx65-2 --count 3 [--locations fsn1] [--uplink-10g]` | `{"server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
+| `block order --type <server type> --count 3 [--locations fsn1] [--uplink-10g]` | `{"server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
 | `node provision <server> --block b --slot s [--cloud cx32 --location fsn1] [--ip ..] [--site ..] [--target ..]` | `{"block","slot","name","hostname","server":{"provider":"hetzner-robot"/"hetzner-cloud","id"/"name","type","location","ip"},"site","target","image_url","data_disks":[..],"slot_taken_by":string or null,"refuses":[string]}` (`refuses`: what makes the run refuse, empty when it can go) | `{"node_id","node_toml":path,"healthy":bool}` |
 | `node move <node> <new-server> --boot-disk .. [--cloud cx32] [--ip ..] [--keep-data] [--cancel-old]` | `{"node","block","slot","new_server","cloud","location","target","site","boot_disk":{"device","data_partition"},"keep_data","node_toml":path or null,"cancel_old"}`; no node.toml on this computer: a warning, the run refuses; a stop before the nodes row changes undrains the node again | `{"node","ip","healthy":true,"old_server_cancelled":bool}` |
 | `node replace <old> <new-server> --boot-disk .. [--cancel-old]` | `{"old","block","slot","new_server","cancel_old","provision":{the provision plan's details, the old slot counted free}}`; the first step removes the old node (one transaction); a refusing provision plan refuses before anything changes | `{"removed","node","provision":{the provision result},"old_server_cancelled":bool}` |

@@ -41,7 +41,7 @@ pub mod panic;
 pub mod parse;
 pub mod power;
 pub mod ring;
-pub mod scrub;
+pub use crate::util::scrub;
 pub mod smartd;
 pub mod sntp;
 pub mod status;

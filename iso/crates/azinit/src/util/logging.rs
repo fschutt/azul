@@ -1,11 +1,15 @@
 //! The logger of s3d and of azctl's long-running services, for the `log` crate. Every line goes
 //! into a RAM ring, which s3d serves at `/admin/logs`, and to stderr when asked. On the image,
 //! s3d's stderr is a pipe that init copies into its log ring and onto the console. Warnings and
-//! errors are also kept as events, which s3d reports to Turso's `node_events` table.
+//! errors are also kept as events, which s3d reports to Turso's `node_events` table after
+//! [`EVENT_SCRUB`] took out what belongs to a customer.
 
+use std::collections::hash_map::RandomState;
 use std::collections::VecDeque;
+use std::hash::{BuildHasher, Hasher};
 use std::io::Write;
-use std::sync::{Mutex, OnceLock};
+use std::net::IpAddr;
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
@@ -92,6 +96,77 @@ impl Log for Logger {
 
     fn flush(&self) {}
 }
+
+/// A process's log scrubber ([`super::scrub`]) with its state: the public addresses it leaves
+/// readable and the key of its address tags. init has one for its log ring, s3d one for the
+/// events it reports to `node_events` ([`EVENT_SCRUB`]).
+pub struct Scrubber {
+    /// The public addresses kept readable: the node's own and the other nodes of its block. Every
+    /// other public address becomes a tag. At most [`KEEP_MAX`].
+    keep: RwLock<Vec<IpAddr>>,
+    /// The key of the address tags, random per process, so nobody can work out which address a
+    /// tag stands for by hashing every address. One client's lines still share a tag.
+    tag_key: OnceLock<RandomState>,
+}
+
+/// The allow file comes from logship, which runs as s3d's user, so the kept list is capped.
+const KEEP_MAX: usize = 1024;
+
+/// logship's list of the block's node addresses, one per line, for the scrubbers to keep.
+pub const LOGSHIP_ALLOW_FILE: &str = "/run/azlin/logship/allow";
+
+impl Scrubber {
+    pub const fn new() -> Scrubber {
+        Scrubber {
+            keep: RwLock::new(Vec::new()),
+            tag_key: OnceLock::new(),
+        }
+    }
+
+    pub fn keep_addresses(&self, addrs: &[IpAddr]) {
+        let mut k = self.keep.write().unwrap_or_else(|p| p.into_inner());
+        for a in addrs {
+            if k.len() < KEEP_MAX && !k.contains(a) {
+                k.push(*a);
+            }
+        }
+    }
+
+    /// Adds the addresses in `path`, one per line ([`LOGSHIP_ALLOW_FILE`]). logship runs as s3d's
+    /// user, so the file is read with a size cap and lines that are not addresses are ignored.
+    pub fn keep_allow_file(&self, path: &std::path::Path) {
+        let Ok(text) = crate::util::safe_fs::read_regular_string(path, 64 * 1024) else {
+            return; // Not there yet: logship writes it once it has reached Turso.
+        };
+        let addrs: Vec<IpAddr> = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
+        self.keep_addresses(&addrs);
+    }
+
+    /// `line` with secrets, object keys, e-mail addresses and customer addresses replaced.
+    pub fn scrub(&self, line: &str) -> String {
+        let keep = |ip: IpAddr| {
+            self.keep
+                .read()
+                .map(|k| k.contains(&ip))
+                .unwrap_or(false)
+        };
+        let tag = |bytes: &[u8]| {
+            let mut h = self.tag_key.get_or_init(RandomState::new).build_hasher();
+            h.write(bytes);
+            format!("{:06x}", h.finish() & 0xff_ffff)
+        };
+        super::scrub::scrub(line, &keep, &tag)
+    }
+}
+
+impl Default for Scrubber {
+    fn default() -> Scrubber {
+        Scrubber::new()
+    }
+}
+
+/// s3d's scrubber for `node_events`: every event passes it before it is queued for Turso.
+pub static EVENT_SCRUB: Scrubber = Scrubber::new();
 
 /// Installs the logger once. `prefix` is printed before every line (`[n1] `).
 pub fn init(prefix: &str, level: LevelFilter, to_stderr: bool) {
@@ -224,5 +299,38 @@ pub fn level_from_env() -> LevelFilter {
         Ok("warn") => LevelFilter::Warn,
         Ok("error") => LevelFilter::Error,
         _ => LevelFilter::Info,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scrubber_keeps_the_block_s_addresses_and_tags_every_other_public_one() {
+        let s = Scrubber::new();
+        let dir = tempfile::tempdir().unwrap();
+        let allow = dir.path().join("allow");
+        std::fs::write(&allow, "94.130.10.1\nnot an address\n").unwrap();
+        s.keep_allow_file(&allow);
+        let out = s.scrub("from 94.130.10.1 and 93.184.216.34 and 93.184.216.34");
+        assert!(out.contains("94.130.10.1"), "{out}");
+        assert!(!out.contains("93.184.216.34"), "{out}");
+        let tags: Vec<&str> = out
+            .split_whitespace()
+            .filter(|w| w.starts_with("ip:"))
+            .collect();
+        assert_eq!(tags.len(), 2, "{out}");
+        assert_eq!(tags[0], tags[1], "one client, one tag within a process");
+    }
+
+    /// init's logship writes the allow file where s3d's event scrubber reads it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_event_scrubber_reads_the_allow_file_logship_writes() {
+        assert_eq!(
+            std::path::Path::new(crate::init::LOGSHIP_DIR).join(crate::init::logship::ALLOW_FILE),
+            std::path::Path::new(LOGSHIP_ALLOW_FILE)
+        );
     }
 }

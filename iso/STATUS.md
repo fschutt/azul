@@ -3,7 +3,7 @@
 The state of `iso/`, `apps/azctl/` and `local/` on `main` (which holds `local/infra15` and, since 2026-10-17, the
 payment branches), area by area. What is left, in
 order, is [NEXT.md](NEXT.md). The design is [monetization5.md](../planning/monetization5.md) (storage v1);
-[PLAN.md](PLAN.md) is the older block-store plan whose non-storage parts still hold.
+[PLAN.md](PLAN.md) is the design around it (control plane, S3 front, token server, upgrades, security).
 
 - **built**: the code is on `main` and its unit tests pass.
 - **proven**: it ran end to end; where (process stack, QEMU VM, real hardware) is named.
@@ -65,9 +65,10 @@ cluster map. It is still the default of `azctl dev up` (2+1 on three nodes) and 
 | `azinit` as PID 1 (mounts, network, SNTP, disks, watchdog, supervises `s3d`, logs to Turso) | built, proven in QEMU |
 | `qemu-arm64` kernel | built, boots under HVF on the Mac (rebuilt 2026-10-17 with the v1 `azinit` and a static `mkfs.xfs`) |
 | `cloud-x86` kernel | built, booted under QEMU TCG (2026-10-05) |
-| `sx65` kernel (Hetzner SX65) | configured, never built or booted; Hetzner is no longer the target |
+| bare-metal kernel target | none: the Hetzner target was removed (its kernel was AMD-only); the T640's comes with its hardware profile |
 | A kernel for the stage-0 server (Rack Rental's Dell T640: its HBA and 10 Gbit/s NIC drivers) | not started |
 | Signed kexec upgrades with rollback | built, proven in process mode only (the node re-executes itself); the real kexec has not run |
+| Release images stored in Turso only, pulled by the nodes (no bucket, no R2 mirror) | designed only (decision of 2026-10-21, R2 dropped the same day; plan: `notes/plans/iso-images-in-turso.md`); `release publish` still writes the `azlin-releases` bucket, and R2 when its secrets are set |
 
 ## 4. Token server, Workers, control plane
 

@@ -1,11 +1,10 @@
 # Image builds (musl, static, with `cargo zigbuild`). Host builds use the default target and need nothing here.
 # Reproducibility flags (`--remap-path-prefix`, SOURCE_DATE_EPOCH) are set by `ctl build`, so every build
 # path goes through the same code (D59).
-[target.x86_64-unknown-linux-musl]
-rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "target-feature=+crt-static", "-C", "relocation-model=static"]
-
-[target.aarch64-unknown-linux-musl]
-rustflags = ["-C", "target-cpu=neoverse-n1", "-C", "target-feature=+crt-static"]
+# No `target.<triple>.rustflags`: `ctl build` sets RUSTFLAGS, which replaces them. The image binaries'
+# flags are one explicit set per target in `ctl/build.rs` `image_rustflags`: static PIE (crt-static,
+# relocation-model=pie, packed relative relocations) for ASLR, the architecture's baseline CPU; the
+# build checks the result is a static PIE (`static_pie_check`).
 
 [net]
 retry = 4

@@ -67,6 +67,34 @@ impl azlin_token::providers::Rsa for NativeRsa {
 /// [`MAX_REPLY_BYTES`] are refused.
 pub struct LiveHttp(pub reqwest::Client);
 
+/// The trust policy for the ACME API at `directory`: Let's Encrypt's API (production and
+/// staging) only under Let's Encrypt's own roots; any other CA, such as the local stack's mock
+/// over plain HTTP, under the public set.
+pub fn ca_policy(directory: &str) -> azinit::util::trust::TrustPolicy {
+    use azinit::util::trust::TrustPolicy;
+    let host = azinit::util::http::host_of(directory).unwrap_or_default();
+    if host.eq_ignore_ascii_case("acme-v02.api.letsencrypt.org")
+        || host.eq_ignore_ascii_case("acme-staging-v02.api.letsencrypt.org")
+    {
+        TrustPolicy::acme().unwrap_or_else(|e| {
+            log::error!(target: "azlin::tls", "Let's Encrypt's roots do not load ({e}): the ACME API is not trusted");
+            TrustPolicy::Pinned(Vec::new())
+        })
+    } else {
+        TrustPolicy::WebPki
+    }
+}
+
+/// The transport to the ACME CA at `directory` (the CA only: the DNS API goes through its own
+/// client), trusting what [`ca_policy`] says.
+pub fn ca_http(directory: &str) -> anyhow::Result<LiveHttp> {
+    let b = super::http::builder(super::http::DEFAULT_TIMEOUT);
+    let client = azinit::util::trust::apply(b, &ca_policy(directory))
+        .build()
+        .map_err(|e| anyhow::anyhow!("the ACME client: {e}"))?;
+    Ok(LiveHttp(client))
+}
+
 impl AcmeHttp for LiveHttp {
     fn send<'a>(&'a self, req: HttpRequest<'a>) -> BoxFut<'a, Result<Reply, String>> {
         Box::pin(async move {
@@ -383,6 +411,24 @@ mod tests {
     use crate::ctl::testing::acme_mock;
 
     const BASE: &str = "http://127.0.0.1:8785";
+
+    /// Let's Encrypt's API is trusted under Let's Encrypt's roots alone; another directory (the
+    /// mock here) keeps the public set.
+    #[test]
+    fn the_acme_client_trusts_let_s_encrypt_s_api_only_under_its_own_roots() {
+        use azinit::util::trust::TrustPolicy;
+        for directory in [LETS_ENCRYPT, LETS_ENCRYPT_STAGING] {
+            assert_eq!(
+                ca_policy(directory),
+                TrustPolicy::acme().unwrap(),
+                "{directory}"
+            );
+        }
+        assert_eq!(
+            ca_policy(&format!("{BASE}/acme/directory")),
+            TrustPolicy::WebPki
+        );
+    }
 
     /// TXT records straight into the mock's DNS at the challenge name (the shared certificate's
     /// records sit in the main zone, no delegation), counting how many are alive at once.

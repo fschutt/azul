@@ -45,11 +45,11 @@ impl Issuer {
     }
 }
 
-/// The issuer for a tier and year. A native server creates it on first use and keeps it in
-/// `token.json`. A Worker never does: a key made in one isolate would be unknown to the others,
-/// so what one signed another could not finalize; it answers 503 `issuer_key_missing` until the
-/// key is pushed (`azctl token keys`, `azctl secrets push token-server`), and the tier is not
-/// sold meanwhile ([`tiers::sellable`]).
+/// The issuer for a tier and year. Issuer keys are made by `azctl token keys` and given to the
+/// server (the Worker's `ISSUER_KEYS` secret, the native server's `--issuer-keys`), never made
+/// for a request: `GET /v1/tokens/keys` is unauthenticated. A missing one answers 503
+/// `issuer_key_missing` until the key is pushed, and the tier is not sold meanwhile
+/// ([`tiers::sellable`]).
 fn issuer_for<H: HttpPost>(
     svc: &Service<H>,
     tier: &str,
@@ -66,28 +66,8 @@ fn issuer_for<H: HttpPost>(
             ));
         }
     }
-    if svc.config().state_dir.is_none() {
-        let why = format!("no issuer key {key} on this server yet");
-        return Err(Response::error(503, "issuer_key_missing", why));
-    }
-    let issuer = Issuer::generate().map_err(|e| Response::error(500, "internal", e))?;
-    let pem = issuer
-        .to_pem()
-        .map_err(|e| Response::error(500, "internal", e))?;
-    let public = issuer
-        .public_pem()
-        .map_err(|e| Response::error(500, "internal", e))?;
-    {
-        let mut cfg = svc.cfg.lock().unwrap_or_else(|p| p.into_inner());
-        cfg.issuer_keys.insert(key.clone(), pem);
-        let _ = cfg.save();
-    }
-    svc.state
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .issuer_keys
-        .insert(key.clone(), issuer);
-    Ok((key, public))
+    let why = format!("no issuer key {key} on this server yet");
+    Err(Response::error(503, "issuer_key_missing", why))
 }
 
 /// `GET /v1/tokens/keys`: the public keys per tier and year (for AzDrive to verify what it
@@ -343,11 +323,14 @@ pub fn token_message(tier: &str, year: i64, nonce_hex: &str) -> Vec<u8> {
 }
 
 /// `POST /v1/drives/{id}/redeem {"tier", "year", "nonce", "signature", "randomizer"?}`: extends the period
-/// by one month. Only the nonce hash is stored, with the tier.
+/// by one month. Only the nonce hash is stored, with the tier and the drive; the same token again from
+/// that drive answers 200 again, from any other 409 `token_used`. A banned drive is refused first.
 pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
     let drive = drives::load_drive(svc, id).await?;
     let (_, member) = drives::authenticate_read(svc, id, req, now).await?;
     drives::not_pending(&drive, &member)?;
+    // a banned drive cannot use the month, so it does not spend the token on it
+    crate::ban::not_banned(&drive)?;
     let body = req.json();
     let tier = body
         .get("tier")
@@ -422,33 +405,59 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     pk.verify(&Signature(sig), randomizer, &msg)
         .map_err(|_| Response::error(400, "bad_token", "the token signature does not verify"))?;
     let nonce_hash = blake3::hash(&msg).to_hex().to_string();
-    let n = svc
-        .db
-        .execute(
-            "insert or ignore into period_tokens(nonce_hash, tier) values(?, ?)",
-            args![nonce_hash, tier.clone()],
-        )
-        .await
-        .map_err(db_err)?;
-    if n == 0 {
-        return Err(Response::error(
-            409,
-            "token_used",
-            "this token was already redeemed",
-        ));
-    }
-    // from a day's start (D37): a lapsed drive's new period says nothing finer than the day
+    // The spend and the month are one transaction: a failure in between keeps the token. The
+    // month is added by the database to the row as it stands, so two tokens redeemed at once are
+    // two months. From a day's start (D37): a lapsed drive's new period says nothing finer.
     let tomorrow = azlin_proto::time::day_start(now) + 86_400;
-    let base = drive.period_until.unwrap_or(0).max(tomorrow);
-    let until = base + 30 * 86_400;
-    svc.db
-        .execute(
-            "update drives set period_until = ?, status = 'active' where id = ?",
-            args![until, id],
-        )
-        .await
-        .map_err(db_err)?;
-    // paid: writable again, unless a recovery-key lockdown pending freezes it (D42)
+    let stmts = [
+        Stmt::new(
+            "insert into period_tokens(nonce_hash, tier, drive) values(?, ?, ?)",
+            args![nonce_hash.clone(), tier.clone(), id],
+        ),
+        Stmt::new(
+            "update drives set period_until = max(coalesce(period_until, 0), ?) + 2592000, \
+             status = 'active' where id = ?",
+            args![tomorrow, id],
+        ),
+        Stmt::new("select period_until from drives where id = ?", args![id]),
+    ];
+    let until = match svc.db.transaction(&stmts).await {
+        Ok(rows) => rows
+            .get(2)
+            .and_then(|r| r.first())
+            .and_then(|r| r.opt_i64("period_until")),
+        Err(e) => {
+            // Rolled back. A nonce row now means the token was spent before this request: by
+            // this drive, the answer it got then (a lost answer retried); by another, refused.
+            let earlier = svc
+                .db
+                .query(
+                    "select drive from period_tokens where nonce_hash = ?",
+                    args![nonce_hash],
+                )
+                .await
+                .map_err(db_err)?;
+            let Some(row) = earlier.first() else {
+                return Err(db_err(e));
+            };
+            if row.str("drive") != id {
+                return Err(Response::error(
+                    409,
+                    "token_used",
+                    "this token was already redeemed",
+                ));
+            }
+            svc.db
+                .query("select period_until from drives where id = ?", args![id])
+                .await
+                .map_err(db_err)?
+                .first()
+                .and_then(|r| r.opt_i64("period_until"))
+        }
+    };
+    let until = until.ok_or_else(|| Response::error(500, "internal", "the drive's period"))?;
+    // paid: writable again, unless a recovery-key lockdown pending freezes it (D42). A retry runs
+    // this again, so a failure here heals with it.
     let frozen = drive.lockdown_pending_until.is_some();
     drives::change_bucket(svc, &drive.bucket, |b| b.read_only = frozen).await?;
     Ok(Response::json(
@@ -499,6 +508,10 @@ pub fn client_finalize(
 }
 
 #[cfg(test)]
+#[path = "tests/redeem_tests.rs"]
+mod redeem_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::{post, ready, scripted, Row};
@@ -534,6 +547,30 @@ mod tests {
     fn error_of(r: &Response) -> String {
         let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
         v["error"].as_str().unwrap_or("").to_string()
+    }
+
+    /// An issuer key is private key material: it comes from `azctl token keys` (the Worker's
+    /// secret, the native server's `--issuer-keys`), never from a request. A native server with a
+    /// state directory answers a missing one the way the Worker does and writes nothing.
+    #[test]
+    fn a_native_server_makes_no_issuer_key_for_a_request() {
+        let dir = std::env::temp_dir().join(format!(
+            "azlin-token-issuer-{}",
+            azlin_proto::hex(&azlin_proto::random_vec(8))
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = crate::tests::service(false).config();
+        cfg.state_dir = Some(dir.to_string_lossy().to_string());
+        let svc = Service::new(
+            azlin_proto::hrana::Client::new(crate::tests::NoDb, "http://127.0.0.1:1", None),
+            cfg,
+        );
+        let r = issuer_for(&svc, "100GB", 2026).expect_err("no key made");
+        assert_eq!((r.status, error_of(&r).as_str()), (503, "issuer_key_missing"));
+        assert!(svc.config().issuer_keys.is_empty());
+        let written = std::fs::read_dir(&dir).unwrap().count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(written, 0, "nothing written to the state directory");
     }
 
     #[test]

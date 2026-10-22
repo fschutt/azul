@@ -191,6 +191,50 @@ fn adding_a_recovery_key_takes_a_current_key_s_signature_once_the_drive_has_one(
     assert_eq!(r.status, 201, "{}", body_of(&r));
 }
 
+/// Two adds at once must not make eleven keys or the same key twice: the limit and the
+/// "already there" check are inside the insert, and the table holds a drive's key once.
+#[test]
+fn the_ten_key_limit_and_the_duplicate_check_are_part_of_the_insert() {
+    let (kit, passkey) = (key(1), key(2));
+    let what = format!("recovery-add:d_x:{}", public(&passkey));
+    let fields = json!({"recovery_pubkey": public(&passkey), "label": "passkey"});
+    let body = signed(&kit, &what, fields);
+    let (svc, _, sent) = scripted_sent(answers("owner", false, Some(&kit), vec![]));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/recovery_keys", &body), T));
+    assert_eq!(r.status, 201, "{}", body_of(&r));
+    let sent = sent.lock().unwrap().clone();
+    let insert = the_insert(&sent, "recovery_keys").expect("the key is stored");
+    let sql = insert["sql"].as_str().unwrap_or("");
+    assert!(sql.contains("count(*)") && sql.contains("< 10"), "{sql}");
+    assert!(sql.contains("not exists"), "{sql}");
+    // the database refused it (another add won the race): no 201
+    let mut a = answers("owner", false, Some(&kit), vec![]);
+    a.insert(0, ("insert into recovery_keys", vec![]));
+    let (svc, _) = scripted(a);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/recovery_keys", &body), T));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    let schema = include_str!("../../../../schema/control.sql");
+    assert!(
+        schema.contains("create unique index if not exists recovery_keys_drive_pubkey on recovery_keys(drive, pubkey)"),
+        "a drive holds each key once"
+    );
+}
+
+/// A recovery-key lockdown already pending is not restarted by another signed request: the
+/// owner's 48 hours to cancel cannot be pushed back again and again.
+#[test]
+fn a_second_recovery_lockdown_while_one_is_pending_is_refused_and_keeps_the_clock() {
+    let (kit, passkey) = (key(1), key(2));
+    let table = vec![key_row("rk_passkey", &passkey, "passkey")];
+    let (svc, seen) = scripted(answers("owner", true, Some(&kit), table));
+    let body = lockdown_body(&passkey, None);
+    let r = ready(svc.handle(post("/v1/drives/d_x/lockdown", &body), T));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "lockdown_pending");
+    assert!(body_of(&r)["pending_until"].is_string());
+    assert!(writes(&seen).is_empty(), "{:#?}", writes(&seen));
+}
+
 #[test]
 fn a_lockdown_signed_by_any_of_the_drive_s_recovery_keys_is_pending() {
     let (kit, passkey, stranger) = (key(1), key(2), key(3));

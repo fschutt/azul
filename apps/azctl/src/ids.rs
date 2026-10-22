@@ -19,6 +19,8 @@ pub fn nav(page: &str) -> String {
 
 // ---- the window's parts ----
 pub const SIDEBAR: &str = "sidebar";
+/// The environment switch in the sidebar's head.
+pub const ENV_SIDEBAR: &str = "env-sidebar";
 pub const PAGE: &str = "page";
 pub const PAGE_TITLE: &str = "page-title";
 pub const FETCHED: &str = "fetched";
@@ -294,15 +296,19 @@ pub const COPY: &str = "copy";
 pub const OPEN_AZDRIVE: &str = "open-azdrive";
 
 // ---- Settings ----
-pub const AZCTL_PATH: &str = "azctl-path";
+pub const AZCTL_PATH: &str = "binary-path";
 pub const ENV: &str = "env";
 pub const CONFIG: &str = "config";
 pub const DEV_STATUS: &str = "dev-status";
+/// The Help page's document.
+pub const HELP: &str = "help";
+/// The Language choice on the Settings page.
+pub const LANGUAGE: &str = "language";
 pub const KIT_SETTINGS: &str = "kit-settings";
-pub const AZCTL_PATH_FIELD: &str = "azctl-path-field";
-pub const AZCTL_SET: &str = "azctl-set";
+pub const AZCTL_PATH_FIELD: &str = "binary-path-field";
+pub const AZCTL_SET: &str = "binary-set";
 /// The pages' button to the Settings page when there is no azctl.
-pub const AZCTL_MISSING: &str = "azctl-missing";
+pub const AZCTL_MISSING: &str = "binary-missing";
 
 // ---- the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage") ----
 pub const PLACEMENT: &str = "placement";
@@ -327,3 +333,26 @@ pub const BUCKETS: &str = "buckets";
 pub const COLD: &str = "cold";
 pub const POOL: &str = "pool";
 pub const HALFWAY: &str = "halfway";
+pub const DISKS_FILTER: &str = "disks-filter";
+pub const DISKS_VIEW: &str = "disks-view";
+pub const DISK_BOXES: &str = "disk-boxes";
+pub const SECRETS_REPO: &str = "secrets-repo";
+pub const SECRETS_REPO_USE: &str = "secrets-repo-use";
+pub const SECRETS_REPO_INIT: &str = "secrets-repo-init";
+pub const SECRETS_REPO_GO: &str = "secrets-repo-go";
+pub const LOCATE: &str = "locate";
+pub const LOCATE_BUCKET: &str = "locate-bucket";
+pub const LOCATE_KEY: &str = "locate-key";
+pub const LOCATE_CHUNK: &str = "locate-chunk";
+pub const LOCATE_RUN: &str = "locate-run";
+pub const LOCATE_CHUNK_RUN: &str = "locate-chunk-run";
+pub const IMAGES: &str = "images";
+pub const IMAGE_RUN: &str = "image-run";
+pub const IMAGE_DIR: &str = "image-dir";
+pub const IMAGE_IMPORT: &str = "image-import";
+pub const IMAGE_REPRODUCE: &str = "image-reproduce";
+pub const IMAGE_SIGN: &str = "image-sign";
+pub const IMAGE_UPLOAD: &str = "image-upload";
+pub const IMAGE_APPROVAL: &str = "image-approval";
+pub const IMAGE_PASSPHRASE: &str = "image-passphrase";
+pub const IMAGE_GC: &str = "image-gc";

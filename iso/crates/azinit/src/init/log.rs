@@ -12,11 +12,10 @@
 //! from the console only. The ring still has them.
 
 use std::fs::OpenOptions;
-use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::Mutex;
 
 use rustix::fs::OFlags;
 
@@ -46,44 +45,19 @@ fn out() -> std::sync::MutexGuard<'static, Out> {
     OUT.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// IP addresses the scrubber leaves readable: the node's own, its gateways and resolvers, and the
-/// other nodes of its block. Every other public address becomes a tag.
-static KEEP: RwLock<Vec<IpAddr>> = RwLock::new(Vec::new());
-/// The key for the IP tags. It is random per process, so nobody can work out which address a tag
-/// stands for by hashing every address. A re-executed init gets a new key.
-static TAG_KEY: OnceLock<std::collections::hash_map::RandomState> = OnceLock::new();
-/// The allow file comes from logship, which init does not trust, so the list is capped.
-const KEEP_MAX: usize = 1024;
+/// init's scrubber. The addresses it leaves readable are the node's own, its gateways and
+/// resolvers, and the other nodes of its block; every other public address becomes a tag.
+static SCRUB: crate::util::logging::Scrubber = crate::util::logging::Scrubber::new();
 
 pub fn keep_addresses(addrs: &[IpAddr]) {
-    let mut k = KEEP.write().unwrap_or_else(|p| p.into_inner());
-    for a in addrs {
-        if k.len() < KEEP_MAX && !k.contains(a) {
-            k.push(*a);
-        }
-    }
+    SCRUB.keep_addresses(addrs);
 }
 
-/// Adds the addresses in `path`, one per line: logship's list of the block's nodes. logship runs
-/// as s3d's user, so the file is read with a size cap and lines that are not addresses are ignored.
+/// Adds the addresses in logship's list of the block's nodes (see [`Scrubber::keep_allow_file`]).
+///
+/// [`Scrubber::keep_allow_file`]: crate::util::logging::Scrubber::keep_allow_file
 pub fn keep_allow_file(path: &std::path::Path) {
-    let Ok(text) = crate::util::safe_fs::read_regular_string(path, 64 * 1024) else {
-        return; // Not there yet: logship writes it once it has reached Turso.
-    };
-    let addrs: Vec<IpAddr> = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
-    keep_addresses(&addrs);
-}
-
-fn keep(ip: IpAddr) -> bool {
-    KEEP.read().map(|k| k.contains(&ip)).unwrap_or(false)
-}
-
-fn tag(bytes: &[u8]) -> String {
-    let mut h = TAG_KEY
-        .get_or_init(std::collections::hash_map::RandomState::new)
-        .build_hasher();
-    h.write(bytes);
-    format!("{:06x}", h.finish() & 0xff_ffff)
+    SCRUB.keep_allow_file(path);
 }
 
 /// Cuts `msg` to the length of a ring line and scrubs it. A cut line ends in ` [cut]`.
@@ -93,7 +67,7 @@ pub fn clean(msg: &str) -> String {
         cut -= 1;
     }
     let short = msg.get(..cut).unwrap_or("");
-    let mut s = super::scrub::scrub(short.trim_end_matches(['\r', '\n'].as_slice()), &keep, &tag);
+    let mut s = SCRUB.scrub(short.trim_end_matches(['\r', '\n'].as_slice()));
     if cut < msg.len() {
         s.push_str(" [cut]");
     }

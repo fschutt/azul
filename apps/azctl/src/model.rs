@@ -7,6 +7,7 @@
 //! Every struct takes missing fields as their defaults and ignores unknown ones: the contract
 //! may grow fields without breaking AzCtl.
 
+use crate::l10n::{t_args, Arg};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -116,6 +117,18 @@ pub enum Body {
     DnsCheck(crate::netops::DnsCheckDoc),
     /// `firewall status`: what stands in front of every node.
     Firewall(crate::netops::FirewallDoc),
+    /// `image list`.
+    Images(ImagesDoc),
+    /// `profile list`.
+    Profiles(ProfilesDoc),
+    /// `release key status`.
+    ReleaseKey(ReleaseKeyDoc),
+    /// `approvers list`.
+    Approvers(ApproversDoc),
+    /// `locate object` and `locate chunk`.
+    Locate(LocateDoc),
+    /// `locate disk`.
+    LocateDisk(LocateDiskDoc),
     /// `vswitch status`: every node's row and VLAN.
     Vswitch(crate::netops::VswitchDoc),
     /// `dns stale`: the names each node serves from a stale answer.
@@ -1768,9 +1781,9 @@ pub fn placement_warnings(status: &StatusDoc, placement: &PlacementDoc) -> Vec<S
     for b in &status.blocks {
         let pieces = b.nodes.len();
         let Some(p) = placement.blocks.iter().find(|p| p.name == b.name) else {
-            out.push(format!(
-                "{}: its placement is not known: whether it survives the loss of a datacenter is not known",
-                b.name
+            out.push(t_args(
+                "azctl-placement-unknown-block",
+                &[("block", Arg::from(&b.name))],
             ));
             continue;
         };
@@ -1778,18 +1791,24 @@ pub fn placement_warnings(status: &StatusDoc, placement: &PlacementDoc) -> Vec<S
         for n in &b.nodes {
             match p.nodes.iter().find(|x| x.name == n.name).map(|x| x.datacenter.trim()) {
                 Some(dc) if !dc.is_empty() => *per_dc.entry(dc).or_insert(0) += 1,
-                _ => out.push(format!(
-                    "{}: the datacenter of {} is not known: whether it survives the loss of a datacenter is not known",
-                    b.name, n.name
+                _ => out.push(t_args(
+                    "azctl-placement-unknown-node",
+                    &[("block", Arg::from(&b.name)), ("node", Arg::from(&n.name))],
                 )),
             }
         }
         let m = usize::try_from(b.m).unwrap_or(usize::MAX);
         for (dc, held) in per_dc {
             if held > m {
-                out.push(format!(
-                    "{} cannot survive the loss of {dc}: {held} of its {pieces} pieces are there, it can lose {m}",
-                    b.name
+                out.push(t_args(
+                    "azctl-placement-cannot-survive",
+                    &[
+                        ("block", Arg::from(&b.name)),
+                        ("dc", Arg::from(dc)),
+                        ("held", Arg::from(held)),
+                        ("pieces", Arg::from(pieces)),
+                        ("m", Arg::from(m)),
+                    ],
                 ));
             }
         }
@@ -1903,6 +1922,12 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "authority list" => Body::Authority(read(v)?),
         "authority show" => Body::AuthorityShow(read(v)?),
         "rollout status" => Body::RolloutStatus(read(v)?),
+        "image list" => Body::Images(read(v)?),
+        "profile list" => Body::Profiles(read(v)?),
+        "release key status" => Body::ReleaseKey(read(v)?),
+        "approvers list" => Body::Approvers(read(v)?),
+        "locate object" | "locate chunk" => Body::Locate(read(v)?),
+        "locate disk" => Body::LocateDisk(read(v)?),
         "secrets status" => Body::SecretsStatus(read(v)?),
         "secrets list" => Body::SecretsList(read(v)?),
         "hetzner status" => Body::Hetzner(read(v)?),
@@ -2024,18 +2049,321 @@ pub fn parse_line(line: &str) -> Option<FollowLine> {
 #[must_use]
 pub fn hint(kind: &str) -> &'static str {
     match kind {
-        "usage" => "azctl did not take the arguments: is it older than AzCtl? (Settings)",
-        "needs_confirmation" => "azctl wants a confirmation: plan it first, then confirm.",
-        "no_environment" => {
-            "The local environment is stopped: Start in the sidebar (or on the Local environment \
-             page) brings it up, or pick another environment (Settings)."
+        "usage" => "azctl-hint-usage",
+        "needs_confirmation" => "azctl-hint-needs-confirmation",
+        "no_environment" => "azctl-hint-no-environment",
+        "not_configured" => "azctl-hint-not-configured",
+        "not_found" => "azctl-hint-not-found",
+        "refused" => "azctl-hint-refused",
+        "unreachable" => "azctl-hint-unreachable",
+        "denied" => "azctl-hint-denied",
+        _ => "azctl-hint-failed",
+    }
+}
+
+// ==== images (release images in Turso, signed in AzCtl) ====
+
+/// One image: a line and version, its state on the way to active.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ImageRow {
+    pub slug: String,
+    pub version: String,
+    pub arch: String,
+    pub line: String,
+    pub cpu_level: String,
+    /// `uploaded`, `verified`, `active`, `retired`.
+    pub state: String,
+    pub size_bytes: i64,
+    pub kernel_size: i64,
+    pub key_id: String,
+    /// The hardware profiles it covers.
+    pub profiles: Vec<String>,
+    /// The servers whose profile it covers.
+    pub servers: Vec<String>,
+    pub uploaded_at: Option<i64>,
+    pub verified_at: Option<i64>,
+    pub activated_at: Option<i64>,
+    pub retired_at: Option<i64>,
+}
+
+/// The image being prepared on this computer: imported, reproduced, signed; what it changes.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PreparedImage {
+    pub slug: String,
+    pub version: String,
+    pub imported_from: String,
+    pub imported_at: Option<i64>,
+    pub reproduced: bool,
+    pub signed: bool,
+    pub uploaded: bool,
+    /// The manifest's differences from the active image.
+    pub differences: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// An activation waiting for the paired phone.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ActivationWait {
+    pub slug: String,
+    pub version: String,
+    /// `waiting`, `connected`, `approved`, `refused`, `timed_out`.
+    pub status: String,
+    pub since: Option<i64>,
+}
+
+/// `image list`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ImagesDoc {
+    pub images: Vec<ImageRow>,
+    pub prepared: Option<PreparedImage>,
+    pub activation: Option<ActivationWait>,
+}
+
+/// A hardware profile: the slug, what it is built for, which servers run it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ProfileRow {
+    pub slug: String,
+    pub arch: String,
+    pub cpu_level: String,
+    pub drivers: Vec<String>,
+    pub servers: Vec<String>,
+    /// Drafted from a specification, not captured on the machine yet.
+    pub draft: bool,
+    pub confirmed_at: Option<i64>,
+    pub retired_at: Option<i64>,
+}
+
+/// `profile list`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ProfilesDoc {
+    pub profiles: Vec<ProfileRow>,
+}
+
+/// A release key as the status names it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct KeyRow {
+    pub id: String,
+    pub in_keychain: bool,
+    pub made_at: Option<i64>,
+}
+
+/// Which of the current key's shares exist (A on the phone, B a sealed file, C on paper).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct KeyShares {
+    pub a: bool,
+    pub b: bool,
+    pub c: bool,
+}
+
+/// `release key status`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReleaseKeyDoc {
+    pub current: Option<KeyRow>,
+    pub next: Option<KeyRow>,
+    pub shares: KeyShares,
+    /// `dev-passphrase` until the Developer ID, `touch-id` after.
+    pub phase: String,
+}
+
+/// One approver (a paired phone, a key).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ApproverRow {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+/// `approvers list`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ApproversDoc {
+    pub seq: i64,
+    pub min: i64,
+    pub members: Vec<ApproverRow>,
+}
+
+/// The map's rule, as `locate` states it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateRule {
+    pub name: String,
+    pub max_per_dc: u8,
+    pub max_per_server: u8,
+}
+
+/// One shard position: where the map puts it and what the node found there.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateShard {
+    pub pos: u8,
+    pub disk: u32,
+    pub disk_tag: String,
+    pub server: u32,
+    pub server_name: String,
+    pub dc: u32,
+    pub dc_name: String,
+    /// `ok`, `substitute`, `missing`, `unreachable`, `unknown`.
+    pub state: String,
+    pub at: Option<u32>,
+    pub len: Option<u32>,
+}
+
+/// How far a chunk is spread: distinct disks, servers, datacenters; the most on any one.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateSpread {
+    pub disks: u8,
+    pub servers: u8,
+    pub datacenters: u8,
+    pub max_per_disk: u8,
+    pub max_per_server: u8,
+    pub max_per_dc: u8,
+    pub rule_kept: bool,
+}
+
+/// One chunk as `locate` reports it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateChunk {
+    pub chunk: String,
+    pub pg: u32,
+    pub len: Option<u32>,
+    pub shards: Vec<LocateShard>,
+    pub spread: LocateSpread,
+    pub relax: u8,
+    pub whole: bool,
+    pub readable: bool,
+    pub asked: Option<String>,
+    pub errors: Vec<String>,
+}
+
+/// The whole object in numbers.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateSummary {
+    pub chunks: u64,
+    pub whole: u64,
+    pub readable: u64,
+    pub rule_kept: u64,
+    pub disks: u64,
+    pub servers: u64,
+    pub datacenters: u64,
+}
+
+/// The off-site copy's answer.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateOffsite {
+    pub node: String,
+    pub target: Option<String>,
+    pub version: Option<u64>,
+    pub present: Option<bool>,
+    pub detail: String,
+}
+
+/// `locate object` (every chunk) and `locate chunk` (one, in `chunk`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateDoc {
+    pub cluster: String,
+    pub epoch: u64,
+    pub rule: LocateRule,
+    pub bucket: String,
+    pub key: String,
+    pub version: u64,
+    pub size: u64,
+    pub deleted_at: Option<i64>,
+    pub node: String,
+    pub chunks: Vec<LocateChunk>,
+    pub chunk: Option<LocateChunk>,
+    pub offsite: Option<LocateOffsite>,
+    pub summary: Option<LocateSummary>,
+    pub errors: Vec<String>,
+}
+
+impl LocateDoc {
+    /// The chunks reported: the object's, or the one chunk.
+    #[must_use]
+    pub fn chunks(&self) -> Vec<&LocateChunk> {
+        match &self.chunk {
+            Some(c) => vec![c],
+            None => self.chunks.iter().collect(),
         }
-        "not_configured" => "Something azctl needs is not set up yet; the message says what.",
-        "not_found" => "azctl found no such thing; check the name.",
-        "refused" => "azctl held the action back; the message says why.",
-        "unreachable" => "Turso, a node or a provider did not answer: check the network page.",
-        "denied" => "Turso or a provider refused the credentials: check Keys & secrets.",
-        _ => "azctl failed; the message says why.",
+    }
+}
+
+/// One live shard on a disk.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateDiskShard {
+    pub pg: u32,
+    pub chunk: String,
+    pub pos: u8,
+    pub len: u64,
+    pub epoch: u64,
+}
+
+/// `locate disk`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LocateDiskDoc {
+    pub cluster: String,
+    pub epoch: u64,
+    pub node: String,
+    pub disk: u32,
+    pub disk_tag: String,
+    pub total_shards: u64,
+    pub groups: u64,
+    pub shown: u64,
+    pub more: bool,
+    pub next_pg: Option<u32>,
+    pub entries: Vec<LocateDiskShard>,
+    pub errors: Vec<String>,
+}
+
+/// azctl's message without the commands it quotes: the words before the first quoted command
+/// ("no secrets repo: `azctl ...` or `azctl ...`" is "no secrets repo"), or, when nothing stands
+/// before it, the message with its backticks dropped. The GUI offers the action itself; the full
+/// text stays in a tooltip.
+#[must_use]
+pub fn plain_message(message: &str) -> String {
+    let Some(first) = message.find('`') else {
+        return message.to_string();
+    };
+    // the words before the command, less the punctuation and the lead word ("run", "or") that
+    // introduced it, as often as they stack ("missing (run `x`)")
+    let mut before = message[..first].trim_end();
+    loop {
+        let trimmed = before
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | ';' | '(' | '-'));
+        let mut next = trimmed;
+        for lead in ["run", "use", "try", "with", "see", "or"] {
+            if let Some(stem) = trimmed.strip_suffix(lead) {
+                if !stem.ends_with(|c: char| c.is_alphanumeric()) {
+                    next = stem.trim_end();
+                    break;
+                }
+            }
+        }
+        if next == before {
+            break;
+        }
+        before = next;
+    }
+    if before.chars().any(char::is_alphanumeric) {
+        before.to_string()
+    } else {
+        message.replace('`', "")
     }
 }
 

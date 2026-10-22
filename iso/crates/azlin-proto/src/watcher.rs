@@ -56,7 +56,7 @@ const MUTES_KEPT_SECS: i64 = 7 * 86_400;
 
 /// The events the rules read, the newest per node and kind of the last day. The index
 /// `node_events_kind_at` keeps the rows Turso reads to these kinds.
-const EVENTS_SQL: &str = "select node_id, kind, max(at) as at from node_events where kind in ('tls_expired', 'piece_lost', 'map_refused', 'pg_at_risk', 'disk_attention', 'disks_server_wide', 'meta_corrupt', 'offsite_lag', 'events_dropped') and at > ? group by node_id, kind";
+const EVENTS_SQL: &str = "select node_id, kind, max(at) as at from node_events where kind in ('tls_expired', 'piece_lost', 'map_refused', 'pg_at_risk', 'disk_attention', 'disks_server_wide', 'meta_corrupt', 'offsite_lag', 'offsite_missing', 'events_dropped') and at > ? group by node_id, kind";
 /// The newest boot of every node.
 const BOOTS_SQL: &str = "select b.node_id as node_id, b.boot_id as boot_id, b.started_at as started_at, b.updated_at as updated_at, b.phase as phase, b.release as release, b.upgrade as upgrade, b.clock_ok as clock_ok, b.dropped as dropped from node_boot b join (select node_id, max(updated_at) as u from node_boot group by node_id) m on m.node_id = b.node_id and m.u = b.updated_at";
 /// Per node, the newest boot of the window that rolled its own release back: init writes
@@ -147,6 +147,8 @@ pub struct Tables {
     pub canary: Rows,
     /// `at, growth, fill, closed` of the token server's capacity status (one row, or none).
     pub capacity: Rows,
+    /// `n`: unexpired certificates for our names in the CT logs that are not ours (`ct_certs`).
+    pub ct: Rows,
     /// `n`: the SEPA returns and chargebacks of the last 30 days without a decision.
     pub reversals: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
@@ -215,6 +217,8 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     // the token server's capacity gate and alerts (its tick writes the one row)
     let sql = "select at, growth, fill, closed from capacity_status where id = 1";
     t.capacity = rows_or_none(db, sql, vec![], m).await?;
+    let sql = "select count(*) as n from ct_certs where known = 0 and not_after > ?";
+    t.ct = rows_or_none(db, sql, args![now], m).await?;
     // the payment side's reversals waiting for the operator (`azctl payments accept` / `stop-mandate`)
     let sql = "select count(*) as n from payment_events where kind in ('sepa_return', 'chargeback') and (action is null or action = '') and at >= ?";
     let since = now - alerts::REVERSALS_WINDOW_SECS;
@@ -338,6 +342,7 @@ pub fn facts_from(
                 disks_server_wide_at: event_at(n.id, "disks_server_wide"),
                 meta_corrupt_at: event_at(n.id, "meta_corrupt"),
                 offsite_lag_at: event_at(n.id, "offsite_lag"),
+                offsite_missing_at: event_at(n.id, "offsite_missing"),
                 events_dropped_at: event_at(n.id, "events_dropped"),
                 ..Default::default()
             }
@@ -394,6 +399,7 @@ pub fn facts_from(
                 fill: r.bool("fill"),
                 closed: r.i64("closed"),
             }),
+            ct_unknown: t.ct.first().map(|r| r.i64("n")).unwrap_or(0),
             open_reversals: t.reversals.first().map(|r| r.i64("n")).unwrap_or(0),
         },
     }

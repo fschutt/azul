@@ -2,7 +2,7 @@
 //!
 //! - PID 1 runs `init`
 //! - `azinit s3d ...` is the S3 server it supervises
-//! - azinit logship` its log shipper
+//! - `azinit logship` its log shipper
 //! - `azctl dev up --processes` starts `azinit s3d` as plain host processes for local testing
 //! - `azctl dev up` without it boots the real qemu VM images (wtih this binary as PID 1)
 //!   - see iso/crates/azctl/src/ctl/dev.rs, functions `up` and `spawn_vm`

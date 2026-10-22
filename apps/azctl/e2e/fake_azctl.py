@@ -15,8 +15,7 @@ and appends every argument list it got, one JSON line each, to $AZCTL_FAKE_LOG.
   document - the run AzCtl's Cancel kills;
 - an action answers `<action>-plan.json` with `--dry-run`, `<action>-done.json` (or the plan
   turned into a done document) with `--yes`, and a `needs_confirmation` error document with
-  neither: the E2E checks that `--yes` only ever follows the operator's Confirm; `firewall set`'s
-  documents follow its `--node` and `--enabled`;
+  neither: the E2E checks that `--yes` only ever follows the operator's Confirm;
 - `reports add` and `authority add` (no confirmation) answer their done documents at once, and
   so do `alerts test`, `alerts mute` and `alerts unmute` (none deletes anything);
 - `payments list --all` and `authority list --all` answer their lists with `all` set;
@@ -66,6 +65,10 @@ ACTIONS = [
     (("node", "provision"), "node-provision"),
     (("overflow", "up"), "overflow-up"),
     (("secrets", "rotate"), "secrets-rotate"),
+    (("secrets", "init"), "secrets-init"),
+    (("image", "activate"), "image-activate"),
+    (("image", "retire"), "image-retire"),
+    (("image", "gc"), "image-gc"),
     (("secrets", "issuer-keys"), "issuer-keys"),
     (("reports", "decide"), "reports-decide"),
     (("revoke",), "revoke"),
@@ -94,7 +97,6 @@ ACTIONS = [
     (("cert", "schedule"), "cert-schedule"),
     (("dns", "forget"), "dns-forget"),
     (("vswitch", "set"), "vswitch-set"),
-    (("firewall", "set"), "firewall-set"),
     # the cluster map (Servers & disks)
     (("server", "add"), "server-add"),
     (("server", "drain"), "server-drain"),
@@ -162,6 +164,20 @@ READS = [
     (("firewall", "status"), "firewall-status.json"),
     (("vswitch", "status"), "vswitch-status.json"),
     (("dns", "stale"), "dns-stale.json"),
+    # release images: the lists, and the steps that run without a confirm
+    (("image", "list"), "image-list.json"),
+    (("image", "verify"), "image-verify-done.json"),
+    (("image", "sign"), "image-sign-done.json"),
+    (("image", "upload"), "image-upload-done.json"),
+    (("image", "import-ci"), "image-import-ci-done.json"),
+    (("image", "reproduce"), "image-reproduce-done.json"),
+    (("profile", "list"), "profile-list.json"),
+    (("release", "key"), "release-key-status.json"),
+    (("approvers", "list"), "approvers-list.json"),
+    # where data lies
+    (("locate", "object"), "locate-object.json"),
+    (("locate", "chunk"), "locate-chunk.json"),
+    (("locate", "disk"), "locate-disk.json"),
     (("config", "set"), "config-set-done.json"),
     # the watcher's alerts
     (("alerts", "list"), "alerts-list.json"),
@@ -177,6 +193,7 @@ READS = [
     # the Health page
     (("check",), "check.json"),
     (("repair", "status"), "repair-status.json"),
+    (("build", "check-inputs"), "build-check-inputs.json"),
 ]
 
 
@@ -441,29 +458,6 @@ def dev(env, words, flags):
     return None, 0
 
 
-def firewall_set(doc, flags):
-    """`firewall set`'s plan and run follow --node and --enabled (the fixtures turn n3 on)."""
-    node = flags["--node"] if isinstance(flags.get("--node"), str) else "n3"
-    on = flags.get("--enabled") != "false"
-    state = "on" if on else "off"
-    doc["summary"] = "turn the node firewall %s: %s" % (state, node)
-    doc["destructive"] = not on
-    doc["details"]["enabled"] = on
-    for n in doc["details"]["nodes"]:
-        n["node"] = node
-    if not on:
-        doc["warnings"] = [
-            "%s without the node firewall: unless Hetzner's firewall stands in front (azctl "
-            "firewall status), only mutual TLS on the cluster port and the token on the admin "
-            "port protect them" % node]
-    if doc.get("result"):
-        doc["result"]["done"] = ["%s: node.toml" % node, "%s: %s" % (node, state)]
-        doc["result"]["nodes"] = [{"node": node, "state": state,
-                                   "admin_from": ["198.51.100.7/32"] if on else [],
-                                   "peers": 2 if on else 0, "error": None}]
-    return doc
-
-
 def main(argv):
     log(argv)
     if "--json" not in argv:
@@ -519,8 +513,6 @@ def main(argv):
                 error(" ".join(prefix), env, "needs_confirmation",
                       "%s asks first: plan it with --dry-run, then run it with --yes"
                       % " ".join(prefix))
-            if stem == "firewall-set":
-                doc = firewall_set(doc, flags)
             if stem == "disk-burnin" and "--yes" in flags:
                 typed = flags.get("--confirm")
                 d = doc["details"]

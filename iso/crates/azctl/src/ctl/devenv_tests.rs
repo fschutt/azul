@@ -616,6 +616,11 @@ fn the_dev_token_server_renews_the_nodes_certificates_against_the_mock_ca() {
         value("--acme-directory").as_deref(),
         Some("http://127.0.0.1:8785/acme/directory")
     );
+    // its issuer keys come from a file made like `token keys --file`, never from a request
+    assert_eq!(
+        value("--issuer-keys").as_deref(),
+        Some("/tmp/dev/token-issuer-keys.json")
+    );
     assert_eq!(
         value("--challenge-api").as_deref(),
         Some("http://127.0.0.1:8785/client/v4")

@@ -110,7 +110,11 @@ fn throwaway_node_toml(dir: &std::path::Path) -> anyhow::Result<(PathBuf, String
         dev: Default::default(),
         iroh: Default::default(),
         tls: Default::default(),
-        firewall: Default::default(),
+        // the kernel test reaches the VM over slirp: the local escape, as in the dev stack
+        firewall: azlin_proto::node_toml::Firewall {
+            enabled: false,
+            ..Default::default()
+        },
         vswitch: None,
         map: Default::default(),
         meta: Default::default(),

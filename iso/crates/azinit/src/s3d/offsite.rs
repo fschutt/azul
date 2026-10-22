@@ -1244,13 +1244,29 @@ fn save_local(node: &Node, st: &CopyState) {
     }
 }
 
+/// A node without an off-site client says so every hour while it leads its metadata group:
+/// an absent copy never lags, so `offsite_lag` would stay quiet forever, and at one server that
+/// copy is the only backup (the watcher pages `offsite-missing`).
+async fn missing_loop(node: Arc<Node>) {
+    loop {
+        if !node.draining.load(std::sync::atomic::Ordering::Relaxed) && node.raft.is_leader().await {
+            crate::event!(
+                log::Level::Error,
+                "offsite_missing",
+                "no off-site copy is configured ([offsite] in node.toml): a lost server loses every customer's data"
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+    }
+}
+
 /// The leader copies; the others wait. A failed round is an `offsite_error` event (each error
 /// once until the copier recovers) and is tried again after a pause; a lag above node_config's
 /// [`LAG_ALERT_KEY`] (an hour by default) is an `offsite_lag` event, at most once an hour. The
 /// state is published after every attempt, a failed one too, so the status always shows the lag.
 pub async fn copier_loop(node: Arc<Node>) {
     if node.cfg.offsite.url.is_none() {
-        return;
+        return missing_loop(node).await;
     }
     // a target that cannot be used (its URL carries credentials, or they would go over plain
     // http) fails every round as a target that does not answer does: the status, the check and
@@ -1772,3 +1788,41 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), St
 #[cfg(test)]
 #[path = "offsite_tests.rs"]
 mod tests;
+
+/// Whether the copy holds the newest version of `bucket`/`key`: one byte of its file is asked
+/// for. `POST /admin/offsite/locate`; `present` is null when this node has no `[offsite]` url or
+/// the target did not answer (then `detail` says so).
+pub async fn locate_object(
+    node: &Node,
+    bucket: &str,
+    key: &str,
+) -> Result<serde_json::Value, String> {
+    let meta = node
+        .sm
+        .lock()
+        .object(bucket, key, true)
+        .map_err(|e| e.to_string())?
+        .ok_or("no such object")?;
+    let Some(dav) = client(node) else {
+        return Ok(json!({
+            "target": null,
+            "version": meta.version,
+            "path": null,
+            "present": null,
+            "detail": "this node has no [offsite] url",
+        }));
+    };
+    let path = object_path(bucket, key, meta.version);
+    let (present, detail) = match dav.get(&path, Some((0, 0)), 1).await {
+        Ok(Some(_)) => (Some(true), String::new()),
+        Ok(None) => (Some(false), String::new()),
+        Err(e) => (None, e.to_string()),
+    };
+    Ok(json!({
+        "target": dav.target(),
+        "version": meta.version,
+        "path": path,
+        "present": present,
+        "detail": detail,
+    }))
+}

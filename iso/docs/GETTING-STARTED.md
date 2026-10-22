@@ -6,7 +6,7 @@ is built and proven [../STATUS.md](../STATUS.md). Commands are listed in full in
 
 ## 1. Build
 
-Requirements: Rust 1.99.0 (`rust-toolchain.toml` pins it), a C toolchain (for `aws-lc-sys` and `rusqlite`),
+Requirements: Rust 1.99.1 (`rust-toolchain.toml` pins it), a C toolchain (for `aws-lc-sys` and `rusqlite`),
 and for the images Linux with the packages in `image/Dockerfile` (or Docker on macOS).
 
 ```sh

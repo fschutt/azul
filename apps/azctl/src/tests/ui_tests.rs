@@ -4,6 +4,7 @@ use super::*;
 use crate::model::{self, ActionDoc, Body, Document, Parsed};
 
 fn plan_of(json: &str) -> ActionDoc {
+    crate::l10n::in_english();
     match model::parse(json, Some(0)) {
         Parsed::Doc(Document {
             body: Body::Action(a),

@@ -1,7 +1,7 @@
 {"contract":1,"command":"firewall status","env":"dev","at":1760100000,
  "nodes":[
-  {"node":"n1","block":"b1","ip":"203.0.113.10","hetzner_kind":"robot","hetzner_state":"active","hetzner_active":true,"node_configured":false,"node_state":"off","node_error":null,"protection":"hetzner"},
-  {"node":"n2","block":"b1","ip":"203.0.113.11","hetzner_kind":"robot","hetzner_state":"unavailable (404 FIREWALL_NOT_AVAILABLE)","hetzner_active":false,"node_configured":true,"node_state":"on","node_error":null,"protection":"node"},
-  {"node":"n3","block":"b1","ip":"203.0.113.12","hetzner_kind":"robot","hetzner_state":"unavailable (404 FIREWALL_NOT_AVAILABLE)","hetzner_active":false,"node_configured":false,"node_state":"off","node_error":null,"protection":"neither"}],
+  {"node":"n1","block":"b1","ip":"203.0.113.10","hetzner_kind":"robot","hetzner_state":"active","hetzner_active":true,"node_state":"off","node_error":null,"protection":"hetzner"},
+  {"node":"n2","block":"b1","ip":"203.0.113.11","hetzner_kind":"robot","hetzner_state":"unavailable (404 FIREWALL_NOT_AVAILABLE)","hetzner_active":false,"node_state":"on","admin_from":["198.51.100.7/32"],"node_error":null,"protection":"node"},
+  {"node":"n3","block":"b1","ip":"203.0.113.12","hetzner_kind":"robot","hetzner_state":"unavailable (404 FIREWALL_NOT_AVAILABLE)","hetzner_active":false,"node_state":"off","node_error":null,"protection":"neither"}],
  "blocks":[{"block":"b1","nodes":3,"neither":1,"warning":"1 of 3 nodes of b1 (n3) have neither Hetzner's firewall nor the node firewall: only mutual TLS on the cluster port and the token on the admin port stand in front of them (node.toml [firewall] enabled = true, `azctl node provision` with envs.<env>.node_firewall)"}],
  "ok":false}

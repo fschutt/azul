@@ -1,8 +1,9 @@
 # Storage tests: the v1 store
 
-How the v1 store (monetization5.md: stage 0 is one server with 4+2 over its 12 disks, then the
-growth stages) is tested, layer by layer: what each test injects, what must hold afterwards, how
-to run it, and what is not covered yet. Every scenario also checks that its fault did not fail
+How the store is tested, layer by layer: what each test injects, what must hold afterwards, how to
+run it, and what is not covered yet. The stages are those of monetization5.md section 9: stage 0 is
+one server with 4+2 over its 12 disks (the failure domain is the disk) and an off-site copy of the
+ciphertext over WebDAV; then three servers in three datacenters, three of two, three of three. Every scenario also checks that its fault did not fail
 silently: the event it causes must reach Turso (`node_events`), and where the fault needs a
 person, an alert must open.
 
@@ -18,7 +19,7 @@ person, an alert must open.
 A scenario names the features it needs (`store_v1.features` in the node's `/admin/status`). Until
 the phase that builds a feature lands, the scenario is pending: `azctl test chaos --store` lists it
 with what it waits for and does not run it; `--scenario <name>` runs it and fails with the same
-words. Every v1 scenario is a test written before its code: red until its phase lands.
+words.
 
 ## 1. Unit tests
 
@@ -249,7 +250,7 @@ or FAIL per check and exits non-zero on a failure; those that run under load sta
 | `dc-loss.sh [dc3]` | a datacenter dark for over 5 minutes, then back | `dc-loss` opens; nothing below 4 of 6 elsewhere; after the return the substitutes move home and every PG is at 6 of 6; the soak checker clean |
 | `drain.sh <node>` | `server drain`, then `server remove` | the server empties while it serves; no PG below 6 of 6 meanwhile; nothing lost |
 | `oom.sh <node> [MB]` | the node VM with 384 MB under a heavy load | s3d keeps running, or the kernel log names the OOM killer and PID 1 restarted it; the soak checker clean |
-| `cloud.sh up` / `deploy` / `drill` / `down` | 18 Hetzner Cloud servers in fsn1, nbg1 and hel1 (the three datacenters, real WAN between them) plus a control server; process-mode nodes | the growth to 3 x 3, a lost datacenter and a drain over real links. Written, never run: needs `HCLOUD_TOKEN`, `HCLOUD_SSH_KEY` and release binaries built on Linux |
+| `cloud.sh up` / `deploy` / `drill` / `down` | 18 small cloud VMs (Hetzner Cloud in fsn1, nbg1 and hel1: three datacenters with real WAN between them) plus a control server; process-mode nodes | the growth to 3 x 3, a lost datacenter and a drain over real links. Needs `HCLOUD_TOKEN`, `HCLOUD_SSH_KEY` and release binaries built on Linux |
 
 Machines: a VM that serves stage 0's twelve disks takes 2.5 GB (azctl's default for it; a heal
 under load needs about 2 GiB). The 8 GB Mac runs stage 0 (one VM); the 16 GB Linux PC runs stage
@@ -432,5 +433,5 @@ each and stage 3 with seeds 1-6, every seed ok.
   the power-cut model.
 - The VM drills' datacenter links shape by destination port on macOS (not by sender); per-direction
   links need the Linux PC or the cloud.
-- The cloud drill has never run.
+- The cloud drill has not run yet.
 - `fd-cap` needs Linux (`prlimit`); on macOS it reports itself skipped.
