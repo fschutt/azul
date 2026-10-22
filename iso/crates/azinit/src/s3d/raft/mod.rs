@@ -80,13 +80,13 @@ pub fn entry_fits(req: &RaftRequest) -> bool {
 /// What a node whose Raft log is empty does at start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bootstrap {
-    /// Every peer that answered has no log either and a majority of the block answered: this is a
-    /// new block, form it (every founding node writes the same membership at log id 0).
+    /// Every other member answered and none has a log: this is a new block, form it (every
+    /// founding node writes the same membership at log id 0).
     Initialize,
     /// A peer already runs the block: wait until its leader adds this node (`membership_loop`).
     /// Initializing here would write a second history at log id 0 and start an election.
     Join,
-    /// Too few answers to tell.
+    /// A member did not answer: it may hold the block's history, so wait for it.
     Wait,
 }
 
@@ -112,8 +112,11 @@ impl PeerRaft {
 /// and `me_in_members` says whether this node is among them. `answers` has one entry per other
 /// member, None when it did not answer.
 ///
-/// A new block forms only when a majority of the block answered and none of them has a log. One
-/// peer with a log means the block already runs, and this node must wait to be added.
+/// A new block forms only when every member answered and none has a log. One peer with a log
+/// means the block already runs, and this node must wait to be added. A member that does not
+/// answer may be the one that runs it (a block that grows from one server: its founder busy with
+/// the membership change), so a majority of pristine answers is not enough: two newcomers would
+/// form a second history with the founder as a voter.
 pub fn bootstrap_decision(
     members: usize,
     me_in_members: bool,
@@ -126,7 +129,7 @@ pub fn bootstrap_decision(
         return Bootstrap::Join;
     }
     let answered = 1 + answers.iter().flatten().count();
-    if answered.saturating_mul(2) > members {
+    if answered >= members {
         Bootstrap::Initialize
     } else {
         Bootstrap::Wait
@@ -323,22 +326,22 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_node_forms_a_new_block_only_with_a_pristine_majority() {
+    fn a_fresh_node_forms_a_new_block_only_when_every_member_answers_pristine() {
         // a new 2+1 block: both peers answer and have no log yet
         assert_eq!(
             bootstrap_decision(3, true, &[pristine(), pristine()]),
             Bootstrap::Initialize
         );
-        // one peer still boots: two of three is a majority
+        // one peer still boots: the block waits for it (it might run the block already)
         assert_eq!(
             bootstrap_decision(3, true, &[pristine(), None]),
-            Bootstrap::Initialize
+            Bootstrap::Wait
         );
         // alone it waits: a single node of three never forms a block
         assert_eq!(bootstrap_decision(3, true, &[None, None]), Bootstrap::Wait);
         // a one-node block (1+0) forms at once
         assert_eq!(bootstrap_decision(1, true, &[]), Bootstrap::Initialize);
-        // two of four is no majority
+        // nor with two of four
         assert_eq!(
             bootstrap_decision(4, true, &[pristine(), None, None]),
             Bootstrap::Wait

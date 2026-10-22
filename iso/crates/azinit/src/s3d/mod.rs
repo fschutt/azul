@@ -1451,7 +1451,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(tls_node::run(node.clone()));
 
     // membership: every node of the block is a voter; a node with an empty log forms a new
-    // block only with a pristine majority, else the running block's leader adds it
+    // block only when every member answers without a log, else the running block's leader adds
+    // it
     tokio::spawn(bootstrap_loop(node.clone()));
 
     // background work
@@ -1597,8 +1598,8 @@ fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
 }
 
 /// A node whose Raft log is empty (a new block, a replacement, a wiped meta disk) asks its peers
-/// before it initializes: only when every peer that answers is pristine and a majority answered
-/// does it form the block; when one runs it already, the leader adds this node and its log fills.
+/// before it initializes: only when every member answered and none has a log does it form the
+/// block; when one runs it already, the leader adds this node and its log fills.
 async fn bootstrap_loop(node: Arc<Node>) {
     let mut said: Option<raft::Bootstrap> = None;
     loop {
