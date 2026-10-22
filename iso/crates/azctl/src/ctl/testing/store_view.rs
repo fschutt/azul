@@ -600,7 +600,8 @@ pub async fn wait_pgs(dev: &DevView, min: u8, timeout: Duration) -> Result<Strin
                 5 => st.pgs_at("4") + st.pgs_at("lost"),
                 _ => st.pgs_at("lost"),
             };
-            if below > 0 {
+            // no histogram yet: the engine has not surveyed since the start, nothing is known
+            if below > 0 || st.pgs.is_empty() {
                 done = false;
             }
             worst.push(format!("{}: {:?}", n.name, st.pgs));
