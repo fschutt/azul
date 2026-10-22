@@ -19,7 +19,12 @@ fn data(len: usize, seed: u8) -> Bytes {
 }
 
 fn placed(id: u8, bytes: &Bytes) -> ChunkRef {
-    ChunkRef::placed([id; 16], bytes.len() as u32, *blake3::hash(bytes).as_bytes(), 1)
+    ChunkRef::placed(
+        [id; 16],
+        bytes.len() as u32,
+        *blake3::hash(bytes).as_bytes(),
+        1,
+    )
 }
 
 /// A placed chunk with a 4-byte number in its id, for many distinct chunks.
@@ -59,9 +64,7 @@ impl Disks {
         }
     }
 
-    fn fetch(
-        &self,
-    ) -> impl FnOnce(usize, usize) -> std::future::Ready<Result<Bytes, NodeError>> {
+    fn fetch(&self) -> impl FnOnce(usize, usize) -> std::future::Ready<Result<Bytes, NodeError>> {
         let (bytes, calls, asked) = (self.bytes.clone(), self.calls.clone(), self.asked.clone());
         move |from, len| {
             calls.fetch_add(1, Ordering::SeqCst);
@@ -119,9 +122,15 @@ async fn a_second_read_of_a_chunk_is_served_from_memory_with_the_same_bytes() {
     let v1 = data(4 << 20, 1);
     let c = placed(1, &v1);
     let disks = Disks::new(&v1);
-    assert_eq!(read(&cache, &c, &disks, 0, v1.len(), &client("k")).await, v1);
+    assert_eq!(
+        read(&cache, &c, &disks, 0, v1.len(), &client("k")).await,
+        v1
+    );
     assert_eq!(disks.calls(), 1);
-    assert_eq!(read(&cache, &c, &disks, 0, v1.len(), &client("k")).await, v1);
+    assert_eq!(
+        read(&cache, &c, &disks, 0, v1.len(), &client("k")).await,
+        v1
+    );
     assert_eq!(disks.calls(), 1, "the second read never reached the disks");
     let j = cache.json();
     assert_eq!(j["hits"], 64);
@@ -142,7 +151,10 @@ async fn an_overwrite_after_a_cached_read_returns_the_new_data() {
     let v2 = data(1 << 20, 2);
     let c2 = placed(2, &v2);
     let disks2 = Disks::new(&v2);
-    assert_eq!(read(&cache, &c2, &disks2, 0, v2.len(), &client("k")).await, v2);
+    assert_eq!(
+        read(&cache, &c2, &disks2, 0, v2.len(), &client("k")).await,
+        v2
+    );
     assert_eq!(disks2.calls(), 1);
     // the apply gives back every block filed under the name, the old version's and the new one's
     cache.on_applied(&RaftRequest::Put {
@@ -156,7 +168,10 @@ async fn an_overwrite_after_a_cached_read_returns_the_new_data() {
     assert!(!cache.contains(&key(&c1, 0)));
     assert!(!cache.contains(&key(&c2, 0)));
     assert_eq!(cache.bytes(), 0);
-    assert_eq!(read(&cache, &c2, &disks2, 0, v2.len(), &client("k")).await, v2);
+    assert_eq!(
+        read(&cache, &c2, &disks2, 0, v2.len(), &client("k")).await,
+        v2
+    );
     assert_eq!(disks2.calls(), 2);
 }
 
@@ -174,7 +189,10 @@ async fn the_same_chunk_id_with_other_bytes_is_another_entry() {
 async fn a_delete_a_completed_upload_a_purge_and_a_restore_give_their_names_blocks_back() {
     let cache = ObjectCache::new(64 << 20);
     let mut chunks = Vec::new();
-    for (i, name) in ["del", "mpu", "photos/a", "photos/b", "docs/c"].iter().enumerate() {
+    for (i, name) in ["del", "mpu", "photos/a", "photos/b", "docs/c"]
+        .iter()
+        .enumerate()
+    {
         let v = data(BLOCK, i as u8);
         let c = placed(i as u8 + 10, &v);
         read_all(&cache, &c, &v, &client(name)).await;
@@ -313,7 +331,10 @@ async fn the_cache_stays_within_its_budget_and_a_scan_does_not_push_out_blocks_t
         }
     }
     for (c, _) in &hot {
-        assert!(cache.contains(&key(c, 0)), "a hot block was pushed out by the scan");
+        assert!(
+            cache.contains(&key(c, 0)),
+            "a hot block was pushed out by the scan"
+        );
     }
     let j = cache.json();
     let gone = j["evictions"].as_u64().unwrap() + j["rejected"].as_u64().unwrap();
@@ -346,7 +367,10 @@ async fn a_scan_by_one_drive_does_not_evict_another_drives_hot_blocks() {
         }
     }
     for (c, _) in &a {
-        assert!(cache.contains(&key(c, 0)), "drive A lost a block to drive B's stream");
+        assert!(
+            cache.contains(&key(c, 0)),
+            "drive A lost a block to drive B's stream"
+        );
     }
     // drive B took what drive A left unused, no more
     let j = cache.json();
@@ -380,7 +404,10 @@ async fn under_a_budget_small_hot_blocks_survive_and_a_large_one_time_read_does_
     let s = placed(2, &small);
     read_all(&cache, &s, &small, &client("small")).await;
     read_all(&cache, &s, &small, &client("small")).await;
-    assert!(cache.contains(&key(&s, 0)), "a small object is worth a pack block");
+    assert!(
+        cache.contains(&key(&s, 0)),
+        "a small object is worth a pack block"
+    );
     // a large object read once through: 8 MiB in two whole chunks, four seeks per 4 MiB
     let big: Vec<(ChunkRef, Bytes)> = (0..2u32)
         .map(|i| {
@@ -438,7 +465,10 @@ async fn the_status_counts_per_drive_and_never_names_an_object() {
     read_all(&cache, &placed(2, &v), &v, &drive("drive-b", "another-key")).await;
     let j = cache.json();
     let text = j.to_string();
-    assert!(!text.contains(secret) && !text.contains("another-key"), "{text}");
+    assert!(
+        !text.contains(secret) && !text.contains("another-key"),
+        "{text}"
+    );
     let drives = j["drives"].as_array().unwrap();
     let a = drives.iter().find(|d| d["bucket"] == "drive-a").unwrap();
     assert_eq!(a["hits"], 1);
@@ -511,16 +541,25 @@ async fn a_background_read_takes_hits_but_admits_nothing() {
     let v = data(1 << 20, 5);
     let c = placed(5, &v);
     let disks = Disks::new(&v);
-    assert_eq!(read(&cache, &c, &disks, 0, v.len(), &Reader::Background).await, v);
+    assert_eq!(
+        read(&cache, &c, &disks, 0, v.len(), &Reader::Background).await,
+        v
+    );
     assert_eq!(cache.bytes(), 0);
     read(&cache, &c, &disks, 0, v.len(), &client("k")).await;
-    assert_eq!(read(&cache, &c, &disks, 0, v.len(), &Reader::Background).await, v);
+    assert_eq!(
+        read(&cache, &c, &disks, 0, v.len(), &Reader::Background).await,
+        v
+    );
     assert_eq!(disks.calls(), 2, "the background read hit");
     // with admission off a client's miss reads exactly its range and leaves nothing behind
     cache.clear();
     cache.set_admit(false);
     let other = Disks::new(&v);
-    assert_eq!(read(&cache, &c, &other, 10, 20, &client("k")).await, &v[10..30]);
+    assert_eq!(
+        read(&cache, &c, &other, 10, 20, &client("k")).await,
+        &v[10..30]
+    );
     assert_eq!(*other.asked.lock().unwrap(), vec![(10, 20)]);
     assert_eq!(cache.bytes(), 0);
 }

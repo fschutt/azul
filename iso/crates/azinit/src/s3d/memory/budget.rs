@@ -33,7 +33,8 @@ const EC_WORK_BYTES: u64 = 256 * MIB;
 /// A chunk's shards, parity included.
 const CHUNK_SHARDS_BYTES: u64 = (CHUNK_SIZE * SHARDS / DATA_SHARDS) as u64;
 /// One PUT at its peak: the body's 4 MiB buffer and each chunk in flight with its shards.
-const WRITE_PEAK: u64 = CHUNK_SIZE as u64 + CHUNKS_IN_FLIGHT as u64 * (CHUNK_SIZE as u64 + CHUNK_SHARDS_BYTES);
+const WRITE_PEAK: u64 =
+    CHUNK_SIZE as u64 + CHUNKS_IN_FLIGHT as u64 * (CHUNK_SIZE as u64 + CHUNK_SHARDS_BYTES);
 /// One GET at its peak: each chunk in flight with the shards a degraded decode reads, and the
 /// chunks waiting in the stream's channel.
 const READ_PEAK: u64 = CHUNKS_IN_FLIGHT as u64 * (2 * CHUNK_SIZE as u64 + CHUNK_SHARDS_BYTES);
@@ -164,7 +165,10 @@ impl Budget {
     pub fn compute(m: Machine, cfg: &MemoryToml) -> Budget {
         let mem = m.mem_total;
         let reserve = Reserve::of(m);
-        let reserve_total = cfg.reserve_bytes.unwrap_or_else(|| reserve.total()).min(mem);
+        let reserve_total = cfg
+            .reserve_bytes
+            .unwrap_or_else(|| reserve.total())
+            .min(mem);
         let free = mem - reserve_total;
         let connections = m.disks.max(1) as u64 * INDEX_CONNECTIONS_PER_DISK;
         let index_kib = match cfg.index_cache_mib {
@@ -174,13 +178,21 @@ impl Budget {
         };
         let index_cache_kib = u32::try_from(index_kib).unwrap_or(u32::MAX);
         let index_total = u64::from(index_cache_kib) * 1024 * connections;
-        let percent = u64::from(cfg.object_cache_percent.unwrap_or(OBJECT_PERCENT).min(OBJECT_PERCENT_MAX));
+        let percent = u64::from(
+            cfg.object_cache_percent
+                .unwrap_or(OBJECT_PERCENT)
+                .min(OBJECT_PERCENT_MAX),
+        );
         let object_cache = match cfg.object_cache_bytes {
             Some(b) => b,
             None => {
                 let share = free.saturating_sub(index_total) / 100 * percent;
                 let b = share.max(mem / SMALL_MACHINE_SHARE);
-                let b = if m.shared { b.min(SHARED_OBJECT_MAX) } else { b };
+                let b = if m.shared {
+                    b.min(SHARED_OBJECT_MAX)
+                } else {
+                    b
+                };
                 if b < OBJECT_MIN {
                     0
                 } else {
@@ -197,7 +209,9 @@ impl Budget {
             index_cache_kib,
             index_total,
             object_cache,
-            page_cache: free.saturating_sub(index_total).saturating_sub(object_cache),
+            page_cache: free
+                .saturating_sub(index_total)
+                .saturating_sub(object_cache),
             available_floor: cfg
                 .available_floor_bytes
                 .unwrap_or_else(|| (mem / 32).max(256 * MIB)),
@@ -256,7 +270,8 @@ mod tests {
     fn adds_up(b: &Budget) {
         assert_eq!(b.reserve_total + b.free, b.mem_total, "{b:?}");
         assert_eq!(
-            b.reserve_total, b.reserve.total(),
+            b.reserve_total,
+            b.reserve.total(),
             "no override: the computed reserve"
         );
     }
@@ -276,13 +291,20 @@ mod tests {
         assert!(b.reserve_total < 18 * GIB, "{}", b.reserve_total / MIB);
         // the free budget: 5 % to 36 index connections, half of the rest to the object cache
         assert_eq!(b.index_cache_kib as u64, b.free / 100 * 5 / 36 / 1024);
-        assert!((60 * 1024..80 * 1024).contains(&b.index_cache_kib), "{}", b.index_cache_kib);
+        assert!(
+            (60 * 1024..80 * 1024).contains(&b.index_cache_kib),
+            "{}",
+            b.index_cache_kib
+        );
         assert!(
             (21 * GIB..24 * GIB).contains(&b.object_cache),
             "{} MiB",
             b.object_cache / MIB
         );
-        assert!(b.page_cache >= b.object_cache - GIB, "the page cache keeps as much");
+        assert!(
+            b.page_cache >= b.object_cache - GIB,
+            "the page cache keeps as much"
+        );
         assert_eq!(b.index_total + b.object_cache + b.page_cache, b.free);
         assert_eq!(b.available_floor, 2 * GIB);
     }
@@ -301,7 +323,11 @@ mod tests {
             "{} MiB",
             b.object_cache / MIB
         );
-        assert!((150 * 1024..200 * 1024).contains(&b.index_cache_kib), "{}", b.index_cache_kib);
+        assert!(
+            (150 * 1024..200 * 1024).contains(&b.index_cache_kib),
+            "{}",
+            b.index_cache_kib
+        );
         assert_eq!(b.index_total + b.object_cache + b.page_cache, b.free);
     }
 
@@ -312,7 +338,11 @@ mod tests {
         assert_eq!(b.free, 0, "{:?}", b.reserve);
         assert_eq!(b.reserve_total, 4 * GIB);
         assert_eq!(b.index_cache_kib, 16 * 1024, "never below the old default");
-        assert_eq!(b.object_cache, 128 * MIB, "1/32 of the RAM, borrowed from the reserve");
+        assert_eq!(
+            b.object_cache,
+            128 * MIB,
+            "1/32 of the RAM, borrowed from the reserve"
+        );
         assert_eq!(b.page_cache, 0);
         assert_eq!(b.available_floor, 256 * MIB);
     }
@@ -383,7 +413,10 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(huge.reserve_total, m.mem_total, "a reserve beyond the RAM is the RAM");
+        assert_eq!(
+            huge.reserve_total, m.mem_total,
+            "a reserve beyond the RAM is the RAM"
+        );
     }
 
     #[test]

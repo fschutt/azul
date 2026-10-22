@@ -235,7 +235,8 @@ mod tests {
         let psi = "some avg10=12.34 avg60=3.00 avg300=1.00 total=123456\nfull avg10=5.00 avg60=1.00 avg300=0.50 total=6543\n";
         assert_eq!(parse_psi_some_avg10(psi), Some(12.34));
         assert_eq!(parse_psi_some_avg10("full avg10=5.00\n"), None);
-        let meminfo = "MemTotal:       65536000 kB\nMemFree:         1000 kB\nMemAvailable:   2048000 kB\n";
+        let meminfo =
+            "MemTotal:       65536000 kB\nMemFree:         1000 kB\nMemAvailable:   2048000 kB\n";
         assert_eq!(
             crate::s3d::s3::limits::parse_meminfo(meminfo, "MemAvailable"),
             Some(2048000 * 1024)
@@ -253,7 +254,11 @@ mod tests {
         assert_eq!(level(avail(4096), floor, Level::Normal), Level::Normal);
         assert_eq!(level(avail(500), floor, Level::Normal), Level::Tight);
         assert_eq!(level(avail(200), floor, Level::Normal), Level::Critical);
-        assert_eq!(level(avail(700), floor, Level::Tight), Level::Tight, "under three floors");
+        assert_eq!(
+            level(avail(700), floor, Level::Tight),
+            Level::Tight,
+            "under three floors"
+        );
         assert_eq!(level(avail(800), floor, Level::Tight), Level::Normal);
         let psi = |p: f64| Sample {
             available: Some(64 << 30),
@@ -291,7 +296,10 @@ mod tests {
         assert!(cache.bytes() <= budget / 2, "{}", cache.bytes());
         assert!(!cache.admitting());
         fill(&cache, 3).await;
-        assert!(cache.bytes() <= budget / 2, "nothing admitted under pressure");
+        assert!(
+            cache.bytes() <= budget / 2,
+            "nothing admitted under pressure"
+        );
         assert_eq!(guard.tick(&script, &cache), Level::Critical);
         assert!(cache.bytes() <= budget / 4, "{}", cache.bytes());
         let held = cache.bytes();

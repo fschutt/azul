@@ -534,7 +534,11 @@ impl ObjectCache {
         for ((b, block), hit) in (first..=last).zip(got).zip(was_hit) {
             let block = block.ok_or(NodeError::Integrity)?;
             let lo = if b == first { from - b * BLOCK } else { 0 };
-            let hi = if b == last { end - b * BLOCK } else { block.len() };
+            let hi = if b == last {
+                end - b * BLOCK
+            } else {
+                block.len()
+            };
             if lo > hi || hi > block.len() {
                 return Err(NodeError::Integrity);
             }
@@ -584,7 +588,14 @@ impl ObjectCache {
                 .collect();
             drives.sort_by_key(|(_, d, held)| std::cmp::Reverse((d.hits + d.misses, *held)));
             drives.truncate(DRIVES_SHOWN);
-            (g.bytes, g.map.len(), g.limit, g.admit, g.chunks.len(), drives)
+            (
+                g.bytes,
+                g.map.len(),
+                g.limit,
+                g.admit,
+                g.chunks.len(),
+                drives,
+            )
         };
         let s = &self.stats;
         let hits = s.hits.load(Ordering::Relaxed);
@@ -958,7 +969,10 @@ impl Inner {
             Some((existing, _)) => existing.clone(),
             None => name,
         };
-        self.names.entry(name.clone()).or_default().insert(key.chunk);
+        self.names
+            .entry(name.clone())
+            .or_default()
+            .insert(key.chunk);
         self.chunks.insert(
             key.chunk,
             ChunkInfo {

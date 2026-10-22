@@ -36,7 +36,10 @@ pub fn vm_settings(mem_total: u64) -> Vec<(&'static str, String)> {
     let dirty_background = (mem_total / 256).clamp(64 * MIB, 512 * MIB);
     let dirty = (mem_total / 32).clamp(512 * MIB, 4 * GIB);
     vec![
-        ("vm.min_free_kbytes", (min_free_bytes(mem_total) / 1024).to_string()),
+        (
+            "vm.min_free_kbytes",
+            (min_free_bytes(mem_total) / 1024).to_string(),
+        ),
         ("vm.watermark_scale_factor", "100".to_string()),
         ("vm.vfs_cache_pressure", "50".to_string()),
         ("vm.dirty_background_bytes", dirty_background.to_string()),

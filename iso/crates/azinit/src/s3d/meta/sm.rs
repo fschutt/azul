@@ -919,7 +919,10 @@ mod tests {
             sm.lock().object("b", "k", false).unwrap().is_none(),
             "the GET's meta lookup finds nothing: 404"
         );
-        assert!(!cache.contains(&block), "the deleted name's blocks are given back");
+        assert!(
+            !cache.contains(&block),
+            "the deleted name's blocks are given back"
+        );
         assert_eq!(cache.bytes(), 0);
     }
 
