@@ -2364,13 +2364,32 @@ mod tests {
 
     #[test]
     fn head_bucket_tells_the_stored_bytes_the_quota_counts() {
-        let h = s3::usage_headers(1_600, 100_000_000_000);
+        let h = s3::usage_headers(1_600, 100_000_000_000, None);
         let get = |n: &str| h.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone());
         assert_eq!(get("x-azlin-used-bytes").as_deref(), Some("1600"));
         assert_eq!(get("x-azlin-quota-bytes").as_deref(), Some("100000000000"));
-        let none = s3::usage_headers(0, -1);
+        assert_eq!(get(azlin_proto::usage::USAGE_PROOF_HEADER), None);
+        let none = s3::usage_headers(0, -1, None);
         let quota = none.iter().find(|(k, _)| *k == "x-azlin-quota-bytes");
         assert_eq!(quota.map(|(_, v)| v.as_str()), Some("0"), "no quota set");
+    }
+
+    /// HeadBucket's figure is what the quota holds (the node's `held`: the objects and the parts
+    /// of unfinished uploads), and the node signs it, so the token server can take it when the
+    /// drive moves to a smaller tier.
+    #[test]
+    fn head_bucket_signs_what_it_tells_the_bucket_holds() {
+        let seed = azlin_proto::keys::Seed::generate();
+        let (pubkey, _) = seed.public_keys();
+        let t = 1_791_255_600;
+        let proof = s3::usage_proof(7, "drive-a", 1_600, &seed, t);
+        let h = s3::usage_headers(1_600, 2_000, Some(proof));
+        let get = |n: &str| h.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone());
+        assert_eq!(get("x-azlin-used-bytes").as_deref(), Some("1600"));
+        let header = get(azlin_proto::usage::USAGE_PROOF_HEADER).expect("the signed statement");
+        let key_of = |id: i64| (id == 7).then(|| pubkey.clone());
+        let told = azlin_proto::usage::UsageProof::verify(&header, "drive-a", t, key_of).unwrap();
+        assert_eq!((told.held, told.at), (1_600, t));
     }
 
     #[test]

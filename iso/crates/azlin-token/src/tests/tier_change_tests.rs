@@ -40,6 +40,34 @@ fn answers(after: Row) -> Vec<(&'static str, Vec<Row>)> {
     a
 }
 
+/// The node of drive `d_x`'s block (`d-x` on block 1), with the identity `seed` signs with.
+fn node_of_block(seed: &azlin_proto::keys::Seed) -> (&'static str, Vec<Row>) {
+    let (sign_pubkey, box_pubkey) = seed.public_keys();
+    let node: Row = vec![
+        ("id", json!(3)),
+        ("block_id", json!(1)),
+        ("slot", json!(0)),
+        ("name", json!("n3")),
+        ("sign_pubkey", json!(sign_pubkey)),
+        ("box_pubkey", json!(box_pubkey)),
+        ("cluster_addr", json!("127.0.0.1:7000")),
+        ("public_url", json!("http://127.0.0.1:9000")),
+        ("created_at", json!(T - DAY)),
+    ];
+    ("from nodes where block_id", vec![node])
+}
+
+/// What the node of [`node_of_block`] says `d-x` holds at `at`, as HeadBucket sends it.
+fn usage_proof(seed: &azlin_proto::keys::Seed, held: i64, at: i64) -> J {
+    let proof = azlin_proto::usage::UsageProof {
+        node_id: 3,
+        bucket: "d-x".into(),
+        held: u64::try_from(held).unwrap(),
+        at,
+    };
+    json!(proof.header(seed))
+}
+
 fn redeem(body: &J) -> Request {
     call("POST", "/v1/drives/d_x/redeem", &body.to_string())
 }
@@ -98,7 +126,6 @@ fn a_smaller_tier_waits_for_the_period_end_with_the_token_unspent() {
     let (svc, _, _, committed) = scripted_failing(answers(Vec::new()), vec![]);
     let mut body = token("50GB");
     body["change_tier"] = json!(true);
-    body["stored_bytes"] = json!(10 * GB);
     let r = ready(svc.handle(redeem(&body), T));
     assert_eq!(r.status, 409, "{}", body_of(&r));
     let refusal: RedeemRefusal = serde_json::from_value(body_of(&r)).expect("the contract's refusal");
@@ -111,16 +138,37 @@ fn a_smaller_tier_waits_for_the_period_end_with_the_token_unspent() {
     assert!(!spent(&committed));
 }
 
+/// The stored bytes are the node's count, signed by the node and fresh: the app's own figure
+/// (a `stored_bytes` it sends) decides nothing, so a drive cannot move to a tier its data does
+/// not fit by under-reporting it.
 #[test]
 fn a_smaller_tier_the_stored_bytes_do_not_fit_is_refused_with_the_token_unspent() {
     let near_end = T + 26 * DAY;
-    let (svc, _, _, committed) = scripted_failing(answers(Vec::new()), vec![]);
+    let seed = azlin_proto::keys::Seed::generate();
+    let mut script = answers(Vec::new());
+    script.push(node_of_block(&seed));
+    let (svc, _, _, committed) = scripted_failing(script, vec![]);
     let mut body = token("50GB");
     body["change_tier"] = json!(true);
     let r = ready(svc.handle(redeem(&body), near_end));
     assert_eq!(r.status, 400, "the stored bytes are named: {}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "stored_bytes_required");
-    body["stored_bytes"] = json!(80 * GB);
+    // the app's word alone is not the node's count
+    body["stored_bytes"] = json!(10 * GB);
+    let r = ready(svc.handle(redeem(&body), near_end));
+    assert_eq!(r.status, 400, "the app's figure is no proof: {}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "stored_bytes_required");
+    // a statement of another node, or one too old, neither
+    let other = azlin_proto::keys::Seed::generate();
+    body["usage_proof"] = usage_proof(&other, 10 * GB, near_end);
+    let r = ready(svc.handle(redeem(&body), near_end));
+    assert_eq!(body_of(&r)["error"], "stored_bytes_required", "{}", body_of(&r));
+    body["usage_proof"] = usage_proof(&seed, 10 * GB, near_end - 2 * 3_600);
+    let r = ready(svc.handle(redeem(&body), near_end));
+    assert_eq!(body_of(&r)["error"], "stored_bytes_required", "{}", body_of(&r));
+    assert!(!spent(&committed));
+    // the node counts 80 GB, whatever the app says
+    body["usage_proof"] = usage_proof(&seed, 80 * GB, near_end - 60);
     let r = ready(svc.handle(redeem(&body), near_end));
     assert_eq!(r.status, 409, "{}", body_of(&r));
     let refusal: RedeemRefusal = serde_json::from_value(body_of(&r)).expect("the contract's refusal");
@@ -143,10 +191,13 @@ fn a_smaller_tier_that_fits_is_taken_at_the_period_end() {
         ("tier", json!("50GB")),
         ("quota_bytes", json!(50 * GB)),
     ];
-    let (svc, _, sent, committed) = scripted_failing(answers(after), vec![]);
+    let seed = azlin_proto::keys::Seed::generate();
+    let mut script = answers(after);
+    script.push(node_of_block(&seed));
+    let (svc, _, sent, committed) = scripted_failing(script, vec![]);
     let mut body = token("50GB");
     body["change_tier"] = json!(true);
-    body["stored_bytes"] = json!(10 * GB);
+    body["usage_proof"] = usage_proof(&seed, 10 * GB, near_end - 60);
     let r = ready(svc.handle(redeem(&body), near_end));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(body_of(&r)["tier"], "50GB");
