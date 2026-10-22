@@ -1158,3 +1158,61 @@ pub fn return_page(which: &str) -> Response {
     r.headers.push(("cache-control".into(), "no-store".into()));
     r
 }
+
+/// The pay site's Stripe card fields page for the app's popover (`/fields/stripe/v1`): static,
+/// Stripe.js and its own script only, its inputs in the fragment.
+const STRIPE_FIELDS_HTML: &str = include_str!("../../pages/fields-stripe-v1.html");
+const STRIPE_FIELDS_JS: &str = include_str!("../../pages/fields-stripe-v1.js");
+/// The sources Stripe's security guide names for Stripe.js and its frames, and nothing else.
+const STRIPE_FIELDS_CSP: &str = "default-src 'none'; \
+    script-src 'self' https://js.stripe.com https://*.js.stripe.com; \
+    frame-src https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; \
+    connect-src https://api.stripe.com; img-src https://*.stripe.com; style-src 'unsafe-inline'; \
+    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+fn static_page(body: &str, content_type: &str) -> Response {
+    let mut r = Response::text(200, body, content_type);
+    r.headers.push(("cache-control".into(), "no-store".into()));
+    r.headers.push(("x-content-type-options".into(), "nosniff".into()));
+    r
+}
+
+/// `GET /fields/stripe/v1`.
+pub fn stripe_fields_page() -> Response {
+    let mut r = static_page(STRIPE_FIELDS_HTML, "text/html; charset=utf-8");
+    r.headers.push(("content-security-policy".into(), STRIPE_FIELDS_CSP.into()));
+    r.headers.push(("referrer-policy".into(), "no-referrer".into()));
+    r
+}
+
+/// `GET /fields/stripe/v1.js`.
+pub fn stripe_fields_script() -> Response {
+    static_page(STRIPE_FIELDS_JS, "text/javascript; charset=utf-8")
+}
+
+/// `GET /_bridge/{message}`: a fields page's message to the app. The app cancels these before
+/// they load; a browser showing the page gets nothing and the page stays.
+pub fn bridge_answer() -> Response {
+    Response { status: 204, headers: vec![("cache-control".into(), "no-store".into())], body: Vec::new() }
+}
+
+/// The pay site's page at `path` (a GET): the fields page and its script, the bridge's answer
+/// and the return pages. Static, so the Worker answers them before anything else is set up.
+pub fn pay_page(path: &str) -> Option<Response> {
+    match path {
+        "/fields/stripe/v1" => return Some(stripe_fields_page()),
+        "/fields/stripe/v1.js" => return Some(stripe_fields_script()),
+        _ => {}
+    }
+    if path.strip_prefix("/_bridge/").is_some_and(|m| !m.is_empty() && !m.contains('/')) {
+        return Some(bridge_answer());
+    }
+    let page = return_page(path.strip_prefix("/return/")?);
+    (page.status == 200).then_some(page)
+}
+
+/// Whether the pay site's origin answers `path`: its pages only, never the token API (a page
+/// there could otherwise reach the API from the origin the popover trusts).
+pub fn pay_site_serves(path: &str) -> bool {
+    pay_page(path).is_some()
+}

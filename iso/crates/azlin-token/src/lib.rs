@@ -1039,6 +1039,10 @@ impl<H: HttpPost> Service<H> {
             }
             ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(self.config().dev, id)),
             ("GET", ["return", page]) => Ok(providers::routes::return_page(page)),
+            // the pay site's pages (pay.azlin.io, this server's second origin)
+            ("GET", ["fields", "stripe", "v1"]) => Ok(providers::routes::stripe_fields_page()),
+            ("GET", ["fields", "stripe", "v1.js"]) => Ok(providers::routes::stripe_fields_script()),
+            ("GET", ["_bridge", _]) => Ok(providers::routes::bridge_answer()),
             // the dev provider's route, then one per provider adapter
             ("POST", ["v1", "webhook", "provider"]) => payments::webhook(self, &req, now).await,
             ("POST", ["v1", "webhook", provider]) => {
