@@ -526,7 +526,7 @@ mod tests {
         let bytes = manifest("v1.2.0", Channel::Release).to_bytes();
         let sig = sign_image(&k, &bytes);
         assert!(sig.starts_with("azlin-image-v1 "));
-        assert_eq!(verify_image(std::slice::from_ref(&pk), &bytes, &sig), Ok(key_id(&pk)));
+        assert_eq!(verify_image(std::slice::from_ref(&pk), &bytes, &sig).ok(), Some(key_id(&pk)));
         let mut other = bytes.clone();
         other[10] ^= 1;
         assert!(verify_image(std::slice::from_ref(&pk), &other, &sig).is_err());

@@ -167,12 +167,16 @@ pub fn decode(text: &str) -> Result<(String, Share, u8, u8), String> {
 mod tests {
     use super::*;
 
+    /// A deterministic stand-in for the system's randomness: SHA-256 of a running counter. (A
+    /// byte-wide linear congruence repeats after 32 bytes, so two 32-byte splits drew the same
+    /// coefficients.)
     fn counter_random(seed: u8) -> impl FnMut(&mut [u8]) {
-        let mut n = seed;
+        let mut n: u64 = u64::from(seed) << 32;
         move |buf: &mut [u8]| {
-            for b in buf.iter_mut() {
-                n = n.wrapping_mul(31).wrapping_add(7);
-                *b = n;
+            for chunk in buf.chunks_mut(32) {
+                n += 1;
+                let block = crate::sha256(&n.to_le_bytes());
+                chunk.copy_from_slice(&block[..chunk.len()]);
             }
         }
     }
