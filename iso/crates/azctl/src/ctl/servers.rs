@@ -587,7 +587,8 @@ pub async fn status(
             disks: disks_json(&d, server),
         });
     };
-    let check = check_rows(&d, server, &inv);
+    let devices = profile_devices(ctl, server).await?;
+    let check = check_rows(&d, server, &inv, devices.as_deref());
     Ok(ServerDoc {
         server,
         name,
@@ -602,7 +603,7 @@ pub async fn status(
 }
 
 /// The check against the map as it will be once the server's admitted disks are in.
-fn check_rows(d: &Draft, server: ServerId, inv: &Inventory) -> Vec<hwcheck::Row> {
+fn check_rows(d: &Draft, server: ServerId, inv: &Inventory, profile_devices: Option<&str>) -> Vec<hwcheck::Row> {
     let mut prospective = d.clone();
     // a server the draft does not hold yet only lacks its prospective disks: the check still
     // runs, and its rule row says the server has no disks in the map
@@ -624,8 +625,23 @@ fn check_rows(d: &Draft, server: ServerId, inv: &Inventory) -> Vec<hwcheck::Row>
         server: Some(server),
         fill_permille: None,
         current_release: None,
+        profile_devices,
     };
     hwcheck::check(inv, &cx)
+}
+
+/// The device lines of the server's hardware profile (`hw_profiles.devices` of the profile its
+/// node row names); None when it names none.
+async fn profile_devices(ctl: &Ctl, server: ServerId) -> anyhow::Result<Option<String>> {
+    Ok(ctl
+        .rows(
+            "select h.devices from nodes n join hw_profiles h on h.slug = n.profile where n.id = ?",
+            args![i64::from(server)],
+        )
+        .await
+        .unwrap_or_default()
+        .first()
+        .and_then(|r| r.get("devices").cloned()))
 }
 
 /// `server confirm <id>`.
@@ -640,7 +656,14 @@ pub async fn confirm(
     let Some((inv, serials, at)) = report(ctl, env, server).await? else {
         return Err(out::err(out::NOT_FOUND, format!("server {server} has not reported its hardware yet (boot it with the instructions of `server add`)")));
     };
-    let check = check_rows(&d, server, &inv);
+    let devices = profile_devices(ctl, server).await?;
+    let check = check_rows(&d, server, &inv, devices.as_deref());
+    if let Some(r) = hwcheck::blocks_confirm(&check) {
+        return Err(out::err(
+            out::REFUSED,
+            format!("server {server}: {} ({}): no disks are taken while it is red", r.title, r.fix),
+        ));
+    }
     let confirmed = map::confirm_server(&mut d, server, &inv, &serials)?;
     if !dry_run {
         let key = inventory_key_announced(ctl, env).await?;

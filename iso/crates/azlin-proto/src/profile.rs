@@ -605,6 +605,35 @@ pub fn missing_drivers(functions: &[PciFunction], built_in: &[String]) -> Vec<St
     v
 }
 
+/// The device line of one PCI function as sysfs gives it (`vendor`, `device`, `subsystem_vendor`,
+/// `subsystem_device` as `0x8086`, `class` as `0x010400`, the bound driver's name): the form of
+/// [`device_line`], for the functions a profile lists (storage 01, network 02, IPMI 0c07); None
+/// for any other.
+pub fn sysfs_device_line(
+    vendor: &str,
+    device: &str,
+    sub_vendor: &str,
+    sub_device: &str,
+    class: &str,
+    driver: Option<&str>,
+) -> Option<String> {
+    let hex4 = |s: &str| {
+        let h = s.trim().trim_start_matches("0x").to_ascii_lowercase();
+        (h.len() == 4 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
+    };
+    let c = class.trim().trim_start_matches("0x").to_ascii_lowercase();
+    let class4 = c.get(..4)?.to_string();
+    if !(class4.starts_with("01") || class4.starts_with("02") || class4 == "0c07") {
+        return None;
+    }
+    let pci = format!("{}:{}", hex4(vendor)?, hex4(device)?);
+    let subsys = match (hex4(sub_vendor), hex4(sub_device)) {
+        (Some(v), Some(d)) => format!("{v}:{d}"),
+        _ => "-".into(),
+    };
+    Some(format!("{pci} {subsys} {class4} {}", driver.unwrap_or("-")))
+}
+
 /// The storage and network controllers no driver is bound to: an error event at boot and a red
 /// row of the configuration check.
 pub fn unbound(functions: &[PciFunction]) -> Vec<&PciFunction> {
@@ -812,6 +841,19 @@ mpt3sas = ["SCSI_LOWLEVEL", "SCSI_MPT3SAS"]
         let table = DriverTable::parse(DRIVERS).unwrap();
         let config = "CONFIG_NET_VENDOR_BROADCOM=y\nCONFIG_TIGON3=y\nCONFIG_SCSI_LOWLEVEL=y\n# CONFIG_SCSI_MPT3SAS is not set\n";
         assert_eq!(table.built_in(config), ["tg3"]);
+    }
+
+    #[test]
+    fn a_sysfs_function_reads_as_a_profile_device_line() {
+        assert_eq!(
+            sysfs_device_line("0x1000", "0x0097", "0x1028", "0x1f45", "0x010700\n", Some("mpt3sas")).as_deref(),
+            Some("1000:0097 1028:1f45 0107 mpt3sas")
+        );
+        assert_eq!(
+            sysfs_device_line("0x14e4", "0x165f", "", "", "0x020000", None).as_deref(),
+            Some("14e4:165f - 0200 -")
+        );
+        assert_eq!(sysfs_device_line("0x102b", "0x0536", "0x1028", "0x0716", "0x030000", Some("mgag200")), None);
     }
 
     #[test]

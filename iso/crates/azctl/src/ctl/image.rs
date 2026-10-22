@@ -180,7 +180,10 @@ async fn control_checks(ctl: &Ctl, m: &ImageManifest) -> Vec<Check> {
                 (_, _, Some(n)) if ordered && azlin_proto::release::is_downgrade(&m.version, n) => {
                     Err(format!("{} is below {n}, the newest of the line", m.version))
                 }
-                _ => Ok(newest.map(|n| format!("after {n}")).unwrap_or_else(|| "the first of its line".into())),
+                _ => Ok(newest
+                    .clone()
+                    .map(|n| format!("after {n}"))
+                    .unwrap_or_else(|| "the first of its line".into())),
             }
         }
     }));

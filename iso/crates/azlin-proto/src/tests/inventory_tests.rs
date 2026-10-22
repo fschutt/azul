@@ -80,7 +80,47 @@ fn t640(seed: &Seed) -> Inventory {
         cpus: 16,
         clock_synced: Some(true),
         firewall: Some(true),
+        arch: Some("x86".into()),
+        cpu_level: Some("v4".into()),
+        devices: vec![
+            "1000:0097 1028:1f45 0107 mpt3sas".into(),
+            "14e4:165f 1028:0716 0200 tg3".into(),
+        ],
     }
+}
+
+/// The node reports every storage controller and NIC with the driver bound to it: one without a
+/// driver, or devices other than the server's profile's, is red, and holds the disks back.
+#[test]
+fn an_unbound_storage_controller_is_a_red_check_row() {
+    let seed = Seed([4; 32]);
+    let mut inv = t640(&seed);
+    let level = |rows: &[hwcheck::Row], id: &str| rows.iter().find(|r| r.id == id).map(|r| r.level);
+    let rows = hwcheck::check(&inv, &Context::default());
+    assert_eq!(level(&rows, "pci"), Some(Level::Green));
+    assert!(hwcheck::blocks_confirm(&rows).is_none());
+    inv.devices[0] = "1000:0097 1028:1f45 0107 -".into();
+    let rows = hwcheck::check(&inv, &Context::default());
+    assert_eq!(level(&rows, "pci"), Some(Level::Red));
+    assert!(hwcheck::blocks_confirm(&rows).is_some());
+    inv.devices.clear();
+    assert_eq!(level(&hwcheck::check(&inv, &Context::default()), "pci"), None, "nothing reported, nothing judged");
+}
+
+#[test]
+fn a_server_whose_devices_differ_from_its_profile_is_not_confirmed() {
+    let seed = Seed([4; 32]);
+    let inv = t640(&seed);
+    let level = |rows: &[hwcheck::Row], id: &str| rows.iter().find(|r| r.id == id).map(|r| r.level);
+    let same = "1000:0097 1028:1f45 0107 mpt3sas\n14e4:165f 1028:0716 0200 tg3\n";
+    let rows = hwcheck::check(&inv, &Context { profile_devices: Some(same), ..Context::default() });
+    assert_eq!(level(&rows, "profile"), Some(Level::Green));
+    let other = "1000:005d 1028:1f49 0104 megaraid_sas\n14e4:165f 1028:0716 0200 tg3\n";
+    let rows = hwcheck::check(&inv, &Context { profile_devices: Some(other), ..Context::default() });
+    let r = rows.iter().find(|r| r.id == "profile").unwrap();
+    assert_eq!(r.level, Level::Red);
+    assert!(r.title.contains("megaraid_sas") && r.title.contains("mpt3sas"), "{}", r.title);
+    assert!(hwcheck::blocks_confirm(&rows).is_some());
 }
 
 #[test]

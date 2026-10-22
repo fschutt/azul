@@ -29,7 +29,7 @@ pub enum Level {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     /// Stable name (`ssd`, `hba`, `disks`, `link`, `ram`, `clock`, `firewall`, `rule`,
-    /// `headroom`, `release`): what the GUI and scripts key on.
+    /// `headroom`, `release`, `pci`, `profile`): what the GUI and scripts key on.
     pub id: String,
     pub level: Level,
     /// One line: what was found.
@@ -65,6 +65,9 @@ pub struct Context<'a> {
     pub fill_permille: Option<u32>,
     /// The release the fleet should run.
     pub current_release: Option<&'a str>,
+    /// The canonical device lines of the server's hardware profile (`hw_profiles.devices`):
+    /// the server must report the same, or it is not the machine the profile describes.
+    pub profile_devices: Option<&'a str>,
 }
 
 /// RAM the design wants: 8 GB for the system plus 2 GB per data disk at least (red below), 4 GB
@@ -79,6 +82,7 @@ const GB: u64 = 1_000_000_000;
 
 pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
     let mut out = Vec::new();
+    devices_rows(inv, cx, &mut out);
     let data: Vec<_> = inv.data_disks().collect();
 
     // the SSD for the indexes and the Raft log
@@ -360,6 +364,72 @@ pub fn check(inv: &Inventory, cx: &Context<'_>) -> Vec<Row> {
 }
 
 /// The worst level of a check.
+/// The node's PCI functions: every storage and network controller has a driver bound, and the
+/// device lines are those of the server's profile. A node that reports none (process mode, or a
+/// release from before) gets no rows.
+fn devices_rows(inv: &Inventory, cx: &Context<'_>, out: &mut Vec<Row>) {
+    if inv.devices.is_empty() {
+        return;
+    }
+    let unbound: Vec<&str> = inv
+        .devices
+        .iter()
+        .filter(|l| l.ends_with(" -") && !l.split(' ').nth(2).is_some_and(|c| c == "0c07"))
+        .map(String::as_str)
+        .collect();
+    if unbound.is_empty() {
+        out.push(row(
+            "pci",
+            Level::Green,
+            format!("{} storage and network controller(s), each with its driver", inv.devices.len()),
+            "The kernel drives every disk controller and NIC of the machine.",
+            "",
+        ));
+    } else {
+        out.push(row(
+            "pci",
+            Level::Red,
+            format!("no driver bound to: {}", unbound.join("; ")),
+            "A disk controller or NIC the kernel does not drive: its disks or its link are missing.",
+            "Add the driver to the profile and to drivers.toml, build and roll out the image.",
+        ));
+    }
+    if let Some(want) = cx.profile_devices {
+        let mut have: Vec<&str> = inv.devices.iter().map(String::as_str).collect();
+        have.sort();
+        let want: Vec<&str> = want.lines().filter(|l| !l.trim().is_empty()).collect();
+        let missing: Vec<&str> = want.iter().filter(|w| !have.contains(w)).copied().collect();
+        let extra: Vec<&str> = have.iter().filter(|h| !want.contains(h)).copied().collect();
+        if missing.is_empty() && extra.is_empty() {
+            out.push(row(
+                "profile",
+                Level::Green,
+                "the devices are the profile's".to_string(),
+                "The image built for this profile drives this machine.",
+                "",
+            ));
+        } else {
+            out.push(row(
+                "profile",
+                Level::Red,
+                format!(
+                    "not the profile's devices: missing {}; not in the profile {}",
+                    if missing.is_empty() { "-".to_string() } else { missing.join("; ") },
+                    if extra.is_empty() { "-".to_string() } else { extra.join("; ") }
+                ),
+                "The machine is not the one its profile describes: the image may not drive it.",
+                "Capture it (iso/kernel/probes/capture.sh) and give it a new profile, or fix the server's profile.",
+            ));
+        }
+    }
+}
+
+/// Whether the configuration check holds a server's disks back: a red row about its hardware
+/// identity (an unbound controller, devices other than its profile's).
+pub fn blocks_confirm(rows: &[Row]) -> Option<&Row> {
+    rows.iter().find(|r| r.level == Level::Red && (r.id == "pci" || r.id == "profile"))
+}
+
 pub fn worst(rows: &[Row]) -> Level {
     rows.iter().map(|r| r.level).max().unwrap_or(Level::Green)
 }

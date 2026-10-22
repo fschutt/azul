@@ -71,6 +71,9 @@ fn inventory(seed: &Seed, models: &[&str]) -> (Inventory, BTreeMap<String, Strin
         cpus: 8,
         clock_synced: Some(true),
         firewall: Some(true),
+        arch: None,
+        cpu_level: None,
+        devices: Vec::new(),
     };
     (inv, serials)
 }

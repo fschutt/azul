@@ -159,6 +159,17 @@ pub struct Inventory {
     /// The node's own firewall is on and applied; `None` when it is not configured.
     #[serde(default)]
     pub firewall: Option<bool>,
+    /// The arch the node runs (`x86`, `arm64`); `None` from a node before hardware profiles.
+    #[serde(default)]
+    pub arch: Option<String>,
+    /// Its CPU level from `/proc/cpuinfo` (`v4`): the highest an image for it may require.
+    #[serde(default)]
+    pub cpu_level: Option<String>,
+    /// Its storage, network and IPMI functions as a profile's device lines (`pci subsys class
+    /// driver`, `-` for an unbound driver), sorted: what the check compares with the server's
+    /// profile. Empty in process mode.
+    #[serde(default)]
+    pub devices: Vec<String>,
 }
 
 impl Inventory {

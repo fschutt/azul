@@ -16,7 +16,6 @@ use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action, Progress};
 use super::providers::{self, Api};
-use super::secrets;
 
 pub struct ProvisionOpts {
     /// A Robot server number, or with `cloud` the name of the Cloud server to create.
