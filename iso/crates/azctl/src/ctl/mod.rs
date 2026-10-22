@@ -2269,6 +2269,10 @@ pub enum ServerCmd {
         vat: String,
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
+        /// Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the
+        /// secrets repo's <env>/offsite.url, .user and .password are required.
+        #[arg(long)]
+        no_offsite: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -2453,6 +2457,10 @@ pub enum NodeCmd {
         /// Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`).
         #[arg(long)]
         plain_http: bool,
+        /// Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the
+        /// secrets repo's <env>/offsite.url, .user and .password are required.
+        #[arg(long)]
+        no_offsite: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -3436,6 +3444,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     no_boot_disk_data,
                     image_sha256,
                     plain_http,
+                    no_offsite,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -3463,6 +3472,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             no_boot_disk_data,
                             image_sha256,
                             plain_http,
+                            no_offsite,
                             dry_run,
                             yes,
                             replacing: None,
@@ -6080,6 +6090,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     life_months,
                     vat,
                     cluster,
+                    no_offsite,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -6129,6 +6140,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         block,
                         slot,
                         boot,
+                        no_offsite,
                     };
                     let a = servers::add(&cfg, &ctl, &e, spec, yes, dry_run).await?;
                     out::emit(&a, |a| {

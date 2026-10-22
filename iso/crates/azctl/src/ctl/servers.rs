@@ -113,6 +113,9 @@ pub struct AddSpec {
     pub boot: String,
     /// Where node.toml and boot.txt go.
     pub out_dir: PathBuf,
+    /// `--no-offsite`: node.toml gets no `[offsite]`; without it the secrets repo's target is
+    /// required ([`super::offsite::for_new_node`]).
+    pub no_offsite: bool,
 }
 
 /// Where the operator finds the ISO to boot from, as boot.txt names it: the release the fleet
@@ -208,6 +211,20 @@ pub async fn add(
     );
     a.steps = add_steps(&spec, env);
     a.details = json!({ "spec": spec });
+    // N-22: the node's only backup at the one-server stage, from the secrets repo or refused
+    let offsite = super::offsite::for_new_node(
+        super::offsite::repo_target(cfg, env),
+        spec.no_offsite,
+    );
+    match &offsite {
+        Ok(t) => match &t.url {
+            Some(u) => a.steps.insert(2, format!("node.toml [offsite]: the off-site copy to {u}")),
+            None => a.warnings.push(
+                "--no-offsite: this node keeps no off-site copy and pages offsite-missing while it leads its metadata group".into(),
+            ),
+        },
+        Err(e) => a.warnings.push(format!("{e}: the run refuses")),
+    }
     if spec.info.link_gbit != 0 && spec.info.link_gbit < 10 {
         a.warnings.push(format!(
             "the contract says {} Gbit/s; the design requires 10 Gbit/s",
@@ -217,6 +234,7 @@ pub async fn add(
     if dry_run {
         return Ok(a);
     }
+    let offsite = offsite.map_err(|e| out::err(out::REFUSED, e))?;
     if !super::config::confirm(&format!("register server {}?", spec.name), yes)? {
         return Err(out::err(out::REFUSED, "cancelled"));
     }
@@ -279,6 +297,7 @@ pub async fn add(
     progress.next(format!("azctl server add --name {} ... again is refused; finish by hand: node.toml, secrets, draft", spec.name));
     toml.map.keys = vec![map_key.anchor()];
     toml.map.cluster = spec.cluster.clone();
+    toml.offsite = offsite;
     std::fs::create_dir_all(&spec.out_dir)?;
     let toml_path = spec.out_dir.join("node.toml");
     write_private(&toml_path, toml.to_toml().as_bytes())?;

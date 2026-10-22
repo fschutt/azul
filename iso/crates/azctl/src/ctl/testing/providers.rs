@@ -191,6 +191,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     no_boot_disk_data: false,
                     image_sha256: None,
                     plain_http: true,
+                    no_offsite: false,
                     dry_run: true,
                     yes: false,
                     replacing: None,

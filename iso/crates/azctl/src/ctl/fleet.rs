@@ -43,6 +43,9 @@ pub struct ProvisionOpts {
     pub image_sha256: Option<String>,
     /// `--plain-http`: plain HTTP on 9000 until the block's certificate is loaded (D13 fallback).
     pub plain_http: bool,
+    /// `--no-offsite`: node.toml gets no `[offsite]`; without it the secrets repo's target is
+    /// required ([`super::offsite::for_new_node`]).
+    pub no_offsite: bool,
     pub dry_run: bool,
     pub yes: bool,
     /// `node replace`: the node whose slot this one takes (its slot counts as free in the plan).
@@ -809,6 +812,19 @@ pub fn finish_provision_command(
     c
 }
 
+/// Whether node `name`'s node.toml (azctl's copy) has no off-site target: `node replace` gives
+/// the newcomer the same. Unknown (no copy here) counts as having one, so the replace needs the
+/// secrets repo's target or refuses.
+pub fn keeps_no_offsite(name: &str) -> bool {
+    let path = super::config::config_dir()
+        .join("nodes")
+        .join(format!("{name}.toml"));
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| azlin_proto::node_toml::NodeToml::parse(&t).ok())
+        .is_some_and(|t| t.offsite.url.is_none())
+}
+
 /// The old node's rows, removed together (`node replace`): its sealed block key first.
 pub fn remove_node_stmts(node_id: i64) -> Vec<Stmt> {
     vec![
@@ -1086,8 +1102,25 @@ async fn provision_steps(
         "tls": {"port": ports.s3, "plain_port": tls.plain_port, "certificate": cert},
         "slot_taken_by": slot_taken_by,
     });
+    // N-22: the node's only backup at the one-server stage, from the secrets repo or refused
+    let offsite = super::offsite::for_new_node(
+        super::offsite::repo_target(cfg, env),
+        o.no_offsite,
+    );
+    match &offsite {
+        Ok(t) => match &t.url {
+            Some(u) => a.steps.push(format!("node.toml [offsite]: the off-site copy to {u}")),
+            None => a.warnings.push(
+                "--no-offsite: this node keeps no off-site copy and pages offsite-missing while it leads its metadata group".into(),
+            ),
+        },
+        Err(e) => a.warnings.push(format!("{e}: the run refuses")),
+    }
     // what makes the run refuse, known before anything changes (`node replace` reads it)
     let mut refuses: Vec<String> = Vec::new();
+    if let Err(e) = &offsite {
+        refuses.push(e.clone());
+    }
     if let Some(n) = &slot_taken_by {
         refuses.push(format!("slot {} of {} is taken by {n}", o.slot, block.name));
     }
@@ -1132,6 +1165,7 @@ async fn provision_steps(
             format!("a node named {name} exists already"),
         ));
     }
+    let offsite = offsite.map_err(|e| out::err(out::REFUSED, e))?;
     let boot = boot?;
     check_disks(&boot, &disks)?;
     tls_check.map_err(|e| out::err(out::REFUSED, e))?;
@@ -1224,6 +1258,7 @@ async fn provision_steps(
     )
     .map_err(|e| anyhow::anyhow!(e))?;
     toml.ntp = env_cfg.ntp;
+    toml.offsite = offsite;
     // the building the server stands in, from the provider (the failure domain of `block
     // placement`); a provider that does not answer leaves it for `node sync-datacenters`
     let robot = providers::robot_servers(api).await.unwrap_or_default();
@@ -1411,6 +1446,8 @@ pub async fn replace(
         image_sha256: None,
         // a block without a certificate runs on the plain port: so does the newcomer
         plain_http: !cert,
+        // the newcomer keeps the old node's choice: no copy only when the old one had none
+        no_offsite: keeps_no_offsite(old),
         dry_run,
         yes: true,
         replacing: Some(old.to_string()),

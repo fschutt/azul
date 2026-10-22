@@ -35,6 +35,47 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
     })
 }
 
+/// The environment's off-site target as the secrets repo names it (`<env>/offsite.url`, `.user`,
+/// `.password`, `.roots`): what a new node's node.toml gets. None when the repo names no URL.
+/// Unlike [`target`] the operator's environment variables do not count: node.toml outlives the
+/// shell it was made in.
+pub fn repo_target(cfg: &CtlConfig, env: &str) -> Option<OffsiteToml> {
+    let from_repo = |k: &str| {
+        secrets::get(cfg, &format!("{env}/offsite.{k}"))
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    };
+    Some(OffsiteToml {
+        url: Some(from_repo("url")?),
+        user: from_repo("user"),
+        password: from_repo("password"),
+        roots: from_repo("roots").map(|pem| vec![pem]).unwrap_or_default(),
+    })
+}
+
+/// The `[offsite]` a new node gets (`node provision`, `server add`): `found` (the repo's target),
+/// or none when the operator passed `--no-offsite`. Without either the command refuses: at the
+/// one-server stage the copy is the only backup, so a node must not start without it by
+/// accident. A target without its WebDAV login is refused too, since its copier would fail every
+/// round.
+pub fn for_new_node(found: Option<OffsiteToml>, no_offsite: bool) -> Result<OffsiteToml, String> {
+    if no_offsite {
+        return Ok(OffsiteToml::default());
+    }
+    let t = found.ok_or(
+        "no off-site target for the new node: set <env>/offsite.url, offsite.user and offsite.password in the secrets repo (`azctl secrets set`), or pass --no-offsite for a node that keeps no off-site copy",
+    )?;
+    for (k, v) in [("user", &t.user), ("password", &t.password)] {
+        if v.as_deref().map_or(true, |s| s.trim().is_empty()) {
+            return Err(format!(
+                "the off-site target {} has no offsite.{k} in the secrets repo",
+                t.url.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    Ok(t)
+}
+
 /// `offsite status --node N`: the copier's state on that node.
 pub async fn status(ops: &Ops, node: &str) -> anyhow::Result<Value> {
     let n = ops.ctl.node_by_name(node).await?;
