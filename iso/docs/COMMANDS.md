@@ -1,6 +1,6 @@
 # azctl command reference
 
-Generated from `azctl --help`, one section per subcommand (last from the build of 2026-10-17). The sections of the payment code merged the same day (`test purchase`, `payments unsettled` / `settle`, `prices rates`, the `--currencies` flags) were written from the code before it was ever built: regenerate them from `--help` once it compiles. Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
+Generated from `azctl --help`, one section per subcommand (last from the build of 2026-10-17; the profile, image and release key sections and the `--profile` options were written by hand on 2026-10-22 before a build: regenerate them from `--help`). The sections of the payment code merged the same day (`test purchase`, `payments unsettled` / `settle`, `prices rates`, the `--currencies` flags) were written from the code before it was ever built: regenerate them from `--help` once it compiles. Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
 
 The node binary has two roles: `azinit` (PID 1 of the image) and `azinit s3d --node-toml <path> [--data-dir <dir>]... [--max-volume-bytes N] [--fast-raft]`; `azctl dev up` starts it for you.
 
@@ -33,6 +33,7 @@ Commands:
   disk         A node's disks at runtime (§7.14): status, evacuate one to pull it, rebalance, pick up a new one; and the disks of the cluster map: add, state, weight, replace
   map          The cluster map: show, plan (the dry run), apply (sign and publish), progress, the rule, datacenters, the operator's map key
   server       Servers of the cluster map: add a new one, its hardware report and check, confirm its disks, drain, remove, list
+  profile      Hardware profiles (iso/kernel/profiles): capture one from a real server, register the checked-in ones in the control database, list them with their servers
   repair       Repair: `repair <block>` shows a block's progress; `repair now [--disk D|--pg P]`, `pause [--for 4h]`, `resume` and `status` drive the placement-group engine of every server of the map (status: backlog by priority, bytes left, ETA; backfill and home are the rebalancing after a map change)
   check        "Is everything OK?": every server checks a sample of its chunks where they lie (all 6 shards against their hashes, parity recomputed, the chunk's hash) and reports its placement groups; with each server's configuration check, SMART, the map epochs and the off-site copy, one green, amber or red verdict with its reasons. No data leaves the servers
   scrub        Scrub a disk now: the light round again, or a deep run (every byte against its hashes)
@@ -58,7 +59,8 @@ Commands:
   vswitch      The opt-in vSwitch between the block's servers: `vswitch set` (node.toml [vswitch] through each node's admin port, then the signed rows that move the cluster port onto it), `vswitch status`
   firewall     Hetzner's firewall in front of the nodes (§7.1): 443 open, 7000 to the block, 9100 and 22 to the operator (`firewall sync --admin-from <cidr>`)
   cert         The block certificate (D13): `cert issue` (Let's Encrypt, DNS-01 at Cloudflare), `renew` (when two thirds of its life are over), `status`, `import` (certbot's or another's)
-  release      Releases (§16.2): prepare (commit the local build's sums), sign, publish, keygen
+  release      Releases (§16.2): prepare (commit a tag's release decisions), allow-downgrade, the keys
+  image        Release images: import from CI, reproduce, sign, upload, verify, activate, push, media, retire, gc (iso/docs/RELEASES.md)
   rollout      Releases to nodes: `rollout start <version>` (canary first, one node per block), halt, resume, status
   rollback     Every node (of one block) back to a published release at once (§7.7 rule 2)
   incident     What happened to one drive: lockdowns, restores, members, revocations, events (§18.6, §18.7)
@@ -399,14 +401,12 @@ Options:
       --name <NAME>                  
       --ip <IP>                      
       --ipv6 <IPV6>                  
-      --image-url <IMAGE_URL>        
       --data-disk <DATA_DISK>        
       --ssh-key <SSH_KEY>            
-      --site <SITE>                  The site the server stands at (its target is the default image)
-      --target <TARGET>              The image to write (default: the site's or the node's, cloud-x86 for --cloud; a bare-metal server needs one named, and none exists yet) [possible values: cloud-x86, qemu-arm64]
+      --site <SITE>                  The site the server stands at (its profile is the default)
+      --profile <PROFILE>            The server's hardware profile (default: the site's or the node's): the active image of its arch is written. A Cloud server's, or a server without a site, is named here [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --boot-disk <BOOT_DISK>        The disk the image goes to (required for a Robot server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
       --no-boot-disk-data            The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
-      --image-sha256 <IMAGE_SHA256>  The SHA-256 of --image-url's file (a published release brings its own)
       --plain-http                   Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`)
       --dry-run                      
   -h, --help                         Print help
@@ -435,11 +435,9 @@ Options:
       --yes                          Answer yes to confirmations (scripted tests against a test account only)
       --json                         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --site <SITE>                  
-      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
+      --profile <PROFILE>  [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --ip <IP>                      
       --ipv6 <IPV6>                  
-      --image-url <IMAGE_URL>        
-      --image-sha256 <IMAGE_SHA256>  The SHA-256 of --image-url's file
       --data-disk <DATA_DISK>        
       --boot-disk <BOOT_DISK>        The new server's boot disk (required for a Robot server, as for `node provision`)
       --no-boot-disk-data            The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
@@ -463,7 +461,7 @@ Arguments:
 Options:
       --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
       --site <SITE>              
-      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
+      --profile <PROFILE>  [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --yes                      Answer yes to confirmations (scripted tests against a test account only)
       --datacenter <DATACENTER>  
       --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -565,7 +563,7 @@ Options:
       --data-dir <DATA_DIR>          
       --token <TOKEN>                A Turso token for the node (Turso Cloud), or `-` to read it from stdin; local sqld tokens are minted by ctl
       --site <SITE>                  
-      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
+      --profile <PROFILE>  [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
   -h, --help                         Print help
 ```
 
@@ -833,10 +831,10 @@ Options:
           Route cluster traffic through the fault proxy (`azctl proxy`) for partition tests
       --canary-release <CANARY_RELEASE>
           The last node reports this release (canary routing, D53)
-      --target <TARGET>
-          VM mode: the kernel target
+      --profile <PROFILE>
+          VM mode: the VM profile (default: the one of this machine's arch)
 
-          [possible values: cloud-x86, qemu-arm64]
+          [possible values: qemu-arm64-v80-virtio, qemu-x86-v1-virtio]
       --dry-run
           The plan: what starts on which ports (nothing starts)
   -h, --help
@@ -1069,7 +1067,6 @@ Commands:
   chaos         The fault catalogue of §16.4 under load, each scenario ending with the invariant table
   soak          Hours of random faults while a checker writes, reads back and verifies every acknowledged object; a JSON report with the verdict (`local/drills/` reads it)
   gui           The azul apps' own end-to-end suites (token, azcloud, azmail) against the running cluster
-  release       Verify a published release (signature, bytes vs the local build) and run the suites against it
   differential  The same random operations against our cluster, s3s-fs and MinIO (§16.5)
   s3tests       The Ceph s3-tests subset (tests/s3tests-subset.txt) with pytest against the dev cluster
   warp          MinIO's warp benchmark against the running environment
@@ -1077,7 +1074,7 @@ Commands:
   providers     The Hetzner / Cloudflare commands against the recorded fixtures (no live API)
   cli           Every operator command against the dev environment: exit codes and a line of output each
   client        The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`)
-  kernel        Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button
+  kernel        Boot every VM profile's image in QEMU to /health, check size, config, DHCP, disks, power button
   sim           The deterministic simulation (turmoil): replication and the data path under seeded faults
 
 Options:
@@ -1187,24 +1184,6 @@ Options:
       --yes          Answer yes to confirmations (scripted tests against a test account only)
       --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help         Print help
-```
-
-#### `azctl test release`
-
-Verify a published release (signature, bytes vs the local build) and run the suites against it
-
-```
-azctl test release [OPTIONS] <TAG>
-
-Arguments:
-  <TAG>  
-
-Options:
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
-      --no-suites  
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
-      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help       Print help
 ```
 
 #### `azctl test differential`
@@ -1335,14 +1314,14 @@ Options:
 
 #### `azctl test kernel`
 
-Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button
+Boot every VM profile's image in QEMU to /health, check size, config, DHCP, disks, power button
 
 ```
 azctl test kernel [OPTIONS]
 
 Options:
       --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
-      --target <TARGET>  A kernel target or `all` (default: every kernel present in out/)
+      --profile <PROFILE>  VM profiles to boot, or `all` (default: every one whose image's kernel is in out/)
       --keep             
       --yes              Answer yes to confirmations (scripted tests against a test account only)
       --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -1412,7 +1391,7 @@ Options:
       --images           
       --offline          
       --release          
-      --target <TARGET>  
+      --image <IMAGE>    The image lines to build (`generic-x86-v1`, `generic-arm64-v80`; default: both). Each carries every profile of its arch
   -h, --help             Print help
 ```
 
@@ -1596,7 +1575,7 @@ Options:
 Register a site: a Hetzner location or our own rack, with the image its servers boot
 
 ```
-azctl site create [OPTIONS] --name <NAME> --target <TARGET>
+azctl site create [OPTIONS] --name <NAME> --profile <PROFILE>
 
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
@@ -1605,7 +1584,7 @@ Options:
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --location <LOCATION>  
-      --target <TARGET>      The image target for servers at this site [possible values: cloud-x86, qemu-arm64]
+      --profile <PROFILE>    The hardware profile of the servers at this site: a checked-in profile, registered in the control database (`azctl profile register`) [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --weight <WEIGHT>      Placement preference for new buckets (0 = never) [default: 100]
       --notes <NOTES>        
   -h, --help                 Print help
@@ -1648,7 +1627,7 @@ Arguments:
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
       --weight <WEIGHT>      
-      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
+      --profile <PROFILE>  [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --provider <PROVIDER>  
@@ -2215,7 +2194,7 @@ Options:
 Register a new server: node.toml, the IPMI login in the secrets repo, the provider details and costs sealed, the map draft, the boot instructions
 
 ```
-azctl server add [OPTIONS] --name <NAME> --dc <DC>
+azctl server add [OPTIONS] --name <NAME> --dc <DC> --profile <PROFILE>
 
 Options:
       --env <ENV>
@@ -2234,6 +2213,7 @@ Options:
           rackrental, leaseweb, hetzner, colo, other [default: rackrental]
       --provider-ref <PROVIDER_REF>
           [default: ""]
+      --profile <PROFILE>              The server's hardware profile: a checked-in profile registered in the control database; the node's signed row names it, and it decides which image the node runs [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --site <SITE>
           [default: ""]
       --public-ip <PUBLIC_IP>
@@ -5040,17 +5020,15 @@ Options:
 
 ### `azctl release`
 
-Releases (§16.2): prepare (commit the local build's sums), sign, publish, keygen
+Releases (§16.2): prepare (commit a tag's release decisions), allow-downgrade, the keys
 
 ```
 azctl release [OPTIONS] <COMMAND>
 
 Commands:
-  prepare  Commit `releases/<tag>/SHA256SUMS` of the local build and tag it
-  sign     Sign the local build (`AZLIN_RELEASE_KEY` in CI; `--offline` from the secrets repo; `--dev`)
-  publish  Upload the signed build to the releases bucket and R2, write the Turso release record
-  keygen           Print a new Ed25519 release key pair (base64); the private half goes to `gh secret set`
+  prepare          Commit `releases/<tag>/release.toml` (the release decisions every manifest of the tag carries) and tag the commit; CI and the owner's machine then build the tag
   allow-downgrade  Sign a downgrade permission for one older release (`azctl rollback --permission <file>`): init stages a version below a node's floor only with it
+  key              The release keys: a new one with its 2-of-3 shares, one rebuilt from two shares, their state
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -5061,67 +5039,18 @@ Options:
 
 #### `azctl release prepare`
 
-Commit `releases/<tag>/SHA256SUMS` of the local build and tag it
+Commit `releases/<tag>/release.toml` (the release decisions every manifest of the tag carries) and tag the commit; CI and the owner's machine then build the tag
 
 ```
-azctl release prepare [OPTIONS] <TAG>
+azctl release prepare [OPTIONS] --floor <FLOOR> --min-from <MIN_FROM> <TAG>
 
 Arguments:
   <TAG>  
 
 Options:
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
-      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help       Print help
-```
-
-#### `azctl release sign`
-
-Sign the local build (`AZLIN_RELEASE_KEY` in CI; `--offline` from the secrets repo; `--dev`)
-
-```
-azctl release sign [OPTIONS] <TAG>
-
-Arguments:
-  <TAG>  The release the signature is for (F17: nodes take it for this version only)
-
-Options:
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
-      --offline    
-      --dev        
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
-      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help       Print help
-```
-
-#### `azctl release publish`
-
-Upload the signed build to the releases bucket and R2, write the Turso release record
-
-```
-azctl release publish [OPTIONS] <TAG>
-
-Arguments:
-  <TAG>  
-
-Options:
-      --dry-run    
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
-      --offline    
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
-      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help       Print help
-```
-
-#### `azctl release keygen`
-
-Print a new Ed25519 release key pair (base64); the private half goes to `gh secret set`
-
-```
-azctl release keygen [OPTIONS]
-
-Options:
+      --floor <FLOOR>                  The lowest version a node that ran this release may ever run again
+      --min-from <MIN_FROM>            The lowest running version that hands over to this release directly
+      --approvers-min <APPROVERS_MIN>  The lowest approver list a node running this release accepts [default: 1]
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -5139,14 +5068,85 @@ Arguments:
   <VERSION>
 
 Options:
-      --out <OUT>  Where the permission is written
-      --offline
-      --dev
+      --out <OUT>         Where the permission is written
+      --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --passphrase-stdin  The dev key's passphrase from one line of stdin (what the GUI does)
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
 ```
+
+#### `azctl release key`
+
+The release keys: a new one with its 2-of-3 shares, one rebuilt from two shares, their state
+
+```
+azctl release key [OPTIONS] <COMMAND>
+
+Commands:
+  new     A new release key: the seed split 2 of 3, share B sealed into a file, share C printed; `--dev` the sealed dev key (phase A), the production key needs the Keychain (phase B); `--offline-export <file>` the next key, whole
+  import  The release key rebuilt from any two shares, checked against the public key the shares name
+  status  The dev key, the compiled-in current and next keys, the Keychain
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+Its subcommands: `release key new [--dev] --share-b <file> [--share-c <file>] [--offline-export <file>] [--passphrase-stdin] [--dry-run]`, `release key import [--dev] --share <file> --share <file> [--passphrase-stdin] [--dry-run]`, `release key status` (iso/docs/AZCTL-JSON.md has their documents).
+
+### `azctl image`
+
+Release images: import from CI, reproduce, sign, upload, verify, activate, push, media, retire, gc (iso/docs/RELEASES.md)
+
+```
+azctl image [OPTIONS] <COMMAND>
+
+Commands:
+  list       The images in the control database, newest first, with their state and approvals
+  import-ci  A CI artifact (`gh run download`, or a directory) into the staging directory, checked
+  reproduce  The local build at the tag (`azctl build --image <slug>`) against CI's artifact
+  sign       Every check again from the files, then the signature (`--dev`: the sealed dev key)
+  upload     The signed image's chunks into release_blobs, then its rows (state uploaded)
+  verify     Everything read back as a node reads it (state verified)
+  activate   A verified image goes live; a release image only with a phone's approval
+  push       The signed image straight to a node's admin port (a fix during a control-plane outage)
+  media      A new server's boot media from the control database, checked against the signed manifest
+  retire     The image retired: no node may be told to run it
+  gc         The chunks no node can need (a plan unless --apply)
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+Their arguments: `image import-ci <image_slug> <version> (--run <id> | --dir <path>)`, `image reproduce <image_slug> <version>`, `image sign <image_slug> <version> [--dev] [--passphrase-stdin] [--dry-run]`, `image upload|verify|retire <image_slug> <version> [--dry-run]`, `image activate <image_slug> <version> [--approval <file>] --confirm <version> [--dry-run]`, `image push <image_slug> <version> --node <n> [--approval <file>] [--dry-run]`, `image media <image_slug> <version> --iso|--disk`, `image gc [--apply]`.
+
+### `azctl profile`
+
+Hardware profiles (iso/kernel/profiles): capture one from a real server, register the checked-in ones in the control database, list them with their servers
+
+```
+azctl profile [OPTIONS] <COMMAND>
+
+Commands:
+  list      The checked-in profiles beside their rows in the control database and the servers that name them
+  register  Put checked-in profiles into the control database (all of them without a slug). A draft stays unconfirmed; a confirmed profile is never registered again with other devices
+  capture   A profile file from the output of iso/kernel/probes/capture.sh, for review and merge
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+Their arguments: `profile register [<slug>...] [--dry-run]`, `profile capture <file> --slug <slug> [--out <file>]`.
 
 ### `azctl rollout`
 
