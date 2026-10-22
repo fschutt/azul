@@ -474,9 +474,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-contract"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azul-pay-methods",
  "base64 0.22.1",
  "blake3",
@@ -518,6 +526,7 @@ dependencies = [
 name = "azlin-token"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-proto",
  "azlin-tax",
  "azul-pay-methods",
