@@ -251,7 +251,7 @@ create table if not exists node_config (       -- changes that need no reboot (�
 -- The token server's tables (§10.1, §18.2). Drive side and payment side are never joined (D37).
 create table if not exists drives (            -- drive side: no payer information, ever; times are day starts (D37)
   id text primary key, bucket text not null, block_id integer not null, tier text not null,
-  quota_bytes integer not null, status text not null default 'active',   -- pool | active | read_only | cancelled | retired
+  quota_bytes integer not null, status text not null default 'active',   -- pool | active | read_only | closed (unpaid past its read-only time) | cancelled | retired
   recovery_pubkey text,                                    -- Ed25519 derived from the recovery code (§18.7)
   recovery_mac text,                                       -- AZLINSEC17 F25: a token master's MAC of the key
   period_until integer,                                    -- paid until (extended by redeemed period tokens)
@@ -305,6 +305,7 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   provider_session text,                                   -- the provider's session now (Stripe cs_..., GoCardless BRQ...)
   recurring integer not null default 0,                    -- 1: a monthly plan the provider charges until it is cancelled
   recurring_ended integer,                                 -- the day the plan ended (the payer's cancel, or at the provider)
+  tokens_only integer not null default 0,                  -- 1: period tokens only, for a drive the app has (no pool drive)
   decline_reason text,                                     -- why the last attempt failed, in shared words (insufficient_funds, ...)
   decline_code text,                                       -- the provider's own code of it (insufficient_funds, AM04, 302)
   decline_text text);                                      -- the provider's fixed sentence about it, when it names nobody

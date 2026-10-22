@@ -182,6 +182,7 @@ fn tier_unavailable(why: impl Serialize) -> Response {
 
 /// The price of a new customer's checkout: the active ladder's, and only while the tier's full
 /// quota fits the capacity (counted again now: the last sale may have filled it).
+#[allow(clippy::too_many_arguments)]
 async fn new_price<H: HttpPost>(
     svc: &Service<H>,
     view: &tiers::PriceView,
@@ -189,6 +190,7 @@ async fn new_price<H: HttpPost>(
     method: &str,
     months: i64,
     currency: &str,
+    gated: bool,
     now: i64,
 ) -> Result<Priced, Response> {
     let ladder = view.active(now).ok_or_else(|| {
@@ -210,11 +212,13 @@ async fn new_price<H: HttpPost>(
             bad_months(&[12, 24], "this tier is sold for 12 or 24 months")
         }
     })?;
-    let (sold, _) = tiers::sold_now(svc).await.map_err(db_err)?;
-    let gate = tiers::sellable(svc, view, &ladder, &sold, now);
-    if let TierState::Closed(why) = gate.state(&tier.id) {
-        tiers::count_refusal(svc, &tier.id, now).await;
-        return Err(tier_unavailable(why));
+    if gated {
+        let (sold, _) = tiers::sold_now(svc).await.map_err(db_err)?;
+        let gate = tiers::sellable(svc, view, &ladder, &sold, now);
+        if let TierState::Closed(why) = gate.state(&tier.id) {
+            tiers::count_refusal(svc, &tier.id, now).await;
+            return Err(tier_unavailable(why));
+        }
     }
     Ok(Priced {
         amount,
@@ -450,6 +454,12 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         Some(r) => Some(lock_of(svc, &view, r, &tier_id, now).await?),
         None => None,
     };
+    // period tokens only, for a drive the app has (one without a kept lock, or a change of its
+    // tier): no pool drive. Its tier's capacity is asked only for a bigger tier, the one sale
+    // that grows a drive.
+    let tokens_only =
+        lock.is_none() && body.get("grant").and_then(|g| g.as_str()) == Some("period_tokens");
+    let gated = !tokens_only || body.get("upgrade").and_then(|u| u.as_bool()).unwrap_or(false);
     let currencies = match &lock {
         Some(l) => vec![l.currency.clone()],
         None => payer_currencies(svc, &view, &body, &tier_id, &base, now),
@@ -507,7 +517,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     };
     let priced = match &lock {
         Some(l) => renewal_price(svc, &view, l, &tier_id, &method, months, now).await?,
-        None => new_price(svc, &view, &tier_id, &method, months, &currency, now).await?,
+        None => new_price(svc, &view, &tier_id, &method, months, &currency, gated, now).await?,
     };
     if cash.is_some() && priced.currency != cash::CURRENCY {
         let why = "cash by post is taken in EUR only";
@@ -539,14 +549,14 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     // the only id the provider ever sees: never the checkout id, which is the app's capability
     let provider_ref = choice.as_ref().map(|_| azlin_proto::random_id("pr_"));
     let insert = Stmt::new(
-        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring],
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring, tokens_only) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring, i64::from(tokens_only)],
     );
     match svc.db.execute(&insert.sql, insert.args.clone()).await {
         Ok(_) => {}
         // a database `schema apply` has not reached yet: the columns, then once more
         Err(HranaError::Stmt(msg, _))
-            if ["claim_key", "ladder_version", "currency", "renews", "provider", "recurring"]
+            if ["claim_key", "ladder_version", "currency", "renews", "provider", "recurring", "tokens_only"]
                 .iter()
                 .any(|c| msg.contains(c)) =>
         {
@@ -560,6 +570,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
                 "provider_session text",
                 "recurring integer not null default 0",
                 "recurring_ended integer",
+                "tokens_only integer not null default 0",
             ] {
                 add_checkouts_column(svc, column).await?;
             }
@@ -901,15 +912,18 @@ pub async fn approve_with<H: HttpPost>(
         svc.db.transaction(&paid).await.map_err(db_err)?;
         return Ok(());
     };
-    // A renewal (it used an earlier checkout's price lock) adds months to a drive its app has:
-    // the sealed signup carries only the period tokens' key, no drive.
+    // A renewal (it used an earlier checkout's price lock) or a checkout of period tokens only
+    // adds months to a drive its app has: the sealed signup carries only the period tokens' key,
+    // no drive.
     let renewal = row.opt_str("renews");
+    let tokens_only = row.opt_i64("tokens_only") == Some(1);
     // The drive side: a drive of the pool, made before this checkout existed (D37). The app learns
     // about it only by opening the sealed signup with the key it made for this checkout; the
     // plaintext never rests anywhere. Its first credentials start at the approval's 6-hour slot.
-    let taken = match &renewal {
-        Some(_) => None,
-        None => Some(pool::take(svc, &row.str("tier"), now).await?),
+    let taken = if renewal.is_some() || tokens_only {
+        None
+    } else {
+        Some(pool::take(svc, &row.str("tier"), now).await?)
     };
     let mut signup = match &taken {
         Some((drive, token)) => {
@@ -924,12 +938,15 @@ pub async fn approve_with<H: HttpPost>(
                 }
             }
         }
-        None => json!({"renewal_of": renewal, "tier": row.str("tier")}),
+        None => json!({"renewal_of": renewal, "grant": "period_tokens", "tier": row.str("tier")}),
     };
     // the key the app's period tokens are issued against, sealed with the drive (AZLINSEC17 F24)
     let (issue_key, issue_hash) = new_issue_key();
     let months = row.i64("months");
-    signup["period_tokens"] = json!({"checkout_id": id, "months": months, "issue_key": issue_key});
+    // a monthly plan's key stays with the app for the months each payment adds
+    let recurring = row.opt_i64("recurring") == Some(1);
+    signup["period_tokens"] =
+        json!({"checkout_id": id, "months": months, "issue_key": issue_key, "recurring": recurring});
     // each computer that opens it claims a token family of its own (CASHBAN17)
     if let Some((_, token)) = &taken {
         signup["claim"] = pool::claim_fields(token);

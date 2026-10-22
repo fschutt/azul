@@ -903,6 +903,10 @@ impl<H: HttpPost> Service<H> {
         if let Err(e) = ban::lock_bans(self, now).await {
             fail(format!("bans: {}", error_code(&e)));
         }
+        // unpaid drives past their read-only time: closed (the documented expiry)
+        if let Err(e) = drives::close_lapsed(self, now).await {
+            fail(format!("expiry: {}", error_code(&e)));
+        }
         // TAX-PLAN §11: the payment events into the journal, at most a tick behind
         tax::post_logged(&self.db, now).await;
         payments::purge_handoffs(self, now).await;

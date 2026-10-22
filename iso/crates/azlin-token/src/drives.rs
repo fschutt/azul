@@ -18,8 +18,9 @@ use crate::{db_err, pool, recovery, tiers, token_hash, ApiResult, Request, Respo
 
 /// A family unused this long opens nothing - unless its drive is paid or in its read-only grace.
 pub const FAMILY_IDLE_SECS: i64 = 90 * 86_400;
-/// How long an unpaid drive keeps writing after its period's end; then it is read-only.
-pub const READ_ONLY_GRACE_SECS: i64 = 14 * 86_400;
+/// How long an unpaid drive keeps writing after its period's end; then it is read-only (the
+/// contract's, which the apps' reminders count with too).
+pub const READ_ONLY_GRACE_SECS: i64 = azlin_contract::WRITABLE_GRACE_SECS;
 /// How many unrevoked token families (devices) a drive may have (RCONTROL17 RC18).
 pub const DEVICES_MAX: i64 = 64;
 pub const LOCKDOWN_PENDING_SECS: i64 = 48 * 3600;
@@ -139,6 +140,46 @@ pub(crate) fn revocation(
         created_at: now,
     };
     rowsig::revocation_insert(master, &r)
+}
+
+/// The unpaid drives whose read-only time is over (the documented expiry: writable 14 days
+/// after the period, then read-only for 90): closed - the drive row first, guarded by its period
+/// so a drive paid meanwhile stays, then its bucket marked deleted (the leader purges it 30 days
+/// later, the cancelled drives' rule), every credential cut and the drive's log saying so. Run by
+/// the tick, a hundred at a time.
+pub async fn close_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
+    let cutoff = now - azlin_contract::WRITABLE_GRACE_SECS - azlin_contract::READ_ONLY_SECS;
+    let sql = "select d.id, d.bucket from drives d join buckets b on b.name = d.bucket where d.status in ('active', 'read_only') and d.period_until is not null and d.period_until < ? and b.deleted_at is null and d.deleted_at is null limit 100";
+    let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
+    for r in due.iter() {
+        let id = r.str("id");
+        let closed = svc
+            .db
+            .execute(
+                "update drives set status = 'closed', deleted_at = ? where id = ? and period_until < ? and deleted_at is null",
+                args![now, id.clone(), cutoff],
+            )
+            .await
+            .map_err(db_err)?;
+        if closed != 1 {
+            continue;
+        }
+        let master = svc.current_master().await?;
+        change_bucket(svc, &r.str("bucket"), |b| {
+            b.read_only = true;
+            b.deleted_at = Some(now);
+        })
+        .await?;
+        let detail = "unpaid past its read-only time; purged 30 days after this";
+        svc.db
+            .execute_many(&[
+                revocation(&master, &id, None, now),
+                azlin_proto::stmts::lockdown_log(&id, now, "lapsed_closed", "unpaid", Some(detail)),
+            ])
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 /// Picks the block for a new bucket: the emptiest block below 85 % of its fill target (§7.3), local first.

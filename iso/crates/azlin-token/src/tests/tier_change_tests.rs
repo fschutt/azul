@@ -162,7 +162,12 @@ fn a_smaller_tier_that_fits_is_taken_at_the_period_end() {
 /// buys its worth in the drive's tier: 1 TB's month on a 100 GB drive is ten months' days.
 #[test]
 fn a_token_of_another_tier_without_a_change_buys_its_worth() {
-    let (svc, _, sent, committed) = scripted_failing(answers(Vec::new()), vec![]);
+    let after: Row = vec![
+        ("period_until", json!(T + 330 * DAY)),
+        ("tier", json!("100GB")),
+        ("quota_bytes", json!(100 * GB)),
+    ];
+    let (svc, _, sent, committed) = scripted_failing(answers(after), vec![]);
     let r = ready(svc.handle(redeem(&token("1TB")), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert!(spent(&committed));

@@ -8,7 +8,10 @@ use blind_rsa_signatures::{
     BlindSignature, BlindingResult, DefaultRng, KeyPair, MessageRandomizer, PublicKey, Randomized,
     SecretKey, Sha384, Signature, PSS,
 };
-use azlin_contract::{IssueAnswer, IssueRefusal, IssueSchedule};
+use azlin_contract::{
+    IssueAnswer, IssueRefusal, IssueSchedule, RedeemAnswer, RedeemRefusal, Rfc3339, StoredBytes,
+    CHANGE_AHEAD_SECS,
+};
 use serde_json::json;
 
 use crate::{db_err, drives, tiers, ApiResult, Request, Response, Service};
@@ -162,14 +165,20 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
             refused(IssueRefusal::KeyIdRequired, why)
         })?
         .to_string();
-    let r = svc
-        .db
-        .query(
-            "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at from checkouts where id = ?",
-            args![checkout],
-        )
-        .await
-        .map_err(db_err)?;
+    let with_plan = "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at, recurring, recurring_ended from checkouts where id = ?";
+    let r = match svc.db.query(with_plan, args![checkout]).await {
+        Ok(r) => r,
+        // a database before monthly plans: none runs
+        Err(HranaError::Stmt(msg, _)) if msg.contains("recurring") => svc
+            .db
+            .query(
+                "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at from checkouts where id = ?",
+                args![checkout],
+            )
+            .await
+            .map_err(db_err)?,
+        Err(e) => return Err(db_err(e)),
+    };
     let row = r
         .first()
         .ok_or_else(|| refused(IssueRefusal::NoSuchCheckout, "unknown checkout"))?;
@@ -189,9 +198,15 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         .opt_i64("approved_at")
         .or_else(|| row.opt_i64("created_at"))
         .unwrap_or(now);
+    // a monthly plan that runs adds a month at each payment: paid up, it waits for the next
+    let running_plan = row.opt_i64("recurring") == Some(1) && row.opt_i64("recurring_ended").is_none();
     let schedule = |issued: i64| {
         let count = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
-        IssueSchedule::at(count(months), count(issued), approved_at)
+        if running_plan {
+            IssueSchedule::recurring_at(count(months), count(issued), approved_at, now)
+        } else {
+            IssueSchedule::at(count(months), count(issued), approved_at)
+        }
     };
     // the same request again (its answer was lost): the same answer, nothing counted twice
     let request = issue_request_hash(checkout, &key_id, &blinded);
@@ -207,6 +222,11 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         }
     }
     let n = blinded.len() as i64;
+    if issued + n > months && running_plan {
+        let next = schedule(issued);
+        let why = format!("{issued} of {months} paid months issued; the plan's next payment brings the next");
+        return Err(refused(IssueRefusal::NotDue { schedule: next }, why));
+    }
     if issued + n > months {
         return Err(already_issued(issued, months));
     }
@@ -404,12 +424,11 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         .and_then(azlin_proto::b64_decode)
         .and_then(|v| <[u8; 32]>::try_from(v).ok())
         .map(MessageRandomizer);
-    if tier != drive.tier {
-        return Err(Response::error(
-            400,
-            "wrong_tier",
-            "the token is for another tier",
-        ));
+    // a token of another tier changes the drive's tier when asked to (decision 5), else buys
+    // its worth in the drive's tier; a tier the server cannot size is none
+    let other_tier = tier != drive.tier;
+    if other_tier && (tiers::quota_of(&tier).is_none() || tiers::quota_of(&drive.tier).is_none()) {
+        return Err(redeem_refused(RedeemRefusal::WrongTier, "the token is for another tier"));
     }
     // the issuing year, or the clock's when a Worker still issues with last year's keys (F31)
     let cfg_year = svc
@@ -455,6 +474,9 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     pk.verify(&Signature(sig), randomizer, &msg)
         .map_err(|_| Response::error(400, "bad_token", "the token signature does not verify"))?;
     let nonce_hash = blake3::hash(&msg).to_hex().to_string();
+    if other_tier {
+        return redeem_other_tier(svc, id, &drive, &tier, &nonce_hash, &body, now).await;
+    }
     // The spend and the month are one transaction: a failure in between keeps the token. The
     // month is added by the database to the row as it stands, so two tokens redeemed at once are
     // two months. From a day's start (D37): a lapsed drive's new period says nothing finer.
@@ -514,6 +536,152 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         200,
         json!({"period_until": azlin_proto::time::rfc3339(until)}),
     ))
+}
+
+/// A redemption refused as the contract words it, at its status, with a sentence for logs.
+fn redeem_refused(refusal: RedeemRefusal, why: impl Into<String>) -> Response {
+    let mut v = serde_json::to_value(&refusal)
+        .unwrap_or_else(|_| json!({"error": refusal.as_str()}));
+    v["message"] = json!(why.into());
+    Response::json(refusal.status(), v)
+}
+
+/// What a month of `a` and of `b` are worth against each other: their monthly prices in the
+/// active ladder's currency, else (no ladder, a tier it does not price) their sizes.
+async fn worths<H: HttpPost>(svc: &Service<H>, a: &str, b: &str, now: i64) -> (i64, i64) {
+    let view = tiers::view(svc, now).await;
+    let priced = view.active(now).and_then(|l| {
+        let worth = |t: &str| l.tier(t).and_then(|lt| tiers::cents_per_month(lt, &l.currency));
+        Some((worth(a)?, worth(b)?))
+    });
+    let sized = || {
+        let quota = |t: &str| tiers::quota_of(t).map_or(1, |(_, q)| q.max(1));
+        (quota(a), quota(b))
+    };
+    priced.filter(|(x, y)| *x > 0 && *y > 0).unwrap_or_else(sized)
+}
+
+/// `secs` scaled by `num / den`, never past i64 (a period's seconds times a price or a size).
+fn scaled(secs: i64, num: i64, den: i64) -> i64 {
+    let v = i128::from(secs.max(0)) * i128::from(num) / i128::from(den.max(1));
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+/// [`redeem`] of a token of another tier than the drive's (`tier`). With `"change_tier": true`
+/// it moves the drive to that tier (decision 5): a bigger one at once, the remaining days
+/// credited at their worth in it, from tomorrow plus the token's month; a smaller one only from
+/// [`CHANGE_AHEAD_SECS`] before the period ends and only when the drive's `stored_bytes` fit,
+/// the month after the paid period. Without it the month buys its worth in the drive's tier
+/// (a month left from before a change). Refused before anything is spent; the spend, the drive
+/// row and the bucket's quota follow as in a month's redemption.
+async fn redeem_other_tier<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    drive: &drives::Drive,
+    tier: &str,
+    nonce_hash: &str,
+    body: &serde_json::Value,
+    now: i64,
+) -> ApiResult {
+    const MONTH: i64 = 2_592_000;
+    let tomorrow = azlin_proto::time::day_start(now) + 86_400;
+    let until_now = drive.period_until.unwrap_or(0);
+    let (_, quota_new) = tiers::quota_of(tier).unwrap_or_default();
+    let (_, quota_old) = tiers::quota_of(&drive.tier).unwrap_or_default();
+    let change = body.get("change_tier").and_then(|c| c.as_bool()).unwrap_or(false);
+    let (update, credited_days) = if change && quota_new > quota_old {
+        let (old, new) = worths(svc, &drive.tier, tier, now).await;
+        let credited = scaled(until_now - tomorrow, old, new);
+        let until = tomorrow + credited + MONTH;
+        let days = u32::try_from(credited / 86_400).unwrap_or(u32::MAX);
+        let sql = "update drives set tier = ?, quota_bytes = ?, period_until = ?, status = 'active' where id = ? and tier = ? and coalesce(period_until, 0) = ?";
+        let stmt = Stmt::new(sql, args![tier, quota_new, until, id, drive.tier.clone(), until_now]);
+        (stmt, Some(days))
+    } else if change {
+        if until_now - now > CHANGE_AHEAD_SECS {
+            let from = Rfc3339::from_unix(until_now - CHANGE_AHEAD_SECS);
+            let why = "a smaller tier is taken at the end of the paid period";
+            return Err(redeem_refused(RedeemRefusal::ChangeNotDue { from }, why));
+        }
+        let Some(stored) = body.get("stored_bytes").and_then(|s| s.as_u64()) else {
+            let why = "a move to a smaller tier names the drive's stored bytes";
+            return Err(redeem_refused(RedeemRefusal::StoredBytesRequired, why));
+        };
+        let quota = u64::try_from(quota_new).unwrap_or(0);
+        if stored > quota {
+            let refusal = RedeemRefusal::DoesNotFit {
+                stored: StoredBytes(stored),
+                quota: StoredBytes(quota),
+            };
+            return Err(redeem_refused(refusal, "free space before the smaller tier"));
+        }
+        let sql = "update drives set tier = ?, quota_bytes = ?, period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ? and tier = ?";
+        let stmt = Stmt::new(sql, args![tier, quota_new, tomorrow, MONTH, id, drive.tier.clone()]);
+        (stmt, None)
+    } else {
+        let (token, own) = worths(svc, tier, &drive.tier, now).await;
+        let secs = scaled(MONTH, token, own).max(86_400);
+        let sql = "update drives set period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ?";
+        (Stmt::new(sql, args![tomorrow, secs, id]), None)
+    };
+    let stmts = [
+        update,
+        Stmt::new(
+            "insert into period_tokens(nonce_hash, tier, drive) select ?, ?, ? where changes() = 1",
+            args![nonce_hash, tier, id],
+        ),
+        Stmt::new("select period_until, tier, quota_bytes from drives where id = ?", args![id]),
+    ];
+    let after = match svc.db.transaction(&stmts).await {
+        Ok(rows) if rows.get(1).map_or(0, |r| r.affected_rows) == 1 => rows.get(2).and_then(|r| r.first()).map(|r| {
+            (r.opt_i64("period_until"), r.opt_str("tier"), r.opt_i64("quota_bytes"))
+        }),
+        // the drive changed meanwhile: its own lost answer asked again, or another change
+        result => {
+            let earlier = svc
+                .db
+                .query("select drive from period_tokens where nonce_hash = ?", args![nonce_hash])
+                .await
+                .map_err(db_err)?;
+            match earlier.first().map(|r| r.str("drive") == id) {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(redeem_refused(RedeemRefusal::TokenUsed, "this token was already redeemed"))
+                }
+                None => {
+                    if let Err(e) = result {
+                        return Err(db_err(e));
+                    }
+                    return Err(redeem_refused(RedeemRefusal::TryAgain, "the drive changed meanwhile; try again"));
+                }
+            }
+            svc.db
+                .query("select period_until, tier, quota_bytes from drives where id = ?", args![id])
+                .await
+                .map_err(db_err)?
+                .first()
+                .map(|r| (r.opt_i64("period_until"), r.opt_str("tier"), r.opt_i64("quota_bytes")))
+        }
+    };
+    let (until, now_tier, quota) = after.unwrap_or((None, None, None));
+    let until = until.ok_or_else(|| Response::error(500, "internal", "the drive's period"))?;
+    // paid: writable again (unless a recovery-key lockdown pending freezes it, D42), at the
+    // tier's quota; a retry runs this again, so a failure here heals with it
+    let frozen = drive.lockdown_pending_until.is_some();
+    drives::change_bucket(svc, &drive.bucket, |b| {
+        b.read_only = frozen;
+        if let Some(q) = quota {
+            b.quota_bytes = q;
+        }
+    })
+    .await?;
+    let changed = now_tier.filter(|t| change && t == tier);
+    let answer = RedeemAnswer {
+        period_until: Rfc3339::from_unix(until),
+        tier: changed,
+        credited_days: credited_days.filter(|_| change),
+    };
+    Ok(Response::answer(200, &answer))
 }
 
 /// The client side (AzDrive, tests): blind a fresh token message for `tier`/`year`.
