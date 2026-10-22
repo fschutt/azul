@@ -1347,7 +1347,8 @@ mod tests {
         assert_eq!(c.own_block(&gens, replacement.clone(), signed(&m0)).ok(), Some(7));
         let unsigned = rowsig::RowSig { sig: None, version: 1 };
         assert!(c.own_block(&gens, replacement.clone(), unsigned).is_err());
-        assert!(c.own_block(&gens, replacement, signed(&evil)).is_err(), "forged");
+        let forged = signed(&evil);
+        assert!(c.own_block(&gens, replacement, forged).is_err(), "forged");
     }
 
     #[test]
