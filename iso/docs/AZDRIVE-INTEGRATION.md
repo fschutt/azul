@@ -248,8 +248,14 @@ What the app must know besides the format:
   `unavailable` with `"spent": false`: a failure before the rotation. Retry with the SAME token
   after a pause. A 503 without `"spent": false` may have rotated: retry later with the same token,
   as after no answer. Only a 401 says the token is gone.
+- **One device out: `DELETE /v1/drives/{id}/members/{member}`** (a grant, by another device's
+  token): the member's token families are revoked, a signed revocation cuts off the credentials
+  made for it, `removed_at` is set. `409 own_member` for the asking device's own member (use a
+  lockdown), `404 no_such_member` for one the drive does not have (or that is gone already).
+  `GET /v1/drives/{id}` lists only members with a live family (`state`: `active` | `idle`,
+  `devices`: its live families), and the device limit counts the same families.
 - **A grant whose answer was lost is asked again with the same key.** The lockdown (by a token or
-  by the recovery key), `POST .../claim`, `POST .../members`, `POST .../restore` and the recovery
+  by the recovery key), `POST .../claim`, `POST .../members`, `DELETE .../members/{member}`, `POST .../restore` and the recovery
   key changes (`POST .../recovery`, `POST` and `DELETE .../recovery_keys`) take
   `x-azlin-idempotency: <22 characters of base64url, 16 random bytes>` (azlin-contract
   `IdempotencyKey`; another value is `400 bad_request`). Make the key before the first try, keep
