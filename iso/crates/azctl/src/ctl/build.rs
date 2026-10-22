@@ -1245,6 +1245,17 @@ mod tests {
         assert!(build.contains("CONFIG_*=n)"), "build.sh does not check the =n options");
     }
 
+    /// The memory-pressure guard reads /proc/pressure/memory, which exists only with PSI.
+    /// Transparent hugepages stay off: their compaction stalls are latency spikes the guard would
+    /// read as pressure, and the node's allocator does not need them.
+    #[test]
+    fn the_kernel_reports_memory_pressure_and_keeps_transparent_hugepages_off() {
+        for (t, opts) in kernel_options() {
+            assert_eq!(value(&opts, "CONFIG_PSI"), Some("y"), "{t}");
+            assert_eq!(value(&opts, "CONFIG_TRANSPARENT_HUGEPAGE"), Some("n"), "{t}");
+        }
+    }
+
     /// The node mounts XFS (data disks), FAT (the ESP with node.toml) and the kernel's own
     /// pseudo file systems; every other file system is parsing code for disks it never sees.
     #[test]
