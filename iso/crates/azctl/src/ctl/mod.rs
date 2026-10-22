@@ -56,6 +56,7 @@ pub mod payments;
 pub mod settlement;
 pub mod prices;
 pub mod prices_charts;
+pub mod profiles;
 pub mod providers;
 pub mod release;
 pub mod secrets;

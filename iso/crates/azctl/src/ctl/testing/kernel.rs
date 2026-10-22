@@ -38,10 +38,20 @@ pub fn check_config(target: &Target) -> Result<String, String> {
     })?;
     let mut missing = Vec::new();
     let mut checked = 0;
-    for frag in ["common.config", &format!("{}.config", target.name())] {
-        let text = std::fs::read_to_string(iso.join("kernel").join(frag))
-            .map_err(|e| format!("{frag}: {e}"))?;
-        for line in text.lines() {
+    let arch = match target {
+        Target::QemuArm64 => azlin_proto::profile::Arch::Arm64,
+        Target::CloudX86 => azlin_proto::profile::Arch::X86,
+    };
+    let slugs: Vec<String> = crate::ctl::profiles::of_arch(arch)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|p| p.slug)
+        .collect();
+    let refs: Vec<&str> = slugs.iter().map(String::as_str).collect();
+    let merged = crate::ctl::profiles::merged_fragment(arch, &refs).map_err(|e| e.to_string())?;
+    let _ = &iso;
+    {
+        for line in merged.lines() {
             let line = line.trim();
             if !line.starts_with("CONFIG_") {
                 continue;

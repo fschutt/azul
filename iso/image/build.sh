@@ -95,7 +95,13 @@ build_kernel() { # target
   mkdir -p "$obj"
   log "kernel $target ($arch)"
   local frag="$obj/fragments.config"
-  cat "$ISO_DIR/kernel/common.config" "$ISO_DIR/kernel/$target.config" > "$frag"
+  # common, the arch's platform, then every profile of the arch (the second part of its slug) in slug order:
+  # one image per arch carries the drivers of all of them
+  local karch; case "$arch" in arm64) karch=arm64 ;; *) karch=x86 ;; esac
+  cat "$ISO_DIR/kernel/common.config" "$ISO_DIR/kernel/$karch.config" > "$frag"
+  for p in "$ISO_DIR"/kernel/profiles/*.config; do
+    [ "$(basename "$p" | cut -d- -f2)" = "$karch" ] && cat "$p" >> "$frag"
+  done
   initramfs_list "$bin" "$mkfs" "$obj/initramfs.list"
   {
     echo "CONFIG_INITRAMFS_SOURCE=\"$obj/initramfs.list\""
