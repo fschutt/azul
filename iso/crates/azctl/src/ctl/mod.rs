@@ -74,6 +74,8 @@ pub mod voucher;
 #[cfg(test)]
 mod disklife_tests;
 #[cfg(test)]
+mod image_schema_tests;
+#[cfg(test)]
 mod json_tests;
 #[cfg(test)]
 mod keyrot_tests;
