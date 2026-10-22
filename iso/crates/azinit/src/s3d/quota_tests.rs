@@ -73,6 +73,7 @@ fn writes(bucket: &str, quota: QuotaCheck) -> Vec<RaftRequest> {
             ttl_secs: 60,
             at: 0,
             quota,
+            replaces: None,
         },
         RaftRequest::PartPut {
             bucket: bucket.into(),

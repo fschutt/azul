@@ -475,11 +475,13 @@ async fn abort_session(node: &Node, session: [u8; 16]) {
 }
 
 /// Writes a request body: placed when this server runs placed storage, else through the block
-/// path. A placed write opens its session first (holding `declared` bytes against `quota`),
-/// and aborts it when the body or too many shards fail.
+/// path. A placed write opens its session first (holding `declared` bytes against `quota`, less
+/// the object `replaces` names when it commits), and aborts it when the body or too many shards
+/// fail.
 pub async fn write_body<S>(
     node: &Node,
     bucket: &str,
+    replaces: Option<&str>,
     declared: u64,
     quota: QuotaCheck,
     body: S,
@@ -519,6 +521,7 @@ where
         ttl_secs: SESSION_SECS,
         at: 0,
         quota,
+        replaces: replaces.map(str::to_string),
     };
     match node.propose(open).await? {
         RaftResponse::Ok => {}

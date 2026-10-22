@@ -200,8 +200,17 @@ impl AzlinS3 {
     /// The early answer, before the body is read: `incoming` more bytes against what the bucket
     /// holds (its stored bytes and the parts of its unfinished uploads). The state machine checks
     /// again when the write applies, with the leader's quota and in log order.
-    fn quota_precheck(&self, cx: &Ctx, bucket: &str, incoming: u64) -> S3Result<()> {
-        if self.quota_of(bucket).refuses(self.node.held(bucket), incoming, 0) {
+    /// Refuses early a write of `incoming` bytes that cannot fit, net of the object it replaces
+    /// (`replaces`: its key): a full drive still rewrites an object of the same size.
+    fn quota_precheck(
+        &self,
+        cx: &Ctx,
+        bucket: &str,
+        replaces: Option<&str>,
+        incoming: u64,
+    ) -> S3Result<()> {
+        let freed = replaces.map_or(0, |key| self.node.object_size(bucket, key));
+        if self.quota_of(bucket).refuses(self.node.held(bucket), incoming, freed) {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
         }
         Ok(())
@@ -725,7 +734,7 @@ impl S3 for AzlinS3 {
                 Self::drain(input.body, 16 << 20).await;
                 return Err(meta_error(&cx.rid));
             }
-            if let Err(e) = self.quota_precheck(&cx, &input.bucket, declared) {
+            if let Err(e) = self.quota_precheck(&cx, &input.bucket, Some(&input.key), declared) {
                 // answer after the client has sent (a bounded part of) its body: closing the socket
                 // early makes most clients report a connection error instead of the XML
                 Self::drain(input.body, 16 << 20).await;
@@ -743,6 +752,7 @@ impl S3 for AzlinS3 {
             let written = placed::write_body(
                 &self.node,
                 &input.bucket,
+                Some(&input.key),
                 declared,
                 quota,
                 body,
@@ -1077,7 +1087,7 @@ impl S3 for AzlinS3 {
                 }
             }
             if src_key != input.key {
-                self.quota_precheck(&cx, &input.bucket, src.size)?;
+                self.quota_precheck(&cx, &input.bucket, Some(&input.key), src.size)?;
             }
             let replace = input
                 .metadata_directive
@@ -1360,7 +1370,7 @@ impl S3 for AzlinS3 {
                 .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
                 .await
             {
-                Ok(_) => self.quota_precheck(&cx, &input.bucket, declared),
+                Ok(_) => self.quota_precheck(&cx, &input.bucket, None, declared),
                 Err(e) => Err(e),
             };
             let early = match early {
@@ -1381,6 +1391,7 @@ impl S3 for AzlinS3 {
             let written = placed::write_body(
                 &self.node,
                 &input.bucket,
+                None,
                 declared,
                 quota,
                 body,

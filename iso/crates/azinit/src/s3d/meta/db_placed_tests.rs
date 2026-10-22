@@ -37,6 +37,7 @@ fn open_session(sid: u8, reserved: u64, at: i64, quota: QuotaCheck) -> RaftReque
         ttl_secs: 3600,
         at,
         quota,
+        replaces: None,
     }
 }
 

@@ -92,6 +92,7 @@ fn open(session: u8, reserved: u64) -> RaftRequest {
         ttl_secs: 3600,
         at: 10,
         quota: quota(),
+        replaces: None,
     }
 }
 

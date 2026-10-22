@@ -282,6 +282,10 @@ pub enum RaftRequest {
         at: i64,
         /// The leader stamps the bucket's quota; the open sessions' bytes count against it.
         quota: QuotaCheck,
+        /// The key the write replaces when it commits: the session holds only what it adds over
+        /// that version, so a full drive can still rewrite an object of the same size.
+        #[serde(default)]
+        replaces: Option<String>,
     },
     /// Ends a session without a commit (the body broke off, too few shards were saved): its chunk
     /// ids become orphans for the garbage collection.

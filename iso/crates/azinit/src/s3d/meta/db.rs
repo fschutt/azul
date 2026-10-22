@@ -703,17 +703,24 @@ impl MetaDb {
                 ttl_secs,
                 at,
                 quota,
+                replaces,
             } => {
                 // what the bucket holds, and what the other open sessions hold for their writes
                 let held = held_tx(tx, bucket, Skip::Nothing)?
                     .saturating_add(reserved_tx(tx, bucket, *at)?);
-                if quota.refuses(held, *reserved, 0) {
+                // an overwrite holds only its growth: the version it replaces goes at its commit
+                let freed = match replaces {
+                    Some(key) => current(tx, bucket, key)?.map_or(0, |c| c.size),
+                    None => 0,
+                };
+                let hold = reserved.saturating_sub(freed);
+                if quota.refuses(held, hold, 0) {
                     return Ok(RaftResponse::QuotaExceeded);
                 }
                 let expires = at.saturating_add((*ttl_secs).max(0));
                 let n = tx.execute(
                     "insert or ignore into sessions(id, bucket, nonce, reserved, chunk_limit, created_at, expires_at, state) values(?1,?2,?3,?4,?5,?6,?7,?8)",
-                    params![&session[..], bucket, &nonce[..], sql_u64(*reserved), i64::from(*chunk_limit), at, expires, SESSION_OPEN],
+                    params![&session[..], bucket, &nonce[..], sql_u64(hold), i64::from(*chunk_limit), at, expires, SESSION_OPEN],
                 )?;
                 if n == 0 {
                     RaftResponse::Error("the session exists already".into())
