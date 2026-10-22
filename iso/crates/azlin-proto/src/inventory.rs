@@ -182,7 +182,12 @@ impl Inventory {
     }
 
     /// The capacity a disk of this report gets in the map, in whole GB.
+    /// A stand-in (a directory, or any disk of a node whose disks are virtual) counts as
+    /// [`STAND_IN_DISK_GB`]; a disk of hardware as its size, rounded down.
     pub fn map_capacity_gb(&self, d: &InvDisk) -> u32 {
+        if self.virtual_disks || d.transport == "dir" {
+            return STAND_IN_DISK_GB;
+        }
         u32::try_from(d.size_bytes / 1_000_000_000).unwrap_or(u32::MAX)
     }
 

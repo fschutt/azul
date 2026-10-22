@@ -1032,10 +1032,10 @@ async fn admin_get(nd: &DevNode, path: &str) -> Result<serde_json::Value, String
     r.json().await.map_err(|e| e.to_string())
 }
 
-/// The size the stage-0 map gives each directory disk: the 16 TB disks of the first server, so
-/// the price ladder's capacity gate sells in dev what it would sell on that server. The bytes
-/// land on this computer's disk; the number only feeds placement weights and the gate.
-const STAGE0_DISK_GB: u32 = 16_000;
+/// The size the stage-0 map gives each directory or virtual disk, the one `server confirm`
+/// gives a stand-in disk that joins later. The bytes land on this computer's disk; the number
+/// only feeds placement weights and the capacity gate.
+const STAGE0_DISK_GB: u32 = azlin_proto::inventory::STAND_IN_DISK_GB;
 
 /// Burns in the `disks` data disks of `nd` as an operator does, as its disk monitor reports them
 /// (label and tag; directories in process mode, the VM's virtual disks as init mounted them), each
