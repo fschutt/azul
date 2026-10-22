@@ -28,6 +28,7 @@ pub(crate) fn rows_of(member: &str, pending: bool, status: &str) -> Vec<(&'stati
         created_at: T - 86_400,
         last_used_at: Some(T - 86_400),
         revoked_at: None,
+        current_used: true,
     };
     let mac = rowsig::row_mac(&master, &rowsig::family_msg(&f));
     let family: Row = vec![

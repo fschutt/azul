@@ -136,6 +136,20 @@ impl Response {
     pub fn error(status: u16, code: &str, message: impl Into<String>) -> Response {
         Response::json(status, json!({"error": code, "message": message.into()}))
     }
+    /// An answer of the contract (azlin-contract's types) as its JSON.
+    pub fn answer<T: Serialize>(status: u16, answer: &T) -> Response {
+        match serde_json::to_value(answer) {
+            Ok(v) => Response::json(status, v),
+            Err(e) => Response::error(500, "internal", e.to_string()),
+        }
+    }
+    /// An order refused as the contract words it (`error` and its details), at its status, with
+    /// an English sentence for logs and old apps (the apps show their own text per refusal).
+    pub fn refused(refusal: azlin_contract::CheckoutRefusal, message: impl Into<String>) -> Response {
+        let mut v = serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
+        v["message"] = json!(message.into());
+        Response::json(refusal.status(), v)
+    }
     pub fn text(status: u16, body: &str, content_type: &str) -> Response {
         Response {
             status,
@@ -209,9 +223,14 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
             "delete from drive_tokens where revoked_at is not null and revoked_at < ?",
             args![now - kept::REVOKED_FAMILIES_SECS],
         ),
+        // a family of a drive paid or in its read-only grace does not run out idle
         Stmt::new(
-            "delete from drive_tokens where revoked_at is null and last_used_at < ?",
-            args![now - kept::IDLE_FAMILIES_SECS],
+            "delete from drive_tokens where revoked_at is null and last_used_at < ? and not exists (select 1 from drives d where d.id = drive_tokens.drive and d.period_until >= ?)",
+            args![
+                now - kept::IDLE_FAMILIES_SECS,
+                now - crate::drives::READ_ONLY_GRACE_SECS
+                    - (kept::IDLE_FAMILIES_SECS - crate::drives::FAMILY_IDLE_SECS)
+            ],
         ),
         Stmt::new(
             "delete from access_keys where expires_at < ?",
@@ -602,6 +621,20 @@ pub struct Service<H: HttpPost> {
     pub provider_http: Option<Box<dyn providers::Http>>,
 }
 
+/// What only the scheduler holds: the hosts' periodic loops (the native server's 5-second loop,
+/// the Worker's cron) and a development server's `POST /v1/dev/tick`, which asks for one tick
+/// now. [`Service::tick`] takes it, so a route handler that would run the periodic work on the
+/// way to its answer has to make one, where a review sees it.
+pub struct SchedulerToken(());
+
+impl SchedulerToken {
+    /// For the hosts' scheduled loops only - never on a request's way.
+    #[must_use]
+    pub fn scheduler() -> SchedulerToken {
+        SchedulerToken(())
+    }
+}
+
 /// The most client addresses the in-memory rate limit remembers (RCONTROL17 RC10); past it the
 /// oldest windows are dropped first.
 pub const RATE_MAP_MAX: usize = 10_000;
@@ -832,8 +865,10 @@ impl<H: HttpPost> Service<H> {
 
     /// Periodic work: delayed checkout approvals, recovery-key lockdowns past 48 h, the tax
     /// journal (TAX-PLAN §11), sealed signups past their 30 days, the drive pool (D37), its own
-    /// events past theirs.
-    pub async fn tick(&self, now: i64) {
+    /// events past theirs, the reports, the upkeep, the certificates, the providers' reconcile.
+    /// Only the scheduler runs it ([`SchedulerToken`]): a request that ran it would wait for
+    /// all of it, outbound calls included.
+    pub async fn tick(&self, now: i64, _scheduler: &SchedulerToken) {
         let mut problems: Vec<Problem> = Vec::new();
         let mut fail = |what: String| problems.push(Problem::new(EVENT_TICK, what));
         let due: Vec<String> = {
@@ -1070,8 +1105,9 @@ impl<H: HttpPost> Service<H> {
                     .fail_next_debit = on;
                 Ok(Response::json(200, json!({"fail_next_debit": on})))
             }
+            // A development server's scheduler on demand (the local stack, the tests).
             ("POST", ["v1", "dev", "tick"]) if self.config().dev => {
-                self.tick(now).await;
+                self.tick(now, &SchedulerToken::scheduler()).await;
                 Ok(Response::json(200, json!({"ok": true})))
             }
             _ => Err(Response::error(
@@ -1150,6 +1186,10 @@ mod claim_tests;
 #[cfg(test)]
 #[path = "tests/hello_tests.rs"]
 mod hello_tests;
+
+#[cfg(test)]
+#[path = "tests/scripted_faults_tests.rs"]
+mod scripted_faults_tests;
 
 #[cfg(test)]
 #[path = "tests/control_tests.rs"]
@@ -1278,18 +1318,71 @@ mod tests {
 
     /// A database that answers from a script: a statement whose SQL contains a needle gets that
     /// needle's rows (the first that matches); every other statement succeeds, touching one row.
-    /// Every statement it was sent is noted in `seen`, and with its arguments in `sent`.
+    /// Every statement it was sent is noted in `seen`, and with its arguments in `sent`; the
+    /// ones that took effect (each one outside a transaction, a transaction's when it commits)
+    /// in `applied`. [`Scripted::fail_at`] and [`Scripted::fail_with`] make a chosen statement
+    /// fail.
+    #[derive(Default)]
     pub(crate) struct Scripted {
         pub answers: Vec<(&'static str, Vec<Row>)>,
         pub seen: std::sync::Arc<Mutex<Vec<String>>>,
         /// Every statement as sent: `{"sql", "args": [{"type", "value"}]}`.
         pub sent: std::sync::Arc<Mutex<Vec<Value>>>,
-        /// A statement whose SQL contains one of these fails, the way a constraint or a lost
-        /// connection fails it; in a transaction the steps after it do not run.
-        pub fail: Vec<&'static str>,
-        /// The SQL of every statement whose effect stands: run alone, or in a transaction that
-        /// committed. What a test asserts "was written" against.
-        pub committed: std::sync::Arc<Mutex<Vec<String>>>,
+        pub applied: std::sync::Arc<Mutex<Vec<String>>>,
+        faults: Mutex<Vec<FailAt>>,
+    }
+
+    /// How a scripted statement fails.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Fail {
+        /// The database refuses the statement: an error result, nothing of it written (in a
+        /// transaction nothing of the transaction).
+        Stmt,
+        /// The request never reaches the database: a transport error, nothing of it written.
+        Transport,
+        /// The request is written whole, then its answer is lost: a transport error.
+        LostAnswer,
+    }
+
+    /// The `nth` statement (from 1, 0 = every one) whose SQL matches `needle` fails as `how`.
+    struct FailAt {
+        needle: &'static str,
+        anywhere: bool,
+        nth: usize,
+        how: Fail,
+        matched: usize,
+    }
+
+    impl FailAt {
+        /// Whether `sql` is one of the statements this fault counts: its start is the needle,
+        /// or (`anywhere`) it contains it.
+        fn counts(&self, sql: &str) -> bool {
+            if self.anywhere {
+                sql.contains(self.needle)
+            } else {
+                sql.trim_start().starts_with(self.needle)
+            }
+        }
+    }
+
+    /// What a test reads back from a [`Scripted`] database it handed to a server.
+    #[derive(Clone)]
+    pub(crate) struct Probe {
+        seen: std::sync::Arc<Mutex<Vec<String>>>,
+        sent: std::sync::Arc<Mutex<Vec<Value>>>,
+        applied: std::sync::Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Probe {
+        pub(crate) fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+        pub(crate) fn sent(&self) -> Vec<Value> {
+            self.sent.lock().unwrap().clone()
+        }
+        pub(crate) fn applied(&self) -> Vec<String> {
+            self.applied.lock().unwrap().clone()
+        }
     }
 
     fn typed(v: &Value) -> Value {
@@ -1301,23 +1394,54 @@ mod tests {
         }
     }
 
+    /// A transaction's own steps (transaction() wraps the statements in them).
+    fn control_step(sql: &str) -> bool {
+        matches!(sql, "BEGIN" | "COMMIT" | "ROLLBACK")
+    }
+
     impl Scripted {
-        fn fails(&self, stmt: &Value) -> bool {
-            let sql = stmt["sql"].as_str().unwrap_or("");
-            self.fail.iter().any(|needle| sql.contains(needle))
+        pub(crate) fn new(answers: Vec<(&'static str, Vec<Row>)>) -> Scripted {
+            Scripted { answers, ..Scripted::default() }
         }
 
-        /// Whether a batch step's condition holds, given which steps succeeded.
-        fn holds(cond: &Value, ok: &[bool]) -> bool {
-            match cond["type"].as_str() {
-                None => true,
-                Some("ok") => cond["step"]
-                    .as_u64()
-                    .and_then(|i| ok.get(i as usize).copied())
-                    .unwrap_or(false),
-                Some("not") => !Self::holds(&cond["cond"], ok),
-                Some(_) => false,
+        /// The `nth` statement (from 1) starting with `prefix` is refused ([`Fail::Stmt`]).
+        pub(crate) fn fail_at(self, prefix: &'static str, nth: usize) -> Scripted {
+            self.fail_with(prefix, nth, Fail::Stmt)
+        }
+
+        /// The `nth` statement (from 1) starting with `prefix` fails as `how`.
+        pub(crate) fn fail_with(self, prefix: &'static str, nth: usize, how: Fail) -> Scripted {
+            let fault = FailAt { needle: prefix, anywhere: false, nth, how, matched: 0 };
+            self.faults.lock().unwrap().push(fault);
+            self
+        }
+
+        /// Every statement containing `needle` is refused ([`Fail::Stmt`]).
+        pub(crate) fn fail_containing(self, needle: &'static str) -> Scripted {
+            let fault = FailAt { needle, anywhere: true, nth: 0, how: Fail::Stmt, matched: 0 };
+            self.faults.lock().unwrap().push(fault);
+            self
+        }
+
+        /// The handles to what it was sent and what it wrote.
+        pub(crate) fn probe(&self) -> Probe {
+            Probe { seen: self.seen.clone(), sent: self.sent.clone(), applied: self.applied.clone() }
+        }
+
+        /// How `sql` fails, if a fault takes it (each fault counts the statements it matches).
+        fn fault_of(&self, sql: &str) -> Option<Fail> {
+            if control_step(sql) {
+                return None;
             }
+            let mut faults = self.faults.lock().unwrap();
+            let mut hit = None;
+            for f in faults.iter_mut().filter(|f| f.counts(sql)) {
+                f.matched += 1;
+                if (f.nth == 0 || f.matched == f.nth) && hit.is_none() {
+                    hit = Some(f.how);
+                }
+            }
+            hit
         }
 
         fn result(&self, stmt: &Value) -> Value {
@@ -1338,70 +1462,97 @@ mod tests {
                 .collect();
             json!({"cols": cols, "rows": rows, "affected_row_count": 0})
         }
+
+        /// One batch (a transaction: BEGIN, the statements, COMMIT, ROLLBACK): its result, what
+        /// it wrote, and a transport fault one of its statements met.
+        fn batch(&self, steps: &[Value]) -> (Value, Vec<String>, Option<Fail>) {
+            let n = steps.len();
+            let mut out = vec![Value::Null; n];
+            let mut errors = vec![Value::Null; n];
+            let mut wrote = Vec::new();
+            let mut transport = None;
+            let mut refused = false;
+            for (i, step) in steps.iter().enumerate() {
+                let sql = step["stmt"]["sql"].as_str().unwrap_or("");
+                if refused && sql != "ROLLBACK" {
+                    continue;
+                }
+                match self.fault_of(sql) {
+                    Some(Fail::Stmt) => {
+                        self.result(&step["stmt"]);
+                        errors[i] = json!({"message": "scripted failure"});
+                        refused = true;
+                        continue;
+                    }
+                    Some(other) => transport = transport.or(Some(other)),
+                    None => {}
+                }
+                out[i] = self.result(&step["stmt"]);
+                if !control_step(sql) {
+                    wrote.push(sql.to_string());
+                }
+            }
+            if refused {
+                wrote.clear();
+            } else if n > 0 {
+                // the ROLLBACK after a COMMIT that succeeded does not run
+                out[n - 1] = Value::Null;
+            }
+            (json!({"step_results": out, "step_errors": errors}), wrote, transport)
+        }
     }
 
     impl HttpPost for Scripted {
         fn post_json<'a>(&'a self, _: &'a str, _: Option<&'a str>, body: Vec<u8>) -> Reply<'a> {
             let v: Value = serde_json::from_slice(&body).unwrap_or_default();
             let mut results = Vec::new();
+            let mut wrote = Vec::new();
+            let mut transport = None;
             for r in v["requests"].as_array().cloned().unwrap_or_default() {
                 let response = match r["type"].as_str() {
-                    Some("execute") if self.fails(&r["stmt"]) => {
-                        self.result(&r["stmt"]);
-                        let error = json!({"message": "injected failure"});
-                        results.push(json!({"type": "error", "error": error}));
-                        continue;
-                    }
                     Some("execute") => {
-                        let result = self.result(&r["stmt"]);
                         let sql = r["stmt"]["sql"].as_str().unwrap_or("").to_string();
-                        self.committed.lock().unwrap().push(sql);
+                        match self.fault_of(&sql) {
+                            Some(Fail::Stmt) => {
+                                self.result(&r["stmt"]);
+                                let error = json!({"message": "scripted failure"});
+                                results.push(json!({"type": "error", "error": error}));
+                                continue;
+                            }
+                            Some(other) => transport = transport.or(Some(other)),
+                            None => {}
+                        }
+                        let result = self.result(&r["stmt"]);
+                        wrote.push(sql);
                         json!({"type": "execute", "result": result})
                     }
                     Some("batch") => {
                         let steps = r["batch"]["steps"].as_array().cloned().unwrap_or_default();
-                        let mut out = Vec::new();
-                        let mut errors = Vec::new();
-                        let mut ok = Vec::new();
-                        let mut ran = Vec::new();
-                        for s in &steps {
-                            if !Self::holds(&s["condition"], &ok) {
-                                out.push(Value::Null);
-                                errors.push(Value::Null);
-                                ok.push(false);
-                                continue;
-                            }
-                            let result = self.result(&s["stmt"]);
-                            if self.fails(&s["stmt"]) {
-                                out.push(Value::Null);
-                                errors.push(json!({"message": "injected failure"}));
-                                ok.push(false);
-                            } else {
-                                out.push(result);
-                                errors.push(Value::Null);
-                                ok.push(true);
-                                ran.push(s["stmt"]["sql"].as_str().unwrap_or("").to_string());
-                            }
-                        }
-                        // a batch without BEGIN is statements on their own; with it, only a
-                        // COMMIT that ran keeps them
-                        let transaction = ran.first().is_some_and(|q| q == "BEGIN");
-                        if !transaction || ran.iter().any(|q| q == "COMMIT") {
-                            let kept = ran
-                                .into_iter()
-                                .filter(|q| !["BEGIN", "COMMIT", "ROLLBACK"].contains(&q.as_str()));
-                            self.committed.lock().unwrap().extend(kept);
-                        }
-                        let result = json!({"step_results": out, "step_errors": errors});
+                        let (result, batch_wrote, batch_transport) = self.batch(&steps);
+                        wrote.extend(batch_wrote);
+                        transport = transport.or(batch_transport);
                         json!({"type": "batch", "result": result})
                     }
                     _ => json!({"type": "close"}),
                 };
                 results.push(json!({"type": "ok", "response": response}));
             }
+            if transport == Some(Fail::Transport) {
+                return Box::pin(async { Err("scripted: the database was not reached".to_string()) });
+            }
+            self.applied.lock().unwrap().extend(wrote);
+            if transport == Some(Fail::LostAnswer) {
+                return Box::pin(async { Err("scripted: the answer was lost".to_string()) });
+            }
             let body = serde_json::to_vec(&json!({ "results": results })).unwrap();
             Box::pin(async move { Ok((200, body)) })
         }
+    }
+
+    /// A server on `db`.
+    pub(crate) fn service_on(db: Scripted) -> Service<Scripted> {
+        let cfg = service(false).config();
+        Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg)
     }
 
     /// A server on a [`Scripted`] database, and what it was sent.
@@ -1420,12 +1571,13 @@ mod tests {
         std::sync::Arc<Mutex<Vec<String>>>,
         std::sync::Arc<Mutex<Vec<Value>>>,
     ) {
-        let (svc, seen, sent, _) = scripted_failing(answers, vec![]);
-        (svc, seen, sent)
+        let db = Scripted::new(answers);
+        let (seen, sent) = (db.seen.clone(), db.sent.clone());
+        (service_on(db), seen, sent)
     }
 
-    /// [`scripted_sent`] where the statements matching `fail` fail, and what was committed
-    /// ([`Scripted::committed`]).
+    /// [`scripted_sent`] where every statement containing one of `fail` is refused, and what
+    /// took effect ([`Scripted::applied`]).
     pub(crate) fn scripted_failing(
         answers: Vec<(&'static str, Vec<Row>)>,
         fail: Vec<&'static str>,
@@ -1435,19 +1587,9 @@ mod tests {
         std::sync::Arc<Mutex<Vec<Value>>>,
         std::sync::Arc<Mutex<Vec<String>>>,
     ) {
-        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let committed = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let db = Scripted {
-            answers,
-            seen: seen.clone(),
-            sent: sent.clone(),
-            fail,
-            committed: committed.clone(),
-        };
-        let cfg = service(false).config();
-        let svc = Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg);
-        (svc, seen, sent, committed)
+        let db = fail.into_iter().fold(Scripted::new(answers), Scripted::fail_containing);
+        let (seen, sent, applied) = (db.seen.clone(), db.sent.clone(), db.applied.clone());
+        (service_on(db), seen, sent, applied)
     }
 
     /// A server without a database, its dev switches as `dev` says (at a loopback address).
@@ -1498,7 +1640,7 @@ mod tests {
     #[test]
     fn the_token_server_s_own_events_go_after_30_days() {
         let (svc, seen) = scripted(vec![]);
-        ready(svc.tick(1_791_255_600));
+        ready(svc.tick(1_791_255_600, &SchedulerToken::scheduler()));
         let seen = seen.lock().unwrap().clone();
         let purged = seen
             .iter()

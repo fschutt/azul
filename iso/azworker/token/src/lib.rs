@@ -463,7 +463,7 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     console_error_panic_hook::set_once();
     azlin_token::set_log_sink(console_sink);
     match service(&env) {
-        Ok(svc) => svc.tick(now()).await,
+        Ok(svc) => svc.tick(now(), &azlin_token::SchedulerToken::scheduler()).await,
         // a configuration the server cannot start with: every tick says so (RCONTROL17 RC6)
         Err(e) => console_sink(&format!("the periodic work did not run: {e}")),
     }

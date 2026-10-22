@@ -12,6 +12,12 @@ use serde_json::json;
 
 use azlin_proto::prices::TierState;
 
+use azlin_contract::{
+    CheckoutAnswer, CheckoutId, CheckoutRefusal, CheckoutStatusWire, DeclineWire, MailTo, Months,
+    ReceiptWire, Rfc3339, Settles,
+};
+use serde::Serialize;
+
 use crate::{cash, db_err, drives, log_err, pool, tiers, ApiResult, Request, Response, Service};
 
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
@@ -157,6 +163,22 @@ struct Priced {
     lock: serde_json::Value,
 }
 
+/// A checkout refused for its period: `allowed` the periods the order may name instead.
+fn bad_months(allowed: &[u32], why: &str) -> Response {
+    let allowed = allowed.iter().filter_map(|m| Months::try_from(*m).ok()).collect();
+    Response::refused(CheckoutRefusal::BadMonths { allowed }, why)
+}
+
+/// A checkout refused because its tier is closed for now (`why`: the gate's reason, for the
+/// operator's view): the buyer may join the waitlist.
+fn tier_unavailable(why: impl Serialize) -> Response {
+    let refusal = CheckoutRefusal::TierUnavailable { waitlist: true };
+    let mut v = serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
+    v["message"] = json!("temporarily unavailable");
+    v["reason"] = json!(why);
+    Response::json(refusal.status(), v)
+}
+
 /// The price of a new customer's checkout: the active ladder's, and only while the tier's full
 /// quota fits the capacity (counted again now: the last sale may have filled it).
 async fn new_price<H: HttpPost>(
@@ -170,30 +192,28 @@ async fn new_price<H: HttpPost>(
 ) -> Result<Priced, Response> {
     let ladder = view.active(now).ok_or_else(|| {
         let why = "nothing is for sale right now; try again later";
-        Response::error(503, "no_price_ladder", why)
+        Response::refused(CheckoutRefusal::NoPriceLadder, why)
     })?;
     let tier = ladder
         .tier(tier_id)
-        .ok_or_else(|| Response::error(400, "bad_tier", "unknown tier"))?;
+        .ok_or_else(|| Response::refused(CheckoutRefusal::BadTier, "unknown tier"))?;
     if !tier.takes(method) {
         let why = "this tier is not sold with that payment method";
-        return Err(Response::error(400, "bad_method", why));
+        return Err(Response::refused(CheckoutRefusal::BadMethod, why));
     }
     let amount = tier.amount_cents(currency, months).ok_or_else(|| {
         if tier.price(currency).is_none() {
-            Response::error(400, "bad_currency", format!("this tier is not sold in {currency}"))
+            let why = format!("this tier is not sold in {currency}");
+            Response::refused(CheckoutRefusal::BadCurrency, why)
         } else {
-            Response::error(400, "bad_months", "this tier is sold for 12 or 24 months")
+            bad_months(&[12, 24], "this tier is sold for 12 or 24 months")
         }
     })?;
     let (sold, _) = tiers::sold_now(svc).await.map_err(db_err)?;
     let gate = tiers::sellable(svc, view, &ladder, &sold, now);
     if let TierState::Closed(why) = gate.state(&tier.id) {
         tiers::count_refusal(svc, &tier.id, now).await;
-        return Err(Response::json(
-            409,
-            json!({"error": "tier_unavailable", "message": "temporarily unavailable", "waitlist": true, "reason": why}),
-        ));
+        return Err(tier_unavailable(why));
     }
     Ok(Priced {
         amount,
@@ -290,7 +310,7 @@ async fn renewal_price<H: HttpPost>(
     let currency = lock.currency.clone();
     let earlier = lock.earlier.clone();
     let locked = lock.version.and_then(|v| view.book.locked(v, tier_id, &currency, now));
-    let bad_months = || Response::error(400, "bad_months", "this tier is sold for 12 or 24 months");
+    let bad_months = || bad_months(&[12, 24], "this tier is sold for 12 or 24 months");
     let (amount, paid_version, lock) = match &locked {
         Some(l) => (
             l.amount_cents(months).ok_or_else(bad_months)?,
@@ -446,27 +466,19 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
             .to_string(),
     };
     if !azlin_proto::prices::METHODS.contains(&method.as_str()) {
-        return Err(Response::error(400, "bad_method", "unknown payment method"));
+        return Err(Response::refused(CheckoutRefusal::BadMethod, "unknown payment method"));
     }
     let months = body.get("months").and_then(|m| m.as_i64()).unwrap_or(1);
     let recurring = choice.as_ref().is_some_and(|c| c.recurring);
     if recurring && months != 1 {
-        let why = "a monthly plan is paid one month at a time";
-        return Err(Response::error(400, "bad_months", why));
+        return Err(bad_months(&[1], "a monthly plan is paid one month at a time"));
     }
     if !azlin_proto::prices::PREPAY_MONTHS.contains(&months) {
-        return Err(Response::error(
-            400,
-            "bad_months",
-            "prepay 1, 3, 6, 12 or 24 months",
-        ));
+        return Err(bad_months(&[1, 3, 6, 12, 24], "prepay 1, 3, 6, 12 or 24 months"));
     }
     if !crate::providers::offer::months_allowed(&method, months) {
-        return Err(Response::error(
-            400,
-            "bad_method",
-            "bank transfer is for yearly plans",
-        ));
+        let why = "bank transfer is for yearly plans";
+        return Err(Response::refused(CheckoutRefusal::BadMethod, why));
     }
     // cash by post (CONTRACT cash v1): only where the server has its key and the operator's
     // postal address, before anything is recorded
@@ -1021,10 +1033,14 @@ async fn sealed_signup<H: HttpPost>(
     }
 }
 
-/// `GET /v1/checkout/{id}`: pending | approved (+ `sealed_signup`, the signup response sealed to the
-/// checkout's claim key, CLAIM CONTRACT v1) | declined | reversed.
+/// `GET /v1/checkout/{id}`: the contract's `CheckoutAnswer` - pending | awaiting_cash |
+/// approved (+ `sealed_signup`, the signup response sealed to the checkout's claim key, CLAIM
+/// CONTRACT v1) | declined | reversed | rejected | expired. It reads and writes the checkout's
+/// own rows only: the periodic work is the scheduler's ([`crate::SchedulerToken`]), so a poll
+/// never waits for it. The dev provider's delayed approval of this checkout is its one
+/// exception ([`crate::providers::fake::due_approval`]).
 pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
-    svc.tick(now).await;
+    crate::providers::fake::due_approval(svc, id, now).await?;
     let with_provider = "select status, tier, months, amount_cents, method, created_at, provider, provider_method, recurring, recurring_ended from checkouts where id = ?";
     let r = match svc.db.query(with_provider, args![id]).await {
         Ok(r) => r,
@@ -1037,7 +1053,9 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     };
     let row = r
         .first()
-        .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
+        .ok_or_else(|| Response::refused(CheckoutRefusal::NoSuchCheckout, "unknown checkout"))?;
+    let checkout_id = CheckoutId::parse(id)
+        .map_err(|_| Response::refused(CheckoutRefusal::NoSuchCheckout, "unknown checkout"))?;
     let mut status = row.str("status");
     let amount = row.i64("amount_cents");
     // cash by post (CONTRACT cash v1): waiting until the 60 days are over, then expired
@@ -1050,56 +1068,81 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
             .map_err(db_err)?;
         status = cash::EXPIRED.to_string();
     }
-    let mut out = json!({"checkout_id": id, "status": status, "tier": row.str("tier"), "months": row.i64("months"), "amount_cents": amount});
-    if is_cash {
-        out["expires_at"] = json!(azlin_proto::time::rfc3339(expires));
-    }
+    let mut out = CheckoutAnswer {
+        checkout_id,
+        status: CheckoutStatusWire::Unknown,
+        tier: row.str("tier"),
+        months: u32::try_from(row.i64("months")).unwrap_or(0),
+        amount_cents: u64::try_from(amount).unwrap_or(0),
+        expires_at: is_cash.then(|| Rfc3339::from_unix(expires)),
+        provider: None,
+        settles: None,
+        months_paid: None,
+        recurring: None,
+        receipt: None,
+    };
     // a provider checkout: how fast it settles, the months paid so far, a recurring plan
+    let mut decline = None;
     if let Some(provider) = row.opt_str("provider") {
         let days = row.opt_str("provider_method").as_deref() == Some("sepa_debit");
         let paid = if status == "approved" { row.i64("months") } else { 0 };
-        out["provider"] = json!(provider);
-        out["settles"] = json!(if days { "days" } else { "instant" });
-        out["months_paid"] = json!(paid);
-        out["recurring"] = json!(row.i64("recurring") == 1 && row.opt_i64("recurring_ended").is_none());
+        out.provider = Some(provider);
+        out.settles = Some(if days { Settles::Days } else { Settles::Instant });
+        out.months_paid = Some(u32::try_from(paid).unwrap_or(0));
+        out.recurring = Some(row.i64("recurring") == 1 && row.opt_i64("recurring_ended").is_none());
         // why the last attempt failed, while the payer may still try again (or it closed the
         // checkout); a database without the columns has none to say
         if status == "pending" || status == "declined" {
             let sql = "select decline_reason, decline_code, decline_text from checkouts where id = ?";
             if let Ok(found) = svc.db.query(sql, args![id]).await {
                 if let Some(d) = found.first().filter(|d| d.opt_str("decline_reason").is_some()) {
-                    out["decline"] = json!({"reason": d.opt_str("decline_reason"), "code": d.opt_str("decline_code"),
-                                            "text": d.opt_str("decline_text")});
+                    decline = Some(DeclineWire {
+                        reason: d.opt_str("decline_reason"),
+                        code: d.opt_str("decline_code"),
+                        text: d.opt_str("decline_text"),
+                    });
                 }
             }
         }
     }
-    // still waiting: the code and the address again (an app that lost its PDF prints it anew)
-    if is_cash && status == cash::AWAITING {
-        if let Some(c) = svc.config().cash {
-            if let Some(code) = c.code_for(id, amount) {
-                out["activation_code"] = json!(code);
-                out["mail_to"] = json!(c.mail_to);
-            }
+    out.status = match status.as_str() {
+        "pending" => CheckoutStatusWire::Pending { decline },
+        // still waiting: the code and the address again (an app that lost its PDF prints it anew)
+        s if s == cash::AWAITING => {
+            let code = svc.config().cash.and_then(|c| {
+                let code = c.code_for(id, amount)?;
+                Some((code, MailTo { name: c.mail_to.name.clone(), lines: c.mail_to.lines.clone() }))
+            });
+            let (activation_code, mail_to) = match code {
+                Some((code, mail_to)) => (Some(code), Some(mail_to)),
+                None => (None, None),
+            };
+            CheckoutStatusWire::AwaitingCash { activation_code, mail_to }
         }
-    }
-    if is_cash && status == cash::REJECTED {
-        let sql = "select reason from payment_events where checkout_id = ? and kind = 'cash_rejected' order by id desc limit 1";
-        let found = svc.db.query(sql, args![id]).await.map_err(db_err)?;
-        out["reason"] = json!(found.first().map(|r| r.str("reason")));
-    }
-    // the sealed text only; the row stays for the next poll (the app may crash before it saves the
-    // drive) until purge_handoffs removes it
-    if status == "approved" {
-        if let Some(sealed) = sealed_signup(svc, id).await? {
-            out["sealed_signup"] = json!(sealed);
+        // the sealed text only; the row stays for the next poll (the app may crash before it
+        // saves the drive) until purge_handoffs removes it
+        "approved" => CheckoutStatusWire::Approved { sealed_signup: sealed_signup(svc, id).await? },
+        "declined" => CheckoutStatusWire::Declined { decline, reason: None },
+        "reversed" => CheckoutStatusWire::Reversed { reason: None },
+        s if s == cash::REJECTED => {
+            let sql = "select reason from payment_events where checkout_id = ? and kind = 'cash_rejected' order by id desc limit 1";
+            let found = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+            CheckoutStatusWire::Rejected { reason: found.first().map(|r| r.str("reason")) }
         }
-    }
+        "expired" => CheckoutStatusWire::Expired { reason: None },
+        other => {
+            log_err(&format!("a checkout has the status {other:?}, which no app reads"));
+            CheckoutStatusWire::Unknown
+        }
+    };
     // TAX-PLAN §7: the receipt's fields once the sale is booked
     if let Some(receipt) = crate::tax::receipt(&svc.db, id).await {
-        out["receipt"] = receipt;
+        match serde_json::from_value::<ReceiptWire>(receipt) {
+            Ok(receipt) => out.receipt = Some(receipt),
+            Err(e) => log_err(&format!("a receipt does not read as the contract's: {e}")),
+        }
     }
-    Ok(Response::json(200, out))
+    Ok(Response::answer(200, &out))
 }
 
 /// A cash checkout past its 60 days (CONTRACT cash v1).
@@ -1519,10 +1562,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             let gate = tiers::sellable(svc, &view, &ladder, &sold, now);
             if let TierState::Closed(why) = gate.state(&t.id) {
                 tiers::count_refusal(svc, &t.id, now).await;
-                return Err(Response::json(
-                    409,
-                    json!({"error": "tier_unavailable", "message": "temporarily unavailable", "waitlist": true, "reason": why}),
-                ));
+                return Err(tier_unavailable(why));
             }
             if !consume_code(svc, hash.as_deref()).await? {
                 return Err(voucher_invalid());
