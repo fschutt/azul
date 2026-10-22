@@ -21,7 +21,7 @@ dev = ["host", "azinit/dev", "dep:turmoil"]
 eric = ["host"]
 
 [dependencies]
-azlin-proto = { workspace = true, features = ["approvals"] }
+azlin-proto = { workspace = true, features = ["approvals", "shares"] }
 azinit = { workspace = true }
 azlin-token = { workspace = true, optional = true }
 # the payment methods registry: `test purchase` pays every local method the token server offers
@@ -77,6 +77,8 @@ qrcode = { workspace = true, optional = true }
 async-trait = { workspace = true }
 time = { workspace = true }
 argon2 = { workspace = true, optional = true }
+# release keys and their shares are wiped from memory after use (ctl/relkey.rs); already in Cargo.lock
+zeroize = "1"
 crypto_secretbox = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 age = { workspace = true, optional = true }
