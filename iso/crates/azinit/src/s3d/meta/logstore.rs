@@ -525,7 +525,6 @@ impl Copies {
             if rows.iter().all(|(_, d, s)| row_ok(d, s.as_deref())) {
                 let good: Vec<(i64, Vec<u8>)> = rows.into_iter().map(|(i, d, _)| (i, d)).collect();
                 for b in broken {
-                    report_bad(b, &format!("entries {start}..{end}"));
                     match b.put_rows(&good) {
                         Ok(()) => crate::event!(
                             log::Level::Warn,
