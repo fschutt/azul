@@ -233,12 +233,9 @@ fn early_mounts() -> Vec<String> {
     problems
 }
 
-/// The kernel settings init makes at boot.
-pub const SYSCTLS: [(&str, &str); 17] = [
-    // Write dirty pages back early and cap them, so a burst of writes cannot fill the RAM with
-    // dirty pages and then stall the node.
-    ("vm.dirty_background_bytes", "67108864"),
-    ("vm.dirty_bytes", "536870912"),
+/// The kernel settings init makes at boot. The memory ones scale with the RAM: see
+/// `s3d::memory::kernel::vm_settings`.
+pub const SYSCTLS: [(&str, &str); 15] = [
     // fq and BBR, with large socket buffers, for fast transfers over long distances.
     ("net.core.default_qdisc", "fq"),
     ("net.ipv4.tcp_congestion_control", "bbr"),
@@ -270,6 +267,20 @@ fn sysctls() {
     for (k, v) in SYSCTLS {
         if let Err(e) = sys::sysctl(k, v) {
             initwarn!("sysctl {k}: {e}");
+        }
+    }
+    // the free-page floor, reclaim, the inode caches and writeback, scaled to the RAM
+    let mem_total = crate::s3d::s3::limits::mem_total();
+    for (k, v) in crate::s3d::memory::kernel::vm_settings(mem_total) {
+        if let Err(e) = sys::sysctl(k, &v) {
+            initwarn!("sysctl {k}: {e}");
+        }
+    }
+    // a kernel built without transparent huge pages has no file to set
+    let thp = crate::s3d::memory::kernel::THP_ENABLED;
+    if std::path::Path::new(thp).exists() {
+        if let Err(e) = sys::write_file(thp, crate::s3d::memory::kernel::THP_POLICY) {
+            initwarn!("{thp}: {e}");
         }
     }
     // The kernel's orderly power-off (thermal, hardware protection) asks init (power.rs). Otherwise

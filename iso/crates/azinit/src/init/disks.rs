@@ -180,8 +180,10 @@ pub fn mount_data(uid: u32) -> Vec<String> {
         }
         super::watchdog::alive();
         let (src, at) = (format!("/dev/{dev}"), target.clone());
-        // noatime: reads cause no metadata writes. logbsize=256k: larger XFS log buffers, for the
-        // many small metadata updates of an object store.
+        // noatime: reads cause no metadata writes, so cached inodes stay clean. logbsize=256k:
+        // larger XFS log buffers, for the many small metadata updates of an object store. XFS's
+        // own defaults (inode64, 8 log buffers) already suit metadata caching; its inode cache is
+        // kept by vm.vfs_cache_pressure (s3d::memory::kernel).
         let mounted = sys::run_bounded("mount", MOUNT_LIMIT, move || {
             sys::mount(&src, &at, "xfs", MountFlags::NOATIME, "logbsize=256k")
         });

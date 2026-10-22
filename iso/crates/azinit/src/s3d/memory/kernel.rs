@@ -4,9 +4,7 @@
 
 use super::budget::min_free_bytes;
 
-#[cfg(test)]
 const MIB: u64 = 1 << 20;
-#[cfg(test)]
 const GIB: u64 = 1 << 30;
 
 /// Where the transparent huge pages policy is set, when the kernel has them.
@@ -35,10 +33,14 @@ pub const THP_POLICY: &str = "never";
 /// No `vm.swappiness`: the kernel has no swap (`CONFIG_SWAP=n`), so the object cache is never
 /// paged out and memory is only ever balanced against the page cache.
 pub fn vm_settings(mem_total: u64) -> Vec<(&'static str, String)> {
-    let _ = min_free_bytes(mem_total);
+    let dirty_background = (mem_total / 256).clamp(64 * MIB, 512 * MIB);
+    let dirty = (mem_total / 32).clamp(512 * MIB, 4 * GIB);
     vec![
-        ("vm.dirty_background_bytes", "67108864".to_string()),
-        ("vm.dirty_bytes", "536870912".to_string()),
+        ("vm.min_free_kbytes", (min_free_bytes(mem_total) / 1024).to_string()),
+        ("vm.watermark_scale_factor", "100".to_string()),
+        ("vm.vfs_cache_pressure", "50".to_string()),
+        ("vm.dirty_background_bytes", dirty_background.to_string()),
+        ("vm.dirty_bytes", dirty.to_string()),
     ]
 }
 
