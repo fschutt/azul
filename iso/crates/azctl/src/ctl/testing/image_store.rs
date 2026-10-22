@@ -47,5 +47,73 @@ pub async fn suite(ctl: &Ctl) -> Suite {
         },
     )
     .await;
+    s.run(
+        "sqld keeps the images' guard rails: no unsigned, unverified or unapproved image goes live",
+        || async {
+            let version = format!("v-e2e-{}", azlin_proto::hex(&azlin_proto::random_vec(4)));
+            let manifest = format!("{{\"channel\":\"release\",\"version\":\"{version}\"}}");
+            let c = &ctl.client;
+            let err = |e: azlin_proto::hrana::HranaError| e.to_string();
+            c.execute(
+                "insert into images(image_slug, version, arch, cpu_baseline, kernel_size, kernel_sha256, \
+                 manifest, manifest_sha256, uploaded_at, uploaded_by) values('generic-x86-v1', ?, 'x86', 'v1', \
+                 1, 'k', ?, 'm', 1, 'e2e')",
+                azlin_proto::args![version.clone(), manifest],
+            )
+            .await
+            .map_err(err)?;
+            let id = c
+                .query(
+                    "select id from images where image_slug = 'generic-x86-v1' and version = ?",
+                    azlin_proto::args![version.clone()],
+                )
+                .await
+                .map_err(err)?
+                .iter()
+                .next()
+                .map(|r| r.i64("id"))
+                .ok_or("the image row is not there")?;
+            let mut refused = Vec::new();
+            for (what, sql) in [
+                ("active while uploaded", "update images set state = 'active', activated_at = 1 where id = ?"),
+                ("verified without a signature", "update images set state = 'verified', verified_at = 1 where id = ?"),
+            ] {
+                if c.execute(sql, azlin_proto::args![id]).await.is_ok() {
+                    return Err(format!("sqld let an image go {what}"));
+                }
+                refused.push(what);
+            }
+            c.execute(
+                "insert into image_sigs(image_id, key_id, sig, signed_at) values(?, 'e2e', 'azlin-image-v1 e2e x', 1)",
+                azlin_proto::args![id],
+            )
+            .await
+            .map_err(err)?;
+            c.execute(
+                "update images set state = 'verified', verified_at = 1 where id = ?",
+                azlin_proto::args![id],
+            )
+            .await
+            .map_err(err)?;
+            let live = c
+                .execute(
+                    "update images set state = 'active', activated_at = 1 where id = ?",
+                    azlin_proto::args![id],
+                )
+                .await;
+            if live.is_ok() {
+                return Err("sqld put a release image live without a phone approval".into());
+            }
+            refused.push("active without an approval");
+            c.execute(
+                "update images set state = 'retired', retired_at = 1 where id = ?",
+                azlin_proto::args![id],
+            )
+            .await
+            .map_err(err)?;
+            Ok(format!("refused: {}", refused.join(", ")))
+        },
+    )
+    .await;
     s
 }
