@@ -21,6 +21,7 @@ fn bucket(name: &str, quota_bytes: i64) -> Bucket {
         retention_days: 14,
         lockdown_until: None,
         ban_until: None,
+        read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
     }
 }
 

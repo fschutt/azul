@@ -1548,7 +1548,8 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             };
             // paid: writable again, unless a recovery-key lockdown pending freezes it (D42)
             let frozen = d.lockdown_pending_until.is_some();
-            drives::change_bucket(svc, &d.bucket, |b| b.read_only = frozen).await?;
+            let why = frozen.then_some(azlin_proto::control::ReadOnlyWhy::LockdownPending);
+            drives::change_bucket(svc, &d.bucket, |b| b.set_read_only(why)).await?;
             Ok(Response::json(
                 200,
                 json!({"months_added": days / 30, "days_added": days, "period_until": azlin_proto::time::rfc3339(until)}),

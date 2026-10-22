@@ -4,7 +4,7 @@
 
 use azlin_contract::IdempotentScope;
 use azlin_proto::control::{
-    rows, semver_key, Bucket, ControlSnapshot, Node, NodeStatus, Revocation,
+    rows, semver_key, ReadOnlyWhy, Bucket, ControlSnapshot, Node, NodeStatus, Revocation,
 };
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{HttpPost, Stmt, Value};
@@ -895,7 +895,7 @@ pub async fn signup_response<H: HttpPost>(
     let canary = svc
         .db
         .query(
-            "select canary, read_only from buckets where name = ?",
+            "select * from buckets where name = ?",
             args![drive.bucket.clone()],
         )
         .await
@@ -904,6 +904,7 @@ pub async fn signup_response<H: HttpPost>(
         .first()
         .map(|r| (r.bool("canary"), r.bool("read_only")))
         .unwrap_or((false, false));
+    let read_only_reason = read_only_reason(canary.first(), &drive.status);
     let (nodes, failover) = node_list(svc, drive.block_id, is_canary, now).await?;
     // the cluster map a client names in its requests (`x-azlin-map`): a node answers 409 with the
     // newer epoch once the map moved on, and the client fetches that one
@@ -960,6 +961,7 @@ pub async fn signup_response<H: HttpPost>(
         "nodes": nodes,
         "quota_bytes": drive.quota_bytes,
         "read_only": read_only || drive.status == "read_only",
+        "read_only_reason": read_only_reason,
         "period_until": drive.period_until.map(azlin_proto::time::rfc3339),
         // every device sees a pending recovery-key lockdown at its refresh (F12): the owner's
         // other devices say so at once
@@ -974,6 +976,22 @@ pub async fn signup_response<H: HttpPost>(
         out["read_only"] = json!(true);
     }
     Ok(out)
+}
+
+/// Why the drive takes no writes, as the refresh and the status name it (`read_only_reason`):
+/// the bucket row's reason while it is read-only, else unpaid for a drive whose period ran out;
+/// none for a writable drive.
+fn read_only_reason(bucket: Option<azlin_proto::hrana::Row<'_>>, status: &str) -> Option<&'static str> {
+    match bucket {
+        Some(r) if r.bool("read_only") => Some(
+            r.opt_str("read_only_reason")
+                .map(|why| ReadOnlyWhy::from_wire(&why))
+                .unwrap_or_default()
+                .as_str(),
+        ),
+        _ if status == "read_only" => Some(ReadOnlyWhy::Unpaid.as_str()),
+        _ => None,
+    }
 }
 
 /// Creates the drive, its bucket and the first token family on the spot: the dev signup
@@ -1006,6 +1024,7 @@ pub async fn create_drive<H: HttpPost>(
         retention_days: 14,
         lockdown_until: None,
         ban_until: None,
+        read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
     };
     let mut stmts = vec![
         rowsig::bucket_insert(&master, &row),
@@ -1133,7 +1152,7 @@ async fn refresh_checks<H: HttpPost>(
             )
             .await
             .map_err(db_err)?;
-        change_bucket(svc, &d.bucket, |b| b.read_only = true).await?;
+        change_bucket(svc, &d.bucket, |b| b.set_read_only(Some(ReadOnlyWhy::Unpaid))).await?;
         d.status = "read_only".into();
     }
     let body = req.json();
@@ -1170,13 +1189,15 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
         ));
     }
     let members = svc.db.query("select member, role, added_at from drive_members where drive = ? and removed_at is null", args![id]).await.map_err(db_err)?;
-    let ro = svc.db.query("select read_only, canary, quota_bytes, retention_days, lockdown_until from buckets where name = ?", args![drive.bucket.clone()]).await.map_err(db_err)?;
+    let ro = svc.db.query("select * from buckets where name = ?", args![drive.bucket.clone()]).await.map_err(db_err)?;
     let b = ro.first();
+    let read_only_reason = read_only_reason(b, &drive.status);
     let mut out = json!({
             "id": drive.id,
             "tier": drive.tier,
             "quota_bytes": drive.quota_bytes,
             "read_only": b.map(|r| r.bool("read_only")).unwrap_or(false) || drive.status == "read_only",
+            "read_only_reason": read_only_reason,
             "canary": b.map(|r| r.bool("canary")).unwrap_or(false),
             "retention_days": b.map(|r| r.i64("retention_days")).unwrap_or(14),
             // a handed-out pool drive before its first refresh is an active one (pool.rs)
@@ -1725,7 +1746,7 @@ async fn recovery_lockdown<H: HttpPost>(
 /// on, signed, AZLINSEC17 fix 5).
 async fn freeze<H: HttpPost>(svc: &Service<H>, bucket: &str, until: i64) -> Result<(), Response> {
     change_bucket(svc, bucket, |b| {
-        b.read_only = true;
+        b.set_read_only(Some(ReadOnlyWhy::LockdownPending));
         b.lockdown_until = Some(until);
     })
     .await
@@ -1826,7 +1847,7 @@ pub async fn lockdown_cancel<H: HttpPost>(
     // the freeze ends; an unpaid drive stays read-only (§4.9)
     let unpaid = drive.status == "read_only";
     change_bucket(svc, &drive.bucket, |b| {
-        b.read_only = unpaid;
+        b.set_read_only(unpaid.then_some(ReadOnlyWhy::Unpaid));
         b.lockdown_until = None;
     })
     .await?;
@@ -1897,7 +1918,7 @@ async fn finish_lockdown<H: HttpPost>(
     let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
     let unpaid = status == "read_only";
     change_bucket(svc, bucket, |b| {
-        b.read_only = unpaid;
+        b.set_read_only(unpaid.then_some(ReadOnlyWhy::Unpaid));
         b.lockdown_until = Some(until);
     })
     .await?;
@@ -2031,7 +2052,9 @@ pub async fn set_read_only<H: HttpPost>(
         )
         .await
         .map_err(db_err)?;
-    change_bucket(svc, &drive.bucket, |b| b.read_only = on).await?;
+    // the dev switch simulates an unpaid period
+    change_bucket(svc, &drive.bucket, |b| b.set_read_only(on.then_some(ReadOnlyWhy::Unpaid)))
+        .await?;
     Ok(Response::json(200, json!({"read_only": on})))
 }
 

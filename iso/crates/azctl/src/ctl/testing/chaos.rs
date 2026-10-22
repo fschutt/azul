@@ -3476,6 +3476,7 @@ async fn master_rotation(cx: &Ctx, suite: &mut Suite) {
             retention_days: 14,
             lockdown_until: None,
             ban_until: None,
+            read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
         };
         let insert = azlin_proto::rowsig::bucket_insert(master, &row);
         ctl.client

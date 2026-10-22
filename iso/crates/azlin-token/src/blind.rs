@@ -459,7 +459,8 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     // paid: writable again, unless a recovery-key lockdown pending freezes it (D42). A retry runs
     // this again, so a failure here heals with it.
     let frozen = drive.lockdown_pending_until.is_some();
-    drives::change_bucket(svc, &drive.bucket, |b| b.read_only = frozen).await?;
+    let why = frozen.then_some(azlin_proto::control::ReadOnlyWhy::LockdownPending);
+    drives::change_bucket(svc, &drive.bucket, |b| b.set_read_only(why)).await?;
     Ok(Response::json(
         200,
         json!({"period_until": azlin_proto::time::rfc3339(until)}),
