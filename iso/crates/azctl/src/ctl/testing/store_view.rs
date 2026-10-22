@@ -255,6 +255,11 @@ pub struct RepairStatus {
 pub struct OffsiteStatus {
     /// The age of the oldest version not copied yet; none before the copier's first round.
     pub lag_secs: Option<i64>,
+    /// A version waits for the copier (none: the node cannot say). Exact where the lag is an
+    /// age in whole seconds: a version written this second waits with a lag of 0.
+    pub waiting: Option<bool>,
+    /// Versions the copier set aside because their bytes did not read; each round tries them.
+    pub unreadable: Option<u64>,
     pub last_error: Option<String>,
     pub copied_objects: Option<u64>,
     pub copied_bytes: Option<u64>,

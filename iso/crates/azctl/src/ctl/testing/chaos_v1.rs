@@ -2181,6 +2181,31 @@ async fn no_lost_groups(r: &Run<'_>, timeout: Duration) -> Result<String, String
     }
 }
 
+/// Waits until the copy holds every version: none waits for the copier and none was set aside
+/// unread. (A lag of 0 does not say it: a version written this second has one.)
+async fn wait_copied(r: &Run<'_>, timeout: Duration) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let st = r.status().await;
+        let copy = st.offsite.as_ref();
+        let waiting = copy.and_then(|o| o.waiting);
+        let unreadable = copy.and_then(|o| o.unreadable);
+        if waiting == Some(false) && unreadable == Some(0) {
+            return Ok(format!(
+                "every version copied (lag {} s)",
+                copy.and_then(|o| o.lag_secs).unwrap_or(-1)
+            ));
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "after {} s: waiting {waiting:?}, unreadable {unreadable:?}",
+                timeout.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 /// Waits until the off-site lag satisfies `ok`.
 async fn wait_lag(
     r: &Run<'_>,
@@ -2405,7 +2430,7 @@ async fn three_disks_die(r: &Run<'_>, suite: &mut Suite) {
             "new writes held until the copy holds every version",
             || async {
                 dh::set_fault(&r.node, json!({"refuse_writes": true})).await?;
-                wait_lag(r, |lag| lag == 0, Duration::from_secs(300)).await
+                wait_copied(r, Duration::from_secs(300)).await
             },
         )
         .await;
@@ -4454,8 +4479,7 @@ async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 30, 3 * 1024 * 1024 + 3).await;
     suite
         .run("the copy has them all", || {
-            // the lag is live: 0 means no version waits for the copier
-            wait_lag(r, |lag| lag == 0, Duration::from_secs(300))
+            wait_copied(r, Duration::from_secs(300))
         })
         .await;
     let meta = r.status().await.meta;
@@ -4541,8 +4565,7 @@ async fn offsite_chunk(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 10, 4 * 1024 * 1024).await;
     suite
         .run("the copy has them all", || {
-            // the lag is live: 0 means no version waits for the copier
-            wait_lag(r, |lag| lag == 0, Duration::from_secs(300))
+            wait_copied(r, Duration::from_secs(300))
         })
         .await;
     // repair waits (the pause outlives the restart), so the read below sees the chunk lost

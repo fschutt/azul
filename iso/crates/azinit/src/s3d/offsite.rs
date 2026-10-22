@@ -1010,8 +1010,9 @@ pub fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> i64 {
 /// cannot say. Unlike the lag, which is an age in whole seconds, this says "the copy has every
 /// version" exactly: a version written in the current second waits with a lag of 0.
 pub fn waiting<S: Source + ?Sized>(src: &S, st: &CopyState) -> Option<bool> {
-    let _ = (src, st);
-    Some(false)
+    src.versions_after(&st.cursor, 1)
+        .ok()
+        .map(|rows| !rows.is_empty())
 }
 
 /// One round: copy the next versions, drop purged ones, upload a new snapshot, write the
@@ -1368,6 +1369,7 @@ pub fn status_json(node: &Node) -> serde_json::Value {
     json!({
         "target": node.cfg.offsite.url.as_deref().map(shown_url),
         "lag_secs": copy.as_ref().map(|c| live_lag(node, c, now())),
+        "waiting": copy.as_ref().and_then(|c| waiting(node, c)),
         "last_error": copy.as_ref().and_then(|c| c.last_error.clone()),
         "copied_objects": copy.as_ref().map(|c| c.copied_objects),
         "copied_bytes": copy.as_ref().map(|c| c.copied_bytes),
