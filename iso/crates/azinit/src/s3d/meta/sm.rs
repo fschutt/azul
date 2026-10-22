@@ -572,6 +572,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         I::IntoIter: Send,
     {
         let entries: Vec<Entry> = entries.into_iter().collect();
+        let cache = self.cache.clone();
         self.blocking(move |db| {
             let mut out = Vec::with_capacity(entries.len());
             for e in entries {
@@ -593,6 +594,11 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                 };
                 tx.execute("insert or replace into sm_meta(key, value) values('last_applied', ?1)", params![enc(&Some(e.log_id))?]).map_err(io_err)?;
                 tx.commit().map_err(io_err)?;
+                // after the commit: a read that sees the new meta finds the old blocks gone (the
+                // keys alone already keep it from old bytes; this gives their memory back)
+                if let (Some(cache), EntryPayload::Normal(req)) = (&cache, &e.payload) {
+                    cache.on_applied(req);
+                }
                 out.push(resp);
             }
             Ok(out)
@@ -682,6 +688,10 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             db.meta_set("membership", &enc(&meta.last_membership)?)
                 .map_err(io_err)?;
             *guard = db;
+            // the names the cache filed its blocks under come from the replaced meta.db
+            if let Some(cache) = &me.cache {
+                cache.clear();
+            }
             let info = SnapInfo {
                 meta: meta.clone(),
                 file,

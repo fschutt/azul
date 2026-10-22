@@ -214,6 +214,8 @@ pub fn status_json(node: &Node) -> serde_json::Value {
     extra.push(("net", super::netops::status_json()));
     // how s3d split the RAM at start
     extra.push(("memory", node.memory.json()));
+    // the object cache's size and hits, to size it from real traffic
+    extra.push(("object_cache", node.cache.json()));
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
     extra.push((
         "release_floor",

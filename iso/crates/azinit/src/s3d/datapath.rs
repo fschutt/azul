@@ -22,6 +22,7 @@ use bytes::{Bytes, BytesMut};
 use futures::stream::{FuturesUnordered, StreamExt};
 
 use super::ec::{self, Layout};
+use super::memory::cache::Reader;
 use super::store::StoreError;
 use super::{Node, NodeError};
 
@@ -303,12 +304,32 @@ pub fn chunks_for_range(
     out
 }
 
-/// Streams `[start, end)` of an object, at most two chunks in flight, in order.
+/// Bytes `from .. from + len` of a chunk from the disks. A placed chunk reads just the range from
+/// its data shards when it can; any other chunk is read whole and cut.
+async fn fetch_range(
+    node: &Node,
+    chunk: &ChunkRef,
+    from: usize,
+    len: usize,
+) -> Result<Bytes, NodeError> {
+    if chunk.is_placed() {
+        return super::placed::read_part(node, chunk, from, len).await;
+    }
+    let b = read_chunk(node, chunk).await?;
+    match from.checked_add(len) {
+        Some(to) if to <= b.len() => Ok(b.slice(from..to)),
+        _ => Err(NodeError::Integrity),
+    }
+}
+
+/// Streams `[start, end)` of an object, at most two chunks in flight, in order. Each chunk goes
+/// through the node's object cache; `reader` says whether its misses are admitted.
 pub fn read_stream(
     node: Arc<Node>,
     chunks: Vec<ChunkRef>,
     start: u64,
     end_exclusive: u64,
+    reader: Reader,
 ) -> tokio::sync::mpsc::Receiver<Result<Bytes, NodeError>> {
     let (tx, rx) = tokio::sync::mpsc::channel(CHUNKS_IN_FLIGHT);
     tokio::spawn(async move {
@@ -321,21 +342,20 @@ pub fn read_stream(
                     break;
                 };
                 let node = node.clone();
+                let reader = reader.clone();
                 // the plan indexes `chunks` (chunks_for_range); `get` keeps it panic-free anyway
                 let chunk = chunks.get(i).cloned();
                 pending.push_back(tokio::spawn(async move {
                     let Some(chunk) = chunk else {
                         return Err(NodeError::Integrity);
                     };
-                    // a placed chunk reads just the range from its data shards when it can
-                    if chunk.is_placed() {
-                        return super::placed::read_part(&node, &chunk, from, len).await;
-                    }
-                    let b = read_chunk(&node, &chunk).await?;
-                    match from.checked_add(len) {
-                        Some(to) if to <= b.len() => Ok(b.slice(from..to)),
-                        _ => Err(NodeError::Integrity),
-                    }
+                    // only a placed chunk can be read in part; the others come whole
+                    let whole_only = !chunk.is_placed();
+                    node.cache
+                        .read_through(&chunk, from, len, &reader, whole_only, |f, l| {
+                            fetch_range(&node, &chunk, f, l)
+                        })
+                        .await
                 }));
             }
             let Some(h) = pending.pop_front() else { break };
@@ -343,9 +363,18 @@ pub fn read_stream(
                 Ok(r) => r,
                 Err(e) => Err(NodeError::Internal(e.to_string())),
             };
-            let failed = res.is_err();
-            if tx.send(res).await.is_err() || failed {
-                break;
+            match res {
+                Ok(parts) => {
+                    for part in parts {
+                        if tx.send(Ok(part)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e)).await;
+                    break;
+                }
             }
         }
     });

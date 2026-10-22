@@ -211,6 +211,9 @@ pub struct Node {
     /// The memory budget computed at start: the index caches' size when the shard store opens,
     /// the object cache's limit, the pressure guard's floor; shown in `/admin/status`.
     pub memory: memory::budget::Budget,
+    /// Object bytes as GETs read them (`memory::cache`): every chunk a GET streams goes through
+    /// it. The state machine holds the same cache to give an overwritten name's blocks back.
+    pub cache: Arc<memory::cache::ObjectCache>,
 }
 
 impl Node {
@@ -1244,6 +1247,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the memory budget: from MemTotal and the data disks, with node.toml's [memory] overrides
     let budget = memory::budget::Budget::for_this_machine(dirs.len(), &cfg.memory);
     log::info!(target: "azlin::memory", "{}", budget.log_line());
+    let cache = Arc::new(memory::cache::ObjectCache::new(budget.object_cache));
 
     // cluster transport
     let pins = Arc::new(Pins::default());
@@ -1288,6 +1292,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         snap_mirror.as_deref(),
         log.purged_index(),
     )?;
+    // every applied entry reaches the object cache, so a changed name gives its blocks back
+    let sm = sm.with_cache(cache.clone());
     if opened != meta::sm::MetaOpened::Kept {
         log::warn!(target: "azlin::meta", "meta.db: {opened:?}");
     }
@@ -1376,6 +1382,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         meta_paths,
         offsite: offsite::Offsite::default(),
         memory: budget,
+        cache,
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));

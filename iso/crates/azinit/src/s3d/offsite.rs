@@ -704,7 +704,14 @@ impl Source for Node {
     }
 
     fn read(&self, meta: &ObjectMeta) -> BodyStream {
-        let rx = super::datapath::read_stream(self.self_arc(), meta.chunks.clone(), 0, meta.size);
+        // the copy reads every object once: it takes the cache's hits but admits nothing
+        let rx = super::datapath::read_stream(
+            self.self_arc(),
+            meta.chunks.clone(),
+            0,
+            meta.size,
+            super::memory::cache::Reader::Background,
+        );
         Box::pin(futures::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
         }))
