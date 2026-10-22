@@ -2396,3 +2396,7 @@ pub(crate) mod pending_tests;
 #[cfg(test)]
 #[path = "tests/refresh_tests.rs"]
 mod refresh_tests;
+
+#[cfg(test)]
+#[path = "tests/expiry_tests.rs"]
+mod expiry_tests;

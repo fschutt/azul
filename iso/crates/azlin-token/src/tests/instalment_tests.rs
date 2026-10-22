@@ -172,3 +172,49 @@ fn an_issue_answer_is_kept_for_as_long_as_its_tokens_can_be_redeemed() {
     let kept_from = T.div_euclid(DAY) - TOKEN_VALID_YEARS * 366;
     assert!(cutoff <= kept_from, "kept {} days, not as long as its tokens", T.div_euclid(DAY) + 31 - cutoff);
 }
+
+/// R1: a monthly plan paid up waits for its next payment (`not_due` with the schedule), so the
+/// app keeps its issue key and asks again; one whose plan ended has every month issued.
+#[test]
+fn a_running_monthly_plan_paid_up_is_not_due_and_an_ended_one_is_complete() {
+    let (key, hash) = crate::payments::new_issue_key();
+    let plan = |ended: Option<i64>| {
+        let (sql, mut rows) = checkout(&hash, 2, 2, "approved");
+        rows[0].push(("recurring", json!(1)));
+        rows[0].push(("recurring_ended", json!(ended)));
+        (sql, rows)
+    };
+    let now = T + 40 * DAY;
+    let (svc, probe) = server(vec![plan(None)]);
+    let r = ready(svc.handle(issue(&key, &blinded(1)), now));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    let refusal: IssueRefusal = serde_json::from_value(body_of(&r)).expect("the contract's refusal");
+    assert_eq!(
+        refusal,
+        IssueRefusal::NotDue {
+            schedule: IssueSchedule::recurring_at(2, 2, T, now)
+        }
+    );
+    assert!(!refusal.is_final(), "the plan's key is kept");
+    assert!(!counted(&probe));
+    let (svc, _) = server(vec![plan(Some(T + 35 * DAY))]);
+    let r = ready(svc.handle(issue(&key, &blinded(1)), now));
+    assert_eq!((r.status, body_of(&r)["error"].as_str()), (409, Some("already_issued")));
+}
+
+/// The last month a running plan paid is answered with the plan's next payment as its next
+/// month: never a schedule that reads complete.
+#[test]
+fn the_last_paid_month_of_a_running_plan_names_the_next_payment() {
+    let (key, hash) = crate::payments::new_issue_key();
+    let (sql, mut rows) = checkout(&hash, 2, 1, "approved");
+    rows[0].push(("recurring", json!(1)));
+    rows[0].push(("recurring_ended", json!(null)));
+    let (svc, _) = server(vec![(sql, rows)]);
+    let now = T + INSTALMENT_SECS;
+    let r = ready(svc.handle(issue(&key, &blinded(1)), now));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let answer: IssueAnswer = serde_json::from_value(body_of(&r)).expect("the contract's answer");
+    assert_eq!(answer.schedule, IssueSchedule::recurring_at(2, 2, T, now));
+    assert!(!answer.schedule.is_complete());
+}

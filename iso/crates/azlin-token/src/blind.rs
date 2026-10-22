@@ -566,6 +566,10 @@ mod redeem_tests;
 mod instalment_tests;
 
 #[cfg(test)]
+#[path = "tests/tier_change_tests.rs"]
+mod tier_change_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::tests::{post, ready, scripted, Row};
