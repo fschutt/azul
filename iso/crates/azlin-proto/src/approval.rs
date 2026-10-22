@@ -296,10 +296,46 @@ pub fn walk_chain(
     release_keys: &[String],
     approvers_min: u64,
 ) -> Result<ApproverSet, String> {
-        let _ = (held, release_keys, approvers_min);
-        let g = rows.first().ok_or("no list")?;
-        ApproverSet::parse(&g.doc)
+    let row = |seq: u64| rows.iter().find(|r| r.seq == seq);
+    let mut cur = match held {
+        Some(h) => h.clone(),
+        None => {
+            let g = row(1).ok_or("no genesis approver list (seq 1)")?;
+            let set = ApproverSet::parse(&g.doc)?;
+            if set.seq != 1 || groups(&g.doc, &g.sigs, release_keys, None) < 2 {
+                return Err("the genesis approver list is not signed by both release keys".into());
+            }
+            set
+        }
+    };
+    let mut stopped = None;
+    while let Some(next) = row(cur.seq + 1) {
+        let set = match ApproverSet::parse(&next.doc) {
+            Ok(s) if s.seq == next.seq => s,
+            Ok(_) | Err(_) => {
+                stopped = Some(format!("list {} does not read", next.seq));
+                break;
+            }
+        };
+        if set.prev_sha256.as_deref() != Some(cur.sha256().as_str()) {
+            stopped = Some(format!("list {} is not on top of list {}", set.seq, cur.seq));
+            break;
+        }
+        if groups(&next.doc, &next.sigs, release_keys, Some(&cur)) < 2 {
+            stopped = Some(format!("list {} lacks signatures of two different groups", set.seq));
+            break;
+        }
+        cur = set;
     }
+    if cur.seq < approvers_min {
+        return Err(format!(
+            "the approver chain stops at list {} (the image needs {approvers_min}){}",
+            cur.seq,
+            stopped.map(|s| format!(": {s}")).unwrap_or_default()
+        ));
+    }
+    Ok(cur)
+}
 
 /// Check 7: one of `approvals` (the `image_approvals` rows of the image) names this exact image
 /// (slug, version, arch, channel, floor, the SHA-256 of `manifest_bytes`, the signing key
@@ -313,9 +349,22 @@ pub fn check_activation(
     approvers: &ApproverSet,
     now: i64,
 ) -> Result<String, String> {
-        let _ = (approvals, manifest_bytes, m, sig_key_id, approvers, now);
-        Ok(String::new())
+    if approvals.is_empty() {
+        return Err(format!(
+            "check 7: {} {} has no phone approval: a release image goes live only with one",
+            m.image_slug, m.version
+        ));
     }
+    let manifest_sha256 = ImageManifest::sha256_of(manifest_bytes);
+    let mut why = Vec::new();
+    for text in approvals {
+        match check_one(text, &manifest_sha256, m, sig_key_id, approvers, now) {
+            Ok(id) => return Ok(id),
+            Err(e) => why.push(e),
+        }
+    }
+    Err(format!("check 7: no approval holds: {}", why.join("; ")))
+}
 
 fn check_one(
     text: &str,

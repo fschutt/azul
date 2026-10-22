@@ -280,17 +280,83 @@ pub fn check_manifest(
     trusted: &[String],
     view: &NodeView<'_>,
 ) -> Result<Checked, String> {
-        let _ = view;
-        let key_id = verify_image(trusted, manifest, sig).map_err(|e| e.to_string())?;
-        Ok(Checked { manifest: ImageManifest::parse(manifest)?, key_id })
+    let key_id = verify_image(trusted, manifest, sig)
+        .map_err(|e| format!("check 1: the image signature does not verify against this node's release keys ({e})"))?;
+    let m = ImageManifest::parse(manifest)?;
+    if view.release_build && m.channel != Channel::Release {
+        return Err(format!(
+            "check 1: {} {} is a {} image; a release build installs release images only",
+            m.image_slug,
+            m.version,
+            m.channel.as_str()
+        ));
     }
+    let Some(arch) = view.arch else {
+        return Err("check 2: this node's arch has no images".into());
+    };
+    if Arch::parse(&m.arch) != Some(arch) {
+        return Err(format!("check 2: {} is an {} image, this node is {}", m.image_slug, m.arch, arch.as_str()));
+    }
+    if m.channel == Channel::Release || view.release_build {
+        handover_allowed(&m.version, view.running, view.floor, view.permission, trusted)
+            .map_err(|e| format!("check 3: {e}"))?;
+    }
+    if let Some(f) = view.signed_floor {
+        if version_key(&m.version).is_none() || is_downgrade(&m.version, f) {
+            return Err(format!(
+                "check 3: {} is below {f}, a floor a signed image set: no permission lifts it",
+                m.version
+            ));
+        }
+    }
+    if let Some(min) = &m.min_from {
+        if version_key(view.running).is_some() && is_downgrade(view.running, min) {
+            return Err(format!(
+                "check 3: this node runs {}, below {min}: upgrade to {min} first",
+                view.running
+            ));
+        }
+    }
+    if let (Some(cpu), Some(base)) = (view.cpu, CpuLevel::parse(&m.cpu_baseline)) {
+        if !cpu.runs(base) {
+            return Err(format!(
+                "check 4: the image needs a {} CPU, this one is {}",
+                base.as_str(),
+                cpu.as_str()
+            ));
+        }
+    }
+    if let Some(pci) = view.pci {
+        let missing = missing_drivers(pci, &m.drivers);
+        if !missing.is_empty() {
+            return Err(format!(
+                "check 5: the image lacks the drivers of this machine's disks or NICs: {}",
+                missing.join(", ")
+            ));
+        }
+    }
+    let kernel = m
+        .artifact("kernel")
+        .ok_or_else(|| "check 6: the manifest lists no kernel".to_string())?;
+    if kernel.size > KERNEL_CAP || kernel.size == 0 {
+        return Err(format!("check 6: a kernel of {} bytes (at most {KERNEL_CAP})", kernel.size));
+    }
+    Ok(Checked { manifest: m, key_id })
+}
 
 /// Check 6 for one chunk as it arrives: chunk `seq` of `artifact` must have its listed SHA-256,
 /// so a wrong chunk is named and the read stops there.
 pub fn check_chunk(artifact: &Artifact, seq: usize, bytes: &[u8]) -> Result<(), String> {
-        let _ = (artifact, seq, bytes);
-        Ok(())
+    let want = artifact
+        .chunks
+        .get(seq)
+        .ok_or_else(|| format!("{}: chunk {seq} is not in the manifest", artifact.name))?;
+    let got = crate::hex(&crate::sha256(bytes));
+    if !crate::ct_eq(got.as_bytes(), want.as_bytes()) {
+        return Err(format!("{}: chunk {seq} has SHA-256 {got}, the manifest lists {want}", artifact.name));
     }
+    Ok(())
+}
 
 /// Check 6 for the whole kernel: its size and SHA-256 as listed, every chunk too.
 pub fn check_kernel(m: &ImageManifest, bytes: &[u8]) -> Result<(), String> {
@@ -313,9 +379,12 @@ pub fn check_kernel(m: &ImageManifest, bytes: &[u8]) -> Result<(), String> {
 /// The floor a node keeps after it promoted image `m`: the higher of what it held and the
 /// manifest's own.
 pub fn next_signed_floor(held: Option<&str>, m: &ImageManifest) -> Option<String> {
-        let _ = m;
-        held.map(String::from)
+    match (held, m.floor.as_deref()) {
+        (Some(h), Some(f)) if is_downgrade(h, f) => Some(f.to_string()),
+        (Some(h), _) => Some(h.to_string()),
+        (None, f) => f.map(String::from),
     }
+}
 
 #[cfg(test)]
 mod tests {
