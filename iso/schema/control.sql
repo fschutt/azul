@@ -264,7 +264,8 @@ create table if not exists drive_tokens (      -- refresh-token families (§4.9)
   current_hash text not null, generation integer not null default 0,
   used_hashes text not null default '',                    -- recent previous hashes, reuse means a leak
   created_at integer not null, last_used_at integer, revoked_at integer, revoked_reason text,
-  mac text);                                               -- AZLINSEC17 F25: a token master's MAC of the row
+  mac text,                                                -- AZLINSEC17 F25: a token master's MAC of the row
+  current_used integer not null default 1);                -- 0 until the current token is presented: the one before may refresh again (a lost answer)
 create table if not exists recovery_nonces (   -- AZLINSEC17 F14: a recovery lockdown's nonce counts once; no time (D37)
   drive text not null, nonce_hash text not null, primary key (drive, nonce_hash));
 create table if not exists recovery_keys (     -- §18.7, D51: a drive's recovery keys (the kit, a passkey, ...); any one locks it down
@@ -320,6 +321,13 @@ create table if not exists token_issues (      -- AZLINSEC17: a period-token iss
   checkout_id text not null, request_hash text not null, key_id text not null,
   signatures text not null,                                -- the blind signatures (they name no token)
   day integer not null, primary key (checkout_id, request_hash));
+create table if not exists idempotent_answers (  -- a grant's first answer, given again to the same request after it was lost; 30 days
+  scope text not null,                                     -- the kind of request (azlin_contract::IdempotentScope)
+  key_hash text not null, caller_hash text not null,       -- SHA-256 of the client's key and of what the caller proved
+  answer text not null,                                    -- the answer; one with a drive token names only its family
+  mac text not null,                                       -- a token master's MAC of the request and the answer
+  day integer not null,                                    -- the day it was written (unix seconds / 86400)
+  primary key (scope, key_hash, caller_hash));
 create table if not exists drive_pool (        -- D37: drives made ahead of any purchase; a slot names its drive only sealed
   slot text primary key, tier text not null,
   gen integer not null,                                    -- the token-master generation whose pool key sealed it

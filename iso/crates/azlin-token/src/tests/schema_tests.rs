@@ -128,6 +128,7 @@ fn every_table_the_server_makes_on_the_fly_is_control_sqls_own() {
         "provider_objects",
         "recovery_keys",
         "token_issues",
+        "idempotent_answers",
         "drive_pool",
         "drive_claims",
         "restore_requests",

@@ -9,7 +9,11 @@ use serde_json::{json, Value as J};
 use crate::drives::pending_tests::{
     body_of, bucket_read_only, call, rows, rows_of, writes, PENDING, T,
 };
-use crate::tests::{post, ready, scripted, scripted_sent, Row};
+use crate::grant_tests::{
+    after_first, family_in, family_of_insert, generation_in, keyed, kept_row, plain, run, sent_any,
+    statement, KEY,
+};
+use crate::tests::{post, ready, scripted, scripted_sent, Fail, Row};
 use crate::Request;
 
 fn key(n: u8) -> SigningKey {
@@ -695,4 +699,61 @@ fn the_recovery_routes_are_rate_limited_per_address() {
     // the signups keep their own window
     let r = ready(svc.handle(from("203.0.113.9", "/v1/drives"), T));
     assert_ne!(r.status, 429, "{}", body_of(&r));
+}
+
+// ---- a recovery call whose answer was lost ----
+
+
+#[test]
+fn a_recovery_key_whose_answer_was_lost_is_added_once() {
+    let (kit, passkey) = (key(1), key(2));
+    let what = format!("recovery-add:d_x:{}", public(&passkey));
+    let fields = json!({"recovery_pubkey": public(&passkey), "label": "passkey"});
+    let add = || {
+        let body = signed(&kit, &what, fields.clone());
+        keyed(call("POST", "/v1/drives/d_x/recovery_keys", &body), KEY)
+    };
+    let fault = Some(("insert into recovery_keys", Fail::LostAnswer));
+    let (r, first) = run(answers("owner", false, Some(&kit), vec![]), fault, add(), T);
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    let stored = statement(&first, "insert into recovery_keys")
+        .expect("the key was stored");
+    let id = plain(&stored["args"][0]);
+    // the drive has the key now; the same request again is answered as the first was
+    let table = vec![key_row(id.as_str().unwrap_or_default(), &passkey, "passkey")];
+    let mut a = answers("owner", false, Some(&kit), table);
+    a.insert(0, ("from idempotent_answers where", vec![kept_row(&first)]));
+    let (r, again) = run(a, None, add(), T + 5);
+    let answer = body_of(&r);
+    assert_eq!(r.status, 201, "{answer}");
+    assert_eq!(answer["key_id"], id, "{answer}");
+    assert!(!sent_any(&again, "insert into recovery_keys"), "added once");
+}
+
+#[test]
+fn a_recovery_lockdown_whose_answer_was_lost_hands_the_same_family_to_a_new_signature() {
+    let kit = key(1);
+    let (r, first) = run(
+        answers("owner", false, Some(&kit), vec![]),
+        Some(("insert into drive_tokens", Fail::LostAnswer)),
+        keyed(post("/v1/drives/d_x/lockdown", &lockdown_body(&kit, None)), KEY),
+        T,
+    );
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    let granted = family_of_insert(&first);
+    assert_eq!(granted.member, PENDING);
+    // a fresh nonce signed again (the first request replayed gets nothing, F14), the same key
+    let nonce = "nonce-another-0123456789";
+    let sig = keys::ed::sign_b64(&kit, format!("lockdown:d_x:{nonce}").as_bytes());
+    let body = json!({"nonce": nonce, "signature": sig}).to_string();
+    let a = after_first(answers("owner", true, Some(&kit), vec![]), kept_row(&first), &granted);
+    let (r, again) = run(a, None, keyed(post("/v1/drives/d_x/lockdown", &body), KEY), T + 60);
+    let answer = body_of(&r);
+    assert_eq!(r.status, 202, "{answer}");
+    let token = answer["drive_token"].as_str().unwrap_or_default();
+    assert_eq!(family_in(token), granted.family, "{answer}");
+    assert_eq!(generation_in(token), 1, "{answer}");
+    assert!(answer["pending_until"].is_string(), "{answer}");
+    assert!(!sent_any(&again, "insert into drive_tokens"), "no second pending family");
+    assert!(sent_any(&again, "insert into recovery_nonces"), "the new nonce counts once");
 }

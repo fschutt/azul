@@ -10,7 +10,7 @@ types are the same code the server tests use.
 | Need | Where | Client call |
 |---|---|---|
 | Signup: a drive of a tier, first credentials, the endpoint, the direct node URLs, the drive token | `POST /v1/drives` on the token server (Worker in production, `azctl token` or `dev up` locally) | `TokenServer::signup(tier, name) -> DriveBundle` |
-| Credential refresh (12 h credentials, 6 h early refresh, rotating refresh token, reuse detection) | `POST /v1/drives/{id}/refresh` | `TokenServer::refresh(drive_id, drive_token)` |
+| Credential refresh (12 h credentials, 6 h early refresh, rotating refresh token, reuse detection) | `POST /v1/drives/{id}/refresh` | `TokenServer::refresh(SharedKeyring::spend(drive_id), name)` |
 | Object I/O with SigV4, path style | the block endpoint (`https://b1.s3.azlin.io`), `http://127.0.0.1:9000` locally | `Bucket::put/get/head/delete/list` |
 | Failover (§7.11): block endpoint, then `x-azlin-alt-endpoints`, then the direct node URLs from the bundle | every response carries `x-azlin-alt-endpoints`; the bundle carries `nodes[].public_url` | `Bucket::send` does it; `alternatives` is the learned list |
 | Metadata repo CAS (§13): `If-None-Match: *` create, `If-Match: <etag>` update, 412 on loss | conditional PUT on the nodes (linearizable through Raft) | `Bucket::put_if(key, data, if_match) -> Option<etag>` |
@@ -216,10 +216,36 @@ What the app must know besides the format:
   expire sooner than 12 h after the poll. Refresh when `expires_at` is past or near, as at any time.
 - **Approved without `sealed_signup`** means the handoff is gone (purged after 30 days, or a checkout
   from before this contract): the app cannot get that drive; say so and offer support.
-- **A refresh answering 503 is retried, never a reason to drop the token.** `not_verified`: the
-  token family is from before the token server MAC'd its rows (AZLINSEC17 F25) and the operator has
-  not adopted it yet (minutes, during an upgrade); `try_again`: the family changed between the
-  check and the rotation. Retry with the SAME token after a pause. Only a 401 says the token is gone.
+- **A refresh without an answer is retried with the same token.** The rotation is the refresh's
+  last write: until the token it answered is presented, the token it rotated from refreshes again
+  (the answer was lost: no network, a timeout, a 5xx after the rotation) - any number of times.
+  Once the new token was used once, the old one is a reuse. So after no answer keep the old token
+  and send it again; never carry on with another one.
+- **A 503 that says `"spent": false` is retried at once, never a reason to drop the token.**
+  `not_verified`: the token family is from before the token server MAC'd its rows (AZLINSEC17
+  F25) and the operator has not adopted it yet (minutes, during an upgrade); `try_again`: the
+  family changed between the check and the rotation (another refresh of the same token won);
+  `unavailable` with `"spent": false`: a failure before the rotation. Retry with the SAME token
+  after a pause. A 503 without `"spent": false` may have rotated: retry later with the same token,
+  as after no answer. Only a 401 says the token is gone.
+- **A grant whose answer was lost is asked again with the same key.** The lockdown (by a token or
+  by the recovery key), `POST .../claim`, `POST .../members`, `POST .../restore` and the recovery
+  key changes (`POST .../recovery`, `POST` and `DELETE .../recovery_keys`) take
+  `x-azlin-idempotency: <22 characters of base64url, 16 random bytes>` (azlin-contract
+  `IdempotencyKey`; another value is `400 bad_request`). Make the key before the first try, keep
+  it on disk until a final answer came (an answer, or a 4xx other than 408 and 429) and send it
+  with every retry. The server writes the grant and its answer in one transaction and answers
+  the same key from the same caller with that grant again for 30 days: the same member, the same
+  pick-up (counted once, also the last one), the same restore, the same recovery key - a token
+  family rotated once more, so no usable token rests in the database. A device lockdown revokes
+  the token that asked: within 10 minutes that token with the same key gets the lockdown's grant
+  again (later: `401 credentials_revoked`). A recovery-key lockdown asked again is signed anew
+  over a fresh nonce. A repeat whose grant was used meanwhile (its token presented or
+  refreshed: the first answer did arrive) is `409 already_answered`. Without the header a
+  request is answered as before (no repeat), until the version minimum makes it required.
+- **A paid drive's devices do not run out idle.** A family unused for 90 days opens nothing, but
+  not while its drive is paid or within the 14 days of read-only grace after `period_until`. The
+  refresh answers `family_expires_at: {"at", "kind": "family_idle"}`: refresh before it.
 - **The token just replaced still reads.** Every refresh rotates the drive token. A call that
   only reads or adds - `GET /v1/drives/{id}`, `GET /v1/drives/{id}/restore/{req}`,
   `POST /v1/drives/{id}/redeem`, `POST /v1/vouchers/redeem` with a `drive_id` - also takes the
