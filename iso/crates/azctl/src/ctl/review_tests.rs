@@ -584,6 +584,24 @@ fn the_offsite_upload_and_the_turso_platform_api_use_pinned_clients() {
     assert!(fleet.contains("Reqwest::turso_platform("));
 }
 
+/// N-22: the two commands that make a node.toml for real hardware write its `[offsite]` from the
+/// secrets repo (or refuse), and both take `--no-offsite` as the only way to skip it.
+#[test]
+fn node_provision_and_server_add_write_the_off_site_section() {
+    for (name, src) in [
+        ("fleet.rs", include_str!("fleet.rs")),
+        ("servers.rs", include_str!("servers.rs")),
+    ] {
+        assert!(
+            src.contains("super::offsite::for_new_node("),
+            "{name} makes a node.toml without deciding its [offsite]"
+        );
+        assert!(src.contains("toml.offsite = "), "{name} never writes [offsite]");
+    }
+    let main = include_str!("mod.rs");
+    assert!(main.contains("no_offsite"), "no --no-offsite flag");
+}
+
 #[test]
 fn the_shared_client_is_built_once_and_a_timeout_of_its_own_is_honoured() {
     super::http::init().unwrap();

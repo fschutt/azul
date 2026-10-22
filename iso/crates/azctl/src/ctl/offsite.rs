@@ -129,4 +129,53 @@ mod tests {
         let two = vec![json!({ "lag_secs": 30 }), json!({ "lag_secs": 7200 })];
         assert_eq!(lag_of(&two), Some(7200), "the worst lag counts");
     }
+
+    fn storage_box() -> OffsiteToml {
+        OffsiteToml {
+            url: Some("https://u123.your-storagebox.de/azlin/".into()),
+            user: Some("u123".into()),
+            password: Some("pw".into()),
+            roots: Vec::new(),
+        }
+    }
+
+    /// `node provision` and `server add` write the environment's target into the new node's
+    /// node.toml, exactly as the secrets repo names it.
+    #[test]
+    fn a_new_node_gets_the_environment_s_off_site_target() {
+        assert_eq!(for_new_node(Some(storage_box()), false), Ok(storage_box()));
+    }
+
+    /// With no target in the secrets repo the command refuses, naming the secrets to set and the
+    /// flag that opts out; `--no-offsite` writes no section on purpose (the node then pages
+    /// offsite-missing while it leads its metadata group).
+    #[test]
+    fn a_new_node_without_a_target_is_refused_unless_the_operator_opts_out() {
+        let e = for_new_node(None, false).unwrap_err();
+        assert!(e.contains("offsite.url") && e.contains("--no-offsite"), "{e}");
+        assert_eq!(for_new_node(None, true), Ok(OffsiteToml::default()));
+        assert_eq!(
+            for_new_node(Some(storage_box()), true),
+            Ok(OffsiteToml::default())
+        );
+    }
+
+    /// A target without its WebDAV login would boot a node whose copier fails on every round:
+    /// refused before anything is registered.
+    #[test]
+    fn a_target_without_its_login_is_refused() {
+        for t in [
+            OffsiteToml {
+                user: None,
+                ..storage_box()
+            },
+            OffsiteToml {
+                password: None,
+                ..storage_box()
+            },
+        ] {
+            let e = for_new_node(Some(t), false).unwrap_err();
+            assert!(e.contains("offsite.user") || e.contains("offsite.password"), "{e}");
+        }
+    }
 }
