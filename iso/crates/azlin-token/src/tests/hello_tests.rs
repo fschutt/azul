@@ -84,3 +84,22 @@ fn the_router_writes_the_note_to_the_log() {
     let lines = logs.lock().unwrap_or_else(|p| p.into_inner());
     assert!(lines.iter().any(|l| l.contains(&odd)), "{lines:?}");
 }
+
+/// The pick-up's poll and the new drive's first refresh come from one address seconds apart
+/// (the app does not wait, decision 7): the token Worker keeps no request logs that could put
+/// them side by side. Workers Logs and Logpush are off for every environment.
+#[test]
+fn the_token_worker_keeps_no_request_logs() {
+    let toml = include_str!("../../../../azworker/token/wrangler.toml");
+    let lines: Vec<&str> = toml.lines().map(str::trim).filter(|l| !l.starts_with('#')).collect();
+    let first_table = lines.iter().position(|l| l.starts_with('[')).unwrap_or(lines.len());
+    assert!(lines[..first_table].contains(&"logpush = false"), "logpush is a top-level key");
+    let observability = lines.iter().position(|l| *l == "[observability]").expect("[observability]");
+    let table_end = lines[observability + 1..]
+        .iter()
+        .position(|l| l.starts_with('['))
+        .map_or(lines.len(), |n| observability + 1 + n);
+    assert!(lines[observability + 1..table_end].contains(&"enabled = false"));
+    // no environment turns either back on
+    assert!(!toml.contains("logpush = true") && !toml.contains("enabled = true"));
+}
