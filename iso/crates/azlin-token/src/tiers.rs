@@ -630,11 +630,7 @@ pub fn legal() -> serde_json::Value {
 /// else the declared country's own) where the signed ladder has a frozen row in it, else in the
 /// ladder's own, and names the periods it is sold for; a country Azlin does not sell to is 403
 /// `blocked_country`.
-pub async fn answer<H: HttpPost>(
-    svc: &Service<H>,
-    req: &crate::Request,
-    now: i64,
-) -> Result<Response, Response> {
+pub async fn answer<H: HttpPost>(svc: &Service<H>, req: &crate::Request, now: i64) -> Result<Response, Response> {
     let country = req
         .query_param("country")
         .and_then(|c| azlin_tax::Country::parse(c.trim()));

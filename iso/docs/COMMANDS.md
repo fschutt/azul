@@ -145,9 +145,10 @@ Keys: `env`, `secrets.repo`, `secrets.clone_dir`, `build.<field>`, `hetzner.dns_
 `cloud`: which Hetzner DNS API holds the failover zone, `legacy` until `azctl dns check` says
 otherwise), `envs.<env>.<field>` (`turso_url`, `domain`, `failover_domain`, `hetzner_project`,
 `cloudflare_zone`, `token_server`, `healthchecks_ping`, `admin_port`, `admin_from`, `dns`, `ntp`,
-`node_firewall` (`true` | `false`: whether `node provision` turns the node firewall on; on when unset, and then `admin_from` is required), `backup_keep_days`
-(days the older Turso exports stay off site and in `backup export --dir`, 1 or more; 30 by default),
-`backup_at` (`HH:MM`: when `backup schedule`'s daily export runs; 03:30 by default)).
+`node_firewall` (`true` | `false`: whether `node provision` turns the node firewall on; on when unset, and then
+`admin_from` is required), `backup_keep_days` (days the older Turso exports stay off site and in `backup export
+--dir`, 1 or more; 30 by default), `backup_at` (`HH:MM`: when `backup schedule`'s daily export runs; 03:30 by
+default)).
 
 ### `azctl schema`
 
@@ -405,7 +406,7 @@ Options:
       --data-disk <DATA_DISK>        
       --ssh-key <SSH_KEY>            
       --site <SITE>                  The site the server stands at (its target is the default image)
-      --target <TARGET>              The image to write (default: the site's or the node's, cloud-x86 for --cloud; a bare-metal server needs one named, and none exists yet) [possible values: cloud-x86, qemu-arm64]
+      --target <TARGET>              The image to write (default: the site's or the node's, cloud-x86 for --cloud; a bare-metal server needs one named) [possible values: cloud-x86, qemu-arm64, t640]
       --boot-disk <BOOT_DISK>        The disk the image goes to (required for a Robot server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
       --no-boot-disk-data            The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
       --image-sha256 <IMAGE_SHA256>  The SHA-256 of --image-url's file (a published release brings its own)
@@ -437,7 +438,7 @@ Options:
       --yes                          Answer yes to confirmations (scripted tests against a test account only)
       --json                         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --site <SITE>                  
-      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
+      --target <TARGET>  [possible values: cloud-x86, qemu-arm64, t640]
       --ip <IP>                      
       --ipv6 <IPV6>                  
       --image-url <IMAGE_URL>        
@@ -465,7 +466,7 @@ Arguments:
 Options:
       --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
       --site <SITE>              
-      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
+      --target <TARGET>  [possible values: cloud-x86, qemu-arm64, t640]
       --yes                      Answer yes to confirmations (scripted tests against a test account only)
       --datacenter <DATACENTER>  
       --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -567,7 +568,7 @@ Options:
       --data-dir <DATA_DIR>          
       --token <TOKEN>                A Turso token for the node (Turso Cloud), or `-` to read it from stdin; local sqld tokens are minted by ctl
       --site <SITE>                  
-      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
+      --target <TARGET>  [possible values: cloud-x86, qemu-arm64, t640]
   -h, --help                         Print help
 ```
 
@@ -838,7 +839,7 @@ Options:
       --target <TARGET>
           VM mode: the kernel target
 
-          [possible values: cloud-x86, qemu-arm64]
+          [possible values: cloud-x86, qemu-arm64, t640]
       --dry-run
           The plan: what starts on which ports (nothing starts)
   -h, --help
@@ -1607,7 +1608,7 @@ Options:
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --location <LOCATION>  
-      --target <TARGET>      The image target for servers at this site [possible values: cloud-x86, qemu-arm64]
+      --target <TARGET>      The image target for servers at this site [possible values: cloud-x86, qemu-arm64, t640]
       --weight <WEIGHT>      Placement preference for new buckets (0 = never) [default: 100]
       --notes <NOTES>        
   -h, --help                 Print help
@@ -1650,7 +1651,7 @@ Arguments:
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
       --weight <WEIGHT>      
-      --target <TARGET>  [possible values: cloud-x86, qemu-arm64]
+      --target <TARGET>  [possible values: cloud-x86, qemu-arm64, t640]
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --provider <PROVIDER>  

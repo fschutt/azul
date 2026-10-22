@@ -45,7 +45,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use azlin_proto::node_toml::{Dev, NodeToml};
-use azlin_proto::raft::{ChunkRef, ListPage, Locator, ObjectMeta, RaftRequest, RaftResponse};
+use azlin_proto::raft::{
+    ChunkRef, ListPage, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse,
+};
 use azlin_proto::rpc::{self, ProposeReply};
 use bytes::Bytes;
 use http::StatusCode;
@@ -292,6 +294,12 @@ impl Node {
         self.sm.lock().usage(bucket).unwrap_or((0, 0))
     }
 
+    /// What `bucket` holds against its quota: its stored bytes and the parts of its unfinished
+    /// uploads.
+    pub fn held(&self, bucket: &str) -> u64 {
+        self.sm.lock().held(bucket).unwrap_or(0)
+    }
+
     pub fn uploads_list(
         &self,
         bucket: &str,
@@ -395,34 +403,10 @@ impl Node {
                 }
             }
         }
-        let st = self.control.get();
-        match &mut req {
-            RaftRequest::Put {
-                bucket,
-                quota_bytes,
-                ..
-            }
-            | RaftRequest::Commit {
-                bucket,
-                quota_bytes,
-                ..
-            }
-            | RaftRequest::SessionOpen {
-                bucket,
-                quota_bytes,
-                ..
-            }
-            | RaftRequest::MultipartComplete {
-                bucket,
-                quota_bytes,
-                ..
-            } => {
-                *quota_bytes = st
-                    .bucket(bucket)
-                    .map(|b| b.quota_bytes.max(0) as u64)
-                    .unwrap_or(0);
-            }
-            _ => {}
+        if stamp_quota(&mut req, &self.control.get().snap).is_err() {
+            // a bucket made a moment ago may be newer than this leader's last poll
+            self.control.refresh_now().await;
+            stamp_quota(&mut req, &self.control.get().snap).map_err(ProposeError::Throttled)?;
         }
         self.raft.propose(req).await
     }
@@ -2178,6 +2162,29 @@ async fn tls_loop(node: Arc<Node>) {
         tokio::time::sleep(node.control.poll_interval).await;
     }
 }
+
+/// The leader's quota stamp on a write that adds bytes: the bucket's quota from the control
+/// state, replacing whatever the proposing node put there; an operator's exemption stays. A
+/// bucket the control state does not know is refused, never written unchecked.
+pub fn stamp_quota(
+    req: &mut RaftRequest,
+    snap: &azlin_proto::control::ControlSnapshot,
+) -> Result<(), String> {
+    let Some((bucket, quota)) = req.quota_mut() else {
+        return Ok(());
+    };
+    if matches!(quota, QuotaCheck::Exempt(_)) {
+        return Ok(());
+    }
+    let row = snap
+        .bucket(bucket)
+        .ok_or_else(|| format!("bucket {bucket} is not in this leader's control state"))?;
+    *quota = QuotaCheck::of_quota(Some(row.quota_bytes));
+    Ok(())
+}
+
+#[cfg(test)]
+mod quota_tests;
 
 #[cfg(test)]
 mod tests {

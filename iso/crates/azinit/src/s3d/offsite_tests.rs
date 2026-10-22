@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
-use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse};
+use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
@@ -390,7 +390,7 @@ impl Mem {
             },
             if_match: None,
             if_none_match_any: false,
-            quota_bytes: 0,
+            quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
         });
         let RaftResponse::Written { version, .. } = r else {
             panic!("{r:?}")

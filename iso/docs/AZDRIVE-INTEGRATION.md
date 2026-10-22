@@ -288,6 +288,9 @@ What the app must know besides the format:
 - **The quota counts stored bytes** (D28): `HeadBucket` on the drive's bucket answers
   `x-azlin-used-bytes` (what the node counts: each object's size as uploaded, after compression and
   encryption) and `x-azlin-quota-bytes`. Show these; a sum of plaintext sizes is not the quota.
+  The parts of an unfinished multipart upload count against the quota too (they are not in
+  `x-azlin-used-bytes`) until the upload completes, is aborted or expires after 7 days: abort an
+  upload the app gives up, or the space stays taken.
 - **Several recovery keys** (D51): the kit's code and a passkey's PRF output each give one.
   `POST /v1/drives/{id}/recovery_keys {"recovery_pubkey", "label"}` adds one (201 `{"key_id",
   "label", "recovery_pubkey", "created_at", "verified"}`), `GET` lists them, `DELETE

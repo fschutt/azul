@@ -834,9 +834,9 @@ pub fn write_sums(out: &Path, iso: &Path, sde: i64) -> anyhow::Result<()> {
 }
 
 fn target_of(file: &str) -> String {
-    for t in super::vm::Target::NAMES {
-        if file.starts_with(t) {
-            return t.into();
+    for t in super::vm::Target::ALL {
+        if file.starts_with(t.name()) {
+            return t.name().into();
         }
     }
     if file.contains("aarch64") {

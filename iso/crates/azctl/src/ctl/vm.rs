@@ -20,14 +20,13 @@ pub enum Target {
 }
 
 impl Target {
-    /// Every target's name, in build order and in one list: the help of every `--target`,
-    /// [`Target::parse`] and every list of targets (the build, the CVE check's compiled files,
-    /// `test kernel`) read it, so the help never offers what the code refuses. The one bare-metal
-    /// target is the server actually rented (stage 0's T640).
-    pub const NAMES: [&'static str; 3] = ["qemu-arm64", "cloud-x86", "t640"];
+    /// Every target's name, in one list: the help of every `--target` and [`Target::parse`] read
+    /// it, so the help never offers what the code refuses.
+    pub const NAMES: [&'static str; 3] = ["cloud-x86", "qemu-arm64", "t640"];
 
-    /// Every target, in [`Target::NAMES`]' order.
-    pub const ALL: [Target; 3] = [Target::QemuArm64, Target::CloudX86, Target::T640];
+    /// Every target, in [`Target::NAMES`]' order: every list of targets (the build, the CVE
+    /// check's compiled files, `test kernel`) is this one.
+    pub const ALL: [Target; 3] = [Target::CloudX86, Target::QemuArm64, Target::T640];
 
     /// The arch of the `azinit` the target's kernel embeds.
     pub fn arch(&self) -> &'static str {
@@ -326,7 +325,7 @@ mod tests {
         assert!(t.cmdline().contains("azlin.target=t640"));
         assert!(t.cmdline().ends_with("console=ttyS1,115200 azlin.slot=a"));
         let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
-        assert_eq!(names, ["qemu-arm64", "cloud-x86", "t640"]);
+        assert_eq!(names, Target::NAMES);
         assert_eq!(Target::parse("t640").unwrap().arch(), "x86_64");
         assert_eq!(Target::parse("qemu-arm64").unwrap().arch(), "aarch64");
     }

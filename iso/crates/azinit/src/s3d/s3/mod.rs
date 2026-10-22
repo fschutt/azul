@@ -27,7 +27,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use azlin_proto::errors::AzlinError;
-use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS};
+use azlin_proto::raft::{
+    ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS,
+};
 use azlin_proto::rpc::UploadMeta;
 use bytes::Bytes;
 use futures::StreamExt;
@@ -195,19 +197,21 @@ impl AzlinS3 {
         }
     }
 
+    /// The early answer, before the body is read: `incoming` more bytes against what the bucket
+    /// holds (its stored bytes and the parts of its unfinished uploads). The state machine checks
+    /// again when the write applies, with the leader's quota and in log order.
     fn quota_precheck(&self, cx: &Ctx, bucket: &str, incoming: u64) -> S3Result<()> {
-        let st = self.node.control.get();
-        let Some(b) = st.bucket(bucket) else {
-            return Ok(());
-        };
-        if b.quota_bytes <= 0 {
-            return Ok(());
-        }
-        let (used, _) = self.node.usage(bucket);
-        if over_quota(used, incoming, b.quota_bytes) {
+        if self.quota_of(bucket).refuses(self.node.held(bucket), incoming, 0) {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
         }
         Ok(())
+    }
+
+    /// The quota check a write to `bucket` is proposed with, from this node's control state; the
+    /// leader stamps its own before the entry is logged.
+    fn quota_of(&self, bucket: &str) -> QuotaCheck {
+        let st = self.node.control.get();
+        QuotaCheck::of_quota(st.bucket(bucket).map(|b| b.quota_bytes))
     }
 
     fn written(&self, cx: &Ctx, r: RaftResponse) -> S3Result<(u64, String, i64, u64)> {
@@ -514,11 +518,6 @@ pub fn digest_mismatch(
     None
 }
 
-/// Whether `incoming` more bytes take a drive that stores `used` past its `quota` (0 or less: none).
-pub fn over_quota(used: u64, incoming: u64, quota: i64) -> bool {
-    quota > 0 && used.saturating_add(incoming) > quota.unsigned_abs()
-}
-
 /// What a request body's read error is to the data path: s3s's size limit is `TooLarge`
 /// (`EntityTooLarge`), anything else a broken body.
 pub fn body_error(e: Box<dyn std::error::Error + Send + Sync>) -> NodeError {
@@ -740,10 +739,17 @@ impl S3 for AzlinS3 {
                 }
             };
             let body = Self::body_stream(input.body);
-            let written =
-                placed::write_body(&self.node, &input.bucket, declared, body, MAX_OBJECT_SIZE)
-                    .await
-                    .map_err(|e| self.node_err(&cx, e))?;
+            let quota = self.quota_of(&input.bucket);
+            let written = placed::write_body(
+                &self.node,
+                &input.bucket,
+                declared,
+                quota,
+                body,
+                MAX_OBJECT_SIZE,
+            )
+            .await
+            .map_err(|e| self.node_err(&cx, e))?;
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
                 .await?;
             let meta = ObjectMeta {
@@ -1114,6 +1120,7 @@ impl S3 for AzlinS3 {
                 },
                 deleted_at: None,
             };
+            let quota = self.quota_of(&input.bucket);
             let r = self
                 .propose(
                     &cx,
@@ -1123,7 +1130,7 @@ impl S3 for AzlinS3 {
                         meta,
                         if_match: if_match_value(input.if_match.as_ref()),
                         if_none_match_any: none_match_any(input.if_none_match.as_ref()),
-                        quota_bytes: 0,
+                        quota,
                     },
                 )
                 .await?;
@@ -1370,10 +1377,17 @@ impl S3 for AzlinS3 {
                 }
             };
             let body = Self::body_stream(input.body);
-            let written =
-                placed::write_body(&self.node, &input.bucket, declared, body, MAX_OBJECT_SIZE)
-                    .await
-                    .map_err(|e| self.node_err(&cx, e))?;
+            let quota = self.quota_of(&input.bucket);
+            let written = placed::write_body(
+                &self.node,
+                &input.bucket,
+                declared,
+                quota,
+                body,
+                MAX_OBJECT_SIZE,
+            )
+            .await
+            .map_err(|e| self.node_err(&cx, e))?;
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
                 .await?;
             let part = azlin_proto::raft::PartMeta {
@@ -1450,6 +1464,7 @@ impl S3 for AzlinS3 {
                     "object too large (max 5 TB)",
                 ));
             }
+            let quota = self.quota_of(&input.bucket);
             let r = self
                 .propose(
                     &cx,
@@ -1461,7 +1476,7 @@ impl S3 for AzlinS3 {
                         at: now(),
                         if_match: if_match_value(input.if_match.as_ref()),
                         if_none_match_any: none_match_any(input.if_none_match.as_ref()),
-                        quota_bytes: 0,
+                        quota,
                     },
                 )
                 .await?;

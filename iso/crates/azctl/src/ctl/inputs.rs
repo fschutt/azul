@@ -177,8 +177,8 @@ const COMPILED_PREFIXES: &[&str] = &[
 fn compiled_files() -> Vec<String> {
     let Ok(out) = out_dir() else { return vec![] };
     let mut files = Vec::new();
-    for t in super::vm::Target::NAMES {
-        if let Ok(text) = std::fs::read_to_string(out.join(format!("{t}.files.txt"))) {
+    for t in super::vm::Target::ALL {
+        if let Ok(text) = std::fs::read_to_string(out.join(format!("{}.files.txt", t.name()))) {
             files.extend(text.lines().map(String::from));
         }
     }

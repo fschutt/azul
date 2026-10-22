@@ -2461,7 +2461,7 @@ pub enum NodeCmd {
         #[arg(long)]
         site: Option<String>,
         /// The image to write (default: the site's or the node's, cloud-x86 for --cloud; a bare-metal
-        /// server needs one named, and none exists yet).
+        /// server needs one named).
         #[arg(long, value_parser = image_targets())]
         target: Option<String>,
         /// The disk the image goes to (required for a Robot server: `lsblk` in the rescue system;
