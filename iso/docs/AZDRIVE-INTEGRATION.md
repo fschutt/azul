@@ -10,7 +10,7 @@ types are the same code the server tests use.
 | Need | Where | Client call |
 |---|---|---|
 | Signup: a drive of a tier, first credentials, the endpoint, the direct node URLs, the drive token | `POST /v1/drives` on the token server (Worker in production, `azctl token` or `dev up` locally) | `TokenServer::signup(tier, name) -> DriveBundle` |
-| Credential refresh (12 h credentials, 6 h early refresh, rotating refresh token, reuse detection; `map`: the cluster map's `cluster`, `epoch` and `hash` for the `x-azlin-map` header, `null` while the server trusts no map) | `POST /v1/drives/{id}/credentials` | `TokenServer::refresh(drive_id, drive_token)` |
+| Credential refresh (12 h credentials, 6 h early refresh, rotating refresh token, reuse detection; `map`: the cluster map's `cluster`, `epoch` and `hash` for the `x-azlin-map` header, `null` while the server trusts no map) | `POST /v1/drives/{id}/credentials` | `TokenServer::refresh(SharedKeyring::spend(drive_id), name)` |
 | Object I/O with SigV4, path style | the block endpoint (`https://b1.s3.azlin.io`), `http://127.0.0.1:9000` locally | `Bucket::put/get/head/delete/list` |
 | Failover (§7.11): block endpoint, then `x-azlin-alt-endpoints`, then the direct node URLs from the bundle | every response carries `x-azlin-alt-endpoints`; the bundle carries `nodes[].public_url` | `Bucket::send` does it; `alternatives` is the learned list |
 | Metadata repo CAS (§13): `If-None-Match: *` create, `If-Match: <etag>` update, 412 on loss | conditional PUT on the nodes (linearizable through Raft) | `Bucket::put_if(key, data, if_match) -> Option<etag>` |
@@ -216,10 +216,21 @@ What the app must know besides the format:
   expire sooner than 12 h after the poll. Refresh when `expires_at` is past or near, as at any time.
 - **Approved without `sealed_signup`** means the handoff is gone (purged after 30 days, or a checkout
   from before this contract): the app cannot get that drive; say so and offer support.
-- **A refresh answering 503 is retried, never a reason to drop the token.** `not_verified`: the
-  token family is from before the token server MAC'd its rows (AZLINSEC17 F25) and the operator has
-  not adopted it yet (minutes, during an upgrade); `try_again`: the family changed between the
-  check and the rotation. Retry with the SAME token after a pause. Only a 401 says the token is gone.
+- **A refresh without an answer is retried with the same token.** The rotation is the refresh's
+  last write: until the token it answered is presented, the token it rotated from refreshes again
+  (the answer was lost: no network, a timeout, a 5xx after the rotation) - any number of times.
+  Once the new token was used once, the old one is a reuse. So after no answer keep the old token
+  and send it again; never carry on with another one.
+- **A 503 that says `"spent": false` is retried at once, never a reason to drop the token.**
+  `not_verified`: the token family is from before the token server MAC'd its rows (AZLINSEC17
+  F25) and the operator has not adopted it yet (minutes, during an upgrade); `try_again`: the
+  family changed between the check and the rotation (another refresh of the same token won);
+  `unavailable` with `"spent": false`: a failure before the rotation. Retry with the SAME token
+  after a pause. A 503 without `"spent": false` may have rotated: retry later with the same token,
+  as after no answer. Only a 401 says the token is gone.
+- **A paid drive's devices do not run out idle.** A family unused for 90 days opens nothing, but
+  not while its drive is paid or within the 14 days of read-only grace after `period_until`. The
+  refresh answers `family_expires_at: {"at", "kind": "family_idle"}`: refresh before it.
 - **The token just replaced still reads.** Every refresh rotates the drive token. A call that
   only reads or adds - `GET /v1/drives/{id}`, `GET /v1/drives/{id}/restore/{req}`,
   `POST /v1/drives/{id}/redeem`, `POST /v1/vouchers/redeem` with a `drive_id` - also takes the
