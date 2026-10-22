@@ -40,4 +40,4 @@ getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 rsa = { version = "=0.10.0-rc.18", default-features = false, features = ["std", "encoding"] }
 sha1 = "=0.11.0"
 # the payment sandbox the adapters are driven against in their tests (no Azlin code in it)
-azul-pay-sandbox = { path = "../azul-pay-sandbox" }
+azul-pay-sandbox = { workspace = true }
