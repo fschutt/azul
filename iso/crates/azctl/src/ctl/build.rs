@@ -519,18 +519,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             // the pinned binary itself, as `cargo zigbuild` would run it (cargo prefers
             // `$CARGO_HOME/bin` when the PATH lacks it)
             let mut cmd = Command::new(zigbuild_root.join("bin").join("cargo-zigbuild"));
-            // the image node serves S3 over iroh too (docs/AZDRIVE-INTEGRATION.md): AzDrive prefers it
-            // and falls back to HTTPS
-            cmd.args([
-                "zigbuild",
-                "--release",
-                "-p",
-                "azinit",
-                "--features",
-                "iroh",
-                "--target",
-                target,
-            ]);
+            cmd.args(image_cargo_args(target));
             if o.offline {
                 cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
             }
@@ -553,12 +542,9 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default();
             env3.push(("RUSTFLAGS".into(), image_rustflags(target, &remap)));
+            env3.extend(image_c_env(target));
             run(&mut cmd, &iso, &env3)?;
-            let built = iso
-                .join("target")
-                .join(target)
-                .join("release")
-                .join("azinit");
+            let built = image_binary(&iso, target);
             static_pie_check(&std::fs::read(&built)?)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", built.display()))?;
             std::fs::copy(&built, out.join(format!("azinit-{arch}")))?;
@@ -585,12 +571,43 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The cargo arguments of the image binary for `target`: azinit with the `image` profile
+/// (iso/Cargo.toml: release, optimised for size, the hot crates at full speed). The image node
+/// serves S3 over iroh too (docs/AZDRIVE-INTEGRATION.md): AzDrive prefers it and falls back to
+/// HTTPS.
+pub fn image_cargo_args(target: &str) -> Vec<String> {
+    [
+        "zigbuild", "--profile", "image", "-p", "azinit", "--features", "iroh", "--target", target,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// Where cargo puts the image binary of `target` (the profile's directory is named after it).
+pub fn image_binary(iso: &Path, target: &str) -> PathBuf {
+    iso.join("target").join(target).join("image").join("azinit")
+}
+
+/// The C flags of the image binary's C dependencies (aws-lc, SQLite, mimalloc, blake3): no unwind
+/// tables, as for the Rust code ([`image_rustflags`]). The cc crate reads `CFLAGS_<target>` in
+/// both spellings, and the hyphenated one first, so both are set to the same value.
+pub fn image_c_env(target: &str) -> Vec<(String, String)> {
+    let flags = "-fno-asynchronous-unwind-tables -fno-unwind-tables".to_string();
+    vec![
+        (format!("CFLAGS_{target}"), flags.clone()),
+        (format!("CFLAGS_{}", target.replace('-', "_")), flags),
+    ]
+}
+
 /// The RUSTFLAGS of an image binary for `triple`: `remap` (the reproducibility flags every build
 /// gets) and the target's own flags, in one explicit set, because RUSTFLAGS replaces the cargo
 /// config's `target.<triple>.rustflags`. A static PIE (`crt-static` with `relocation-model=pie`)
 /// gives PID 1 and the network-facing s3d address-space randomisation; packed relative
 /// relocations keep its relocation table small. The CPU is the architecture's baseline: a higher
-/// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us.
+/// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us. No
+/// unwind tables: with `panic = "abort"` nothing unwinds, and init's panic hook prints no
+/// backtrace (1.0-1.4 MB of `.eh_frame` otherwise).
 pub fn image_rustflags(triple: &str, remap: &str) -> String {
     let cpu = if triple.starts_with("aarch64") {
         "generic"
@@ -599,7 +616,7 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
     };
     format!(
         "{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie \
-         -C link-arg=-Wl,-z,pack-relative-relocs"
+         -C link-arg=-Wl,-z,pack-relative-relocs -C force-unwind-tables=no"
     )
 }
 

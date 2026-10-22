@@ -105,13 +105,17 @@ build_kernel() { # target
     if [ "$arch" = x86_64 ]; then echo "CONFIG_CMDLINE_BOOL=y"; fi
   } >> "$frag"
   make -C "$src" O="$obj" ARCH="$arch" ${cross:+CROSS_COMPILE=$cross} KCONFIG_ALLCONFIG="$frag" allnoconfig > "$obj/config.log" 2>&1
-  # Every option of the fragments must have survived (catches dependency drift, §16 step 4).
+  # Every option of the fragments must have survived (catches dependency drift, §16 step 4), and
+  # every option turned off must have stayed off (another option's `select` can bring one back).
   local missing=0
   while IFS= read -r line; do
     case "$line" in
       CONFIG_*=y|CONFIG_*=m|CONFIG_*=\"*\"|CONFIG_*=[0-9]*)
         key="${line%%=*}"
         grep -q "^${key}=" "$obj/.config" || { echo "fragment option $line did not take effect" >&2; missing=1; } ;;
+      CONFIG_*=n)
+        key="${line%%=*}"
+        if grep -q "^${key}=[ym]" "$obj/.config"; then echo "fragment option $line is on after all" >&2; missing=1; fi ;;
     esac
   done < "$frag"
   [ "$missing" = 0 ] || exit 1

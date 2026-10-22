@@ -143,7 +143,7 @@ crates/azctl         the control plane: ctl, the native token server, lb, the fa
 crates/azlin-client  what AzDrive links: signup, credentials, S3 with failover, CAS, parallel transfers, iroh transport
 schema/control.sql   the control plane's tables (and the token server's); schema/tax.sql the books'
 image/               Dockerfile, build.sh, mkiso.sh, mkdisk.sh, mkdata.sh, mkxfs.sh, limine.conf, provision-rescue.sh
-kernel/              config fragments per target, probes/, initramfs.list
+kernel/              config fragments per target, probes/ (build.sh writes the initramfs list)
 azworker/token       the production token server (workers-rs)
 azworker/watcher     paging, dead-man's switch, status.json
 fixtures/            recorded Hetzner / Cloudflare answers for `azctl test providers`

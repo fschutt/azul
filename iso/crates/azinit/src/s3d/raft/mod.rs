@@ -156,7 +156,14 @@ impl RaftNode {
             replication_lag_threshold: 100_000,
             max_in_snapshot_log_to_keep: 1000,
             purge_batch_size: 256,
-            ..Default::default()
+            // openraft's own defaults, written out: its `Default` runs clap's parser, which
+            // links clap into the image for nothing
+            snapshot_max_chunk_size: 3 * 1024 * 1024,
+            #[allow(deprecated)]
+            send_snapshot_timeout: 0,
+            enable_tick: true,
+            enable_heartbeat: true,
+            enable_elect: true,
         }
     }
 
