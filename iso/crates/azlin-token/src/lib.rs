@@ -1152,6 +1152,10 @@ mod claim_tests;
 mod hello_tests;
 
 #[cfg(test)]
+#[path = "tests/scripted_faults_tests.rs"]
+mod scripted_faults_tests;
+
+#[cfg(test)]
 #[path = "tests/control_tests.rs"]
 mod control_tests;
 
@@ -1317,12 +1321,58 @@ mod tests {
 
     /// A database that answers from a script: a statement whose SQL contains a needle gets that
     /// needle's rows (the first that matches); every other statement succeeds, touching one row.
-    /// Every statement it was sent is noted in `seen`, and with its arguments in `sent`.
+    /// Every statement it was sent is noted in `seen`, and with its arguments in `sent`; the
+    /// ones that took effect (each one outside a transaction, a transaction's when it commits)
+    /// in `applied`. [`Scripted::fail_at`] and [`Scripted::fail_with`] make a chosen statement
+    /// fail.
+    #[derive(Default)]
     pub(crate) struct Scripted {
         pub answers: Vec<(&'static str, Vec<Row>)>,
         pub seen: std::sync::Arc<Mutex<Vec<String>>>,
         /// Every statement as sent: `{"sql", "args": [{"type", "value"}]}`.
         pub sent: std::sync::Arc<Mutex<Vec<Value>>>,
+        pub applied: std::sync::Arc<Mutex<Vec<String>>>,
+        faults: Mutex<Vec<FailAt>>,
+    }
+
+    /// How a scripted statement fails.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Fail {
+        /// The database refuses the statement: an error result, nothing of it written (in a
+        /// transaction nothing of the transaction).
+        Stmt,
+        /// The request never reaches the database: a transport error, nothing of it written.
+        Transport,
+        /// The request is written whole, then its answer is lost: a transport error.
+        LostAnswer,
+    }
+
+    /// The `nth` statement (from 1) whose SQL starts with `prefix` fails as `how`.
+    struct FailAt {
+        prefix: &'static str,
+        nth: usize,
+        how: Fail,
+        matched: usize,
+    }
+
+    /// What a test reads back from a [`Scripted`] database it handed to a server.
+    #[derive(Clone)]
+    pub(crate) struct Probe {
+        seen: std::sync::Arc<Mutex<Vec<String>>>,
+        sent: std::sync::Arc<Mutex<Vec<Value>>>,
+        applied: std::sync::Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Probe {
+        pub(crate) fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+        pub(crate) fn sent(&self) -> Vec<Value> {
+            self.sent.lock().unwrap().clone()
+        }
+        pub(crate) fn applied(&self) -> Vec<String> {
+            self.applied.lock().unwrap().clone()
+        }
     }
 
     fn typed(v: &Value) -> Value {
@@ -1334,7 +1384,48 @@ mod tests {
         }
     }
 
+    /// A transaction's own steps (transaction() wraps the statements in them).
+    fn control_step(sql: &str) -> bool {
+        matches!(sql, "BEGIN" | "COMMIT" | "ROLLBACK")
+    }
+
     impl Scripted {
+        pub(crate) fn new(answers: Vec<(&'static str, Vec<Row>)>) -> Scripted {
+            Scripted { answers, ..Scripted::default() }
+        }
+
+        /// The `nth` statement (from 1) starting with `prefix` is refused ([`Fail::Stmt`]).
+        pub(crate) fn fail_at(self, prefix: &'static str, nth: usize) -> Scripted {
+            self.fail_with(prefix, nth, Fail::Stmt)
+        }
+
+        /// The `nth` statement (from 1) starting with `prefix` fails as `how`.
+        pub(crate) fn fail_with(self, prefix: &'static str, nth: usize, how: Fail) -> Scripted {
+            self.faults.lock().unwrap().push(FailAt { prefix, nth, how, matched: 0 });
+            self
+        }
+
+        /// The handles to what it was sent and what it wrote.
+        pub(crate) fn probe(&self) -> Probe {
+            Probe { seen: self.seen.clone(), sent: self.sent.clone(), applied: self.applied.clone() }
+        }
+
+        /// How `sql` fails, if a fault takes it (each fault counts the statements it matches).
+        fn fault_of(&self, sql: &str) -> Option<Fail> {
+            if control_step(sql) {
+                return None;
+            }
+            let mut faults = self.faults.lock().unwrap();
+            let mut hit = None;
+            for f in faults.iter_mut().filter(|f| sql.trim_start().starts_with(f.prefix)) {
+                f.matched += 1;
+                if f.matched == f.nth && hit.is_none() {
+                    hit = Some(f.how);
+                }
+            }
+            hit
+        }
+
         fn result(&self, stmt: &Value) -> Value {
             let sql = stmt["sql"].as_str().unwrap_or("");
             self.seen.lock().unwrap().push(sql.to_string());
@@ -1353,35 +1444,97 @@ mod tests {
                 .collect();
             json!({"cols": cols, "rows": rows, "affected_row_count": 0})
         }
+
+        /// One batch (a transaction: BEGIN, the statements, COMMIT, ROLLBACK): its result, what
+        /// it wrote, and a transport fault one of its statements met.
+        fn batch(&self, steps: &[Value]) -> (Value, Vec<String>, Option<Fail>) {
+            let n = steps.len();
+            let mut out = vec![Value::Null; n];
+            let mut errors = vec![Value::Null; n];
+            let mut wrote = Vec::new();
+            let mut transport = None;
+            let mut refused = false;
+            for (i, step) in steps.iter().enumerate() {
+                let sql = step["stmt"]["sql"].as_str().unwrap_or("");
+                if refused && sql != "ROLLBACK" {
+                    continue;
+                }
+                match self.fault_of(sql) {
+                    Some(Fail::Stmt) => {
+                        self.result(&step["stmt"]);
+                        errors[i] = json!({"message": "scripted failure"});
+                        refused = true;
+                        continue;
+                    }
+                    Some(other) => transport = transport.or(Some(other)),
+                    None => {}
+                }
+                out[i] = self.result(&step["stmt"]);
+                if !control_step(sql) {
+                    wrote.push(sql.to_string());
+                }
+            }
+            if refused {
+                wrote.clear();
+            } else if n > 0 {
+                // the ROLLBACK after a COMMIT that succeeded does not run
+                out[n - 1] = Value::Null;
+            }
+            (json!({"step_results": out, "step_errors": errors}), wrote, transport)
+        }
     }
 
     impl HttpPost for Scripted {
         fn post_json<'a>(&'a self, _: &'a str, _: Option<&'a str>, body: Vec<u8>) -> Reply<'a> {
             let v: Value = serde_json::from_slice(&body).unwrap_or_default();
             let mut results = Vec::new();
+            let mut wrote = Vec::new();
+            let mut transport = None;
             for r in v["requests"].as_array().cloned().unwrap_or_default() {
                 let response = match r["type"].as_str() {
                     Some("execute") => {
+                        let sql = r["stmt"]["sql"].as_str().unwrap_or("").to_string();
+                        match self.fault_of(&sql) {
+                            Some(Fail::Stmt) => {
+                                self.result(&r["stmt"]);
+                                let error = json!({"message": "scripted failure"});
+                                results.push(json!({"type": "error", "error": error}));
+                                continue;
+                            }
+                            Some(other) => transport = transport.or(Some(other)),
+                            None => {}
+                        }
                         let result = self.result(&r["stmt"]);
+                        wrote.push(sql);
                         json!({"type": "execute", "result": result})
                     }
                     Some("batch") => {
                         let steps = r["batch"]["steps"].as_array().cloned().unwrap_or_default();
-                        let n = steps.len();
-                        let mut out: Vec<Value> =
-                            steps.iter().map(|s| self.result(&s["stmt"])).collect();
-                        out[n - 1] = Value::Null;
-                        let errors = vec![Value::Null; n];
-                        let result = json!({"step_results": out, "step_errors": errors});
+                        let (result, batch_wrote, batch_transport) = self.batch(&steps);
+                        wrote.extend(batch_wrote);
+                        transport = transport.or(batch_transport);
                         json!({"type": "batch", "result": result})
                     }
                     _ => json!({"type": "close"}),
                 };
                 results.push(json!({"type": "ok", "response": response}));
             }
+            if transport == Some(Fail::Transport) {
+                return Box::pin(async { Err("scripted: the database was not reached".to_string()) });
+            }
+            self.applied.lock().unwrap().extend(wrote);
+            if transport == Some(Fail::LostAnswer) {
+                return Box::pin(async { Err("scripted: the answer was lost".to_string()) });
+            }
             let body = serde_json::to_vec(&json!({ "results": results })).unwrap();
             Box::pin(async move { Ok((200, body)) })
         }
+    }
+
+    /// A server on `db`.
+    pub(crate) fn service_on(db: Scripted) -> Service<Scripted> {
+        let cfg = service(false).config();
+        Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg)
     }
 
     /// A server on a [`Scripted`] database, and what it was sent.
@@ -1400,16 +1553,9 @@ mod tests {
         std::sync::Arc<Mutex<Vec<String>>>,
         std::sync::Arc<Mutex<Vec<Value>>>,
     ) {
-        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let db = Scripted {
-            answers,
-            seen: seen.clone(),
-            sent: sent.clone(),
-        };
-        let cfg = service(false).config();
-        let svc = Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg);
-        (svc, seen, sent)
+        let db = Scripted::new(answers);
+        let (seen, sent) = (db.seen.clone(), db.sent.clone());
+        (service_on(db), seen, sent)
     }
 
     /// A server without a database, its dev switches as `dev` says (at a loopback address).
