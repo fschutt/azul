@@ -1269,18 +1269,23 @@ impl Member {
     }
 
     fn to_json(&self) -> J {
-        let state = match self.state {
-            MemberState::Active => "active",
-            MemberState::Idle => "idle",
-            MemberState::Revoked { .. } => "revoked",
-        };
-        json!({
+        let mut out = json!({
             "member": self.id,
             "role": self.role,
             "added_at": azlin_proto::time::rfc3339(self.added_at),
-            "state": state,
             "devices": self.live_families.len(),
-        })
+        });
+        let state = match &self.state {
+            MemberState::Active => "active",
+            MemberState::Idle => "idle",
+            MemberState::Revoked { at, why } => {
+                out["revoked_at"] = json!(azlin_proto::time::rfc3339(*at));
+                out["why"] = json!(why);
+                "revoked"
+            }
+        };
+        out["state"] = json!(state);
+        out
     }
 }
 
