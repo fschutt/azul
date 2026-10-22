@@ -4011,6 +4011,7 @@ async fn no_marker(r: &Run<'_>, suite: &mut Suite) {
 /// The node reports `label` as taking no shards for a reason naming `why`, and under load no
 /// shard is written to it.
 async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
+    let started = azinit::util::now();
     let mut before = 0u64;
     suite
         .run(&format!("{label} takes no shards: {why}"), || async {
@@ -4045,6 +4046,34 @@ async fn gate_holds(r: &Run<'_>, suite: &mut Suite, label: &str, why: &str) {
                 ))
             }
         })
+        .await;
+    // the disk monitor raises the attention (`disk_attention`) at its look; its first comes 15 s
+    // after the start, later than the checks above, and the node must not stop before it
+    suite
+        .run(
+            &format!("the disk monitor has looked at {label}"),
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(90);
+                loop {
+                    let v = dh::admin_json(&r.node, "/admin/disks/life").await;
+                    let at = v["disks"].as_array().and_then(|a| {
+                        a.iter()
+                            .find(|d| d["label"] == label)
+                            .and_then(|d| d["updated_at"].as_i64())
+                    });
+                    if at.is_some_and(|t| t >= started) {
+                        return Ok(format!(
+                            "looked {} s after the gate check began",
+                            at.unwrap_or(0) - started
+                        ));
+                    }
+                    if Instant::now() > deadline {
+                        return Err(format!("no look at {label} since {started}: {at:?}"));
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            },
+        )
         .await;
 }
 
