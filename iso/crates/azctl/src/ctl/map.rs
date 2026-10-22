@@ -338,11 +338,6 @@ pub struct Confirmed {
     pub known: Vec<String>,
 }
 
-/// GB of a disk for its weight: the reported size, rounded down.
-fn capacity_gb(size_bytes: u64) -> u32 {
-    u32::try_from(size_bytes / 1_000_000_000).unwrap_or(u32::MAX)
-}
-
 /// `server confirm`: every data disk of the report that admission takes goes into the draft and
 /// straight into burn-in (`New` -> `BurnIn`); SMR, desktop and failing disks are refused with the
 /// reason. `serials` (tag -> serial, unsealed) is kept for the burn-in gate.
@@ -386,7 +381,7 @@ pub fn confirm_server(
                     &mut draft.map,
                     server,
                     &d.tag,
-                    capacity_gb(d.size_bytes),
+                    inv.map_capacity_gb(d),
                     weight_milli,
                 )?;
                 set_disk_state(&mut draft.map, id, DiskState::BurnIn)?;

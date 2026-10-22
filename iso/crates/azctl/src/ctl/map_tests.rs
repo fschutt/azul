@@ -363,6 +363,52 @@ fn confirm_takes_a_vm_s_virtual_disks_and_refuses_the_same_disk_on_hardware() {
     assert_eq!(vm.added.len(), 1, "{:?}", vm.refused);
 }
 
+/// A directory disk (process mode) or a VM's virtual disk stands in for a disk of the first
+/// server: the stage-0 map gives each 16 TB, and so must `server confirm`. It gave a 64 MiB
+/// directory its size, 0 GB, so its placement weight was 0: in the store catalogue's
+/// fill-then-add-bays five new disks joined and `map plan` moved nothing to them.
+#[test]
+fn a_stand_in_disk_joins_the_map_as_big_as_the_stage_0_map_makes_its_neighbours() {
+    let seed = Seed([9; 32]);
+    let (mut inv, serials) = inventory(&seed, &["dir", "QEMU HARDDISK"]);
+    inv.disks[0].transport = "dir".into();
+    inv.disks[0].size_bytes = 64 << 20;
+    inv.disks[1].size_bytes = 2_000_000_000;
+    inv.process_mode = true;
+    let mut d = draft_with_server(&seed);
+    map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+    let dir = d
+        .map
+        .disks
+        .iter()
+        .find(|k| k.tag == inv.disks[0].tag)
+        .unwrap();
+    assert_eq!(dir.capacity_gb, azlin_proto::inventory::STAND_IN_DISK_GB);
+    // the same report from a VM: its virtual disks stand in too
+    inv.virtual_disks = true;
+    let mut d = draft_with_server(&seed);
+    map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+    for k in d.map.disks.iter().filter(|k| k.server == 7) {
+        assert_eq!(
+            k.capacity_gb,
+            azlin_proto::inventory::STAND_IN_DISK_GB,
+            "{}",
+            k.tag
+        );
+    }
+    // a disk of hardware keeps its size
+    let (hw, serials) = inventory(&seed, &["ST16000NM001G"]);
+    let mut d = draft_with_server(&seed);
+    map::confirm_server(&mut d, 7, &hw, &serials).unwrap();
+    let k = d
+        .map
+        .disks
+        .iter()
+        .find(|k| k.tag == hw.disks[0].tag)
+        .unwrap();
+    assert_eq!(k.capacity_gb, 16_000);
+}
+
 /// `map apply` right after a burn-in passed could miss its record (it reached Turso at the
 /// node's next look, minutes later) and left the disk in burn-in without a word. What each disk
 /// that stays in burn-in waits for is said: a passed run whose record is not in Turso yet, a

@@ -181,6 +181,11 @@ impl Inventory {
         admit(d, self.virtual_disks)
     }
 
+    /// The capacity a disk of this report gets in the map, in whole GB.
+    pub fn map_capacity_gb(&self, d: &InvDisk) -> u32 {
+        u32::try_from(d.size_bytes / 1_000_000_000).unwrap_or(u32::MAX)
+    }
+
     pub fn data_disks(&self) -> impl Iterator<Item = &InvDisk> {
         self.disks.iter().filter(|d| d.role == DiskRole::Data)
     }
@@ -392,6 +397,12 @@ pub enum Verdict {
         why: String,
     },
 }
+
+/// The capacity in the map of a disk that stands in for one (a directory in process mode, a
+/// VM's virtual disk): the 16 TB disks of the first server, whatever the stand-in's own size, so
+/// placement weighs every disk of a dev stack alike and the price ladder's capacity gate sells
+/// in dev what it would sell on that server.
+pub const STAND_IN_DISK_GB: u32 = 16_000;
 
 /// Admission of one data disk. A local VM's virtual disks (`virtual_disks`: what QEMU reports
 /// says nothing about media) and process mode's directories (transport `dir`) are admitted at
