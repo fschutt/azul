@@ -96,56 +96,80 @@ async fn pick(
     };
     let mut out = Vec::new();
     for pg in groups {
-        // the first home that answers lists the group's chunks
-        let mut listed = None;
+        // every home that answers lists the group's chunks: a chunk missing from one home (the
+        // very fault the check is there to find) is still listed by the others
+        let mut ids: Vec<[u8; 16]> = Vec::new();
+        let mut answered = false;
         for pos in 0..SHARDS {
             let Some(d) = view.home(pg, pos).filter(|d| !view.away.contains(d)) else {
                 continue;
             };
-            match members.list(d, pg, None, MAX_LIST).await {
-                Ok(page) => {
-                    listed = Some((d, page));
-                    break;
+            match list_all(members, d, pg, req.deep, errors).await {
+                Some(listed) => {
+                    answered = true;
+                    ids.extend(listed);
                 }
-                Err(e) => errors.push(e),
+                None => continue,
             }
         }
-        let Some((disk, mut page)) = listed else {
+        if !answered {
             continue;
-        };
+        }
+        ids.sort_unstable();
+        ids.dedup();
         if !req.deep {
-            let mut ids: Vec<[u8; 16]> = page.entries.iter().map(|e| e.chunk).collect();
-            ids.dedup();
             if !ids.is_empty() {
                 out.push((pg, ids.swap_remove(random_below(ids.len()))));
             }
             continue;
         }
-        loop {
-            for e in &page.entries {
-                if out.last() != Some(&(pg, e.chunk)) && out.len() < MAX_CHUNKS {
-                    out.push((pg, e.chunk));
-                }
-            }
-            let Some(last) = page.entries.last() else {
-                break;
-            };
-            if !page.more || out.len() >= MAX_CHUNKS {
+        for id in ids {
+            if out.len() >= MAX_CHUNKS {
                 break;
             }
-            match members
-                .list(disk, pg, Some((last.chunk, last.pos)), MAX_LIST)
-                .await
-            {
-                Ok(p) => page = p,
-                Err(e) => {
-                    errors.push(e);
-                    break;
-                }
-            }
+            out.push((pg, id));
         }
     }
     out
+}
+
+/// The chunks disk `d` holds of group `pg`: its first page, or every page for a deep check (at
+/// most [`MAX_CHUNKS`]); `None` when the disk does not answer (the error is noted).
+async fn list_all(
+    members: &Members,
+    d: DiskId,
+    pg: u32,
+    deep: bool,
+    errors: &mut Vec<String>,
+) -> Option<Vec<[u8; 16]>> {
+    let mut page = match members.list(d, pg, None, MAX_LIST).await {
+        Ok(page) => page,
+        Err(e) => {
+            errors.push(e);
+            return None;
+        }
+    };
+    let mut ids = Vec::new();
+    loop {
+        ids.extend(page.entries.iter().map(|e| e.chunk));
+        let Some(last) = page.entries.last() else {
+            break;
+        };
+        if !deep || !page.more || ids.len() >= MAX_CHUNKS {
+            break;
+        }
+        match members
+            .list(d, pg, Some((last.chunk, last.pos)), MAX_LIST)
+            .await
+        {
+            Ok(p) => page = p,
+            Err(e) => {
+                errors.push(e);
+                break;
+            }
+        }
+    }
+    Some(ids)
 }
 
 /// Where one position's shard was read from, and what came back.
