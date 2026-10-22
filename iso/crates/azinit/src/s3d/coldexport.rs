@@ -358,7 +358,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
                         Ok(d) => d,
                         Err(e) => {
                             out.skipped
-                                .push(format!("{}/{}: slot {slot}: {e}", tomb.bucket, tomb.key));
+                                .push(format!("chunk {} in {}: slot {slot}: {e}", azlin_proto::hex(&c.id), tomb.bucket));
                             continue;
                         }
                     };
@@ -402,7 +402,7 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
                 if got < k {
                     // not restorable from what went out: this tombstone and everything after it
                     // wait for the next pass (the cursor stops before it)
-                    log::warn!(target: "azlin::cold_export", "cold export: {}/{} v{}: chunk {} has {got} of the {k} pieces it needs; held for the next pass", tomb.bucket, tomb.key, tomb.version, azlin_proto::hex(&c.id));
+                    log::warn!(target: "azlin::cold_export", "cold export: chunk {} of a deleted object in {} has {got} of the {k} pieces it needs; held for the next pass", azlin_proto::hex(&c.id), tomb.bucket);
                     held = Some(tomb.deleted_at);
                     break 'rows;
                 }

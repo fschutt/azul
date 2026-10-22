@@ -255,7 +255,8 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
     reply(status, body, "application/json")
 }
 
-/// `POST /admin/allow-downgrade {"version": "v1"}` (`azctl rollback`): the node may go to this one
+/// `POST /admin/allow-downgrade {"version": "v1", "permission": "azlin-downgrade-v1 ..."}`
+/// (`azctl rollback --permission`): the node may go to this one
 /// version below its release floor. The permission is kept on its first data disk until the node
 /// runs that version.
 fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
@@ -272,8 +273,31 @@ fn allow_downgrade(node: &Node, body: &[u8]) -> Result<String, AdminError> {
         let why = "version: an ordered release version (v1, v1.2, v1.2.3)";
         return Err(AdminError::BadRequest(why.into()));
     }
+    // init stages a kernel below its floor only with this permission, so it is checked here too
+    // and the operator hears at once when it is not one the image trusts.
+    let permission = v
+        .get("permission")
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let keys = super::upgrade::trusted_release_keys(&node.cfg.dev.release_pubkeys);
+    if let Err(e) = azlin_proto::release::verify_downgrade(&keys, &version, &permission) {
+        let why = format!(
+            "permission: a downgrade permission a trusted release key signed for {version} \
+             (`azctl release allow-downgrade {version}`): {e}"
+        );
+        return Err(AdminError::BadRequest(why));
+    }
     let mut floor = node.floor.lock().unwrap_or_else(|p| p.into_inner());
-    floor.allow(&version);
+    if let Some(why) = floor.unreadable.take() {
+        // The operator's signed permission replaces a floor file that did not read: from here on
+        // it holds what runs and this permission.
+        log::warn!(target: "azlin::upgrade", "the operator replaces the unreadable release floor ({why})");
+        *floor = super::release_floor::Floor::default();
+        floor.ran(&node.release);
+    }
+    floor.allow(&version, &permission);
     floor
         .save(&node.floor_path)
         .map_err(|e| AdminError::CannotPersist(e.to_string()))?;
@@ -693,6 +717,26 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
                 ),
             }
         }
+        ("POST", "/admin/offsite/locate") => {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+            let bucket = v.get("bucket").and_then(|b| b.as_str()).unwrap_or_default();
+            let key = v.get("key").and_then(|k| k.as_str()).unwrap_or_default();
+            if bucket.is_empty() || key.is_empty() {
+                return reply(
+                    StatusCode::BAD_REQUEST,
+                    "{\"error\":\"bucket and key\"}".into(),
+                    "application/json",
+                );
+            }
+            match super::offsite::locate_object(&node, bucket, key).await {
+                Ok(v) => reply(StatusCode::OK, v.to_string(), "application/json"),
+                Err(e) => reply(
+                    StatusCode::NOT_FOUND,
+                    json!({ "error": e }).to_string(),
+                    "application/json",
+                ),
+            }
+        }
         ("POST", "/admin/offsite/restore") => {
             let running = node
                 .offsite
@@ -860,8 +904,11 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             reply(StatusCode::OK, "ok\n".into(), "text/plain")
         }
         ("GET", "/admin/events") => {
+            // scrubbed like the copies that go to node_events: the admin port is reachable from
+            // wherever admin_from allows, so it serves nothing of a customer either
             let ev = crate::util::logging::take_events();
-            reply(StatusCode::OK, serde_json::to_string(&ev.iter().map(|e| json!({"at": e.at, "level": e.level.to_string(), "kind": e.kind, "message": e.message})).collect::<Vec<_>>()).unwrap_or_default(), "application/json")
+            let scrub = |m: &str| crate::util::logging::EVENT_SCRUB.scrub(m);
+            reply(StatusCode::OK, serde_json::to_string(&ev.iter().map(|e| json!({"at": e.at, "level": e.level.to_string(), "kind": e.kind, "message": scrub(&e.message)})).collect::<Vec<_>>()).unwrap_or_default(), "application/json")
         }
         _ => reply(
             StatusCode::NOT_FOUND,
@@ -1116,7 +1163,13 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             ],
         )];
         // Events: at most 60 per minute per node, repeats folded. What does not go out now waits
-        // in the queue.
+        // in the queue. The scrubber keeps the block's node addresses readable; logship's list of
+        // them is read again every minute.
+        if events_this_minute.0 != t / 60 {
+            crate::util::logging::EVENT_SCRUB.keep_allow_file(std::path::Path::new(
+                crate::util::logging::LOGSHIP_ALLOW_FILE,
+            ));
+        }
         for e in crate::util::logging::take_events()
             .into_iter()
             .chain(take_status_events())
@@ -1362,8 +1415,15 @@ impl EventQueue {
         self.items.is_empty()
     }
 
+    /// Queues `e` for `node_events`. Its message is scrubbed first, then cut to 500 characters:
+    /// a cut first could leave the front half of a client address that the scrubber no longer
+    /// recognises.
     pub fn push(&mut self, e: crate::util::logging::Event) {
-        let message: String = e.message.chars().take(500).collect();
+        let message: String = crate::util::logging::EVENT_SCRUB
+            .scrub(&e.message)
+            .chars()
+            .take(500)
+            .collect();
         if let Some(q) = self
             .items
             .iter_mut()
@@ -1713,6 +1773,39 @@ mod tests {
         assert_eq!(token_until(Some(&jwt)), Some(1_900_000_000));
         assert_eq!(token_until(Some("not a jwt")), None);
         assert_eq!(token_until(None), None);
+    }
+
+    /// `node_events` is in Turso and its rollups are kept a year: an event reaches it scrubbed the
+    /// same way init scrubs a log line. A client's public address becomes a tag, the object key
+    /// after a drive bucket a placeholder, and nothing is cut in the middle of an address.
+    #[test]
+    fn an_event_reaches_node_events_with_client_addresses_and_object_keys_scrubbed() {
+        let mut q = EventQueue::default();
+        q.push(ev(
+            "conn_limit",
+            "S3 connection from 93.184.216.34 refused: 4097 open on the node",
+        ));
+        q.push(ev(
+            "cold_export",
+            "cold export: d-7f3a9c/holiday/passport-scan.jpg v3: chunk 0a1b has 3 of the 4 pieces",
+        ));
+        q.push(ev(
+            "upgrade",
+            &format!("{} 2a01:4f8:c17:1234::1", "x".repeat(480)),
+        ));
+        let b = q.batch(10);
+        assert_eq!(b.len(), 3);
+        assert!(!b[0].message.contains("93.184.216.34"), "{}", b[0].message);
+        assert!(b[0].message.contains("ip:"), "{}", b[0].message);
+        assert!(!b[1].message.contains("passport-scan"), "{}", b[1].message);
+        assert!(b[1].message.contains("<key>"), "{}", b[1].message);
+        assert!(!b[2].message.contains("2a01:4f8"), "{}", b[2].message);
+        // loopback and documentation addresses stay readable
+        q.sent(3);
+        q.push(ev("x", "peer 127.0.0.1:9000 and 203.0.113.9 timed out"));
+        assert!(q.batch(10)[0]
+            .message
+            .contains("127.0.0.1:9000 and 203.0.113.9"));
     }
 
     #[test]

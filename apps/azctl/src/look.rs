@@ -93,6 +93,30 @@ pub const NAV_ROW_CURRENT: &str = themed!(
     "box-shadow: inset 0px 1px 0px rgba(255, 255, 255, 0.10), 0px 1px 3px rgba(0, 0, 0, 0.60);",
 );
 
+/// The sub-pages under the current page's row.
+pub const NAV_SUBLIST: &str =
+    "display: flex; flex-direction: column; flex-shrink: 0; padding: 0px 0px 3px 0px;";
+
+/// A sub-page's row: indented under its page, a step smaller.
+pub const NAV_SUBROW: &str = themed!(
+    "display: flex; flex-direction: row; align-items: center; height: 24px; flex-shrink: 0; \
+     margin: 0px 6px 1px 34px; padding: 0px 8px; border-radius: 4px; font-size: 12px; \
+     cursor: pointer;",
+    ":hover { background: #F2F5F9; } :focus { box-shadow: inset 0px 0px 0px 2px #4286F4; }",
+    ":hover { background: #3A3D43; } :focus { box-shadow: inset 0px 0px 0px 2px #4683D6; }",
+    ":hover { background: #F6F5F1; } :focus { box-shadow: inset 0px 0px 0px 2px #8AA0B0; }",
+    ":hover { background: #323232; } :focus { box-shadow: inset 0px 0px 0px 2px #8AA0B0; }",
+);
+
+/// The shown sub-page's row (after [`NAV_SUBROW`]).
+pub const NAV_SUBROW_CURRENT: &str = themed!(
+    "font-weight: 600;",
+    "background: #DDEBFD; :hover { background: #DDEBFD; }",
+    "background: #2E4A6E; :hover { background: #2E4A6E; }",
+    "background: var(--az-accent-soft, #DEE3E7); :hover { background: var(--az-accent-soft, #DEE3E7); }",
+    "background: var(--az-accent-soft, #2B3640); :hover { background: var(--az-accent-soft, #2B3640); }",
+);
+
 /// A row's icon.
 pub const NAV_ICON: &str = "font-size: 17px; width: 20px; flex-shrink: 0; margin-right: 8px;";
 
@@ -183,6 +207,27 @@ pub const PAGE_TITLE: &str = themed!(
      color: #262521;",
     "font-family: EB Garamond, Georgia, Times New Roman, serif; font-weight: 700; \
      color: #E7E7E7;",
+);
+
+/// A node with a tooltip: the OS tooltip window opens under it on hover.
+pub const TIP_WRAP: &str = "display: inline-flex; flex-shrink: 0; align-items: center;";
+
+/// The (i) icon at a card head's far edge or beside a control: its tooltip explains the thing.
+pub const INFO: &str = themed!(
+    "font-size: 15px; flex-shrink: 0; margin: 0px 2px 0px 8px; cursor: help;",
+    "color: #5A6878;",
+    "color: #9AA6B5;",
+    "color: #66645C;",
+    "color: #A8A8A8;",
+);
+
+/// The sub-page's name after the page's title.
+pub const PAGE_SUBTITLE: &str = themed!(
+    "font-size: 16px; margin: 0px 12px 0px 0px;",
+    "color: #5A6878;",
+    "color: #9AA6B5;",
+    "color: #66645C;",
+    "color: #A8A8A8;",
 );
 
 /// Secondary text: when the data came, a caption.
@@ -324,6 +369,12 @@ pub const BADGE: &str =
     "flex-shrink: 0; padding: 1px 7px; border-radius: 9px; font-size: 11px; font-weight: 700; \
      line-height: 16px; white-space: nowrap;";
 
+/// A finding or a check as a line that wraps, in a tone (after one of the tones below): what
+/// azctl said about something, a sentence long.
+pub const NOTE: &str =
+    "align-self: flex-start; margin: 2px 0px; padding: 2px 8px; border-radius: 4px; \
+     font-size: 12px; font-weight: 600; overflow-wrap: anywhere; max-width: 100%;";
+
 /// Good news.
 pub const TONE_OK: &str = themed!(
     "",
@@ -421,6 +472,10 @@ pub const FORM_ROW: &str =
     "display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-end; gap: 8px; \
      flex-shrink: 0; padding: 4px 0px;";
 
+/// One item of a [`FORM_ROW`]: a flex box of its own, so a widget's own `align-self` (azul's
+/// Button aligns itself at the start) cannot lift it off the row's baseline.
+pub const FORM_ITEM: &str = "display: flex; flex-shrink: 0; min-width: 0px;";
+
 /// A field: its label over its input.
 pub const FIELD: &str = "display: flex; flex-direction: column; min-width: 0px;";
 
@@ -444,3 +499,59 @@ pub const PROGRESS: &str = themed!(
 );
 
 // The confirm is azul's MessageBox: the widget's own look in the theme AzCtl pins.
+
+/// A node's disks as boxes, wrapping.
+pub const DISK_BOXES: &str =
+    "display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; min-width: 0px;";
+
+/// A node's name over its boxes.
+pub const DISK_NODE: &str = "font-weight: 600; font-size: 13px; padding: 6px 0px 4px 0px;";
+
+/// A disk as a box; its tone's colours follow.
+pub const DISK_BOX: &str =
+    "display: flex; flex-direction: column; width: 118px; min-height: 58px; margin: 0px 8px 8px 0px; \
+     padding: 6px 8px; border-radius: 4px; box-sizing: border-box; cursor: pointer; flex-shrink: 0;";
+
+/// The disk's name in its box.
+pub const DISK_BOX_LABEL: &str =
+    "font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;";
+
+/// A small line in a box (the state, the bay).
+pub const DISK_BOX_SMALL: &str =
+    "font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;";
+
+/// A disk's details in its popover.
+pub const DISK_POP: &str =
+    "display: flex; flex-direction: column; width: 420px; padding: 10px 12px; font-size: 12px;";
+
+/// The runbook column beside a page.
+pub const RUNBOOK_RAIL: &str = themed!(
+    "display: flex; flex-direction: column; width: 300px; flex-shrink: 0; min-height: 0px; \
+     overflow-y: auto; padding: 12px 12px; box-sizing: border-box; font-size: 13px;",
+    "background: #F3F5F8; border-left: 1px solid #C2C9D2; color: #1E1E1E;",
+    "background: #2A2C30; border-left: 1px solid #1E1E1E; color: #F2F2F2;",
+    "background: #F4F2ED; border-left: 1px solid #C6C3BB; color: #262521;",
+    "background: #222222; border-left: 1px solid #101010; color: #E7E7E7;",
+);
+
+/// One step of a runbook: the tick, the words, Go.
+pub const RUNBOOK_STEP: &str =
+    "display: flex; flex-direction: row; align-items: flex-start; gap: 8px; padding: 6px 0px; \
+     min-width: 0px;";
+
+/// A step's words.
+pub const RUNBOOK_WORDS: &str =
+    "flex-grow: 1; min-width: 0px; overflow-wrap: anywhere; line-height: 18px;";
+
+/// A ticked step's words.
+pub const RUNBOOK_WORDS_DONE: &str = themed!(
+    "flex-grow: 1; min-width: 0px; overflow-wrap: anywhere; line-height: 18px;",
+    "color: #7A8794;",
+    "color: #8A949F;",
+    "color: #8A877E;",
+    "color: #8F8F8F;",
+);
+
+#[cfg(test)]
+#[path = "tests/look_tests.rs"]
+mod tests;

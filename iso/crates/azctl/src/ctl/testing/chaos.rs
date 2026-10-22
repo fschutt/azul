@@ -2282,8 +2282,8 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             &ctl,
                             "hetzner",
                             "hetzner-robot",
-                            Some("fsn1"),
-                            "sx65",
+                            Some("hel1"),
+                            "cloud-x86",
                             100,
                             None,
                         )
@@ -2294,7 +2294,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                             "own",
                             "own",
                             Some("rack1"),
-                            "generic-x86",
+                            "qemu-arm64",
                             100,
                             None,
                         )

@@ -25,27 +25,27 @@ pub struct Input {
 pub const INPUTS: &[Input] = &[
     Input {
         name: "kernel",
-        version: "7.2.9",
-        url: "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.9.tar.xz",
-        sha256: "b4c5dfbe51a364a6c7f03869200f88c8e1f77403539005f14b7fc6bc91b8d8ba",
-        file: "linux-7.2.9.tar.xz",
+        version: "7.2.12",
+        url: "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.12.tar.xz",
+        sha256: "bb18468a8dc8978aa00caa6446e753f7b6da3fee56b6b7f38b16f9430ba02d4f",
+        file: "linux-7.2.12.tar.xz",
         host: None,
     },
     Input {
         name: "limine",
-        version: "12.9.2",
-        url: "https://github.com/limine-bootloader/limine/releases/download/v12.9.2/limine-12.9.2.tar.gz",
-        sha256: "416bfd0368a66044bed0060415752377e11b7513190a1b2c62f865f652a5ac9e",
-        file: "limine-12.9.2.tar.gz",
+        version: "12.9.4",
+        url: "https://github.com/limine-bootloader/limine/releases/download/v12.9.4/limine-12.9.4.tar.gz",
+        sha256: "4f75ffca8e11a1030e43e2b9ab82fac1a0f8985e1c40d429fea9fd2972693447",
+        file: "limine-12.9.4.tar.gz",
         host: None,
     },
     // the image's static mkfs.xfs (image/mkxfs.sh): xfsprogs and the libraries it links
     Input {
         name: "xfsprogs",
-        version: "7.2.0",
-        url: "https://mirrors.edge.kernel.org/pub/linux/utils/fs/xfs/xfsprogs/xfsprogs-7.2.0.tar.xz",
-        sha256: "501dfa363cd8e19997a4a1a71f70ded88241b45e9db233e8875c23b80520cc83",
-        file: "xfsprogs-7.2.0.tar.xz",
+        version: "7.2.1",
+        url: "https://mirrors.edge.kernel.org/pub/linux/utils/fs/xfs/xfsprogs/xfsprogs-7.2.1.tar.xz",
+        sha256: "c45f5fd81fdebcdae61938fcfdff86c9960b39fc89a06df633730d93876cd27d",
+        file: "xfsprogs-7.2.1.tar.xz",
         host: None,
     },
     Input {
@@ -123,8 +123,8 @@ pub const WARP_URL: &str =
     "https://github.com/minio/warp/releases/download/v1.3.0/warp_Linux_x86_64.tar.gz";
 pub const WARP_SHA256: &str = "e406bf04136ac1545b2a61d8d2b01823ec6e5f039d1af1b762a585e210a1b245";
 
-pub const DEBIAN_IMAGE: &str = "debian:trixie-20260918-slim";
-pub const RUST_VERSION: &str = "1.99.0";
+pub const DEBIAN_IMAGE: &str = "debian:trixie-20261020-slim";
+pub const RUST_VERSION: &str = "1.99.1";
 pub const ZIGBUILD_VERSION: &str = "0.23.4";
 
 pub fn cache_dir() -> PathBuf {
@@ -535,20 +535,33 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
             }
             let mut env3 = env2.clone();
-            if let Some(url) = std::env::var("AZLIN_CONTROL_URL")
+            let control_url = std::env::var("AZLIN_CONTROL_URL")
                 .ok()
-                .filter(|s| !s.is_empty())
-            {
+                .filter(|s| !s.is_empty());
+            release_keys_ok(
+                std::env::var("AZLIN_RELEASE_PUBKEY").ok().as_deref(),
+                control_url.is_some(),
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
+            if let Some(url) = control_url {
                 env3.push(("AZLIN_CONTROL_URL".into(), url));
             }
+            // the target's flags join the reproducibility flags (a later RUSTFLAGS wins)
+            let remap = env
+                .iter()
+                .find(|(k, _)| k == "RUSTFLAGS")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            env3.push(("RUSTFLAGS".into(), image_rustflags(target, &remap)));
             run(&mut cmd, &iso, &env3)?;
-            std::fs::copy(
-                iso.join("target")
-                    .join(target)
-                    .join("release")
-                    .join("azinit"),
-                out.join(format!("azinit-{arch}")),
-            )?;
+            let built = iso
+                .join("target")
+                .join(target)
+                .join("release")
+                .join("azinit");
+            static_pie_check(&std::fs::read(&built)?)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", built.display()))?;
+            std::fs::copy(&built, out.join(format!("azinit-{arch}")))?;
             say!("   {}", out.join(format!("azinit-{arch}")).display());
         }
     }
@@ -569,6 +582,95 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     }
     write_sums(&out, &iso, sde)?;
     say!("done: {}", out.display());
+    Ok(())
+}
+
+/// The RUSTFLAGS of an image binary for `triple`: `remap` (the reproducibility flags every build
+/// gets) and the target's own flags, in one explicit set, because RUSTFLAGS replaces the cargo
+/// config's `target.<triple>.rustflags`. A static PIE (`crt-static` with `relocation-model=pie`)
+/// gives PID 1 and the network-facing s3d address-space randomisation; packed relative
+/// relocations keep its relocation table small. The CPU is the architecture's baseline: a higher
+/// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us.
+pub fn image_rustflags(triple: &str, remap: &str) -> String {
+    let cpu = if triple.starts_with("aarch64") {
+        "generic"
+    } else {
+        "x86-64"
+    };
+    format!(
+        "{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie \
+         -C link-arg=-Wl,-z,pack-relative-relocs"
+    )
+}
+
+/// Whether `elf` (a built azinit) is a static position-independent executable: a 64-bit ELF of
+/// type `ET_DYN` with no `PT_INTERP` (no dynamic loader). `azctl build` refuses the binary
+/// otherwise, so a toolchain that quietly links a fixed-address or dynamic binary fails the build.
+pub fn static_pie_check(elf: &[u8]) -> Result<(), String> {
+    let u16_at = |at: usize| elf.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32_at = |at: usize| {
+        elf.get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let u64_at = |at: usize| {
+        elf.get(at..at + 8).map(|b| {
+            let mut a = [0u8; 8];
+            a.copy_from_slice(b);
+            u64::from_le_bytes(a)
+        })
+    };
+    if elf.get(..4) != Some(b"\x7fELF".as_slice()) || elf.get(4) != Some(&2) || elf.get(5) != Some(&1) {
+        return Err("not a 64-bit little-endian ELF".into());
+    }
+    match u16_at(16) {
+        Some(3) => {}
+        Some(2) => return Err("ET_EXEC: linked at a fixed address, no ASLR".into()),
+        other => return Err(format!("ELF type {other:?}, not an executable")),
+    }
+    let (Some(phoff), Some(phentsize), Some(phnum)) = (u64_at(32), u16_at(54), u16_at(56)) else {
+        return Err("a truncated ELF header".into());
+    };
+    for i in 0..usize::from(phnum) {
+        let at = usize::try_from(phoff)
+            .ok()
+            .and_then(|o| o.checked_add(i * usize::from(phentsize)))
+            .ok_or("a program header out of range")?;
+        match u32_at(at) {
+            Some(3) => return Err("PT_INTERP: dynamically linked".into()),
+            Some(_) => {}
+            None => return Err("a truncated program header table".into()),
+        }
+    }
+    Ok(())
+}
+
+/// Whether a build may compile in `pubkeys` (`AZLIN_RELEASE_PUBKEY`, comma-separated) as the
+/// release keys. A release build (one with a control URL) needs two distinct keys, the current one
+/// and the next: the image trusts only what it was built with, so a rotation without a second key
+/// already in the field means trusting the first one to sign its own replacement.
+pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(), String> {
+    if !release_build {
+        return Ok(());
+    }
+    let mut keys: Vec<&str> = Vec::new();
+    for k in pubkeys.unwrap_or("").split(',').map(str::trim) {
+        if k.is_empty() {
+            continue;
+        }
+        azlin_proto::keys::ed::verifying_key_from_b64(k)
+            .map_err(|e| format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}"))?;
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    if keys.len() < 2 {
+        return Err(format!(
+            "AZLIN_RELEASE_PUBKEY names {} distinct release key(s); a release build carries the \
+             current and the next one (`azctl release keygen` on an offline machine for the next; \
+             only its public half goes into the variable)",
+            keys.len()
+        ));
+    }
     Ok(())
 }
 
@@ -748,7 +850,10 @@ fn target_of(file: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{image_target_arch, target_of, INPUTS};
+    use super::{
+        image_rustflags, image_target_arch, release_keys_ok, static_pie_check, target_of,
+        DEBIAN_IMAGE, INPUTS, RUST_VERSION,
+    };
 
     /// The kernel options s3d cannot run without. Under `CONFIG_EXPERT` allnoconfig turns off
     /// everything with a prompt, so each must be named in the common fragment.
@@ -818,11 +923,126 @@ mod tests {
         }
     }
 
+    /// The build container and the toolchain file carry their own copy of two pins: a bump of
+    /// the table alone would build with the old image or the old compiler.
+    #[test]
+    fn the_build_image_and_the_toolchain_file_pin_what_the_table_pins() {
+        let iso = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dockerfile = std::fs::read_to_string(iso.join("image/Dockerfile")).expect("Dockerfile");
+        let from = dockerfile
+            .lines()
+            .find_map(|l| l.strip_prefix("FROM "))
+            .expect("a FROM line");
+        assert!(
+            from.starts_with(&format!("{DEBIAN_IMAGE}@sha256:")),
+            "image/Dockerfile builds FROM {from}, the table pins {DEBIAN_IMAGE} (with its digest)"
+        );
+        let toolchain = std::fs::read_to_string(iso.join("rust-toolchain.toml")).expect("toolchain");
+        assert!(
+            toolchain
+                .lines()
+                .any(|l| l.trim() == format!("channel = \"{RUST_VERSION}\"")),
+            "rust-toolchain.toml does not pin Rust {RUST_VERSION}"
+        );
+    }
+
+    #[test]
+    fn a_release_build_compiles_in_two_distinct_release_keys() {
+        let key = |n: u8| {
+            let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
+            azlin_proto::b64(k.verifying_key().as_bytes())
+        };
+        let (current, next) = (key(1), key(2));
+        let two = format!("{current},{next}");
+        assert_eq!(release_keys_ok(Some(&two), true), Ok(()));
+        assert!(release_keys_ok(Some(&current), true).is_err(), "one key");
+        assert!(
+            release_keys_ok(Some(&format!("{current}, {current}")), true).is_err(),
+            "the same key twice"
+        );
+        assert!(release_keys_ok(Some(&format!("{current},not-a-key")), true).is_err());
+        assert!(release_keys_ok(None, true).is_err(), "none at all");
+        // a dev build (no control URL) trusts what node.toml names
+        assert_eq!(release_keys_ok(None, false), Ok(()));
+    }
+
+    /// `azctl build` sets RUSTFLAGS, which replaces any `target.<triple>.rustflags`: the cargo
+    /// config must not claim flags the image binaries are not built with (a `target-cpu` the
+    /// arm64 dev VM cannot run, `relocation-model=static` taking ASLR from PID 1).
+    #[test]
+    fn the_cargo_config_claims_no_image_flags_the_build_overrides() {
+        let iso = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = std::fs::read_to_string(iso.join(".cargo/config.toml")).expect("config");
+        for dead in ["target-cpu", "relocation-model", "rustflags"] {
+            assert!(
+                !config
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with('#'))
+                    .any(|l| l.contains(dead)),
+                ".cargo/config.toml sets {dead}, which azctl build's RUSTFLAGS replaces"
+            );
+        }
+    }
+
+    /// PID 1 and the network-facing s3d get ASLR only as a position-independent executable; the
+    /// flags are one explicit set per target, since RUSTFLAGS replaces the cargo config's.
+    #[test]
+    fn the_image_binaries_are_built_static_pie_for_their_baseline() {
+        for (triple, cpu) in [
+            ("x86_64-unknown-linux-musl", "x86-64"),
+            ("aarch64-unknown-linux-musl", "generic"),
+        ] {
+            let f = image_rustflags(triple, "--remap-path-prefix=/a=/src");
+            assert!(f.starts_with("--remap-path-prefix=/a=/src"), "{f}");
+            for want in [
+                "-C target-feature=+crt-static",
+                "-C relocation-model=pie",
+                "-C link-arg=-Wl,-z,pack-relative-relocs",
+                &format!("-C target-cpu={cpu}"),
+            ] {
+                assert!(f.contains(want), "{triple}: {f} lacks {want}");
+            }
+            assert!(!f.contains("relocation-model=static"), "{f}");
+        }
+    }
+
+    /// A 64-bit little-endian ELF header with `e_type` and the given program header types.
+    fn elf(e_type: u16, phdrs: &[u32]) -> Vec<u8> {
+        let mut b = vec![0u8; 64 + 56 * phdrs.len()];
+        b[..4].copy_from_slice(b"\x7fELF");
+        b[4] = 2; // 64-bit
+        b[5] = 1; // little-endian
+        b[16..18].copy_from_slice(&e_type.to_le_bytes());
+        b[32..40].copy_from_slice(&64u64.to_le_bytes());
+        b[54..56].copy_from_slice(&56u16.to_le_bytes());
+        b[56..58].copy_from_slice(&(phdrs.len() as u16).to_le_bytes());
+        for (i, t) in phdrs.iter().enumerate() {
+            let at = 64 + 56 * i;
+            b[at..at + 4].copy_from_slice(&t.to_le_bytes());
+        }
+        b
+    }
+
+    /// The build checks what it built, so a toolchain that quietly links a fixed-address binary
+    /// fails the build instead of shipping one.
+    #[test]
+    fn a_built_azinit_that_is_not_a_static_pie_fails_the_build() {
+        const PT_LOAD: u32 = 1;
+        const PT_INTERP: u32 = 3;
+        const PT_DYNAMIC: u32 = 2;
+        assert_eq!(static_pie_check(&elf(3, &[PT_LOAD, PT_DYNAMIC])), Ok(()));
+        assert!(static_pie_check(&elf(2, &[PT_LOAD])).is_err(), "ET_EXEC: a fixed address");
+        assert!(
+            static_pie_check(&elf(3, &[PT_INTERP, PT_LOAD])).is_err(),
+            "an interpreter: dynamically linked"
+        );
+        assert!(static_pie_check(b"#!/bin/sh\n").is_err(), "not an ELF");
+    }
+
     #[test]
     fn an_image_target_names_the_azinit_its_kernel_embeds() {
         assert_eq!(image_target_arch("qemu-arm64"), Some("aarch64"));
         assert_eq!(image_target_arch("cloud-x86"), Some("x86_64"));
-        assert_eq!(image_target_arch("sx65"), Some("x86_64"));
         assert_eq!(image_target_arch("t640"), Some("x86_64"));
         assert_eq!(image_target_arch("aarch64"), None);
         assert_eq!(target_of("t640.bzImage"), "t640");

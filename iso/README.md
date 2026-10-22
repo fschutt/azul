@@ -38,8 +38,8 @@ cargo test --workspace --features azctl/dev,azinit/dev           # unit tests
 inside the pinned Debian container (`image/Dockerfile`, Docker / colima / OrbStack). The CI workflows
 (`.github/workflows/iso*.yml`) call the same commands; they are manual and not run, every suite runs locally.
 
-Pinned versions: Rust 1.99.0 (`rust-toolchain.toml`), kernel 7.2.9, Limine 12.9.2, Zig 0.17.0 /
-cargo-zigbuild 0.23.4, sqld 0.24.32, xfsprogs 7.2.0, Debian trixie-20260918-slim. The SHA-256 of every input
+Pinned versions: Rust 1.99.1 (`rust-toolchain.toml`), kernel 7.2.12, Limine 12.9.4, Zig 0.17.0 /
+cargo-zigbuild 0.23.4, sqld 0.24.32, xfsprogs 7.2.1, Debian trixie-20261020-slim. The SHA-256 of every input
 is in `crates/azctl/src/ctl/build.rs`, `image/build.sh` and `image/mkxfs.sh`.
 
 ## Run locally
@@ -69,7 +69,8 @@ curl -s -X POST 127.0.0.1:8081/v1/drives -H 'content-type: application/json' -d 
 The answer carries `drive` (for `drives.json`), `credentials` (for the keyring), `failover`, `nodes` and the
 `drive_token`. `--base-url <url>` on `azctl token` is the address clients reach the server at (`pay_url`, a
 drive's `account_url`; default `http://<--listen>`, which `dev up` passes), `--issuer-year <yyyy>` the year
-of new issuer keys: the Worker's `BASE_URL` and `ISSUER_YEAR` vars.
+of new issuer keys: the Worker's `BASE_URL` and `ISSUER_YEAR` vars. `--issuer-keys <file>` gives it the
+blind-RSA issuer keys `azctl token keys --file` made (the Worker's `ISSUER_KEYS`); the server never makes one.
 
 ## The CLI
 
@@ -105,8 +106,8 @@ override them (CI).
 `azctl build --kernels --images` (Linux, or inside the Debian container on macOS) produces per target the
 kernel with the static `azinit` (and a static `mkfs.xfs`) as its initramfs, the Limine hybrid ISO (BIOS +
 UEFI), the raw GPT disk image for `dd` (BIOS boot partition, ESP `AZLINESP` with slots A/B and
-`limine.conf`) and blank data disks. The targets are `qemu-arm64` (the local VMs), `cloud-x86` and `sx65`
-(Hetzner's); the stage-0 server has no target yet ([NEXT.md](NEXT.md)). `init` (PID 1) mounts, logs to kmsg
+`limine.conf`) and blank data disks. The targets are `qemu-arm64` (the local VMs) and `cloud-x86`
+(Hetzner Cloud's); no bare-metal target exists, and the stage-0 server has none yet ([NEXT.md](NEXT.md)). `init` (PID 1) mounts, logs to kmsg
 and Turso, reads `node.toml` from fw_cfg, the ESP or a cloud metadata service, runs DHCP or a static setup,
 SNTP, mounts the `azlin-data*` XFS disks (and formats a blank disk when s3d asks), kicks the watchdog and
 supervises `s3d` as uid 1000; the power button or SIGTERM drains and powers off.

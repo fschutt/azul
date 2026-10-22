@@ -711,6 +711,89 @@ impl PgEngine {
         check::check(members, &view, catalog, req).await
     }
 
+    /// Where each shard of `chunk` lies as this server sees it: the map's home per position and
+    /// the disk that holds a live copy, asked and not read (`POST /admin/pg/locate`).
+    pub async fn locate(
+        &self,
+        members: &Members,
+        map: Arc<ClusterMap>,
+        now: i64,
+        chunk: [u8; 16],
+    ) -> azlin_proto::placement::locate::ChunkWhere {
+        use azlin_proto::placement::locate::{ChunkWhere, ShardFound};
+        use azlin_proto::placement::SHARDS;
+        use azlin_proto::shard::{Held, ShardKey};
+
+        let entries = self.overlay.entries(&map, members.me, &members.store, now);
+        let earlier = self
+            .maps
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .1
+            .clone();
+        let view = View::build(
+            map.clone(),
+            members.me,
+            &entries,
+            now,
+            &earlier,
+            &self.drain_advised(),
+        );
+        let pg = azlin_proto::placement::pg_of(&chunk);
+        let mut shards = Vec::with_capacity(SHARDS);
+        let mut errors = Vec::new();
+        for pos in 0..u8::try_from(SHARDS).unwrap_or(u8::MAX) {
+            let key = ShardKey { pg, chunk, pos };
+            let home = view.home(pg, usize::from(pos));
+            let mut candidates: Vec<DiskId> = home.into_iter().collect();
+            for d in view.holders(pg) {
+                if Some(d) != home && !candidates.contains(&d) {
+                    candidates.push(d);
+                }
+            }
+            let mut found = ShardFound {
+                pos,
+                home,
+                at: None,
+                state: "missing".to_string(),
+                len: None,
+                written_at: None,
+            };
+            let mut unreachable = false;
+            for d in candidates {
+                if view.away.contains(&d) {
+                    continue;
+                }
+                match members.peek(d, vec![key]).await {
+                    Ok(held) => {
+                        if let Some(Held::Live { len, written_at, .. }) = held.first() {
+                            found.at = Some(d);
+                            found.len = Some(*len);
+                            found.written_at = Some(*written_at);
+                            found.state = if Some(d) == home { "ok" } else { "substitute" }.to_string();
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        unreachable = true;
+                        errors.push(format!("position {pos}, disk {d}: {e}"));
+                    }
+                }
+            }
+            if found.at.is_none() && unreachable {
+                found.state = "unreachable".to_string();
+            }
+            shards.push(found);
+        }
+        ChunkWhere {
+            pg,
+            chunk: azlin_proto::hex(&chunk),
+            epoch: map.epoch,
+            shards,
+            errors,
+        }
+    }
+
     /// One line per disk the map lists for this server.
     fn disk_lines(
         &self,

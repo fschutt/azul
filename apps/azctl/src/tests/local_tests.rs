@@ -14,12 +14,18 @@ fn quick(text: &str) -> DevStatusDoc {
     }
 }
 
+/// The words in English: a test thread has no window.
+fn en() {
+    crate::l10n::in_english();
+}
+
 fn v(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
 }
 
 #[test]
 fn a_running_environment_lights_green_with_its_node_count() {
+    en();
     let d = quick(include_str!("../../fixtures/dev-status-quick.json"));
     let l = light(Some(&d), None, false, false, true);
     assert_eq!(l.state, LocalState::Running);
@@ -30,6 +36,7 @@ fn a_running_environment_lights_green_with_its_node_count() {
 
 #[test]
 fn a_stopped_environment_offers_start_and_an_older_azctls_error_reads_as_stopped() {
+    en();
     let d = quick(include_str!("../../fixtures/dev-status-stopped.json"));
     let l = light(Some(&d), None, false, false, true);
     assert_eq!(l.state, LocalState::Stopped);
@@ -45,6 +52,7 @@ fn a_stopped_environment_offers_start_and_an_older_azctls_error_reads_as_stopped
 
 #[test]
 fn a_start_or_a_stop_that_runs_wins_over_what_azctl_said_last() {
+    en();
     let d = quick(include_str!("../../fixtures/dev-status-stopped.json"));
     let starting = light(Some(&d), None, true, false, true);
     assert_eq!(starting.state, LocalState::Starting);
@@ -58,6 +66,7 @@ fn a_start_or_a_stop_that_runs_wins_over_what_azctl_said_last() {
 
 #[test]
 fn a_failed_start_says_why_and_a_down_process_is_named() {
+    en();
     let mut d = quick(include_str!("../../fixtures/dev-status-stopped.json"));
     d.state = "failed".to_string();
     d.failure = Some("sqld did not come up".to_string());
@@ -78,6 +87,7 @@ fn a_failed_start_says_why_and_a_down_process_is_named() {
 
 #[test]
 fn without_azctl_the_light_says_so_and_never_shows_a_shell_command() {
+    en();
     let l = light(None, None, false, false, false);
     assert_eq!(l.state, LocalState::NoAzctl);
     let words = format!("{} {}", l.text, l.detail.unwrap_or_default());
@@ -88,6 +98,7 @@ fn without_azctl_the_light_says_so_and_never_shows_a_shell_command() {
 
 #[test]
 fn an_azctl_from_before_the_light_still_lights_by_its_nodes() {
+    en();
     let d = DevStatusDoc {
         nodes_up: 0,
         nodes_total: 0,
@@ -106,6 +117,7 @@ fn an_azctl_from_before_the_light_still_lights_by_its_nodes() {
 
 #[test]
 fn start_checks_the_node_count_against_the_layout() {
+    en();
     assert_eq!(
         up_args(false, "3", "2+1").expect("valid"),
         v(&["dev", "up", "--processes", "--nodes", "3", "--layout", "2+1"])
@@ -126,6 +138,7 @@ fn start_checks_the_node_count_against_the_layout() {
 
 #[test]
 fn a_test_drive_needs_a_tier_and_a_name() {
+    en();
     assert_eq!(
         drive_create_args(" 100GB ", " Test drive ").expect("valid"),
         v(&["dev", "drive", "create", "--tier", "100GB", "--name", "Test drive"])
@@ -136,6 +149,7 @@ fn a_test_drive_needs_a_tier_and_a_name() {
 
 #[test]
 fn the_start_and_the_stop_are_known_by_their_labels() {
+    en();
     assert!(is_start("dev up --processes --nodes 3 --layout 2+1"));
     assert!(!is_start("dev upgrade"));
     assert!(is_stop("dev down") && is_stop("dev down --wipe --yes"));
@@ -144,6 +158,7 @@ fn the_start_and_the_stop_are_known_by_their_labels() {
 
 #[test]
 fn local_everywhere_is_azctl_on_dev_and_the_apps_on_the_local_environment() {
+    en();
     let mut d = quick(include_str!("../../fixtures/dev-status-quick.json"));
     assert!(everywhere(Some("dev"), Some(&d)), "the fixture's config names local");
     assert!(!everywhere(Some("trial"), Some(&d)), "AzCtl itself is on trial");
@@ -166,6 +181,7 @@ fn local_everywhere_is_azctl_on_dev_and_the_apps_on_the_local_environment() {
 
 #[test]
 fn the_sidebars_light_says_its_state_in_a_few_words_and_the_status_bar_says_all() {
+    en();
     let running = quick(include_str!("../../fixtures/dev-status-quick.json"));
     let l = light(Some(&running), None, false, false, true);
     assert_eq!(l.short, "Running, 3 of 3 nodes");

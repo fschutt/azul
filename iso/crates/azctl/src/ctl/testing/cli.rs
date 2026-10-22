@@ -422,7 +422,7 @@ async fn json_mode(s: &mut Suite, dev: &DevView) {
             "block",
             "order",
             "--type",
-            "sx65-2",
+            "ex-hdd12",
             "--count",
             "3",
             "--dry-run",
@@ -1805,7 +1805,7 @@ pub async fn run(dev: &DevView) -> Suite {
             "--location",
             "rack1",
             "--target",
-            "generic-x86",
+            "cloud-x86",
             "--weight",
             "10",
         ],
@@ -2101,7 +2101,7 @@ async fn own_certificates(dev: &DevView) -> Result<String, String> {
     }
 }
 
-/// TRIAL17: the commands of RUNBOOKS "The first SX65" that run without Let's Encrypt, Turso
+/// TRIAL17: the commands of RUNBOOKS "The first dedicated server" that run without Let's Encrypt, Turso
 /// Cloud or Hetzner - the plans, the refusals, and a certificate brought along.
 async fn first_server(s: &mut Suite, dev: &DevView) {
     let b1 = dev.block.clone();

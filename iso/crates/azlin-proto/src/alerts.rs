@@ -76,6 +76,7 @@ pub enum Class {
     DisksServerWide,
     MetaCorrupt,
     OffsiteLag,
+    OffsiteMissing,
     ControlStale,
     TokenServerErrors,
     TokenServerStalled,
@@ -93,11 +94,12 @@ pub enum Class {
     DailyReport,
     CanaryFailed,
     CanaryStalled,
+    CertUnknown,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 42] = [
+    pub const ALL: [Class; 44] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -123,6 +125,7 @@ impl Class {
         Class::DisksServerWide,
         Class::MetaCorrupt,
         Class::OffsiteLag,
+        Class::OffsiteMissing,
         Class::ControlStale,
         Class::TokenServerErrors,
         Class::TokenServerStalled,
@@ -140,6 +143,7 @@ impl Class {
         Class::DailyReport,
         Class::CanaryFailed,
         Class::CanaryStalled,
+        Class::CertUnknown,
     ];
 
     /// The class's entry in the text table.
@@ -252,7 +256,7 @@ const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 42] = [
+pub static RULES: [Rule; 44] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -579,6 +583,19 @@ pub static RULES: [Rule; 42] = [
         event: true,
     },
     Rule {
+        class: Class::OffsiteMissing,
+        id: "offsite-missing",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) has no off-site copy configured",
+        cleared: "",
+        todo: "With one server the off-site copy is the only backup: a lost server now loses every customer's data. Add the [offsite] section to node {node}'s node.toml (url, user, password from `<env>/offsite.*` in the secrets repo), then `azctl offsite status --node {node}` until the first round is copied, and run a restore drill (`azctl offsite restore`).",
+        when: "the node that leads its metadata group reported in the last 24 hours that no [offsite] is configured (it says so every hour)",
+        dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: true,
+    },
+    Rule {
         class: Class::ControlStale,
         id: "control-stale",
         severity: Severity::Warning,
@@ -796,6 +813,19 @@ pub static RULES: [Rule; 42] = [
         todo: "Nobody checks the stored bytes around the clock until it runs. Start it again (`azctl canary --loop`) on its host and read why it stopped.",
         when: "the canary has not finished a round for 3 hours (once it has run at all)",
         dedup_secs: 6 * HOUR,
+        clear_secs: 0,
+        event: false,
+    },
+    Rule {
+        class: Class::CertUnknown,
+        id: "cert-unknown",
+        severity: Severity::Critical,
+        subject: SubjectKind::None,
+        title: "a certificate for our names was issued that we did not ask for",
+        cleared: "no unknown certificate for our names is valid any more",
+        todo: "The CT logs list a certificate for our names whose serial is none of ours (`select * from ct_certs where known = 0`: names, issuer, dates; crt.sh shows it whole). Treat it as a stolen challenge or a mis-issuing CA: check the _acme-challenge CNAMEs and the CAA records (`azctl cert setup`), rotate the challenge-zone token, and ask the issuer to revoke it. Once explained, `update ct_certs set known = 1 where serial = ...`.",
+        when: "the daily CT check (crt.sh, every domain of tls_domains) found an unexpired certificate whose serial is not in tls_certs or tls_node_certs and that was logged after the watcher first looked",
+        dedup_secs: DAY,
         clear_secs: 0,
         event: false,
     },
@@ -1049,6 +1079,9 @@ pub struct NodeFacts {
     pub meta_corrupt_at: Option<i64>,
     /// The node's newest `offsite_lag` event: the off-site copy is more than an hour behind.
     pub offsite_lag_at: Option<i64>,
+    /// The node's newest `offsite_missing` event: it leads its metadata group and has no off-site
+    /// copy configured at all, so a lost server loses everything.
+    pub offsite_missing_at: Option<i64>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// When the boot's dropped log lines last grew ([`advance_marks`]).
@@ -1102,6 +1135,9 @@ pub struct ServiceFacts {
     pub canary_failed_at: Option<i64>,
     /// The token server's capacity status (`capacity_status`); none before it wrote one.
     pub capacity: Option<CapacityFacts>,
+    /// Unexpired certificates for our names in the CT logs that we did not issue (`ct_certs`
+    /// with `known = 0`).
+    pub ct_unknown: i64,
     /// SEPA returns and chargebacks of the last [`REVERSALS_WINDOW_SECS`] nobody decided on
     /// (`payment_events` without an action).
     pub open_reversals: i64,
@@ -1420,6 +1456,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     if within(n.offsite_lag_at, EVENT_WINDOW_SECS) {
         out.push(alert(Class::OffsiteLag));
     }
+    if within(n.offsite_missing_at, EVENT_WINDOW_SECS) {
+        out.push(alert(Class::OffsiteMissing));
+    }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS)
     {
@@ -1451,6 +1490,9 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     let mut out = Vec::new();
     if s.server_errors > 0 {
         out.push(Alert::plain(Class::TokenServerErrors));
+    }
+    if s.ct_unknown > 0 {
+        out.push(Alert::plain(Class::CertUnknown));
     }
     if s.token_server_tick_at
         .is_some_and(|t| now.saturating_sub(t) >= TOKEN_SERVER_STALLED_SECS)

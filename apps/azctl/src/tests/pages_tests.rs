@@ -34,7 +34,7 @@ fn every_page_has_a_name_a_title_an_icon_and_a_place() {
     }
     assert_eq!(Page::named("SelfTest"), Some(Page::SelfTest), "any case");
     assert_eq!(Page::named("nope"), None);
-    assert_eq!(Page::at(99), Page::Settings, "past the end: the last");
+    assert_eq!(Page::at(99), Page::Help, "past the end: the last");
     assert_eq!(Page::default(), Page::Overview);
 }
 
@@ -45,10 +45,10 @@ fn each_page_fetches_its_commands() {
     assert_eq!(args(&Page::Overview.fetches(&f), "status"), v(&["status"]));
     assert_eq!(keys(&Page::Connections.fetches(&f)), ["connections"]);
     let capacity = Page::Capacity.fetches(&f);
-    assert_eq!(keys(&capacity), ["capacity", "hetzner", "buckets"]);
+    assert_eq!(keys(&capacity), ["capacity-map", "capacity", "hetzner", "buckets"], "the stage ladder reads the map");
     assert_eq!(args(&capacity, "hetzner"), v(&["hetzner", "status"]));
     assert_eq!(args(&Page::Logs.fetches(&f), "logs"), v(&["logs", "--since", "24h"]));
-    assert_eq!(keys(&Page::Disks.fetches(&f)), ["disks"]);
+    assert_eq!(keys(&Page::Disks.fetches(&f)), ["disks", "disk-life"], "the SMART rows and the lifecycle");
     assert_eq!(
         keys(&Page::Network.fetches(&f)),
         ["failover", "vswitch", "dns-stale"],
@@ -106,8 +106,9 @@ fn the_logs_and_customers_controls_change_their_fetches() {
 
 #[test]
 fn the_customers_page_lists_payment_events_and_authority_requests() {
-    assert_eq!(CUSTOMER_TABS.len(), 8);
-    assert_eq!(&CUSTOMER_TABS[3..6], ["Payments", "Authority requests", "Cash by post"]);
+    let names: Vec<&str> = Page::Customers.sections().iter().map(|x| x.name).collect();
+    assert_eq!(names.len(), 8);
+    assert_eq!(&names[3..6], ["payments", "authority", "cash"]);
     // cash by post: the checkouts waiting (a code is checked on demand)
     let cash = Filters { customers_tab: 5, ..Filters::default() };
     assert_eq!(keys(&Page::Customers.fetches(&cash)), ["cash-list"]);
@@ -205,5 +206,5 @@ fn the_local_page_reveals_the_test_drives_secrets_only_when_asked() {
     );
     assert_eq!(keys_fetch(&shown).key, "dev-keys");
     assert_eq!(Page::named("local"), Some(Page::Local));
-    assert_eq!(Page::Local.title(), "Local environment");
+    assert_eq!(Page::Local.title(), "azctl-page-local");
 }

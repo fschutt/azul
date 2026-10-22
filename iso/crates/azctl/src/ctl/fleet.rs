@@ -50,7 +50,7 @@ pub struct ProvisionOpts {
 }
 
 /// The disk the image goes to (§7.5), and whether the rest of it becomes the data partition
-/// `azlin-data0`: an SX65-2 has four 16 TB HDDs and no NVMe, so its boot disk is one of them.
+/// `azlin-data0`: a server whose disks are all HDDs boots from one of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootDisk {
     pub device: String,
@@ -70,7 +70,7 @@ pub fn boot_disk(server: &Server, given: Option<&str>, no_data: bool) -> anyhow:
                 out::REFUSED,
                 format!(
                     "server #{n}: name the disk the image goes to with --boot-disk (`azctl node \
-                     rescue`, then `lsblk` there: an SX65-2's disks are /dev/sda..sdd, all HDDs; \
+                     rescue`, then `lsblk` there; \
                      /dev/disk/by-id/... names stay the same across boots)"
                 ),
             ))
@@ -142,6 +142,7 @@ pub fn provisioned_tls(plain_http: bool) -> (Ports, Tls) {
         plain_port: plain_http.then_some(PLAIN_PORT),
         plain_after_cert: false,
         extra_roots: Vec::new(),
+        control_roots: Vec::new(),
     };
     (ports, tls)
 }
@@ -464,11 +465,26 @@ pub async fn server_net(
     node_net(server, ip, ipv6, &gateway)
 }
 
-pub fn image_for(server: &Server) -> &'static str {
+/// The image a server of this kind boots when nothing names one: `cloud-x86` on a Cloud server.
+/// None for a bare-metal one: its hardware decides the target, and guessing one would write an
+/// image that cannot boot the machine.
+pub fn image_for(server: &Server) -> Option<&'static str> {
     match server {
-        Server::Robot(_) => "sx65",
-        Server::Cloud(_) => "cloud-x86",
+        Server::Robot(_) => None,
+        Server::Cloud(_) => Some("cloud-x86"),
     }
+}
+
+/// The refusal when a bare-metal server has no image target to boot.
+pub fn no_bare_metal_target() -> anyhow::Error {
+    out::err(
+        out::REFUSED,
+        format!(
+            "a bare-metal server has no default image target ({} are the targets): name the one \
+             of its hardware with --target, or provision a Cloud server with --cloud",
+            super::vm::Target::NAMES.join(", ")
+        ),
+    )
 }
 
 /// The newest published image of `target`: the release row `<target>.img` that `release publish`
@@ -903,7 +919,8 @@ async fn provision_steps(
         .target
         .clone()
         .or_else(|| site.as_ref().map(|s| s.target.clone()))
-        .unwrap_or_else(|| image_for(&planned).to_string());
+        .or_else(|| image_for(&planned).map(String::from))
+        .ok_or_else(no_bare_metal_target)?;
     let image = image_ref(
         ctl,
         &block,
@@ -1190,8 +1207,8 @@ async fn provision_steps(
     }
     let env_cfg = cfg.env_config(env);
     toml.dns = env_cfg.node_dns();
-    // the node firewall is opt-in per environment; the admin port opens to admin_from,
-    // the cluster port to the block's other nodes until s3d's first poll names them
+    // the node firewall is on unless the environment turns it off; the admin port opens to
+    // admin_from, the cluster port to the block's other nodes until s3d's first poll names them
     let peers = ctl
         .nodes(Some(block.id))
         .await?
@@ -1199,11 +1216,13 @@ async fn provision_steps(
         .filter(|n| n.id != node.id)
         .filter_map(|n| n.ipv4)
         .collect();
-    toml.firewall = azlin_proto::node_toml::Firewall {
-        enabled: env_cfg.node_firewall,
-        admin_from: env_cfg.admin_from.clone(),
+    toml.firewall = provision_firewall(
+        env,
+        env_cfg.node_firewall_on(),
+        &env_cfg.admin_from,
         peers,
-    };
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
     toml.ntp = env_cfg.ntp;
     // the building the server stands in, from the provider (the failure domain of `block
     // placement`); a provider that does not answer leaves it for `node sync-datacenters`
@@ -2347,9 +2366,50 @@ async fn delete_all(http: &reqwest::Client, c: &S3Client, now: fn() -> i64) -> a
     }
 }
 
+/// The node firewall `node provision` writes: on unless the environment turned it off, the admin
+/// port open from `admin_from`, the cluster port from the block's `peers`.
+pub fn provision_firewall(
+    env: &str,
+    enabled: bool,
+    admin_from: &[String],
+    peers: Vec<String>,
+) -> Result<azlin_proto::node_toml::Firewall, String> {
+    // an empty admin_from opens the admin port to everyone: never written for a firewalled node
+    if enabled && admin_from.is_empty() {
+        return Err(format!(
+            "no envs.{env}.admin_from: the node firewall would open the admin port to everyone. \
+             Name where the operator works from (`azctl config set envs.{env}.admin_from <cidr>`), \
+             or turn the node firewall off for this environment on purpose \
+             (`envs.{env}.node_firewall = false`)"
+        ));
+    }
+    Ok(azlin_proto::node_toml::Firewall {
+        enabled,
+        admin_from: admin_from.to_vec(),
+        peers,
+    })
+}
+
 #[cfg(test)]
 mod move_tests {
     use super::*;
+
+    /// With the firewall on and no operator address, an empty `admin_from` would mean "the admin
+    /// port from anywhere": provisioning refuses instead of writing that.
+    #[test]
+    fn a_node_is_not_provisioned_with_its_admin_port_open_to_everyone() {
+        let peers = vec!["203.0.113.11".to_string()];
+        let err = provision_firewall("trial", true, &[], peers.clone()).unwrap_err();
+        assert!(err.contains("admin_from"), "{err}");
+        let fw = provision_firewall("trial", true, &["198.51.100.7/32".into()], peers.clone())
+            .unwrap();
+        assert!(fw.enabled);
+        assert_eq!(fw.admin_from, ["198.51.100.7/32"]);
+        assert_eq!(fw.peers, peers);
+        // turned off on purpose: nothing to open, nothing to refuse
+        let off = provision_firewall("trial", false, &[], vec![]).unwrap();
+        assert!(!off.enabled);
+    }
 
     #[test]
     fn a_server_s_datacenter_comes_from_the_provider_by_its_address() {

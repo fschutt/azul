@@ -808,6 +808,7 @@ mod tests {
                 plain_port: Some(9000),
                 plain_after_cert: false,
                 extra_roots: vec![],
+                control_roots: vec![],
             },
             firewall: fw,
             vswitch: None,

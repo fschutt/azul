@@ -27,6 +27,7 @@ pub mod ban;
 pub mod blind;
 pub mod cash;
 pub mod drives;
+pub mod idempotent;
 pub mod payments;
 pub mod pool;
 pub mod providers;
@@ -266,6 +267,11 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
         // what lets a late reversal find a paid checkout, once none can come
         Stmt::new(format!("delete from provider_objects where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS]),
         Stmt::new(format!("delete from refund_requests where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS]),
+        // a grant's kept answer: a lost answer is asked for again within minutes, not months
+        Stmt::new(
+            "delete from idempotent_answers where day < ?",
+            args![now.div_euclid(86_400) - crate::idempotent::ANSWERS_KEPT_DAYS],
+        ),
         Stmt::new(
             "delete from quota_usage where at < ?",
             args![now - kept::CAPACITY_HISTORY_SECS],
@@ -1184,6 +1190,10 @@ mod recovery_tests;
 mod claim_tests;
 
 #[cfg(test)]
+#[path = "tests/grant_tests.rs"]
+mod grant_tests;
+
+#[cfg(test)]
 #[path = "tests/hello_tests.rs"]
 mod hello_tests;
 
@@ -1383,12 +1393,25 @@ mod tests {
         LostAnswer,
     }
 
-    /// The `nth` statement (from 1) whose SQL starts with `prefix` fails as `how`.
+    /// The `nth` statement (from 1, 0 = every one) whose SQL matches `needle` fails as `how`.
     struct FailAt {
-        prefix: &'static str,
+        needle: &'static str,
+        anywhere: bool,
         nth: usize,
         how: Fail,
         matched: usize,
+    }
+
+    impl FailAt {
+        /// Whether `sql` is one of the statements this fault counts: its start is the needle,
+        /// or (`anywhere`) it contains it.
+        fn counts(&self, sql: &str) -> bool {
+            if self.anywhere {
+                sql.contains(self.needle)
+            } else {
+                sql.trim_start().starts_with(self.needle)
+            }
+        }
     }
 
     /// What a test reads back from a [`Scripted`] database it handed to a server.
@@ -1437,7 +1460,15 @@ mod tests {
 
         /// The `nth` statement (from 1) starting with `prefix` fails as `how`.
         pub(crate) fn fail_with(self, prefix: &'static str, nth: usize, how: Fail) -> Scripted {
-            self.faults.lock().unwrap().push(FailAt { prefix, nth, how, matched: 0 });
+            let fault = FailAt { needle: prefix, anywhere: false, nth, how, matched: 0 };
+            self.faults.lock().unwrap().push(fault);
+            self
+        }
+
+        /// Every statement containing `needle` is refused ([`Fail::Stmt`]).
+        pub(crate) fn fail_containing(self, needle: &'static str) -> Scripted {
+            let fault = FailAt { needle, anywhere: true, nth: 0, how: Fail::Stmt, matched: 0 };
+            self.faults.lock().unwrap().push(fault);
             self
         }
 
@@ -1453,9 +1484,9 @@ mod tests {
             }
             let mut faults = self.faults.lock().unwrap();
             let mut hit = None;
-            for f in faults.iter_mut().filter(|f| sql.trim_start().starts_with(f.prefix)) {
+            for f in faults.iter_mut().filter(|f| f.counts(sql)) {
                 f.matched += 1;
-                if f.matched == f.nth && hit.is_none() {
+                if (f.nth == 0 || f.matched == f.nth) && hit.is_none() {
                     hit = Some(f.how);
                 }
             }
@@ -1592,6 +1623,22 @@ mod tests {
         let db = Scripted::new(answers);
         let (seen, sent) = (db.seen.clone(), db.sent.clone());
         (service_on(db), seen, sent)
+    }
+
+    /// [`scripted_sent`] where every statement containing one of `fail` is refused, and what
+    /// took effect ([`Scripted::applied`]).
+    pub(crate) fn scripted_failing(
+        answers: Vec<(&'static str, Vec<Row>)>,
+        fail: Vec<&'static str>,
+    ) -> (
+        Service<Scripted>,
+        std::sync::Arc<Mutex<Vec<String>>>,
+        std::sync::Arc<Mutex<Vec<Value>>>,
+        std::sync::Arc<Mutex<Vec<String>>>,
+    ) {
+        let db = fail.into_iter().fold(Scripted::new(answers), Scripted::fail_containing);
+        let (seen, sent, applied) = (db.seen.clone(), db.sent.clone(), db.applied.clone());
+        (service_on(db), seen, sent, applied)
     }
 
     /// A server without a database, its dev switches as `dev` says (at a loopback address).
