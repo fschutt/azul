@@ -68,6 +68,7 @@ cluster map. It is still the default of `azctl dev up` (2+1 on three nodes) and 
 | `sx65` kernel (Hetzner SX65) | configured, never built or booted; Hetzner is no longer the target |
 | A kernel for the stage-0 server (Rack Rental's Dell T640: its HBA and 10 Gbit/s NIC drivers) | not started |
 | Signed kexec upgrades with rollback | built, proven in process mode only (the node re-executes itself); the real kexec has not run |
+| Release images stored in Turso, pulled by the nodes (R2 as the mirror) | designed only (decision of 2026-10-21); `release publish` still writes the `azlin-releases` bucket and R2 |
 
 ## 4. Token server, Workers, control plane
 
