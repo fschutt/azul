@@ -208,6 +208,9 @@ pub struct Node {
     pub meta_paths: placed::MetaPaths,
     /// The off-site copier's and restore's state, for `/admin/status` and `/admin/offsite`.
     pub offsite: offsite::Offsite,
+    /// The memory budget computed at start: the index caches' size when the shard store opens,
+    /// the object cache's limit, the pressure guard's floor; shown in `/admin/status`.
+    pub memory: memory::budget::Budget,
 }
 
 impl Node {
@@ -1238,6 +1241,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // store
     let store = Arc::new(Store::open(&dirs, a.max_volume_bytes)?);
+    // the memory budget: from MemTotal and the data disks, with node.toml's [memory] overrides
+    let budget = memory::budget::Budget::for_this_machine(dirs.len(), &cfg.memory);
+    log::info!(target: "azlin::memory", "{}", budget.log_line());
 
     // cluster transport
     let pins = Arc::new(Pins::default());
@@ -1369,6 +1375,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         meta_log: log,
         meta_paths,
         offsite: offsite::Offsite::default(),
+        memory: budget,
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));

@@ -64,8 +64,7 @@ const SHARED_OBJECT_MAX: u64 = 128 * MIB;
 /// 1/256 of it, between 8 MiB and 1 GiB. Network receive buffers are allocated in interrupt
 /// context, where nothing can be reclaimed; at 10 Gbit a burst needs this much ready.
 pub fn min_free_bytes(mem_total: u64) -> u64 {
-    let _ = mem_total;
-    0
+    (mem_total / 256).clamp(8 * MIB, GIB)
 }
 
 /// The machine the budget is for.
@@ -163,8 +162,46 @@ pub struct Budget {
 impl Budget {
     /// The budget for `m` with node.toml's overrides.
     pub fn compute(m: Machine, cfg: &MemoryToml) -> Budget {
-        let _ = (Reserve::of(m), cfg);
-        Budget::default()
+        let mem = m.mem_total;
+        let reserve = Reserve::of(m);
+        let reserve_total = cfg.reserve_bytes.unwrap_or_else(|| reserve.total()).min(mem);
+        let free = mem - reserve_total;
+        let connections = m.disks.max(1) as u64 * INDEX_CONNECTIONS_PER_DISK;
+        let index_kib = match cfg.index_cache_mib {
+            Some(mib) => u64::from(mib) * 1024,
+            None => (free / 100 * INDEX_SHARE_PERCENT / connections / 1024)
+                .clamp(INDEX_MIN_KIB, INDEX_MAX_KIB),
+        };
+        let index_cache_kib = u32::try_from(index_kib).unwrap_or(u32::MAX);
+        let index_total = u64::from(index_cache_kib) * 1024 * connections;
+        let percent = u64::from(cfg.object_cache_percent.unwrap_or(OBJECT_PERCENT).min(OBJECT_PERCENT_MAX));
+        let object_cache = match cfg.object_cache_bytes {
+            Some(b) => b,
+            None => {
+                let share = free.saturating_sub(index_total) / 100 * percent;
+                let b = share.max(mem / SMALL_MACHINE_SHARE);
+                let b = if m.shared { b.min(SHARED_OBJECT_MAX) } else { b };
+                if b < OBJECT_MIN {
+                    0
+                } else {
+                    b
+                }
+            }
+        };
+        Budget {
+            mem_total: mem,
+            disks: m.disks,
+            reserve,
+            reserve_total,
+            free,
+            index_cache_kib,
+            index_total,
+            object_cache,
+            page_cache: free.saturating_sub(index_total).saturating_sub(object_cache),
+            available_floor: cfg
+                .available_floor_bytes
+                .unwrap_or_else(|| (mem / 32).max(256 * MIB)),
+        }
     }
 
     /// The budget for this machine: its `MemTotal`, `disks` data disks, and process mode (no

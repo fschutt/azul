@@ -212,6 +212,8 @@ pub fn status_json(node: &Node) -> serde_json::Value {
     extra.push(("store_io", json!({ "written": written, "read": read })));
     // init's node firewall and vSwitch VLAN
     extra.push(("net", super::netops::status_json()));
+    // how s3d split the RAM at start
+    extra.push(("memory", node.memory.json()));
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
     extra.push((
         "release_floor",

@@ -46,6 +46,7 @@ use super::control::Control;
 use super::ingest::{self, Placed, StoreShards};
 use super::map::MapState;
 use super::raft::ProposeError;
+use super::store::shard::index::IndexConfig;
 use super::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
 use super::{Node, NodeError};
 use crate::util::now;
@@ -650,6 +651,10 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
         preallocate: !process_mode,
         // a disk takes shards only with this node's passed burn-in marker for its tag
         burnin: BurnInGate::Node(node.node_id),
+        // each index connection's page cache, sized by the memory budget
+        index: IndexConfig {
+            cache_kib: node.memory.index_cache_kib,
+        },
         ..ShardConfig::default()
     };
     let store = Arc::new(
