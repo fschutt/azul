@@ -20,3 +20,7 @@ lepton_jpeg = "=0.5.8"
 blake3 = { workspace = true }
 # Plaintext and buffers derived from it are wiped when dropped (they are the user's file contents).
 zeroize = "1"
+
+[dev-dependencies]
+# Pins the shipped dictionaries by SHA-256 (already in Cargo.lock).
+sha2 = { workspace = true }
