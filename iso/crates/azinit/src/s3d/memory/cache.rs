@@ -9,38 +9,60 @@
 //! Each entry keeps the BLAKE3 of its bytes, checked on every hit: a block that changed in RAM is
 //! dropped and read again from the disks, never served.
 //!
-//! Admission and eviction follow S3-FIFO: a new block enters a small FIFO (a tenth of the cache)
-//! and moves to the main FIFO only when it was hit while there. A long sequential read (a backup,
-//! the off-site copy) passes through the small queue without touching the hot blocks in the main
-//! one. Blocks evicted from the small queue are remembered by key in a ghost queue; one read
-//! again soon goes straight to the main queue. The main queue gives each block a second chance
-//! per hit (at most three).
+//! What stays is decided by two rules.
+//!
+//! - Fairness between drives. The server sees only ciphertext under random keys, so the one thing
+//!   it knows of a read's owner is its bucket (a drive). Each bucket's blocks form a share; a
+//!   bucket may borrow what others leave unused, and room is always taken from the bucket that
+//!   holds the most. A drive streaming a lot therefore evicts its own blocks, never another
+//!   drive's that stay within their share.
+//! - Disk time saved per byte held. An HDD read costs a seek (about 8 ms) whatever its size, so a
+//!   cached 64 KiB block of a pack object saves about as much as a cached 4 MiB chunk. Each block
+//!   carries the cost of the read that brought it in, in seeks per MiB: a range read of one pack
+//!   block costs one seek for 64 KiB, a small object four seeks (its four data shards) for a few
+//!   KiB, a large sequential read four seeks for 4 MiB. Eviction is GreedyDual-Size-Frequency:
+//!   the block with the lowest `clock + hits x cost per MiB` goes, and the clock rises to it, so
+//!   blocks nobody reads age out. A new block displaces a block of a bucket over its share only
+//!   when it is worth at least as much (its hits, remembered past its eviction, times its cost),
+//!   so a large read once through admits nothing over hot pack blocks and small objects, and is
+//!   kept only once it is read again and again. Hit counts halve now and then, so old fame fades.
 //!
 //! The cache never buffers a write: PUTs are synced to the disks before they are acknowledged,
-//! exactly as without it.
+//! exactly as without it. Its numbers are counters per bucket; object keys are never logged or
+//! shown.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use azlin_proto::placement::DATA_SHARDS;
 use azlin_proto::raft::{ChunkRef, RaftRequest};
 use bytes::Bytes;
 
 use crate::s3d::NodeError;
 
-/// The bytes one entry holds (the last block of a chunk may be shorter). 256 KiB: a range GET
-/// of a few KiB costs at most one block's read on a miss, and a 4 MiB chunk is 16 entries.
-pub const BLOCK: usize = 256 * 1024;
-/// What an entry costs beyond its bytes.
-pub const ENTRY_OVERHEAD: u64 = 0;
-/// The small FIFO's share of the limit: one tenth, as S3-FIFO proposes.
-const SMALL_SHARE: u64 = 10;
-/// The most a block's hit count rises: the main queue's chances to stay.
-const FREQ_MAX: u8 = 3;
-/// A queue is compacted when it holds this many more stale entries (invalidated blocks) than
-/// live ones, so invalidations without evictions cannot grow it without bound.
+/// The bytes one entry holds (the last block of a chunk may be shorter): 64 KiB, the block an
+/// encrypted drive reads from a pack object, and the block the shards' own checks cover.
+pub const BLOCK: usize = 64 * 1024;
+/// What an entry costs beyond its bytes (its map slot, its place in the eviction order, its
+/// share of the bookkeeping), counted against the limit so the limit is the memory held.
+pub const ENTRY_OVERHEAD: u64 = 256;
+/// The most hits a block's count rises to.
+const FREQ_MAX: u32 = 15;
+/// The bytes an HDD streams in the time of one seek (8 ms at 200 MB/s): a read's cost is its
+/// seeks plus its bytes in these units.
+const SEEK_BYTES: f64 = 1_600_000.0;
+/// A remote chunk's read in seeks: one request to the remote store, about 50 ms.
+const REMOTE_SEEKS: f64 = 6.0;
+/// The fewest events (hits and admissions) between two halvings of the hit counts; more on a
+/// big cache (eight per entry).
+const AGE_EVERY_MIN: u64 = 4096;
+/// Stale entries a ghost queue may hold beyond its live ones before it is compacted.
 const STALE_SLACK: usize = 1024;
+/// The buckets `/admin/status` lists (the busiest first).
+const DRIVES_SHOWN: usize = 50;
+const MIB: f64 = 1_048_576.0;
 
 /// A chunk's identity in the cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,15 +102,15 @@ pub struct BlockKey {
 /// Who reads, which decides what a miss may bring in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reader {
-    /// A client's GET of `bucket/key`: misses are admitted and filed under the name, so an
-    /// overwrite or a delete of the name gives their memory back.
+    /// A client's GET of `bucket/key`: misses are admitted into the bucket's share and filed
+    /// under the name, so an overwrite or a delete of the name gives their memory back.
     Client { bucket: String, key: String },
     /// Background work that reads every object once (the off-site copy): it takes hits but
     /// admits nothing, so it cannot push out what clients read.
     Background,
 }
 
-/// An object name, for the invalidation by name.
+/// An object name, for the invalidation by name. Never logged or shown.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Name {
     bucket: String,
@@ -102,13 +124,43 @@ struct Slot {
     data: Bytes,
     /// BLAKE3 of `data` when it was admitted, checked on every hit.
     hash: [u8; 32],
-    /// Hits since it entered its queue (S3-FIFO's frequency), at most [`FREQ_MAX`].
-    freq: u8,
-    /// In the main queue; else the small one.
-    main: bool,
-    /// Unique per admission: a queue entry whose id differs is stale (the block was removed and
-    /// maybe admitted again).
+    /// The share (bucket) it is counted in.
+    part: u32,
+    /// Hits, the admission's included, at most [`FREQ_MAX`]; halved at each aging.
+    freq: u32,
+    /// What reading it again would cost the disks, in seeks per MiB of the read that brought it.
+    per_mib: f64,
+    /// The clock when it was admitted or last hit.
+    base: f64,
+    /// Its eviction priority `base + freq * per_mib`, as ordered bits (see [`order_bits`]).
+    pri: u64,
+    /// Unique per admission: ties in `pri` go to the older entry.
     id: u64,
+}
+
+impl Slot {
+    fn value(&self) -> f64 {
+        f64::from(self.freq) * self.per_mib
+    }
+
+    fn reprice(&mut self) {
+        self.pri = order_bits(self.base + self.value());
+    }
+}
+
+/// A non-negative f64 as bits that order as the numbers do.
+fn order_bits(x: f64) -> u64 {
+    x.max(0.0).to_bits()
+}
+
+/// One bucket's share.
+struct Part {
+    /// The bucket, for the counters.
+    bucket: Arc<str>,
+    /// Bytes its blocks are charged (with [`ENTRY_OVERHEAD`]).
+    bytes: u64,
+    /// Its blocks by eviction priority, lowest first.
+    order: BTreeMap<(u64, u64), BlockKey>,
 }
 
 /// What the cache knows of a chunk it holds blocks of.
@@ -121,36 +173,53 @@ struct ChunkInfo {
     end: u32,
 }
 
+/// One bucket's counters.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+struct DriveStats {
+    hits: u64,
+    misses: u64,
+    hit_bytes: u64,
+    miss_bytes: u64,
+    admitted: u64,
+    rejected: u64,
+    evicted: u64,
+}
+
 /// Everything behind the lock.
 #[derive(Default)]
 struct Inner {
     map: HashMap<BlockKey, Slot>,
-    /// The small FIFO, oldest first: (key, admission id).
-    small: VecDeque<(BlockKey, u64)>,
-    /// The main FIFO, oldest first.
-    main: VecDeque<(BlockKey, u64)>,
-    /// Bytes in the small queue's live entries.
-    small_bytes: u64,
-    /// Bytes in the main queue's live entries.
-    main_bytes: u64,
-    /// Live entries of the small queue (its length less the stale ones).
-    small_live: usize,
-    /// Live entries of the main queue.
-    main_live: usize,
-    /// Keys evicted from the small queue, oldest first, with their sequence number in `ghost_at`.
-    ghost: VecDeque<(BlockKey, u64)>,
-    /// The ghost queue's live keys and their sequence numbers.
-    ghost_at: HashMap<BlockKey, u64>,
+    /// The shares, by number.
+    parts: HashMap<u32, Part>,
+    /// Each bucket's share number.
+    part_of: HashMap<Arc<str>, u32>,
+    /// (bytes, share): the largest share is the last; room is taken from it.
+    by_size: BTreeSet<(u64, u32)>,
+    /// The next share number.
+    next_part: u32,
+    /// Bytes charged in all shares.
+    bytes: u64,
+    /// GreedyDual's clock: the priority of the last evicted block.
+    clock: f64,
+    /// Hit counts of blocks evicted or turned away, by key, with their sequence number: a block
+    /// read again soon enters with its count.
+    ghost: HashMap<BlockKey, (u32, u64)>,
+    /// The ghost's keys, oldest first.
+    ghost_order: VecDeque<(BlockKey, u64)>,
     /// Chunks with blocks in the cache.
     chunks: HashMap<ChunkKey, ChunkInfo>,
     /// The chunks filed under each name.
     names: HashMap<Arc<Name>, HashSet<ChunkKey>>,
+    /// Counters per bucket; kept when its blocks are gone.
+    drives: HashMap<Arc<str>, DriveStats>,
     /// The byte limit now: the budget, or less under memory pressure.
     limit: u64,
     /// Whether misses are admitted (off under memory pressure).
     admit: bool,
-    /// The next admission id.
+    /// The next admission id or ghost sequence number.
     next_id: u64,
+    /// Hits and admissions since the last aging.
+    events: u64,
 }
 
 /// Counters for the status, so the owner can size the cache from real traffic.
@@ -161,12 +230,23 @@ struct Counters {
     hit_bytes: AtomicU64,
     miss_bytes: AtomicU64,
     admitted_bytes: AtomicU64,
+    rejected: AtomicU64,
     evictions: AtomicU64,
     invalidations: AtomicU64,
     corrupt: AtomicU64,
 }
 
-/// The node's object cache. Every method takes the lock only for map and queue work; hashing and
+/// How an admission went.
+enum Admitted {
+    /// In, after evicting this many blocks.
+    Yes(u64),
+    /// Turned away: worth less than what it would have displaced.
+    Rejected,
+    /// Not tried: admission off, already there, or larger than the limit.
+    Skipped,
+}
+
+/// The node's object cache. Every method takes the lock only for map and order work; hashing and
 /// copying happen outside it.
 pub struct ObjectCache {
     /// The byte limit from the budget: the most the cache ever holds.
@@ -198,10 +278,9 @@ impl ObjectCache {
         self.budget
     }
 
-    /// Bytes held now.
+    /// Bytes held now, the entries' overhead included.
     pub fn bytes(&self) -> u64 {
-        let g = self.lock();
-        g.small_bytes + g.main_bytes
+        self.lock().bytes
     }
 
     /// The limit now.
@@ -218,7 +297,10 @@ impl ObjectCache {
     pub fn set_limit(&self, limit: u64) {
         let mut g = self.lock();
         g.limit = limit.min(self.budget);
-        let evicted = g.evict_to(g.limit);
+        let mut evicted = 0;
+        while g.bytes > g.limit && g.evict_one().is_some() {
+            evicted += 1;
+        }
         drop(g);
         self.stats.evictions.fetch_add(evicted, Ordering::Relaxed);
     }
@@ -228,14 +310,15 @@ impl ObjectCache {
         self.lock().admit = admit && self.budget > 0;
     }
 
-    /// The block's bytes, if cached and still matching their hash. A block whose bytes no longer
-    /// match is removed and counted as corrupt: the caller reads it from the disks.
+    /// The block's bytes, if cached and still matching their hash; a hit raises its count. A
+    /// block whose bytes no longer match is removed and counted as corrupt: the caller reads it
+    /// from the disks.
     pub fn get(&self, key: &BlockKey) -> Option<Bytes> {
         let (data, hash, id) = {
             let mut g = self.lock();
-            let slot = g.map.get_mut(key)?;
-            slot.freq = (slot.freq + 1).min(FREQ_MAX);
-            (slot.data.clone(), slot.hash, slot.id)
+            let found = g.touch(key)?;
+            g.tick();
+            found
         };
         if blake3::hash(&data).as_bytes() != &hash {
             self.stats.corrupt.fetch_add(1, Ordering::Relaxed);
@@ -249,53 +332,33 @@ impl ObjectCache {
         Some(data)
     }
 
-    /// Admits a block read from the disks, when admission is on and it fits. `data` is copied
-    /// into an allocation of its own.
-    pub fn insert(&self, key: BlockKey, data: &[u8], reader: &Reader) {
-        let Reader::Client { bucket, key: name } = reader else {
-            return;
-        };
-        let len = data.len() as u64;
+    /// Offers a block a client read from the disks, worth `per_mib` seeks per MiB. It is copied
+    /// into an allocation of its own and admitted when it fits, or when it is worth at least as
+    /// much as what it displaces.
+    fn offer(&self, key: BlockKey, data: &[u8], per_mib: f64, bucket: &str, name: &str) {
         {
             let g = self.lock();
-            if !g.admit || len == 0 || len > g.limit || g.map.contains_key(&key) {
+            if !g.admit || data.is_empty() || g.map.contains_key(&key) {
                 return;
             }
         }
         let data = Bytes::copy_from_slice(data);
         let hash = *blake3::hash(&data).as_bytes();
+        let len = data.len() as u64;
         let mut g = self.lock();
-        if !g.admit || len > g.limit || g.map.contains_key(&key) {
-            return;
-        }
-        let room = g.limit - len;
-        let evicted = g.evict_to(room);
-        let main = g.ghost_at.remove(&key).is_some();
-        let id = g.next_id;
-        g.next_id += 1;
-        g.map.insert(
-            key,
-            Slot {
-                data,
-                hash,
-                freq: 0,
-                main,
-                id,
-            },
-        );
-        if main {
-            g.main.push_back((key, id));
-            g.main_bytes += len;
-            g.main_live += 1;
-        } else {
-            g.small.push_back((key, id));
-            g.small_bytes += len;
-            g.small_live += 1;
-        }
-        g.file(key, bucket, name);
+        let outcome = g.admit(key, data, hash, per_mib, bucket, name);
+        g.tick();
         drop(g);
-        self.stats.evictions.fetch_add(evicted, Ordering::Relaxed);
-        self.stats.admitted_bytes.fetch_add(len, Ordering::Relaxed);
+        match outcome {
+            Admitted::Yes(evicted) => {
+                self.stats.evictions.fetch_add(evicted, Ordering::Relaxed);
+                self.stats.admitted_bytes.fetch_add(len, Ordering::Relaxed);
+            }
+            Admitted::Rejected => {
+                self.stats.rejected.fetch_add(1, Ordering::Relaxed);
+            }
+            Admitted::Skipped => {}
+        }
     }
 
     /// Drops every block filed under `bucket/key`.
@@ -341,17 +404,20 @@ impl ObjectCache {
         self.stats.invalidations.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// Drops everything (an installed snapshot replaced the metadata the names came from).
+    /// Drops every block (an installed snapshot replaced the metadata the names came from); the
+    /// counters stay.
     pub fn clear(&self) {
         let mut g = self.lock();
         let n = g.map.len() as u64;
-        let (limit, admit, next_id) = (g.limit, g.admit, g.next_id);
-        *g = Inner {
-            limit,
-            admit,
-            next_id,
+        let fresh = Inner {
+            limit: g.limit,
+            admit: g.admit,
+            next_id: g.next_id,
+            clock: g.clock,
+            drives: std::mem::take(&mut g.drives),
             ..Inner::default()
         };
+        *g = fresh;
         drop(g);
         self.stats.invalidations.fetch_add(n, Ordering::Relaxed);
     }
@@ -388,7 +454,7 @@ impl ObjectCache {
 
     /// Bytes `from .. from + len` of `chunk`, from the cache where it has them. A miss reads the
     /// blocks it needs through `fetch(offset, len)` (one read, block-aligned, or the whole chunk
-    /// when `whole_only`, for chunks that can only be read whole) and admits them for a client
+    /// when `whole_only`, for chunks that can only be read whole) and offers them for a client
     /// read. A read that may not admit and misses reads exactly its range. The result is the
     /// range in order, in one or more pieces.
     pub async fn read_through<F, Fut>(
@@ -429,19 +495,17 @@ impl ObjectCache {
             .filter(|(_, g)| g.is_none())
             .map(|(b, _)| b)
             .collect();
-        self.stats.hits.fetch_add(hits, Ordering::Relaxed);
-        self.stats
-            .misses
-            .fetch_add(missing.len() as u64, Ordering::Relaxed);
+        let mut fetched = 0u64;
         if let (Some(&m0), Some(&m1)) = (missing.first(), missing.last()) {
-            let admit = matches!(reader, Reader::Client { .. }) && self.admitting();
-            if !admit {
+            let client = match reader {
+                Reader::Client { bucket, key: name } if self.admitting() => Some((bucket, name)),
+                _ => None,
+            };
+            let Some((bucket, name)) = client else {
                 let b = fetch(from, len).await?;
-                self.stats
-                    .miss_bytes
-                    .fetch_add(b.len() as u64, Ordering::Relaxed);
+                self.count(reader, hits, missing.len() as u64, 0, b.len() as u64);
                 return Ok(vec![b]);
-            }
+            };
             let (fs, fe) = if whole_only {
                 (0, clen)
             } else {
@@ -451,14 +515,13 @@ impl ObjectCache {
             if data.len() != fe - fs {
                 return Err(NodeError::Integrity);
             }
-            self.stats
-                .miss_bytes
-                .fetch_add(data.len() as u64, Ordering::Relaxed);
+            fetched = data.len() as u64;
+            let per_mib = read_cost(chunk, fs, fe - fs) * MIB / (fe - fs) as f64;
             for b in fs / BLOCK..=(fe - 1) / BLOCK {
                 let lo = b * BLOCK - fs;
                 let hi = (lo + BLOCK).min(data.len());
                 let block = data.slice(lo..hi);
-                self.insert(key(b), &block, reader);
+                self.offer(key(b), &block, per_mib, bucket, name);
                 if let Some(slot) = b.checked_sub(first).and_then(|i| got.get_mut(i)) {
                     if slot.is_none() {
                         *slot = Some(block);
@@ -480,23 +543,48 @@ impl ObjectCache {
             }
             out.push(block.slice(lo..hi));
         }
-        self.stats
-            .hit_bytes
-            .fetch_add(hit_bytes, Ordering::Relaxed);
+        self.count(reader, hits, missing.len() as u64, hit_bytes, fetched);
         Ok(out)
     }
 
-    /// The cache's numbers for `/admin/status`.
+    /// Adds a read's blocks and bytes to the node's counters and its bucket's.
+    fn count(&self, reader: &Reader, hits: u64, misses: u64, hit_bytes: u64, miss_bytes: u64) {
+        let s = &self.stats;
+        s.hits.fetch_add(hits, Ordering::Relaxed);
+        s.misses.fetch_add(misses, Ordering::Relaxed);
+        s.hit_bytes.fetch_add(hit_bytes, Ordering::Relaxed);
+        s.miss_bytes.fetch_add(miss_bytes, Ordering::Relaxed);
+        if let Reader::Client { bucket, .. } = reader {
+            let mut g = self.lock();
+            if let Some(d) = g.drive(bucket) {
+                d.hits += hits;
+                d.misses += misses;
+                d.hit_bytes += hit_bytes;
+                d.miss_bytes += miss_bytes;
+            }
+        }
+    }
+
+    /// The cache's numbers for `/admin/status`: the node's, and the busiest buckets'. Counters
+    /// only: no object key is ever in them.
     pub fn json(&self) -> serde_json::Value {
-        let (bytes, entries, limit, admit, chunks) = {
+        let (bytes, entries, limit, admit, chunks, drives) = {
             let g = self.lock();
-            (
-                g.small_bytes + g.main_bytes,
-                g.map.len(),
-                g.limit,
-                g.admit,
-                g.chunks.len(),
-            )
+            let mut drives: Vec<(Arc<str>, DriveStats, u64)> = g
+                .drives
+                .iter()
+                .map(|(b, d)| {
+                    let held = g
+                        .part_of
+                        .get(b)
+                        .and_then(|p| g.parts.get(p))
+                        .map_or(0, |p| p.bytes);
+                    (b.clone(), *d, held)
+                })
+                .collect();
+            drives.sort_by_key(|(_, d, held)| std::cmp::Reverse((d.hits + d.misses, *held)));
+            drives.truncate(DRIVES_SHOWN);
+            (g.bytes, g.map.len(), g.limit, g.admit, g.chunks.len(), drives)
         };
         let s = &self.stats;
         let hits = s.hits.load(Ordering::Relaxed);
@@ -518,9 +606,22 @@ impl ObjectCache {
             "miss_bytes": miss_bytes,
             "byte_hit_ratio": ratio(hit_bytes, miss_bytes),
             "admitted_bytes": s.admitted_bytes.load(Ordering::Relaxed),
+            "rejected": s.rejected.load(Ordering::Relaxed),
             "evictions": s.evictions.load(Ordering::Relaxed),
             "invalidations": s.invalidations.load(Ordering::Relaxed),
             "corrupt": s.corrupt.load(Ordering::Relaxed),
+            "drives": drives.iter().map(|(bucket, d, held)| serde_json::json!({
+                "bucket": &**bucket,
+                "bytes": held,
+                "hits": d.hits,
+                "misses": d.misses,
+                "hit_ratio": ratio(d.hits, d.misses),
+                "hit_bytes": d.hit_bytes,
+                "miss_bytes": d.miss_bytes,
+                "admitted": d.admitted,
+                "rejected": d.rejected,
+                "evicted": d.evicted,
+            })).collect::<Vec<_>>(),
         })
     }
 
@@ -544,6 +645,26 @@ impl ObjectCache {
     }
 }
 
+/// The disk time a read of `len` bytes from `from` of `chunk` costs, in seeks: a placed chunk's
+/// range touches as many data shards as it spans (a small object all four, a pack block one), a
+/// block chunk is read whole from its data pieces, a remote chunk in one request; plus the bytes
+/// in [`SEEK_BYTES`].
+fn read_cost(chunk: &ChunkRef, from: usize, len: usize) -> f64 {
+    let seeks = if chunk.is_placed() {
+        let (Ok(off), Ok(n)) = (u32::try_from(from), u32::try_from(len)) else {
+            return DATA_SHARDS as f64;
+        };
+        azlin_proto::shard::data_ranges(chunk.len, DATA_SHARDS as u8, off, n)
+            .len()
+            .max(1) as f64
+    } else if crate::s3d::remote::is_remote(chunk) {
+        REMOTE_SEEKS
+    } else {
+        DATA_SHARDS as f64
+    };
+    seeks + len as f64 / SEEK_BYTES
+}
+
 fn ratio(a: u64, b: u64) -> f64 {
     let all = a.saturating_add(b);
     if all == 0 {
@@ -553,105 +674,233 @@ fn ratio(a: u64, b: u64) -> f64 {
     }
 }
 
+fn charge(len: usize) -> u64 {
+    len as u64 + ENTRY_OVERHEAD
+}
+
 impl Inner {
-    fn bytes(&self) -> u64 {
-        self.small_bytes + self.main_bytes
+    /// `bucket`'s counters, made when it has none (always Some).
+    fn drive(&mut self, bucket: &str) -> Option<&mut DriveStats> {
+        if !self.drives.contains_key(bucket) {
+            self.drives.insert(Arc::from(bucket), DriveStats::default());
+        }
+        self.drives.get_mut(bucket)
     }
 
-    /// Evicts until at most `target` bytes are held; returns how many blocks went.
-    fn evict_to(&mut self, target: u64) -> u64 {
-        let mut evicted = 0;
-        while self.bytes() > target {
-            let small_full = self.small_bytes > 0
-                && (self.small_bytes >= self.limit / SMALL_SHARE || self.main_bytes == 0);
-            let went = if small_full {
-                self.evict_small()
-            } else {
-                self.evict_main()
-            };
-            match went {
-                Some(true) => evicted += 1,
-                Some(false) => {}
-                None => break,
+    /// A hit: the block's count rises and its priority starts from the clock again. Returns its
+    /// bytes, hash and id for the check outside the lock.
+    fn touch(&mut self, key: &BlockKey) -> Option<(Bytes, [u8; 32], u64)> {
+        let clock = self.clock;
+        let slot = self.map.get_mut(key)?;
+        let old = (slot.pri, slot.id);
+        slot.freq = (slot.freq + 1).min(FREQ_MAX);
+        slot.base = clock;
+        slot.reprice();
+        let new = (slot.pri, slot.id);
+        let found = (slot.data.clone(), slot.hash, slot.id);
+        if let Some(p) = self.parts.get_mut(&slot.part) {
+            p.order.remove(&old);
+            p.order.insert(new, *key);
+        }
+        Some(found)
+    }
+
+    /// Counts one event; ages the counts when enough have passed.
+    fn tick(&mut self) {
+        self.events += 1;
+        let every = (8 * self.map.len() as u64).max(AGE_EVERY_MIN);
+        if self.events >= every {
+            self.events = 0;
+            self.age();
+        }
+    }
+
+    /// Halves every hit count (a cached block keeps at least one) and reorders.
+    fn age(&mut self) {
+        for p in self.parts.values_mut() {
+            p.order.clear();
+        }
+        for (key, slot) in self.map.iter_mut() {
+            slot.freq = (slot.freq / 2).max(1);
+            slot.reprice();
+            if let Some(p) = self.parts.get_mut(&slot.part) {
+                p.order.insert((slot.pri, slot.id), *key);
             }
         }
-        evicted
+        self.ghost.retain(|_, (f, _)| {
+            *f /= 2;
+            *f > 0
+        });
+        self.compact_ghost();
     }
 
-    /// The oldest block of the small queue: to the main queue if it was hit, else out (its key to
-    /// the ghost queue). Some(true) when a block left the cache, None when the queue is empty.
-    fn evict_small(&mut self) -> Option<bool> {
-        let (key, id) = self.small.pop_front()?;
-        let Some(slot) = self.map.get_mut(&key).filter(|s| s.id == id && !s.main) else {
-            return Some(false);
-        };
-        let len = slot.data.len() as u64;
-        if slot.freq > 0 {
-            slot.freq = 0;
-            slot.main = true;
-            self.small_bytes -= len;
-            self.main_bytes += len;
-            self.small_live -= 1;
-            self.main_live += 1;
-            self.main.push_back((key, id));
-            return Some(false);
+    /// The block room would be taken from: the lowest of the largest share. With its value.
+    fn victim(&self) -> Option<(BlockKey, f64)> {
+        let (_, part) = self.by_size.last()?;
+        let (_, key) = self.parts.get(part)?.order.iter().next()?;
+        let slot = self.map.get(key)?;
+        Some((*key, slot.value()))
+    }
+
+    /// Evicts the victim; the clock rises to its priority and its count is remembered.
+    fn evict_one(&mut self) -> Option<BlockKey> {
+        let (key, _) = self.victim()?;
+        let bucket = self
+            .map
+            .get(&key)
+            .and_then(|s| self.parts.get(&s.part))
+            .map(|p| p.bucket.clone());
+        let slot = self.remove(&key)?;
+        self.clock = self.clock.max(f64::from_bits(slot.pri));
+        self.remember(key, slot.freq);
+        if let Some(b) = bucket {
+            if let Some(d) = self.drive(&b) {
+                d.evicted += 1;
+            }
         }
-        self.remove(&key);
-        self.remember(key);
-        Some(true)
+        Some(key)
     }
 
-    /// The oldest block of the main queue: once more round the queue if it was hit (one chance
-    /// less), else out.
-    fn evict_main(&mut self) -> Option<bool> {
-        let (key, id) = self.main.pop_front()?;
-        let Some(slot) = self.map.get_mut(&key).filter(|s| s.id == id && s.main) else {
-            return Some(false);
-        };
-        if slot.freq > 0 {
-            slot.freq -= 1;
-            self.main.push_back((key, id));
-            return Some(false);
+    /// Admits a block into `bucket`'s share. While it does not fit, room comes from the largest
+    /// share; a bucket within its share always gets it, one over its share only by displacing a
+    /// block worth no more than itself.
+    fn admit(
+        &mut self,
+        key: BlockKey,
+        data: Bytes,
+        hash: [u8; 32],
+        per_mib: f64,
+        bucket: &str,
+        name: &str,
+    ) -> Admitted {
+        let cost = charge(data.len());
+        if !self.admit || cost > self.limit || self.map.contains_key(&key) {
+            return Admitted::Skipped;
         }
-        self.remove(&key);
-        Some(true)
+        let freq = (self.ghost.remove(&key).map_or(0, |(f, _)| f) + 1).min(FREQ_MAX);
+        let value = f64::from(freq) * per_mib;
+        let mut evicted = 0;
+        while self.bytes + cost > self.limit {
+            let mine = self
+                .part_of
+                .get(bucket)
+                .and_then(|p| self.parts.get(p))
+                .map_or(0, |p| p.bytes);
+            let shares = self.parts.len() as u64 + u64::from(!self.part_of.contains_key(bucket));
+            let fair = self.limit / shares.max(1);
+            let Some((_, victim_value)) = self.victim() else {
+                return Admitted::Skipped;
+            };
+            if mine + cost > fair && victim_value > value {
+                self.remember(key, freq);
+                if let Some(d) = self.drive(bucket) {
+                    d.rejected += 1;
+                }
+                return Admitted::Rejected;
+            }
+            if self.evict_one().is_none() {
+                return Admitted::Skipped;
+            }
+            evicted += 1;
+        }
+        let part = self.part_for(bucket);
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut slot = Slot {
+            data,
+            hash,
+            part,
+            freq,
+            per_mib,
+            base: self.clock,
+            pri: 0,
+            id,
+        };
+        slot.reprice();
+        if let Some(p) = self.parts.get_mut(&part) {
+            p.order.insert((slot.pri, id), key);
+        }
+        self.map.insert(key, slot);
+        self.resize(part, cost as i64);
+        self.file(key, bucket, name);
+        if let Some(d) = self.drive(bucket) {
+            d.admitted += 1;
+        }
+        Admitted::Yes(evicted)
     }
 
-    /// A key evicted from the small queue, kept as long as the main queue has blocks.
-    fn remember(&mut self, key: BlockKey) {
+    /// `bucket`'s share number, made when it has none.
+    fn part_for(&mut self, bucket: &str) -> u32 {
+        if let Some(p) = self.part_of.get(bucket) {
+            return *p;
+        }
+        let id = self.next_part;
+        self.next_part = self.next_part.wrapping_add(1);
+        let bucket: Arc<str> = Arc::from(bucket);
+        self.part_of.insert(bucket.clone(), id);
+        self.parts.insert(
+            id,
+            Part {
+                bucket,
+                bytes: 0,
+                order: BTreeMap::new(),
+            },
+        );
+        self.by_size.insert((0, id));
+        id
+    }
+
+    /// Changes a share's bytes by `delta`; a share left empty is dropped.
+    fn resize(&mut self, part: u32, delta: i64) {
+        let Some(p) = self.parts.get_mut(&part) else {
+            return;
+        };
+        self.by_size.remove(&(p.bytes, part));
+        p.bytes = p.bytes.saturating_add_signed(delta);
+        self.bytes = self.bytes.saturating_add_signed(delta);
+        if p.bytes == 0 && p.order.is_empty() {
+            let bucket = p.bucket.clone();
+            self.parts.remove(&part);
+            self.part_of.remove(&bucket);
+        } else {
+            self.by_size.insert((p.bytes, part));
+        }
+    }
+
+    /// A key evicted or turned away, with its count, kept for about as many blocks as the cache
+    /// holds.
+    fn remember(&mut self, key: BlockKey, freq: u32) {
         let seq = self.next_id;
         self.next_id += 1;
-        self.ghost_at.insert(key, seq);
-        self.ghost.push_back((key, seq));
-        let cap = (self.limit / BLOCK as u64).max(64) as usize;
-        while self.ghost_at.len() > cap {
-            let Some((k, s)) = self.ghost.pop_front() else {
+        self.ghost.insert(key, (freq, seq));
+        self.ghost_order.push_back((key, seq));
+        let cap = (self.limit / BLOCK as u64).max(1024) as usize;
+        while self.ghost.len() > cap {
+            let Some((k, s)) = self.ghost_order.pop_front() else {
                 break;
             };
-            if self.ghost_at.get(&k) == Some(&s) {
-                self.ghost_at.remove(&k);
+            if self.ghost.get(&k).is_some_and(|(_, at)| *at == s) {
+                self.ghost.remove(&k);
             }
         }
-        if self.ghost.len() > 2 * self.ghost_at.len() + STALE_SLACK {
-            let live = &self.ghost_at;
-            self.ghost.retain(|(k, s)| live.get(k) == Some(s));
+        self.compact_ghost();
+    }
+
+    fn compact_ghost(&mut self) {
+        if self.ghost_order.len() > 2 * self.ghost.len() + STALE_SLACK {
+            let live = &self.ghost;
+            self.ghost_order
+                .retain(|(k, s)| live.get(k).is_some_and(|(_, at)| at == s));
         }
     }
 
-    /// Removes one block and its bookkeeping. Its queue entry goes stale and is skipped (or
-    /// compacted away).
-    fn remove(&mut self, key: &BlockKey) -> bool {
-        let Some(slot) = self.map.remove(key) else {
-            return false;
-        };
-        let len = slot.data.len() as u64;
-        if slot.main {
-            self.main_bytes -= len;
-            self.main_live -= 1;
-        } else {
-            self.small_bytes -= len;
-            self.small_live -= 1;
+    /// Removes one block and its bookkeeping.
+    fn remove(&mut self, key: &BlockKey) -> Option<Slot> {
+        let slot = self.map.remove(key)?;
+        if let Some(p) = self.parts.get_mut(&slot.part) {
+            p.order.remove(&(slot.pri, slot.id));
         }
+        self.resize(slot.part, -(charge(slot.data.len()) as i64));
         let gone = match self.chunks.get_mut(&key.chunk) {
             Some(c) => {
                 c.blocks = c.blocks.saturating_sub(1);
@@ -671,21 +920,7 @@ impl Inner {
                 }
             }
         }
-        self.compact();
-        true
-    }
-
-    /// Drops the stale entries of a queue that has far more of them than live ones.
-    fn compact(&mut self) {
-        let map = &self.map;
-        if self.main.len() > 2 * self.main_live + STALE_SLACK {
-            self.main
-                .retain(|(k, id)| map.get(k).is_some_and(|s| s.id == *id && s.main));
-        }
-        if self.small.len() > 2 * self.small_live + STALE_SLACK {
-            self.small
-                .retain(|(k, id)| map.get(k).is_some_and(|s| s.id == *id && !s.main));
-        }
+        Some(slot)
     }
 
     /// Removes every block of a chunk; returns how many there were.
@@ -695,10 +930,13 @@ impl Inner {
         };
         let mut n = 0;
         for index in 0..end {
-            if self.remove(&BlockKey {
-                chunk: *chunk,
-                index,
-            }) {
+            if self
+                .remove(&BlockKey {
+                    chunk: *chunk,
+                    index,
+                })
+                .is_some()
+            {
                 n += 1;
             }
         }
