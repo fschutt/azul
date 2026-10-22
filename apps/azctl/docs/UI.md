@@ -159,6 +159,26 @@ A payment event never names a drive.
 The releases, the rollout's state per node, Roll out (canary first, then one node at a time),
 Halt, Resume and Roll back to the version typed.
 
+## Images
+
+![Images](screenshots/14j-images.png)
+
+The release images in Turso, signed on this computer: every image line and version with its
+state (uploaded, verified, active, retired), size, signing key and time, and on each row the
+button of its next step - Verify reads the image back like a node, Activate plans the activation
+with the paired phone's approval file and needs Confirm, Roll out opens Releases with the version
+filled in. Above the list, the image being prepared: Import a CI run or folder, Reproduce (this
+computer builds the tag again and compares every byte), read what changes against the active
+image, Sign (the sealed dev key's passphrase until the Developer ID, then Touch ID; the key never
+reaches AzCtl), Upload. Nothing activates on its own.
+
+![Images / Key & approvers](screenshots/14k-images-keys.png)
+
+Profiles lists the hardware profiles (slug, arch, CPU level, drivers, the servers that matched,
+draft or confirmed). Key & approvers shows what this computer holds about the release key - the
+current key's id and whether it is in the Keychain, the next key's id, which of the three shares
+exist - and the approver list with its sequence number.
+
 ## Alerts
 
 ![Alerts](screenshots/16f-alerts.png)
