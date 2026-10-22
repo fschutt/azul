@@ -325,3 +325,25 @@ What the app must know besides the format:
   then delete it.** Whoever holds the claim secret and the checkout id can open the signup (and
   with it the issue key) within the 30 days; the server cannot. The issue key lives on in the
   vault, encrypted with the drive key, until every month is issued.
+- **Renewing a drive** (AD-02): every paid checkout of a drive is its price lock - keep its
+  `checkout_id`, its issue key and the answer's `ladder_version` with the drive's period tokens
+  (the vault). Renew with `POST /v1/checkout {..., "renews": {"checkout_id", "issue_key"}}`: the
+  locked price, once per lock (409 `lock_used`, 403 `lock_key_wrong`, 409 `tier_ended`). A drive
+  without a lock buys `"grant": "period_tokens"` at today's price. Either sign-up holds no drive:
+  `{"renewal_of": <earlier checkout or null>, "grant": "period_tokens", "tier", "period_tokens"}` -
+  its months are the drive's the app made the checkout for. The renewal is the drive's lock after.
+- **A monthly plan** (`recurring`): its sign-up's `period_tokens.recurring` is true; each payment
+  adds a month to the checkout. Paid up, an issue answers 409 `not_due` with the schedule of the
+  next payment: keep the issue key until the plan ends (then `already_issued`). `POST
+  /v1/checkout/{id}/cancel {"issue_key"}` is the cancel button (section 312k BGB).
+- **Another tier** (decision 5): buy `"grant": "period_tokens"` of the new tier (`"upgrade": true`
+  for a bigger one: only then is its capacity asked) and redeem its token with `"change_tier":
+  true` (and `"stored_bytes"`, the drive's `x-azlin-used-bytes`). A bigger tier is taken at once:
+  the answer `{"period_until", "tier", "credited_days"}` - the remaining days' worth at the new
+  tier's price. A smaller one is refused 409 `change_not_due {"from"}` until a week before the
+  period ends and 409 `does_not_fit {"stored", "quota"}` while the data does not fit; the token is
+  not spent. A token of another tier without `change_tier` buys its month's worth in the drive's
+  tier.
+- **The expiry**: an unpaid drive keeps writing 14 days after `period_until`, is read-only for 90
+  days after that, and is then closed: its data is deleted 30 days later. AzDrive reminds 30, 7
+  and 1 days before each of these, unless a month is kept for the drive.
