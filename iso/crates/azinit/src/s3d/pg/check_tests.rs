@@ -58,6 +58,29 @@ async fn a_chunk_with_a_shard_missing_is_amber() {
     assert_eq!(checks[0].level(), Level::Amber);
 }
 
+/// The check lists a group's chunks from its homes: a chunk missing from the first home that
+/// answers is still listed by the others, and checked. It listed only the first, so a shard
+/// missing at position 0 hid its whole chunk from the check (chaos check-finds-every-fault: the
+/// missing shard was not reported).
+#[tokio::test]
+async fn a_chunk_missing_from_its_first_home_is_still_checked() {
+    let s = Stage0::new();
+    let c = chunk(4);
+    write(&s, &c, &[0]).await;
+    for deep in [false, true] {
+        let req = CheckRequest {
+            sample: None,
+            pg: Some(c.pg),
+            deep,
+        };
+        let checks = run(&s, req, None).await;
+        assert_eq!(checks.len(), 1, "deep {deep}: {checks:?}");
+        assert_eq!(checks[0].shards[0].state, ShardState::Missing);
+        assert_eq!(checks[0].present(), 5);
+        assert_eq!(checks[0].level(), Level::Amber);
+    }
+}
+
 #[tokio::test]
 async fn a_wrong_parity_shard_is_red_and_replaced_on_the_spot() {
     let s = Stage0::new();
