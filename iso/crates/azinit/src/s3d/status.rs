@@ -1612,6 +1612,54 @@ mod tests {
         assert_eq!(q.batch(1)[0].kind, "piece_lost", "the error stayed");
     }
 
+    /// A flood of one kind of warning must not hold back the first of another. Three disks
+    /// pulled under load: every failed read was a `request_error` of its own (each names its
+    /// request), 300 of them queued at 60 a minute, and the `offsite_repair` events that said
+    /// the copy gave the lost chunks back reached Turso five minutes late (chaos three-disks-die:
+    /// "silent failure: no node_events of kind offsite_repair"). Each kind gets its turn.
+    #[test]
+    fn a_flood_of_one_kind_of_warning_does_not_hold_back_another_kind() {
+        let mut q = EventQueue::default();
+        for i in 0..300 {
+            q.push(ev(
+                "request_error",
+                &format!("r{i} GetObject d-1: SlowDown"),
+            ));
+        }
+        q.push(ev(
+            "offsite_repair",
+            "chunk a came back from the off-site copy",
+        ));
+        q.push(ev(
+            "offsite_repair",
+            "chunk b came back from the off-site copy",
+        ));
+        q.push(err("piece_lost", "2 chunks have fewer than 4 shards"));
+        let b = q.batch(4);
+        let kinds: Vec<&str> = b.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "piece_lost",
+                "request_error",
+                "offsite_repair",
+                "request_error"
+            ],
+            "the error first, then the kinds in turn, each oldest first"
+        );
+        assert_eq!(b[1].message, "r0 GetObject d-1: SlowDown");
+        assert_eq!(b[2].message, "chunk a came back from the off-site copy");
+        q.sent(q.last_batch());
+        let next: Vec<String> = q.batch(2).into_iter().map(|e| e.message).collect();
+        assert_eq!(
+            next,
+            [
+                "r2 GetObject d-1: SlowDown",
+                "chunk b came back from the off-site copy"
+            ]
+        );
+    }
+
     #[test]
     fn only_a_moved_away_copy_is_purged_and_not_before_its_seven_days_unless_asked() {
         // The old copy must be purged through Raft. Deleting it through S3 would leave
