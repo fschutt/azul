@@ -255,6 +255,80 @@ fn admin_error(e: &AdminError) -> Response<Full<Bytes>> {
     reply(status, body, "application/json")
 }
 
+/// The largest image push: the kernel at its cap and its evidence.
+const IMAGE_PUSH_MAX: usize = super::upgrade::KERNEL_MAX + 8 * 1024 * 1024;
+/// How long a pushed image may take to arrive.
+const IMAGE_PUSH_SECS: u64 = 600;
+
+/// `POST /admin/image` (`azctl image push`, a fix during a control-plane outage): a JSON line
+/// `{"image_slug","version","manifest","sigs":[..],"approvals":[..],"approvers":[{"seq","doc","sigs"}]}`,
+/// then the kernel's bytes. The node runs the checks it runs on an image from the control database
+/// (1-7, the kernel against the manifest), behind the same gate, then drains and hands over.
+async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> {
+    let bad = |why: String| AdminError::BadRequest(why);
+    let at = body
+        .iter()
+        .position(|b| *b == b'\n')
+        .ok_or_else(|| bad("a JSON line, then the kernel".into()))?;
+    let (head, kernel) = body.split_at(at);
+    let kernel = kernel.get(1..).unwrap_or_default().to_vec();
+    let v: serde_json::Value = serde_json::from_slice(head).map_err(|e| bad(e.to_string()))?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let texts = |k: &str| -> Vec<String> {
+        v.get(k)
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+            .unwrap_or_default()
+    };
+    let lists: Vec<azlin_proto::approval::ListRow> = v
+        .get("approvers")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|l| azlin_proto::approval::ListRow {
+                    seq: l.get("seq").and_then(|s| s.as_u64()).unwrap_or(0),
+                    doc: l.get("doc").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                    sigs: l.get("sigs").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let version = text("version");
+    super::upgrade::gate(&node)
+        .await
+        .map_err(|e| bad(format!("the upgrade gate is closed: {e}")))?;
+    node.preparing.store(true, Ordering::Relaxed);
+    let staged = super::upgrade::stage(
+        &node,
+        &version,
+        &text("image_slug"),
+        text("manifest").as_bytes(),
+        &texts("sigs"),
+        &texts("approvals"),
+        &lists,
+        Some(kernel),
+    )
+    .await;
+    let plan = match staged {
+        Ok(p) => p,
+        Err(e) => {
+            node.preparing.store(false, Ordering::Relaxed);
+            return Err(bad(e));
+        }
+    };
+    super::status::status_event("upgrade", format!("{version} pushed to the admin port: verified, draining and handing over"));
+    tokio::spawn(async move {
+        super::upgrade::drain(&node).await;
+        let r = super::upgrade::apply(&node, plan).await;
+        node.preparing.store(false, Ordering::Relaxed);
+        if let Err(e) = r {
+            node.draining.store(false, Ordering::Relaxed);
+            crate::event!(log::Level::Error, "upgrade", "the pushed image did not hand over: {e}");
+        }
+    });
+    Ok(version)
+}
+
 /// `POST /admin/allow-downgrade {"version": "v1", "permission": "azlin-downgrade-v1 ..."}`
 /// (`azctl rollback --permission`): the node may go to this one
 /// version below its release floor. The permission is kept on its first data disk until the node
@@ -424,6 +498,34 @@ async fn handle(node: Arc<Node>, req: Request<Incoming>) -> Response<Full<Bytes>
             "admin token required\n".into(),
             "text/plain",
         );
+    }
+    if method == hyper::Method::POST && path == "/admin/image" {
+        // an image is pushed whole (`azctl image push`): its own, larger limits
+        let limit = Duration::from_secs(IMAGE_PUSH_SECS);
+        let body = match tokio::time::timeout(
+            limit,
+            super::cluster::collect_capped(req.into_body(), IMAGE_PUSH_MAX),
+        )
+        .await
+        {
+            Ok(Ok(b)) => b,
+            Ok(Err(e)) => {
+                let why = format!("{e}: a pushed image is at most {IMAGE_PUSH_MAX} bytes\n");
+                return reply(StatusCode::PAYLOAD_TOO_LARGE, why, "text/plain");
+            }
+            Err(_) => {
+                let why = format!("the image did not arrive within {} s\n", limit.as_secs());
+                return reply(StatusCode::REQUEST_TIMEOUT, why, "text/plain");
+            }
+        };
+        return match image_push(node.clone(), &body).await {
+            Ok(version) => reply(
+                StatusCode::OK,
+                json!({ "staged": version }).to_string(),
+                "application/json",
+            ),
+            Err(e) => admin_error(&e),
+        };
     }
     let limit = Duration::from_secs(ADMIN_BODY_SECS);
     let body = match admin_body(req.into_body(), limit).await {

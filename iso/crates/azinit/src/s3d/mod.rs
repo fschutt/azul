@@ -2123,7 +2123,7 @@ mod tests {
             ipv4: None,
             ipv6: None,
             site: None,
-            target: None,
+            profile: None,
             datacenter: None,
         }
     }

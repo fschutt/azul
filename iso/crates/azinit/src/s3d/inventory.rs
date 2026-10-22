@@ -275,7 +275,7 @@ pub fn blank_disks() -> Vec<String> {
 /// What the node finds now, and the serials by tag.
 pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     let seed = &node.cfg.seed;
-    let process_mode = super::upgrade::image_target().is_none();
+    let process_mode = !super::upgrade::under_init();
     let mut disks = Vec::new();
     let mut serials = BTreeMap::new();
     let mut data_devs: Vec<String> = Vec::new();

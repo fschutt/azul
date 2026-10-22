@@ -1,13 +1,14 @@
 //! The node's side of an upgrade. `azctl rollout start` sets `nodes.desired_release`, and this loop
 //! sees it on the next control poll. When the gate is open ([`gate`]: with placed storage every
 //! placement group whole under the current map and every other server ready; on the block store
-//! every peer healthy and no missing pieces in the block; rollouts not halted), it fetches the release's `SHA256SUMS` and signature, checks
-//! them against the compiled-in keys (plus `dev.release_pubkeys` in a dev build), downloads this
-//! target's kernel, checks its SHA-256, drains, and hands over:
+//! every peer healthy and no missing pieces in the block; rollouts not halted), it reads the active
+//! image of this node's hardware profile at that version from the control database, checks its
+//! signed manifest and its phone approval against the compiled-in keys (plus `dev.release_pubkeys`
+//! in a dev build), reads the kernel chunk by chunk against the manifest, drains, and hands over:
 //!
 //! - Under `init` (the image): the kernel and its evidence go to `/run/azlin/next/`, and `ready`
-//!   is the signal. init writes the other slot, loads the kernel with `kexec_file_load` and kexecs
-//!   into it.
+//!   is the signal. init checks everything again, writes the other slot, loads the kernel with
+//!   `kexec_file_load` and kexecs into it.
 //! - As a plain process (`dev up`): the node re-executes itself with `AZLIN_RELEASE_OVERRIDE` set,
 //!   so the rolling-upgrade scenario can be tested without a kernel.
 //!
@@ -26,13 +27,11 @@
 )]
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::release;
-use sha2::Digest;
 
 use super::Node;
 use crate::util::now;
@@ -98,11 +97,6 @@ pub fn kexec_cmdline(current: &str, next_slot: &str) -> String {
     out.join(" ")
 }
 
-/// The image target (`azlin.target=` on the kernel command line); `None` as a plain process.
-pub fn image_target() -> Option<String> {
-    cmdline_value("azlin.target")
-}
-
 /// Whether s3d runs under the image's init (PID 1) rather than as a plain process: a Linux parent
 /// of pid 1 that made init's request directory. A plain process re-parented to pid 1 (launchd on
 /// macOS, once the `azctl` that started it exited) is not under init.
@@ -126,7 +120,7 @@ pub(crate) fn under_init() -> bool {
 /// and not draining (a newcomer is not ready until its first slot audit ended), the block has no
 /// missing piece that could still be rebuilt (a lost chunk does not hold up a rollout), and this
 /// node's own repair is done.
-async fn gate(node: &Node) -> Result<(), String> {
+pub(crate) async fn gate(node: &Node) -> Result<(), String> {
     if node.raft.leader().await.is_none() {
         return Err("no raft leader".into());
     }
@@ -229,12 +223,9 @@ pub fn placed_gate(h: &azlin_proto::pghealth::PgHealth, map_epoch: u64) -> Resul
     Ok(())
 }
 
-/// `SHA256SUMS` and the kernel are read up to these sizes, because their URLs come from Turso.
-pub const SUMS_MAX: usize = 1024 * 1024;
-/// The largest kernel a node downloads and init stages: one limit for both halves. The download
-/// lands in `/run`, which is RAM, so a release row naming anything larger is refused on its
-/// `Content-Length` before the body is read. A built kernel with its initramfs is about 18 MiB.
-pub const KERNEL_MAX: usize = 64 * 1024 * 1024;
+/// The largest kernel a node fetches and init stages: one limit for both halves, the manifest's
+/// check 6. The kernel lands in `/run`, which is RAM.
+pub const KERNEL_MAX: usize = azlin_proto::image::KERNEL_CAP as usize;
 
 /// What a node tells its peers in `ping.ready`: ready, and not preparing an upgrade. So two nodes
 /// never pass the gate and drain at the same time.
@@ -247,248 +238,181 @@ pub fn jitter(random: [u8; 8]) -> Duration {
     Duration::from_millis(u64::from_le_bytes(random) % 5001)
 }
 
-/// One place a release file is fetched from: a URL, and the address its host is pinned to (the
-/// TLS name stays the URL's host).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Source {
-    /// The URL to fetch.
-    pub url: String,
-    /// The host and the address it is dialled at, or None to resolve the host through DNS.
-    pub pin: Option<(String, SocketAddr)>,
-}
+/// The files s3d leaves in [`NEXT_DIR`] for init, which checks them all again.
+pub const MANIFEST_FILE: &str = "manifest.json";
+pub const MANIFEST_SIG_FILE: &str = "manifest.sig";
+/// The image's phone approvals, one after the other (each ends with its `sig=` line).
+pub const APPROVALS_FILE: &str = "approvals";
+/// The approver lists of the control database, as JSON `[{"seq","doc","sigs"}]`.
+pub const APPROVERS_FILE: &str = "approvers.json";
 
-/// Where a release file at `url` is fetched from, in order: the URL (through the node's resolver,
-/// stale answers included); when its host is this block's (`block_host`), each of the block's
-/// nodes by IP with the URL's host as the TLS name; then the release mirror (node config
-/// `release_mirror`, the same paths). Every file is checked against the signed `SHA256SUMS`, so a
-/// source cannot change what is installed.
-pub fn release_sources(
-    url: &str,
-    block_host: Option<&str>,
-    node_ips: &[IpAddr],
-    mirror: Option<&str>,
-) -> Vec<Source> {
-    let mut out = vec![Source {
-        url: url.to_string(),
-        pin: None,
-    }];
-    let host = crate::util::http::host_of(url);
-    if let (Some(host), Some(block_host)) = (host, block_host) {
-        if host.parse::<IpAddr>().is_err() && host.eq_ignore_ascii_case(block_host) {
-            for ip in node_ips {
-                out.push(Source {
-                    url: url.to_string(),
-                    pin: Some((host.clone(), SocketAddr::new(*ip, 0))),
-                });
-            }
-        }
-    }
-    if let Some(m) = mirror.and_then(|m| crate::util::http::rebase(url, m)) {
-        if m != url {
-            out.push(Source { url: m, pin: None });
-        }
+/// The PCI functions of this machine from sysfs (`<root>/bus/pci/devices/*/class` and the name
+/// of each `driver` link): what check 5 holds an image's drivers to. Empty when sysfs has none.
+pub fn pci_functions(sys: &std::path::Path) -> Vec<azlin_proto::profile::PciFunction> {
+    let Ok(dir) = std::fs::read_dir(sys.join("bus/pci/devices")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in dir.flatten() {
+        let p = e.path();
+        let class = std::fs::read_to_string(p.join("class"))
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let driver = std::fs::read_link(p.join("driver"))
+            .ok()
+            .and_then(|l| l.file_name().map(|n| n.to_string_lossy().to_string()));
+        out.push(azlin_proto::profile::PciFunction { class, driver });
     }
     out
 }
 
-/// Where a release file can come from: the control database's `release_blobs`, or an HTTP
-/// [`Source`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Origin {
-    /// The control database (`azlin_proto::release::read_blob`).
-    Control,
-    /// A URL, perhaps pinned to an address.
-    Http(Source),
+/// This machine's CPU level from `/proc/cpuinfo`, for check 4.
+pub fn cpu_level(arch: azlin_proto::profile::Arch) -> Option<azlin_proto::profile::CpuLevel> {
+    let text = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    azlin_proto::profile::cpu_level_from_cpuinfo(arch, &text)
 }
 
-/// The origins of a release file, in the order they are tried: the control database first, then
-/// [`release_sources`]. The control database is where the release is published to; the others
-/// stay so that a control-plane outage does not also stop a fix from rolling out.
-pub fn release_origins(
-    url: &str,
-    block_host: Option<&str>,
-    node_ips: &[IpAddr],
-    mirror: Option<&str>,
-) -> Vec<Origin> {
-    std::iter::once(Origin::Control)
-        .chain(
-            release_sources(url, block_host, node_ips, mirror)
-                .into_iter()
-                .map(Origin::Http),
-        )
-        .collect()
-}
-
-/// The bytes of the first of `origins` that `get` serves, or every error in order.
-pub async fn first_that_serves<F, Fut>(origins: Vec<Origin>, mut get: F) -> Result<(Vec<u8>, Origin), String>
-where
-    F: FnMut(Origin) -> Fut,
-    Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
-{
-    let mut errors = Vec::new();
-    for o in origins {
-        match get(o.clone()).await {
-            Ok(bytes) => return Ok((bytes, o)),
-            Err(e) => errors.push(e),
-        }
-    }
-    Err(errors.join("; "))
-}
-
-/// A release file from the first of [`release_sources`] that serves it.
-/// Release `version`'s file for `target` (`SHA256SUMS` under [`release::SUMS_TARGET`]), at most
-/// `cap` bytes, from the first of [`release_origins`] that serves it.
-async fn fetch(
-    node: &Node,
-    version: &str,
-    target: &str,
-    url: &str,
-    cap: usize,
-) -> Result<Vec<u8>, String> {
-    let (block_host, ips, mirror) = {
-        let st = node.control.get();
-        let ips: Vec<IpAddr> = st
-            .snap
-            .nodes
-            .iter()
-            .filter_map(|n| n.ipv4.as_deref()?.parse::<IpAddr>().ok())
-            .collect();
-        (
-            st.block()
-                .and_then(|b| crate::util::http::host_of(&b.endpoint)),
-            ips,
-            st.config("release_mirror").map(String::from),
-        )
-    };
-    let origins = release_origins(url, block_host.as_deref(), &ips, mirror.as_deref());
-    let first = origins.first().cloned();
-    let (bytes, from) = first_that_serves(origins, |o| async move {
-        match o {
-            Origin::Control => node
-                .control
-                .release_blob(version, target, cap)
-                .await
-                .map_err(|e| format!("the control database: {e}")),
-            Origin::Http(src) => {
-                let http = match &src.pin {
-                    None => node.http.clone(),
-                    Some(pin) => crate::util::http::build_client_pinned(
-                        Duration::from_secs(60),
-                        Some(&node.dns),
-                        std::slice::from_ref(pin),
-                    ),
-                };
-                get_capped(&http, &src.url, cap).await
-            }
-        }
-    })
-    .await?;
-    if Some(&from) != first.as_ref() {
-        let from = match &from {
-            Origin::Control => "the control database".to_string(),
-            Origin::Http(Source {
-                pin: Some((host, addr)),
-                ..
-            }) => format!("{host} at {}", addr.ip()),
-            Origin::Http(src) => src.url.clone(),
-        };
-        log::warn!(target: "azlin::upgrade", "{version}/{target}: fetched from {from}, the control database did not serve it");
-    }
-    Ok(bytes)
-}
-
-/// GET `url`, at most `cap` bytes ([`SUMS_MAX`], [`KERNEL_MAX`]).
-async fn get_capped(http: &reqwest::Client, url: &str, cap: usize) -> Result<Vec<u8>, String> {
-    let r = http
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("{url}: {e}"))?;
-    if !r.status().is_success() {
-        return Err(format!("{url}: {}", r.status()));
-    }
-    crate::util::http::read_capped(r, cap)
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("{url}: {e}"))
-}
-
-/// Fetches and verifies the release; downloads this target's kernel when running from the image.
+/// The image for `version` from the control database alone: the active image of this node's
+/// profile and arch at that version, its manifest checked (checks 1-6: signature and channel,
+/// arch, floors, CPU, drivers, size), the phone's approval checked for a release image (check 7),
+/// and, under init, the kernel read chunk by chunk against the manifest and handed over in
+/// [`NEXT_DIR`] with its evidence. No other source exists: a control plane that does not serve it
+/// is an error, and `azctl image push` brings a fix through the admin port instead.
 pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
+    let profile = node
+        .control
+        .get()
+        .my_node
+        .as_ref()
+        .and_then(|n| n.profile.clone())
+        .ok_or("this node's row names no hardware profile (`azctl node set-site --profile`)")?;
+    let arch = azlin_proto::profile::Arch::of_this_build().ok_or("this build's arch has no images")?;
     let rows = node
         .control
-        .release_rows(version)
+        .active_images(&profile, arch.as_str())
         .await
-        .map_err(|e| format!("release rows: {e}"))?;
-    let first = rows
-        .first()
-        .ok_or_else(|| format!("no release rows for {version}"))?;
-    let base = first
-        .url
-        .rsplit_once('/')
-        .map(|(b, _)| b.to_string())
-        .ok_or_else(|| format!("bad release url {}", first.url))?;
-    let sums = fetch(
-        node,
-        version,
-        release::SUMS_TARGET,
-        &format!("{base}/SHA256SUMS"),
-        SUMS_MAX,
-    )
-    .await?;
-    // The signature names the version, so an older release's files cannot pass as `version`.
-    release::verify_release(&trusted_pubkeys(node), version, &sums, &first.sig)
-        .map_err(|e| format!("SHA256SUMS signature for {version}: {e}"))?;
-    let entries = release::parse_sums(&String::from_utf8_lossy(&sums));
-    let Some(target) = image_target() else {
+        .map_err(|e| format!("images: {e}"))?;
+    let row = azlin_proto::image::pick_image(&rows, |r| r.version.as_str(), version, &profile)?;
+    let (sigs, approvals) = node
+        .control
+        .image_evidence(row.id)
+        .await
+        .map_err(|e| format!("the image's evidence: {e}"))?;
+    let lists = node
+        .control
+        .approver_lists()
+        .await
+        .map_err(|e| format!("approver lists: {e}"))?;
+    stage(node, version, &row.image_slug, row.manifest.as_bytes(), &sigs, &approvals, &lists, None).await
+}
+
+/// An image to install, from the control database ([`prepare`]) or pushed to the admin port
+/// (`azctl image push`, `POST /admin/image`): the same checks 1-7 either way, then, under init,
+/// the kernel (`kernel`, or read from the control database chunk by chunk) is checked against
+/// the manifest and handed over in [`NEXT_DIR`] with its evidence.
+#[allow(clippy::too_many_arguments)]
+pub async fn stage(
+    node: &Node,
+    version: &str,
+    image_slug: &str,
+    manifest: &[u8],
+    sigs: &[String],
+    approvals: &[String],
+    lists: &[azlin_proto::approval::ListRow],
+    kernel: Option<Vec<u8>>,
+) -> Result<Plan, String> {
+    let arch = azlin_proto::profile::Arch::of_this_build().ok_or("this build's arch has no images")?;
+    let staging = under_init();
+    let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let held = match (&floor.unreadable, &floor.highest) {
+        (Some(why), _) => release::HandoverFloor::Unreadable(why.clone()),
+        (None, Some(h)) => release::HandoverFloor::At(h.clone()),
+        (None, None) => release::HandoverFloor::Open,
+    };
+    let pci = staging.then(|| pci_functions(std::path::Path::new("/sys")));
+    let view = azlin_proto::image::NodeView {
+        arch: Some(arch),
+        cpu: staging.then(|| cpu_level(arch)).flatten(),
+        pci: pci.as_deref(),
+        running: &node.release,
+        floor: &held,
+        signed_floor: None,
+        permission: floor.permission_for(version),
+        release_build: !super::dev_build(),
+    };
+    let keys = trusted_pubkeys(node);
+    let mut why = Vec::new();
+    let mut accepted = None;
+    for sig in sigs {
+        match azlin_proto::image::check_manifest(manifest, sig, &keys, &view) {
+            Ok(c) => {
+                accepted = Some((c, sig.clone()));
+                break;
+            }
+            Err(e) => why.push(e),
+        }
+    }
+    let (checked, sig) = accepted.ok_or_else(|| {
+        if why.is_empty() {
+            format!("{image_slug} {version} has no signature")
+        } else {
+            why.join("; ")
+        }
+    })?;
+    if checked.manifest.version != version || checked.manifest.image_slug != image_slug {
+        return Err(format!(
+            "the image is named {image_slug} {version}, its signed manifest {} {}",
+            checked.manifest.image_slug, checked.manifest.version
+        ));
+    }
+    if checked.manifest.channel == azlin_proto::image::Channel::Release || view.release_build {
+        let set = azlin_proto::approval::walk_chain(None, lists, &keys, checked.manifest.approvers_min)
+            .map_err(|e| format!("check 7: {e}"))?;
+        azlin_proto::approval::check_activation(approvals, manifest, &checked.manifest, &checked.key_id, &set, now())?;
+    }
+    if !staging {
         return Ok(Plan {
             version: version.to_string(),
         });
+    }
+    let kernel_entry = checked
+        .manifest
+        .artifact("kernel")
+        .ok_or("the manifest lists no kernel")?;
+    let kernel = match kernel {
+        Some(k) => k,
+        None => {
+            node.control
+                .image_artifact(image_slug, version, kernel_entry)
+                .await?
+        }
     };
-    let row = rows
-        .iter()
-        .find(|r| r.target == target)
-        .ok_or_else(|| format!("release {version} has no {target} kernel"))?;
-    let file = row
-        .url
-        .rsplit_once('/')
-        .map(|(_, f)| f.to_string())
-        .unwrap_or_default();
-    let listed = entries
-        .iter()
-        .find(|e| e.file == file)
-        .ok_or_else(|| format!("{file} is not in SHA256SUMS"))?;
-    if listed.sha256 != row.sha256 {
-        return Err(format!("{file}: the release row and SHA256SUMS disagree"));
-    }
-    let bytes = fetch(node, version, &row.target, &row.url, KERNEL_MAX).await?;
-    let got = azlin_proto::hex(&sha2::Sha256::digest(&bytes));
-    if got != row.sha256 {
-        return Err(format!("{file}: SHA-256 {got} != {}", row.sha256));
-    }
+    azlin_proto::image::check_kernel(&checked.manifest, &kernel)?;
     std::fs::create_dir_all(NEXT_DIR).map_err(|e| format!("{NEXT_DIR}: {e}"))?;
     let tmp = PathBuf::from(NEXT_DIR).join("kernel.tmp");
-    let kernel = PathBuf::from(NEXT_DIR).join("kernel");
-    std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &kernel).map_err(|e| e.to_string())?;
-    // init checks the hand-over again before it kexecs: the signed list, its signature, which
-    // file of it the kernel is, and (for an allowed downgrade) the release key's permission.
+    std::fs::write(&tmp, &kernel).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, PathBuf::from(NEXT_DIR).join("kernel")).map_err(|e| e.to_string())?;
+    let lists_json = serde_json::to_vec(
+        &lists
+            .iter()
+            .map(|l| serde_json::json!({"seq": l.seq, "doc": l.doc, "sigs": l.sigs}))
+            .collect::<Vec<_>>(),
+    )
+    .map_err(|e| e.to_string())?;
+    // init checks the hand-over again before it kexecs: the manifest and its signature, the
+    // approvals and the approver lists, the kernel, and (for an allowed downgrade) the permission.
     for (name, bytes) in [
-        ("SHA256SUMS", sums.as_slice()),
-        ("SHA256SUMS.sig", first.sig.as_bytes()),
-        ("file", file.as_bytes()),
+        (MANIFEST_FILE, manifest),
+        (MANIFEST_SIG_FILE, sig.as_bytes()),
+        (APPROVALS_FILE, approvals.concat().as_bytes()),
+        (APPROVERS_FILE, lists_json.as_slice()),
     ] {
         std::fs::write(PathBuf::from(NEXT_DIR).join(name), bytes)
             .map_err(|e| format!("{NEXT_DIR}/{name}: {e}"))?;
     }
-    let permission = node
-        .floor
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .permission_for(version)
-        .map(String::from);
     let downgrade = PathBuf::from(NEXT_DIR).join(DOWNGRADE_FILE);
-    match permission {
+    match floor.permission_for(version) {
         Some(p) => std::fs::write(&downgrade, p)
             .map_err(|e| format!("{}: {e}", downgrade.display()))?,
         None => match std::fs::remove_file(&downgrade) {
@@ -502,7 +426,7 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
     })
 }
 
-async fn drain(node: &Node) {
+pub(crate) async fn drain(node: &Node) {
     node.draining
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let secs = node
@@ -517,7 +441,7 @@ async fn drain(node: &Node) {
 }
 
 /// Under init: leave `ready` and wait to be stopped. As a process: become the new release in place.
-async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
+pub(crate) async fn apply(node: &Node, plan: Plan) -> Result<(), String> {
     let _ = node;
     if under_init() {
         let ready = PathBuf::from(NEXT_DIR).join("ready");
@@ -721,69 +645,7 @@ mod tests {
         for seed in [0u8, 1, 200, 255] {
             assert!(jitter([seed; 8]) <= Duration::from_secs(5));
         }
-        const {
-            assert!(
-                SUMS_MAX <= 1024 * 1024 && KERNEL_MAX <= 64 * 1024 * 1024,
-                "RC21"
-            )
-        };
-    }
-
-    /// A local HTTP server answering one GET with a `Content-Length` of `announced` and `sent`
-    /// zero bytes of body, then holding the connection open: a client that waits for the rest
-    /// of an over-cap body hangs instead of failing.
-    async fn serve_once(announced: usize, sent: usize) -> String {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut s, _) = listener.accept().await.unwrap();
-            let mut req = Vec::new();
-            let mut buf = [0u8; 1024];
-            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = s.read(&mut buf).await.unwrap();
-                if n == 0 {
-                    return;
-                }
-                req.extend_from_slice(&buf[..n]);
-            }
-            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {announced}\r\n\r\n");
-            if s.write_all(head.as_bytes()).await.is_err() {
-                return;
-            }
-            let chunk = vec![0u8; 1 << 20];
-            let mut left = sent;
-            while left > 0 {
-                let n = left.min(chunk.len());
-                if s.write_all(&chunk[..n]).await.is_err() {
-                    return;
-                }
-                left -= n;
-            }
-            tokio::time::sleep(Duration::from_secs(60)).await;
-        });
-        format!("http://{addr}/azlin-releases/v9/azlin-v9-cloud-x86.kernel")
-    }
-
-    /// `/run` is RAM: a release file announced over init's own limit is refused on its header,
-    /// before a byte of it is held, and one of exactly the limit still comes through.
-    #[tokio::test]
-    async fn a_release_file_announced_over_64_mib_is_refused_before_its_body() {
-        assert_eq!(KERNEL_MAX, 64 * 1024 * 1024, "one cap, init's");
-        let http = crate::util::http::build_client(Duration::from_secs(30));
-        let url = serve_once(64 * 1024 * 1024 + 1, 0).await;
-        let refused = tokio::time::timeout(
-            Duration::from_secs(10),
-            get_capped(&http, &url, KERNEL_MAX),
-        )
-        .await
-        .expect("refused on the announced length, not after waiting for the body");
-        let why = refused.expect_err("over the cap");
-        assert!(why.contains("over"), "{why}");
-
-        let url = serve_once(64 * 1024 * 1024, 64 * 1024 * 1024).await;
-        let bytes = get_capped(&http, &url, KERNEL_MAX).await.expect("at the cap");
-        assert_eq!(bytes.len(), 64 * 1024 * 1024);
+        const { assert!(KERNEL_MAX <= 64 * 1024 * 1024, "RC21") };
     }
 
     /// x86 puts the kernel's built-in command line before the one it is handed, so each kexec
@@ -792,7 +654,7 @@ mod tests {
     /// tail, where `azlin.slot` sits).
     #[test]
     fn a_kexec_command_line_holds_each_key_once() {
-        let builtin = "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86";
+        let builtin = "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.soak=600";
         // what the kernel shows in /proc/cmdline: its built-in line, then the one it was handed
         let mut proc_cmdline = format!("{builtin} console=tty0 azlin.slot=a");
         let mut lengths = Vec::new();
@@ -804,7 +666,7 @@ mod tests {
             proc_cmdline = format!("{builtin} {handed}");
         }
         let tokens: Vec<&str> = handed.split_whitespace().collect();
-        for key in ["azlin.slot=", "azlin.target="] {
+        for key in ["azlin.slot=", "azlin.soak="] {
             let n = tokens.iter().filter(|t| t.starts_with(key)).count();
             assert_eq!(n, 1, "{key}: {handed}");
         }
@@ -821,97 +683,26 @@ mod tests {
             .find_map(|kv| kv.strip_prefix(&format!("{key}=")).map(String::from))
     }
 
-    fn ip(s: &str) -> IpAddr {
-        s.parse().unwrap()
-    }
-
-    const URL: &str = "https://b1.s3.example/azlin-releases/v2/SHA256SUMS";
-
+    /// The node reads what its own sysfs says about its disk and NIC controllers: the class and the
+    /// driver each is bound to, which check 5 holds an image's drivers to.
     #[test]
-    fn a_release_file_comes_from_its_url_then_the_block_s_nodes_by_ip_then_the_mirror() {
-        let s = release_sources(
-            URL,
-            Some("b1.s3.example"),
-            &[ip("203.0.113.10"), ip("203.0.113.11")],
-            Some("https://mirror.example"),
-        );
-        assert_eq!(
-            s,
-            vec![
-                Source {
-                    url: URL.into(),
-                    pin: None
-                },
-                Source {
-                    url: URL.into(),
-                    pin: Some(("b1.s3.example".into(), "203.0.113.10:0".parse().unwrap()))
-                },
-                Source {
-                    url: URL.into(),
-                    pin: Some(("b1.s3.example".into(), "203.0.113.11:0".parse().unwrap()))
-                },
-                Source {
-                    url: "https://mirror.example/azlin-releases/v2/SHA256SUMS".into(),
-                    pin: None
-                },
-            ]
-        );
-    }
-
-    /// The control database is asked first; when it cannot answer (down, or no rows for the
-    /// version) the URL, the block's nodes and the mirror still serve, so a control-plane outage
-    /// is not also an outage of fixes.
-    #[tokio::test]
-    async fn a_release_file_comes_from_the_control_database_first_and_falls_back_to_the_peers() {
-        let origins = release_origins(
-            URL,
-            Some("b1.s3.example"),
-            &[ip("203.0.113.10")],
-            None,
-        );
-        assert_eq!(origins.first(), Some(&Origin::Control), "{origins:?}");
-        assert_eq!(origins.len(), 3, "the control database, the URL, one node: {origins:?}");
-        // the control plane serves
-        let (bytes, from) = first_that_serves(origins.clone(), |o| async move {
-            match o {
-                Origin::Control => Ok(b"from turso".to_vec()),
-                Origin::Http(_) => Err("not asked".to_string()),
+    fn the_pci_functions_come_from_sysfs_with_their_drivers() {
+        let sys = tempfile::tempdir().unwrap();
+        let devs = sys.path().join("bus/pci/devices");
+        let drivers = sys.path().join("bus/pci/drivers");
+        for (addr, class, driver) in [("0000:18:00.0", "0x010700\n", Some("mpt3sas")), ("0000:02:00.0", "0x020000\n", None)] {
+            std::fs::create_dir_all(devs.join(addr)).unwrap();
+            std::fs::write(devs.join(addr).join("class"), class).unwrap();
+            if let Some(d) = driver {
+                std::fs::create_dir_all(drivers.join(d)).unwrap();
+                std::os::unix::fs::symlink(drivers.join(d), devs.join(addr).join("driver")).unwrap();
             }
-        })
-        .await
-        .unwrap();
-        assert_eq!((bytes.as_slice(), from), (&b"from turso"[..], Origin::Control));
-        // it does not: the URL is down too, the block's node serves
-        let (bytes, from) = first_that_serves(origins, |o| async move {
-            match o {
-                Origin::Control => Err("control plane unreachable".to_string()),
-                Origin::Http(Source { pin: None, .. }) => Err("503".to_string()),
-                Origin::Http(Source { pin: Some(_), .. }) => Ok(b"from a peer".to_vec()),
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(bytes, b"from a peer");
-        assert!(matches!(from, Origin::Http(Source { pin: Some(_), .. })));
-    }
-
-    #[test]
-    fn another_block_s_release_url_gets_no_ip_fallback_and_no_mirror_none() {
-        let s = release_sources(URL, Some("b2.s3.example"), &[ip("203.0.113.20")], None);
-        assert_eq!(
-            s,
-            vec![Source {
-                url: URL.into(),
-                pin: None
-            }],
-            "this block's nodes do not serve another block's bucket"
-        );
-    }
-
-    #[test]
-    fn a_release_url_by_address_is_not_pinned_again() {
-        let url = "http://127.0.0.1:9001/azlin-releases/v2/SHA256SUMS";
-        let s = release_sources(url, Some("127.0.0.1"), &[ip("127.0.0.1")], None);
-        assert_eq!(s.len(), 1, "{s:?}");
+        }
+        let mut f = pci_functions(sys.path());
+        f.sort_by(|a, b| a.class.cmp(&b.class));
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].class.as_str(), f[0].driver.as_deref()), ("0x010700", Some("mpt3sas")));
+        assert_eq!(f[1].driver, None);
+        assert!(pci_functions(&sys.path().join("nothing")).is_empty());
     }
 }

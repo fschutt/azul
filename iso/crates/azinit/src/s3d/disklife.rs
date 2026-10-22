@@ -601,7 +601,7 @@ impl DiskLife {
 /// Whether this node runs outside the image (its "disks" are directories). The same test as the
 /// hardware report's, so both name the disks alike.
 fn process_mode() -> bool {
-    super::upgrade::image_target().is_none()
+    !super::upgrade::under_init()
 }
 
 /// The bay of the disk `dev`, from sysfs.

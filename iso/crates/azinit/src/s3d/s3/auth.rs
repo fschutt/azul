@@ -27,8 +27,7 @@ pub struct Auth {
 /// Who is calling, as the operations see it.
 #[derive(Debug, Clone)]
 pub struct Caller {
-    /// The checked temporary credential, with its prefix. None for a long-lived key, and for an
-    /// anonymous read of the releases bucket.
+    /// The checked temporary credential, with its prefix. None for a long-lived key.
     pub principal: Option<Principal>,
     /// The bucket the credential is for: from the temporary credential, or from the long-lived
     /// key's row.
@@ -242,9 +241,6 @@ pub fn hooks_allowed(dev_build: bool, env_set: bool) -> bool {
     dev_build && env_set
 }
 
-/// The bucket release artifacts are published to; anonymous reads are allowed on it.
-pub const RELEASES_BUCKET: &str = "azlin-releases";
-
 /// Whether an operation writes: what a read-only credential, a banned or unpaid drive, a moved bucket,
 /// a stale control cache and a draining node refuse.
 pub fn is_write(op: &str) -> bool {
@@ -290,26 +286,7 @@ impl S3Access for Auth {
         let rid = node.next_request_id();
         let alt = node.alt_endpoints();
         let Some(creds) = cx.credentials() else {
-            // The releases bucket is public for reads: nodes fetch kernels and SHA256SUMS from it
-            // without credentials. The signature is what makes a release trustworthy.
-            let public_read = matches!(
-                cx.s3_op().name(),
-                "GetObject" | "HeadObject" | "ListObjectsV2" | "ListObjects"
-            ) && match cx.s3_path() {
-                S3Path::Bucket { bucket } | S3Path::Object { bucket, .. } => {
-                    bucket.to_string() == RELEASES_BUCKET
-                }
-                S3Path::Root => false,
-            };
-            if public_read {
-                cx.extensions_mut().insert(Caller {
-                    principal: None,
-                    bucket: RELEASES_BUCKET.to_string(),
-                    perms: Perms::Ro,
-                });
-                cx.extensions_mut().insert(RequestId(rid));
-                return Ok(());
-            }
+            // No bucket is public: release images live in the control database, never in a bucket.
             return Err(errors::plain(
                 S3ErrorCode::AccessDenied,
                 "anonymous access is not allowed",

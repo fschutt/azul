@@ -594,7 +594,7 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
     if mine.is_empty() {
         return Ok(false);
     }
-    let process_mode = super::upgrade::image_target().is_none();
+    let process_mode = !super::upgrade::under_init();
     let local: Vec<(String, PathBuf)> = node
         .store
         .disks()

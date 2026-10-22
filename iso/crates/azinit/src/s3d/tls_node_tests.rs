@@ -20,7 +20,7 @@ fn me(name: &str, block_id: i64) -> NodeRow {
         ipv4: None,
         ipv6: None,
         site: None,
-        target: None,
+        profile: None,
         datacenter: None,
     }
 }

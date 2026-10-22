@@ -250,17 +250,17 @@ fn signer_of(trust: &Trust, row: &AccessKeyFields<'_>, sig: Option<&str>) -> Opt
     trust.trusted.iter().find(signed).map(|p| p.gen)
 }
 
-/// One `releases` row: where one target's kernel of a version is.
+/// One active image for this node's profile and arch (`images` joined with `image_profiles`).
+/// Nothing in it is trusted: the node checks the manifest's signature and its own facts.
 #[derive(Debug, Clone)]
-pub struct ReleaseRow {
-    /// The image target, like `cloud-x86`.
-    pub target: String,
-    /// Where the kernel file is.
-    pub url: String,
-    /// The kernel's SHA-256 (hex), checked against the signed `SHA256SUMS` too.
-    pub sha256: String,
-    /// The signature of the version's `SHA256SUMS`.
-    pub sig: String,
+pub struct ImageRow {
+    /// `images.id`: names its signatures and approvals.
+    pub id: i64,
+    /// The image line (`generic-x86-v1`): the prefix of its chunks' target in `release_blobs`.
+    pub image_slug: String,
+    pub version: String,
+    /// The manifest, byte-exact as signed.
+    pub manifest: String,
 }
 
 /// The node's connection to the control plane and what it knows from it.
@@ -789,42 +789,81 @@ impl Control {
         *self.state.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(unsealed);
     }
 
-    /// The `releases` rows of one version, for the node-side upgrade; empty without a control
-    /// plane.
-    pub async fn release_rows(&self, version: &str) -> Result<Vec<ReleaseRow>, ControlError> {
+    /// The active images covering `profile` for `arch`; empty without a control plane.
+    pub async fn active_images(&self, profile: &str, arch: &str) -> Result<Vec<ImageRow>, ControlError> {
         let Some(c) = &self.client else {
             return Ok(Vec::new());
         };
         let rows = c
             .query(
-                "select target, url, sha256, sig from releases where version = ?",
-                args![version],
+                "select i.id, i.image_slug, i.version, i.manifest from images i join image_profiles p \
+                 on p.image_id = i.id where p.slug = ? and i.arch = ? and i.state = 'active'",
+                args![profile, arch],
             )
             .await?;
         Ok(rows
             .iter()
-            .map(|r| ReleaseRow {
-                target: r.str("target"),
-                url: r.str("url"),
-                sha256: r.str("sha256"),
-                sig: r.str("sig"),
+            .map(|r| ImageRow {
+                id: r.i64("id"),
+                image_slug: r.str("image_slug"),
+                version: r.str("version"),
+                manifest: r.str("manifest"),
             })
             .collect())
     }
 
-    /// Release `version`'s file for `target` as the control database stores it
-    /// (`release_blobs`), at most `cap` bytes; an error when there is no control plane, it does
-    /// not answer, or it holds no such file.
-    pub async fn release_blob(
+    /// An image's signatures (`image_sigs.sig`) and its phones' approvals (`image_approvals`).
+    pub async fn image_evidence(&self, image_id: i64) -> Result<(Vec<String>, Vec<String>), ControlError> {
+        let Some(c) = &self.client else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let sigs = c
+            .query("select sig from image_sigs where image_id = ?", args![image_id])
+            .await?
+            .iter()
+            .map(|r| r.str("sig"))
+            .collect();
+        let approvals = c
+            .query(
+                "select approval_text from image_approvals where image_id = ?",
+                args![image_id],
+            )
+            .await?
+            .iter()
+            .map(|r| r.str("approval_text"))
+            .collect();
+        Ok((sigs, approvals))
+    }
+
+    /// Every approver list (`approver_sets`), oldest first: the node walks them from the one it holds.
+    pub async fn approver_lists(&self) -> Result<Vec<azlin_proto::approval::ListRow>, ControlError> {
+        let Some(c) = &self.client else {
+            return Ok(Vec::new());
+        };
+        Ok(c
+            .query("select seq, doc, sigs from approver_sets order by seq", vec![])
+            .await?
+            .iter()
+            .map(|r| azlin_proto::approval::ListRow {
+                seq: u64::try_from(r.i64("seq")).unwrap_or(0),
+                doc: r.str("doc"),
+                sigs: r.str("sigs"),
+            })
+            .collect())
+    }
+
+    /// An image's `artifact` from the control database, every chunk checked against the manifest
+    /// as it arrives (`azlin_proto::image::read_artifact`).
+    pub async fn image_artifact(
         &self,
+        image_slug: &str,
         version: &str,
-        target: &str,
-        cap: usize,
+        artifact: &azlin_proto::image::Artifact,
     ) -> Result<Vec<u8>, String> {
         let Some(c) = &self.client else {
             return Err("no control plane".into());
         };
-        azlin_proto::release::read_blob(c, version, target, cap).await
+        azlin_proto::image::read_artifact(c, image_slug, version, artifact).await
     }
 
     pub async fn poll_once(&self) -> Result<(), ControlError> {
