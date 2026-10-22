@@ -9,8 +9,8 @@
 //! Every watcher run takes the same steps, written here as pure functions so the Worker,
 //! `azctl watch` and the tests share them. The control tables become [`Facts`]. [`advance_marks`]
 //! compares two counters with the last run's. [`evaluate`] lists the [`Alert`]s that hold now.
-//! [`reconcile`] opens, clears and resolves the page rows. [`due_notices`] picks what to send
-//! after the mutes, the dedup windows and the rate limit.
+//! [`reconcile`] opens, clears and resolves the page rows. [`due_notices_with`] picks what to send
+//! after the silences (and mutes), the dedup windows and the rate limit.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1632,6 +1632,229 @@ impl Mute {
     }
 }
 
+/// The longest silence: 90 days. A silence always ends; a condition that should never page again
+/// is a change to the rules, not a silence.
+pub const MAX_SILENCE_SECS: i64 = 90 * DAY;
+
+/// The labels a silence can match on: the alert's class, the node and block it is about, the site
+/// its node stands at, and its severity.
+pub const SILENCE_LABELS: [&str; 5] = ["alert", "node", "block", "site", "severity"];
+
+/// One `label=value` of a silence; every matcher of a silence must hold (equality).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Matcher {
+    /// One of [`SILENCE_LABELS`].
+    pub label: String,
+    /// The value, normalised: a node or block as its bare id (`n3` and `3` are the same node).
+    pub value: String,
+}
+
+impl Matcher {
+    /// `alert=offsite-missing`, `node=7` (or `n7`), `block=2`, `site=ams1`, `severity=critical`.
+    /// An unknown label, alert class or severity is an error, so a typo cannot silence nothing
+    /// while looking like it silences something.
+    pub fn parse(text: &str) -> Result<Matcher, String> {
+        let (label, value) = text
+            .split_once('=')
+            .map(|(l, v)| (l.trim(), v.trim()))
+            .ok_or_else(|| format!("`{text}`: a matcher is label=value"))?;
+        let value = match label {
+            "alert" => Class::from_id(value)
+                .map(|c| c.id().to_string())
+                .ok_or_else(|| format!("no alert class `{value}`"))?,
+            "node" | "block" => {
+                let bare = value.trim_start_matches(if label == "node" { 'n' } else { 'b' });
+                bare.parse::<i64>()
+                    .map(|n| n.to_string())
+                    .map_err(|_| format!("`{value}`: a {label} is named by its id"))?
+            }
+            "site" if !value.is_empty() => value.to_string(),
+            "severity" => [Severity::Critical, Severity::Warning, Severity::Notice]
+                .iter()
+                .find(|s| s.as_str() == value)
+                .map(|s| s.as_str().to_string())
+                .ok_or_else(|| format!("no severity `{value}` (critical, warning, notice)"))?,
+            _ => {
+                return Err(format!(
+                    "`{text}`: the labels are {}",
+                    SILENCE_LABELS.join(", ")
+                ))
+            }
+        };
+        Ok(Matcher {
+            label: label.to_string(),
+            value,
+        })
+    }
+
+    /// `label=value`, as `parse` reads it.
+    pub fn text(&self) -> String {
+        format!("{}={}", self.label, self.value)
+    }
+}
+
+/// The labels of one page, which silences match on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Labels {
+    /// The class's id (`offsite-missing`).
+    pub alert: String,
+    /// The node it is about.
+    pub node: Option<i64>,
+    /// The block it is about, or its node's block.
+    pub block: Option<i64>,
+    /// The site its node stands at (`nodes.site`), when it has one.
+    pub site: Option<String>,
+    /// The class's severity.
+    pub severity: Severity,
+}
+
+impl Labels {
+    /// The labels of a page of `class` about `node` / `block`; `sites` maps node ids to sites.
+    pub fn of(
+        class: Class,
+        node: Option<i64>,
+        block: Option<i64>,
+        sites: &std::collections::BTreeMap<i64, String>,
+    ) -> Labels {
+        Labels {
+            alert: class.id().to_string(),
+            node,
+            block,
+            site: node.and_then(|n| sites.get(&n).cloned()),
+            severity: class.rule().severity,
+        }
+    }
+
+    fn get(&self, label: &str) -> Option<String> {
+        match label {
+            "alert" => Some(self.alert.clone()),
+            "node" => self.node.map(|n| n.to_string()),
+            "block" => self.block.map(|b| b.to_string()),
+            "site" => self.site.clone(),
+            "severity" => Some(self.severity.as_str().to_string()),
+            _ => None,
+        }
+    }
+}
+
+/// A silence: pages whose labels match every matcher open and are listed as silenced, but notify
+/// nobody until `ends_at`. Kept in `alert_silences`; `azctl alert silence` makes, lists and ends
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Silence {
+    /// The row's id (`silence expire <id>`); 0 before it is stored, and for a mute.
+    pub id: i64,
+    /// What it matches; never empty.
+    pub matchers: Vec<Matcher>,
+    /// When it began.
+    pub starts_at: i64,
+    /// When it ends by itself; `silence expire` moves it to now.
+    pub ends_at: i64,
+    /// Why, in the operator's words.
+    pub reason: String,
+    /// Who made it.
+    pub author: String,
+}
+
+impl Silence {
+    /// A silence from `starts_at` for `secs`. Refused: no matcher (it would silence everything),
+    /// no reason or author, and a duration that is not positive or longer than
+    /// [`MAX_SILENCE_SECS`].
+    pub fn new(
+        id: i64,
+        matchers: Vec<Matcher>,
+        starts_at: i64,
+        secs: i64,
+        reason: &str,
+        author: &str,
+    ) -> Result<Silence, String> {
+        if matchers.is_empty() {
+            return Err("a silence needs at least one --match".into());
+        }
+        if reason.trim().is_empty() {
+            return Err("a silence needs a --reason".into());
+        }
+        if author.trim().is_empty() {
+            return Err("a silence needs an author".into());
+        }
+        if secs <= 0 {
+            return Err("a silence needs a duration (--for 14d)".into());
+        }
+        if secs > MAX_SILENCE_SECS {
+            return Err(format!(
+                "a silence lasts at most {} days",
+                MAX_SILENCE_SECS / DAY
+            ));
+        }
+        Ok(Silence {
+            id,
+            matchers,
+            starts_at,
+            ends_at: starts_at.saturating_add(secs),
+            reason: reason.trim().to_string(),
+            author: author.trim().to_string(),
+        })
+    }
+
+    /// Whether it holds back a page with `labels` at `now`.
+    pub fn covers(&self, labels: &Labels, now: i64) -> bool {
+        self.starts_at <= now
+            && now < self.ends_at
+            && !self.matchers.is_empty()
+            && self
+                .matchers
+                .iter()
+                .all(|m| labels.get(&m.label).as_deref() == Some(m.value.as_str()))
+    }
+}
+
+/// A mute is a silence on its class, and its node or block when it names one.
+impl From<&Mute> for Silence {
+    fn from(m: &Mute) -> Silence {
+        let mut matchers = vec![Matcher {
+            label: "alert".into(),
+            value: m.class.id().to_string(),
+        }];
+        if let Some(n) = m.node {
+            matchers.push(Matcher {
+                label: "node".into(),
+                value: n.to_string(),
+            });
+        }
+        if let Some(b) = m.block {
+            matchers.push(Matcher {
+                label: "block".into(),
+                value: b.to_string(),
+            });
+        }
+        Silence {
+            id: 0,
+            matchers,
+            starts_at: i64::MIN,
+            ends_at: m.until,
+            reason: "mute".into(),
+            author: String::new(),
+        }
+    }
+}
+
+/// The first silence of `silences` that holds back a page of `class` about `node` / `block` at
+/// `now`; its id (0 for a mute).
+pub fn silenced_by(
+    silences: &[Silence],
+    class: Class,
+    node: Option<i64>,
+    block: Option<i64>,
+    sites: &std::collections::BTreeMap<i64, String>,
+    now: i64,
+) -> Option<i64> {
+    let labels = Labels::of(class, node, block, sites);
+    silences
+        .iter()
+        .find(|s| s.covers(&labels, now))
+        .map(|s| s.id)
+}
+
 /// One message to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -1680,10 +1903,30 @@ pub struct Due {
     pub held: usize,
 }
 
-/// The notices due at `now` for `rows` (the open pages and the ones resolved within the last week,
-/// for the dedup windows and the hourly count), after `mutes`, the dedup windows and the rate
-/// limit. `last_more_at` is when the last [`Class::More`] notice went out.
+/// [`due_notices_with`] after `mutes` only (each a silence on its class, node and block).
 pub fn due_notices(rows: &[PageRow], mutes: &[Mute], now: i64, last_more_at: Option<i64>) -> Due {
+    let silences: Vec<Silence> = mutes.iter().map(Silence::from).collect();
+    due_notices_with(
+        rows,
+        &silences,
+        &std::collections::BTreeMap::new(),
+        now,
+        last_more_at,
+    )
+}
+
+/// The notices due at `now` for `rows` (the open pages and the ones resolved within the last week,
+/// for the dedup windows and the hourly count), after `silences` (matched on each page's labels;
+/// `sites` gives a node's site), the dedup windows and the rate limit. `last_more_at` is when the
+/// last [`Class::More`] notice went out. A silenced page stays open and undelivered, so it pages
+/// on the first run after its silence ends.
+pub fn due_notices_with(
+    rows: &[PageRow],
+    silences: &[Silence],
+    sites: &std::collections::BTreeMap<i64, String>,
+    now: i64,
+    last_more_at: Option<i64>,
+) -> Due {
     let notice = |r: &PageRow, class: Class, resolved: bool| Notice {
         page: Some(r.id),
         key: r.key.clone(),
@@ -1699,7 +1942,7 @@ pub fn due_notices(rows: &[PageRow], mutes: &[Mute], now: i64, last_more_at: Opt
         let rule = class.rule();
         match r.resolved_at {
             None if r.delivered_at.is_none() => {
-                if mutes.iter().any(|m| m.covers(class, r.node, r.block, now)) {
+                if silenced_by(silences, class, r.node, r.block, sites, now).is_some() {
                     continue;
                 }
                 // the same key's last notice, on any of its rows: a flapping condition waits

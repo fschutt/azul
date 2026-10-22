@@ -1001,10 +1001,17 @@ stopping the run (the watcher's own rows).
 {"contract":1,"command":"alerts list","env":"dev","at":1760100000,
  "open":[{"id":12,"key":"block-down:b1","class":"block-down","severity":"critical","node":null,
    "block":1,"text":"Azlin critical: block 1 cannot serve. Open AzCtl.","todo":"...",
-   "opened_at":1760099000,"delivered_at":1760099010,"resolved_at":null,"muted":false}],
+   "opened_at":1760099000,"delivered_at":1760099010,"resolved_at":null,"muted":false,
+   "silenced_by":null}],
  "history":[...],"mutes":[{"class":"node-down","node":3,"block":null,"until":1760107200}],
+ "silences":[{"id":4,"matchers":["alert=offsite-missing","node=3"],"starts_at":1760099000,
+   "ends_at":1761308600,"reason":"stage 1 keeps no copy","author":"felix"}],
  "watcher_ran_at":1760099880,"channels":{"discord":true,"webhook":false,"ping":true}}
 ```
+
+`muted`: a mute or a silence holds the page's notice back now; `silenced_by`: the silence that
+does (its id; null for a mute or nothing). A silenced page stays open and in the list; it pages
+on the watcher's first run after the silence ends.
 
 `open`: the open pages, the most severe first; `history`: those resolved within `--days`, newest
 first (at most 200); a page from before the alerts (no class) is left out. `text` and `todo` come
@@ -1023,6 +1030,17 @@ Action documents, done at once (none asks first): `alerts test`'s result
 `{"page":<id>,"sent_from_here":null|true|false}`, `alerts mute`'s `{"class","node","block","until"}`,
 `alerts unmute`'s `{"class","node","block"}`. An unknown class is a `usage` error naming the
 classes; a missing table or column is `not_configured` (`azctl schema apply`).
+
+### `alert silence add --match L=V ... --for D --reason R [--author A]` / `alert silence list` / `alert silence expire <id>`
+
+`alerts` and `alert` are the same command. `silence list`:
+`{"silences":[{"id","matchers":["label=value"],"starts_at","ends_at","reason","author"}]}`, the
+silences in force, newest first. `silence add` is an action document whose result is one such
+silence (with its new `id`); `silence expire` an action document with `{"id","ended_at"}`. Labels:
+`alert` (a class id), `node` and `block` (ids; `n3` = `3`), `site`, `severity`
+(`critical` | `warning` | `notice`); every matcher must hold. A duration over 90 days, no
+matcher, an unknown label or class, an empty reason, or an unknown id to expire is a `usage`
+error; a missing `alert_silences` table is `not_configured` (`azctl schema apply`).
 
 ### `token keys [--file KEYS.json] [--year YYYY] --json`
 

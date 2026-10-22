@@ -193,8 +193,11 @@ pub struct AlertRow {
     pub delivered_at: Option<i64>,
     /// When the page resolved; none while it is open.
     pub resolved_at: Option<i64>,
-    /// A mute holds its notice back right now.
+    /// A mute or a silence holds its notice back right now.
     pub muted: bool,
+    /// The silence that holds it back (`alert silence expire <id>`); none when nothing does or
+    /// when it is a mute.
+    pub silenced_by: Option<i64>,
 }
 
 /// A mute in force.
@@ -208,6 +211,43 @@ pub struct MuteRow {
     pub block: Option<i64>,
     /// When the mute ends by itself.
     pub until: i64,
+}
+
+/// A silence in force (`azctl alert silence list`, AzCtl's Alerts page).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SilenceRow {
+    /// Its id, for `alert silence expire <id>`.
+    pub id: i64,
+    /// What it matches, each `label=value`; all must hold.
+    pub matchers: Vec<String>,
+    /// When it began.
+    pub starts_at: i64,
+    /// When it ends by itself.
+    pub ends_at: i64,
+    /// Why, in the operator's words.
+    pub reason: String,
+    /// Who made it.
+    pub author: String,
+}
+
+impl SilenceRow {
+    fn of(s: &alerts::Silence) -> SilenceRow {
+        SilenceRow {
+            id: s.id,
+            matchers: s.matchers.iter().map(alerts::Matcher::text).collect(),
+            starts_at: s.starts_at,
+            ends_at: s.ends_at,
+            reason: s.reason.clone(),
+            author: s.author.clone(),
+        }
+    }
+}
+
+/// `azctl alert silence list`: the silences in force.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct SilencesDoc {
+    /// The silences in force, the newest first.
+    pub silences: Vec<SilenceRow>,
 }
 
 /// Which channels this machine knows (the Worker has its own copies; `azctl alerts test` checks
@@ -231,14 +271,15 @@ pub struct AlertsDoc {
     pub history: Vec<AlertRow>,
     /// The mutes in force; ended ones are left out.
     pub mutes: Vec<MuteRow>,
+    /// The silences in force; ended ones are left out.
+    pub silences: Vec<SilenceRow>,
     /// When the watcher last ran (its `service_status` row).
     pub watcher_ran_at: Option<i64>,
     /// Which channels this machine knows; AzCtl shows them next to "Send a test alert".
     pub channels: ChannelsDoc,
 }
 
-/// The document of `pages` (the open ones and the window's resolved ones) and `mutes` at `now`.
-/// A page from before the alerts has no class and is left out.
+/// [`alerts_doc_with`] without silences.
 pub fn alerts_doc(
     pages: &[PageRow],
     mutes: &[Mute],
@@ -246,6 +287,35 @@ pub fn alerts_doc(
     channels: ChannelsDoc,
     now: i64,
 ) -> AlertsDoc {
+    alerts_doc_with(
+        pages,
+        mutes,
+        &[],
+        &std::collections::BTreeMap::new(),
+        watcher_ran_at,
+        channels,
+        now,
+    )
+}
+
+/// The document of `pages` (the open ones and the window's resolved ones), `mutes` and
+/// `silences` at `now`; `sites` gives each node's site for the `site` matcher. A page from before
+/// the alerts has no class and is left out.
+pub fn alerts_doc_with(
+    pages: &[PageRow],
+    mutes: &[Mute],
+    silences: &[alerts::Silence],
+    sites: &std::collections::BTreeMap<i64, String>,
+    watcher_ran_at: Option<i64>,
+    channels: ChannelsDoc,
+    now: i64,
+) -> AlertsDoc {
+    let silenced = |p: &PageRow, class: Class| {
+        p.resolved_at
+            .is_none()
+            .then(|| alerts::silenced_by(silences, class, p.node, p.block, sites, now))
+            .flatten()
+    };
     let row = |p: &PageRow, class: Class| AlertRow {
         id: p.id,
         key: p.key.clone(),
@@ -259,7 +329,9 @@ pub fn alerts_doc(
         delivered_at: p.delivered_at,
         resolved_at: p.resolved_at,
         muted: p.resolved_at.is_none()
-            && mutes.iter().any(|m| m.covers(class, p.node, p.block, now)),
+            && (mutes.iter().any(|m| m.covers(class, p.node, p.block, now))
+                || silenced(p, class).is_some()),
+        silenced_by: silenced(p, class),
     };
     let mut open: Vec<(alerts::Severity, AlertRow)> = Vec::new();
     let mut history: Vec<AlertRow> = Vec::new();
@@ -286,6 +358,11 @@ pub fn alerts_doc(
                 until: m.until,
             })
             .collect(),
+        silences: silences
+            .iter()
+            .filter(|s| s.starts_at <= now && now < s.ends_at)
+            .map(SilenceRow::of)
+            .collect(),
         watcher_ran_at,
         channels,
     }
@@ -311,7 +388,10 @@ pub fn alerts_text(d: &AlertsDoc) -> String {
     }
     for r in &d.open {
         let sent = match (r.delivered_at, r.muted) {
-            (_, true) => "muted".to_string(),
+            (_, true) => match r.silenced_by {
+                Some(id) => format!("silenced by #{id}"),
+                None => "muted".to_string(),
+            },
             (Some(t), false) => format!("sent {}", at(t)),
             (None, false) => "not sent yet".to_string(),
         };
@@ -334,6 +414,12 @@ pub fn alerts_text(d: &AlertsDoc) -> String {
                 at(m.until)
             ));
         }
+    }
+    if !d.silences.is_empty() {
+        out.push_str("\nSilences\n");
+        out.push_str(&silences_text(&SilencesDoc {
+            silences: d.silences.clone(),
+        }));
     }
     out.push_str(&format!("\nResolved ({})\n", d.history.len()));
     for r in &d.history {
@@ -422,6 +508,133 @@ pub fn rules_text(rows: &[RuleRow]) -> String {
     out
 }
 
+/// The text of `alert silence list`.
+pub fn silences_text(d: &SilencesDoc) -> String {
+    if d.silences.is_empty() {
+        return "No silences in force.\n".to_string();
+    }
+    let at = azlin_proto::time::rfc3339;
+    d.silences
+        .iter()
+        .map(|s| {
+            format!(
+                "  #{:<4} {}  until {}\n        {} (by {})\n",
+                s.id,
+                s.matchers.join(" "),
+                at(s.ends_at),
+                s.reason,
+                s.author
+            )
+        })
+        .collect()
+}
+
+/// When a silence of `duration` (`2h`, `14d`) set at `now` ends; at most
+/// [`alerts::MAX_SILENCE_SECS`] (90 days). A silence always has an end.
+pub fn silence_ends_at(duration: &str, now: i64) -> Result<i64, String> {
+    let d = duration.trim();
+    let secs = (d.len() <= 6)
+        .then(|| azlin_proto::time::parse_duration_secs(d))
+        .flatten()
+        .ok_or_else(|| format!("`{d}` is no duration (2h, 14d)"))?;
+    if secs <= 0 {
+        return Err("a silence needs a duration".to_string());
+    }
+    if secs > alerts::MAX_SILENCE_SECS {
+        return Err(format!(
+            "a silence lasts at most {} days",
+            alerts::MAX_SILENCE_SECS / 86_400
+        ));
+    }
+    Ok(now.saturating_add(secs))
+}
+
+/// Who makes a silence: `--author`, else `AZLIN_OPERATOR`, else the login name.
+pub fn silence_author(given: Option<String>) -> String {
+    given
+        .or_else(|| std::env::var("AZLIN_OPERATOR").ok())
+        .or_else(|| std::env::var("USER").ok())
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| "operator".to_string())
+}
+
+/// `azctl alert silence add --match label=value ... --for 14d --reason "..."`.
+pub async fn silence_add(
+    ctl: &Ctl,
+    matchers: &[String],
+    duration: &str,
+    reason: &str,
+    author: Option<String>,
+) -> anyhow::Result<Action> {
+    let now = azinit::util::now();
+    let parsed = matchers
+        .iter()
+        .map(|m| alerts::Matcher::parse(m))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| out::err(out::USAGE, e))?;
+    let ends = silence_ends_at(duration, now).map_err(|e| out::err(out::USAGE, e))?;
+    let author = silence_author(author);
+    let s = alerts::Silence::new(0, parsed, now, ends - now, reason, &author)
+        .map_err(|e| out::err(out::USAGE, e))?;
+    let r = ctl
+        .client
+        .execute_many(&[watcher::silence_insert_stmt(&s, now)])
+        .await
+        .map_err(schema_hint)?;
+    let id = r
+        .first()
+        .and_then(|r| r.first())
+        .map(|r| r.i64("id"))
+        .unwrap_or(0);
+    let row = SilenceRow::of(&alerts::Silence { id, ..s });
+    let summary = format!(
+        "silence #{id} on {} until {}: matching alerts open and show as silenced, nobody is told",
+        row.matchers.join(" "),
+        azlin_proto::time::rfc3339(row.ends_at)
+    );
+    let mut a = Action::new("alert silence add", false, summary);
+    a.finish(serde_json::to_value(&row)?);
+    Ok(a)
+}
+
+/// `azctl alert silence list`.
+pub async fn silence_list(ctl: &Ctl) -> anyhow::Result<SilencesDoc> {
+    let now = azinit::util::now();
+    let rows = rows_or_none(ctl, watcher::SILENCES_SQL, args![now]).await?;
+    Ok(SilencesDoc {
+        silences: watcher::silences_from(&rows)
+            .iter()
+            .filter(|s| s.starts_at <= now)
+            .map(SilenceRow::of)
+            .collect(),
+    })
+}
+
+/// `azctl alert silence expire <id>`: it ends now, and what it held back pages on the watcher's
+/// next run.
+pub async fn silence_expire(ctl: &Ctl, id: i64) -> anyhow::Result<Action> {
+    let now = azinit::util::now();
+    let known = silence_list(ctl).await?;
+    if !known.silences.iter().any(|s| s.id == id) {
+        return Err(out::err(
+            out::USAGE,
+            format!("no silence #{id} in force (`azctl alert silence list`)"),
+        ));
+    }
+    ctl.client
+        .execute_many(&[watcher::silence_expire_stmt(id, now)])
+        .await
+        .map_err(schema_hint)?;
+    let mut a = Action::new(
+        "alert silence expire",
+        false,
+        format!("silence #{id} ended: what it held back pages on the watcher's next run"),
+    );
+    a.finish(json!({ "id": id, "ended_at": now }));
+    Ok(a)
+}
+
 /// When a mute of `duration` (`2h`, `30m`, `1d`) set at `now` ends; at most [`MAX_MUTE_SECS`].
 pub fn mute_until(duration: &str, now: i64) -> Result<i64, String> {
     let d = duration.trim();
@@ -493,6 +706,8 @@ pub async fn list(ctl: &Ctl, cfg: &CtlConfig, env: &str, days: u32) -> anyhow::R
     let pages = watcher::page_rows(&ctl.client.query(sql, args![since]).await?);
     let sql = "select class, node_id, block_id, until from alert_mutes where until > ?";
     let mutes = watcher::mutes_from(&rows_or_none(ctl, sql, args![now]).await?);
+    let silences = watcher::silences_from(&rows_or_none(ctl, watcher::SILENCES_SQL, args![now]).await?);
+    let sites = watcher::sites_from(&rows_or_none(ctl, "select id, site from nodes", vec![]).await?);
     let sql = "select reported_at from service_status where service = ?";
     let ran = rows_or_none(ctl, sql, args![watcher::SERVICE_WATCHER])
         .await?
@@ -504,7 +719,9 @@ pub async fn list(ctl: &Ctl, cfg: &CtlConfig, env: &str, days: u32) -> anyhow::R
         webhook: ch.webhook.is_some(),
         ping: ch.ping.is_some(),
     };
-    Ok(alerts_doc(&pages, &mutes, ran, channels, now))
+    Ok(alerts_doc_with(
+        &pages, &mutes, &silences, &sites, ran, channels, now,
+    ))
 }
 
 /// `azctl alerts test [--direct]`: a test page the watcher sends on its next run through every

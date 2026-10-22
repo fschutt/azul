@@ -387,7 +387,9 @@ pub enum Cmd {
         #[arg(long)]
         interval: Option<u64>,
     },
-    /// The watcher's alerts: the open ones with what to do, a test alert, mutes, the rule table.
+    /// The watcher's alerts: the open ones with what to do, a test alert, mutes, silences, the
+    /// rule table. `azctl alert ...` is the same command.
+    #[command(alias = "alert")]
     Alerts {
         #[command(subcommand)]
         cmd: AlertsCmd,
@@ -583,6 +585,36 @@ pub enum AlertsCmd {
     },
     /// Every alert class: its severity, when it opens, its notice and what to do.
     Rules,
+    /// Silences: alerts matching labels open and show as silenced, but page nobody until the
+    /// silence ends (at most 90 days).
+    Silence {
+        #[command(subcommand)]
+        cmd: SilenceCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SilenceCmd {
+    /// A silence: `--match alert=offsite-missing [--match node=7] [--match site=ams1] --for 14d
+    /// --reason "..."`. Every matcher must hold; labels: alert, node, block, site, severity.
+    Add {
+        /// `label=value`, repeated; all must hold.
+        #[arg(long = "match", value_name = "LABEL=VALUE", required = true)]
+        matchers: Vec<String>,
+        /// How long: 2h, 14d (at most 90 days; a silence always ends).
+        #[arg(long = "for", value_name = "DURATION")]
+        duration: String,
+        /// Why: shown next to the silenced alerts.
+        #[arg(long)]
+        reason: String,
+        /// Who (default: AZLIN_OPERATOR, else the login name).
+        #[arg(long)]
+        author: Option<String>,
+    },
+    /// The silences in force.
+    List,
+    /// End a silence now: what it held back pages on the watcher's next run.
+    Expire { id: i64 },
 }
 
 #[derive(Subcommand, Debug)]
@@ -7233,6 +7265,30 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let ctl = ctl_for(&cfg, &e)?;
                     let a = alerts::unmute(&ctl, &class, node, block).await?;
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+                AlertsCmd::Silence { cmd } => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    match cmd {
+                        SilenceCmd::Add {
+                            matchers,
+                            duration,
+                            reason,
+                            author,
+                        } => {
+                            let a =
+                                alerts::silence_add(&ctl, &matchers, &duration, &reason, author)
+                                    .await?;
+                            out::emit(&a, |a| format!("{}\n", a.summary))?;
+                        }
+                        SilenceCmd::List => {
+                            let d = alerts::silence_list(&ctl).await?;
+                            out::emit(&d, alerts::silences_text)?;
+                        }
+                        SilenceCmd::Expire { id } => {
+                            let a = alerts::silence_expire(&ctl, id).await?;
+                            out::emit(&a, |a| format!("{}\n", a.summary))?;
+                        }
+                    }
                 }
             }
         }

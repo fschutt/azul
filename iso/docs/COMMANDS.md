@@ -4192,7 +4192,10 @@ Commands:
   test    A test alert: the watcher sends it on its next run through every channel it has
   mute    Mute a class: its pages open and show in AzCtl, nobody is told until the mute ends
   unmute  Lift a mute; an open page of the class is told on the watcher's next run
-  rules   Every alert class: its severity, when it opens, its notice and what to do
+  rules    Every alert class: its severity, when it opens, its notice and what to do
+  silence  Silences: alerts matching labels open and show as silenced, but page nobody until the silence ends (at most 90 days)
+
+`azctl alert ...` is the same command.
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -4282,6 +4285,42 @@ Options:
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
+```
+
+#### `azctl alerts silence`
+
+Silences: alerts matching labels open and show as silenced, but page nobody until the silence ends (at most 90 days). Written from the code (2026-10-22); regenerate from `--help` after the next build.
+
+```
+azctl alerts silence <COMMAND>
+
+Commands:
+  add     A silence: --match alert=offsite-missing [--match node=7] [--match site=ams1] --for 14d --reason "..."
+  list    The silences in force
+  expire  End a silence now: what it held back pages on the watcher's next run
+```
+
+#### `azctl alerts silence add`
+
+```
+azctl alerts silence add [OPTIONS] --match <LABEL=VALUE> --for <DURATION> --reason <REASON>
+
+Options:
+      --match <LABEL=VALUE>  `label=value`, repeated; all must hold (labels: alert, node, block, site, severity)
+      --for <DURATION>       How long: 2h, 14d (at most 90 days; a silence always ends)
+      --reason <REASON>      Why: shown next to the silenced alerts
+      --author <AUTHOR>      Who (default: AZLIN_OPERATOR, else the login name)
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl alerts silence list` / `azctl alerts silence expire <ID>`
+
+```
+azctl alerts silence list [OPTIONS]
+azctl alerts silence expire [OPTIONS] <ID>
 ```
 
 ### `azctl secrets`
