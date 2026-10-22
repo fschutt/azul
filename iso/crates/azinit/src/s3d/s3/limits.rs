@@ -15,24 +15,33 @@ pub const MAX_CONNECTIONS_PER_ADDR: usize = 256;
 /// Requests in flight per access key (AzDrive runs 4-8 transfers at once).
 pub const MAX_REQUESTS_PER_KEY: usize = 64;
 
-/// Open connections, counted per client address.
+/// Who one S3 connection counts against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Peer {
+    /// A TCP client: its address, an IPv6 one by its /64 ([`client_of`]).
+    Addr(IpAddr),
+    /// An S3-over-iroh client: its endpoint id, the public key the QUIC handshake proved.
+    Endpoint([u8; 32]),
+}
+
+/// Open connections, counted per client, TCP and iroh alike.
 pub struct ConnLimits {
     /// The most open connections of the node.
     total: usize,
-    /// The most open connections of one client ([`client_of`]).
+    /// The most open connections of one client ([`Peer`]).
     per_addr: usize,
     /// Open connections now. Changed only under the `by_addr` lock, so it never passes `total`.
     open: AtomicUsize,
     /// Open connections per client. A client with none has no entry, so the map stays small.
-    by_addr: Mutex<BTreeMap<IpAddr, usize>>,
+    by_addr: Mutex<BTreeMap<Peer, usize>>,
 }
 
 /// One open connection; dropping it closes the count.
 pub struct ConnSlot<'a> {
     /// The limits the slot gives itself back to.
     limits: &'a ConnLimits,
-    /// The client it counts against ([`client_of`]).
-    addr: IpAddr,
+    /// The client it counts against.
+    addr: Peer,
 }
 
 impl ConnLimits {
@@ -47,7 +56,16 @@ impl ConnLimits {
 
     /// A slot for a connection from `addr`, unless the node or that client is at its cap.
     pub fn try_open(&self, addr: IpAddr) -> Option<ConnSlot<'_>> {
-        let addr = client_of(addr);
+        self.try_open_as(Peer::Addr(client_of(addr)))
+    }
+
+    /// A slot for an S3-over-iroh connection from the endpoint `id` (its authenticated public
+    /// key), counted with the TCP ones.
+    pub fn try_open_peer(&self, id: [u8; 32]) -> Option<ConnSlot<'_>> {
+        self.try_open_as(Peer::Endpoint(id))
+    }
+
+    fn try_open_as(&self, addr: Peer) -> Option<ConnSlot<'_>> {
         let mut by = self.by_addr.lock().unwrap_or_else(|p| p.into_inner());
         // both counts change under the lock, so the node's total cannot overshoot
         if self.open.load(Ordering::Relaxed) >= self.total {
@@ -158,9 +176,13 @@ impl Drop for KeySlotInner {
     }
 }
 
-/// Logs a refused connection, at most once a minute (a flood must not flood the log).
-pub fn refused_connection(addr: IpAddr) {
+/// Counts a refused connection and logs the count at most once a minute (a flood must not flood
+/// the log). The warning becomes a `node_events` row in Turso, so it names no client: how many
+/// were refused is what an operator acts on.
+pub fn refused_connection() {
     static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    REFUSED.fetch_add(1, Ordering::Relaxed);
     let t = crate::util::now();
     let last = LAST.load(Ordering::Relaxed);
     if t - last >= 60
@@ -168,7 +190,8 @@ pub fn refused_connection(addr: IpAddr) {
             .compare_exchange(last, t, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     {
-        log::warn!(target: "azlin::conn_limit", "S3 connection from {} refused: {} open on the node, at most {MAX_CONNECTIONS} (at most {MAX_CONNECTIONS_PER_ADDR} per address)", client_of(addr), CONNECTIONS.open());
+        let n = REFUSED.swap(0, Ordering::Relaxed);
+        log::warn!(target: "azlin::conn_limit", "{n} S3 connection(s) refused since the last report: {} open on the node, at most {MAX_CONNECTIONS} (at most {MAX_CONNECTIONS_PER_ADDR} per address)", CONNECTIONS.open());
     }
 }
 
@@ -219,6 +242,44 @@ pub fn writes() -> &'static Arc<tokio::sync::Semaphore> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The iroh path is the same public S3 endpoint as TCP: one peer (its endpoint id) has the
+    /// per-client cap, and both paths count against one node total.
+    #[test]
+    fn an_iroh_peer_has_the_per_client_cap_inside_the_node_s_total() {
+        let l = ConnLimits::new(3, 2);
+        let (a, b) = ([1u8; 32], [2u8; 32]);
+        let a1 = l.try_open_peer(a).expect("first");
+        let _a2 = l.try_open_peer(a).expect("second");
+        assert!(l.try_open_peer(a).is_none(), "a third from one peer");
+        let _b1 = l.try_open_peer(b).expect("another peer");
+        assert!(
+            l.try_open("203.0.113.9".parse().unwrap()).is_none(),
+            "the node's total counts both paths"
+        );
+        drop(a1);
+        assert_eq!(l.open(), 2);
+        assert!(l.try_open_peer(a).is_some(), "a closed connection frees its slot");
+    }
+
+    /// The warning goes to `node_events` in Turso, which keeps no client address: a count of
+    /// refusals is the operational signal, and it needs no address.
+    #[test]
+    fn the_connection_limit_warning_counts_refusals_and_names_no_address() {
+        crate::util::logging::init("", log::LevelFilter::Info, false);
+        refused_connection();
+        let ev: Vec<_> = crate::util::logging::take_events()
+            .into_iter()
+            .filter(|e| e.kind == "conn_limit")
+            .collect();
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert!(!ev[0].message.contains("93.184"), "{}", ev[0].message);
+        assert!(
+            ev[0].message.contains("1 S3 connection(s) refused"),
+            "{}",
+            ev[0].message
+        );
+    }
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
@@ -286,7 +347,7 @@ mod tests {
     #[test]
     fn the_write_slots_follow_the_memory() {
         assert_eq!(write_slots(768 << 20), 12, "a 768 MB dev VM");
-        assert_eq!(write_slots(64 << 30), 256, "an SX65, capped");
+        assert_eq!(write_slots(64 << 30), 256, "64 GiB, capped");
         assert_eq!(write_slots(0), 8, "never fewer than 8");
         let info = "MemTotal:       16314204 kB\nMemFree:  1 kB\n";
         assert_eq!(parse_mem_total(info), Some(16_314_204 * 1024));

@@ -195,7 +195,7 @@ fn each_tab_fetches_its_documents() {
         keys_and_args(6),
         ["finance-jurisdictions: finance jurisdictions"]
     );
-    assert_eq!(TABS.len(), 7);
+    assert_eq!(crate::pages::Page::Finance.sections().len(), 7);
 }
 
 #[test]
@@ -298,6 +298,7 @@ fn the_cost_model_brings_break_even_runway_and_the_five_kinds_of_cost() {
     assert_eq!(sum(&m.model.yearly), r.yearly_cents);
     assert_eq!(sum(&m.model.monthly_fixed), r.monthly_fixed_cents);
     assert_eq!(sum(&m.model.per_customer), r.per_customer_cents);
+    crate::l10n::in_english();
     let rows = model_kinds(&m);
     assert_eq!(rows.len(), 6, "(a), (b), (c), (d) and (e) per TB and per customer");
     assert!(rows[0].0.starts_with("(a)") && rows[5].0.starts_with("(e)"));
@@ -357,12 +358,14 @@ fn abroad_shows_the_jurisdictions_that_matter_and_a_codes_checklist() {
 
 #[test]
 fn the_new_schemes_and_filings_have_words() {
-    assert_eq!(scheme_words("registered"), "registered abroad");
-    assert_eq!(filing_words("corporate_tax"), "corporate tax return");
-    assert_eq!(filing_words("trade_tax"), "trade tax return");
-    assert_eq!(filing_words("annual_statements"), "annual statements");
-    assert_eq!(filing_words("deposit"), "deposit (Unternehmensregister)");
-    assert_eq!(filing_words("transparency"), "Transparenzregister");
+    crate::l10n::in_english();
+    let t = azul_appkit::l10n::t;
+    assert_eq!(t(scheme_words("registered")), "registered abroad");
+    assert_eq!(t(filing_words("corporate_tax")), "corporate tax return");
+    assert_eq!(t(filing_words("trade_tax")), "trade tax return");
+    assert_eq!(t(filing_words("annual_statements")), "annual statements");
+    assert_eq!(t(filing_words("deposit")), "deposit (Unternehmensregister)");
+    assert_eq!(t(filing_words("transparency")), "Transparenzregister");
     let FinanceBody::Ustva(u) = finance(fixture!("finance-ustva.json")) else {
         panic!("a UStVA")
     };

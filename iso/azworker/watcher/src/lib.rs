@@ -223,9 +223,61 @@ async fn ping(env: &Env, ok: bool) {
     }
 }
 
+/// The daily CT check (`azlin_proto::ct`): crt.sh's unexpired certificates for each of our
+/// domains into `ct_certs`, ours and the ones logged before the first look marked known. An
+/// unknown one pages `cert-unknown` through the rules on this run. A failure leaves `last_run`
+/// alone, so the next run tries again; it is logged, and the pings stay as the rules decide.
+async fn ct_check(env: &Env) -> std::result::Result<(), String> {
+    use azlin_proto::ct;
+    let db = db(env)?;
+    let now = now();
+    let Some(baseline) = ct::due(&db, now).await.map_err(|e| format!("ct_state: {e}"))? else {
+        return Ok(());
+    };
+    let domains = ct::domains(&db).await.map_err(|e| format!("tls_domains: {e}"))?;
+    let ours = ct::our_serials(&db)
+        .await
+        .map_err(|e| format!("our certificates: {e}"))?;
+    let mut entries = Vec::new();
+    for d in &domains {
+        let url = ct::crtsh_url(d);
+        let headers = Headers::new();
+        headers
+            .set("user-agent", "azlin-watcher (+https://azlin.io)")
+            .map_err(|e| e.to_string())?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Get).with_headers(headers);
+        let req = Request::new_with_init(&url, &init).map_err(|e| e.to_string())?;
+        let mut resp = Fetch::Request(req)
+            .send()
+            .await
+            .map_err(|e| format!("crt.sh for {d}: {e}"))?;
+        if resp.status_code() != 200 {
+            return Err(format!("crt.sh for {d}: HTTP {}", resp.status_code()));
+        }
+        let v: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("crt.sh for {d}: {e}"))?;
+        entries.extend(ct::parse_crtsh(&v));
+    }
+    ct::record(&db, &entries, &ours, baseline, now)
+        .await
+        .map_err(|e| format!("ct_certs: {e}"))?;
+    console_log!(
+        "watcher: CT check: {} certificate(s) for {} domain(s)",
+        entries.len(),
+        domains.len()
+    );
+    Ok(())
+}
+
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     console_error_panic_hook::set_once();
+    if let Err(e) = ct_check(&env).await {
+        console_error!("watcher: CT check: {e}");
+    }
     let ok = match run(&env).await {
         Ok(all_sent) => all_sent,
         Err(e) => {

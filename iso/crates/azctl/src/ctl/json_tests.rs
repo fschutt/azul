@@ -139,10 +139,10 @@ fn the_kind_of_an_error_comes_from_its_cause() {
 
 #[test]
 fn a_question_under_json_is_an_error_that_tells_how_to_answer_it() {
-    let e = out::needs_confirmation("order 3 x SX65 in fsn1 (costs money)?");
+    let e = out::needs_confirmation("order 3 x EX-HDD in fsn1 (costs money)?");
     assert_eq!(out::kind_of(&e), "needs_confirmation");
     let m = e.to_string();
-    assert!(m.contains("order 3 x SX65"), "{m}");
+    assert!(m.contains("order 3 x EX-HDD"), "{m}");
     assert!(m.contains("--dry-run") && m.contains("--yes"), "{m}");
 }
 
@@ -391,7 +391,7 @@ fn a_block_at_the_order_threshold_suggests_ordering_servers_for_its_layout() {
     assert_eq!(s[0].level, "order");
     assert_eq!(
         s[0].command,
-        vec!["block", "order", "--type", "sx65-2", "--count", "3"]
+        vec!["block", "order", "--count", "3"]
     );
     let stop = ops::capacity_block(&b, 3, total * 9 / 10, total, 0, 0.0, now);
     let s = ops::capacity_suggestions(&[stop]);

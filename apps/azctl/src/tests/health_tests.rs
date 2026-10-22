@@ -53,6 +53,7 @@ fn the_repair_status_reads_into_the_backlog_and_each_disk_s_line() {
         .iter()
         .find(|x| x.condition == "compacting")
         .unwrap();
+    crate::l10n::in_english();
     assert_eq!(
         compacting_words(compacting.compaction.as_ref().unwrap()),
         "Compacting: 42 % - temporarily read via parity"
@@ -67,7 +68,14 @@ fn the_page_fetches_the_check_only_when_asked() {
         .into_iter()
         .map(|x| x.key)
         .collect();
-    assert_eq!(keys, vec![REPAIR_KEY.to_string(), SMART_KEY.to_string()]);
+    assert_eq!(
+        keys,
+        vec![
+            REPAIR_KEY.to_string(),
+            SMART_KEY.to_string(),
+            INPUTS_KEY.to_string()
+        ]
+    );
     f.health_check = true;
     let all = Page::Health.fetches(&f);
     let check = all.iter().find(|x| x.key == CHECK_KEY).unwrap();
@@ -77,6 +85,50 @@ fn the_page_fetches_the_check_only_when_asked() {
     let check = deep.iter().find(|x| x.key == CHECK_KEY).unwrap();
     assert_eq!(check.args, vec!["check".to_string(), "--deep".to_string()]);
     assert_eq!(Page::named("health"), Some(Page::Health));
+}
+
+/// Whether the kernel is current costs one request to kernel.org and one to the CVE feed: the
+/// page asks when it opens and keeps the answer a day.
+#[test]
+fn the_page_reads_the_pinned_inputs_and_keeps_them_a_day() {
+    let all = Page::Health.fetches(&Filters::default());
+    let inputs = all.iter().find(|x| x.key == INPUTS_KEY).unwrap();
+    assert_eq!(inputs.args, ["build", "check-inputs", "--all"]);
+    assert_eq!(crate::pages::max_age(INPUTS_KEY), 86_400);
+    assert_eq!(crate::pages::max_age(REPAIR_KEY), crate::pages::STALE_SECS);
+    let mut slot = crate::pages::Slot::default();
+    slot.fetched_at = Some(100);
+    assert!(!slot.stale_after(100 + 3600, 86_400), "an hour old: kept");
+    assert!(slot.stale_after(101 + 86_400, 86_400), "a day old: asked again");
+}
+
+/// A kernel behind its series or out of support is a red row, each announced CVE in a file we
+/// compile a red row naming the files, an input behind an amber one.
+#[test]
+fn the_inputs_read_into_rows_with_the_kernel_red_when_behind() {
+    let HealthDoc::Inputs(d) = health_doc(fixture!("build-check-inputs.json")) else {
+        panic!("check-inputs reads into the inputs");
+    };
+    let rows = input_rows(&d);
+    let kernel = &rows[0];
+    assert_eq!((kernel.what.as_str(), kernel.level), ("kernel", "red"));
+    assert_eq!((kernel.pinned.as_str(), kernel.latest.as_str()), ("7.2.12", "7.2.13"));
+    let cve = rows.iter().find(|r| r.what == "CVE-2026-40123").unwrap();
+    assert_eq!(cve.level, "red");
+    assert!(cve.detail.contains("net/ipv4/tcp_input.c"), "{}", cve.detail);
+    let rust = rows.iter().find(|r| r.what == "rust").unwrap();
+    assert_eq!((rust.level, rust.latest.as_str()), ("amber", "1.99.2"));
+    let sqld = rows.iter().find(|r| r.what == "sqld").unwrap();
+    assert_eq!((sqld.level, sqld.latest.as_str()), ("green", "unknown"));
+    // current and supported: green; out of support though current: red
+    let mut ok = d.clone();
+    ok.kernel_update = false;
+    ok.kernel_latest = Some("7.2.12".into());
+    assert_eq!(input_rows(&ok)[0].level, "green");
+    ok.kernel_series_eol = true;
+    let eol = &input_rows(&ok)[0];
+    assert_eq!(eol.level, "red");
+    assert!(eol.detail.contains("end of life"), "{}", eol.detail);
 }
 
 #[test]

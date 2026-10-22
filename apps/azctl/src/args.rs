@@ -138,7 +138,21 @@ pub enum Rule {
 }
 
 impl Rule {
-    /// What the Settings page says about the rule.
+    /// The rule's word on the page: a key of the resources.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Rule::Flag => "azctl-rule-flag",
+            Rule::EnvVar => "azctl-rule-env-var",
+            Rule::Setting => "azctl-rule-setting",
+            Rule::Beside => "azctl-rule-beside",
+            Rule::Path => "azctl-rule-path",
+            Rule::Repo => "azctl-rule-repo",
+            Rule::None => "azctl-rule-none",
+        }
+    }
+
+    /// The rule's word in `AZCTL_AZCTL` (the scripts read it).
     #[must_use]
     pub fn describe(self) -> &'static str {
         match self {

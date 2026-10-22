@@ -1,1 +1,1 @@
-{"transaction": {"id": "B20261005-1000-1", "status": "ready", "server_number": 2345001, "server_ip": "203.0.113.10", "product": {"id": "SX65", "name": "SX65-2", "location": "FSN1"}}}
+{"transaction": {"id": "B20261005-1000-1", "status": "ready", "server_number": 2345001, "server_ip": "203.0.113.10", "product": {"id": "EX-HDD", "name": "EX-HDD12", "location": "FSN1"}}}

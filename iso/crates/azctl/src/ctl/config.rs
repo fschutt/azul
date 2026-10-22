@@ -202,10 +202,10 @@ pub struct EnvConfig {
     /// `azlin_proto::node_toml::DEFAULT_NTP`; `off`: none).
     #[serde(default)]
     pub ntp: Vec<String>,
-    /// Whether `node provision` turns the node firewall on (node.toml `[firewall] enabled`): for
-    /// servers without Hetzner's firewall in front (the 10G uplink). Off by default.
+    /// Whether `node provision` turns the node firewall on (node.toml `[firewall] enabled`);
+    /// none: [`EnvConfig::node_firewall_on`] decides.
     #[serde(default)]
-    pub node_firewall: bool,
+    pub node_firewall: Option<bool>,
     /// How many days `backup export --offsite` keeps the older exports in the off-site copy (and
     /// in `--dir`); none: [`DEFAULT_BACKUP_KEEP_DAYS`].
     #[serde(default)]
@@ -214,6 +214,13 @@ pub struct EnvConfig {
     /// [`DEFAULT_BACKUP_AT`].
     #[serde(default)]
     pub backup_at: Option<String>,
+}
+
+impl EnvConfig {
+    /// Whether provisioned nodes get the node firewall.
+    pub fn node_firewall_on(&self) -> bool {
+        self.node_firewall.unwrap_or(true)
+    }
 }
 
 /// How long the off-site copy keeps an export by default.
@@ -369,8 +376,9 @@ impl CtlConfig {
                     }
                     "node_firewall" => {
                         e.node_firewall = match value.trim() {
-                            "true" | "on" | "yes" | "1" => true,
-                            "false" | "off" | "no" | "0" | "" => false,
+                            "true" | "on" | "yes" | "1" => Some(true),
+                            "false" | "off" | "no" | "0" => Some(false),
+                            "" => None,
                             other => anyhow::bail!(
                                 "envs.{env}.node_firewall is true or false, not {other:?}"
                             ),
@@ -648,6 +656,19 @@ pub fn config_doc(cfg: &CtlConfig, env: &str) -> ConfigDoc {
 
 #[cfg(test)]
 mod tests {
+    /// The node firewall is the only filter in front of the admin and cluster ports on a server
+    /// whose provider offers none: an environment that says nothing gets it.
+    #[test]
+    fn an_environment_that_says_nothing_provisions_nodes_with_the_firewall_on() {
+        let e = super::EnvConfig::default();
+        assert!(e.node_firewall_on());
+        let off = super::EnvConfig {
+            node_firewall: Some(false),
+            ..Default::default()
+        };
+        assert!(!off.node_firewall_on(), "an explicit off stays off");
+    }
+
     use super::*;
 
     #[test]

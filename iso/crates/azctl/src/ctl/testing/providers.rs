@@ -32,10 +32,10 @@ pub async fn run(ctl: &Ctl) -> Suite {
     let mut s = Suite::new("providers");
     std::env::set_var("AZLIN_SECRET_DEV_HETZNER_FAILOVER_ZONE_ID", "fz1");
     s.run(
-        "block order: lists SX65-2 products, orders 3 transactions, waits for them",
+        "block order: lists EX-HDD12 products, orders 3 transactions, waits for them",
         || async {
             let api = api();
-            let ids = providers::block_order(&api, "sx65-2", &["FSN1".into()], 3, true, None, true)
+            let ids = providers::block_order(&api, "ex-hdd12", &["FSN1".into()], 3, true, None, true)
                 .await
                 .map_err(|e| e.to_string())?;
             expect(ids.len() == 3, format!("{} transactions", ids.len()))?;

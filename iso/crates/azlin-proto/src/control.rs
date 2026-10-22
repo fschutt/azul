@@ -1020,7 +1020,8 @@ pub mod rows {
                 .opt_str("provider")
                 .unwrap_or_else(|| "hetzner-robot".into()),
             location: r.opt_str("location"),
-            target: r.opt_str("target").unwrap_or_else(|| "sx65".into()),
+            // none recorded: no image (a server there needs --target)
+            target: r.opt_str("target").unwrap_or_default(),
             weight: r.opt_i64("weight").unwrap_or(100),
             draining: r.bool("draining"),
             notes: r.opt_str("notes"),

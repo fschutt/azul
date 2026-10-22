@@ -812,6 +812,21 @@ impl Control {
             .collect())
     }
 
+    /// Release `version`'s file for `target` as the control database stores it
+    /// (`release_blobs`), at most `cap` bytes; an error when there is no control plane, it does
+    /// not answer, or it holds no such file.
+    pub async fn release_blob(
+        &self,
+        version: &str,
+        target: &str,
+        cap: usize,
+    ) -> Result<Vec<u8>, String> {
+        let Some(c) = &self.client else {
+            return Err("no control plane".into());
+        };
+        azlin_proto::release::read_blob(c, version, target, cap).await
+    }
+
     pub async fn poll_once(&self) -> Result<(), ControlError> {
         let Some(c) = &self.client else { return Ok(()) };
         // the token-master generations first: they decide whether this node's own row counts. A

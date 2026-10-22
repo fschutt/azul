@@ -28,6 +28,7 @@ pub mod alerts;
 pub mod claim;
 pub mod control;
 pub mod creds;
+pub mod ct;
 pub mod der;
 pub mod disklife;
 pub mod errors;

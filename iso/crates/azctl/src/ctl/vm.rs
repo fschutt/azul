@@ -13,7 +13,6 @@ pub const SLIRP_HOST: &str = "10.0.2.2";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     CloudX86,
-    Sx65,
     /// A Dell PowerEdge T640 (Rack Rental's stage 0 server), or a generic x86_64 server of its
     /// kind: Intel Xeon, an LSI HBA or a PERC in HBA mode, Broadcom or Intel 10 Gbit, iDRAC.
     T640,
@@ -21,20 +20,20 @@ pub enum Target {
 }
 
 impl Target {
-    /// Every image target, in build order: every list of targets (the build, the CVE check's
-    /// compiled files, `test kernel`) is this one.
-    pub const ALL: [Target; 4] = [
-        Target::QemuArm64,
-        Target::CloudX86,
-        Target::Sx65,
-        Target::T640,
-    ];
+    /// Every target's name, in build order and in one list: the help of every `--target`,
+    /// [`Target::parse`] and every list of targets (the build, the CVE check's compiled files,
+    /// `test kernel`) read it, so the help never offers what the code refuses. The one bare-metal
+    /// target is the server actually rented (stage 0's T640).
+    pub const NAMES: [&'static str; 3] = ["qemu-arm64", "cloud-x86", "t640"];
+
+    /// Every target, in [`Target::NAMES`]' order.
+    pub const ALL: [Target; 3] = [Target::QemuArm64, Target::CloudX86, Target::T640];
 
     /// The arch of the `azinit` the target's kernel embeds.
     pub fn arch(&self) -> &'static str {
         match self {
             Target::QemuArm64 => "aarch64",
-            Target::CloudX86 | Target::Sx65 | Target::T640 => "x86_64",
+            Target::CloudX86 | Target::T640 => "x86_64",
         }
     }
 
@@ -43,14 +42,12 @@ impl Target {
             .into_iter()
             .find(|t| t.name() == s)
             .ok_or_else(|| {
-                let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
-                anyhow::anyhow!("unknown target {s} ({})", names.join(", "))
+                anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", "))
             })
     }
     pub fn name(&self) -> &'static str {
         match self {
             Target::CloudX86 => "cloud-x86",
-            Target::Sx65 => "sx65",
             Target::T640 => "t640",
             Target::QemuArm64 => "qemu-arm64",
         }
@@ -81,7 +78,6 @@ impl Target {
         match self {
             Target::QemuArm64 => "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64 azlin.slot=a",
             Target::CloudX86 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86 azlin.slot=a",
-            Target::Sx65 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init mitigations=off azlin.target=sx65 azlin.slot=a",
             // iDRAC's virtual console (VGA) and its serial-over-LAN on COM2, which is last: the
             // last console= is /dev/console, where init writes
             Target::T640 => "console=tty0 panic=10 loglevel=5 init=/init azlin.target=t640 console=ttyS1,115200 azlin.slot=a",
@@ -330,9 +326,86 @@ mod tests {
         assert!(t.cmdline().contains("azlin.target=t640"));
         assert!(t.cmdline().ends_with("console=ttyS1,115200 azlin.slot=a"));
         let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
-        assert_eq!(names, ["qemu-arm64", "cloud-x86", "sx65", "t640"]);
+        assert_eq!(names, ["qemu-arm64", "cloud-x86", "t640"]);
         assert_eq!(Target::parse("t640").unwrap().arch(), "x86_64");
         assert_eq!(Target::parse("qemu-arm64").unwrap().arch(), "aarch64");
+    }
+
+    /// CPU vulnerability mitigations stay on for every target (microcode ships with the image):
+    /// no kernel command line, built-in or written by the image scripts, turns them off.
+    #[test]
+    fn no_target_boots_with_cpu_mitigations_off() {
+        for t in Target::ALL {
+            assert!(!t.cmdline().contains("mitigations=off"), "{}", t.name());
+        }
+        let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image");
+        for f in ["build.sh", "mkdisk.sh", "mkiso.sh", "limine.conf"] {
+            let text = std::fs::read_to_string(image.join(f)).expect(f);
+            assert!(!text.contains("mitigations=off"), "image/{f}");
+        }
+    }
+
+    /// The help never offers a target the code refuses, and the code refuses the retired ones
+    /// before anything is stored: every `--target` lists exactly [`Target::NAMES`], each parses,
+    /// `site create` needs one, and the generated command reference names no other.
+    #[test]
+    fn every_target_the_help_names_parses_and_no_other_does() {
+        use clap::{CommandFactory, Parser};
+        let cli = crate::ctl::Cli::command();
+        for path in [
+            &["site", "create"][..],
+            &["site", "set"],
+            &["node", "provision"],
+            &["node", "move"],
+            &["node", "set-site"],
+            &["node", "add"],
+        ] {
+            let mut c = &cli;
+            for p in path {
+                c = c.find_subcommand(p).unwrap_or_else(|| panic!("{path:?}"));
+            }
+            let arg = c
+                .get_arguments()
+                .find(|a| a.get_id() == "target")
+                .unwrap_or_else(|| panic!("{path:?} has --target"));
+            let shown: Vec<String> = arg
+                .get_possible_values()
+                .iter()
+                .map(|v| v.get_name().to_string())
+                .collect();
+            assert_eq!(shown, Target::NAMES, "{path:?}");
+        }
+        for n in Target::NAMES {
+            assert_eq!(Target::parse(n).unwrap().name(), n);
+        }
+        for retired in ["sx65", "generic-x86"] {
+            assert!(Target::parse(retired).is_err(), "{retired}");
+        }
+        let parse = |args: &[&str]| {
+            let argv: Vec<String> = std::iter::once("azctl")
+                .chain(args.iter().copied())
+                .map(String::from)
+                .collect();
+            crate::ctl::Cli::try_parse_from(argv).is_ok()
+        };
+        let create = ["site", "create", "--name", "x", "--provider", "own"];
+        let with = |t: &str| -> Vec<String> {
+            create
+                .iter()
+                .map(|a| a.to_string())
+                .chain(["--target".to_string(), t.to_string()])
+                .collect()
+        };
+        let refs = |v: &Vec<String>| -> bool {
+            parse(&v.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        assert!(!refs(&with("generic-x86")), "refused at parse time");
+        assert!(!parse(&create), "site create needs --target");
+        assert!(refs(&with("cloud-x86")));
+        let docs = include_str!("../../../../docs/COMMANDS.md");
+        for retired in ["sx65", "generic-x86"] {
+            assert!(!docs.contains(retired), "COMMANDS.md still names {retired}");
+        }
     }
 
     /// A VM's console log goes on over a restart (a crash, a drill's restart) instead of

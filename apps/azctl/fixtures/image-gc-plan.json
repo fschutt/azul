@@ -1,0 +1,26 @@
+{
+ "contract": 1,
+ "command": "image gc",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "image gc",
+ "dry_run": true,
+ "summary": "Delete the chunks of 1 retired image (45.1 MB)",
+ "steps": [
+  "delete 43 release_blobs rows of generic-x86-v1 v0.2.0"
+ ],
+ "warnings": [
+  "the rollback target and every active image are kept"
+ ],
+ "costs_money": false,
+ "destructive": true,
+ "done": false,
+ "details": {
+  "versions": [
+   "generic-x86-v1 v0.2.0"
+  ],
+  "chunks": 43,
+  "bytes": 45088768
+ },
+ "result": null
+}

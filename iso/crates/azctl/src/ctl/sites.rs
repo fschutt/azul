@@ -291,7 +291,7 @@ pub async fn status_text(ops: &Ops) -> anyhow::Result<String> {
     let moves = pending_moves(&ops.ctl).await?;
     let mut out = String::new();
     if sites.is_empty() {
-        out.push_str("no sites (`azctl site create --name hetzner-fsn1 --provider hetzner-robot --location fsn1 --target sx65`)\n");
+        out.push_str("no sites (`azctl site create --name hel1 --provider hetzner-cloud --location hel1 --target cloud-x86`)\n");
     }
     for s in &sites {
         let snodes: Vec<&Node> = nodes
@@ -927,13 +927,9 @@ pub async fn node_move(
         .clone()
         .or_else(|| site.as_ref().map(|s| s.target.clone()))
         .or_else(|| n.target.clone())
-        .unwrap_or_else(|| {
-            if o.cloud.is_some() {
-                "cloud-x86".into()
-            } else {
-                "sx65".into()
-            }
-        });
+        .filter(|t| !t.is_empty())
+        .or_else(|| o.cloud.is_some().then(|| "cloud-x86".to_string()))
+        .ok_or_else(fleet::no_bare_metal_target)?;
     let planned = match &o.cloud {
         Some(_) => fleet::Server::Cloud(0),
         None => fleet::Server::Robot(o.new_server.clone()),

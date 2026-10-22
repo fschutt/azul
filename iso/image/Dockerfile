@@ -1,7 +1,7 @@
 # The pinned Linux build image (§16, D59): everything `image/build.sh` needs for kernels, Limine, ISOs and
 # disk images. Rust itself is installed by build.sh from the input cache (rustup, pinned), so the image
 # stays a plain Debian with tools. `azctl build` uses it on macOS; CI and Linux hosts run build.sh natively.
-FROM debian:trixie-20260918-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a
+FROM debian:trixie-20261020-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
 
 ENV DEBIAN_FRONTEND=noninteractive SOURCE_DATE_EPOCH=0 TZ=UTC LC_ALL=C.UTF-8
 

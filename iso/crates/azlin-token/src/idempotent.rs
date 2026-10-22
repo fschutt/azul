@@ -1,0 +1,251 @@
+//! Requests that grant something are answered once. The client names a request by an
+//! [`IdempotencyKey`] in `x-azlin-idempotency`, made before its first try and sent again with
+//! every retry; the first answer is kept, and the same request from the same caller gets that
+//! answer again instead of a second grant (its first answer was lost on the way).
+//!
+//! The kept answer is written in the same transaction as the request's own writes, so a grant
+//! and its answer exist together or not at all. An answer holding a drive token keeps only the
+//! token's family: a repeat rotates that family once more, so no usable token rests in the
+//! database, and a family whose token was used already is not handed out again
+//! ([`ALREADY_ANSWERED`]). Each kept answer carries a token master's MAC: one a database writer
+//! planted points no repeat at a family of its choice. A request without the header gets a key
+//! of its own that nothing repeats, and is answered as before the keys existed.
+
+use azlin_contract::{IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER};
+use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt, Value};
+use azlin_proto::{args, rowsig};
+use serde::{Deserialize, Serialize};
+use serde_json::Value as J;
+
+use crate::{db_err, Request, Response, Service};
+
+/// How many days a kept answer may be asked for again; the retention drops it after.
+pub const ANSWERS_KEPT_DAYS: i64 = 30;
+
+/// What a kept answer says.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Kept {
+    /// An answer without a secret, sent again as it was.
+    Answer { status: u16, body: J },
+    /// An answer with a token of the family `family` at `generation`: a repeat finds the family
+    /// still there, unused, rotates it once more and answers `body` with that token, as
+    /// `status`.
+    Family {
+        family: String,
+        generation: i64,
+        status: u16,
+        body: J,
+    },
+}
+
+/// When the kept answer of a write may be written: the transaction is refused otherwise, and
+/// with it the request's writes ([`Committed::GuardFailed`]).
+pub(crate) enum Guard {
+    /// Always.
+    Always,
+    /// Only when the statement just before it changed a row (a compare-and-swap that held).
+    Changed,
+    /// Only while the query (`select 1 from ...`, its arguments) finds a row.
+    Exists(&'static str, Vec<Value>),
+}
+
+/// How a request's writes ended.
+pub(crate) enum Committed {
+    /// Written, with the rows of the request's own statements in order.
+    Written(Vec<Rows>),
+    /// The same request came first: its answer.
+    Repeat(Kept),
+    /// The guard did not hold: nothing was written.
+    GuardFailed,
+}
+
+/// One request's idempotency: its scope, the hash of its key and the hash of its caller.
+pub(crate) struct Once {
+    scope: IdempotentScope,
+    key_hash: String,
+    caller_hash: String,
+    /// Whether the client named the request (a key of the server's own repeats nothing).
+    named: bool,
+}
+
+/// What a kept answer's MAC covers: the request it answers and the answer.
+fn answer_msg(scope: &str, key_hash: &str, caller_hash: &str, answer: &str) -> Vec<u8> {
+    rowsig::Msg::new("idempotent_answers")
+        .text(scope)
+        .text(key_hash)
+        .text(caller_hash)
+        .text(answer)
+        .bytes()
+}
+
+fn hash_hex(bytes: &[u8]) -> String {
+    azlin_proto::hex(&azlin_proto::sha256(bytes))
+}
+
+/// The refusal of a repeat whose grant is in use: the first answer reached the caller.
+pub(crate) fn already_answered() -> Response {
+    let why = "this request was answered before and its grant is in use";
+    Response::error(409, ALREADY_ANSWERED, why)
+}
+
+impl Once {
+    /// The request `req` of `scope` by `caller` (a name of what the caller proved: its family,
+    /// its claim ticket's hash, its recovery key). A header that is no key is refused.
+    pub(crate) fn of(req: &Request, scope: IdempotentScope, caller: &str) -> Result<Once, Response> {
+        let (key, named) = match req.header(IDEMPOTENCY_HEADER) {
+            Some(text) => {
+                let key = IdempotencyKey::parse(text).map_err(|_| {
+                    let why = "x-azlin-idempotency: 22 characters of base64url";
+                    Response::error(400, "bad_request", why)
+                })?;
+                (*key.as_bytes(), true)
+            }
+            None => {
+                let mut own = [0u8; 16];
+                own.copy_from_slice(&azlin_proto::random_vec(16));
+                (own, false)
+            }
+        };
+        Ok(Once {
+            scope,
+            key_hash: hash_hex(&key),
+            caller_hash: hash_hex(caller.as_bytes()),
+            named,
+        })
+    }
+
+    /// The kept answer of this request, if it came before within [`ANSWERS_KEPT_DAYS`]. One
+    /// whose MAC no held master verifies is refused, never answered.
+    pub(crate) async fn kept<H: HttpPost>(
+        &self,
+        svc: &Service<H>,
+        now: i64,
+    ) -> Result<Option<Kept>, Response> {
+        if !self.named {
+            return Ok(None);
+        }
+        let sql = "select answer, mac from idempotent_answers where scope = ? and key_hash = ? and caller_hash = ? and day >= ?";
+        let since = now.div_euclid(86_400) - ANSWERS_KEPT_DAYS;
+        let which = args![
+            self.scope.as_str(),
+            self.key_hash.as_str(),
+            self.caller_hash.as_str(),
+            since
+        ];
+        let rows = match svc.db.query(sql, which).await {
+            Ok(rows) => rows,
+            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => return Ok(None),
+            Err(e) => return Err(db_err(e)),
+        };
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let answer = row.str("answer");
+        let mac = row.opt_str("mac");
+        let msg = answer_msg(self.scope.as_str(), &self.key_hash, &self.caller_hash, &answer);
+        if !rowsig::mac_ok(&svc.verifying_masters(now).await?, &msg, mac.as_deref()) {
+            crate::log_err("idempotent answer: a row no master MAC'd");
+            return Err(Response::error(401, "unauthorized", "unknown request"));
+        }
+        let kept = serde_json::from_str(&answer)
+            .map_err(|_| Response::error(500, "internal", "a kept answer does not read"))?;
+        Ok(Some(kept))
+    }
+
+    /// The statement that keeps `kept` as this request's answer from now on (a repeat's family
+    /// at its new generation): it changes the answer only when the statement before it in its
+    /// transaction changed a row (the rotation that made that generation).
+    pub(crate) async fn kept_again<H: HttpPost>(
+        &self,
+        svc: &Service<H>,
+        kept: &Kept,
+    ) -> Result<Stmt, Response> {
+        let master = svc.current_master().await?;
+        let answer = serde_json::to_string(kept)
+            .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+        let scope = self.scope.as_str();
+        let msg = answer_msg(scope, &self.key_hash, &self.caller_hash, &answer);
+        let mac = rowsig::row_mac(&master, &msg);
+        Ok(Stmt::new(
+            "update idempotent_answers set answer = ?, mac = ? where scope = ? and key_hash = ? and caller_hash = ? and changes() > 0",
+            args![
+                answer,
+                mac,
+                scope,
+                self.key_hash.as_str(),
+                self.caller_hash.as_str()
+            ],
+        ))
+    }
+
+    /// Writes `before`, the kept answer `kept` (only as `guard` allows) and `after` in one
+    /// transaction. The same request written meanwhile answers [`Committed::Repeat`].
+    pub(crate) async fn commit<H: HttpPost>(
+        &self,
+        svc: &Service<H>,
+        before: Vec<Stmt>,
+        guard: Guard,
+        after: Vec<Stmt>,
+        kept: &Kept,
+        now: i64,
+    ) -> Result<Committed, Response> {
+        let master = svc.current_master().await?;
+        let answer = serde_json::to_string(kept)
+            .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+        let scope = self.scope.as_str();
+        let msg = answer_msg(scope, &self.key_hash, &self.caller_hash, &answer);
+        let mac = rowsig::row_mac(&master, &msg);
+        let day = now.div_euclid(86_400);
+        // the day only where the guard holds: NULL breaks the column's NOT NULL and rolls the
+        // whole transaction back
+        let (day_sql, guard_args) = match guard {
+            Guard::Always => ("?".to_string(), vec![]),
+            Guard::Changed => ("(select ? where changes() > 0)".to_string(), vec![]),
+            Guard::Exists(query, a) => (format!("(select ? where exists({query}))"), a),
+        };
+        let mut record_args = args![
+            scope,
+            self.key_hash.as_str(),
+            self.caller_hash.as_str(),
+            answer,
+            mac,
+            day
+        ];
+        record_args.extend(guard_args);
+        let record = Stmt::new(
+            format!("insert into idempotent_answers(scope, key_hash, caller_hash, answer, mac, day) values(?, ?, ?, ?, ?, {day_sql})"),
+            record_args,
+        );
+        let n = before.len();
+        let mut stmts = vec![Stmt::new(crate::schema_table("idempotent_answers"), vec![])];
+        stmts.extend(before);
+        stmts.push(record);
+        stmts.extend(after);
+        match svc.db.transaction(&stmts).await {
+            Ok(rows) => {
+                // the request's own statements: without the table's and the answer's
+                let own = rows
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != 0 && *i != n + 1)
+                    .map(|(_, r)| r)
+                    .collect();
+                Ok(Committed::Written(own))
+            }
+            Err(HranaError::Stmt(msg, _)) if msg.contains("idempotent_answers") => {
+                if msg.contains("NOT NULL") {
+                    return Ok(Committed::GuardFailed);
+                }
+                if !msg.contains("UNIQUE") {
+                    return Err(db_err(HranaError::Stmt(msg, String::new())));
+                }
+                match self.kept(svc, now).await? {
+                    Some(kept) => Ok(Committed::Repeat(kept)),
+                    None => Err(Response::error(503, "try_again", "try the request again")),
+                }
+            }
+            Err(e) => Err(db_err(e)),
+        }
+    }
+}

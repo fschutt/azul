@@ -2,6 +2,7 @@
 //! the credential refresh with the endpoint and node list (§7.11, canary order D53), members, long-lived
 //! keys, lockdown and restore. Nothing here knows who paid.
 
+use azlin_contract::IdempotentScope;
 use azlin_proto::control::{
     rows, semver_key, Bucket, ControlSnapshot, Node, NodeStatus, Revocation,
 };
@@ -12,6 +13,7 @@ use azlin_proto::rowsig::{FamilyRow, VerifiedFamily};
 use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
 
+use crate::idempotent::{self, Committed, Guard, Kept, Once};
 use crate::{db_err, pool, recovery, tiers, token_hash, ApiResult, Request, Response, Service};
 
 /// A family unused this long opens nothing - unless its drive is paid or in its read-only grace.
@@ -206,21 +208,22 @@ pub(crate) fn new_token(family: &str, generation: i64) -> String {
     )
 }
 
-/// Creates a token family for `member` and returns the first token.
-pub async fn new_family<H: HttpPost>(
-    svc: &Service<H>,
-    drive: &str,
-    member: &str,
-    now: i64,
-) -> Result<String, Response> {
+/// A token family for `member`, not written yet: its first token, its id and the statements that
+/// make it (the family, MAC'd by `master`, and the drive's member).
+pub(crate) struct PlannedFamily {
+    pub token: String,
+    pub family: String,
+    pub stmts: Vec<Stmt>,
+}
+
+/// Plans a token family for `member` of `drive` ([`PlannedFamily`]).
+pub(crate) fn plan_family(master: &MasterKey, drive: &str, member: &str, now: i64) -> PlannedFamily {
     let family = azlin_proto::random_id("f_");
     let token = new_token(&family, 0);
     // a day's start only (D37): a family's times never line up with anything to the second
     let day = azlin_proto::time::day_start(now);
-    // MAC'd by the current master (AZLINSEC17 F25): a family a Turso writer adds opens nothing
-    let master = svc.current_master().await?;
     let row = FamilyRow {
-        family,
+        family: family.clone(),
         drive: drive.to_string(),
         member: member.to_string(),
         current_hash: token_hash(&token),
@@ -231,14 +234,32 @@ pub async fn new_family<H: HttpPost>(
         revoked_at: None,
         current_used: false,
     };
+    let stmts = vec![
+        rowsig::family_insert(master, &row),
+        Stmt::new("insert or ignore into drive_members(drive, member, role, added_at) values(?,?,'member',?)", args![drive, member, day]),
+    ];
+    PlannedFamily {
+        token,
+        family,
+        stmts,
+    }
+}
+
+/// Creates a token family for `member` and returns the first token.
+pub async fn new_family<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    member: &str,
+    now: i64,
+) -> Result<String, Response> {
+    // MAC'd by the current master (AZLINSEC17 F25): a family a Turso writer adds opens nothing
+    let master = svc.current_master().await?;
+    let planned = plan_family(&master, drive, member, now);
     svc.db
-        .execute_many(&[
-            rowsig::family_insert(&master, &row),
-            Stmt::new("insert or ignore into drive_members(drive, member, role, added_at) values(?,?,'member',?)", args![drive, member, day]),
-        ])
+        .execute_many(&planned.stmts)
         .await
         .map_err(db_err)?;
-    Ok(token)
+    Ok(planned.token)
 }
 
 /// Resolves a bearer drive token: `(family, member)`; a reused old token revokes the family (§4.9).
@@ -447,9 +468,14 @@ pub(crate) struct RotatedToken(String);
 
 impl RotatedToken {
     /// The answer `body` (a credentials bundle) with the new token.
-    pub(crate) fn into_answer(self, mut body: J) -> Response {
+    pub(crate) fn into_answer(self, body: J) -> Response {
+        self.into_response(200, body)
+    }
+
+    /// The answer `body` with the new token, as `status`.
+    pub(crate) fn into_response(self, status: u16, mut body: J) -> Response {
         body["drive_token"] = json!(self.0);
-        Response::json(200, body)
+        Response::json(status, body)
     }
 }
 
@@ -461,6 +487,27 @@ async fn rotate<H: HttpPost>(
     caller: &Caller,
     now: i64,
 ) -> Result<RotatedToken, Response> {
+    let (update, token, _) = rotation(svc, caller, now).await?;
+    // an error here may come after the write landed: the answer says nothing about the token,
+    // and the same token asks again (a lost answer)
+    let changed = svc
+        .db
+        .execute(&update.sql, update.args)
+        .await
+        .map_err(db_err)?;
+    if changed == 0 {
+        return Err(changed_meanwhile());
+    }
+    Ok(RotatedToken(token))
+}
+
+/// The rotation of the caller's family ([`rotate`]): its compare-and-swap, the new token and
+/// its generation.
+async fn rotation<H: HttpPost>(
+    svc: &Service<H>,
+    caller: &Caller,
+    now: i64,
+) -> Result<(Stmt, String, i64), Response> {
     let old = caller.seen.row();
     let gen = old.generation + 1;
     let token = new_token(&old.family, gen);
@@ -492,22 +539,110 @@ async fn rotate<H: HttpPost>(
     };
     // MAC'd again (AZLINSEC17 F25)
     let master = svc.current_master().await.map_err(not_spent)?;
-    let update = rowsig::family_rotate(&master, &caller.seen, &new);
-    // an error here may come after the write landed: the answer says nothing about the token,
-    // and the same token asks again (a lost answer)
-    let changed = svc
-        .db
-        .execute(&update.sql, update.args)
-        .await
-        .map_err(db_err)?;
-    if changed == 0 {
-        return Err(not_spent(Response::error(
-            503,
-            "try_again",
-            "the token changed meanwhile; try again",
-        )));
+    Ok((rowsig::family_rotate(&master, &caller.seen, &new), token, gen))
+}
+
+/// The family changed between the caller's check and its rotation: nothing was spent.
+fn changed_meanwhile() -> Response {
+    not_spent(Response::error(
+        503,
+        "try_again",
+        "the token changed meanwhile; try again",
+    ))
+}
+
+/// The family `family` of `drive` that a grant made at `generation`, for its request asked
+/// again: its token was lost on the way, so the family is rotated once more
+/// ([`grant_again`]). Refused when the family is gone or revoked, or when its token was used
+/// or refreshed meanwhile - then the answer did arrive ([`idempotent::already_answered`]).
+async fn fresh_grant<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    family: &str,
+    generation: i64,
+    now: i64,
+) -> Result<Caller, Response> {
+    let sql = "select * from drive_tokens where drive = ? and family = ?";
+    let rows = svc.db.query(sql, args![drive, family]).await.map_err(db_err)?;
+    let gone = || {
+        let why = "the grant of this request was revoked";
+        Response::error(401, "credentials_revoked", why)
+    };
+    let row = rows.first().ok_or_else(gone)?;
+    if row.opt_i64("revoked_at").is_some() {
+        return Err(gone());
     }
-    Ok(RotatedToken(token))
+    let mac = row.opt_str("mac");
+    let masters = svc.verifying_masters(now).await?;
+    let Some(seen) = VerifiedFamily::check(&masters, rowsig::row_family(&row), mac.as_deref())
+    else {
+        return Err(unverified("token", mac.is_none()));
+    };
+    if seen.row().current_used || seen.row().generation != generation {
+        return Err(idempotent::already_answered());
+    }
+    Ok(Caller {
+        family: family.to_string(),
+        member: seen.row().member.clone(),
+        seen,
+        presented: Presented::Current,
+    })
+}
+
+/// The grant `caller` (checked by [`fresh_grant`]) rotated once more for its request asked
+/// again, the kept answer moved to the new generation in the same transaction - so the next
+/// repeat is answered too, and a refresh in between is not. `body` with the new token, as
+/// `status`.
+async fn grant_again<H: HttpPost>(
+    svc: &Service<H>,
+    once: &Once,
+    caller: &Caller,
+    kept_body: J,
+    status: u16,
+    answer: J,
+    now: i64,
+) -> ApiResult {
+    let (update, token, generation) = rotation(svc, caller, now).await?;
+    let kept = Kept::Family {
+        family: caller.family.clone(),
+        generation,
+        status,
+        body: kept_body,
+    };
+    let moved = once.kept_again(svc, &kept).await?;
+    let rows = svc.db.transaction(&[update, moved]).await.map_err(db_err)?;
+    if rows.first().map_or(0, |r| r.affected_rows) == 0 {
+        return Err(changed_meanwhile());
+    }
+    Ok(RotatedToken(token).into_response(status, answer))
+}
+
+/// A grant's kept answer for its request `once` asked again: an answer without a token as it
+/// was, one with a token family as that family rotated once more ([`grant_again`]).
+pub(crate) async fn answer_again<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    once: &Once,
+    kept: Kept,
+    now: i64,
+) -> ApiResult {
+    match kept {
+        Kept::Answer { status, body } => Ok(Response::json(status, body)),
+        Kept::Family {
+            family,
+            generation,
+            status,
+            body,
+        } => {
+            let caller = fresh_grant(svc, drive, &family, generation, now).await?;
+            grant_again(svc, once, &caller, body.clone(), status, body, now).await
+        }
+    }
+}
+
+/// The family a drive token names (`dt_<family>.<generation>.<random>`).
+fn family_in(token: &str) -> Option<&str> {
+    token.strip_prefix("dt_").and_then(|t| t.split('.').next())
 }
 
 /// A token family or recovery key whose MAC does not verify (AZLINSEC17 F25). With a MAC: a
@@ -1066,7 +1201,7 @@ pub async fn add_member<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    let (_, member) = authenticate(svc, id, req, now).await?;
+    let (family, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
     let given = req
@@ -1079,6 +1214,11 @@ pub async fn add_member<H: HttpPost>(
     if let Some(n) = &given {
         member_name_ok(n)?;
     }
+    // the same request again (its answer was lost): the same member, its family rotated
+    let once = Once::of(req, IdempotentScope::AddMember, &format!("family:{family}"))?;
+    if let Some(kept) = once.kept(svc, now).await? {
+        return answer_again(svc, id, &once, kept, now).await;
+    }
     let name = given.unwrap_or_else(|| azlin_proto::random_id("m_"));
     // bounded (RCONTROL17 RC18): a device is removed before one past the limit is added
     let sql = "select count(*) as n from drive_tokens where drive = ? and revoked_at is null";
@@ -1087,11 +1227,42 @@ pub async fn add_member<H: HttpPost>(
         let why = format!("a drive takes at most {DEVICES_MAX} devices: remove one first");
         return Err(Response::error(409, "too_many_devices", why));
     }
-    let token = new_family(svc, id, &name, now).await?;
-    Ok(Response::json(
-        201,
-        json!({"member": name, "drive_token": token}),
-    ))
+    // MAC'd by the current master (AZLINSEC17 F25)
+    let master = svc.current_master().await?;
+    let planned = plan_family(&master, id, &name, now);
+    let body = json!({ "member": name });
+    let kept = Kept::Family {
+        family: planned.family.clone(),
+        generation: 0,
+        status: 201,
+        body: body.clone(),
+    };
+    let written = once
+        .commit(svc, planned.stmts, Guard::Always, vec![], &kept, now)
+        .await?;
+    granted(svc, id, &once, written, planned.token, 201, body, now).await
+}
+
+/// The answer of a grant whose family was planned with the first token `token`: `body` with it
+/// as `status` once written, the first answer when the same request came first.
+async fn granted<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    once: &Once,
+    written: Committed,
+    token: String,
+    status: u16,
+    mut body: J,
+    now: i64,
+) -> ApiResult {
+    match written {
+        Committed::Written(_) => {
+            body["drive_token"] = json!(token);
+            Ok(Response::json(status, body))
+        }
+        Committed::Repeat(kept) => answer_again(svc, drive, once, kept, now).await,
+        Committed::GuardFailed => Err(Response::error(503, "try_again", "try the request again")),
+    }
 }
 
 /// A member name a device may give: never one the server gives itself - `recovery-pending` (the
@@ -1142,6 +1313,12 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         return Err(unverified("claim ticket", mac.is_none()));
     }
     crate::ban::not_banned(&drive)?;
+    // the same pick-up asked again (its answer was lost): the same family, counted once - also
+    // when it was the last one
+    let once = Once::of(req, IdempotentScope::Claim, &format!("ticket:{hash}"))?;
+    if let Some(kept) = once.kept(svc, now).await? {
+        return answer_again(svc, id, &once, kept, now).await;
+    }
     let taken = row.i64("claims");
     if taken >= pool::CLAIMS_MAX {
         let why = format!(
@@ -1154,35 +1331,41 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         let why = "the pick-ups of this drive ended 30 days after the first";
         return Err(Response::error(410, "claim_expired", why));
     }
-    // counted first, so two at once cannot both be the third
     let until = azlin_proto::time::day_start(now) + pool::CLAIM_WINDOW_SECS;
-    let count = "update drive_claims set claims = claims + 1, until = coalesce(until, ?) where drive = ? and claims = ?";
-    let counted = svc
-        .db
-        .execute(count, args![until, id, taken])
-        .await
-        .map_err(db_err)?;
-    if counted != 1 {
+    // MAC'd by the current master (AZLINSEC17 F25)
+    let master = svc.current_master().await?;
+    let planned = plan_family(&master, id, "owner", now);
+    let n = taken + 1;
+    let detail = format!("pick-up {n} of {}", pool::CLAIMS_MAX);
+    // counted with its family and its log in one transaction, from the count it saw: two at once
+    // cannot both be the third, and a family that is not made counts no pick-up
+    let count = Stmt::new(
+        "update drive_claims set claims = claims + 1, until = coalesce(until, ?) where drive = ? and claims = ?",
+        args![until, id, taken],
+    );
+    let mut made = planned.stmts;
+    made.push(azlin_proto::stmts::lockdown_log(
+        id,
+        now,
+        "claim",
+        "ticket",
+        Some(&*detail),
+    ));
+    let body = json!({"member": "owner", "claims_left": pool::CLAIMS_MAX - n});
+    let kept = Kept::Family {
+        family: planned.family.clone(),
+        generation: 0,
+        status: 201,
+        body: body.clone(),
+    };
+    let written = once
+        .commit(svc, vec![count], Guard::Changed, made, &kept, now)
+        .await?;
+    if matches!(written, Committed::GuardFailed) {
         let why = "another pick-up came first; try again";
         return Err(Response::error(503, "try_again", why));
     }
-    let token = new_family(svc, id, "owner", now).await?;
-    let n = taken + 1;
-    let detail = format!("pick-up {n} of {}", pool::CLAIMS_MAX);
-    svc.db
-        .execute_many(&[azlin_proto::stmts::lockdown_log(
-            id,
-            now,
-            "claim",
-            "ticket",
-            Some(&*detail),
-        )])
-        .await
-        .map_err(db_err)?;
-    Ok(Response::json(
-        201,
-        json!({"member": "owner", "drive_token": token, "claims_left": pool::CLAIMS_MAX - n}),
-    ))
+    granted(svc, id, &once, written, planned.token, 201, body, now).await
 }
 
 pub async fn create_key<H: HttpPost>(
@@ -1264,9 +1447,14 @@ pub async fn revoke_key<H: HttpPost>(
     Ok(Response::json(200, json!({"revoked": key})))
 }
 
+/// How long the device that asked for a lockdown may ask again for the grant whose answer it
+/// lost, with its token the lockdown revoked and the same idempotency key.
+pub const LOCKDOWN_REPEAT_SECS: i64 = 600;
+
 /// `POST /v1/drives/{id}/lockdown` (§18.7): by a trusted device's token (immediate) or by one of the
 /// drive's recovery keys (`{"nonce", "signature", "key_id"?}`, the signature over
-/// `lockdown:<drive>:<nonce>`; takes effect after 48 h unless cancelled, D42, D51).
+/// `lockdown:<drive>:<nonce>`; takes effect after 48 h unless cancelled, D42, D51). Either takes
+/// the client's idempotency key: the grant of a lockdown whose answer was lost is answered again.
 pub async fn lockdown<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -1275,112 +1463,298 @@ pub async fn lockdown<H: HttpPost>(
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
     let body = req.json();
-    let by_recovery = body.get("signature").is_some();
-    let member = if by_recovery {
-        // signed by any of the drive's recovery keys, one a token master MAC'd for it (D51,
-        // AZLINSEC17 F25); the log names the key
-        let signer = recovery::lockdown_signer(svc, &drive, &body, now).await?;
-        let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
-        recovery_nonce_once(svc, id, nonce).await?;
-        format!("recovery:{}", signer.id)
+    if body.get("signature").is_some() {
+        recovery_lockdown(svc, &drive, req, &body, now).await
     } else {
-        // the pending device's token locks nothing down: that would hand it the drive at once
-        let (_, member) = authenticate(svc, id, req, now).await?;
-        not_pending(&drive, &member)?;
-        // the answer names the block: checked before anything is written (RCONTROL17 RC5)
-        verified_block(svc, drive.block_id, now).await?;
-        member
-    };
-    let new_member = if by_recovery {
-        RECOVERY_PENDING.to_string()
-    } else {
-        member.clone()
-    };
-    let token = new_family(svc, id, &new_member, now).await?;
-    let new_family_id = token
-        .strip_prefix("dt_")
-        .and_then(|t| t.split('.').next())
-        .unwrap_or("")
-        .to_string();
-    let action = if by_recovery {
-        "lockdown_pending"
-    } else {
-        "lockdown"
-    };
-    let mut stmts = vec![azlin_proto::stmts::lockdown_log(
-        id,
-        now,
-        action,
-        &member,
-        Some(&*new_family_id),
-    )];
+        device_lockdown(svc, &drive, req, now).await
+    }
+}
+
+/// "Lock down from this device": every other family, key and public link of the drive revoked at
+/// once, a new family for the asking device. Everything that may fail before the revocation is
+/// checked first; the new family, the revocation and the log are one transaction with the kept
+/// answer, so the device that lost the answer asks again with its revoked token and the same key
+/// (within [`LOCKDOWN_REPEAT_SECS`]) and gets its grant instead of being locked out itself.
+async fn device_lockdown<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let id = drive.id.as_str();
+    let asking = req.bearer().and_then(family_in).unwrap_or_default();
+    let once = Once::of(req, IdempotentScope::Lockdown, &format!("family:{asking}"))?;
+    if let Some(kept) = once.kept(svc, now).await? {
+        let revoked_at = revoked_asker(svc, id, req, now).await?;
+        return device_lockdown_again(svc, drive, &once, kept, revoked_at, now).await;
+    }
+    // the pending device's token locks nothing down: that would hand it the drive at once
+    let caller = authenticate_as(svc, id, req, now, Use::Grant).await?;
+    not_pending(drive, &caller.member)?;
+    // the answer names the block: checked before anything is written (RCONTROL17 RC5)
+    verified_block(svc, drive.block_id, now).await?;
     let master = svc.current_master().await?;
-    if by_recovery {
-        // Frozen for writes, not handed over: existing devices keep their tokens for 48 h and can cancel.
-        stmts.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = 'recovery', lockdown_pending_until = ? where id = ?", args![now, now + LOCKDOWN_PENDING_SECS, id]));
-        let message = format!("drive {id}: recovery-key lockdown pending 48 h");
-        stmts.push(azlin_proto::stmts::node_event(
-            0,
-            now,
-            "warn",
-            "lockdown_pending",
-            &message,
-            1,
-        ));
-    } else {
-        // every other family, the one that asked included (it gets the new one) - but not a
-        // pending recovery-key lockdown's: the recovery key wins (F12, option 1), so a thief's
-        // device lockdown cannot end the owner's recovery; its 48 h and its freeze stay too
-        let others = args![id, new_family_id.clone()];
-        let filter = "drive = ? and family != ? and member != 'recovery-pending'";
-        stmts.push(rowsig::family_revoke(filter, others, now, "lockdown"));
-        stmts.push(Stmt::new(
+    let member = caller.member.clone();
+    let planned = plan_family(&master, id, &member, now);
+    // every other family, the one that asked included (it gets the new one) - but not a
+    // pending recovery-key lockdown's: the recovery key wins (F12, option 1), so a thief's
+    // device lockdown cannot end the owner's recovery; its 48 h and its freeze stay too
+    let others = args![id, planned.family.clone()];
+    let filter = "drive = ? and family != ? and member != 'recovery-pending'";
+    let revoke = vec![
+        azlin_proto::stmts::lockdown_log(id, now, "lockdown", &member, Some(&*planned.family)),
+        rowsig::family_revoke(filter, others, now, "lockdown"),
+        Stmt::new(
             "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
             args![now, drive.bucket.clone()],
-        ));
-        stmts.push(revocation(&master, id, None, now));
-        stmts.push(Stmt::new(
+        ),
+        revocation(&master, id, None, now),
+        Stmt::new(
             "update drives set lockdown_at = ?, lockdown_by = ? where id = ?",
             args![now, member.clone(), id],
-        ));
+        ),
+    ];
+    // only while the asking family is live: a lockdown of another device that came first
+    // revoked it, and then this one grants nothing
+    let live = Guard::Exists(
+        "select 1 from drive_tokens where family = ? and revoked_at is null",
+        args![caller.family.clone()],
+    );
+    let kept = Kept::Family {
+        family: planned.family.clone(),
+        generation: 0,
+        status: 200,
+        body: json!({ "member": member }),
+    };
+    match once
+        .commit(svc, planned.stmts, live, revoke, &kept, now)
+        .await?
+    {
+        Committed::Written(_) => {}
+        Committed::Repeat(kept) => {
+            let revoked_at = revoked_asker(svc, id, req, now).await?;
+            return device_lockdown_again(svc, drive, &once, kept, revoked_at, now).await;
+        }
+        Committed::GuardFailed => {
+            let why = "this device was removed from the drive";
+            return Err(Response::error(401, "credentials_revoked", why));
+        }
     }
-    svc.db.execute_many(&stmts).await.map_err(db_err)?;
-    // the families just revoked, MAC'd as revoked (AZLINSEC17 F25)
-    rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![id], now)
-        .await
-        .map_err(db_err)?;
-    // the rows nodes act on, signed (AZLINSEC17 fix 5): the keys' revocations and the bucket
-    if by_recovery {
-        let until = now + LOCKDOWN_PENDING_SECS;
-        change_bucket(svc, &drive.bucket, |b| {
-            b.read_only = true;
-            b.lockdown_until = Some(until);
-        })
-        .await?;
-    } else {
-        let bucket = args![drive.bucket.clone()];
-        rowsig::revoke_keys(&svc.db, &master, "bucket = ?", bucket, now)
-            .await
-            .map_err(db_err)?;
-        // the delete pause, never shorter than a pending recovery lockdown's
-        let until = now + LOCKDOWN_DELETE_PAUSE_SECS;
-        change_bucket(svc, &drive.bucket, |b| {
-            b.lockdown_until = Some(b.lockdown_until.map_or(until, |u| u.max(until)));
-        })
-        .await?;
-    }
-    if by_recovery {
-        return Ok(Response::json(
-            202,
-            json!({"pending_until": azlin_proto::time::rfc3339(now + LOCKDOWN_PENDING_SECS), "drive_token": token, "note": "the recovery code can cancel it within 48 h; the drive is read-only meanwhile"}),
-        ));
-    }
+    lockdown_follow_ups(svc, drive, now).await?;
     let d = load_drive(svc, id).await?;
     // Issued one second after the revocation row, so the new device is not cut off by it.
     Ok(Response::json(
         200,
-        signup_response(svc, &d, "Azlin Storage", &member, &token, now + 1).await?,
+        signup_response(svc, &d, "Azlin Storage", &member, &planned.token, now + 1).await?,
     ))
+}
+
+/// What a device lockdown at `at` writes after its transaction, each step one that changes
+/// nothing when done again: the revoked families MAC'd as revoked, the bucket's long-lived keys
+/// revoked, the delete pause started.
+async fn lockdown_follow_ups<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    at: i64,
+) -> Result<(), Response> {
+    let master = svc.current_master().await?;
+    // the families just revoked, MAC'd as revoked (AZLINSEC17 F25)
+    rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![drive.id.clone()], at)
+        .await
+        .map_err(db_err)?;
+    // the rows nodes act on, signed (AZLINSEC17 fix 5): the keys' revocations and the bucket
+    let bucket = args![drive.bucket.clone()];
+    rowsig::revoke_keys(&svc.db, &master, "bucket = ?", bucket, at)
+        .await
+        .map_err(db_err)?;
+    // the delete pause, never shorter than a pending recovery lockdown's
+    let until = at + LOCKDOWN_DELETE_PAUSE_SECS;
+    change_bucket(svc, &drive.bucket, |b| {
+        b.lockdown_until = Some(b.lockdown_until.map_or(until, |u| u.max(until)));
+    })
+    .await
+}
+
+/// A device lockdown asked again: its grant checked unused, the writes after the revocation at
+/// `revoked_at` done once more, its family rotated and the grant answered.
+async fn device_lockdown_again<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    once: &Once,
+    kept: Kept,
+    revoked_at: i64,
+    now: i64,
+) -> ApiResult {
+    let Kept::Family {
+        family,
+        generation,
+        status,
+        body,
+    } = kept
+    else {
+        return Err(Response::error(500, "internal", "a lockdown's answer names no family"));
+    };
+    let member = body["member"].as_str().unwrap_or("owner").to_string();
+    let caller = fresh_grant(svc, &drive.id, &family, generation, now).await?;
+    lockdown_follow_ups(svc, drive, revoked_at).await?;
+    let d = load_drive(svc, &drive.id).await?;
+    let answer = signup_response(svc, &d, "Azlin Storage", &member, "", now + 1).await?;
+    grant_again(svc, once, &caller, body, status, answer, now).await
+}
+
+/// When the device whose token `req` presents asked for a lockdown: that lockdown revoked its
+/// family, at most [`LOCKDOWN_REPEAT_SECS`] ago. The token must be the family's own (its current
+/// one, or the one before an unused current), and the row one a token master MAC'd - as revoked,
+/// or as it was before (the MAC of a revoked row is renewed after the revocation).
+async fn revoked_asker<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    req: &Request,
+    now: i64,
+) -> Result<i64, Response> {
+    let unknown = || Response::error(401, "unauthorized", "unknown token");
+    let token = req.bearer().ok_or_else(unknown)?;
+    let family = family_in(token).ok_or_else(unknown)?;
+    let sql = "select * from drive_tokens where family = ? and drive = ?";
+    let rows = svc.db.query(sql, args![family, drive]).await.map_err(db_err)?;
+    let row = rows.first().ok_or_else(unknown)?;
+    let f = rowsig::row_family(&row);
+    let mac = row.opt_str("mac");
+    let masters = svc.verifying_masters(now).await?;
+    let before = FamilyRow {
+        revoked_at: None,
+        ..f.clone()
+    };
+    let verified = VerifiedFamily::check(&masters, f.clone(), mac.as_deref()).is_some()
+        || VerifiedFamily::check(&masters, before, mac.as_deref()).is_some();
+    if !verified {
+        return Err(unverified("token", mac.is_none()));
+    }
+    let h = token_hash(token);
+    let same = |a: &str| azlin_proto::ct_eq(a.as_bytes(), h.as_bytes());
+    let lost_answer = !f.current_used && f.used_hashes.rsplit(',').next().is_some_and(same);
+    if !same(&f.current_hash) && !lost_answer {
+        return Err(unknown());
+    }
+    match f.revoked_at {
+        Some(at) if now - at <= LOCKDOWN_REPEAT_SECS => Ok(at),
+        _ => Err(Response::error(
+            401,
+            "credentials_revoked",
+            "this device was removed from the drive",
+        )),
+    }
+}
+
+/// A lockdown signed by one of the drive's recovery keys: the drive frozen for writes for 48 h
+/// and a `recovery-pending` family made (202), handed the drive when the notice ends; existing
+/// devices keep their tokens meanwhile and can cancel. The family, the log and the clock are one
+/// transaction with the kept answer: a repeat, signed again over a fresh nonce (a captured
+/// request replayed gets nothing, F14), gets the same pending family.
+async fn recovery_lockdown<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    req: &Request,
+    body: &J,
+    now: i64,
+) -> ApiResult {
+    let id = drive.id.as_str();
+    // signed by any of the drive's recovery keys, one a token master MAC'd for it (D51,
+    // AZLINSEC17 F25); the log names the key
+    let signer = recovery::lockdown_signer(svc, drive, body, now).await?;
+    let once = Once::of(req, IdempotentScope::Lockdown, &format!("recovery:{id}:{}", signer.id))?;
+    let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
+    if let Some(kept) = once.kept(svc, now).await? {
+        recovery_nonce_once(svc, id, nonce).await?;
+        return recovery_lockdown_again(svc, drive, &once, kept, now).await;
+    }
+    // One pending at a time: another signed request must not start the owner's 48 h to
+    // cancel over again (checked after the signature, so a stranger learns nothing).
+    if drive.lockdown_pending_until.is_some_and(|u| u > now) {
+        let mut refused = lockdown_pending(drive);
+        refused.status = 409;
+        return Err(refused);
+    }
+    recovery_nonce_once(svc, id, nonce).await?;
+    let member = format!("recovery:{}", signer.id);
+    let master = svc.current_master().await?;
+    let planned = plan_family(&master, id, RECOVERY_PENDING, now);
+    let until = now + LOCKDOWN_PENDING_SECS;
+    let mut pending = planned.stmts;
+    pending.push(azlin_proto::stmts::lockdown_log(
+        id,
+        now,
+        "lockdown_pending",
+        &member,
+        Some(&*planned.family),
+    ));
+    // the clock of a pending one stays where it is, also against a request racing this one
+    pending.push(Stmt::new("update drives set lockdown_at = ?, lockdown_by = 'recovery', lockdown_pending_until = ? where id = ? and (lockdown_pending_until is null or lockdown_pending_until <= ?)", args![now, until, id, now]));
+    let message = format!("drive {id}: recovery-key lockdown pending 48 h");
+    let event = azlin_proto::stmts::node_event(0, now, "warn", "lockdown_pending", &message, 1);
+    let answer = json!({"pending_until": azlin_proto::time::rfc3339(until), "note": "the recovery code can cancel it within 48 h; the drive is read-only meanwhile"});
+    let kept = Kept::Family {
+        family: planned.family.clone(),
+        generation: 0,
+        status: 202,
+        body: answer.clone(),
+    };
+    // the pending family only with its clock: a request racing this one that set it first
+    // leaves nothing of this one
+    match once
+        .commit(svc, pending, Guard::Changed, vec![event], &kept, now)
+        .await?
+    {
+        Committed::Written(_) => {}
+        Committed::Repeat(kept) => {
+            return recovery_lockdown_again(svc, drive, &once, kept, now).await
+        }
+        Committed::GuardFailed => {
+            let mut refused = lockdown_pending(&load_drive(svc, id).await?);
+            refused.status = 409;
+            return Err(refused);
+        }
+    }
+    freeze(svc, &drive.bucket, until).await?;
+    let mut answer = answer;
+    answer["drive_token"] = json!(planned.token);
+    Ok(Response::json(202, answer))
+}
+
+/// The bucket of a pending recovery lockdown, frozen for writes until `until` (a row nodes act
+/// on, signed, AZLINSEC17 fix 5).
+async fn freeze<H: HttpPost>(svc: &Service<H>, bucket: &str, until: i64) -> Result<(), Response> {
+    change_bucket(svc, bucket, |b| {
+        b.read_only = true;
+        b.lockdown_until = Some(until);
+    })
+    .await
+}
+
+/// A recovery lockdown asked again: while its notice runs the freeze written once more, then its
+/// pending family rotated and answered. After the notice the family is the owner's, and still
+/// the one whose answer was lost; a lockdown called off revoked it.
+async fn recovery_lockdown_again<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    once: &Once,
+    kept: Kept,
+    now: i64,
+) -> ApiResult {
+    let Kept::Family {
+        family,
+        generation,
+        status,
+        body,
+    } = kept
+    else {
+        return Err(Response::error(500, "internal", "a lockdown's answer names no family"));
+    };
+    let caller = fresh_grant(svc, &drive.id, &family, generation, now).await?;
+    if let Some(until) = drive.lockdown_pending_until.filter(|u| *u > now) {
+        freeze(svc, &drive.bucket, until).await?;
+    }
+    grant_again(svc, once, &caller, body.clone(), status, body, now).await
 }
 
 /// A recovery-key lockdown's nonce counts once per drive (AZLINSEC17 F14): a captured request,
@@ -1544,7 +1918,7 @@ pub async fn restore<H: HttpPost>(
     now: i64,
 ) -> ApiResult {
     let drive = load_drive(svc, id).await?;
-    let (_, member) = authenticate(svc, id, req, now).await?;
+    let (family, member) = authenticate(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
     crate::ban::not_banned(&drive)?;
     let body = req.json();
@@ -1570,6 +1944,11 @@ pub async fn restore<H: HttpPost>(
         let why = "as_of is in the future: a restore goes back to a moment that has been";
         return Err(Response::error(400, "bad_request", why));
     }
+    // the same request again (its answer was lost): queued once
+    let once = Once::of(req, IdempotentScope::Restore, &format!("family:{family}"))?;
+    if let Some(kept) = once.kept(svc, now).await? {
+        return answer_again(svc, id, &once, kept, now).await;
+    }
     let busy = "select count(*) as n from restore_requests where bucket = ? and status in ('queued', 'running')";
     let queued = match svc.db.query(busy, args![drive.bucket.clone()]).await {
         Ok(r) => r.first().map(|r| r.i64("n")).unwrap_or(0),
@@ -1580,24 +1959,24 @@ pub async fn restore<H: HttpPost>(
         let why = format!("{RESTORES_AT_ONCE} restores of this drive are queued or running; try again when one is done");
         return Err(Response::error(429, "too_many_restores", why));
     }
-    svc.db
-        .execute(&crate::schema_table("restore_requests"), vec![])
-        .await
-        .map_err(db_err)?;
     let rid = azlin_proto::random_id("r_");
     // signed (AZLINSEC17 fix 5): the leader applies no request a generation did not sign
     let master = svc.current_master().await?;
-    let insert = rowsig::restore_insert(&master, &rid, &drive.bucket, &prefix, as_of, now);
-    svc.db
-        .execute(&insert.sql, insert.args)
-        .await
-        .map_err(db_err)?;
-    let log = azlin_proto::stmts::lockdown_log(id, now, "restore_requested", "device", Some(&*rid));
-    svc.db.execute_many(&[log]).await.map_err(db_err)?;
-    Ok(Response::json(
-        202,
-        json!({"request_id": rid, "status": "queued"}),
-    ))
+    let queue = vec![
+        Stmt::new(crate::schema_table("restore_requests"), vec![]),
+        rowsig::restore_insert(&master, &rid, &drive.bucket, &prefix, as_of, now),
+        azlin_proto::stmts::lockdown_log(id, now, "restore_requested", "device", Some(&*rid)),
+    ];
+    let body = json!({"request_id": rid, "status": "queued"});
+    let kept = Kept::Answer {
+        status: 202,
+        body: body.clone(),
+    };
+    match once.commit(svc, queue, Guard::Always, vec![], &kept, now).await? {
+        Committed::Written(_) => Ok(Response::json(202, body)),
+        Committed::Repeat(kept) => answer_again(svc, id, &once, kept, now).await,
+        Committed::GuardFailed => Err(Response::error(503, "try_again", "try the request again")),
+    }
 }
 
 pub async fn restore_status<H: HttpPost>(
