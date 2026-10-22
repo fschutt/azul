@@ -9,6 +9,8 @@ description = "Azlin Storage token server logic, shared by `azctl token` and the
 
 [dependencies]
 azlin-proto = { workspace = true }
+# the client's hello every app request carries
+azlin-contract = { workspace = true }
 azlin-tax = { workspace = true }
 # the payment methods registry: what each country pays with, which provider carries it, and how
 azul-pay-methods = { workspace = true }

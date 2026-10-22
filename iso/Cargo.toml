@@ -28,6 +28,9 @@ azlin-tax = { path = "crates/azlin-tax" }
 azinit = { path = "crates/azinit" }
 azul-pay-sandbox = { path = "crates/azul-pay-sandbox" }
 azul-pay-methods = { path = "crates/azul-pay-methods" }
+# What the apps and the services say to each other, from the sibling azul checkout (public, serde
+# only); iso/AZUL_CONTRACT names the revision these services are built for.
+azlin-contract = { path = "../../azul/examples/azlin-contract" }
 
 # async + http
 tokio = { version = "=1.53.2", features = ["rt-multi-thread", "net", "fs", "io-util", "sync", "time", "macros", "signal", "process"] }

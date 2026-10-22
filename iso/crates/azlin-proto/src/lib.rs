@@ -67,6 +67,9 @@ pub use errors::AzlinError;
 #[path = "tests/acme_tests.rs"]
 mod acme_tests;
 #[cfg(test)]
+#[path = "tests/contract_tests.rs"]
+mod contract_tests;
+#[cfg(test)]
 #[path = "tests/ingest_tests.rs"]
 mod ingest_tests;
 #[cfg(test)]
