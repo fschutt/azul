@@ -491,6 +491,7 @@ dependencies = [
  "hkdf",
  "hmac 0.13.0",
  "md-5",
+ "p256",
  "postcard",
  "serde",
  "serde_json",

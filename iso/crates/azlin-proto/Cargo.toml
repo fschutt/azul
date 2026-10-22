@@ -39,9 +39,13 @@ chacha20poly1305 = { version = "=0.10.1", default-features = false, features = [
 # Optional, so the Workers, which never verify an approval, do not build it and their lock files keep
 # without it; azinit and azctl turn it on.
 p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "pkcs8"], optional = true }
+# The release key's 2-of-3 shares (src/shamir.rs) wipe what they held; azctl alone splits keys.
+# Already in Cargo.lock (ed25519-dalek depends on it).
+zeroize = { version = "1", optional = true }
 
 [features]
 approvals = ["dep:p256"]
+shares = ["dep:zeroize"]
 
 # wasm32-unknown-unknown (the Workers): both getrandom generations need the JavaScript backend; 0.3 also
 # needs `--cfg getrandom_backend="wasm_js"`, set in workers/*/.cargo/config.toml.
