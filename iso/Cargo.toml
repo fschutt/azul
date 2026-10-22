@@ -31,6 +31,8 @@ azlin-contract = { path = "../../azul/examples/azlin-contract" }
 # sibling checkout.
 azul-pay-methods = { path = "../../azul/examples/azul-pay-methods" }
 azul-pay-sandbox = { path = "../../azul/examples/azul-pay-sandbox" }
+# the app's half of a checkout: its bridge parser reads what the pay site's pages send
+azul-pay = { path = "../../azul/examples/azul-pay" }
 
 # async + http
 tokio = { version = "=1.53.2", features = ["rt-multi-thread", "net", "fs", "io-util", "sync", "time", "macros", "signal", "process"] }

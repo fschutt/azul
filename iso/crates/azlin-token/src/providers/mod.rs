@@ -28,6 +28,10 @@ pub mod stripe;
 mod routes_tests;
 
 #[cfg(test)]
+#[path = "../tests/pay_pages_tests.rs"]
+mod pay_pages_tests;
+
+#[cfg(test)]
 #[path = "../tests/fakes_tests.rs"]
 mod fakes_tests;
 

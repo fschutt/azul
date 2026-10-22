@@ -41,3 +41,5 @@ rsa = { version = "=0.10.0-rc.18", default-features = false, features = ["std", 
 sha1 = "=0.11.0"
 # the payment sandbox the adapters are driven against in their tests (no Azlin code in it)
 azul-pay-sandbox = { workspace = true }
+# the app's bridge parser, which the pay site's card pages are checked against
+azul-pay = { workspace = true }

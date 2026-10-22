@@ -529,6 +529,7 @@ dependencies = [
  "azlin-contract",
  "azlin-proto",
  "azlin-tax",
+ "azul-pay",
  "azul-pay-methods",
  "azul-pay-sandbox",
  "base64 0.22.1",
@@ -547,6 +548,13 @@ dependencies = [
  "sha1 0.11.0",
  "sha2 0.11.0",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azul-pay"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
