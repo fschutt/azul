@@ -335,3 +335,39 @@ fn an_expired_session_and_a_removed_device_are_named_apart() {
         assert_eq!(code.s3(), s3);
     }
 }
+
+/// A write with read-only credentials on a bucket that takes writes: a drive member's credentials
+/// were minted while the drive was read-only (unpaid until its payment arrived), so they are
+/// stale - the client refreshes them and sends again - instead of a refusal the app can only show.
+/// An access link's or a long-lived key's read-only credential is refused as it was.
+#[test]
+fn read_only_credentials_of_a_member_on_a_writable_bucket_are_stale() {
+    let caller = |prefix: Option<&str>, member: Option<&str>| auth::Caller {
+        principal: Some(azlin_proto::creds::new_principal(
+            1,
+            1_791_255_600,
+            "d_x",
+            "d-x",
+            azlin_proto::creds::Perms::Ro,
+            prefix.map(String::from),
+            member.map(String::from),
+        )),
+        bucket: "d-x".into(),
+        perms: azlin_proto::creds::Perms::Ro,
+    };
+    assert_eq!(
+        auth::read_only_refusal(&caller(None, Some("owner"))),
+        Some(AzlinError::CredentialsStale)
+    );
+    assert_eq!(AzlinError::CredentialsStale.as_str(), "credentials_stale");
+    assert_eq!(AzlinError::CredentialsStale.s3(), (403, "AccessDenied"));
+    assert_eq!(auth::read_only_refusal(&caller(Some("shared/"), Some("owner"))), None);
+    assert_eq!(auth::read_only_refusal(&caller(None, Some("ctl:ops"))), None);
+    assert_eq!(auth::read_only_refusal(&caller(None, None)), None);
+    let long_lived = auth::Caller {
+        principal: None,
+        bucket: "d-x".into(),
+        perms: azlin_proto::creds::Perms::Ro,
+    };
+    assert_eq!(auth::read_only_refusal(&long_lived), None);
+}

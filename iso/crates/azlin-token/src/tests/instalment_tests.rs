@@ -1,0 +1,174 @@
+//! A prepay's period tokens come one month at a time (the k-th from its approval plus k times 30
+//! days), so a refund stops the months not issued yet; the answer names the next one, an early
+//! ask is refused `not_due` with nothing signed or counted. The keys name every tier a checkout
+//! still has months of, and an issue's answer is kept for as long as its tokens can be redeemed.
+
+use super::*;
+use azlin_contract::{IssueAnswer, IssueRefusal, IssueSchedule, Rfc3339, INSTALMENT_SECS};
+use azlin_proto::hrana::Client;
+use serde_json::{json, Value as J};
+
+use crate::grant_tests::statement;
+use crate::tests::{post, ready, Probe, Row, Scripted};
+
+const T: i64 = 1_791_255_600; // 2026-10-06
+const DAY: i64 = 86_400;
+
+/// One issuer key for every test here: generating an RSA key is slow.
+fn issuer() -> &'static Issuer {
+    static ISSUER: std::sync::OnceLock<Issuer> = std::sync::OnceLock::new();
+    ISSUER.get_or_init(|| Issuer::generate().expect("an issuer key"))
+}
+
+/// A server holding the issuer key of 100GB/2026 and of the retired 6TB/2026, on a database
+/// answering `answers`.
+fn server(answers: Vec<(&'static str, Vec<Row>)>) -> (Service<Scripted>, Probe) {
+    let mut cfg = crate::tests::service(false).config();
+    let pem = issuer().to_pem().expect("pem");
+    cfg.issuer_keys.insert("100GB/2026".into(), pem.clone());
+    cfg.issuer_keys.insert("6TB/2026".into(), pem);
+    let db = Scripted::new(answers);
+    let probe = db.probe();
+    (Service::new(Client::new(db, "http://127.0.0.1:1", None), cfg), probe)
+}
+
+/// Checkout `ck_1` of `months` approved at `T`, `issued` of them signed, as `status`.
+fn checkout(key_hash: &str, months: i64, issued: i64, status: &str) -> (&'static str, Vec<Row>) {
+    let row: Row = vec![
+        ("status", json!(status)),
+        ("tier", json!("100GB")),
+        ("months", json!(months)),
+        ("tokens_issued", json!(issued)),
+        ("mandate_ref", json!(null)),
+        ("issue_key_hash", json!(key_hash)),
+        ("approved_at", json!(T)),
+        ("created_at", json!(T - 600)),
+    ];
+    ("from checkouts where id", vec![row])
+}
+
+fn blinded(n: usize) -> Vec<String> {
+    let pem = issuer().public_pem().expect("pem");
+    (0..n)
+        .map(|_| client_blind(&pem, "100GB", 2026).expect("blinds").1)
+        .collect()
+}
+
+fn issue(key: &str, blinded: &[String]) -> Request {
+    let body = json!({"checkout_id": "ck_1", "issue_key": key, "key_id": "100GB/2026", "blinded": blinded});
+    post("/v1/tokens/issue", &body.to_string())
+}
+
+fn body_of(r: &Response) -> J {
+    serde_json::from_slice(&r.body).unwrap_or_default()
+}
+
+fn counted(probe: &Probe) -> bool {
+    probe.seen().iter().any(|s| s.contains("tokens_issued = tokens_issued +"))
+}
+
+#[test]
+fn the_first_month_of_a_prepay_is_issued_at_once_and_the_answer_names_the_next() {
+    let (key, hash) = crate::payments::new_issue_key();
+    let (svc, probe) = server(vec![checkout(&hash, 12, 0, "approved")]);
+    let r = ready(svc.handle(issue(&key, &blinded(1)), T + 60));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let answer: IssueAnswer = serde_json::from_value(body_of(&r)).expect("the contract's answer");
+    assert_eq!(answer.blind_signatures.len(), 1);
+    assert_eq!(
+        answer.schedule,
+        IssueSchedule {
+            months: 12,
+            issued: 1,
+            next_issue_at: Some(Rfc3339::from_unix(T + INSTALMENT_SECS)),
+        }
+    );
+    assert!(counted(&probe));
+}
+
+#[test]
+fn a_month_asked_for_before_its_instalment_is_due_is_not_due_and_nothing_is_signed_or_counted() {
+    let (key, hash) = crate::payments::new_issue_key();
+    // the second month, a day early
+    let (svc, probe) = server(vec![checkout(&hash, 12, 1, "approved")]);
+    let r = ready(svc.handle(issue(&key, &blinded(1)), T + 29 * DAY));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    let refusal: IssueRefusal = serde_json::from_value(body_of(&r)).expect("the contract's refusal");
+    assert_eq!(
+        refusal,
+        IssueRefusal::NotDue {
+            schedule: IssueSchedule {
+                months: 12,
+                issued: 1,
+                next_issue_at: Some(Rfc3339::from_unix(T + INSTALMENT_SECS)),
+            }
+        }
+    );
+    assert!(!refusal.is_final(), "asked again when it is due");
+    assert!(!counted(&probe), "nothing counted");
+    // the whole prepay at once: only the first month is due
+    let (svc, probe) = server(vec![checkout(&hash, 12, 0, "approved")]);
+    let r = ready(svc.handle(issue(&key, &blinded(3)), T + 60));
+    assert_eq!((r.status, body_of(&r)["error"].as_str()), (409, Some("not_due")));
+    assert!(!counted(&probe));
+}
+
+#[test]
+fn the_next_month_is_issued_once_its_instalment_is_due_and_the_count_holds_to_the_schedule() {
+    let (key, hash) = crate::payments::new_issue_key();
+    let (svc, probe) = server(vec![checkout(&hash, 12, 1, "approved")]);
+    let r = ready(svc.handle(issue(&key, &blinded(1)), T + INSTALMENT_SECS));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let answer: IssueAnswer = serde_json::from_value(body_of(&r)).expect("the contract's answer");
+    assert_eq!(answer.schedule.issued, 2);
+    assert_eq!(answer.schedule.next_issue_at, Some(Rfc3339::from_unix(T + 2 * INSTALMENT_SECS)));
+    // the count's guard is the instalments due, not the months paid: two requests at once never
+    // sign a month early
+    let count = statement(&probe, "update checkouts set tokens_issued").expect("counted");
+    let sql = count["sql"].as_str().unwrap_or_default();
+    assert!(sql.contains("tokens_issued + ? <= ?"), "{sql}");
+    assert_eq!(count["args"][3]["value"], json!("2"), "{count}");
+}
+
+#[test]
+fn a_prepay_whose_payment_went_back_after_its_approval_issues_no_more_months() {
+    let (key, hash) = crate::payments::new_issue_key();
+    let (svc, probe) = server(vec![checkout(&hash, 12, 1, "reversed")]);
+    let r = ready(svc.handle(issue(&key, &blinded(1)), T + INSTALMENT_SECS));
+    let refusal: IssueRefusal = serde_json::from_value(body_of(&r)).expect("the contract's refusal");
+    assert_eq!((r.status, refusal.clone()), (409, IssueRefusal::NotPaid));
+    assert!(refusal.is_final());
+    assert!(!counted(&probe));
+}
+
+#[test]
+fn the_keys_name_every_tier_a_checkout_still_has_months_of() {
+    // 6TB is in no ladder any more; a prepay of it still has months to issue
+    let owed: Row = vec![("tier", json!("6TB"))];
+    let (svc, _) = server(vec![("distinct tier from checkouts", vec![owed])]);
+    let r = ready(svc.handle(
+        Request { method: "GET".into(), ..post("/v1/tokens/keys", "") },
+        T,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let keys = body_of(&r)["keys"].clone();
+    let named: Vec<&str> = keys
+        .as_array()
+        .map(|a| a.iter().filter_map(|k| k["key_id"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(named.contains(&"6TB/2026"), "{keys}");
+}
+
+#[test]
+fn an_issue_answer_is_kept_for_as_long_as_its_tokens_can_be_redeemed() {
+    // the app was not started for 31 days after its answer was lost: the answer is still there
+    let (svc, probe) = server(vec![]);
+    ready(purge_issues(&svc, T + 31 * DAY));
+    let purge = statement(&probe, "delete from token_issues").expect("the purge");
+    let cutoff: i64 = purge["args"][0]["value"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .expect("a day");
+    let kept_from = T.div_euclid(DAY) - TOKEN_VALID_YEARS * 366;
+    assert!(cutoff <= kept_from, "kept {} days, not as long as its tokens", T.div_euclid(DAY) + 31 - cutoff);
+}

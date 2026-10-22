@@ -204,3 +204,66 @@ fn a_voucher_s_days_are_added_by_the_database_too() {
         "{update}"
     );
 }
+
+/// A real voucher code on `d_x`, not redeemed yet, and what the database answers for it.
+fn voucher_answers(until: i64) -> (String, Vec<(&'static str, Vec<Row>)>) {
+    let code = azlin_proto::voucher::generate();
+    let voucher: Row = vec![
+        ("tier", json!(null)),
+        ("months", json!(1)),
+        ("value_cents", json!(0)),
+        ("redeemed", json!(0)),
+        ("voided", json!(0)),
+    ];
+    let mut a = answers(until);
+    a.push(("from vouchers where code_hash", vec![voucher]));
+    (code, a)
+}
+
+fn voucher_on_drive(code: &str, key: Option<&str>) -> Request {
+    let body = json!({"code": code, "drive_id": "d_x"}).to_string();
+    let r = call("POST", "/v1/vouchers/redeem", &body);
+    match key {
+        Some(key) => crate::grant_tests::keyed(r, key),
+        None => r,
+    }
+}
+
+/// The voucher is spent in the same change that adds its days: a failure in between leaves it
+/// unspent, nothing to give back afterwards (a give-back that fails too would lose it).
+#[test]
+fn a_voucher_whose_days_cannot_be_added_stays_unspent() {
+    let (code, a) = voucher_answers(T);
+    let (svc, _, _, committed) = scripted_failing(a, vec!["update drives set period_until"]);
+    let r = ready(svc.handle(voucher_on_drive(&code, None), T));
+    assert_eq!(r.status, 503, "{}", body_of(&r));
+    let committed = committed.lock().unwrap();
+    assert!(
+        !committed.iter().any(|q| q.contains("update vouchers set redeemed = 1")),
+        "{committed:#?}"
+    );
+}
+
+/// A voucher whose answer was lost is asked again with the same key: the same days, the period as
+/// it stands, nothing spent or added twice - not "this voucher is not valid".
+#[test]
+fn a_voucher_asked_again_with_its_key_gets_its_first_answer() {
+    use crate::grant_tests::{kept_row, run, wrote, KEY};
+    let until = T + 60 * 86_400;
+    let (code, a) = voucher_answers(until);
+    let (r, first) = run(a, None, voucher_on_drive(&code, Some(KEY)), T);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["days_added"], 30);
+    assert!(wrote(&first, "insert into idempotent_answers"), "the answer is kept with the spend");
+    // the voucher is spent now: its lookup finds it redeemed
+    let (_, mut a) = voucher_answers(until + 86_400);
+    a.retain(|(needle, _)| *needle != "from vouchers where code_hash");
+    a.insert(0, ("from idempotent_answers where", vec![kept_row(&first)]));
+    let (r, again) = run(a, None, voucher_on_drive(&code, Some(KEY)), T + 60);
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert_eq!(body["days_added"], 30, "{body}");
+    assert_eq!(body["period_until"], json!(azlin_proto::time::rfc3339(until + 86_400)), "{body}");
+    assert!(!wrote(&again, "update vouchers"), "nothing spent twice");
+    assert!(!wrote(&again, "update drives set period_until"), "nothing added twice");
+}
