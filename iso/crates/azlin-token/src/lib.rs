@@ -1206,6 +1206,10 @@ mod scripted_faults_tests;
 mod control_tests;
 
 #[cfg(test)]
+#[path = "tests/member_tests.rs"]
+mod member_tests;
+
+#[cfg(test)]
 #[path = "tests/renew_tests.rs"]
 mod renew_tests;
 #[cfg(test)]
