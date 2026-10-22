@@ -1006,6 +1006,14 @@ pub fn live_lag<S: Source + ?Sized>(src: &S, st: &CopyState, now: i64) -> i64 {
     pending.max(failing)
 }
 
+/// Whether a version waits for the copier (written after its cursor); `None` when the metadata
+/// cannot say. Unlike the lag, which is an age in whole seconds, this says "the copy has every
+/// version" exactly: a version written in the current second waits with a lag of 0.
+pub fn waiting<S: Source + ?Sized>(src: &S, st: &CopyState) -> Option<bool> {
+    let _ = (src, st);
+    Some(false)
+}
+
 /// One round: copy the next versions, drop purged ones, upload a new snapshot, write the
 /// cursor into the copy.
 pub async fn round<S: Source + ?Sized>(

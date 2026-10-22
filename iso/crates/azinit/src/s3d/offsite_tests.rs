@@ -669,6 +669,24 @@ async fn the_lag_counts_versions_written_since_the_last_round() {
     assert_eq!(live_lag(&src, &st, 900), 700, "no success since 200");
 }
 
+/// "The copy has every version" is a fact, not an age: a version written in the current second
+/// has a lag of 0 and still waits. The store catalogue's three-disks-die waited for a lag of 0
+/// before its disks died, and a multipart upload completed that second was not in the copy when
+/// its chunk lost three shards: the chunk stayed lost until the disks came back.
+#[tokio::test]
+async fn a_version_written_this_second_waits_though_its_lag_is_0() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let mut st = CopyState::default();
+    assert_eq!(waiting(&src, &st), Some(false), "nothing written yet");
+    src.put("a", b"one", 100);
+    assert_eq!(live_lag(&src, &st, 100), 0, "written this second");
+    assert_eq!(waiting(&src, &st), Some(true));
+    step(&src, &c, &mut st, 50, 100).await.unwrap();
+    assert_eq!(waiting(&src, &st), Some(false), "copied");
+}
+
 /// A version whose bytes cannot be read (a chunk lost before it was copied, or a disk away) does
 /// not stop the copy: it is set aside with an error, every version after it is copied, the cursor
 /// moves on, and each round tries the set-aside versions again until one copies. Before, the
