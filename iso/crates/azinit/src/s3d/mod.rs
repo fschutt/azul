@@ -15,6 +15,7 @@ pub mod health;
 pub mod ingest;
 pub mod inventory;
 pub mod map;
+pub mod memory;
 pub mod meta;
 pub mod netops;
 pub mod node_token;

@@ -74,7 +74,7 @@ pub trait RpcHandler: Send + Sync + 'static {
 /// piece.
 pub const RPC_BODY_MAX: usize = 96 * 1024 * 1024;
 /// Cluster connections at once: peers hold a few each; a flood of handshakes is bounded.
-const MAX_CONNECTIONS: usize = 256;
+pub const MAX_CONNECTIONS: usize = 256;
 /// How long a peer's TLS handshake and a request's head may take.
 const TLS_HANDSHAKE_SECS: u64 = 10;
 const HEADER_READ_SECS: u64 = 30;

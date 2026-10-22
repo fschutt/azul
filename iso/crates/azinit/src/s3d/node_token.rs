@@ -236,6 +236,7 @@ mod tests {
             map: Default::default(),
             meta: Default::default(),
             offsite: Default::default(),
+            memory: Default::default(),
         };
         let req = persist_request("eyJnew");
         assert!(!req.id.is_empty());
