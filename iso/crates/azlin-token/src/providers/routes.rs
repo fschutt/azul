@@ -18,6 +18,8 @@ use super::{
     offers, ordered, AdapterError, Amount, Checkout, MethodOffer, OfferCtx, Outcome, OutcomeKind,
     Payer, PayerError, Provider, SessionRequest, SurfaceKind, WebhookError,
 };
+use azlin_contract::{AbandonAnswer, AbandonWire, CheckoutId, CheckoutRefusal};
+
 use crate::{db_err, log_err, payments, ApiResult, Request, Response, Service};
 
 /// How long a provider session is open for paying (Stripe takes 30 minutes to 24 hours).
@@ -739,16 +741,33 @@ pub async fn surface<H: HttpPost>(
     ))
 }
 
-/// `POST /v1/checkout/{id}/abandon`: the popover closed before paying; the provider session is
-/// expired so a forgotten tab cannot take money later. A session that was paid meanwhile stays
-/// (`pending`, the webhook approves it).
+/// `POST /v1/checkout/{id}/abandon`: the popover closed before the payment was confirmed; the
+/// provider session is expired so a forgotten tab cannot take money later. The answer is the
+/// contract's `AbandonWire`: `expired` (and `declined`, `reversed`, `rejected` for one that
+/// ended before) lets the app drop the checkout's claim key; a cash checkout waits for its
+/// letter (`pending`). A checkout that was paid - approved, or a session completed meanwhile
+/// whose webhook is still on its way - is refused as 409 `checkout_paid`: its drive comes with
+/// the payment, and an app that read a 200 as "abandoned" would throw its key away.
 pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
     let c = stored(svc, id).await?;
-    if c.status != "pending" {
-        return Ok(Response::json(
-            200,
-            json!({"checkout_id": id, "status": c.status}),
-        ));
+    let checkout_id = CheckoutId::parse(id)
+        .map_err(|_| Response::refused(CheckoutRefusal::NoSuchCheckout, "unknown checkout"))?;
+    let answered = |answer: AbandonAnswer| {
+        Response::answer(200, &AbandonWire { checkout_id: checkout_id.clone(), answer })
+    };
+    let paid = || {
+        let why = "the checkout was paid: its drive comes with the payment's confirmation";
+        Response::refused(CheckoutRefusal::CheckoutPaid, why)
+    };
+    match c.status.as_str() {
+        "pending" => {}
+        "approved" => return Err(paid()),
+        "expired" => return Ok(answered(AbandonAnswer::Expired)),
+        "declined" => return Ok(answered(AbandonAnswer::Declined)),
+        "reversed" => return Ok(answered(AbandonAnswer::Reversed)),
+        "rejected" => return Ok(answered(AbandonAnswer::Rejected)),
+        // a letter of cash in the post, or a status no abandon knows: nothing ends it here
+        _ => return Ok(answered(AbandonAnswer::StillPending)),
     }
     if let (Some(provider), Some(session)) = (&c.provider, &c.provider_session) {
         let p = svc.providers.get(provider).ok_or_else(|| {
@@ -761,22 +780,15 @@ pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiRe
         let http = http_of(svc)?;
         match p.adapter.expire_session(http, &p.keys, session, now).await {
             Ok(()) => {}
-            Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
-                return Ok(Response::json(
-                    200,
-                    json!({"checkout_id": id, "status": "pending"}),
-                ));
-            }
+            // paid meanwhile: the checkout stays pending, its webhook approves it
+            Err(AdapterError::Refused { code, .. }) if code == "session_complete" => return Err(paid()),
             // not expired: the app may ask again, the checkout stays as it is
             Err(e) => return Err(unavailable(p, "a session was not expired", &e)),
         }
     }
     let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
     svc.db.execute(sql, args![id]).await.map_err(db_err)?;
-    Ok(Response::json(
-        200,
-        json!({"checkout_id": id, "status": "expired"}),
-    ))
+    Ok(answered(AbandonAnswer::Expired))
 }
 
 /// `POST /v1/checkout/{id}/cancel {"issue_key"}`: ends a recurring plan (§ 312k BGB's cancel

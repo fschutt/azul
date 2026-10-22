@@ -3,8 +3,7 @@
 How to operate storage v1 at stage 0: one server, 4+2 over its 12 disks, an off-site copy at another
 provider. **None of this has run on real hardware yet**: every flow below is proven on the local
 stack (process mode, or one QEMU VM with 12 disks) unless it says otherwise; [STATUS.md](../STATUS.md)
-says which. The block store's runbooks (Hetzner SX65 blocks) are archived in
-[RUNBOOKS-BLOCK-STORE.md](../../planning/archive/RUNBOOKS-BLOCK-STORE.md).
+says which.
 
 Every command below takes `--env trial|live` (`live` asks for confirmation on anything that changes
 the fleet; `--yes` answers it, for scripts) and `--dry-run` on anything that changes something. The

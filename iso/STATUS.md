@@ -3,7 +3,7 @@
 The state of `iso/`, `apps/azctl/` and `local/` on `main` (which holds `local/infra15` and, since 2026-10-17, the
 payment branches), area by area. What is left, in
 order, is [NEXT.md](NEXT.md). The design is [monetization5.md](../planning/monetization5.md) (storage v1);
-[PLAN.md](PLAN.md) is the older block-store plan whose non-storage parts still hold.
+[PLAN.md](PLAN.md) is the design around it (control plane, S3 front, token server, upgrades, security).
 
 - **built**: the code is on `main` and its unit tests pass.
 - **proven**: it ran end to end; where (process stack, QEMU VM, real hardware) is named.

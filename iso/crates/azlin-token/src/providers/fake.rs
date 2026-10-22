@@ -9,8 +9,32 @@ use super::{
     clean_id, AdapterError, BoxFut, Checkout, Http, Outcome, OutcomeKind, ProviderAdapter,
     ProviderEvent, Reversal, Secrets, Session, SessionRequest, Verified, WebhookError,
 };
+use azlin_proto::hrana::HttpPost;
+
 use crate::payments::{webhook_event_time, webhook_signature_ok, SIGNATURE_HEADER};
-use crate::Request;
+use crate::{Request, Response, Service};
+
+/// The dev provider's delayed approval of the checkout `id` (its mock page's bank transfer, an
+/// IBAN that is not a test one), once it is due: asked by the checkout's own poll, which reads
+/// its own state and nothing else. The scheduler approves the ones nobody polls.
+pub async fn due_approval<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    now: i64,
+) -> Result<(), Response> {
+    let due = {
+        let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        let due = st.pending_approvals.get(id).is_some_and(|at| *at <= now);
+        if due {
+            st.pending_approvals.remove(id);
+        }
+        due
+    };
+    if due {
+        crate::payments::approve(svc, id, now).await?;
+    }
+    Ok(())
+}
 
 /// Whether `header` is the HMAC of `body` under one of `secrets` (constant time).
 pub fn signature_ok(secrets: &[String], body: &[u8], header: Option<&str>) -> bool {

@@ -3,7 +3,8 @@
 Everything under `iso/` is the storage node, the operator CLI, the token server and the Workers. The storage
 design is storage v1 ([monetization5.md](../planning/monetization5.md)): servers with about 12 HDDs boot our
 image, a signed cluster map places 4+2 shards, and the first stage is one server with an off-site copy.
-[PLAN.md](PLAN.md) is the older plan; its storage parts are superseded, the rest still holds. What is built and
+[PLAN.md](PLAN.md) is the design around it: the control plane, the S3 front, the token server, upgrades and the
+security model, with the stage ladder and every decision. What is built and
 proven is [STATUS.md](STATUS.md), what is left [NEXT.md](NEXT.md), and the map of every document is the
 [Docs map](../README.md#docs-map).
 
