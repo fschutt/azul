@@ -474,3 +474,46 @@ pub const CANCELLED_BUCKET_SECS: i64 = 30 * 86_400;
 /// An upload session stays open this long, as an unfinished multipart upload does; after it the
 /// retention tick ends it and its chunk ids become orphans.
 pub const SESSION_SECS: i64 = UPLOAD_EXPIRY_SECS;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The quota check goes into the Raft log with the entry and comes back the same, an
+    /// exemption with its reason.
+    #[test]
+    fn a_write_s_quota_check_round_trips_through_the_log_encoding() {
+        for quota in [
+            QuotaCheck::Enforce(StoredBytes(0)),
+            QuotaCheck::Enforce(StoredBytes(100_000_000_000)),
+            QuotaCheck::Exempt(ExemptReason::OffsiteRestore),
+        ] {
+            let req = RaftRequest::PartPut {
+                bucket: "b".into(),
+                upload_id: "u".into(),
+                part: PartMeta {
+                    number: 1,
+                    size: 5,
+                    etag: "e".into(),
+                    chunks: Vec::new(),
+                    at: 1,
+                },
+                quota,
+            };
+            let back: RaftRequest =
+                postcard::from_bytes(&postcard::to_allocvec(&req).unwrap()).unwrap();
+            assert_eq!(back, req);
+        }
+    }
+
+    #[test]
+    fn a_quota_check_counts_what_is_held_added_and_freed() {
+        let q = QuotaCheck::of_quota(Some(100));
+        assert!(!q.refuses(90, 10, 0), "exactly the quota fits");
+        assert!(q.refuses(90, 11, 0));
+        assert!(!q.refuses(90, 11, 1), "the replaced bytes are freed");
+        assert!(q.refuses(u64::MAX, u64::MAX, 0), "no overflow");
+        assert_eq!(QuotaCheck::of_quota(None), QuotaCheck::Enforce(StoredBytes(0)));
+        assert_eq!(QuotaCheck::of_quota(Some(-1)), QuotaCheck::Enforce(StoredBytes(0)));
+    }
+}

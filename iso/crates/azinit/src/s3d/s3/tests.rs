@@ -292,11 +292,17 @@ fn a_body_over_the_size_limit_is_entity_too_large_not_an_incomplete_body() {
 }
 
 #[test]
-fn a_quota_check_never_overflows() {
-    assert!(over_quota(u64::MAX - 1, 10, 100));
-    assert!(over_quota(95, 10, 100));
-    assert!(!over_quota(10, 10, 100));
-    assert!(!over_quota(u64::MAX, u64::MAX, 0), "0: no quota");
+fn a_quota_check_never_overflows_and_a_zero_quota_holds_nothing() {
+    let quota = |q: i64| QuotaCheck::of_quota(Some(q));
+    assert!(quota(100).refuses(u64::MAX - 1, 10, 0));
+    assert!(quota(100).refuses(95, 10, 0));
+    assert!(!quota(100).refuses(10, 10, 0));
+    assert!(!quota(100).refuses(95, 10, 5), "the replaced version's bytes are freed");
+    assert!(quota(0).refuses(0, 1, 0), "0 is no room, not no quota");
+    assert!(quota(-1).refuses(0, 1, 0));
+    assert!(QuotaCheck::of_quota(None).refuses(0, 1, 0), "an unknown bucket has no room");
+    let restore = QuotaCheck::Exempt(azlin_proto::raft::ExemptReason::OffsiteRestore);
+    assert!(!restore.refuses(u64::MAX, u64::MAX, 0));
 }
 
 /// An expired session and a device removed from the drive are told apart in `x-azlin-error`:

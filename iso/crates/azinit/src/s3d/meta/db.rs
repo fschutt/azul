@@ -2174,6 +2174,10 @@ fn purge_rows(
 mod placed_tests;
 
 #[cfg(test)]
+#[path = "db_quota_tests.rs"]
+mod quota_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

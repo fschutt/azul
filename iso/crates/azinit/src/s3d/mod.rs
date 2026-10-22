@@ -2180,6 +2180,9 @@ async fn tls_loop(node: Arc<Node>) {
 }
 
 #[cfg(test)]
+mod quota_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
