@@ -214,6 +214,8 @@ pub struct Node {
     /// Object bytes as GETs read them (`memory::cache`): every chunk a GET streams goes through
     /// it. The state machine holds the same cache to give an overwritten name's blocks back.
     pub cache: Arc<memory::cache::ObjectCache>,
+    /// Shrinks the object cache when the machine runs short of memory (`memory::pressure::run`).
+    pub pressure: memory::pressure::Guard,
 }
 
 impl Node {
@@ -1383,6 +1385,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         offsite: offsite::Offsite::default(),
         memory: budget,
         cache,
+        pressure: memory::pressure::Guard::new(budget.available_floor),
         cfg,
     });
     let _ = node.me.set(Arc::downgrade(&node));
@@ -1426,6 +1429,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(pg::scrub_loop(node.clone()));
     tokio::spawn(pg::compact::schedule_loop(node.clone()));
     tokio::spawn(status::heartbeat_loop(node.clone()));
+    // the object cache gives memory back before the machine runs short
+    tokio::spawn(memory::pressure::run(node.clone()));
     tokio::spawn(inventory::report_loop(node.clone()));
     // the data disks' life: cut-off burn-ins resume, every disk is watched, records reach Turso
     tokio::spawn(disklife::run(node.clone()));

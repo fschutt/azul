@@ -52,8 +52,12 @@ impl Source for Proc {
 
 /// `some avg10=1.23 avg60=0.50 avg300=0.10 total=12345` (the first line of a PSI file): 1.23.
 pub fn parse_psi_some_avg10(psi: &str) -> Option<f64> {
-    let _ = psi;
-    None
+    psi.lines()
+        .find(|l| l.starts_with("some "))?
+        .split_whitespace()
+        .find_map(|f| f.strip_prefix("avg10="))?
+        .parse()
+        .ok()
 }
 
 /// How short the machine is of memory.
@@ -73,7 +77,17 @@ pub enum Level {
 /// tight or critical back to normal only from three times the floor and half of [`PSI_TIGHT`]. A
 /// sample without either number shows normal: nothing to go by.
 pub fn level(s: Sample, floor: u64, was: Level) -> Level {
-    let _ = (s, floor, was, PSI_TIGHT, PSI_CRITICAL);
+    let below = |times: u64| s.available.is_some_and(|a| a < floor.saturating_mul(times));
+    let psi_at = |p: f64| s.some_avg10.is_some_and(|v| v >= p);
+    if below(1) || psi_at(PSI_CRITICAL) {
+        return Level::Critical;
+    }
+    if below(2) || psi_at(PSI_TIGHT) {
+        return Level::Tight;
+    }
+    if was != Level::Normal && (below(3) || psi_at(PSI_TIGHT / 2.0)) {
+        return Level::Tight;
+    }
     Level::Normal
 }
 
@@ -107,8 +121,34 @@ impl Guard {
 
     /// One look: samples `source`, then sets the cache's admission and limit for the level.
     pub fn tick(&self, source: &dyn Source, cache: &ObjectCache) -> Level {
-        let _ = (source.sample(), cache);
-        Level::Normal
+        let sample = source.sample();
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        let was = seen.level;
+        let now = level(sample, self.floor, was);
+        seen.level = now;
+        seen.sample = sample;
+        if now != Level::Normal {
+            seen.pressured += 1;
+        }
+        drop(seen);
+        match now {
+            Level::Normal => {
+                cache.set_limit(cache.budget());
+                cache.set_admit(true);
+            }
+            Level::Tight => {
+                cache.set_admit(false);
+                cache.set_limit(cache.limit().min(cache.bytes()));
+            }
+            Level::Critical => {
+                cache.set_admit(false);
+                cache.set_limit(cache.bytes() / 2);
+            }
+        }
+        if now != was {
+            log::warn!(target: "azlin::memory", "memory {now:?} (MemAvailable {:?} MiB, PSI some avg10 {:?}): the object cache holds {} MiB, limit {} MiB, admitting {}", sample.available.map(|a| a >> 20), sample.some_avg10, cache.bytes() >> 20, cache.limit() >> 20, cache.admitting());
+        }
+        now
     }
 
     /// The level, the last sample and the count of pressured looks, for `/admin/status`.
@@ -121,6 +161,18 @@ impl Guard {
             "pressured_looks": seen.pressured,
             "available_floor": self.floor,
         })
+    }
+}
+
+/// The node's guard loop: one look every [`EVERY`] for as long as s3d runs. A cache without a
+/// budget has nothing to give back.
+pub async fn run(node: std::sync::Arc<crate::s3d::Node>) {
+    if node.cache.budget() == 0 {
+        return;
+    }
+    loop {
+        node.pressure.tick(&Proc, &node.cache);
+        tokio::time::sleep(EVERY).await;
     }
 }
 

@@ -216,6 +216,8 @@ pub fn status_json(node: &Node) -> serde_json::Value {
     extra.push(("memory", node.memory.json()));
     // the object cache's size and hits, to size it from real traffic
     extra.push(("object_cache", node.cache.json()));
+    // what the pressure guard last saw, and how often memory was short
+    extra.push(("memory_pressure", node.pressure.json()));
     let floor = node.floor.lock().unwrap_or_else(|p| p.into_inner()).clone();
     extra.push((
         "release_floor",
