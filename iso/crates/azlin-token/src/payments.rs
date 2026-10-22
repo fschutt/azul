@@ -1507,7 +1507,10 @@ async fn voucher_again<H: HttpPost>(svc: &Service<H>, d: &drives::Drive, kept: K
         .and_then(|r| r.opt_i64("period_until"));
     body["period_until"] = json!(until.map(azlin_proto::time::rfc3339));
     let frozen = d.lockdown_pending_until.is_some();
-    drives::change_bucket(svc, &d.bucket, |b| b.read_only = frozen).await?;
+    drives::change_bucket(svc, &d.bucket, |{
+        b.set_read_only(frozen.then_some(azlin_proto::control::ReadOnlyWhy::LockdownPending))
+    })
+    .await?;
     Ok(Response::json(status, body))
 }
 
@@ -1599,7 +1602,8 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             };
             // paid: writable again, unless a recovery-key lockdown pending freezes it (D42)
             let frozen = d.lockdown_pending_until.is_some();
-            drives::change_bucket(svc, &d.bucket, |b| b.read_only = frozen).await?;
+            let why = frozen.then_some(azlin_proto::control::ReadOnlyWhy::LockdownPending);
+            drives::change_bucket(svc, &d.bucket, |b| b.set_read_only(why)).await?;
             let mut answer = added;
             answer["period_until"] = json!(azlin_proto::time::rfc3339(until));
             Ok(Response::json(200, answer))

@@ -362,18 +362,54 @@ fn read_only_credentials_of_a_member_on_a_writable_bucket_are_stale() {
         perms: azlin_proto::creds::Perms::Ro,
     };
     assert_eq!(
-        auth::read_only_refusal(&caller(None, Some("owner"))),
+        auth::stale_credentials_refusal(&caller(None, Some("owner"))),
         Some(AzlinError::CredentialsStale)
     );
     assert_eq!(AzlinError::CredentialsStale.as_str(), "credentials_stale");
     assert_eq!(AzlinError::CredentialsStale.s3(), (403, "AccessDenied"));
-    assert_eq!(auth::read_only_refusal(&caller(Some("shared/"), Some("owner"))), None);
-    assert_eq!(auth::read_only_refusal(&caller(None, Some("ctl:ops"))), None);
-    assert_eq!(auth::read_only_refusal(&caller(None, None)), None);
+    assert_eq!(auth::stale_credentials_refusal(&caller(Some("shared/"), Some("owner"))), None);
+    assert_eq!(auth::stale_credentials_refusal(&caller(None, Some("ctl:ops"))), None);
+    assert_eq!(auth::stale_credentials_refusal(&caller(None, None)), None);
     let long_lived = auth::Caller {
         principal: None,
         bucket: "d-x".into(),
         perms: azlin_proto::creds::Perms::Ro,
     };
-    assert_eq!(auth::read_only_refusal(&long_lived), None);
+    assert_eq!(auth::stale_credentials_refusal(&long_lived), None);
+}
+
+/// A read-only bucket says why: a payment that did not come, someone's use of the recovery code
+/// (the owner's devices must see that warning, not "your payment"), or the operator.
+#[test]
+fn a_write_to_a_read_only_bucket_is_refused_with_the_code_of_its_reason() {
+    use azlin_proto::control::ReadOnlyWhy;
+    assert_eq!(auth::read_only_refusal(ReadOnlyWhy::Unpaid).0, AzlinError::ReadOnlyUnpaid);
+    assert_eq!(
+        auth::read_only_refusal(ReadOnlyWhy::LockdownPending).0,
+        AzlinError::ReadOnlyLockdown
+    );
+    assert_eq!(auth::read_only_refusal(ReadOnlyWhy::Operator).0, AzlinError::ReadOnlyOperator);
+    let e = errors::azlin(
+        auth::read_only_refusal(ReadOnlyWhy::LockdownPending).0,
+        "frozen",
+        &[],
+        "n1-1",
+    );
+    let h = e.headers().cloned().unwrap_or_default();
+    assert_eq!(h.get("x-azlin-error").unwrap(), "read_only_lockdown");
+    assert_eq!(e.status_code().map(|s| s.as_u16()), Some(403));
+}
+
+/// A lockdown's delete pause is `delete_paused` with the seconds it still holds in
+/// `Retry-After` (a client waits it out instead of asking every five seconds for a day); before,
+/// it was a plain AccessDenied the client could not tell from any other.
+#[test]
+fn the_delete_pause_answers_delete_paused_and_how_long_it_still_holds() {
+    assert_eq!(auth::delete_pause_left(Some(1_000 + 86_400), 1_000), Some(86_400));
+    assert_eq!(auth::delete_pause_left(Some(1_000), 1_000), None);
+    assert_eq!(auth::delete_pause_left(None, 1_000), None);
+    let e = errors::azlin_after(AzlinError::DeletePaused, "paused", 86_400, &[], "n1-2");
+    let h = e.headers().cloned().unwrap_or_default();
+    assert_eq!(h.get("x-azlin-error").unwrap(), "delete_paused");
+    assert_eq!(h.get("retry-after").unwrap(), "86400");
 }

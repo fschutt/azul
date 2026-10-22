@@ -180,6 +180,26 @@ pub fn delete_paused(lockdown_until: Option<i64>, now: i64) -> bool {
     lockdown_until.is_some_and(|until| until > now)
 }
 
+/// The seconds a lockdown's delete pause still holds at `now`, while it holds.
+pub fn delete_pause_left(lockdown_until: Option<i64>, now: i64) -> Option<u64> {
+    let until = lockdown_until.filter(|until| *until > now)?;
+    u64::try_from(until - now).ok()
+}
+
+/// The code and sentence a write to a read-only bucket is refused with: each reason its own,
+/// so a recovery's freeze never reads as a payment that did not come.
+pub fn read_only_refusal(why: azlin_proto::control::ReadOnlyWhy) -> (AzlinError, &'static str) {
+    use azlin_proto::control::ReadOnlyWhy;
+    let sentence = match why {
+        ReadOnlyWhy::Unpaid => "drive is read-only: its paid period ended",
+        ReadOnlyWhy::LockdownPending => {
+            "drive is read-only: its recovery code was used, the lockdown's notice runs"
+        }
+        ReadOnlyWhy::Operator | ReadOnlyWhy::Unknown => "drive is read-only for now",
+    };
+    (why.code(), sentence)
+}
+
 /// What the members of an operator's credential start with (`azctl` issues them, e.g. for
 /// `drives delete-objects`): a banned drive's deletes of reported objects come from these. A
 /// drive token's family never has such a member (the token server refuses the name).
@@ -216,7 +236,7 @@ pub fn ban_refusal(
 /// (unpaid until its payment arrived), so they are stale and the client refreshes them. An
 /// access link's credential, a long-lived key or an operator's credential is read-only by
 /// design and refused as it is (`None`).
-pub fn read_only_refusal(caller: &Caller) -> Option<AzlinError> {
+pub fn stale_credentials_refusal(caller: &Caller) -> Option<AzlinError> {
     let principal = caller.principal.as_ref()?;
     let member = principal.member.as_deref()?;
     if principal.prefix.is_some() || member.starts_with(OPERATOR_PREFIX) {
@@ -461,24 +481,24 @@ impl S3Access for Auth {
             }
             if is_write(&op) {
                 if row.read_only {
-                    return Err(errors::azlin(
-                        AzlinError::ReadOnlyUnpaid,
-                        "drive is read-only",
+                    let (code, why) = read_only_refusal(row.read_only_reason);
+                    return Err(errors::azlin(code, why, &alt, &rid));
+                }
+                // A lockdown's delete pause: a thief who locked the owner out deletes nothing for
+                // 24 h. The client waits out what is left of it.
+                if let Some(left) = delete_pause_left(row.lockdown_until, now())
+                    .filter(|_| op.starts_with("Delete"))
+                {
+                    return Err(errors::azlin_after(
+                        AzlinError::DeletePaused,
+                        "deletes are paused for 24 h after a lockdown",
+                        left,
                         &alt,
                         &rid,
                     ));
                 }
-                // A lockdown's delete pause: a thief who locked the owner out deletes nothing for
-                // 24 h.
-                if op.starts_with("Delete") && delete_paused(row.lockdown_until, now()) {
-                    return Err(errors::plain(
-                        S3ErrorCode::AccessDenied,
-                        "deletes are paused for 24 h after a lockdown",
-                        &rid,
-                    ));
-                }
                 if !caller.perms.can_write() {
-                    if let Some(code) = read_only_refusal(&caller) {
+                    if let Some(code) = stale_credentials_refusal(&caller) {
                         let why = "credentials from while the drive was read-only: refresh them";
                         return Err(errors::azlin(code, why, &alt, &rid));
                     }

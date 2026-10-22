@@ -21,6 +21,7 @@ fn bucket(name: &str, quota_bytes: i64) -> Bucket {
         retention_days: 14,
         lockdown_until: None,
         ban_until: None,
+        read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
     }
 }
 
@@ -73,6 +74,7 @@ fn writes(bucket: &str, quota: QuotaCheck) -> Vec<RaftRequest> {
             ttl_secs: 60,
             at: 0,
             quota,
+            replaces: None,
         },
         RaftRequest::PartPut {
             bucket: bucket.into(),

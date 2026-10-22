@@ -300,6 +300,16 @@ impl Node {
         self.sm.lock().held(bucket).unwrap_or(0)
     }
 
+    /// The stored size of `key`'s current version in `bucket`; 0 without one.
+    pub fn object_size(&self, bucket: &str, key: &str) -> u64 {
+        self.sm
+            .lock()
+            .object(bucket, key, false)
+            .ok()
+            .flatten()
+            .map_or(0, |meta| meta.size)
+    }
+
     pub fn uploads_list(
         &self,
         bucket: &str,

@@ -92,6 +92,7 @@ fn open(session: u8, reserved: u64) -> RaftRequest {
         ttl_secs: 3600,
         at: 10,
         quota: quota(),
+        replaces: None,
     }
 }
 
@@ -209,5 +210,62 @@ fn a_zero_quota_takes_no_write_and_only_an_operator_restore_goes_past_it() {
         apply(&mut db, 3, put("more", 1, quota())),
         RaftResponse::QuotaExceeded,
         "the restored bytes count"
+    );
+}
+
+/// A session for an overwrite of `key`: it holds what the write adds net of the version it
+/// replaces.
+fn open_replacing(session: u8, reserved: u64, key: &str) -> RaftRequest {
+    match open(session, reserved) {
+        RaftRequest::SessionOpen {
+            bucket,
+            session,
+            nonce,
+            reserved,
+            chunk_limit,
+            ttl_secs,
+            at,
+            quota,
+            ..
+        } => RaftRequest::SessionOpen {
+            bucket,
+            session,
+            nonce,
+            reserved,
+            chunk_limit,
+            ttl_secs,
+            at,
+            quota,
+            replaces: Some(key.into()),
+        },
+        other => other,
+    }
+}
+
+/// A drive at its quota rewrites an object of the same size (AzDrive's metadata on a full
+/// drive): the session holds only the net growth. Before, it held the whole new size, so an
+/// overwrite that changes nothing in size was refused as a full drive.
+#[test]
+fn a_session_for_an_overwrite_holds_only_what_it_adds_over_the_version_it_replaces() {
+    let mut db = MetaDb::open_memory().unwrap();
+    assert!(written(&apply(&mut db, 1, put("index", 4 * MIB, quota()))));
+    assert!(written(&apply(&mut db, 2, put("fill", Q - 4 * MIB, quota()))));
+    assert_eq!(db.held(B).unwrap(), Q, "the drive is full");
+    assert_eq!(apply(&mut db, 3, open_replacing(1, 4 * MIB, "index")), RaftResponse::Ok);
+    assert_eq!(db.reserved(B).unwrap(), 0, "a same-size rewrite holds nothing");
+    assert_eq!(
+        apply(&mut db, 4, open_replacing(2, 4 * MIB, "index")),
+        RaftResponse::Ok,
+        "and a second one beside it fits too"
+    );
+    assert_eq!(
+        apply(&mut db, 5, open_replacing(3, 5 * MIB, "index")),
+        RaftResponse::QuotaExceeded,
+        "one MiB more than it frees"
+    );
+    assert_eq!(
+        apply(&mut db, 6, open(4, 4 * MIB)),
+        RaftResponse::QuotaExceeded,
+        "a new key frees nothing"
     );
 }

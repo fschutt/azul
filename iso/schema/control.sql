@@ -47,6 +47,7 @@ create table if not exists buckets (
   retention_days integer not null default 14,   -- D48 / D58: 14 included, 60 / 90, 365+ cold
   lockdown_until integer,               -- §18.7: deletes and overwrites refused for everyone else
   ban_until integer,                    -- CONTRACT ban v1: no writes, no presigned links; nothing after it
+  read_only_reason text,                -- why read_only: unpaid (also null) | lockdown_pending | operator
   created_at integer not null, deleted_at integer,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
   sig text);                            -- a token-master generation's signature (rowsig.rs)
