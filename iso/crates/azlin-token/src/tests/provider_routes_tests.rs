@@ -13,6 +13,9 @@ use crate::price_tests::{decided, priced, priced_answers, T0};
 use crate::providers::{form_decode, gocardless, stripe, Mode, Providers, Secrets};
 use crate::tests::{post, ready, scripted, Row, Scripted};
 use crate::{Request, Service};
+use azlin_contract::{
+    AbandonAnswer, AbandonWire, CheckoutAnswer, CheckoutRefusal, CheckoutStatusWire, TiersAnswer,
+};
 
 const REF: &str = "pr_abcdefghijklmnopqrstuvwxyz";
 const BASE: &str = "http://127.0.0.1:8081";
@@ -916,10 +919,122 @@ fn abandoning_expires_the_provider_session_and_then_the_checkout() {
         ],
     );
     let r = ready(svc.handle(post("/v1/checkout/ck_routes/abandon", "{}"), T0));
-    assert_eq!(body_of(&r)["status"], "pending");
-    assert!(!sqls(&sent)
+    // refused, not answered "pending": an app that read a 200 as abandoned would throw away the
+    // key the paid drive is sealed to
+    let body = body_of(&r);
+    assert_eq!((r.status, body["error"].as_str()), (409, Some("checkout_paid")), "{body}");
+    let refused: CheckoutRefusal = serde_json::from_value(body).expect("the contract's refusal");
+    assert_eq!(refused, CheckoutRefusal::CheckoutPaid);
+    assert!(!sqls(&sent).iter().any(|s| s.starts_with("update checkouts set status = 'expired'")));
+}
+
+#[test]
+fn an_abandon_answers_what_the_contract_says_for_every_status() {
+    let answered = |status: &str| {
+        let (svc, sent, seen) = server(
+            vec![("select * from checkouts where id", vec![row(status, "stripe", "card", false)])],
+            vec![],
+        );
+        let r = ready(svc.handle(post("/v1/checkout/ck_routes/abandon", "{}"), T0));
+        assert!(seen.lock().unwrap().is_empty(), "{status}: no provider asked");
+        assert!(!sqls(&sent).iter().any(|s| s.starts_with("update checkouts")), "{status}");
+        r
+    };
+    let paid = answered("approved");
+    assert_eq!((paid.status, body_of(&paid)["error"].as_str()), (409, Some("checkout_paid")));
+    for (status, answer) in [
+        ("expired", AbandonAnswer::Expired),
+        ("declined", AbandonAnswer::Declined),
+        ("reversed", AbandonAnswer::Reversed),
+        ("awaiting_cash", AbandonAnswer::StillPending),
+    ] {
+        let r = answered(status);
+        assert_eq!(r.status, 200, "{status}");
+        let wire: AbandonWire = serde_json::from_value(body_of(&r)).expect("the contract's answer");
+        assert_eq!(wire.answer, answer, "{status}");
+        assert_eq!(wire.checkout_id.as_str(), "ck_routes");
+    }
+}
+
+#[test]
+fn a_poll_runs_none_of_the_periodic_work_and_asks_no_provider() {
+    // everything the hourly reconcile would find, and a delayed dev approval of another
+    // checkout: a poll of this one touches none of it
+    let pending = row("pending", "stripe", "card", false);
+    let (svc, sent, seen) = server(
+        vec![
+            ("where status = 'pending' and provider is not null and provider_session", vec![pending.clone()]),
+            ("where provider = ? and provider_ref", vec![pending.clone()]),
+            ("from checkouts where id = ?", vec![pending]),
+        ],
+        vec![("checkout/sessions/cs_a", 200, json!({"id": "cs_a", "object": "checkout.session", "status": "complete",
+                                                     "payment_status": "paid", "client_reference_id": REF, "amount_total": 5999}))],
+    );
+    svc.state.lock().unwrap().pending_approvals.insert("ck_other".into(), T0 - 1);
+    sent.lock().unwrap().clear();
+    let r = ready(svc.handle(get("/v1/checkout/ck_routes", ""), T0));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    let answer: CheckoutAnswer = serde_json::from_value(body).expect("the contract's answer");
+    assert!(matches!(answer.status, CheckoutStatusWire::Pending { .. }));
+    assert!(seen.lock().unwrap().is_empty(), "no provider asked: {:?}", seen.lock().unwrap());
+    let stmts = sent.lock().unwrap().clone();
+    assert!(!stmts.is_empty());
+    for stmt in &stmts {
+        let names_it = stmt["args"]
+            .as_array()
+            .is_some_and(|args| args.iter().any(|a| a["value"] == "ck_routes"));
+        assert!(names_it, "a statement outside the checkout's own rows: {stmt}");
+    }
+    assert!(
+        svc.state.lock().unwrap().pending_approvals.contains_key("ck_other"),
+        "another checkout's delayed approval is the scheduler's"
+    );
+}
+
+#[test]
+fn the_tiers_read_as_the_contract_s_and_a_yearly_only_tier_names_its_periods() {
+    let mut ladder = decided(1, 0);
+    let yearly = ladder.tiers.last().map(|t| t.id.clone()).expect("a tier");
+    if let Some(t) = ladder.tiers.iter_mut().find(|t| t.id == yearly) {
+        // sold only by the year: no monthly price, as a signed ladder has it
+        t.yearly_only = true;
+        for p in t.prices.values_mut() {
+            p.month_cents = 0;
+        }
+    }
+    let (svc, _, _) = server_with(ladder, vec![], vec![]);
+    let r = ready(svc.handle(get("/v1/tiers", "country=DE"), T0));
+    assert_eq!(r.status, 200);
+    let answer: TiersAnswer = serde_json::from_value(body_of(&r)).expect("the contract's tier list");
+    let offer = answer
+        .tiers
         .iter()
-        .any(|s| s.starts_with("update checkouts set status = 'expired'")));
+        .chain(answer.unavailable.iter())
+        .find(|t| t.id.as_str() == yearly)
+        .expect("the yearly-only tier");
+    let months: Vec<u32> = offer.prepay.months().iter().map(|m| m.get()).collect();
+    assert_eq!(months, [12, 24]);
+    assert!(offer.yearly_only && offer.price_cents_month.is_none());
+    // a month of it is refused with the periods it is sold for
+    let r = ready(svc.handle(checkout(json!({"tier": yearly, "months": 1, "method": "sepa"})), T0));
+    let refused: CheckoutRefusal = serde_json::from_value(body_of(&r)).expect("the contract's refusal");
+    match refused {
+        CheckoutRefusal::BadMonths { allowed } => {
+            let allowed: Vec<u32> = allowed.iter().map(|m| m.get()).collect();
+            assert_eq!(allowed, [12, 24]);
+        }
+        other => panic!("not bad_months: {other:?}"),
+    }
+}
+
+#[test]
+fn a_country_azlin_does_not_sell_to_is_refused_in_the_contract_s_words() {
+    let (svc, _, _) = server(vec![], vec![]);
+    let r = ready(svc.handle(get("/v1/tiers", "country=KP"), T0));
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+    let refused: CheckoutRefusal = serde_json::from_value(body_of(&r)).expect("the contract's refusal");
+    assert_eq!(refused, CheckoutRefusal::BlockedCountry);
 }
 
 #[test]
@@ -1044,12 +1159,8 @@ fn the_hourly_reconcile_finds_a_payment_whose_webhook_was_lost() {
                                                      "payment_status": "paid", "client_reference_id": REF, "amount_total": 5999}),
         )],
     );
-    ready(svc.tick(T0));
-    assert!(seen
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(m, u, _)| m == "GET" && u.ends_with("/v1/checkout/sessions/cs_a")));
+    ready(svc.tick(T0, &crate::SchedulerToken::scheduler()));
+    assert!(seen.lock().unwrap().iter().any(|(m, u, _)| m == "GET" && u.ends_with("/v1/checkout/sessions/cs_a")));
     let all = sqls(&sent);
     assert!(
         all.iter()
@@ -1057,7 +1168,7 @@ fn the_hourly_reconcile_finds_a_payment_whose_webhook_was_lost() {
         "{all:#?}"
     );
     let before = seen.lock().unwrap().len();
-    ready(svc.tick(T0 + 60));
+    ready(svc.tick(T0 + 60, &crate::SchedulerToken::scheduler()));
     assert_eq!(seen.lock().unwrap().len(), before, "at most once an hour");
 }
 

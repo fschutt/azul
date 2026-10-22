@@ -1,0 +1,110 @@
+# cargo-deny for the storage node, the operator CLI and the token server (iso/): advisories,
+# licenses, duplicate versions and sources. Run locally with `cargo deny check` from iso/; CI runs
+# it in iso-weekly.yml and (blocking) in iso.yml's supply-chain job. The Workers and the fuzz
+# crate have their own lockfiles: `cargo deny --manifest-path azworker/token/Cargo.toml check`.
+#
+# The policy, in one line each:
+# - every RUSTSEC advisory is a build failure until a human writes down why it does not reach us;
+# - only crates.io, never a git source (the whole tree is reproducible from the lockfile);
+# - permissive licenses only (the image ships as one static binary);
+# - a wildcard version requirement is an error (a pin is the point).
+
+[graph]
+# The image binaries (musl) and the host CLI; the wasm Workers are separate workspaces.
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+# Every id here carries the reason it does not reach the node, the token server or azctl, and
+# the version that fixes it. An entry without a fix version is reviewed at every weekly run.
+#
+# DELIBERATELY NOT LISTED, so this gate stays red until they are fixed (audit N-18):
+#   RUSTSEC-2026-0381  webpki-roots 1.0.9       -> bump to >= 1.0.10
+#   RUSTSEC-2026-0383  webpki-root-certs 1.0.9  -> bump to >= 1.0.10
+#   RUSTSEC-2026-0382  rustls-webpki 0.103.15   -> bump to >= 0.103.16
+# All three are "certificate verification may trust distrusted intermediates", and the node
+# trusts this bundle for its control-plane connection. A trust-store update is data, not new
+# code, so the publish-age argument for waiting does not apply to it.
+ignore = [
+    # rustls 0.23.45: the four advisories of 2026-10-14 are fixed in 0.23.46, published the same
+    # day and so inside the 14-day cooldown for new versions. Bump on or after 2026-10-28 and
+    # delete these four. None reaches this tree's configuration (aws-lc-rs provider, no ECH, no
+    # brotli feature, no custom session store).
+    { id = "RUSTSEC-2026-0346", reason = "Debug on client session values. The node and azctl use no custom ClientSessionStore and never format session values. Fixed in 0.23.46 (cooldown to 2026-10-28)." },
+    { id = "RUSTSEC-2026-0347", reason = "buffered data sent to the outer server after an ECH rejection. Nothing here enables EchMode::Enable. Fixed in 0.23.46 (cooldown to 2026-10-28)." },
+    { id = "RUSTSEC-2026-0348", reason = "brotli certificate decompression allocates before authentication. Only with rustls' non-default brotli feature, which this tree does not enable. Fixed in 0.23.46 (cooldown to 2026-10-28)." },
+    { id = "RUSTSEC-2026-0349", reason = "an unauthenticated ServerHello downgrades a later hybrid key exchange. Needs a hybrid group to lose; the pinned aws-lc-rs provider offers X25519MLKEM768, so REVIEW THIS ONE at the bump rather than assuming it is moot. Fixed in 0.23.46 (cooldown to 2026-10-28)." },
+
+    # rsa 0.9.10 (via jsonwebtoken) and 0.10.0-rc.18 (via blind-rsa-signatures). No fixed release
+    # exists for either. The two paths are NOT equivalent and the second is the one to watch:
+    #
+    #  - jsonwebtoken: verification only (the control-plane JWT), a public-key operation, so the
+    #    Marvin timing side channel has no private key to recover.
+    #  - blind-rsa-signatures: the issuer SIGNS client-supplied blinded messages with the private
+    #    key (azlin-token/src/blind.rs:246). That is the operation Marvin targets. It is mitigated
+    #    by construction rather than by luck: the key is `SecretKey<Sha384, PSS, Randomized>`
+    #    (blind.rs:16), i.e. the randomised variant, and blinding is the standard defence against
+    #    exactly this class of attack. Remote exploitation would also have to extract per-operation
+    #    timing through Cloudflare's edge and a Worker's scheduling.
+    #
+    # Kept as an ignore rather than a blocker because no upgrade exists, and recorded as audit
+    # N-19 so it is re-read at every weekly run. Two things would change the verdict: the crate
+    # moving off the Randomized variant, or `rsa` publishing a constant-time release.
+    { id = "RUSTSEC-2023-0071", reason = "Marvin timing side channel in RSA private-key operations. jsonwebtoken verifies only (public key). blind-rsa-signatures signs with the Randomized (blinded) variant, which is the standard mitigation for this attack; no fixed rsa release exists. Audit N-19: re-read weekly." },
+]
+
+[licenses]
+version = 2
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unicode-DFS-2016",
+    "Unicode-3.0",
+    "OpenSSL",
+    "MIT-0",
+    "0BSD",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+exceptions = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+allow = []
+deny = [
+    # Never in a server image: these pull OpenSSL, a dynamic C TLS stack the musl build cannot
+    # audit the way it audits rustls + aws-lc-rs (the one provider the workspace pins).
+    { crate = "openssl", reason = "the node and the CLI use rustls with aws-lc-rs only" },
+    { crate = "openssl-sys", reason = "the node and the CLI use rustls with aws-lc-rs only" },
+    { crate = "native-tls", reason = "the node and the CLI use rustls with aws-lc-rs only" },
+    # `ring` is NOT banned, though an earlier draft of this file did ban it. It is in the tree
+    # through rustls, rustls-webpki, noq-proto and tokio-websockets (the iroh stack), so a ban
+    # here only makes the gate unpassable. The property that actually matters is a runtime one —
+    # exactly one provider is installed per process (`install_default`, see
+    # azinit/src/util/http.rs) — and a dependency ban cannot express it. A unit test can.
+]
+
+[sources]
+unknown-registry = "deny"
+# No git dependencies in iso: every crate comes from crates.io with its checksum in Cargo.lock.
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

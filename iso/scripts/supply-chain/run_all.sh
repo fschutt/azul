@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# run_all.sh — every supply-chain gate for the storage node, the CLI and the token server.
+#
+# WHY THIS EXISTS. The node is a static binary that runs as PID 1 on a server holding customers'
+# encrypted data, and it is built from 600-odd crates. The question this directory answers is not
+# "is any of them known-vulnerable" (cargo audit answers that) but the two questions that actually
+# decide whether a poisoned release reaches the image:
+#
+#   1. Which of those crates may RUN CODE on the build machine, and did a human read that code?
+#      A build script runs with the authority of whoever typed `cargo build`, before any of the
+#      crate's own code is called. This is the path every significant crates.io compromise has
+#      used. `scan_build_scripts.py` pins the exact bytes of every build-time entry point, so a
+#      new version, a new payload, or a payload moved into another file reads as a mismatch.
+#   2. Which environment variables that code may read. CI hands the build a populated environment
+#      and cargo passes it unfiltered to every build script. `env_guard.py` parses the secret
+#      names out of the workflow files, so a dependency reading one fails even on a run where
+#      that secret was never set.
+#
+# Both run on a `cargo vendor` tree, which downloads sources and executes nothing. That is the
+# whole reason the gates can run before the first compile.
+#
+# THE SCRIPTS ARE AZUL'S. They are tree-agnostic (they take --lock, --vendor, --metadata), they
+# are already reviewed, and forking 100 KB of Python to change a path would mean two copies
+# drifting. This wrapper points them at iso's lockfile and iso's own policy files, which ARE
+# tree-specific: a crate allowed to run a build script for azul's font stack says nothing about
+# this tree. If the azul checkout is not beside this one the wrapper says so and stops.
+#
+#   iso/scripts/supply-chain/run_all.sh                  the blocking gates
+#   iso/scripts/supply-chain/run_all.sh --with-cooldown   + the publish-age floor (slow)
+#   iso/scripts/supply-chain/run_all.sh --keep-vendor     leave the vendor tree in place
+#   iso/scripts/supply-chain/run_all.sh --update-policy    refresh the build-script digests
+#
+# The vendor tree is about 400 MB and is removed on exit unless --keep-vendor. Run it under the
+# build lock like any other cargo command: `with_cargo_lock.sh zsh iso/scripts/supply-chain/run_all.sh`.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ISO="$(cd "$HERE/../.." && pwd)"
+AZUL_SC="${AZUL_SC:-$ISO/../../azul/scripts/supply-chain}"
+cd "$ISO"
+
+KEEP=0 COOLDOWN=0 UPDATE=0
+for arg in "$@"; do
+  case "$arg" in
+    --keep-vendor) KEEP=1 ;;
+    --with-cooldown) COOLDOWN=1 ;;
+    --update-policy) UPDATE=1 ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
+
+if [ ! -d "$AZUL_SC" ]; then
+  cat >&2 <<EOF
+error: the gate scripts are not at $AZUL_SC
+
+They live in the azul checkout beside this one (the same sibling path iso already uses for the
+contract crate). Either clone azul next to azul-apps, or point AZUL_SC at its
+scripts/supply-chain directory:
+
+    AZUL_SC=/path/to/azul/scripts/supply-chain iso/scripts/supply-chain/run_all.sh
+EOF
+  exit 2
+fi
+
+VENDOR="${AZ_SC_VENDOR:-$ISO/target/sc-vendor}"
+META="${AZ_SC_META:-$ISO/target/sc-metadata.json}"
+REPORTS="${AZ_SC_REPORTS:-$ISO/target/sc-reports}"
+mkdir -p "$REPORTS" "$(dirname "$META")"
+
+created_vendor=0
+cleanup() { [ "$KEEP" = 0 ] && [ "$created_vendor" = 1 ] && rm -rf "$VENDOR"; }
+trap cleanup EXIT
+
+step() { printf '\n\033[1m== %s\033[0m\n' "$1"; }
+rc=0
+
+if [ ! -d "$VENDOR" ]; then
+  step "cargo vendor (downloads sources; runs nothing)"
+  created_vendor=1
+  cargo vendor --locked --versioned-dirs "$VENDOR" >/dev/null || { echo "cargo vendor failed" >&2; exit 1; }
+  echo "vendored $(find "$VENDOR" -maxdepth 1 -mindepth 1 -type d | wc -l | tr -d ' ') crates"
+else
+  echo "reusing $VENDOR"
+fi
+
+cargo metadata --format-version=1 --locked --all-features >"$META" || rc=1
+
+if [ "$UPDATE" = 1 ]; then
+  step "refreshing the build-script policy skeleton (review the diff: a changed digest is the signal)"
+  python3 "$AZUL_SC/scan_build_scripts.py" --vendor "$VENDOR" --metadata "$META" \
+    --policy "$HERE/build-script-policy.toml" --update
+  echo "now read the diff of $HERE/build-script-policy.toml before committing it"
+  exit 0
+fi
+
+step "1/6  Lockfile integrity (vendor checksums, yanked versions, index checksums)"
+python3 "$AZUL_SC/lockfile_guard.py" --lock "$ISO/Cargo.lock" --vendor "$VENDOR" \
+  --check vendor --check yanked --check cksum \
+  --json "$REPORTS/lockfile.json" || rc=1
+
+step "2/6  Environment access from build-time code"
+# --workflows: this repository's workflow files hold the secret names that must never be read by
+# a dependency, even on a run where they are not set.
+python3 "$AZUL_SC/env_guard.py" --vendor "$VENDOR" --metadata "$META" \
+  --workflows "$ISO/../.github/workflows" \
+  --json "$REPORTS/env.json" || rc=1
+
+step "3/6  Build-time code execution policy (build.rs / proc-macro)"
+if [ -s "$HERE/build-script-policy.toml" ]; then
+  python3 "$AZUL_SC/scan_build_scripts.py" --vendor "$VENDOR" --metadata "$META" \
+    --policy "$HERE/build-script-policy.toml" --json "$REPORTS/build-scripts.json" || rc=1
+else
+  echo "no build-script-policy.toml yet: run with --update-policy, then review every entry" >&2
+  rc=1
+fi
+
+step "4/6  cargo-deny (advisories, licenses, sources, banned crates)"
+if command -v cargo-deny >/dev/null; then
+  cargo deny --locked check 2>&1 | tee "$REPORTS/deny.txt" | tail -40
+  [ "${PIPESTATUS[0]}" = 0 ] || rc=1
+  for w in azworker/token azworker/watcher; do
+    [ -f "$w/deny.toml" ] || continue
+    echo "-- $w"
+    (cd "$w" && cargo deny --locked check 2>&1 | tail -20) || rc=1
+  done
+else
+  echo "cargo-deny not installed (cargo install cargo-deny --locked)" >&2
+fi
+
+step "5/6  cargo-audit (a second opinion on the same advisory database)"
+if command -v cargo-audit >/dev/null; then
+  cargo audit 2>&1 | tee "$REPORTS/audit.txt" | tail -30
+else
+  echo "cargo-audit not installed (cargo install cargo-audit --locked)" >&2
+fi
+
+step "6/6  cargo-vet (per-version audit state)"
+if command -v cargo-vet >/dev/null && [ -d "$ISO/supply-chain" ]; then
+  cargo vet --locked 2>&1 | tee "$REPORTS/vet.txt" | tail -30
+  [ "${PIPESTATUS[0]}" = 0 ] || rc=1
+else
+  echo "cargo-vet not set up for iso (cargo vet init), or not installed: skipped" >&2
+fi
+
+if [ "$COOLDOWN" = 1 ]; then
+  step "extra  Publish-age cooldown (one crates.io request per crate — slow)"
+  # A version younger than the floor is refused: a release published from a stolen credential is
+  # typically yanked within hours, so the floor turns that window into a non-event.
+  python3 "$AZUL_SC/lockfile_guard.py" --lock "$ISO/Cargo.lock" --check cooldown \
+    --min-age-days 14 --exempt-file "$HERE/cooldown-exempt.txt" || rc=1
+fi
+
+printf '\n'
+if [ "$rc" = 0 ]; then echo "every supply-chain gate passed (reports in $REPORTS)"
+else echo "a supply-chain gate FAILED (reports in $REPORTS)"; fi
+exit "$rc"
