@@ -28,6 +28,7 @@ pub enum Page {
     Keys,
     Customers,
     Releases,
+    Images,
     /// The watcher's alerts: what it found and what to do, the mutes, a test alert.
     Alerts,
     /// The local test environment: start and stop it, its processes and logs, its access keys,
@@ -47,7 +48,7 @@ pub enum Page {
 
 impl Page {
     /// Every page, in the sidebar's order.
-    pub const ALL: [Page; 19] = [
+    pub const ALL: [Page; 20] = [
         Page::Overview,
         Page::Connections,
         Page::Capacity,
@@ -60,6 +61,7 @@ impl Page {
         Page::Keys,
         Page::Customers,
         Page::Releases,
+        Page::Images,
         Page::Alerts,
         Page::Local,
         Page::Finance,
@@ -85,6 +87,7 @@ impl Page {
             Page::Keys => "keys",
             Page::Customers => "customers",
             Page::Releases => "releases",
+            Page::Images => "images",
             Page::Alerts => "alerts",
             Page::Local => "local",
             Page::Finance => "finance",
@@ -112,6 +115,7 @@ impl Page {
             Page::Keys => "azctl-page-keys",
             Page::Customers => "azctl-page-customers",
             Page::Releases => "azctl-page-releases",
+            Page::Images => "azctl-page-images",
             Page::Alerts => "azctl-page-alerts",
             Page::Local => "azctl-page-local",
             Page::Finance => "azctl-page-finance",
@@ -138,6 +142,7 @@ impl Page {
             Page::Keys => "vpn_key",
             Page::Customers => "support_agent",
             Page::Releases => "rocket_launch",
+            Page::Images => "archive",
             Page::Alerts => "notifications_active",
             Page::Local => "computer",
             Page::Finance => "account_balance",
@@ -163,6 +168,7 @@ impl Page {
             Page::Finance => &FINANCE_SECTIONS,
             Page::Prices => &PRICES_SECTIONS,
             Page::Disks => &DISKS_SECTIONS,
+            Page::Images => &IMAGES_SECTIONS,
             _ => &[],
         }
     }
@@ -274,6 +280,12 @@ impl Page {
                 Fetch::new("dev-status", &["dev", "status"]),
                 Fetch::new("node-config", &["node-config"]),
             ],
+            Page::Images => vec![
+                Fetch::new("images", &["image", "list"]),
+                Fetch::new("profiles", &["profile", "list"]),
+                Fetch::new("release-key", &["release", "key", "status"]),
+                Fetch::new("approvers", &["approvers", "list"]),
+            ],
             Page::Help | Page::Runbooks => Vec::new(),
         }
     }
@@ -324,6 +336,13 @@ pub const LOG_LEVELS: [&str; 3] = ["all", "warn", "error"];
 /// The Capacity page's own copy of the map (the stage ladder): a slot of its own, so the Servers
 /// page's map keeps its own fetch and marker.
 pub const CAPACITY_MAP_KEY: &str = "capacity-map";
+
+/// The Images page: the images, the hardware profiles, the release key and the approvers.
+pub const IMAGES_SECTIONS: [Section; 3] = [
+    section("images", "azctl-images-section-images"),
+    section("profiles", "azctl-images-section-profiles"),
+    section("keys", "azctl-images-section-keys"),
+];
 
 /// The Disks page: the disks, and Locate (where an object's chunks or a disk's shards lie).
 pub const DISKS_SECTIONS: [Section; 2] = [
@@ -460,6 +479,8 @@ pub struct Filters {
     pub settings_tab: usize,
     /// The Disks page's sub-page: 0 the disks, 1 Locate.
     pub disks_tab: usize,
+    /// The Images page's sub-page: 0 images, 1 profiles, 2 the key and approvers.
+    pub images_tab: usize,
     /// The Disks page: 0 all, 1 problems, 2 burn-in, 3 draining.
     pub disks_filter: usize,
     /// The Disks page: 0 boxes, 1 the table.
@@ -522,6 +543,7 @@ impl Default for Filters {
             network_tab: 0,
             settings_tab: 0,
             disks_tab: 0,
+            images_tab: 0,
             disks_filter: 0,
             disks_view: 0,
             help_tab: 0,
@@ -566,6 +588,7 @@ impl Filters {
             Page::Finance => self.finance_tab,
             Page::Prices => self.prices_tab,
             Page::Disks => self.disks_tab,
+            Page::Images => self.images_tab,
             _ => 0,
         };
         i.min(n.saturating_sub(1))
@@ -590,6 +613,7 @@ impl Filters {
             Page::Finance => self.finance_tab = i,
             Page::Prices => self.prices_tab = i,
             Page::Disks => self.disks_tab = i,
+            Page::Images => self.images_tab = i,
             _ => {}
         }
     }

@@ -199,6 +199,12 @@ pub enum Field {
     LocateBucket,
     LocateKey,
     LocateChunk,
+    /// Images: the CI run id or the folder to import, the approval file, the passphrase of the
+    /// sealed dev key (cleared as soon as it is handed over).
+    ImageRun,
+    ImageDir,
+    ImageApproval,
+    SignPassphrase,
 }
 
 /// Every on / off choice of the pages.

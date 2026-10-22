@@ -220,6 +220,9 @@ fn every_action_has_its_command_path() {
         (ActionKind::NodeAdminRotate, "secrets rotate"),
         (ActionKind::SecretsAnchor, "secrets anchor"),
         (ActionKind::SecretsInit, "secrets init"),
+        (ActionKind::ImageActivate, "image activate"),
+        (ActionKind::ImageRetire, "image retire"),
+        (ActionKind::ImageGc, "image gc"),
         (ActionKind::FinanceFiled, "finance filed"),
         (ActionKind::FinancePost, "finance post"),
         (ActionKind::FinanceYearend, "finance yearend"),
@@ -420,4 +423,20 @@ fn drive_actions_ban_with_a_reason_and_hours_unban_and_delete_by_link_or_keys() 
     for r in [&b, &u, &d] {
         assert!(!r.long_running());
     }
+}
+
+#[test]
+fn an_image_is_imported_from_a_run_or_a_folder_and_activated_with_its_approval() {
+    assert_eq!(image_import("1234", "").unwrap(), v(&["image", "import-ci", "--run", "1234"]));
+    assert_eq!(image_import("", "/tmp/ci").unwrap(), v(&["image", "import-ci", "--dir", "/tmp/ci"]));
+    assert!(image_import("", "").is_err() && image_import("1", "/x").is_err(), "one of the two");
+    let a = image_activate("generic-x86-v1", "v0.5.0", "/tmp/approval.json").expect("valid");
+    assert_eq!(a.kind, ActionKind::ImageActivate);
+    assert_eq!(
+        a.args,
+        v(&["image", "activate", "generic-x86-v1", "v0.5.0", "--approval", "/tmp/approval.json", "--confirm", "v0.5.0"])
+    );
+    assert!(image_activate("generic-x86-v1", "v0.5.0", " ").is_err(), "no approval, no activation");
+    assert_eq!(image_retire("generic-x86-v1", "v0.3.0").args, v(&["image", "retire", "generic-x86-v1", "v0.3.0"]));
+    assert_eq!(image_gc().plan_args(), v(&["image", "gc", "--dry-run"]));
 }

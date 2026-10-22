@@ -17,7 +17,7 @@ of its own.
 
 The pages, in order of a day's work: Overview, Connections, Capacity, Logs, Disks,
 Servers & disks, Health, Network, Self-test, Keys & secrets, Customers, Releases, Alerts,
-Local environment, Finance, Prices, Settings, Runbooks, Help. A page with sub-pages shows them under its
+Images, Local environment, Finance, Prices, Settings, Runbooks, Help. A page with sub-pages shows them under its
 row while it is open. The keys Mod+1 to Mod+0 open the first ten pages, F5 refreshes, Mod+,
 opens the settings, F1 the shortcuts.
 

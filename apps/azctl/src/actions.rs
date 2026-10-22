@@ -89,6 +89,13 @@ pub enum ActionKind {
     DiskCompact,
     /// `secrets init --local`: a secrets repo on this computer.
     SecretsInit,
+    /// `image activate <slug> <version> --approval <file> --confirm <version>`: a verified image
+    /// becomes the one the servers of its profiles install.
+    ImageActivate,
+    /// `image retire <slug> <version>`: an image no desired release names any more.
+    ImageRetire,
+    /// `image gc`: the chunks retired images left.
+    ImageGc,
 }
 
 impl ActionKind {
@@ -145,6 +152,9 @@ impl ActionKind {
             ActionKind::DiskBurninAbort => "disk burnin-abort",
             ActionKind::DiskCompact => "disk compact",
             ActionKind::SecretsInit => "secrets init",
+            ActionKind::ImageActivate => "image activate",
+            ActionKind::ImageRetire => "image retire",
+            ActionKind::ImageGc => "image gc",
         }
     }
 
@@ -855,6 +865,47 @@ pub fn secrets_anchor_all() -> ActionRequest {
 #[must_use]
 pub fn secrets_init_local() -> ActionRequest {
     ActionRequest::new(ActionKind::SecretsInit, words(&["secrets", "init", "--local"]))
+}
+
+/// `image import-ci --run <id>` or `--dir <path>`: a CI build into the local staging (no
+/// confirm: it writes nothing but local files).
+///
+/// # Errors
+/// Neither a run id nor a folder, or both.
+pub fn image_import(run: &str, dir: &str) -> Result<Vec<String>, String> {
+    match (run.trim(), dir.trim()) {
+        ("", "") => Err("the CI run id or the folder".to_string()),
+        (r, "") => Ok(words(&["image", "import-ci", "--run", r])),
+        ("", d) => Ok(words(&["image", "import-ci", "--dir", d])),
+        _ => Err("the run id or the folder, not both".to_string()),
+    }
+}
+
+/// `image activate <slug> <version> --approval <file> --confirm <version>` (planned, then
+/// confirmed; the approval comes from the paired phone).
+///
+/// # Errors
+/// A missing image or approval file.
+pub fn image_activate(slug: &str, version: &str, approval: &str) -> Result<ActionRequest, String> {
+    let slug = required(slug, "the image")?;
+    let version = required(version, "the version")?;
+    let approval = required(approval, "the approval file")?;
+    Ok(ActionRequest::new(
+        ActionKind::ImageActivate,
+        words(&["image", "activate", slug, version, "--approval", approval, "--confirm", version]),
+    ))
+}
+
+/// `image retire <slug> <version>` (planned, then confirmed).
+#[must_use]
+pub fn image_retire(slug: &str, version: &str) -> ActionRequest {
+    ActionRequest::new(ActionKind::ImageRetire, words(&["image", "retire", slug.trim(), version.trim()]))
+}
+
+/// `image gc` (planned, then confirmed).
+#[must_use]
+pub fn image_gc() -> ActionRequest {
+    ActionRequest::new(ActionKind::ImageGc, words(&["image", "gc"]))
 }
 
 /// `config set <key> <value>`: a setting of azctl's own configuration. No confirm: it deletes
