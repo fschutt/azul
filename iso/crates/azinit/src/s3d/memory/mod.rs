@@ -8,3 +8,4 @@
 //! can never be why the node runs out of memory.
 
 pub mod budget;
+pub mod cache;
