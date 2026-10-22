@@ -18,7 +18,7 @@ use crate::{
         self, AuthorityDoc, AuthorityRequest, AuthorityShowDoc, BlockStatus, Body, CapacityDoc,
         CashShowDoc,
         DevKeysDoc, DiskStatusDoc, DisksDoc, Document, HetznerDoc, ImageRow, ImagesDoc,
-        IncidentDriveDoc, LocateDiskDoc, LocateDoc, ProfilesDoc,
+        IncidentDriveDoc, LocateDiskDoc, LocateDoc,
         IncidentListDoc, LinkListDoc, LogEvent, NetDoc, PaymentShowDoc, PaymentsDoc, Probe,
         ReportShowDoc, ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
         TestDrive,
