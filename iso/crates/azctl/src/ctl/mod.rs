@@ -2305,6 +2305,11 @@ pub enum ServerCmd {
         /// secrets repo's <env>/offsite.url, .user and .password are required.
         #[arg(long)]
         no_offsite: bool,
+        /// Take over this lost node's block and slot (any provider): it is fenced first, the new
+        /// node is registered in its place, and its data comes back from the off-site copy or
+        /// the peers. Keep its --name to keep its endpoint.
+        #[arg(long, value_name = "NODE", conflicts_with_all = ["block", "slot"])]
+        replace: Option<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -6123,6 +6128,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     vat,
                     cluster,
                     no_offsite,
+                    replace,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -6173,6 +6179,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         slot,
                         boot,
                         no_offsite,
+                        replace,
                     };
                     let a = servers::add(&cfg, &ctl, &e, spec, yes, dry_run).await?;
                     out::emit(&a, |a| {

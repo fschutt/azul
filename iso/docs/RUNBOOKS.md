@@ -224,11 +224,12 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
     a. Test data on n1, one object deleted again (the restore must not bring it back):
 
     ```sh
-    azctl --env trial bucket create --name drill-1 --block b1 --quota 1GB
+    azctl --env trial bucket create --name drill-1 --block <n1's block, from `azctl node list`> --quota 1GB
     azctl --env trial key create --bucket drill-1 --expires 7d     # prints the access key id and secret
     export AWS_ACCESS_KEY_ID=<id> AWS_SECRET_ACCESS_KEY=<secret> AWS_DEFAULT_REGION=us-east-1
     E=https://n1.<domain>
     head -c 67108864 /dev/urandom > d1.bin; head -c 1048576 /dev/urandom > d2.bin; echo gone > d3.bin
+    md5 -q d1.bin d2.bin > drill.md5   # Linux: md5sum d1.bin d2.bin | cut -d' ' -f1 > drill.md5
     for f in d1.bin d2.bin d3.bin; do aws --endpoint-url $E s3 cp $f s3://drill-1/$f; done
     aws --endpoint-url $E s3 rm s3://drill-1/d3.bin
     ```
@@ -245,36 +246,54 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
     # export of trial made <date>: restores   (and every table line ends in "ok"; exit code 0)
     ```
 
-    d. The scratch server: one copier per copy, so power n1 off first (iDRAC: Power Control, Power Off
-       System; nothing else changes on n1). Register a scratch server the way step 3 does, under another
-       name and with no `--block`, so it gets a staging block of its own: `azctl server add --name drill1
-       --dc <dc> --provider <provider> --public-ip <ip> --boot rescue` (a Hetzner Cloud VM in its rescue
-       system will do). Its node.toml gets the same `[offsite]`. The scratch server must not write into
-       n1's copy (its own copier would replace the copy's cursor and snapshots), so before booting it
-       give it a read-only login: at the Storage Box make a sub-account with "read-only" set and the
-       copy's directory as its base, and put that sub-account's user and password into the `[offsite]`
-       of `<config>/trial/servers/drill1/node.toml` (the URL becomes `https://<user>-sub<n>.your-storagebox.de/`: the sub-account sees the copy's directory as its root). Its
-       copier then reports `offsite_error` for every write it tries; that is expected during the drill.
-       Boot it as its `boot.txt` says and wait for `azctl offsite status --node drill1` to answer.
-
-    e. The object half, onto the scratch server:
+    d. The scratch server takes n1's place, exactly as after a real loss. Power n1 off first
+       (iDRAC: Power Control, Power Off System): the replace fences it, and one server must hold the
+       slot. Then register the scratch server as n1's replacement, under n1's name so the endpoint
+       stays (a Hetzner Cloud VM in its rescue system will do):
 
     ```sh
-    azctl --env trial offsite restore --node drill1 --wait --yes
-    # {"bytes":68157440,"done":2,"failed":[],"state":"done","total":2}
+    azctl --env trial server add --name n1 --replace n1 --dc <dc> --provider <provider> \
+      --public-ip <scratch ip> --boot rescue --dry-run   # the plan: fence n1, register in its block and slot
+    azctl --env trial server add --name n1 --replace n1 --dc <dc> --provider <provider> \
+      --public-ip <scratch ip> --boot rescue
     ```
 
-       Pass: `state` done, `failed` empty, `done` equal to `total`, and `total` the number of live
-       objects n1 held (2 when drill-1 is the only bucket with data: d1 and d2, never d3). `bytes` is
-       their sum, 67108864 + 1048576. Each object was checked on the way in against the MD5 the copy
-       recorded when n1 wrote it; a mismatch lands in `failed` and fails the drill. A `total` of 3
-       means the deletion of d3 was lost: the copy's newest metadata snapshot did not carry it.
+       n1's old rows are gone (it would refuse S3 if it came back), the new n1 is registered in the
+       same block and slot with a row signed by the token master, and the old server's disks are out
+       in the map draft. The scratch server must not write into the copy before the restore is done
+       (its copier would replace the copy's cursor), so give it a read-only login before booting: at
+       the Storage Box make a sub-account with "read-only" set and the copy's directory as its base,
+       and put its user and password into the `[offsite]` of
+       `<config>/trial/servers/n1/node.toml` (the URL becomes
+       `https://<user>-sub<n>.your-storagebox.de/`). Its copier then reports `offsite_error` for
+       every write it tries; that is expected during the drill. Boot it as `boot.txt` says, then
+       `azctl server confirm n1` and `azctl map apply`, and `azctl lb sync` (n1's name now points at
+       the scratch server's address).
 
-    f. Clean up: power drill1 off and cancel its server at the provider, delete the read-only
-       sub-account, power n1 on again (it catches
-       up from its own disks and resumes copying), delete the drill bucket (`azctl bucket delete
-       drill-1`) and the local d*.bin files. Write the date and the two outputs of c and e into the
-       operator log.
+    e. The object half, onto the scratch server, then the read-back through S3:
+
+    ```sh
+    azctl --env trial offsite restore --node n1 --wait --yes
+    # {"bytes":68157440,"done":2,"failed":[],"state":"done","total":2}
+    aws --endpoint-url $E s3 cp s3://drill-1/d1.bin back-d1.bin
+    aws --endpoint-url $E s3 cp s3://drill-1/d2.bin back-d2.bin
+    aws --endpoint-url $E s3api head-object --bucket drill-1 --key d3.bin   # must fail: 404 Not Found
+    md5 -q back-d1.bin back-d2.bin | diff - drill.md5 && cmp d1.bin back-d1.bin && cmp d2.bin back-d2.bin && echo READ-BACK OK
+    ```
+
+       Pass: the restore's `state` done, `failed` empty, `done` equal to `total`, `total` the number
+       of live objects n1 held (2 when drill-1 is the only bucket with data), `bytes` 67108864 +
+       1048576; then both objects come back through the same endpoint with the same bytes and MD5
+       (`READ-BACK OK`), and d3 answers 404. A `total` of 3, or a d3 that reads, means the deletion
+       was lost: the copy's newest metadata snapshot did not carry it.
+
+    f. Back onto the stage-0 server, the same way: `azctl server add --name n1 --replace n1 --dc
+       <dc> --provider rackrental --public-ip <T640 ip> --boot virtual-media` (the scratch n1 is
+       fenced in its turn; the T640's disks are formatted anew), boot it as `boot.txt` says with the
+       normal `[offsite]` login, `server confirm n1`, `map apply`, `lb sync`, then step e again: the
+       second restore and read-back on the real hardware. Clean up: cancel the scratch server, delete
+       the read-only sub-account, `azctl bucket delete drill-1`, the local *.bin files. Write the date
+       and the outputs of c and of both e runs into the operator log.
 
 ## A disk dies, or shows trouble
 
@@ -323,10 +342,17 @@ azctl offsite repair --node n1 --bucket <b> --key <k>   # an object whose chunks
 
 ## Losing the server
 
-Register and boot a new server as in "The first server" (steps 3-8), then `azctl offsite restore --node
-<new node> --wait`: every live object of the copy goes through the new server's normal write path.
-Objects written within the copier's lag are lost. Proven on the process stack, and by the restore drill
-(step 12 of "The first server") on real servers.
+Power the lost server off if it still runs, then register the new one in its place: `azctl server add
+--name <lost node> --replace <lost node> --dc <dc> --provider <provider> --public-ip <ip> --boot
+<virtual-media|rescue>` (any provider; `--dry-run` first shows the plan). It fences the lost node (its
+rows go, so it refuses S3, stops copying, and its peers stop trusting it), registers the new server in
+the same block and slot with a row the token master signs, and retires the lost server in the map
+draft. Boot it as `boot.txt` says, `azctl server confirm`, `azctl map apply`, `azctl lb sync`, then
+`azctl offsite restore --node <name> --wait`: every live object of the copy goes through the new
+server's normal write path, in the old block, so the buckets answer at the same endpoint again.
+Objects written within the copier's lag are lost. With more than one server the peers rebuild the
+slot instead of the restore. Proven on the process stack, and by the restore drill (step 12 of "The
+first server") on real servers.
 
 ## Growing past one server
 

@@ -408,6 +408,7 @@ Options:
       --no-boot-disk-data            The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
       --image-sha256 <IMAGE_SHA256>  The SHA-256 of --image-url's file (a published release brings its own)
       --plain-http                   Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`)
+      --no-offsite                   Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
       --dry-run                      
   -h, --help                         Print help
 ```
@@ -2256,6 +2257,10 @@ Options:
           
       --boot <BOOT>
           virtual-media or rescue [default: virtual-media]
+      --no-offsite
+          Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
+      --replace <NODE>
+          Take over this lost node's block and slot (any provider): it is fenced first, the new node is registered in its place, and its data comes back from the off-site copy or the peers. Keep its --name to keep its endpoint
       --out <OUT>
           Where node.toml and boot.txt go (default: <config>/<env>/servers/<name>)
       --price <PRICE>

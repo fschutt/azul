@@ -999,9 +999,17 @@ fn save_local(node: &Node, st: &CopyState) {
 /// A node without an off-site client says so every hour while it leads its metadata group:
 /// an absent copy never lags, so `offsite_lag` would stay quiet forever, and at one server that
 /// copy is the only backup (the watcher pages `offsite-missing`).
+/// Whether this server copies now (or reports a missing copy): it leads its metadata group, is not
+/// draining, and is still in its block. A fenced server (its row gone after a replace) must not
+/// write into the copy its replacement restores from.
+pub(crate) fn copier_may_run(draining: bool, leader: bool, removed: bool) -> bool {
+    leader && !draining && !removed
+}
+
 async fn missing_loop(node: Arc<Node>) {
     loop {
-        if !node.draining.load(std::sync::atomic::Ordering::Relaxed) && node.raft.is_leader().await {
+        let draining = node.draining.load(std::sync::atomic::Ordering::Relaxed);
+        if copier_may_run(draining, node.raft.is_leader().await, node.control.removed()) {
             crate::event!(
                 log::Level::Error,
                 "offsite_missing",
@@ -1030,8 +1038,8 @@ pub async fn copier_loop(node: Arc<Node>) {
     loop {
         tokio::time::sleep(pause).await;
         pause = IDLE;
-        if node.draining.load(std::sync::atomic::Ordering::Relaxed) || !node.raft.is_leader().await
-        {
+        let draining = node.draining.load(std::sync::atomic::Ordering::Relaxed);
+        if !copier_may_run(draining, node.raft.is_leader().await, node.control.removed()) {
             // another server copies; its cursor is in the copy when this one leads again
             st = None;
             continue;
