@@ -13,11 +13,12 @@ use serde_json::json;
 use azlin_proto::prices::TierState;
 
 use azlin_contract::{
-    CheckoutAnswer, CheckoutId, CheckoutRefusal, CheckoutStatusWire, DeclineWire, MailTo, Months,
-    ReceiptWire, Rfc3339, Settles,
+    CheckoutAnswer, CheckoutId, CheckoutRefusal, CheckoutStatusWire, DeclineWire, IdempotentScope,
+    MailTo, Months, ReceiptWire, Rfc3339, Settles,
 };
 use serde::Serialize;
 
+use crate::idempotent::{Committed, Guard, Kept, Once};
 use crate::{cash, db_err, drives, log_err, pool, tiers, ApiResult, Request, Response, Service};
 
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
@@ -1460,6 +1461,25 @@ fn voucher_too_small() -> Response {
     Response::error(400, "voucher_too_small", why)
 }
 
+/// A voucher's kept answer, asked again: the days it added and the period as it stands now. The
+/// bucket is made writable again too: a first try whose bucket change failed heals with it.
+async fn voucher_again<H: HttpPost>(svc: &Service<H>, d: &drives::Drive, kept: Kept) -> ApiResult {
+    let Kept::Answer { status, mut body } = kept else {
+        return Err(Response::error(500, "internal", "a voucher's kept answer holds a family"));
+    };
+    let until = svc
+        .db
+        .query("select period_until from drives where id = ?", args![d.id.clone()])
+        .await
+        .map_err(db_err)?
+        .first()
+        .and_then(|r| r.opt_i64("period_until"));
+    body["period_until"] = json!(until.map(azlin_proto::time::rfc3339));
+    let frozen = d.lockdown_pending_until.is_some();
+    drives::change_bucket(svc, &d.bucket, |b| b.read_only = frozen).await?;
+    Ok(Response::json(status, body))
+}
+
 /// `POST /v1/vouchers/redeem {"code"}` (Bearer drive_token for an existing drive, or none for a new one).
 /// The voucher is redeemed only once what it pays for is known to apply (AZLINSEC17 F13, F29): the
 /// drive's token checked, its worth on the tier at least a day.
@@ -1475,9 +1495,17 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
         .map(String::from);
     match drive_id {
         Some(id) => {
-            let (_, member) = drives::authenticate_read(svc, &id, req, now).await?;
+            let (family, member) = drives::authenticate_read(svc, &id, req, now).await?;
             let d = drives::load_drive(svc, &id).await?;
             drives::not_pending(&d, &member)?;
+            // a banned drive cannot use the days, so the voucher is not spent on it
+            crate::ban::not_banned(&d)?;
+            // the same voucher asked again (its answer was lost): its first answer, with the
+            // period as it stands - the voucher is spent by then
+            let once = Once::of(req, IdempotentScope::Voucher, &format!("family:{family}"))?;
+            if let Some(kept) = once.kept(svc, now).await? {
+                return voucher_again(svc, &d, kept).await;
+            }
             let found = find_code(svc, code).await?;
             let (hash, _, months, value_cents) = found.ok_or_else(voucher_invalid)?;
             // whole months are 30 days each on any tier; only an amount is worth what the
@@ -1499,14 +1527,24 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             if days == 0 {
                 return Err(voucher_too_small());
             }
-            if !consume_code(svc, hash.as_deref()).await? {
-                return Err(voucher_invalid());
-            }
-            // from a day's start (D37): a lapsed drive's new period says nothing finer than the day.
-            // The days are added by the database to the row as it stands, so a period token
+            // Spent, its days added and its answer kept in one transaction: a failure leaves the
+            // voucher unspent, a voucher spent meanwhile adds nothing (the guard on its spend).
+            // From a day's start (D37): a lapsed drive's new period says nothing finer than the
+            // day; the days are added by the database to the row as it stands, so a period token
             // redeemed at the same time is not overwritten.
+            let spend: Vec<Stmt> = hash
+                .iter()
+                .map(|h| {
+                    Stmt::new(
+                        "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0 and voided = 0",
+                        args![h.clone()],
+                    )
+                })
+                .collect();
+            let guard = if spend.is_empty() { Guard::Always } else { Guard::Changed };
+            let until_at = spend.len() + 1;
             let tomorrow = azlin_proto::time::day_start(now) + 86_400;
-            let stmts = [
+            let add = vec![
                 Stmt::new(
                     "update drives set period_until = max(coalesce(period_until, 0), ?) + ?, \
                      status = 'active' where id = ?",
@@ -1514,24 +1552,26 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 ),
                 Stmt::new("select period_until from drives where id = ?", args![id.clone()]),
             ];
-            let until = match svc.db.transaction(&stmts).await {
-                Ok(rows) => rows
-                    .get(1)
+            let added = json!({"months_added": days / 30, "days_added": days});
+            let kept = Kept::Answer {
+                status: 200,
+                body: added.clone(),
+            };
+            let until = match once.commit(svc, spend, guard, add, &kept, now).await? {
+                Committed::Written(rows) => rows
+                    .get(until_at)
                     .and_then(|r| r.first())
                     .and_then(|r| r.opt_i64("period_until"))
                     .unwrap_or(tomorrow + days * 86_400),
-                Err(e) => {
-                    give_back_code(svc, hash.as_deref()).await;
-                    return Err(db_err(e));
-                }
+                Committed::Repeat(kept) => return voucher_again(svc, &d, kept).await,
+                Committed::GuardFailed => return Err(voucher_invalid()),
             };
             // paid: writable again, unless a recovery-key lockdown pending freezes it (D42)
             let frozen = d.lockdown_pending_until.is_some();
             drives::change_bucket(svc, &d.bucket, |b| b.read_only = frozen).await?;
-            Ok(Response::json(
-                200,
-                json!({"months_added": days / 30, "days_added": days, "period_until": azlin_proto::time::rfc3339(until)}),
-            ))
+            let mut answer = added;
+            answer["period_until"] = json!(azlin_proto::time::rfc3339(until));
+            Ok(Response::json(200, answer))
         }
         None => {
             let found = find_code(svc, code).await?;

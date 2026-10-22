@@ -211,6 +211,20 @@ pub fn ban_refusal(
     None
 }
 
+/// What a write with read-only credentials is told on a bucket that takes writes, when it is
+/// more than a refusal: a drive member's credentials were minted while the drive was read-only
+/// (unpaid until its payment arrived), so they are stale and the client refreshes them. An
+/// access link's credential, a long-lived key or an operator's credential is read-only by
+/// design and refused as it is (`None`).
+pub fn read_only_refusal(caller: &Caller) -> Option<AzlinError> {
+    let principal = caller.principal.as_ref()?;
+    let member = principal.member.as_deref()?;
+    if principal.prefix.is_some() || member.starts_with(OPERATOR_PREFIX) {
+        return None;
+    }
+    Some(AzlinError::CredentialsStale)
+}
+
 /// What a request that names a key or prefix outside its credential's prefix is told.
 pub const OUTSIDE_PREFIX: &str = "key outside the granted prefix";
 
@@ -464,6 +478,10 @@ impl S3Access for Auth {
                     ));
                 }
                 if !caller.perms.can_write() {
+                    if let Some(code) = read_only_refusal(&caller) {
+                        let why = "credentials from while the drive was read-only: refresh them";
+                        return Err(errors::azlin(code, why, &alt, &rid));
+                    }
                     return Err(errors::plain(
                         S3ErrorCode::AccessDenied,
                         "read-only credentials",

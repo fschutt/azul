@@ -8,6 +8,7 @@ use blind_rsa_signatures::{
     BlindSignature, BlindingResult, DefaultRng, KeyPair, MessageRandomizer, PublicKey, Randomized,
     SecretKey, Sha384, Signature, PSS,
 };
+use azlin_contract::{IssueAnswer, IssueRefusal, IssueSchedule};
 use serde_json::json;
 
 use crate::{db_err, drives, tiers, ApiResult, Request, Response, Service};
@@ -71,15 +72,18 @@ fn issuer_for<H: HttpPost>(
 }
 
 /// `GET /v1/tokens/keys`: the public keys per tier and year (for AzDrive to verify what it
-/// finalizes), for every tier a signed ladder sells or sold; the tiers whose key this server
-/// lacks are listed under `missing`.
+/// finalizes), for every tier a signed ladder sells or sold and every tier a paid checkout still
+/// owes months of (a tier retired from the ladders keeps issuing its prepays); the tiers whose
+/// key this server lacks are listed under `missing`.
 pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     let mut out = Vec::new();
     let mut missing = Vec::new();
     // the clock's year (AZLINSEC17 F31)
     let year = svc.config().issuer_year(now);
     let view = tiers::view(svc, now).await;
-    for tier in view.issued_tiers() {
+    let mut listed = view.issued_tiers();
+    listed.extend(owed_tiers(svc).await?);
+    for tier in listed {
         let (key, pem) = match issuer_for(svc, &tier, year) {
             Ok(k) => k,
             Err(_) => {
@@ -102,14 +106,31 @@ pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     ))
 }
 
-/// `POST /v1/tokens/issue {"checkout_id", "blinded": ["<base64>", ...]}`: one blind signature per paid
-/// month, issued once (`tokens_issued`), without waiting for the debit to settle.
+/// The tiers of the approved checkouts with months not issued yet.
+async fn owed_tiers<H: HttpPost>(svc: &Service<H>) -> Result<Vec<String>, Response> {
+    let sql = "select distinct tier from checkouts where status = 'approved' and tokens_issued < months";
+    let rows = svc.db.query(sql, vec![]).await.map_err(db_err)?;
+    Ok(rows.iter().map(|r| r.str("tier")).filter(|t| !t.is_empty()).collect())
+}
+
+/// An issue refused as the contract words it, at its status, with a sentence for logs.
+fn refused(refusal: IssueRefusal, why: impl Into<String>) -> Response {
+    let mut v = serde_json::to_value(&refusal)
+        .unwrap_or_else(|_| json!({"error": refusal.as_str()}));
+    v["message"] = json!(why.into());
+    Response::json(refusal.status(), v)
+}
+
+/// `POST /v1/tokens/issue {"checkout_id", "issue_key", "key_id", "blinded": ["<base64>", ...]}`:
+/// one blind signature per blinded message, without waiting for the debit to settle. A prepay
+/// is issued in monthly instalments ([`IssueSchedule`]): the months asked for must be due, so a
+/// refund or a chargeback stops the ones not issued yet. The answer names the schedule after it.
 pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
     let checkout = body
         .get("checkout_id")
         .and_then(|c| c.as_str())
-        .ok_or_else(|| Response::error(400, "bad_request", "checkout_id required"))?;
+        .ok_or_else(|| refused(IssueRefusal::BadRequest, "checkout_id required"))?;
     let blinded: Vec<String> = body
         .get("blinded")
         .and_then(|b| b.as_array())
@@ -120,11 +141,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         })
         .unwrap_or_default();
     if blinded.is_empty() || blinded.len() > 24 {
-        return Err(Response::error(
-            400,
-            "bad_request",
-            "1 to 24 blinded messages",
-        ));
+        return Err(refused(IssueRefusal::BadRequest, "1 to 24 blinded messages"));
     }
     // the issue key from the sealed signup (AZLINSEC17 F24): the checkout id alone, which the
     // payment provider knows, issues nothing
@@ -133,7 +150,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         .and_then(|k| k.as_str())
         .ok_or_else(|| {
             let why = "issue_key required: period_tokens.issue_key of the sealed signup";
-            Response::error(400, "issue_key_required", why)
+            refused(IssueRefusal::IssueKeyRequired, why)
         })?;
     // the key the messages were blinded for (`key_id` of GET /v1/tokens/keys): the year may turn
     // between the two requests, and a signature by another key would not verify for the client
@@ -142,53 +159,69 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         .and_then(|k| k.as_str())
         .ok_or_else(|| {
             let why = "key_id required: the key the messages are blinded for";
-            Response::error(400, "key_id_required", why)
+            refused(IssueRefusal::KeyIdRequired, why)
         })?
         .to_string();
     let r = svc
         .db
         .query(
-            "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash from checkouts where id = ?",
+            "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at from checkouts where id = ?",
             args![checkout],
         )
         .await
         .map_err(db_err)?;
     let row = r
         .first()
-        .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
+        .ok_or_else(|| refused(IssueRefusal::NoSuchCheckout, "unknown checkout"))?;
+    // not approved, or reversed after it (a refund, a chargeback): no more months
     if row.str("status") != "approved" {
-        return Err(Response::error(
-            409,
-            "not_paid",
-            "the checkout is not approved",
-        ));
+        return Err(refused(IssueRefusal::NotPaid, "the checkout is not approved"));
     }
     let kept = row.opt_str("issue_key_hash");
     if !crate::payments::issue_key_ok(kept.as_deref(), Some(issue_key)) {
-        let why = "not this checkout's issue key";
-        return Err(Response::error(403, "issue_key_wrong", why));
+        return Err(refused(IssueRefusal::IssueKeyWrong, "not this checkout's issue key"));
     }
     let tier = row.str("tier");
+    let months = row.i64("months");
+    let issued = row.i64("tokens_issued");
+    // the instalments count from the approval (a row from before the column: its creation)
+    let approved_at = row
+        .opt_i64("approved_at")
+        .or_else(|| row.opt_i64("created_at"))
+        .unwrap_or(now);
+    let schedule = |issued: i64| {
+        let count = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
+        IssueSchedule::at(count(months), count(issued), approved_at)
+    };
     // the same request again (its answer was lost): the same answer, nothing counted twice
     let request = issue_request_hash(checkout, &key_id, &blinded);
     if let Some((earlier_key, sigs)) = earlier_issue(svc, checkout, &request).await? {
         let public = held_public(svc, &earlier_key);
-        return Ok(issue_answer(&tier, &earlier_key, public, &sigs));
+        return Ok(issue_answer(&tier, &earlier_key, public, sigs, schedule(issued)));
     }
     // §18.2: after a repeated reversal no more tokens go to that mandate (`payments stop-mandate`)
     if let Some(mandate) = row.opt_str("mandate_ref") {
         if crate::payments::mandate_stopped(svc, &mandate).await? {
-            return Err(Response::error(
-                409,
-                "mandate_stopped",
-                "no more period tokens for this payment mandate",
-            ));
+            let why = "no more period tokens for this payment mandate";
+            return Err(refused(IssueRefusal::MandateStopped, why));
         }
     }
-    let months = row.i64("months");
-    let issued = row.i64("tokens_issued");
-    if issued + blinded.len() as i64 > months {
+    let n = blinded.len() as i64;
+    if issued + n > months {
         return Err(already_issued(issued, months));
+    }
+    let due = i64::from(IssueSchedule::due_by(
+        u32::try_from(months.max(0)).unwrap_or(u32::MAX),
+        approved_at,
+        now,
+    ));
+    if issued + n > due {
+        let next = schedule(issued);
+        let why = format!(
+            "{issued} of {months} months issued; the next from {}",
+            next.next_issue_at.as_ref().map_or("-", |at| at.as_str())
+        );
+        return Err(refused(IssueRefusal::NotDue { schedule: next }, why));
     }
     // this year's key, or last year's while the server still holds it (the year turned between
     // the client's GET /v1/tokens/keys and this request); else nothing is signed or counted
@@ -204,10 +237,11 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     let Some(sign_year) = named.filter(|_| usable) else {
         let current = format!("{tier}/{year}");
         let public = held_public(svc, &current);
-        return Err(Response::json(
-            409,
-            json!({"error": "key_changed", "message": "blind the messages for this key (GET /v1/tokens/keys)", "key_id": current, "public_key_pem": public}),
-        ));
+        let changed = IssueRefusal::KeyChanged {
+            key_id: current,
+            public_key_pem: public,
+        };
+        return Err(refused(changed, "blind the messages for this key (GET /v1/tokens/keys)"));
     };
     let (key_id, public) = issuer_for(svc, &tier, sign_year)?;
     let sigs: Vec<String> = {
@@ -219,27 +253,27 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         let mut out = Vec::new();
         for b in &blinded {
             let raw = azlin_proto::b64_decode(b).ok_or_else(|| {
-                Response::error(400, "bad_request", "blinded message is not base64")
+                refused(IssueRefusal::BadRequest, "blinded message is not base64")
             })?;
             let sig = issuer
                 .sk
                 .blind_sign(&raw)
-                .map_err(|e| Response::error(400, "bad_request", format!("blind sign: {e}")))?;
+                .map_err(|e| refused(IssueRefusal::BadRequest, format!("blind sign: {e}")))?;
             out.push(azlin_proto::b64(&sig));
         }
         out
     };
-    // counted and kept in one transaction: the count only while the months allow it, the answer
-    // only when the count happened; an identical request that won a race left its answer
-    let n = sigs.len() as i64;
+    // counted and kept in one transaction: the count only while the instalments due allow it
+    // (two requests at once never sign a month early), the answer only when the count happened;
+    // an identical request that won a race left its answer
     let kept = serde_json::to_string(&sigs)
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let day = now.div_euclid(86_400);
     let stmts = [
         Stmt::new(crate::schema_table("token_issues"), vec![]),
         Stmt::new(
-            "update checkouts set tokens_issued = tokens_issued + ? where id = ? and tokens_issued + ? <= months",
-            args![n, checkout, n],
+            "update checkouts set tokens_issued = tokens_issued + ? where id = ? and tokens_issued + ? <= ?",
+            args![n, checkout, n, due],
         ),
         Stmt::new(
             "insert into token_issues(checkout_id, request_hash, key_id, signatures, day) select ?, ?, ?, ?, ? where changes() = 1",
@@ -248,17 +282,21 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     ];
     match svc.db.transaction(&stmts).await {
         Ok(done) if done.get(2).map_or(0, |r| r.affected_rows) == 1 => {}
-        Ok(_) => return Err(already_issued(issued, months)),
+        // another request counted months in between: asked again, it is told where they stand
+        Ok(_) => {
+            let why = "another request counted months meanwhile; ask again";
+            return Err(refused(IssueRefusal::TryAgain, why));
+        }
         Err(HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
             let Some((earlier_key, sigs)) = earlier_issue(svc, checkout, &request).await? else {
-                return Err(Response::error(503, "try_again", "try the request again"));
+                return Err(refused(IssueRefusal::TryAgain, "try the request again"));
             };
             let public = held_public(svc, &earlier_key);
-            return Ok(issue_answer(&tier, &earlier_key, public, &sigs));
+            return Ok(issue_answer(&tier, &earlier_key, public, sigs, schedule(issued + n)));
         }
         Err(e) => return Err(db_err(e)),
     }
-    Ok(issue_answer(&tier, &key_id, Some(public), &sigs))
+    Ok(issue_answer(&tier, &key_id, Some(public), sigs, schedule(issued + n)))
 }
 
 /// What identifies an issue request: its checkout, its key and its blinded messages in order.
@@ -292,24 +330,36 @@ fn held_public<H: HttpPost>(svc: &Service<H>, key_id: &str) -> Option<String> {
 }
 
 fn already_issued(issued: i64, months: i64) -> Response {
-    Response::error(
-        409,
-        "already_issued",
-        format!("{issued} of {months} tokens already issued"),
-    )
+    let why = format!("{issued} of {months} tokens already issued");
+    refused(IssueRefusal::AlreadyIssued, why)
 }
 
-fn issue_answer(tier: &str, key_id: &str, public: Option<String>, sigs: &[String]) -> Response {
-    Response::json(
-        200,
-        json!({"tier": tier, "key_id": key_id, "public_key_pem": public, "blind_signatures": sigs}),
-    )
+fn issue_answer(
+    tier: &str,
+    key_id: &str,
+    public: Option<String>,
+    sigs: Vec<String>,
+    schedule: IssueSchedule,
+) -> Response {
+    let answer = IssueAnswer {
+        tier: tier.to_string(),
+        key_id: key_id.to_string(),
+        public_key_pem: public,
+        blind_signatures: sigs,
+        schedule,
+    };
+    Response::answer(200, &answer)
 }
 
-/// The answers of `/v1/tokens/issue` past their 30 days (tick).
+/// How long the answers of `/v1/tokens/issue` are kept: as long as the tokens they sign can be
+/// redeemed. An app whose answer was lost asks again whenever it next runs - after a month
+/// away too - and the signatures name no token (they are blind).
+pub const ISSUES_KEPT_DAYS: i64 = TOKEN_VALID_YEARS * 366;
+
+/// The answers of `/v1/tokens/issue` past [`ISSUES_KEPT_DAYS`] (tick).
 pub async fn purge_issues<H: HttpPost>(svc: &Service<H>, now: i64) {
     let sql = "delete from token_issues where day < ?";
-    let before = now.div_euclid(86_400) - 30;
+    let before = now.div_euclid(86_400) - ISSUES_KEPT_DAYS;
     match svc.db.execute(sql, args![before]).await {
         Ok(_) => {}
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}

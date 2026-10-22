@@ -231,8 +231,9 @@ pub(super) fn signup(p: &Purchase, poll: &Value) -> Result<Value, String> {
     serde_json::from_slice(&plain).map_err(|e| e.to_string())
 }
 
-/// `n` period tokens of `checkout` issued with its issue key, the first redeemed on `drive`:
-/// the drive's `period_until`.
+/// `n` period tokens of `checkout` issued with its issue key (a prepay's months come one a
+/// month: at its approval only the first is due), the first redeemed on `drive`: the drive's
+/// `period_until`.
 async fn tokens(s: &Stack, checkout: &str, issue_key: &str, n: usize, drive: Option<(&str, &str)>) -> Result<String, String> {
     let (_, keys) = s.get("/v1/tokens/keys").await?;
     let k = keys["keys"]
@@ -394,13 +395,13 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     .await;
     let first = first.lock().unwrap_or_else(|x| x.into_inner()).clone();
 
-    s.run("the paid months' period tokens are issued and one is redeemed on the new drive", || async {
+    s.run("the paid months' first period token is issued (one a month) and redeemed on the new drive", || async {
         let (p, su) = first.clone().ok_or("no paid checkout")?;
         let key = su["period_tokens"]["issue_key"].as_str().ok_or_else(|| format!("{}", su["period_tokens"]))?;
         let drive = su["drive"]["id"].as_str().unwrap_or("");
         let token = su["drive_token"].as_str().unwrap_or("");
-        let until = tokens(st, &p.id, key, MONTHS as usize, Some((drive, token))).await?;
-        Ok(format!("{MONTHS} issued, the drive runs until {until}"))
+        let until = tokens(st, &p.id, key, 1, Some((drive, token))).await?;
+        Ok(format!("1 of {MONTHS} issued, the drive runs until {until}"))
     })
     .await;
 

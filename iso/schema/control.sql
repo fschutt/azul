@@ -317,7 +317,7 @@ create table if not exists provider_objects (  -- payment side: the provider's o
   provider text not null, object_id text not null, checkout_id text not null,
   day integer not null,                                    -- the day it was linked (unix seconds / 86400)
   primary key (provider, object_id));
-create table if not exists token_issues (      -- AZLINSEC17: a period-token issue asked again gets its answer again; 30 days
+create table if not exists token_issues (      -- AZLINSEC17: a period-token issue asked again gets its answer again, as long as its tokens can be redeemed
   checkout_id text not null, request_hash text not null, key_id text not null,
   signatures text not null,                                -- the blind signatures (they name no token)
   day integer not null, primary key (checkout_id, request_hash));

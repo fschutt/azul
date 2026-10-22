@@ -267,3 +267,39 @@ fn a_voucher_asked_again_with_its_key_gets_its_first_answer() {
     assert!(!wrote(&again, "update vouchers"), "nothing spent twice");
     assert!(!wrote(&again, "update drives set period_until"), "nothing added twice");
 }
+
+/// A banned drive spends no voucher either: it cannot use the days.
+#[test]
+fn a_banned_drive_spends_no_voucher() {
+    let (code, mut a) = voucher_answers(T);
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let ban_until = T + 86_400;
+    let mac = azlin_proto::rowsig::row_mac(
+        &master,
+        &azlin_proto::rowsig::ban_msg("d_x", "reported", ban_until),
+    );
+    a.insert(
+        0,
+        (
+            "from drives d",
+            vec![vec![
+                ("id", json!("d_x")),
+                ("bucket", json!("d-x")),
+                ("block_id", json!(1)),
+                ("tier", json!("100GB")),
+                ("quota_bytes", json!(1)),
+                ("status", json!("active")),
+                ("period_until", json!(T + 30 * 86_400)),
+                ("lockdown_pending_until", json!(null)),
+                ("ban_reason", json!("reported")),
+                ("ban_until", json!(ban_until)),
+                ("ban_mac", json!(mac)),
+            ]],
+        ),
+    );
+    let (svc, _, _, committed) = scripted_failing(a, vec![]);
+    let r = ready(svc.handle(voucher_on_drive(&code, None), T));
+    assert_eq!((r.status, body_of(&r)["error"].clone()), (403, json!("drive_banned")));
+    let committed = committed.lock().unwrap();
+    assert!(!committed.iter().any(|q| q.contains("update vouchers")), "{committed:#?}");
+}

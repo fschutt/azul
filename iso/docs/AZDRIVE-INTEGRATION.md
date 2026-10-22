@@ -177,11 +177,31 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    it (the year turned between the two requests); any other key gets
    `409 {"error": "key_changed", "key_id": "<the current one>", "public_key_pem": "<its key, when the
    server holds it>"}` and nothing is signed or counted: blind again for that key and ask again.
+   **Monthly instalments (decision 6, 2026-10-22).** A prepay's months are issued one a month: the
+   k-th (from 0) from `approved_at + k * 30 days` on (`azlin_contract::INSTALMENT_SECS`), so a
+   refund or a chargeback (the checkout becomes `reversed`: `409 not_paid` from then on) stops the
+   months not issued yet. Every answer names where the checkout stands:
+   ```json
+   {"tier": "100GB", "key_id": "100GB/2026", "public_key_pem": "...", "blind_signatures": ["..."],
+    "schedule": {"months": 12, "issued": 2, "next_issue_at": "2026-12-05T08:00:00Z"}}
+   ```
+   (no `next_issue_at` once every month is issued). Asking for a month before it is due is
+   `409 {"error": "not_due", "schedule": {...}}`, nothing signed or counted; the count only passes
+   while the instalments due allow it, so two requests at once never sign a month early (the
+   loser gets `503 try_again` and is told where things stand when it asks again). The app asks for
+   the next month when the drive needs it (no unredeemed token of the drive left and its period
+   due), from whichever device looks first: the grant (checkout id, issue key, months) and the
+   open issue requests are kept in the drive's vault (an object encrypted with the drive key that
+   every device holding the key reads), not only on the computer that paid. The refusals are
+   `azlin_contract::IssueRefusal`; `is_final()` tells the ones asking again never helps
+   (`not_paid`, `issue_key_wrong`, `already_issued`, `mandate_stopped`, `no_such_checkout`).
    **The same request again gets the same answer**: the server keeps each answer (the blind
-   signatures, which name no token) for 30 days by checkout and a hash of `key_id` and the blinded
-   list in order; a client whose answer was lost sends the identical request (same `key_id`, same
-   blinded messages, same order) and gets the same signatures, counted once. A different request
-   past the paid months: `409 already_issued`; also `409 mandate_stopped`, `409 not_paid`. The server keeps
+   signatures, which name no token) for as long as its tokens can be redeemed (3 years) by checkout
+   and a hash of `key_id` and the blinded list in order; a client whose answer was lost sends the
+   identical request (same `key_id`, same blinded messages, same order) - whenever it next runs -
+   and gets the same signatures, counted once. A different request past the paid months:
+   `409 already_issued`; also `409 mandate_stopped`, `409 not_paid`. `GET /v1/tokens/keys` lists
+   every tier a ladder sells or sold and every tier a paid checkout still owes months of. The server keeps
    only a hash of the key on the checkout. Why: the checkout id alone is not a secret from the
    payment provider (it sees it), so before this anyone who learned it took the paid months' tokens
    before the app did. A checkout approved before this change has no issue key and gets `403`
@@ -301,6 +321,7 @@ What the app must know besides the format:
   over `recovery-lookup:<challenge>` -> `{"drives": [{"drive_id", "key_id"}]}`, empty when the key
   is nobody's (a typo in the code gives another key). 401 `bad_challenge`: get a new challenge;
   429: wait 10 minutes. Then the lockdown above with that drive id.
-- **Keep the claim secret until the drive is saved and the period tokens are issued, then delete it
-  and the issue key.** Whoever holds the claim secret and the checkout id can open the signup (and
-  with it the issue key) within the 30 days; the server cannot.
+- **Keep the claim secret until the drive is saved and its period grant is in the drive's vault,
+  then delete it.** Whoever holds the claim secret and the checkout id can open the signup (and
+  with it the issue key) within the 30 days; the server cannot. The issue key lives on in the
+  vault, encrypted with the drive key, until every month is issued.
