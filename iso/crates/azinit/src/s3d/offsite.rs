@@ -947,10 +947,25 @@ pub struct Offsite {
     pub tried: Mutex<std::collections::HashMap<[u8; 16], Asked>>,
 }
 
+/// The HTTP client for the target `cfg` names: it trusts the Storage Box's DigiCert roots, or the
+/// roots `[offsite] roots` names, and nothing else. The WebDAV password goes over this connection,
+/// so a certificate from any other CA must not be enough to receive it. An error when the roots do
+/// not load: then there is no client, never one that trusts the public set instead.
+pub fn http_client(
+    cfg: &OffsiteToml,
+    dns: Option<&crate::util::dns::NodeResolver>,
+) -> Result<reqwest::Client, String> {
+    let policy = crate::util::trust::TrustPolicy::offsite(&cfg.roots)
+        .map_err(|e| format!("[offsite] roots: {e}"))?;
+    crate::util::http::try_build_client_trusting(Duration::from_secs(60), dns, &policy)
+}
+
 /// The node's client for `[offsite]`, when one is configured.
 pub fn client(node: &Node) -> Option<DavClient> {
     node.cfg.offsite.url.as_ref()?;
-    match DavClient::new(&node.cfg.offsite, node.http.clone()) {
+    let made = http_client(&node.cfg.offsite, Some(&node.dns))
+        .and_then(|http| DavClient::new(&node.cfg.offsite, http));
+    match made {
         Ok(c) => Some(c),
         Err(e) => {
             crate::event!(log::Level::Error, "offsite_error", "[offsite]: {e}");

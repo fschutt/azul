@@ -2,8 +2,11 @@
 //!
 //! The public web PKI is about 150 roots, and any one of them can issue a certificate for any
 //! name. Where the far end is known, a connection trusts only the roots that far end uses: the
-//! control plane (Turso, on Amazon's CA) and the ACME CA (Let's Encrypt). The rest keep the public
-//! set. The pinned roots are compiled in from `iso/crates/azinit/roots/`.
+//! control plane and Turso's Platform API (Amazon), the ACME CA and iroh's relays (Let's Encrypt),
+//! the off-site copy (the Storage Box, DigiCert) and the default encrypted DNS fallback (Quad9 and
+//! Cloudflare: DigiCert and SSL.com). The rest keep the public set: far ends the operator chooses
+//! (an S3 provider, a release mirror, a DNS server), and downloads whose content is checked by
+//! signature or hash anyway. The pinned roots are compiled in from `iso/crates/azinit/roots/`.
 
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use rustls::RootCertStore;
@@ -45,6 +48,29 @@ const ACME_PEMS: [&str; 2] = [
     include_str!("../../roots/ISRGRootX2.pem"),
 ];
 
+/// DigiCert's current roots, for the off-site copy: the Storage Box chains to Global Root G2 (via
+/// Thawte TLS RSA CA G1). G3 and the two G5 roots are the ones DigiCert issues under next, so a
+/// reissue at Hetzner does not stop the copy.
+const OFFSITE_PEMS: [&str; 4] = [
+    include_str!("../../roots/DigiCertGlobalRootG2.pem"),
+    include_str!("../../roots/DigiCertGlobalRootG3.pem"),
+    include_str!("../../roots/DigiCertTLSRSA4096RootG5.pem"),
+    include_str!("../../roots/DigiCertTLSECCP384RootG5.pem"),
+];
+
+/// The default encrypted DNS fallback's roots: Quad9 is served under DigiCert Global Root G3,
+/// Cloudflare under SSL.com Root Certification Authority ECC. Each CA's current roots are pinned.
+const PUBLIC_DNS_PEMS: [&str; 8] = [
+    include_str!("../../roots/DigiCertGlobalRootG2.pem"),
+    include_str!("../../roots/DigiCertGlobalRootG3.pem"),
+    include_str!("../../roots/DigiCertTLSRSA4096RootG5.pem"),
+    include_str!("../../roots/DigiCertTLSECCP384RootG5.pem"),
+    include_str!("../../roots/SSLcomRootCAECC.pem"),
+    include_str!("../../roots/SSLcomRootCARSA.pem"),
+    include_str!("../../roots/SSLcomTLSECCRootCA2022.pem"),
+    include_str!("../../roots/SSLcomTLSRSARootCA2022.pem"),
+];
+
 /// Every certificate in `pems` (PEM text); an entry that does not parse is an error naming it.
 pub fn certs_of(pems: &[&str]) -> Result<Vec<CertificateDer<'static>>, String> {
     let mut out = Vec::new();
@@ -84,6 +110,21 @@ impl TrustPolicy {
         }
         let pems: Vec<&str> = override_pems.iter().map(String::as_str).collect();
         certs_of(&pems).map(TrustPolicy::Pinned)
+    }
+
+    /// The off-site copy's: [`OFFSITE_PEMS`], or `override_pems` when node.toml `[offsite] roots`
+    /// names the CA of a target that is not a Storage Box.
+    pub fn offsite(override_pems: &[String]) -> Result<TrustPolicy, String> {
+        if override_pems.is_empty() {
+            return certs_of(&OFFSITE_PEMS).map(TrustPolicy::Pinned);
+        }
+        let pems: Vec<&str> = override_pems.iter().map(String::as_str).collect();
+        certs_of(&pems).map(TrustPolicy::Pinned)
+    }
+
+    /// The default encrypted DNS fallback's (Quad9 and Cloudflare): [`PUBLIC_DNS_PEMS`].
+    pub fn public_dns() -> Result<TrustPolicy, String> {
+        certs_of(&PUBLIC_DNS_PEMS).map(TrustPolicy::Pinned)
     }
 
     /// The certificates a pinned or extended policy names (none for the public set).

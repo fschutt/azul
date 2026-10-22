@@ -85,6 +85,10 @@ pub struct OffsiteToml {
     /// The WebDAV password.
     #[serde(default)]
     pub password: Option<String>,
+    /// The roots (PEM) the target's certificate must chain to, replacing the compiled-in DigiCert
+    /// roots a Storage Box is served under: a WebDAV target under another CA. Empty: DigiCert's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<String>,
 }
 
 /// Shown without the password, so a logged node.toml never carries it.
@@ -94,6 +98,7 @@ impl std::fmt::Debug for OffsiteToml {
             .field("url", &self.url)
             .field("user", &self.user)
             .field("password", &self.password.as_ref().map(|_| "(set)"))
+            .field("roots", &self.roots.len())
             .finish()
     }
 }

@@ -274,7 +274,7 @@ pub fn local_sqld(url: Option<&str>) -> bool {
 
 /// A node token from Turso's Platform API, `days` long.
 pub async fn mint_node_token(p: &azlin_token::upkeep::TursoPlatform) -> anyhow::Result<String> {
-    let http = azinit::util::http::Reqwest::new(std::time::Duration::from_secs(30));
+    let http = azinit::util::http::Reqwest::turso_platform(std::time::Duration::from_secs(30));
     azlin_token::upkeep::mint(&http, p, azlin_token::upkeep::NODE_TOKEN_DAYS)
         .await
         .map_err(|e| anyhow::anyhow!(e))
@@ -341,7 +341,7 @@ pub async fn token_renew(
     if dry_run {
         return Ok(a);
     }
-    let http = azinit::util::http::Reqwest::new(std::time::Duration::from_secs(30));
+    let http = azinit::util::http::Reqwest::turso_platform(std::time::Duration::from_secs(30));
     // only nodes (and blocks) a master signed get a token (RCONTROL17 RC2); before generations
     // every row counts, as on the nodes
     let mut held = ctl.token_masters().unwrap_or_default();

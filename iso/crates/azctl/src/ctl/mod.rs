@@ -5229,9 +5229,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let mut uploaded = None;
                     if upload {
                         let target = offsite::target(&cfg, &e, to)?;
-                        let dav =
-                            azinit::s3d::offsite::DavClient::new(&target, reqwest::Client::new())
-                                .map_err(|e| anyhow::anyhow!(e))?;
+                        let http = azinit::s3d::offsite::http_client(&target, None)
+                            .map_err(|e| anyhow::anyhow!(e))?;
+                        let dav = azinit::s3d::offsite::DavClient::new(&target, http)
+                            .map_err(|e| anyhow::anyhow!(e))?;
                         let at = format!("backups/{name}");
                         dav.put_bytes(&at, bytes::Bytes::from(sealed.clone()))
                             .await

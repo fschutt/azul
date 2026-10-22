@@ -12,7 +12,8 @@ use super::ops::Ops;
 use super::secrets;
 
 /// The off-site target for the operator's uploads: `--to` (with `AZLIN_OFFSITE_USER` and
-/// `AZLIN_OFFSITE_PASSWORD`), else the secrets repo's `<env>/offsite.url`, `.user`, `.password`.
+/// `AZLIN_OFFSITE_PASSWORD`), else the secrets repo's `<env>/offsite.url`, `.user`, `.password`,
+/// and `.roots` when the target is not under DigiCert's roots.
 pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<OffsiteToml> {
     let from_repo = |k: &str| secrets::get(cfg, &format!("{env}/offsite.{k}")).ok();
     let url = to.or_else(|| from_repo("url")).ok_or_else(|| {
@@ -24,10 +25,13 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
     let password = std::env::var("AZLIN_OFFSITE_PASSWORD")
         .ok()
         .or_else(|| from_repo("password"));
+    // a target under another CA than the Storage Box's DigiCert names its roots here (PEM)
+    let roots = from_repo("roots").map(|pem| vec![pem]).unwrap_or_default();
     Ok(OffsiteToml {
         url: Some(url),
         user,
         password,
+        roots,
     })
 }
 
