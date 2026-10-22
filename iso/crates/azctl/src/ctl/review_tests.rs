@@ -98,7 +98,7 @@ fn node(id: i64, block_id: i64, slot: u32, name: &str) -> azlin_proto::control::
         ipv4: Some(format!("203.0.113.{id}")),
         ipv6: None,
         site: None,
-        target: None,
+        profile: None,
         datacenter: None,
     }
 }
@@ -257,11 +257,9 @@ fn move_opts(dry_run: bool) -> super::sites::MoveOpts {
         cloud: None,
         location: "fsn1".into(),
         site: None,
-        target: None,
+        profile: None,
         ip: None,
         ipv6: None,
-        image_url: None,
-        image_sha256: None,
         data_disks: vec![],
         boot_disk: Some("/dev/sda".into()),
         no_boot_disk_data: false,

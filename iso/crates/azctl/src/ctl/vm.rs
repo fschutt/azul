@@ -7,71 +7,100 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use azlin_proto::profile::{image_line, Arch};
+
 use super::build::out_dir;
 
 pub const SLIRP_HOST: &str = "10.0.2.2";
 
+/// The machine a VM is: one of the virtual hardware profiles (`qemu-arm64-v80-virtio`,
+/// `qemu-x86-v1-virtio`). It boots the generic image of its arch, as a real server of that arch
+/// would, with its profile's console on the command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Target {
-    CloudX86,
-    QemuArm64,
+pub struct Target {
+    /// The profile's slug.
+    pub slug: &'static str,
+    pub arch: Arch,
+    /// The profile's boot arguments (its console), the boot loader's part of the command line.
+    pub boot_args: String,
 }
 
 impl Target {
-    /// Every target's name, in one list: the help of every `--target` and [`Target::parse`] read
-    /// it, so the help never offers what the code refuses. No bare-metal target exists yet: the
-    /// first comes with the hardware profile of the server actually rented.
-    pub const NAMES: [&'static str; 2] = ["cloud-x86", "qemu-arm64"];
-
-    /// Every target, in [`Target::NAMES`]' order.
-    pub const ALL: [Target; 2] = [Target::CloudX86, Target::QemuArm64];
+    /// The profiles a VM can be: those of QEMU, which vm.rs's command line builds.
+    pub fn names() -> Vec<&'static str> {
+        super::profiles::slugs()
+            .into_iter()
+            .filter(|s| s.starts_with("qemu-"))
+            .collect()
+    }
 
     pub fn parse(s: &str) -> anyhow::Result<Target> {
-        Target::ALL
+        let slug = Target::names().into_iter().find(|n| *n == s).ok_or_else(|| {
+            anyhow::anyhow!(
+                "{s} is not a VM profile (the VM profiles: {})",
+                Target::names().join(", ")
+            )
+        })?;
+        let p = super::profiles::get(slug)?;
+        Ok(Target {
+            slug,
+            arch: p.arch,
+            boot_args: p.boot_args,
+        })
+    }
+
+    /// Every VM profile.
+    pub fn all() -> Vec<Target> {
+        Target::names()
             .into_iter()
-            .find(|t| t.name() == s)
-            .ok_or_else(|| {
-                anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", "))
+            .filter_map(|n| Target::parse(n).ok())
+            .collect()
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.slug
+    }
+
+    /// The VM profile of this machine's own arch (what `dev up --vms` picks by default).
+    pub fn native() -> Target {
+        let arch = Arch::of_this_build().unwrap_or(Arch::X86);
+        Target::all()
+            .into_iter()
+            .find(|t| t.arch == arch)
+            .unwrap_or_else(|| Target {
+                slug: "qemu-x86-v1-virtio",
+                arch: Arch::X86,
+                boot_args: "console=ttyS0,115200".into(),
             })
     }
-    pub fn name(&self) -> &'static str {
-        match self {
-            Target::CloudX86 => "cloud-x86",
-            Target::QemuArm64 => "qemu-arm64",
-        }
+
+    /// The generic image line of this VM's arch (`generic-arm64-v80`).
+    pub fn image_slug(&self) -> String {
+        image_line(self.arch, self.arch.baseline())
     }
-    /// The native target of this machine (what `dev up --vms` picks by default).
-    pub fn native() -> Target {
-        if std::env::consts::ARCH == "aarch64" {
-            Target::QemuArm64
-        } else {
-            Target::CloudX86
-        }
-    }
+
+    /// The kernel the build wrote for this VM's image line.
     pub fn kernel(&self) -> anyhow::Result<PathBuf> {
-        let out = out_dir()?;
-        let p = match self {
-            Target::CloudX86 => out.join("cloud-x86.bzImage"),
-            Target::QemuArm64 => out.join("qemu-arm64.Image"),
-        };
+        let p = out_dir()?.join("images").join(self.image_slug()).join("kernel");
         anyhow::ensure!(
             p.exists(),
-            "missing {}: build it with `azctl build --kernels --target {}` or download the CI artifact",
+            "missing {}: build it with `azctl build --kernels --image {}` or download the CI artifact",
             p.display(),
-            self.name()
+            self.image_slug()
         );
         Ok(p)
     }
-    pub fn cmdline(&self) -> &'static str {
-        match self {
-            Target::QemuArm64 => "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64 azlin.slot=a",
-            Target::CloudX86 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86 azlin.slot=a",
-        }
+
+    /// The command line QEMU hands the kernel: the profile's console, then what the boot loader
+    /// of a real server passes (limine.conf), slot A.
+    pub fn cmdline(&self) -> String {
+        format!("{} panic=10 loglevel=5 init=/init azlin.slot=a", self.boot_args)
     }
+
     pub fn qemu(&self) -> &'static str {
-        match self {
-            Target::QemuArm64 => "qemu-system-aarch64",
-            _ => "qemu-system-x86_64",
+        match self.arch {
+            Arch::Arm64 => "qemu-system-aarch64",
+            Arch::X86 => "qemu-system-x86_64",
         }
     }
 }
@@ -187,8 +216,8 @@ fn console_args(dir: &Path) -> Vec<String> {
 pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
     let kernel = spec.target.kernel()?;
     let mut c = Command::new(spec.target.qemu());
-    match spec.target {
-        Target::QemuArm64 => {
+    match spec.target.arch {
+        Arch::Arm64 => {
             c.args(["-M", "virt,gic-version=3"]);
             c.args([
                 "-cpu",
@@ -199,7 +228,7 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
                 },
             ]);
         }
-        _ => {
+        Arch::X86 => {
             c.args(["-M", "q35"]);
             c.args([
                 "-cpu",
@@ -222,7 +251,7 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
     c.args(["-monitor"])
         .arg(format!("unix:{},server,nowait", spec.monitor.display()));
     c.arg("-kernel").arg(&kernel);
-    c.args(["-append", spec.target.cmdline()]);
+    c.args(["-append", &spec.target.cmdline()]);
     c.arg("-fw_cfg").arg(format!(
         "name=opt/azlin/node.toml,file={}",
         spec.node_toml.display()
@@ -293,11 +322,11 @@ pub fn qemu_available(t: &Target) -> bool {
 mod tests {
     use super::*;
 
-    /// CPU vulnerability mitigations stay on for every target (microcode ships with the image):
-    /// no kernel command line, built-in or written by the image scripts, turns them off.
+    /// CPU vulnerability mitigations stay on for every VM (microcode ships with the image): no
+    /// kernel command line, built-in or written by the image scripts, turns them off.
     #[test]
     fn no_target_boots_with_cpu_mitigations_off() {
-        for t in Target::ALL {
+        for t in Target::all() {
             assert!(!t.cmdline().contains("mitigations=off"), "{}", t.name());
         }
         let image = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../image");
@@ -307,11 +336,11 @@ mod tests {
         }
     }
 
-    /// The help never offers a target the code refuses, and the code refuses the retired ones
-    /// before anything is stored: every `--target` lists exactly [`Target::NAMES`], each parses,
-    /// `site create` needs one, and the generated command reference names no other.
+    /// The help never offers a profile the code refuses: every `--profile` lists exactly the
+    /// checked-in profiles, `site create` needs one, the VM profiles are the QEMU ones, and the
+    /// retired target names parse nowhere.
     #[test]
-    fn every_target_the_help_names_parses_and_no_other_does() {
+    fn every_profile_the_help_names_parses_and_no_other_does() {
         use clap::{CommandFactory, Parser};
         let cli = crate::ctl::Cli::command();
         for path in [
@@ -321,6 +350,7 @@ mod tests {
             &["node", "move"],
             &["node", "set-site"],
             &["node", "add"],
+            &["server", "add"],
         ] {
             let mut c = &cli;
             for p in path {
@@ -328,20 +358,22 @@ mod tests {
             }
             let arg = c
                 .get_arguments()
-                .find(|a| a.get_id() == "target")
-                .unwrap_or_else(|| panic!("{path:?} has --target"));
+                .find(|a| a.get_id() == "profile")
+                .unwrap_or_else(|| panic!("{path:?} has --profile"));
             let shown: Vec<String> = arg
                 .get_possible_values()
                 .iter()
                 .map(|v| v.get_name().to_string())
                 .collect();
-            assert_eq!(shown, Target::NAMES, "{path:?}");
+            assert_eq!(shown, crate::ctl::profiles::slugs(), "{path:?}");
+            assert!(c.get_arguments().all(|a| a.get_id() != "target"), "{path:?} still has --target");
         }
-        for n in Target::NAMES {
+        assert_eq!(Target::names(), ["qemu-arm64-v80-virtio", "qemu-x86-v1-virtio"]);
+        for n in Target::names() {
             assert_eq!(Target::parse(n).unwrap().name(), n);
         }
-        for retired in ["sx65", "generic-x86"] {
-            assert!(Target::parse(retired).is_err(), "{retired}");
+        for retired in ["sx65", "generic-x86", "cloud-x86", "qemu-arm64", "t640-x86-v4-xfs12disk"] {
+            assert!(Target::parse(retired).is_err(), "{retired} is no VM profile");
         }
         let parse = |args: &[&str]| {
             let argv: Vec<String> = std::iter::once("azctl")
@@ -355,17 +387,17 @@ mod tests {
             create
                 .iter()
                 .map(|a| a.to_string())
-                .chain(["--target".to_string(), t.to_string()])
+                .chain(["--profile".to_string(), t.to_string()])
                 .collect()
         };
         let refs = |v: &Vec<String>| -> bool {
             parse(&v.iter().map(String::as_str).collect::<Vec<_>>())
         };
-        assert!(!refs(&with("generic-x86")), "refused at parse time");
-        assert!(!parse(&create), "site create needs --target");
-        assert!(refs(&with("cloud-x86")));
+        assert!(!refs(&with("cloud-x86")), "refused at parse time");
+        assert!(!parse(&create), "site create needs --profile");
+        assert!(refs(&with("t640-x86-v4-xfs12disk")));
         let docs = include_str!("../../../../docs/COMMANDS.md");
-        for retired in ["sx65", "generic-x86"] {
+        for retired in ["sx65", "generic-x86 ", "--target cloud-x86", "--target qemu-arm64"] {
             assert!(!docs.contains(retired), "COMMANDS.md still names {retired}");
         }
     }

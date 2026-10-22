@@ -411,7 +411,7 @@ mod tests {
             ipv6: None,
             site: None,
             datacenter: None,
-            target: None,
+            profile: None,
         };
         let nodes = vec![node(1, "n1"), node(12, "n12")];
         assert_eq!(resolve_node(&nodes, "n12").map(|n| n.id), Some(12));

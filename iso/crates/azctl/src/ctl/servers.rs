@@ -95,6 +95,9 @@ pub struct AddSpec {
     /// The datacenter's name in the map; a new one is added with `metro`.
     pub dc: String,
     pub metro: String,
+    /// The server's hardware profile (a registered slug): the node's signed row names it, and
+    /// it decides which image the node runs.
+    pub profile: String,
     /// What goes sealed into operator_inventory.
     pub info: ServerInfo,
     /// IPMI login, stored in the secrets repo (`<env>/ipmi.<name>_user`, `_password`).
@@ -115,11 +118,10 @@ pub struct AddSpec {
     pub out_dir: PathBuf,
 }
 
-/// Where the operator finds the ISO to boot from, as boot.txt names it: the release the fleet
-/// runs (`rollout status` names it) carries `<target>.iso` next to its kernels, and `build
-/// --images` makes the same file locally.
+/// Where the operator finds the ISO to boot from, as boot.txt names it: the active image of the
+/// server's arch, read from the control database and checked against its signed manifest.
 pub fn iso_hint() -> String {
-    "the azlin ISO: <target>.iso of the release `azctl rollout status` names, or iso/out/<target>.iso from `azctl build --images --target <target>`".to_string()
+    "the azlin ISO: `azctl image media generic-x86-v1 <version> --iso` (the active version: `azctl image list`), checked against its signed manifest".to_string()
 }
 
 /// The boot instructions for `spec`, written next to node.toml.
@@ -159,6 +161,10 @@ fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
             spec.name, spec.name
         )),
     }
+    s.push(format!(
+        "the node's signed row names profile {}: the active image of its arch is what it runs",
+        spec.profile
+    ));
     s.push(format!(
         "write {}/node.toml with the map key anchor and cluster {}",
         spec.out_dir.display(),
@@ -208,6 +214,9 @@ pub async fn add(
     );
     a.steps = add_steps(&spec, env);
     a.details = json!({ "spec": spec });
+    // the profile decides the image: a slug the control database does not hold is refused
+    // before anything is written
+    super::profiles::require_registered(ctl, &spec.profile).await?;
     if spec.info.link_gbit != 0 && spec.info.link_gbit < 10 {
         a.warnings.push(format!(
             "the contract says {} Gbit/s; the design requires 10 Gbit/s",
@@ -276,6 +285,9 @@ pub async fn add(
         "node {} ({}) registered in block {}",
         node.name, node.id, block.name
     ));
+    let profile = spec.profile.clone();
+    progress.check(ctl.node_change(node.id, |row| row.profile = Some(profile.clone())).await)?;
+    progress.did(format!("{}'s signed row names profile {}", node.name, spec.profile));
     progress.next(format!("azctl server add --name {} ... again is refused; finish by hand: node.toml, secrets, draft", spec.name));
     toml.map.keys = vec![map_key.anchor()];
     toml.map.cluster = spec.cluster.clone();

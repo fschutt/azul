@@ -53,7 +53,7 @@ fn node(id: i64, block_id: i64, slot: u32) -> Node {
         ipv4: Some("127.0.0.1".into()),
         ipv6: None,
         site: None,
-        target: None,
+        profile: None,
         datacenter: None,
     }
 }

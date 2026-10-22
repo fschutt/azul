@@ -308,12 +308,18 @@ pub fn guest_url(url: &str, vm: bool) -> String {
     }
 }
 
-/// The dev environment's release signing key (created on first use), as the nodes' trusted key.
+/// The keys the dev nodes trust besides the compiled-in ones: this run's key, which the
+/// automated suites sign their test images with, and the sealed dev key's public half when one
+/// was made (`azctl release key new --dev`), which signs by hand.
 fn dev_release_pubkeys() -> Vec<String> {
-    super::release::dev_key()
+    let state = state_dir();
+    let mut v: Vec<String> = super::relkey::run_key(&state)
         .ok()
-        .map(|k| vec![azlin_proto::b64(k.verifying_key().as_bytes())])
-        .unwrap_or_default()
+        .map(|k| azlin_proto::b64(k.verifying_key().as_bytes()))
+        .into_iter()
+        .collect();
+    v.extend(super::relkey::dev_public_key(&state));
+    v
 }
 
 pub fn self_exe() -> PathBuf {
@@ -636,6 +642,8 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     let ctl = Ctl::with_token(&control_url(), Some(admin_jwt), DEV_ENV);
     let n_stmts = ctl.apply_schema().await?;
     say!("schema: {n_stmts} statements applied");
+    // the checked-in hardware profiles, so the dev nodes' rows and the test images name them
+    super::profiles::register(&ctl, &[], false).await?;
     let endpoint = format!("http://127.0.0.1:{LB_PORT}");
     let (block, box_key) = ctl.block_create("b1", &endpoint, k, m, "local").await?;
     let master = ctl.token_master()?;
@@ -685,8 +693,6 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
         .await?;
     // the ops bucket: the leader's event archives (§7.8)
     ctl.bucket_create("azlin-ops", &block, quota, false, 365)
-        .await?;
-    ctl.bucket_create("azlin-releases", &block, quota, false, 3650)
         .await?;
 
     let token_url = format!("http://127.0.0.1:{TOKEN_PORT}");
@@ -1118,6 +1124,10 @@ pub async fn register_node(
                 ..Default::default()
             },
         )
+        .await?;
+    // the node runs as the VM profile of this machine's arch: the images it may install cover it
+    let profile = super::vm::Target::native().slug.to_string();
+    ctl.node_change(node.id, |row| row.profile = Some(profile.clone()))
         .await?;
     if spec.vm {
         // A QEMU guest keeps the host's clock (its RTC): no NTP, so a laptop without a way out

@@ -247,14 +247,14 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 name: None,
                 ip: None,
                 ipv6: None,
-                image_url: None,
                 data_disks: vec![],
                 ssh_key: None,
                 site: None,
-                target: None,
+                // the overflow VMs' profile: a draft until a CX/CPX VM is captured, so no image
+                // covers it yet and provisioning refuses (iso/kernel/profiles)
+                profile: Some("hcloud-x86-v3-virtio".into()),
                 boot_disk: None,
                 no_boot_disk_data: false,
-                image_sha256: None,
                 // an overflow block has no certificate until `cert renew` gives it the others'
                 plain_http: true,
                 dry_run: false,

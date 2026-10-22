@@ -1,4 +1,4 @@
-//! `azctl test kernel [--target all]` (§16.2): boot every built kernel target in QEMU with a throwaway
+//! `azctl test kernel [--profile all]` (§16.2): boot every VM profile's image in QEMU with a throwaway
 //! `node.toml` in fw_cfg and one blank data disk, wait for `/health` on the admin port (init mounted the
 //! disk, configured DHCP and started s3d), check the image size and the built config against the
 //! fragments, then press the power button (`system_powerdown`) and expect a clean exit.
@@ -28,20 +28,19 @@ pub fn check_config(target: &Target) -> Result<String, String> {
     let built = std::fs::read_to_string(
         out_dir()
             .map_err(|e| e.to_string())?
-            .join(format!("{}.config", target.name())),
+            .join("images")
+            .join(target.image_slug())
+            .join("kernel.config"),
     )
     .map_err(|e| {
         format!(
-            "no built config for {}: {e} (build.sh writes out/<target>.config)",
-            target.name()
+            "no built config for {}: {e} (build.sh writes out/images/<image>/kernel.config)",
+            target.image_slug()
         )
     })?;
     let mut missing = Vec::new();
     let mut checked = 0;
-    let arch = match target {
-        Target::QemuArm64 => azlin_proto::profile::Arch::Arm64,
-        Target::CloudX86 => azlin_proto::profile::Arch::X86,
-    };
+    let arch = target.arch;
     let slugs: Vec<String> = crate::ctl::profiles::of_arch(arch)
         .map_err(|e| e.to_string())?
         .into_iter()

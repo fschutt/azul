@@ -41,7 +41,7 @@ pub async fn create(
     name: &str,
     provider: &str,
     location: Option<&str>,
-    target: &str,
+    profile: &str,
     weight: i64,
     notes: Option<&str>,
 ) -> anyhow::Result<Site> {
@@ -49,10 +49,11 @@ pub async fn create(
         ["hetzner-robot", "hetzner-cloud", "own"].contains(&provider),
         "provider must be hetzner-robot, hetzner-cloud or own"
     );
+    super::profiles::require_registered(ctl, profile).await?;
     ctl.client
         .execute(
-            "insert into sites(name, provider, location, target, weight, draining, notes, created_at) values(?,?,?,?,?,0,?,?)",
-            args![name, provider, location, target, weight, notes, now()],
+            "insert into sites(name, provider, location, profile, weight, draining, notes, created_at) values(?,?,?,?,?,0,?,?)",
+            args![name, provider, location, profile, weight, notes, now()],
         )
         .await?;
     site_by_name(ctl, name).await
@@ -62,15 +63,18 @@ pub async fn set(
     ctl: &Ctl,
     name: &str,
     weight: Option<i64>,
-    target: Option<&str>,
+    profile: Option<&str>,
     provider: Option<&str>,
     location: Option<&str>,
     notes: Option<&str>,
 ) -> anyhow::Result<Site> {
     site_by_name(ctl, name).await?;
+    if let Some(p) = profile {
+        super::profiles::require_registered(ctl, p).await?;
+    }
     let fields: Vec<(&str, azlin_proto::hrana::Value)> = [
         weight.map(|w| ("weight", azlin_proto::hrana::Value::from(w))),
-        target.map(|t| ("target", t.into())),
+        profile.map(|t| ("profile", t.into())),
         provider.map(|p| ("provider", p.into())),
         location.map(|l| ("location", l.into())),
         notes.map(|n| ("notes", n.into())),
@@ -134,19 +138,22 @@ pub async fn node_set_site(
     ctl: &Ctl,
     node: &str,
     site: Option<&str>,
-    target: Option<&str>,
+    profile: Option<&str>,
 ) -> anyhow::Result<()> {
     let n = ctl.node_by_name(node).await?;
     if let Some(s) = site {
         site_by_name(ctl, s).await?;
+    }
+    if let Some(p) = profile {
+        super::profiles::require_registered(ctl, p).await?;
     }
     // signed (AZLINSEC17 fix 5)
     ctl.node_change(n.id, |row| {
         if let Some(s) = site {
             row.site = Some(s.to_string());
         }
-        if let Some(t) = target {
-            row.target = Some(t.to_string());
+        if let Some(t) = profile {
+            row.profile = Some(t.to_string());
         }
     })
     .await
@@ -291,7 +298,7 @@ pub async fn status_text(ops: &Ops) -> anyhow::Result<String> {
     let moves = pending_moves(&ops.ctl).await?;
     let mut out = String::new();
     if sites.is_empty() {
-        out.push_str("no sites (`azctl site create --name hel1 --provider hetzner-cloud --location hel1 --target cloud-x86`)\n");
+        out.push_str("no sites (`azctl site create --name hel1 --provider hetzner-cloud --location hel1 --profile hcloud-x86-v3-virtio`)\n");
     }
     for s in &sites {
         let snodes: Vec<&Node> = nodes
@@ -314,11 +321,11 @@ pub async fn status_text(ops: &Ops) -> anyhow::Result<String> {
             .map(|st| (st.disk_used.unwrap_or(0), st.disk_total.unwrap_or(0)))
             .fold((0i64, 0i64), |a, x| (a.0 + x.0, a.1 + x.1));
         out.push_str(&format!(
-            "site {:<14} {:<13} {:<8} image {:<10} weight {:>4}  {}\n",
+            "site {:<14} {:<13} {:<8} profile {:<22} weight {:>4}  {}\n",
             s.name,
             s.provider,
             s.location.clone().unwrap_or_else(|| "-".into()),
-            s.target,
+            s.profile,
             s.weight,
             if s.draining { "DRAINING" } else { "placing" }
         ));
@@ -340,7 +347,7 @@ pub async fn status_text(ops: &Ops) -> anyhow::Result<String> {
                     .map(|b| b.name.as_str())
                     .unwrap_or("?"),
                 n.slot,
-                n.target.clone().unwrap_or_else(|| s.target.clone()),
+                n.profile.clone().unwrap_or_else(|| s.profile.clone()),
                 n.ipv4.clone().unwrap_or_default()
             ));
         }
@@ -843,12 +850,10 @@ pub struct MoveOpts {
     pub cloud: Option<String>,
     pub location: String,
     pub site: Option<String>,
-    pub target: Option<String>,
+    /// The new server's hardware profile (default: the site's, else the node's).
+    pub profile: Option<String>,
     pub ip: Option<String>,
     pub ipv6: Option<String>,
-    pub image_url: Option<String>,
-    /// The SHA-256 of `image_url`'s file.
-    pub image_sha256: Option<String>,
     pub data_disks: Vec<String>,
     /// The new server's boot disk (`node provision --boot-disk`; required for a Robot server).
     pub boot_disk: Option<String>,
@@ -885,14 +890,10 @@ pub async fn node_move(
         Some(s) => Some(site_by_name(ctl, s).await?),
         None => None,
     };
-    let target = o
-        .target
-        .clone()
-        .or_else(|| site.as_ref().map(|s| s.target.clone()))
-        .or_else(|| n.target.clone())
-        .filter(|t| !t.is_empty())
-        .or_else(|| o.cloud.is_some().then(|| "cloud-x86".to_string()))
-        .ok_or_else(fleet::no_bare_metal_target)?;
+    let profile = super::profiles::resolve(o.profile.as_deref(), site.as_ref(), Some(&n))?;
+    if !o.dry_run {
+        super::profiles::require_registered(ctl, &profile).await?;
+    }
     let planned = match &o.cloud {
         Some(_) => fleet::Server::Cloud(0),
         None => fleet::Server::Robot(o.new_server.clone()),
@@ -907,7 +908,7 @@ pub async fn node_move(
         &o,
         &block.name,
         n.slot,
-        &target,
+        &profile,
         &boot,
         has_toml.then_some(shown.as_str()),
     );
@@ -935,7 +936,7 @@ pub async fn node_move(
     // 2.-3. the new server and its image: until the nodes row changes, the old server is the
     // node, so a stop here undrains it again (the exact undo)
     let ready = match move_to_server(
-        cfg, env, ctl, api, &o, &block, &target, &boot, &toml_path, &mut p,
+        cfg, env, ctl, api, &o, &block, &profile, &boot, &toml_path, &mut p,
     )
     .await
     {
@@ -969,7 +970,7 @@ pub async fn node_move(
             if let Some(site) = &o.site {
                 row.site = Some(site.clone());
             }
-            row.target = Some(target.clone());
+            row.profile = Some(profile.clone());
         })
         .await;
     p.check(r)?;
@@ -1030,7 +1031,7 @@ pub fn move_plan(
     o: &MoveOpts,
     block: &str,
     slot: u32,
-    target: &str,
+    profile: &str,
     boot: &fleet::BootDisk,
     node_toml: Option<&str>,
 ) -> Action {
@@ -1069,7 +1070,7 @@ pub fn move_plan(
         o.node
     ));
     a.steps.push(format!(
-        "over SSH into the rescue system: write the {target} image to {}{}",
+        "over SSH into the rescue system: write the active image of profile {profile} to {}{}",
         boot.device,
         if o.keep_data {
             ", the data disks kept"
@@ -1078,7 +1079,7 @@ pub fn move_plan(
         }
     ));
     a.steps.push(format!(
-        "update {}'s nodes row (cluster_addr, ipv4, site, target), signed: the peers follow on their next poll",
+        "update {}'s nodes row (cluster_addr, ipv4, site, profile), signed: the peers follow on their next poll",
         o.node
     ));
     a.steps.push(
@@ -1102,7 +1103,8 @@ pub fn move_plan(
         "new_server": o.new_server,
         "cloud": o.cloud,
         "location": o.location,
-        "target": target,
+        "profile": profile,
+        "target": profile,
         "site": o.site,
         "boot_disk": {"device": boot.device, "data_partition": boot.data},
         "keep_data": o.keep_data,
@@ -1129,7 +1131,7 @@ async fn move_to_server(
     api: &providers::Api,
     o: &MoveOpts,
     block: &Block,
-    target: &str,
+    profile: &str,
     boot: &fleet::BootDisk,
     toml_path: &std::path::Path,
     p: &mut out::Progress,
@@ -1169,24 +1171,21 @@ async fn move_to_server(
     let moved_path = toml_path.with_extension("moved.toml");
     super::config::write_private(&moved_path, toml.to_toml().as_bytes())?;
     p.did(format!("wrote {}", moved_path.display()));
-    let image = fleet::image_ref(
-        ctl,
-        block,
-        target,
-        o.image_url.clone(),
-        o.image_sha256.clone(),
-    )
-    .await;
+    let image = fleet::image_ref(ctl, profile).await;
+    anyhow::ensure!(image.found, "{}", fleet::no_image(profile));
+    let media = super::image::media(ctl, &image.image_slug, &image.version, "disk").await?;
+    let _ = block;
     let disks = if o.data_disks.is_empty() {
         fleet::default_data_disks(&server, boot)
     } else {
         o.data_disks.clone()
     };
-    let url = fleet::fetchable(cfg, env, ctl, &image).await?;
+    let _ = (cfg, env);
     fleet::flash(
         &ip,
-        &url,
-        image.sha256.as_deref(),
+        &media,
+        &image.sha256,
+        &super::profiles::get(profile)?.boot_args,
         &moved_path,
         boot,
         &disks,
@@ -1195,7 +1194,7 @@ async fn move_to_server(
         false,
     )?;
     p.did(format!(
-        "wrote the {target} image to {} on {ip} and rebooted",
+        "wrote the image of profile {profile} to {} on {ip} and rebooted",
         boot.device
     ));
     Ok(MoveReady {

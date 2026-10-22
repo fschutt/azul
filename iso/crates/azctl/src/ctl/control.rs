@@ -28,7 +28,7 @@ pub const TAX_SQL: &str = include_str!("../../../../schema/tax.sql");
 /// `(table, column, type)` added since the first schema; `schema apply` adds the missing ones.
 pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("nodes", "site", "text"),
-    ("nodes", "target", "text"),
+    ("nodes", "profile", "text"),
     ("block_secrets", "sig", "text"),
     ("access_keys", "sig", "text"),
     ("checkouts", "claim_key", "text"),
@@ -134,8 +134,48 @@ impl Ctl {
     }
 
     pub async fn apply_schema(&self) -> anyhow::Result<usize> {
+        self.rename_target_columns().await?;
         let control = self.client.apply_schema(SCHEMA_SQL).await?;
         Ok(control + self.client.apply_schema(TAX_SQL).await?)
+    }
+
+    /// `nodes.target` and `sites.target` became `profile` (a hardware profile's slug). The value
+    /// moves with the column, so a signed nodes row keeps verifying (the signature covers the value
+    /// in its place). Where something already added `profile` (the token server applies the schema
+    /// too), the values are copied over and `target` is dropped.
+    pub async fn rename_target_columns(&self) -> anyhow::Result<()> {
+        for table in ["nodes", "sites"] {
+            let cols: Vec<String> = self
+                .rows(&format!("pragma table_info({table})"), vec![])
+                .await?
+                .iter()
+                .filter_map(|r| r.get("name").cloned())
+                .collect();
+            let has = |c: &str| cols.iter().any(|x| x == c);
+            match (has("target"), has("profile")) {
+                (true, false) => {
+                    self.client
+                        .execute(&format!("alter table {table} rename column target to profile"), vec![])
+                        .await?;
+                }
+                (true, true) => {
+                    self.client
+                        .execute_many(&[
+                            azlin_proto::hrana::Stmt::new(
+                                format!(
+                                    "update {table} set profile = target where (profile is null or profile = '') \
+                                     and target is not null"
+                                ),
+                                vec![],
+                            ),
+                            azlin_proto::hrana::Stmt::new(format!("alter table {table} drop column target"), vec![]),
+                        ])
+                        .await?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Columns added after the first release (§7.7 rule 1: only additions). Each `alter table` runs on
