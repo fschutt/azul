@@ -757,3 +757,43 @@ fn a_recovery_lockdown_whose_answer_was_lost_hands_the_same_family_to_a_new_sign
     assert!(!sent_any(&again, "insert into drive_tokens"), "no second pending family");
     assert!(sent_any(&again, "insert into recovery_nonces"), "the new nonce counts once");
 }
+
+/// The bucket row says why the drive is read-only, so a node answers the owner's devices with
+/// the recovery warning, not "your payment": the cancel of a pending lockdown leaves an unpaid
+/// drive read-only as `unpaid`, and an active one writable.
+#[test]
+fn a_cancelled_recovery_lockdown_writes_why_the_bucket_is_still_read_only() {
+    let kit = key(1);
+    let path = "/v1/drives/d_x/lockdown/cancel";
+    for (status, why) in [("read_only", Some("unpaid")), ("active", None)] {
+        let mut a = rows_of("owner", true, status);
+        for (prefix, rows) in a.iter_mut() {
+            if *prefix == "from buckets where name" {
+                rows[0].push(("read_only_reason", json!("lockdown_pending")));
+            }
+        }
+        a.insert(
+            0,
+            ("from drives d", vec![drive_of(Some(&kit), true, status)]),
+        );
+        let (svc, _, sent) = scripted_sent(a);
+        let body = signed(&kit, "lockdown-cancel:d_x", json!({}));
+        let r = ready(svc.handle(post(path, &body), T));
+        assert_eq!(r.status, 200, "{status}: {}", body_of(&r));
+        let sent = sent.lock().unwrap();
+        let update = sent
+            .iter()
+            .rev()
+            .find(|s| s["sql"].as_str().unwrap_or("").starts_with("update buckets set"))
+            .expect("the bucket row is written");
+        assert!(
+            update["sql"].as_str().unwrap().contains("read_only_reason = ?"),
+            "{update}"
+        );
+        let args = update["args"].to_string();
+        assert!(!args.contains("lockdown_pending"), "{status}: the freeze is over: {args}");
+        if let Some(why) = why {
+            assert!(args.contains(why), "{status}: {args}");
+        }
+    }
+}

@@ -1581,6 +1581,23 @@ mod tests {
             ban_until: Some(until),
             ..bucket("d-x")
         };
+        // why it is read-only: unpaid (the only reason before) signs as before, another reason
+        // is signed, so a Turso writer cannot turn a lockdown's freeze into "unpaid"
+        let frozen = |why: crate::control::ReadOnlyWhy| Bucket {
+            read_only: true,
+            read_only_reason: why,
+            ..bucket("d-x")
+        };
+        let unpaid = frozen(crate::control::ReadOnlyWhy::Unpaid);
+        assert_eq!(
+            bucket_msg(&unpaid, 7),
+            bucket_msg(&Bucket { read_only: true, ..bucket("d-x") }, 7)
+        );
+        assert_ne!(
+            bucket_msg(&frozen(crate::control::ReadOnlyWhy::LockdownPending), 7),
+            bucket_msg(&unpaid, 7),
+            "the reason is signed"
+        );
         assert_ne!(
             bucket_msg(&banned(T0 + 3600), 7),
             before,
