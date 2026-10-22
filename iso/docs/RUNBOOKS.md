@@ -260,15 +260,11 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
 
        n1's old rows are gone (it would refuse S3 if it came back), the new n1 is registered in the
        same block and slot with a row signed by the token master, and the old server's disks are out
-       in the map draft. The scratch server must not write into the copy before the restore is done
-       (its copier would replace the copy's cursor), so give it a read-only login before booting: at
-       the Storage Box make a sub-account with "read-only" set and the copy's directory as its base,
-       and put its user and password into the `[offsite]` of
-       `<config>/trial/servers/n1/node.toml` (the URL becomes
-       `https://<user>-sub<n>.your-storagebox.de/`). Its copier then reports `offsite_error` for
-       every write it tries; that is expected during the drill. Boot it as `boot.txt` says, then
-       `azctl server confirm n1` and `azctl map apply`, and `azctl lb sync` (n1's name now points at
-       the scratch server's address).
+       in the map draft. Its node.toml has the same `[offsite]`: the scratch server forms a new
+       metadata group, which copies into a directory of its own in the copy
+       (`groups/<generation>-<id>/`), so it never touches the lost group's files. Boot it as
+       `boot.txt` says, then `azctl server confirm n1` and `azctl map apply`, and `azctl lb sync`
+       (n1's name now points at the scratch server's address).
 
     e. The object half, onto the scratch server, then the read-back through S3:
 
@@ -285,15 +281,18 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
        of live objects n1 held (2 when drill-1 is the only bucket with data), `bytes` 67108864 +
        1048576; then both objects come back through the same endpoint with the same bytes and MD5
        (`READ-BACK OK`), and d3 answers 404. A `total` of 3, or a d3 that reads, means the deletion
-       was lost: the copy's newest metadata snapshot did not carry it.
+       was lost: the copy's newest metadata snapshot did not carry it. Then write one more object
+       (`aws --endpoint-url $E s3 cp d2.bin s3://drill-1/d4.bin`): `azctl offsite status --node n1`
+       shows the copied count grow within a minute, into the new group's directory.
 
     f. Back onto the stage-0 server, the same way: `azctl server add --name n1 --replace n1 --dc
        <dc> --provider rackrental --public-ip <T640 ip> --boot virtual-media` (the scratch n1 is
        fenced in its turn; the T640's disks are formatted anew), boot it as `boot.txt` says with the
        normal `[offsite]` login, `server confirm n1`, `map apply`, `lb sync`, then step e again: the
-       second restore and read-back on the real hardware. Clean up: cancel the scratch server, delete
-       the read-only sub-account, `azctl bucket delete drill-1`, the local *.bin files. Write the date
-       and the outputs of c and of both e runs into the operator log.
+       second restore and read-back on the real hardware (it reads the root and the scratch group's
+       directory, the newer group first, so d4 comes back too). Clean up: cancel the scratch server,
+       `azctl bucket delete drill-1`, the local *.bin files. Write the date and the outputs of c and
+       of both e runs into the operator log.
 
 ## A disk dies, or shows trouble
 
@@ -353,13 +352,16 @@ server's normal write path, in the old block, so the buckets answer at the same 
 Objects written within the copier's lag are lost. With more than one server the peers rebuild the
 slot instead of the restore.
 
-Known limit, until the copy keeps one directory per metadata group: the replacement's object
-versions restart (they are its own Raft log's indexes) while the copy's cursor holds the lost
-server's, so the copier may skip new writes until the new log passes the old cursor. After the
-restore, write one test object and check that `azctl offsite status --node <name>` counts it as
-copied within minutes; if it does not, the server has no working off-site copy: stop and fix that
-before taking writes. Proven on the process stack, and by the restore drill (step 12 of "The
-first server") on real servers.
+The replacement forms a new metadata group whose object versions restart (they are its Raft log's
+indexes). So every group copies into a directory of its own in the copy, `groups/<generation>-<id>/`
+(the root holds the groups from before, as generation 0), and never goes on from another group's
+cursor (it refuses one, which shows as an off-site error and pages through `offsite-lag`). A
+restore reads every group, the newer generation first and the version within one group second, so
+the lost group's higher numbers never beat the replacement's. `[offsite] restore_from` in
+node.toml starts a restore at one group's directory (and the newer ones), for a copy whose older
+groups should not come back. Proven on the process stack (`azctl test chaos --processes`, the
+`offsite-replace-drill` scenario), and by the restore drill (step 12 of "The first server") on
+real servers.
 
 ## Growing past one server
 

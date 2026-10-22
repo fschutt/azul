@@ -89,6 +89,10 @@ pub struct OffsiteToml {
     /// roots a Storage Box is served under: a WebDAV target under another CA. Empty: DigiCert's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roots: Vec<String>,
+    /// The group directory a restore starts at (`groups/000001-<id>/`, or "" for the copy's root):
+    /// that group and every newer one. None: every group of the copy, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_from: Option<String>,
 }
 
 /// Shown without the password, so a logged node.toml never carries it.

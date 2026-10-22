@@ -32,6 +32,7 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
         user,
         password,
         roots,
+        restore_from: None,
     })
 }
 
@@ -50,6 +51,7 @@ pub fn repo_target(cfg: &CtlConfig, env: &str) -> Option<OffsiteToml> {
         user: from_repo("user"),
         password: from_repo("password"),
         roots: from_repo("roots").map(|pem| vec![pem]).unwrap_or_default(),
+        restore_from: None,
     })
 }
 
@@ -177,6 +179,7 @@ mod tests {
             user: Some("u123".into()),
             password: Some("pw".into()),
             roots: Vec::new(),
+            restore_from: None,
         }
     }
 

@@ -170,6 +170,7 @@ fn client(url: &str) -> DavClient {
         user: Some("u1".into()),
         password: Some("pw".into()),
         roots: Vec::new(),
+        restore_from: None,
     };
     DavClient::new(&cfg, reqwest::Client::new()).unwrap()
 }

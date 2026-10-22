@@ -1581,6 +1581,9 @@ async fn bootstrap_loop(node: Arc<Node>) {
         match decision {
             raft::Bootstrap::Initialize => match node.raft.initialize(members.clone()).await {
                 Ok(()) => {
+                    // the new group's founding entry: its id keeps its off-site copy apart
+                    // from every other group's
+                    tokio::spawn(offsite::found_group(node.clone()));
                     let ids: Vec<u64> = members.keys().copied().collect();
                     crate::event!(
                         log::Level::Warn,
