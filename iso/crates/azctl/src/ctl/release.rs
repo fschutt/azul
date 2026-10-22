@@ -1,46 +1,51 @@
-//! The release pipeline from the laptop's side (§16.2, D34, D59, D60): `release prepare` commits the
-//! local build's `SHA256SUMS` with the tag, `release sign <tag> [--offline]` signs them for that tag (CI's key from the
-//! `release` environment, or its copy in the secrets repo), `release publish` uploads the artifacts and
-//! writes the Turso release record, `test release <tag>` verifies a published release against the local
-//! build and runs the suites, and `rollout` sets `desired_release` node by node (a stub until M7 makes
-//! the nodes act on it).
+//! Releases from the laptop's side (§16.2, D34, D59): `release prepare` commits the release
+//! decisions of a tag (its release file, which the image build copies into every manifest),
+//! `release allow-downgrade` signs a permission for one older version, `rollout` sets
+//! `desired_release` node by node, `rollback` all at once. The images themselves travel through
+//! `azctl image ...` (ctl/image.rs): CI builds them, the owner reproduces, signs and uploads them,
+//! a phone's approval puts them live, and nodes read them from the control database only.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use azlin_proto::control::{Block, Node, NodeStatus};
-use azlin_proto::release::{self, Manifest, SumEntry};
-use azlin_proto::s3req::S3Client;
+use azlin_proto::release;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::build::{iso_dir, out_dir};
+use super::build::iso_dir;
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action};
-use super::secrets;
 
 /// The release-signing public keys compiled into the image (§4.9: current and next). `AZLIN_RELEASE_PUBKEY`
-/// at build time, comma-separated base64; the dev key of phase 0 otherwise.
+/// at build time, comma-separated base64.
 pub const RELEASE_PUBKEYS: Option<&str> = option_env!("AZLIN_RELEASE_PUBKEY");
 
-/// Phase 0's throwaway dev key pair (public half); the private half is generated into the dev state by
-/// `release sign <tag> --dev` and never committed.
+/// The keys this azctl verifies images and permissions with: the compiled-in ones and, in a dev
+/// build only, the sealed dev key's public half and this environment's run key (ctl/relkey.rs).
 pub fn trusted_pubkeys() -> Vec<String> {
-    // a release build neither trusts nor makes the dev key
+    // a release build neither trusts nor makes the dev keys
     let dev_build = cfg!(feature = "dev");
-    let dev = dev_build
-        .then(|| dev_key().ok())
-        .flatten()
-        .map(|k| azlin_proto::b64(k.verifying_key().as_bytes()));
+    let state = super::dev::state_dir();
+    let mut dev: Vec<String> = Vec::new();
+    if dev_build {
+        dev.extend(super::relkey::dev_public_key(&state));
+        if state.join(super::relkey::RUN_KEY).exists() {
+            dev.extend(
+                super::relkey::run_key(&state)
+                    .ok()
+                    .map(|k| azlin_proto::b64(k.verifying_key().as_bytes())),
+            );
+        }
+    }
     trusted_keys_from(RELEASE_PUBKEYS, dev, dev_build)
 }
 
 /// The release keys of `compiled` (`AZLIN_RELEASE_PUBKEY`, comma-separated), and in a dev build
-/// the local `dev` key: only there may a key from the state directory sign a release azctl
-/// verifies and publishes.
-pub fn trusted_keys_from(compiled: Option<&str>, dev: Option<String>, dev_build: bool) -> Vec<String> {
+/// the local `dev` keys: only there may a key from the state directory sign what azctl verifies.
+pub fn trusted_keys_from(compiled: Option<&str>, dev: Vec<String>, dev_build: bool) -> Vec<String> {
     let mut v: Vec<String> = compiled
         .map(|s| {
             s.split(',')
@@ -55,45 +60,6 @@ pub fn trusted_keys_from(compiled: Option<&str>, dev: Option<String>, dev_build:
     v
 }
 
-fn dev_key_path() -> PathBuf {
-    super::dev::state_dir().join("release-dev.key")
-}
-
-/// The phase-0 dev signing key, generated on first use under `dev/state/` (never committed).
-pub fn dev_key() -> anyhow::Result<ed25519_dalek::SigningKey> {
-    let p = dev_key_path();
-    if let Ok(s) = std::fs::read_to_string(&p) {
-        return azlin_proto::keys::ed::signing_key_from_b64(s.trim())
-            .map_err(|e| anyhow::anyhow!("{e}"));
-    }
-    let mut seed = [0u8; 32];
-    azlin_proto::random_bytes(&mut seed);
-    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
-    std::fs::create_dir_all(p.parent().unwrap_or(Path::new(".")))?;
-    std::fs::write(&p, azlin_proto::b64(&key.to_bytes()))?;
-    Ok(key)
-}
-
-fn signing_key(
-    cfg: &CtlConfig,
-    env: &str,
-    offline: bool,
-    dev: bool,
-) -> anyhow::Result<ed25519_dalek::SigningKey> {
-    if dev {
-        return dev_key();
-    }
-    if let Ok(k) = std::env::var("AZLIN_RELEASE_KEY") {
-        return azlin_proto::keys::ed::signing_key_from_b64(k.trim())
-            .map_err(|e| anyhow::anyhow!("AZLIN_RELEASE_KEY: {e}"));
-    }
-    anyhow::ensure!(offline, "the release key lives in CI's `release` environment (secret AZLIN_RELEASE_KEY); `--offline` takes the copy from the secrets repo (D60), `--dev` the phase-0 dev key");
-    let k = secrets::provider(cfg, env, "release", "signing_key")
-        .ok_or_else(|| anyhow::anyhow!("no {env}/release.signing_key in the secrets repo"))?;
-    azlin_proto::keys::ed::signing_key_from_b64(k.trim())
-        .map_err(|e| anyhow::anyhow!("release.signing_key: {e}"))
-}
-
 fn git(iso: &Path, args: &[&str]) -> anyhow::Result<String> {
     let out = Command::new("git").args(args).current_dir(iso).output()?;
     anyhow::ensure!(
@@ -105,45 +71,38 @@ fn git(iso: &Path, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// `release prepare v2`: `releases/<tag>/SHA256SUMS` + `manifest.json` of the local build, committed and
-/// tagged. CI rebuilds the commit and publishes only if its bytes match (D59).
-pub fn prepare(tag: &str, yes: bool) -> anyhow::Result<()> {
+/// The release file of a tag (`iso/releases/<tag>/release.toml`): the release decisions every
+/// manifest of the tag carries, so CI and the owner's rebuild write the same bytes.
+pub fn release_file(floor: &str, min_from: &str, approvers_min: u64) -> String {
+    format!(
+        "# The release decisions of this tag, copied into every image manifest built from it.\n\
+         # floor: the lowest version a node that ran this release may ever run again (a downgrade\n\
+         # permission cannot go below it). min_from: the lowest version that hands over to it directly.\n\
+         # approvers_min: the lowest approver list a node running it accepts.\n\
+         floor = \"{floor}\"\nmin_from = \"{min_from}\"\napprovers_min = {approvers_min}\n"
+    )
+}
+
+/// `release prepare <tag> --floor <v> --min-from <v> [--approvers-min <n>]`: the release file
+/// committed and the tag set on that commit; CI builds the tag (`gh workflow run iso-image.yml`),
+/// the owner's machine builds it again.
+pub fn prepare(tag: &str, floor: &str, min_from: &str, approvers_min: u64, yes: bool) -> anyhow::Result<()> {
     ordered_tag(tag)?;
+    let text = release_file(floor, min_from, approvers_min);
+    azlin_proto::image::ReleaseFile::parse(&text, tag).map_err(|e| out::err(out::USAGE, e))?;
     let iso = iso_dir()?;
-    let out = out_dir()?;
-    let sums = out.join("SHA256SUMS");
-    anyhow::ensure!(sums.exists(), "no local build: `azctl build --all` first");
-    let entries = release::parse_sums(&std::fs::read_to_string(&sums)?);
-    anyhow::ensure!(
-        entries.iter().any(|e| e.file.starts_with("azinit-")),
-        "SHA256SUMS has no image binaries"
-    );
     let dir = iso.join("releases").join(tag);
     std::fs::create_dir_all(&dir)?;
-    std::fs::copy(&sums, dir.join("SHA256SUMS"))?;
-    if out.join("manifest.json").exists() {
-        std::fs::copy(out.join("manifest.json"), dir.join("manifest.json"))?;
-    }
-    say!("{}: {} artifacts", dir.display(), entries.len());
+    std::fs::write(dir.join("release.toml"), &text)?;
+    say!("{}: floor {floor}, min_from {min_from}, approvers_min {approvers_min}", dir.display());
     anyhow::ensure!(
         confirm(&format!("commit releases/{tag} and tag {tag}?"), yes)?,
         "cancelled"
     );
     git(&iso, &["add", &format!("releases/{tag}")])?;
-    git(
-        &iso,
-        &[
-            "commit",
-            "-q",
-            "-m",
-            &format!("release {tag}: SHA256SUMS of the local build"),
-        ],
-    )?;
-    git(
-        &iso,
-        &["tag", "-a", tag, "-m", &format!("Azlin Storage {tag}")],
-    )?;
-    say!("committed and tagged {tag}; `git push origin main {tag}` starts iso-release.yml");
+    git(&iso, &["commit", "-q", "-m", &format!("release {tag}: the release decisions")])?;
+    git(&iso, &["tag", "-a", tag, "-m", &format!("Azlin Storage {tag}")])?;
+    say!("committed and tagged {tag}; `git push origin {tag}`, then `gh workflow run iso-image.yml -f tag={tag}`");
     Ok(())
 }
 
@@ -158,473 +117,74 @@ fn ordered_tag(tag: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `release sign <tag> [--offline|--dev]`: `SHA256SUMS.sig` for release `tag` next to the local
-/// build (the signature names the version, F17) and `signer_key_id` in the manifest.
-pub fn sign(
-    cfg: &CtlConfig,
-    env: &str,
-    tag: &str,
-    offline: bool,
-    dev: bool,
-) -> anyhow::Result<String> {
-    ordered_tag(tag)?;
-    let out = out_dir()?;
-    let sums =
-        std::fs::read(out.join("SHA256SUMS")).map_err(|_| anyhow::anyhow!("no local build"))?;
-    let key = signing_key(cfg, env, offline, dev)?;
-    let sig = release::sign_release(&key, tag, &sums);
-    std::fs::write(out.join("SHA256SUMS.sig"), &sig)?;
-    let kid = release::key_id(&azlin_proto::b64(key.verifying_key().as_bytes()));
-    if let Ok(m) = std::fs::read(out.join("manifest.json")) {
-        if let Ok(mut m) = serde_json::from_slice::<Manifest>(&m) {
-            m.signer_key_id = Some(kid.clone());
-            std::fs::write(out.join("manifest.json"), serde_json::to_vec_pretty(&m)?)?;
-        }
-    }
-    // the signature verifies against the keys this build trusts
-    release::verify_release(&trusted_pubkeys(), tag, &sums, &sig).map_err(|e| anyhow::anyhow!("the signature does not verify against the compiled-in keys ({e}); set AZLIN_RELEASE_PUBKEY at build time"))?;
-    if offline {
-        say!("signed offline (D60): the emergency path; CI re-verifies the bytes once GitHub is back");
-    }
-    Ok(kid)
-}
-
-pub struct PublishOpts {
-    pub tag: String,
-    pub dry_run: bool,
-    pub offline: bool,
-    /// The artifacts to publish (default: the local build in `out/`).
-    pub dir: Option<PathBuf>,
-    /// Publish even when the signature does not verify here (the bad-release test only).
-    pub allow_unverified: bool,
-}
-
-/// The release rows of a publish (D27): `(target, url, sha256)` for every kernel (`<target>`, what a
-/// node upgrades to) and every disk image (`<target>.img`, what `node provision` writes), under
-/// `base` (where the bytes went).
-pub fn release_rows(entries: &[SumEntry], base: &str) -> Vec<(String, String, String)> {
-    entries
-        .iter()
-        .filter_map(|e| {
-            let kernel = e
-                .file
-                .strip_suffix(".bzImage")
-                .or_else(|| e.file.strip_suffix(".Image"));
-            let target = match (e.file.strip_suffix(".img.zst"), kernel) {
-                (Some(t), _) if t.starts_with("data-blank") => return None,
-                (Some(t), _) => format!("{t}.img"),
-                (None, Some(t)) => t.to_string(),
-                (None, None) => return None,
-            };
-            Some((target, format!("{base}/{}", e.file), e.sha256.clone()))
-        })
-        .collect()
-}
-
-/// Where the rows of a publish point: the releases bucket of the first block when the upload there
-/// worked, else R2's when that worked, else nowhere (no rows: nothing could fetch them).
-pub fn publish_base(
-    tag: &str,
-    block: Option<(&str, bool)>,
-    r2: Option<(&str, bool)>,
-) -> Option<String> {
-    let at = |endpoint: &str| format!("{}/azlin-releases/{tag}", endpoint.trim_end_matches('/'));
-    match (block, r2) {
-        (Some((b, true)), _) => Some(at(b)),
-        (_, Some((r, true))) => Some(at(r)),
-        _ => None,
-    }
-}
-
-/// `release publish v2`: the artifacts, `SHA256SUMS` and the signature to the `azlin-releases` bucket
-/// (our storage, through the release's block) and R2, then the Turso release record per target.
-pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> anyhow::Result<()> {
-    let out = match &o.dir {
-        Some(d) => d.clone(),
-        None => out_dir()?,
+/// A dev-channel image for the upgrade tests, live in the dev control database: a dummy kernel
+/// for this machine's arch covering the VM profile of its arch (the profile the dev nodes run as),
+/// signed with this run's key (ctl/relkey.rs) or, with `bad_signature`, with a key nobody trusts.
+/// The process-mode nodes check its manifest and re-execute themselves; nothing boots it.
+pub async fn publish_test_image(ctl: &Ctl, version: &str, bad_signature: bool) -> anyhow::Result<()> {
+    use azlin_proto::image::{Artifact, Channel, CoveredProfile, ImageManifest, FORMAT};
+    let vm = super::vm::Target::native();
+    let profile = super::profiles::get(vm.slug)?;
+    let line = vm.image_slug();
+    let kernel: Vec<u8> = (0..4096u32).map(|i| (i as u8).wrapping_mul(11)).collect();
+    let m = ImageManifest {
+        format: FORMAT.into(),
+        image_slug: line.clone(),
+        version: version.into(),
+        arch: profile.arch.as_str().into(),
+        cpu_baseline: profile.arch.baseline().as_str().into(),
+        commit: "test".into(),
+        source_date_epoch: 0,
+        inputs: super::build::manifest_inputs(),
+        channel: Channel::Dev,
+        approvers_min: 0,
+        floor: None,
+        min_from: None,
+        drivers: profile.drivers(),
+        firmware: vec![],
+        profiles: vec![CoveredProfile {
+            slug: profile.slug.clone(),
+            devices_sha256: profile.devices_sha256(),
+        }],
+        artifacts: vec![Artifact::of("kernel", &kernel)],
     };
-    let sums_text = std::fs::read_to_string(out.join("SHA256SUMS"))
-        .map_err(|_| anyhow::anyhow!("no local build"))?;
-    let sig = std::fs::read_to_string(out.join("SHA256SUMS.sig"))
-        .map_err(|_| anyhow::anyhow!("not signed: `azctl release sign`"))?;
-    if !o.allow_unverified {
-        release::verify_release(&trusted_pubkeys(), &o.tag, sums_text.as_bytes(), &sig).map_err(
-            |e| {
-                anyhow::anyhow!(
-                    "signature for {}: {e} (`azctl release sign {}`)",
-                    o.tag,
-                    o.tag
-                )
-            },
-        )?;
-    }
-    let entries = release::parse_sums(&sums_text);
-    let targets: Vec<(String, String)> = vec![
-        ("releases".into(), format!("azlin-releases/{}", o.tag)),
-        ("r2".into(), format!("r2://azlin-releases/{}", o.tag)),
-    ];
-    let bucket = "azlin-releases";
-    let block = ctl.blocks().await?.into_iter().next();
-    // the releases bucket lives on the first block (D27); created on the first publish
-    if let Some(b) = &block {
-        if !o.dry_run
-            && !ctl
-                .buckets(Some(b.id))
-                .await?
-                .iter()
-                .any(|x| x.name == bucket)
-        {
-            ctl.bucket_create(bucket, b, 50_000_000_000, false, 3650)
-                .await?;
-            // the nodes pick the bucket up on their next control poll
-            tokio::time::sleep(Duration::from_secs(if super::dev::is_dev(env) {
-                3
-            } else {
-                20
-            }))
-            .await;
-        }
-    }
-    let master = ctl.token_master().ok();
-    let r2 = secrets::provider(cfg, env, "release", "r2_endpoint")
-        .zip(secrets::provider(cfg, env, "release", "r2_access_key"))
-        .zip(secrets::provider(cfg, env, "release", "r2_secret_key"));
-    let http = super::testing::http_client();
-    let mut uploaded = 0;
-    // a target that refused a file gets no more of them (the first server: no block serves yet)
-    let mut failed: std::collections::BTreeMap<String, String> = Default::default();
-    for e in entries.iter().chain(
-        [
-            SumEntry {
-                sha256: String::new(),
-                file: "SHA256SUMS".into(),
-            },
-            SumEntry {
-                sha256: String::new(),
-                file: "SHA256SUMS.sig".into(),
-            },
-            SumEntry {
-                sha256: String::new(),
-                file: "manifest.json".into(),
-            },
-        ]
-        .iter(),
-    ) {
-        let p = out.join(&e.file);
-        if !p.exists() {
-            continue;
-        }
-        let key = format!("{}/{}", o.tag, e.file);
-        let body = std::fs::read(&p)?;
-        for (name, _) in &targets {
-            if failed.contains_key(name) {
-                continue;
-            }
-            if o.dry_run {
-                say!("[dry-run] put {name}:{bucket}/{key} ({} bytes)", body.len());
-                continue;
-            }
-            let client = match (name.as_str(), &block, &master, &r2) {
-                ("releases", Some(b), Some(m), _) => {
-                    let creds = ctl.issue_creds(
-                        m,
-                        b.id as u32,
-                        bucket,
-                        "d_release",
-                        azlin_proto::creds::Perms::Rw,
-                        Some("ctl".into()),
-                    );
-                    Some(S3Client::new(&b.endpoint, bucket, &creds))
-                }
-                ("r2", _, _, Some(((endpoint, ak), sk))) => {
-                    Some(S3Client::with_static_keys(endpoint, bucket, ak, sk))
-                }
-                ("r2", ..) => {
-                    if !o.offline {
-                        say!("r2: no {env}/release.r2_* in the secrets repo; skipped");
-                    }
-                    None
-                }
-                _ => None,
-            };
-            let Some(client) = client else { continue };
-            let put = client.put_object(
-                azinit::util::now(),
-                &key,
-                body.clone(),
-                "application/octet-stream",
-                vec![],
-            );
-            match super::testing::send(&http, put).await {
-                Ok((200, _, _)) => uploaded += 1,
-                Ok((st, _, text)) => {
-                    let why = format!("put {key}: {st} {}", String::from_utf8_lossy(&text));
-                    say!("{name}: {why}; nothing more goes there");
-                    failed.insert(name.clone(), why);
-                }
-                Err(e) => {
-                    say!("{name}: put {key}: {e:#}; nothing more goes there");
-                    failed.insert(name.clone(), format!("{e:#}"));
-                }
-            }
-        }
-    }
-    // the release record: one row per kernel and per disk image, where the bytes went (D27)
-    let block_ok = block.is_some() && master.is_some() && !failed.contains_key("releases");
-    let r2_ok = r2.is_some() && !failed.contains_key("r2");
-    let base = publish_base(
-        &o.tag,
-        block.as_ref().map(|b| (b.endpoint.as_str(), block_ok)),
-        r2.as_ref()
-            .map(|((endpoint, _), _)| (endpoint.as_str(), r2_ok)),
-    );
-    let Some(base) = base else {
-        let why: Vec<String> = failed.iter().map(|(t, w)| format!("{t}: {w}")).collect();
-        if o.dry_run {
-            say!("[dry-run] no release rows: no serving block and no R2 to point them at");
-            return Ok(());
-        }
-        anyhow::bail!(
-            "{}: no copy anywhere a node or a rescue system can fetch it (no serving block, no R2){}",
-            o.tag,
-            if why.is_empty() { String::new() } else { format!(": {}", why.join("; ")) }
-        );
-    };
-    // the control database serves the kernels and SHA256SUMS first (the nodes check them against
-    // the signed sums as from any source); stored before the rows name the release, one chunk per
-    // request, and the files of versions no node can go back to without a permission retired
-    if o.dry_run {
-        say!("[dry-run] the kernels and SHA256SUMS into release_blobs");
-    } else {
-        let mut files = vec![(release::SUMS_TARGET.to_string(), "SHA256SUMS".to_string())];
-        for e in &entries {
-            let kernel = e
-                .file
-                .strip_suffix(".bzImage")
-                .or_else(|| e.file.strip_suffix(".Image"));
-            if let Some(target) = kernel {
-                files.push((target.to_string(), e.file.clone()));
-            }
-        }
-        for (target, file) in files {
-            let bytes = std::fs::read(out.join(&file))
-                .map_err(|e| anyhow::anyhow!("{file}: {e}"))?;
-            for stmt in release::blob_stmts(&o.tag, &target, &bytes) {
-                ctl.client.execute_many(std::slice::from_ref(&stmt)).await?;
-            }
-        }
-        retire_blobs(ctl).await?;
-    }
-    let mut stmts = Vec::new();
-    for (target, url, sha256) in release_rows(&entries, &base) {
-        stmts.push(azlin_proto::hrana::Stmt::new("insert or replace into releases(version, target, url, sha256, sig, created_at) values(?,?,?,?,?,?)", azlin_proto::args![o.tag.clone(), target, url, sha256, sig.trim().to_string(), azinit::util::now()]));
-    }
-    if o.dry_run {
-        say!("[dry-run] {} release rows", stmts.len());
-    } else {
-        ctl.client.execute_many(&stmts).await?;
-        ctl.log_done(
-            "ctl",
-            "release-publish",
-            Some(&format!(
-                "{} ({} uploads{})",
-                o.tag,
-                uploaded,
-                if o.offline { ", offline" } else { "" }
-            )),
-        )
-        .await;
-    }
-    say!(
-        "published {}: {uploaded} uploads, {} release rows under {base}",
-        o.tag,
-        stmts.len()
-    );
-    Ok(())
-}
-
-/// Deletes the stored files of every version below the lowest release a node runs or is told
-/// to run, keeping each one's rollback target ([`release::blobs_to_retire`]), so
-/// `release_blobs` holds a few releases, not all of them.
-async fn retire_blobs(ctl: &Ctl) -> anyhow::Result<()> {
-    let stored: Vec<String> = ctl
-        .rows("select distinct version from release_blobs", vec![])
-        .await?
-        .iter()
-        .filter_map(|r| r.get("version").cloned())
-        .collect();
-    // what runs, and what the nodes are told to run next: both keep their rollback target
-    let mut running: Vec<String> = ctl
-        .statuses()
-        .await?
-        .into_iter()
-        .filter_map(|s| s.release)
-        .collect();
-    running.extend(
-        ctl.nodes(None)
-            .await?
-            .into_iter()
-            .filter_map(|n| n.desired_release),
-    );
-    for version in release::blobs_to_retire(&stored, &running) {
-        ctl.client
-            .execute(
-                "delete from release_blobs where version = ?",
-                azlin_proto::args![version.clone()],
-            )
-            .await?;
-        say!("release_blobs: {version} retired (below every node's release)");
-    }
-    Ok(())
-}
-
-/// A release for the upgrade tests: dummy artifacts (a `cloud-x86.bzImage` and an `azinit-x86_64`),
-/// `SHA256SUMS` signed with the dev key (or, with `bad_signature`, with a key nobody trusts), published
-/// to the dev cluster's releases bucket like a real one.
-pub async fn publish_test_release(
-    cfg: &CtlConfig,
-    env: &str,
-    ctl: &Ctl,
-    version: &str,
-    bad_signature: bool,
-) -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut sums = String::new();
-    for (file, seed) in [("cloud-x86.bzImage", 11u8), ("azinit-x86_64", 23u8)] {
-        let body: Vec<u8> = (0..4096u32).map(|i| (i as u8).wrapping_mul(seed)).collect();
-        std::fs::write(dir.path().join(file), &body)?;
-        sums.push_str(&format!(
-            "{}  {file}\n",
-            azlin_proto::hex(&azlin_proto::sha256(&body))
-        ));
-    }
-    std::fs::write(dir.path().join("SHA256SUMS"), &sums)?;
+    let bytes = m.to_bytes();
     let key = if bad_signature {
         let mut seed = [0u8; 32];
         azlin_proto::random_bytes(&mut seed);
         ed25519_dalek::SigningKey::from_bytes(&seed)
     } else {
-        dev_key()?
+        super::relkey::run_key(&super::dev::state_dir())?
     };
-    std::fs::write(
-        dir.path().join("SHA256SUMS.sig"),
-        release::sign_release(&key, version, sums.as_bytes()),
-    )?;
-    std::fs::write(
-        dir.path().join("manifest.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({"version": version, "test": true}))?,
-    )?;
-    publish(
-        cfg,
-        env,
-        ctl,
-        PublishOpts {
-            tag: version.to_string(),
-            dry_run: false,
-            offline: true,
-            dir: Some(dir.path().to_path_buf()),
-            allow_unverified: bad_signature,
-        },
-    )
-    .await
-}
-
-/// `test release <tag>`: fetch `SHA256SUMS` and the signature of a published release, verify them
-/// against the compiled-in keys, compare with the local build, and run the local suites against it.
-pub async fn test_release(ctl: &Ctl, tag: &str, run_suites: bool) -> anyhow::Result<i32> {
-    let rows = ctl
-        .rows(
-            "select url, sig from releases where version = ? limit 1",
-            azlin_proto::args![tag],
-        )
-        .await?;
-    let (url, sig) = rows
-        .first()
-        .map(|r| {
-            (
-                r.get("url").cloned().unwrap_or_default(),
-                r.get("sig").cloned().unwrap_or_default(),
-            )
-        })
-        .ok_or_else(|| anyhow::anyhow!("no release {tag} in Turso"))?;
-    let base = url
-        .rsplit_once('/')
-        .map(|(b, _)| b.to_string())
-        .unwrap_or(url);
-    let http = super::testing::http_client();
-    let sums_url = format!("{base}/SHA256SUMS");
-    let remote_sums = match http.get(&sums_url).send().await {
-        Ok(r) if r.status().is_success() => r.text().await?,
-        _ => {
-            // the releases bucket needs credentials: mint them
-            let block = ctl
-                .blocks()
-                .await?
-                .into_iter()
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("no block"))?;
-            let master = ctl.token_master()?;
-            let creds = ctl.issue_creds(
-                &master,
-                block.id as u32,
-                "azlin-releases",
-                "d_release",
-                azlin_proto::creds::Perms::Ro,
-                Some("ctl".into()),
-            );
-            let c = S3Client::new(&block.endpoint, "azlin-releases", &creds);
-            let (st, _, body) = super::testing::send(
-                &http,
-                c.get_object(
-                    azinit::util::now(),
-                    &format!("{tag}/SHA256SUMS"),
-                    None,
-                    vec![],
-                ),
+    let sig = azlin_proto::image::sign_image(&key, &bytes);
+    let kid = release::key_id(&azlin_proto::b64(key.verifying_key().as_bytes()));
+    super::profiles::register(ctl, &[profile.slug.clone()], false).await?;
+    for (seq, chunk) in kernel.chunks(release::BLOB_CHUNK).enumerate() {
+        ctl.client
+            .execute(
+                "insert or replace into release_blobs(version, target, seq, bytes) values(?, ?, ?, ?)",
+                vec![
+                    version.into(),
+                    azlin_proto::image::blob_target(&line, "kernel").into(),
+                    azlin_proto::hrana::Value::Integer(seq as i64),
+                    azlin_proto::hrana::Value::Blob(chunk.to_vec()),
+                ],
             )
             .await?;
-            anyhow::ensure!(st == 200, "SHA256SUMS of {tag}: {st}");
-            String::from_utf8_lossy(&body).to_string()
-        }
-    };
-    let kid = release::verify_release(&trusted_pubkeys(), tag, remote_sums.as_bytes(), &sig)
-        .map_err(|e| anyhow::anyhow!("signature of {tag}: {e}"))?;
-    say!("{tag}: signature ok (key {kid})");
-    let local = out_dir()?.join("SHA256SUMS");
-    let mut code = 0;
-    if local.exists() {
-        let diff = release::diff_sums(
-            &release::parse_sums(&std::fs::read_to_string(&local)?),
-            &release::parse_sums(&remote_sums),
-        );
-        if diff.is_empty() {
-            say!("{tag}: bytes match the local build (reproducible)");
-        } else {
-            say!("{tag}: DIFFERENT from the local build:");
-            for d in &diff {
-                say!("  {d}");
-            }
-            code = 1;
-        }
-    } else {
-        say!("no local build to compare (`azctl build --all`)");
     }
-    if run_suites && code == 0 {
-        say!("== suites against the running environment");
-        let status = Command::new(super::dev::self_exe())
-            .args(["test", "e2e", "--processes"])
-            .status()?;
-        if !status.success() {
-            code = 1;
-        }
-        let status = Command::new(super::dev::self_exe())
-            .args(["test", "chaos", "--processes", "--quick"])
-            .status()?;
-        if !status.success() {
-            code = 1;
-        }
-    }
-    Ok(code)
+    let now = azinit::util::now();
+    let mut stmts = super::image::upload_rows(&m, &bytes, &sig, &kid, now);
+    let id = "(select id from images where image_slug = ? and version = ?)";
+    stmts.push(azlin_proto::hrana::Stmt::new(
+        format!("update images set state = 'verified', verified_at = ? where id = {id}"),
+        azlin_proto::args![now, line.clone(), version],
+    ));
+    stmts.push(azlin_proto::hrana::Stmt::new(
+        format!("update images set state = 'active', activated_at = ? where id = {id}"),
+        azlin_proto::args![now, line, version],
+    ));
+    ctl.client.execute_many(&stmts).await?;
+    Ok(())
 }
 
 /// `rollout <version> [--block b1] [--dry-run]` (§7.6): canary first (the highest slot of each block),
@@ -710,26 +270,26 @@ pub async fn status_doc(ctl: &Ctl) -> anyhow::Result<RolloutStatusDoc> {
             vec![],
         )
         .await?;
-    let releases = ctl
+    let images = ctl
         .rows(
-            "select version, target, created_at from releases order by created_at desc",
+            "select version, image_slug, activated_at from images where state = 'active' order by activated_at desc",
             vec![],
         )
         .await?;
     let mut published: Vec<ReleaseRow> = Vec::new();
-    for r in &releases {
+    for r in &images {
         let version = r.get("version").cloned().unwrap_or_default();
-        let target = r.get("target").cloned().unwrap_or_default();
+        let slug = r.get("image_slug").cloned().unwrap_or_default();
         let at = r
-            .get("created_at")
+            .get("activated_at")
             .and_then(|a| a.parse().ok())
             .unwrap_or(0);
         match published.iter_mut().find(|p| p.version == version) {
-            Some(p) => p.targets.push(target),
+            Some(p) => p.targets.push(slug),
             None => published.push(ReleaseRow {
                 version,
                 created_at: at,
-                targets: vec![target],
+                targets: vec![slug],
             }),
         }
     }
@@ -799,10 +359,13 @@ pub struct LogRow {
     pub detail: String,
 }
 
+/// A version with active images: what `rollout start` and `rollback` accept.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReleaseRow {
     pub version: String,
+    /// When its newest image went live.
     pub created_at: i64,
+    /// The image lines active at this version (`generic-x86-v1`); the name is contract 1's.
     pub targets: Vec<String>,
 }
 
@@ -881,33 +444,57 @@ pub fn rollout_order(
     out
 }
 
-async fn known_release(ctl: &Ctl, version: &str) -> anyhow::Result<bool> {
+/// The profiles an active image at `version` covers.
+async fn covered_profiles(ctl: &Ctl, version: &str) -> anyhow::Result<Vec<String>> {
     Ok(ctl
         .rows(
-            "select count(*) as n from releases where version = ?",
+            "select distinct p.slug from images i join image_profiles p on p.image_id = i.id \
+             where i.version = ? and i.state = 'active'",
             azlin_proto::args![version],
         )
         .await?
-        .first()
-        .and_then(|r| r.get("n"))
-        .and_then(|n| n.parse::<i64>().ok())
-        .unwrap_or(0)
-        > 0)
+        .iter()
+        .filter_map(|r| r.get("slug").cloned())
+        .collect())
+}
+
+/// The nodes of `targets` no active image at `version` covers (their profile, or none named):
+/// a rollout or rollback naming them is refused before any row changes.
+pub fn uncovered(targets: &[&Node], covered: &[String]) -> Vec<String> {
+    targets
+        .iter()
+        .filter(|n| n.profile.as_ref().is_none_or(|p| !covered.contains(p)))
+        .map(|n| format!("{} ({})", n.name, n.profile.clone().unwrap_or_else(|| "no profile".into())))
+        .collect()
+}
+
+/// Refuses `version` when an active image does not cover every node of `targets`.
+async fn image_gate(ctl: &Ctl, version: &str, targets: &[&Node]) -> anyhow::Result<()> {
+    let covered = covered_profiles(ctl, version).await?;
+    let missing = uncovered(targets, &covered);
+    if !missing.is_empty() {
+        return Err(out::err(
+            out::NOT_FOUND,
+            format!(
+                "no active image at {version} covers {}: `azctl image activate` first",
+                missing.join(", ")
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// `release allow-downgrade <version>`: a downgrade permission for `version`, signed with the
 /// release key and written to `out`. Nodes stage a release below their floor only with it, so it
 /// is made where releases are signed, never by Turso or by a node.
 pub fn allow_downgrade(
-    cfg: &CtlConfig,
-    env: &str,
     version: &str,
     out: &Path,
-    offline: bool,
     dev: bool,
+    pass: super::relkey::Passphrase,
 ) -> anyhow::Result<String> {
     ordered_tag(version)?;
-    let key = signing_key(cfg, env, offline, dev)?;
+    let key = super::relkey::signer(&super::dev::state_dir(), dev, pass)?;
     let permission = release::sign_downgrade(&key, version);
     let kid = release::verify_downgrade(&trusted_pubkeys(), version, &permission).map_err(|e| {
         anyhow::anyhow!("the permission does not verify against the compiled-in keys ({e})")
@@ -931,12 +518,6 @@ pub async fn rollback(
     let ctl = &ops.ctl;
     // nodes refuse a version below the highest they ran unless a release key allowed it (F17)
     let ordered = release::version_key(version).is_some();
-    if !known_release(ctl, version).await? {
-        return Err(out::err(
-            out::NOT_FOUND,
-            format!("no published release {version}"),
-        ));
-    }
     let blocks: Vec<_> = ctl
         .blocks()
         .await?
@@ -949,6 +530,7 @@ pub async fn rollback(
         .iter()
         .filter(|n| blocks.iter().any(|b| b.id == n.block_id))
         .collect();
+    image_gate(ctl, version, &targets).await?;
     let block_of = |n: &Node| {
         blocks
             .iter()
@@ -1139,12 +721,6 @@ pub async fn rollout(
             "rollouts are halted (`azctl rollout status`, `azctl rollout resume`)",
         ));
     }
-    if !known_release(ctl, version).await? {
-        return Err(out::err(
-            out::NOT_FOUND,
-            format!("no published release {version} (`azctl release publish`)"),
-        ));
-    }
     let blocks = ctl
         .blocks()
         .await?
@@ -1154,6 +730,8 @@ pub async fn rollout(
     let nodes = ctl.nodes(None).await?;
     let statuses = ctl.statuses().await?;
     let order = rollout_order(&blocks, &nodes, &statuses, version);
+    let targets: Vec<&Node> = nodes.iter().filter(|n| order.iter().any(|s| s.node_id == n.id)).collect();
+    image_gate(ctl, version, &targets).await?;
     let mut a = Action::new(
         "rollout start",
         dry_run,
@@ -1336,20 +914,50 @@ pub async fn rollout(
 mod tests {
     use super::trusted_keys_from;
 
+
     /// The local dev key signs test releases on a developer's machine. Only a dev build trusts it:
     /// a release-configured azctl that also trusted whatever key sits in its state directory
     /// would verify and publish a release signed by any process that wrote that file.
     #[test]
     fn only_a_dev_build_trusts_the_local_dev_key() {
-        let dev = Some("devkey".to_string());
-        assert_eq!(
-            trusted_keys_from(Some("k1, k2"), dev.clone(), false),
-            ["k1", "k2"]
-        );
-        assert_eq!(
-            trusted_keys_from(Some("k1"), dev.clone(), true),
-            ["k1", "devkey"]
-        );
+        let dev = vec!["devkey".to_string()];
+        assert_eq!(trusted_keys_from(Some("k1, k2"), dev.clone(), false), ["k1", "k2"]);
+        assert_eq!(trusted_keys_from(Some("k1"), dev.clone(), true), ["k1", "devkey"]);
         assert!(trusted_keys_from(None, dev, false).is_empty());
+    }
+
+    /// The release decisions are a file of the tag, which the build copies into the manifest.
+    #[test]
+    fn the_release_file_of_a_tag_parses_as_the_build_reads_it() {
+        let text = super::release_file("v1.1.0", "v1.0.0", 1);
+        let f = azlin_proto::image::ReleaseFile::parse(&text, "v1.2.0").unwrap();
+        assert_eq!((f.floor.as_str(), f.min_from.as_str(), f.approvers_min), ("v1.1.0", "v1.0.0", 1));
+    }
+
+    /// A rollout names only nodes an active image covers: a node with another profile, or none,
+    /// stops it before a row changes.
+    #[test]
+    fn every_target_node_needs_an_active_image_covering_its_profile() {
+        let node = |name: &str, profile: Option<&str>| azlin_proto::control::Node {
+            id: 1,
+            block_id: 1,
+            slot: 0,
+            name: name.into(),
+            sign_pubkey: String::new(),
+            box_pubkey: String::new(),
+            cluster_addr: String::new(),
+            public_url: String::new(),
+            desired_release: None,
+            created_at: 0,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            profile: profile.map(String::from),
+            datacenter: None,
+        };
+        let (a, b, c) = (node("n1", Some("qemu-x86-v1-virtio")), node("n2", Some("t640-x86-v4-xfs12disk")), node("n3", None));
+        let covered = vec!["qemu-x86-v1-virtio".to_string()];
+        assert!(super::uncovered(&[&a], &covered).is_empty());
+        assert_eq!(super::uncovered(&[&a, &b, &c], &covered).len(), 2);
     }
 }

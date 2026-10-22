@@ -40,6 +40,7 @@ pub mod fleet;
 pub mod health;
 pub mod hetzner_dns;
 pub mod http;
+pub mod image;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
@@ -59,6 +60,7 @@ pub mod prices_charts;
 pub mod profiles;
 pub mod providers;
 pub mod release;
+pub mod relkey;
 pub mod secrets;
 pub mod servers;
 pub mod sites;
@@ -94,12 +96,6 @@ use serde_json::json;
 use self::config::CtlConfig;
 use self::control::Ctl;
 use self::out::Action;
-
-/// The values every image `--target` takes: [`vm::Target::NAMES`], so the help lists exactly
-/// what the code accepts.
-fn image_targets() -> clap::builder::PossibleValuesParser {
-    clap::builder::PossibleValuesParser::new(vm::Target::NAMES)
-}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -199,8 +195,10 @@ pub enum Cmd {
         offline: bool,
         #[arg(long)]
         release: bool,
+        /// The image lines to build (`generic-x86-v1`, `generic-arm64-v80`; default: both). Each
+        /// carries every profile of its arch.
         #[arg(long)]
-        target: Vec<String>,
+        image: Vec<String>,
     },
     /// Revoke a drive or a member at once (nodes poll revocations).
     Revoke {
@@ -261,6 +259,12 @@ pub enum Cmd {
     Server {
         #[command(subcommand)]
         cmd: ServerCmd,
+    },
+    /// Hardware profiles (iso/kernel/profiles): capture one from a real server, register the
+    /// checked-in ones in the control database, list them with their servers.
+    Profile {
+        #[command(subcommand)]
+        cmd: ProfileCmd,
     },
     /// Repair: `repair <block>` shows a block's progress; `repair now [--disk D|--pg P]`,
     /// `pause [--for 4h]`, `resume` and `status` drive the placement-group engine of every
@@ -434,10 +438,16 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: CertCmd,
     },
-    /// Releases (§16.2): prepare (commit the local build's sums), sign, publish, keygen.
+    /// Releases (§16.2): prepare (commit a tag's release decisions), allow-downgrade, the keys.
     Release {
         #[command(subcommand)]
         cmd: ReleaseCmd,
+    },
+    /// Release images: import from CI, reproduce, sign, upload, verify, activate, push, media,
+    /// retire, gc (iso/docs/RELEASES.md).
+    Image {
+        #[command(subcommand)]
+        cmd: ImageCmd,
     },
     /// Releases to nodes: `rollout start <version>` (canary first, one node per block), halt, resume, status.
     Rollout {
@@ -891,27 +901,20 @@ pub enum CertCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum ReleaseCmd {
-    /// Commit `releases/<tag>/SHA256SUMS` of the local build and tag it.
-    Prepare { tag: String },
-    /// Sign the local build (`AZLIN_RELEASE_KEY` in CI; `--offline` from the secrets repo; `--dev`).
-    Sign {
-        /// The release the signature is for (F17: nodes take it for this version only).
+    /// Commit `releases/<tag>/release.toml` (the release decisions every manifest of the tag
+    /// carries) and tag the commit; CI and the owner's machine then build the tag.
+    Prepare {
         tag: String,
+        /// The lowest version a node that ran this release may ever run again.
         #[arg(long)]
-        offline: bool,
+        floor: String,
+        /// The lowest running version that hands over to this release directly.
         #[arg(long)]
-        dev: bool,
+        min_from: String,
+        /// The lowest approver list a node running this release accepts.
+        #[arg(long, default_value_t = 1)]
+        approvers_min: u64,
     },
-    /// Upload the signed build to the releases bucket and R2, write the Turso release record.
-    Publish {
-        tag: String,
-        #[arg(long)]
-        dry_run: bool,
-        #[arg(long)]
-        offline: bool,
-    },
-    /// Print a new Ed25519 release key pair (base64); the private half goes to `gh secret set`.
-    Keygen,
     /// Sign a downgrade permission for one older release (`azctl rollback --permission <file>`):
     /// init stages a version below a node's floor only with it.
     AllowDowngrade {
@@ -919,10 +922,146 @@ pub enum ReleaseCmd {
         /// Where the permission is written.
         #[arg(long)]
         out: std::path::PathBuf,
-        #[arg(long)]
-        offline: bool,
+        /// With the sealed dev key (phase A); else the Keychain's release key (phase B).
         #[arg(long)]
         dev: bool,
+        /// The dev key's passphrase from one line of stdin (what the GUI does).
+        #[arg(long)]
+        passphrase_stdin: bool,
+    },
+    /// The release keys: a new one with its 2-of-3 shares, one rebuilt from two shares, their state.
+    Key {
+        #[command(subcommand)]
+        cmd: ReleaseKeyCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ReleaseKeyCmd {
+    /// A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B
+    /// sealed under its own passphrase into a file, share C printed. `--dev` makes the sealed dev
+    /// key (phase A); the production key needs the Keychain (phase B). `--offline-export <file>`
+    /// makes the next key whole on the offline machine.
+    New {
+        #[arg(long)]
+        dev: bool,
+        /// Where share B goes (removable media in the safe).
+        #[arg(long, required_unless_present = "offline_export")]
+        share_b: Option<std::path::PathBuf>,
+        /// Where share C's text goes for printing (default: the terminal; required under --json).
+        #[arg(long)]
+        share_c: Option<std::path::PathBuf>,
+        #[arg(long)]
+        offline_export: Option<std::path::PathBuf>,
+        #[arg(long)]
+        passphrase_stdin: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The release key rebuilt from any two shares (a sealed share file asks for its passphrase),
+    /// checked against the public key the shares name.
+    Import {
+        #[arg(long)]
+        dev: bool,
+        #[arg(long = "share", required = true)]
+        shares: Vec<std::path::PathBuf>,
+        #[arg(long)]
+        passphrase_stdin: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The dev key, the compiled-in current and next keys, the Keychain.
+    Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ImageCmd {
+    /// The images in the control database, newest first, with their state and approvals.
+    List,
+    /// A CI artifact (`gh run download`, or a directory) into the staging directory, checked:
+    /// SHA256SUMS, the manifest, commit = tag, inputs = pins, a new ordered version, registered
+    /// profiles with equal device sets, the size cap, every chunk's hash.
+    ImportCi {
+        image_slug: String,
+        version: String,
+        /// The GitHub Actions run of iso-image.yml.
+        #[arg(long)]
+        run: Option<String>,
+        /// A directory holding the artifact instead.
+        #[arg(long)]
+        dir: Option<std::path::PathBuf>,
+    },
+    /// The local build at the tag (`azctl build --image <slug>`) against CI's artifact.
+    Reproduce { image_slug: String, version: String },
+    /// Every check again from the files, then the signature (`--dev`: the sealed dev key).
+    Sign {
+        image_slug: String,
+        version: String,
+        #[arg(long)]
+        dev: bool,
+        #[arg(long)]
+        passphrase_stdin: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The signed image's chunks into release_blobs, then its rows (state uploaded).
+    Upload {
+        image_slug: String,
+        version: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Everything read back as a node reads it (state verified).
+    Verify {
+        image_slug: String,
+        version: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// A verified image goes live; a release image only with a phone's approval.
+    Activate {
+        image_slug: String,
+        version: String,
+        /// The phone's approval (azlin-activate-v1), collected by the GUI.
+        #[arg(long)]
+        approval: Option<std::path::PathBuf>,
+        /// The version again: activation is never a slip.
+        #[arg(long, default_value = "")]
+        confirm: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The signed image straight to a node's admin port (a fix during a control-plane outage).
+    Push {
+        image_slug: String,
+        version: String,
+        #[arg(long)]
+        node: String,
+        #[arg(long)]
+        approval: Option<std::path::PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// A new server's boot media from the control database, checked against the signed manifest.
+    Media {
+        image_slug: String,
+        version: String,
+        #[arg(long)]
+        iso: bool,
+        #[arg(long)]
+        disk: bool,
+    },
+    /// The image retired: no node may be told to run it.
+    Retire {
+        image_slug: String,
+        version: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// The chunks no node can need (a plan unless --apply).
+    Gc {
+        #[arg(long)]
+        apply: bool,
     },
 }
 
@@ -1926,9 +2065,10 @@ pub enum SiteCmd {
         provider: String,
         #[arg(long)]
         location: Option<String>,
-        /// The image target for servers at this site.
-        #[arg(long, value_parser = image_targets())]
-        target: String,
+        /// The hardware profile of the servers at this site: a checked-in profile, registered
+        /// in the control database (`azctl profile register`).
+        #[arg(long, value_parser = profiles::slug_parser())]
+        profile: String,
         /// Placement preference for new buckets (0 = never).
         #[arg(long, default_value_t = 100)]
         weight: i64,
@@ -1942,8 +2082,8 @@ pub enum SiteCmd {
         name: String,
         #[arg(long)]
         weight: Option<i64>,
-        #[arg(long, value_parser = image_targets())]
-        target: Option<String>,
+        #[arg(long, value_parser = profiles::slug_parser())]
+        profile: Option<String>,
         #[arg(long)]
         provider: Option<String>,
         #[arg(long)]
@@ -2202,6 +2342,32 @@ pub enum MapKeyCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ProfileCmd {
+    /// The checked-in profiles beside their rows in the control database and the servers that
+    /// name them.
+    List,
+    /// Put checked-in profiles into the control database (all of them without a slug). A draft
+    /// stays unconfirmed; a confirmed profile is never registered again with other devices.
+    Register {
+        #[arg(value_parser = profiles::slug_parser())]
+        slug: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// A profile file from the output of iso/kernel/probes/capture.sh, for review and merge.
+    Capture {
+        /// The capture script's output.
+        file: std::path::PathBuf,
+        /// The new profile's slug (<model>-<arch>[-<cpu>]-<storage>).
+        #[arg(long)]
+        slug: String,
+        /// Where the profile file goes (default: stdout).
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum ServerCmd {
     /// Register a new server: node.toml, the IPMI login in the secrets repo, the provider details
     /// and costs sealed, the map draft, the boot instructions.
@@ -2220,6 +2386,10 @@ pub enum ServerCmd {
         provider_ref: String,
         #[arg(long, default_value = "")]
         site: String,
+        /// The server's hardware profile: a checked-in profile registered in the control
+        /// database; the node's signed row names it, and it decides which image the node runs.
+        #[arg(long, value_parser = profiles::slug_parser())]
+        profile: String,
         #[arg(long)]
         public_ip: Vec<String>,
         #[arg(long)]
@@ -2431,18 +2601,16 @@ pub enum NodeCmd {
         #[arg(long)]
         ipv6: Option<String>,
         #[arg(long)]
-        image_url: Option<String>,
-        #[arg(long)]
         data_disk: Vec<String>,
         #[arg(long)]
         ssh_key: Option<String>,
-        /// The site the server stands at (its target is the default image).
+        /// The site the server stands at (its profile is the default).
         #[arg(long)]
         site: Option<String>,
-        /// The image to write (default: the site's or the node's, cloud-x86 for --cloud; a bare-metal
-        /// server needs one named, and none exists yet).
-        #[arg(long, value_parser = image_targets())]
-        target: Option<String>,
+        /// The server's hardware profile (default: the site's or the node's): the active image of
+        /// its arch is written. A Cloud server's, or a server without a site, is named here.
+        #[arg(long, value_parser = profiles::slug_parser())]
+        profile: Option<String>,
         /// The disk the image goes to (required for a Robot server: `lsblk` in the rescue system;
         /// /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda.
         #[arg(long)]
@@ -2450,9 +2618,6 @@ pub enum NodeCmd {
         /// The boot disk holds only the image (default on Robot: the rest of it is azlin-data0).
         #[arg(long)]
         no_boot_disk_data: bool,
-        /// The SHA-256 of --image-url's file (a published release brings its own).
-        #[arg(long)]
-        image_sha256: Option<String>,
         /// Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`).
         #[arg(long)]
         plain_http: bool,
@@ -2470,17 +2635,12 @@ pub enum NodeCmd {
         location: String,
         #[arg(long)]
         site: Option<String>,
-        #[arg(long, value_parser = image_targets())]
-        target: Option<String>,
+        #[arg(long, value_parser = profiles::slug_parser())]
+        profile: Option<String>,
         #[arg(long)]
         ip: Option<String>,
         #[arg(long)]
         ipv6: Option<String>,
-        #[arg(long)]
-        image_url: Option<String>,
-        /// The SHA-256 of --image-url's file.
-        #[arg(long)]
-        image_sha256: Option<String>,
         #[arg(long)]
         data_disk: Vec<String>,
         /// The new server's boot disk (required for a Robot server, as for `node provision`).
@@ -2505,8 +2665,8 @@ pub enum NodeCmd {
         node: String,
         #[arg(long)]
         site: Option<String>,
-        #[arg(long, value_parser = image_targets())]
-        target: Option<String>,
+        #[arg(long, value_parser = profiles::slug_parser())]
+        profile: Option<String>,
         #[arg(long)]
         datacenter: Option<String>,
     },
@@ -2572,8 +2732,8 @@ pub enum NodeCmd {
         token: Option<String>,
         #[arg(long)]
         site: Option<String>,
-        #[arg(long, value_parser = image_targets())]
-        target: Option<String>,
+        #[arg(long, value_parser = profiles::slug_parser())]
+        profile: Option<String>,
     },
     List,
 }
@@ -2659,9 +2819,9 @@ pub enum DevCmd {
         /// The last node reports this release (canary routing, D53).
         #[arg(long)]
         canary_release: Option<String>,
-        /// VM mode: the kernel target.
-        #[arg(long, value_parser = image_targets())]
-        target: Option<String>,
+        /// VM mode: the VM profile (default: the one of this machine's arch).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(vm::Target::names()))]
+        profile: Option<String>,
         /// The plan: what starts on which ports (nothing starts).
         #[arg(long)]
         dry_run: bool,
@@ -2855,12 +3015,6 @@ pub enum TestCmd {
         #[arg(long)]
         only: Vec<String>,
     },
-    /// Verify a published release (signature, bytes vs the local build) and run the suites against it.
-    Release {
-        tag: String,
-        #[arg(long)]
-        no_suites: bool,
-    },
     /// The same random operations against our cluster, s3s-fs and MinIO (§16.5).
     Differential {
         #[arg(long)]
@@ -2913,9 +3067,9 @@ pub enum TestCmd {
     },
     /// Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button.
     Kernel {
-        /// A kernel target or `all` (default: every kernel present in out/).
+        /// VM profiles to boot, or `all` (default: every one whose image's kernel is in out/).
         #[arg(long)]
-        target: Vec<String>,
+        profile: Vec<String>,
         #[arg(long)]
         keep: bool,
     },
@@ -3079,6 +3233,15 @@ fn done(action: &str, summary: impl Into<String>, result: serde_json::Value) -> 
 }
 
 /// The text of an action: its plan, or `line` once it ran.
+/// Where a release key's passphrase comes from: one line of stdin, or the terminal.
+fn passphrase_of(stdin: bool) -> relkey::Passphrase {
+    if stdin {
+        relkey::Passphrase::Stdin
+    } else {
+        relkey::Passphrase::Terminal
+    }
+}
+
 fn action_text(a: &Action, line: impl FnOnce(&Action) -> String) -> String {
     if a.dry_run {
         a.text()
@@ -3183,6 +3346,35 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 out::emit(&a, |_| format!("set {key}\n"))?;
             }
         },
+        Cmd::Profile { cmd } => {
+            let e = env_of(&cfg, &env);
+            match cmd {
+                ProfileCmd::Capture { file, slug, out: path } => {
+                    let text = std::fs::read_to_string(&file)?;
+                    let profile = profiles::capture_to_profile(&text, &slug)
+                        .map_err(|m| out::err(out::USAGE, m))?;
+                    match &path {
+                        Some(p) => std::fs::write(p, &profile)?,
+                        None => {}
+                    }
+                    let shown = profile.clone();
+                    out::emit(
+                        &json!({ "slug": slug, "profile": profile, "written": path }),
+                        |_| if path.is_some() { String::new() } else { shown },
+                    )?;
+                }
+                ProfileCmd::List => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let v = profiles::list(&ctl).await?;
+                    out::emit(&json!({ "profiles": v }), |_| profiles::list_text(&v))?;
+                }
+                ProfileCmd::Register { slug, dry_run } => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let a = profiles::register(&ctl, &slug, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                }
+            }
+        }
         Cmd::Schema {
             cmd: SchemaCmd::Apply,
         } => {
@@ -3383,7 +3575,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     data_dir,
                     token,
                     site,
-                    target,
+                    profile,
                 } => {
                     let token = token
                         .map(|t| config::secret_arg(&t, "--token"))
@@ -3407,8 +3599,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             Default::default(),
                         )
                         .await?;
-                    if site.is_some() || target.is_some() {
-                        sites::node_set_site(&ctl, &name, site.as_deref(), target.as_deref())
+                    if site.is_some() || profile.is_some() {
+                        sites::node_set_site(&ctl, &name, site.as_deref(), profile.as_deref())
                             .await?;
                     }
                     let path = out_path.unwrap_or_else(|| format!("node-{name}.toml"));
@@ -3430,14 +3622,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     name,
                     ip,
                     ipv6,
-                    image_url,
                     data_disk,
                     ssh_key,
                     site,
-                    target,
+                    profile,
                     boot_disk,
                     no_boot_disk_data,
-                    image_sha256,
                     plain_http,
                     dry_run,
                 } => {
@@ -3457,14 +3647,12 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             name,
                             ip,
                             ipv6,
-                            image_url,
                             data_disks: data_disk,
                             ssh_key,
                             site,
-                            target,
+                            profile,
                             boot_disk,
                             no_boot_disk_data,
-                            image_sha256,
                             plain_http,
                             dry_run,
                             yes,
@@ -3480,11 +3668,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     cloud,
                     location,
                     site,
-                    target,
+                    profile,
                     ip,
                     ipv6,
-                    image_url,
-                    image_sha256,
                     data_disk,
                     boot_disk,
                     no_boot_disk_data,
@@ -3507,11 +3693,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             cloud,
                             location,
                             site,
-                            target,
+                            profile,
                             ip,
                             ipv6,
-                            image_url,
-                            image_sha256,
                             data_disks: data_disk,
                             boot_disk,
                             no_boot_disk_data,
@@ -3528,23 +3712,23 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 NodeCmd::SetSite {
                     node,
                     site,
-                    target,
+                    profile,
                     datacenter,
                 } => {
                     live_guard(&e, yes)?;
-                    sites::node_set_site(&ctl, &node, site.as_deref(), target.as_deref()).await?;
+                    sites::node_set_site(&ctl, &node, site.as_deref(), profile.as_deref()).await?;
                     if let Some(dc) = &datacenter {
                         sites::node_set_datacenter(&ctl, &node, dc).await?;
                     }
                     let a = done(
                         "node set-site",
                         format!(
-                            "{node}: site {} target {} datacenter {}",
+                            "{node}: site {} profile {} datacenter {}",
                             site.clone().unwrap_or_else(|| "(unchanged)".into()),
-                            target.clone().unwrap_or_else(|| "(unchanged)".into()),
+                            profile.clone().unwrap_or_else(|| "(unchanged)".into()),
                             datacenter.clone().unwrap_or_else(|| "(unchanged)".into())
                         ),
-                        json!({"node": node, "site": site, "target": target, "datacenter": datacenter}),
+                        json!({"node": node, "site": site, "profile": profile, "datacenter": datacenter}),
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
@@ -3873,7 +4057,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 disks_per_node,
                 fault_proxy,
                 canary_release,
-                target,
+                profile,
                 dry_run,
             } => {
                 let opts = dev::UpOpts {
@@ -3886,7 +4070,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     extra_node_args: vec![],
                     fault_proxy,
                     canary_release,
-                    target,
+                    target: profile,
                 };
                 let a = devenv::up(opts, dry_run).await?;
                 out::emit(&a, |a| devenv::action_text(a, |_| String::new()))?;
@@ -4110,11 +4294,6 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 })
                 .await;
                 return Ok(testing::summary(&[suite]));
-            }
-            TestCmd::Release { tag, no_suites } => {
-                let e = env_of(&cfg, &env);
-                let ctl = ctl_for(&cfg, &e)?;
-                return release::test_release(&ctl, &tag, !no_suites).await;
             }
             TestCmd::Differential {
                 processes: _,
@@ -4369,25 +4548,25 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 record_suite("test-cli", "dev", code).await;
                 return Ok(code);
             }
-            TestCmd::Kernel { target, keep } => {
-                let all = vm::Target::NAMES;
-                let wanted: Vec<String> = if target.is_empty() || target.iter().any(|t| t == "all")
+            TestCmd::Kernel { profile, keep } => {
+                let all = vm::Target::names();
+                let wanted: Vec<String> = if profile.is_empty() || profile.iter().any(|t| t == "all")
                 {
                     all.iter()
                         .map(|t| t.to_string())
                         .filter(|t| {
-                            target.iter().any(|x| x == "all")
+                            profile.iter().any(|x| x == "all")
                                 || testing::kernel::Target::parse(t)
                                     .and_then(|t| t.kernel())
                                     .is_ok()
                         })
                         .collect()
                 } else {
-                    target
+                    profile
                 };
                 anyhow::ensure!(
                     !wanted.is_empty(),
-                    "no kernel in iso/out/: `azctl build --kernels` or download the CI artifact"
+                    "no kernel in iso/out/images/: `azctl build --kernels` or download the CI artifact"
                 );
                 let mut suites = Vec::new();
                 for t in wanted {
@@ -4458,7 +4637,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             images,
             offline,
             release,
-            target,
+            image,
         } => match cmd {
             Some(BuildCmd::Fetch { only, sync }) => build::fetch(only.as_deref(), sync).await?,
             Some(BuildCmd::CheckInputs { kernel, cves, all }) => {
@@ -4479,7 +4658,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     kernels,
                     images,
                     offline,
-                    targets: target,
+                    image_slugs: image,
                     release,
                 })
                 .await?
@@ -4987,44 +5166,20 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
         Cmd::Release { cmd } => {
             let e = env_of(&cfg, &env);
             match cmd {
-                ReleaseCmd::Prepare { tag } => release::prepare(&tag, yes)?,
-                ReleaseCmd::Sign { tag, offline, dev } => {
-                    let kid = release::sign(&cfg, &e, &tag, offline, dev)?;
-                    let a = done(
-                        "release sign",
-                        format!("signed with key {kid}"),
-                        json!({ "key_id": kid }),
-                    );
-                    out::emit(&a, |a| format!("{}\n", a.summary))?;
-                }
-                ReleaseCmd::Publish {
+                ReleaseCmd::Prepare {
                     tag,
-                    dry_run,
-                    offline,
-                } => {
-                    live_guard_unless(dry_run, &e, yes)?;
-                    let ctl = ctl_for(&cfg, &e)?;
-                    release::publish(
-                        &cfg,
-                        &e,
-                        &ctl,
-                        release::PublishOpts {
-                            tag,
-                            dry_run,
-                            offline,
-                            dir: None,
-                            allow_unverified: false,
-                        },
-                    )
-                    .await?;
-                }
+                    floor,
+                    min_from,
+                    approvers_min,
+                } => release::prepare(&tag, &floor, &min_from, approvers_min, yes)?,
                 ReleaseCmd::AllowDowngrade {
                     version,
                     out: file,
-                    offline,
                     dev,
+                    passphrase_stdin,
                 } => {
-                    let kid = release::allow_downgrade(&cfg, &e, &version, &file, offline, dev)?;
+                    let _ = &e;
+                    let kid = release::allow_downgrade(&version, &file, dev, passphrase_of(passphrase_stdin))?;
                     let a = done(
                         "release allow-downgrade",
                         format!("{version}: permission signed with key {kid}, in {}", file.display()),
@@ -5032,16 +5187,143 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
-                ReleaseCmd::Keygen => {
-                    no_secret_documents("release keygen")?;
-                    let mut seed = [0u8; 32];
-                    azlin_proto::random_bytes(&mut seed);
-                    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
-                    println!(
-                        "public (AZLIN_RELEASE_PUBKEY, compiled into the image):\n  {}\nprivate (gh secret set AZLIN_RELEASE_KEY --env release; never commit it):\n  {}",
-                        azlin_proto::b64(key.verifying_key().as_bytes()),
-                        azlin_proto::b64(&key.to_bytes())
+                ReleaseCmd::Key { cmd } => {
+                    let state = dev::state_dir();
+                    match cmd {
+                        ReleaseKeyCmd::New {
+                            dev,
+                            share_b,
+                            share_c,
+                            offline_export,
+                            passphrase_stdin,
+                            dry_run,
+                        } => {
+                            let a = relkey::key_new(
+                                &state,
+                                relkey::NewOpts {
+                                    dev,
+                                    share_b: share_b.unwrap_or_default(),
+                                    share_c,
+                                    offline_export,
+                                    pass: passphrase_of(passphrase_stdin),
+                                    dry_run,
+                                },
+                            )?;
+                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        }
+                        ReleaseKeyCmd::Import {
+                            dev,
+                            shares,
+                            passphrase_stdin,
+                            dry_run,
+                        } => {
+                            let a = relkey::key_import(
+                                &state,
+                                relkey::ImportOpts {
+                                    dev,
+                                    shares,
+                                    pass: passphrase_of(passphrase_stdin),
+                                    dry_run,
+                                },
+                            )?;
+                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        }
+                        ReleaseKeyCmd::Status => {
+                            let d = relkey::status(&state);
+                            let text = serde_json::to_string_pretty(&d)? + "\n";
+                            out::emit(&d, |_| text)?;
+                        }
+                    }
+                }
+            }
+        }
+        Cmd::Image { cmd } => {
+            let e = env_of(&cfg, &env);
+            match cmd {
+                ImageCmd::Reproduce { image_slug, version } => {
+                    let d = image::reproduce(&image_slug, &version)?;
+                    let ok = d["reproduced"].as_bool().unwrap_or(false);
+                    let text = format!(
+                        "{image_slug} {version}: {}\n",
+                        if ok { "the local build reproduced CI's bytes".to_string() } else { format!("NOT reproduced: {}", d["differences"].as_str().unwrap_or("")) }
                     );
+                    out::emit(&d, |_| text)?;
+                    if !ok {
+                        return Ok(1);
+                    }
+                }
+                cmd => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    match cmd {
+                        ImageCmd::Reproduce { .. } => {}
+                        ImageCmd::List => {
+                            let v = image::list(&ctl).await?;
+                            out::emit(&json!({ "images": v }), |_| {
+                                v.iter()
+                                    .map(|i| format!("{:<20} {:<12} {:<6} {:<9} {} approval(s)\n", i.image_slug, i.version, i.arch, i.state, i.approvals))
+                                    .collect()
+                            })?;
+                        }
+                        ImageCmd::ImportCi { image_slug, version, run, dir } => {
+                            let d = image::import_ci(&ctl, run.as_deref(), dir.as_deref(), &image_slug, &version).await?;
+                            let ok = d.ok;
+                            out::emit(&d, |d| {
+                                d.checks
+                                    .iter()
+                                    .map(|c| format!("{} {:<58} {}\n", if c.ok { "ok  " } else { "FAIL" }, c.name, c.detail))
+                                    .collect()
+                            })?;
+                            if !ok {
+                                return Ok(1);
+                            }
+                        }
+                        ImageCmd::Sign { image_slug, version, dev, passphrase_stdin, dry_run } => {
+                            let a = image::sign(&ctl, &image_slug, &version, dev, passphrase_of(passphrase_stdin), dry_run).await?;
+                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        }
+                        ImageCmd::Upload { image_slug, version, dry_run } => {
+                            live_guard_unless(dry_run, &e, yes)?;
+                            let a = image::upload(&ctl, &image_slug, &version, dry_run).await?;
+                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        }
+                        ImageCmd::Verify { image_slug, version, dry_run } => {
+                            let a = image::verify(&ctl, &image_slug, &version, dry_run).await?;
+                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        }
+                        ImageCmd::Activate { image_slug, version, approval, confirm, dry_run } => {
+                            live_guard_unless(dry_run, &e, yes)?;
+                            let a = image::activate(&ctl, &image_slug, &version, approval.as_deref(), &confirm, dry_run).await?;
+                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        }
+                        ImageCmd::Push { image_slug, version, node, approval, dry_run } => {
+                            live_guard_unless(dry_run, &e, yes)?;
+                            let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                            let a = image::push(&ops, &image_slug, &version, &node, approval.as_deref(), dry_run).await?;
+                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        }
+                        ImageCmd::Media { image_slug, version, iso, disk } => {
+                            let what = match (iso, disk) {
+                                (true, false) => "iso",
+                                (false, true) => "disk",
+                                _ => return Err(out::err(out::USAGE, "one of --iso or --disk")),
+                            };
+                            let path = image::media(&ctl, &image_slug, &version, what).await?;
+                            let text = format!("{}\n", path.display());
+                            out::emit(&json!({ "image_slug": image_slug, "version": version, "media": what, "path": path }), |_| text)?;
+                        }
+                        ImageCmd::Retire { image_slug, version, dry_run } => {
+                            live_guard_unless(dry_run, &e, yes)?;
+                            let a = image::retire(&ctl, &image_slug, &version, dry_run).await?;
+                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        }
+                        ImageCmd::Gc { apply } => {
+                            if apply {
+                                live_guard(&e, yes)?;
+                            }
+                            let a = image::gc(&ctl, apply).await?;
+                            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+                        }
+                    }
                 }
             }
         }
@@ -5609,7 +5891,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     name,
                     provider,
                     location,
-                    target,
+                    profile,
                     weight,
                     notes,
                 } => {
@@ -5618,17 +5900,17 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         &name,
                         &provider,
                         location.as_deref(),
-                        &target,
+                        &profile,
                         weight,
                         notes.as_deref(),
                     )
                     .await?;
                     let text = format!(
-                        "site {} ({}, {}) image {} weight {}\n",
+                        "site {} ({}, {}) profile {} weight {}\n",
                         s.name,
                         s.provider,
                         s.location.clone().unwrap_or_else(|| "-".into()),
-                        s.target,
+                        s.profile,
                         s.weight
                     );
                     out::emit(&json!({ "site": s }), |_| text)?;
@@ -5642,11 +5924,11 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         }
                         for s in &all {
                             t.push_str(&format!(
-                                "{:<14} {:<13} {:<8} image {:<10} weight {:>4}  {}\n",
+                                "{:<14} {:<13} {:<8} profile {:<22} weight {:>4}  {}\n",
                                 s.name,
                                 s.provider,
                                 s.location.clone().unwrap_or_else(|| "-".into()),
-                                s.target,
+                                s.profile,
                                 s.weight,
                                 if s.draining { "DRAINING" } else { "placing" }
                             ));
@@ -5658,7 +5940,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 SiteCmd::Set {
                     name,
                     weight,
-                    target,
+                    profile,
                     provider,
                     location,
                     notes,
@@ -5668,13 +5950,13 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         &ops.ctl,
                         &name,
                         weight,
-                        target.as_deref(),
+                        profile.as_deref(),
                         provider.as_deref(),
                         location.as_deref(),
                         notes.as_deref(),
                     )
                     .await?;
-                    let text = format!("site {} image {} weight {}\n", s.name, s.target, s.weight);
+                    let text = format!("site {} profile {} weight {}\n", s.name, s.profile, s.weight);
                     out::emit(&json!({ "site": s }), |_| text)?;
                 }
                 SiteCmd::Prefer {
@@ -6060,6 +6342,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     provider,
                     provider_ref,
                     site,
+                    profile,
                     public_ip,
                     private_ip,
                     ipmi_addr,
@@ -6099,6 +6382,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         cluster,
                         dc,
                         metro,
+                        profile,
                         info: azlin_proto::inventory::ServerInfo {
                             provider,
                             provider_ref,
