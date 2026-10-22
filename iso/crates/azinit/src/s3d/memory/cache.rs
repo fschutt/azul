@@ -346,7 +346,7 @@ impl ObjectCache {
         let hash = *blake3::hash(&data).as_bytes();
         let len = data.len() as u64;
         let mut g = self.lock();
-        let outcome = g.admit(key, data, hash, per_mib, bucket, name);
+        let outcome = g.admit_block(key, data, hash, per_mib, bucket, name);
         g.tick();
         drop(g);
         match outcome {
@@ -764,7 +764,7 @@ impl Inner {
     /// Admits a block into `bucket`'s share. While it does not fit, room comes from the largest
     /// share; a bucket within its share always gets it, one over its share only by displacing a
     /// block worth no more than itself.
-    fn admit(
+    fn admit_block(
         &mut self,
         key: BlockKey,
         data: Bytes,
