@@ -1,128 +1,181 @@
-# Releases: build, sign, publish, roll out
+# Releases: hardware profiles, images, signing, activation, rollout
 
-A release is a set of artifacts in `out/` (`azinit-x86_64`, `azinit-aarch64`, the kernels
-`cloud-x86.bzImage`, `qemu-arm64.Image`, the ISOs and disk images, the host binaries),
-a `SHA256SUMS` over them, a signature of `SHA256SUMS`, and one `releases` row per target in Turso with
-the download URL. Nodes trust a release by its signature, never by where it came from (D27, D34).
+A release is a tag (`v1.2.0`) with its release decisions committed (`iso/releases/<tag>/release.toml`), and for
+each arch one **image**: the kernel with its initramfs, the ISO and the disk image, described by a signed
+manifest (`azlin-image-v1`) that lists every artifact's and every 1 MiB chunk's SHA-256. Images live only in the
+control database: the chunks in `release_blobs`, the manifest in `images`, its signature in `image_sigs`, the
+phone approval that put it live in `image_approvals`. Nodes trust an image by its signature, its manifest and
+their own checks, never by where it came from. The plan is
+[notes/plans/iso-images-in-turso.md](../../notes/plans/iso-images-in-turso.md).
 
-No release has been cut yet (there is no `iso/releases/` yet). azul-apps runs no CI, so the CI path below
-(`iso-release.yml`) is written but unused; the local path without GitHub (`--offline`, below) is the one to
-take today. Upgrades are proven in process mode only; the real kexec has not run.
+No release has been cut. Until the Developer ID arrives (around 2026-11-21) only the passphrase-sealed dev key
+exists, so only dev images (channel `dev`) can be signed, and only dev builds take them. A release image needs
+the production key in the Keychain (phase B, not built) and a paired phone's approval (KEYVAULT25 phase 6, not
+built): no node installs a release image without one.
 
-Decided on 2026-10-21, not built yet: the images go into Turso and nodes pull them from there only. R2 is
-no longer a mirror or a store for images; the amendment of the same day dropped it
-([DECISIONS-2026-10-21.md](../../planning/research/DECISIONS-2026-10-21.md); the plan is
-[notes/plans/iso-images-in-turso.md](../../notes/plans/iso-images-in-turso.md)). Until that is built,
-`release publish` uploads to the `azlin-releases` bucket as described below. Its R2 upload is still in the
-code and runs only when the `release.r2_*` secrets exist: leave them unset.
+## Hardware profiles
 
-## One-time setup
+A profile is one server model as found on the real machine: `iso/kernel/profiles/<slug>.toml` (arch, CPU level,
+devices with their drivers, firmware, watchdog, boot arguments) and `<slug>.config` (its kernel fragment). The
+slug is `<model>-<arch>[-<cpu>]-<storage>`, at most 40 characters, never reused. `iso/kernel/drivers.toml` maps
+every driver to its Kconfig symbols. The profiles today:
 
-| What | Where | How |
+| Slug | What | State |
 |---|---|---|
-| Release signing key | the `release` environment of the GitHub repo (`AZLIN_RELEASE_KEY`), its public half compiled into the image | `azctl release keygen` prints a pair; `gh secret set AZLIN_RELEASE_KEY --env release`; `gh variable set AZLIN_RELEASE_PUBKEY` (comma-separated for current + next key) |
-| The compiled-in control URL | `AZLIN_CONTROL_URL` at build time (a release build always has it; dev builds fall back to node.toml) | `gh variable set AZLIN_CONTROL_URL` |
-| Dev signing key | `dev/state/release-dev.key`, created on first use; the dev nodes trust it through `dev.release_pubkeys` in node.toml | nothing to do |
+| `qemu-arm64-v80-virtio` | the arm64 dev VM on the Mac | confirmed |
+| `qemu-x86-v1-virtio` | the x86 test VM on Linux | confirmed |
+| `hcloud-x86-v3-virtio` | the overflow block's Hetzner Cloud VMs | draft |
+| `t640-x86-v4-xfs12disk` | the stage-0 Dell T640 at Rack Rental | draft |
 
-## Building everything locally (D59)
+A **draft** is written from a specification, not captured. Its drivers are built into the image of its arch and
+tested, but no image covering it is uploaded or activated (`image upload`, and the control database's trigger,
+refuse it).
 
 ```sh
-azctl build fetch                 # pinned inputs into ~/.cache/azlin/build: kernel 7.2.12, Limine, Zig, sqld, vendored crates, Debian image
-azctl build --all                 # host binaries, image binaries (musl, reproducible), kernels, ISOs, disk images -> out/, SHA256SUMS, manifest.json
-azctl build --offline             # the same from the input cache only (D60)
-azctl build --kernels --images --target cloud-x86    # one target
-azctl build check-inputs          # newer kernel / Limine / Zig and known CVEs
+azctl profile list                         # the files beside their rows in the control database, their servers
+azctl profile register                     # every checked-in profile into hw_profiles (drafts stay unconfirmed)
+azctl profile capture t640.txt --slug t640-x86-v4-xfs12disk --out iso/kernel/profiles/t640-x86-v4-xfs12disk.toml
 ```
 
-On macOS the kernels and images build inside the pinned Debian container (`image/Dockerfile`); Docker,
-colima or OrbStack all work. Two builds of the same inputs produce the same `SHA256SUMS`; the CI release
-job builds twice and compares.
+### Adding a new server type
+
+1. Boot the provider's rescue system or a live Debian on the server and run `iso/kernel/probes/capture.sh`
+   (the commands of `iso/kernel/probes/README.md`); cut serials out of the output.
+2. `azctl profile capture <output> --slug <slug> --out iso/kernel/profiles/<slug>.toml`: the storage and network
+   functions with their drivers and the CPU level from the flags. Check every `role`.
+3. Write `iso/kernel/profiles/<slug>.config`: the Kconfig symbols of its drivers (as `drivers.toml` names them;
+   add a driver there first if it is new), its platform extras (EDAC, the watchdog, the console). Never
+   `mitigations=off`. Add the slug to `PROFILES` in `iso/crates/azctl/src/ctl/profiles.rs`. The unit tests check
+   that the directory and the list agree, that every driver is in `drivers.toml` and built by the merged
+   fragments, and that no option takes two values in its arch's image.
+4. Review and merge. Then run the image workflow by hand for the profile:
+   `gh workflow run iso-image.yml -f tag=<tag> -f profile=<slug>` (it builds the image line of the profile's arch).
+5. `azctl profile register <slug>`, then the first boot (the configuration check must be green) and the
+   self-upgrade drill before `server confirm`.
+
+That is all a new server type takes: a profile file, its kernel fragment, a manual CI run.
+
+## One image per arch
+
+Each arch has one image line, built for the arch's baseline CPU: `generic-x86-v1` and `generic-arm64-v80`. It
+carries the drivers of every profile of its arch (the merged fragments: `common.config`, `x86.config` or
+`arm64.config`, then each profile's). A node refuses an image whose manifest lacks a driver bound to its own
+disk or network controllers, so a wrong image never boots a machine it cannot drive.
+
+```sh
+azctl build fetch                                           # pinned inputs: kernel, Limine, Zig, intel-ucode, xfsprogs, ...
+azctl build --image-binaries --kernels --images --image generic-x86-v1
+ls iso/out/images/generic-x86-v1/                           # kernel iso disk.img.zst manifest.json SHA256SUMS
+azctl build check-inputs                                    # every pin against the newest upstream; red when behind
+```
+
+The x86 kernel builds in the microcode each profile names (`firmware`, from Intel's pinned release
+`intel-ucode` 20260925) with `CONFIG_EXTRA_FIRMWARE`: the kernel loads it early, before any initrd, which our
+slots never have. The disk image is compressed with `zstd -19 --long=27`, so slot B's copy of the kernel costs
+almost nothing.
 
 ## Cutting a release
 
 ```sh
-azctl build --all
-azctl release prepare v2          # copies out/SHA256SUMS to releases/v2/, commits, tags v2
-git push origin main v2
-gh workflow run iso-release.yml -f tag=v2
+azctl release prepare v1.2.0 --floor v1.1.0 --min-from v1.0.0 --approvers-min 1   # commits iso/releases/v1.2.0/release.toml, tags
+git push origin v1.2.0
+gh workflow run iso-image.yml -f tag=v1.2.0 -f profile="all non-draft"             # CI: unsigned images, one per line
+git checkout v1.2.0 && azctl build --image-binaries --kernels --images --image generic-x86-v1   # the owner's own build
+
+azctl image import-ci generic-x86-v1 v1.2.0 --run <run id>   # the artifact into staging, checked
+azctl image reproduce generic-x86-v1 v1.2.0                  # the local build against CI's bytes
+azctl image sign generic-x86-v1 v1.2.0                       # every check again, then Touch ID (phase B; --dev in phase A)
+azctl image upload generic-x86-v1 v1.2.0                     # the chunks, then the rows (uploaded)
+azctl image verify generic-x86-v1 v1.2.0                     # read back as a node reads it (verified)
+azctl image activate generic-x86-v1 v1.2.0 --approval <file> --confirm v1.2.0   # the phone's approval (active)
+azctl rollout start v1.2.0
 ```
 
-The workflow builds the tag twice on clean runners, compares both `SHA256SUMS` with the committed one,
-signs in the `release` environment (which can require a reviewer), uploads the artifacts and the signature
-to the GitHub release, and deploys the Workers (`wrangler deploy --env trial`). Then:
+The release decisions come from the release file, not from the build, so CI and the owner's machine write the
+same manifest: `floor` (the lowest version a node that ran this one may ever run again; a downgrade permission
+cannot go below it), `min_from` (the lowest running version that hands over to it directly) and `approvers_min`
+(the lowest approver list a node running it accepts).
 
-```sh
-azctl release publish v2          # artifacts, SHA256SUMS and .sig to the azlin-releases bucket (first block); releases rows in Turso
-azctl test release v2             # fetches the published sums and signature, verifies, compares with the local build, runs the suites
-```
+**What stops a tampered CI artifact from being signed: the owner's own build.** `image sign` signs only when the
+local build of the same tag produced the same bytes, the manifest's commit is the tag's, its inputs are the pins,
+its version is new and ordered for its line, every covered profile is registered and confirmed with the same
+device set, and every chunk's hash is recomputed. The GUI shows the difference from the active image (inputs,
+profiles, drivers, floor) before the prompt.
 
-Without GitHub (D60): `azctl build --offline && azctl release sign v2 --offline && azctl release publish v2
---offline`; the signing key comes from the secrets repo and CI re-verifies the bytes later.
+## The keys
 
-The releases bucket (`azlin-releases`) is public for reads: nodes fetch kernels and sums without
-credentials; the signature is what they check.
+- **Phase A (now): the dev key.** `azctl release key new --dev --share-b <file>`: a new key, sealed with a
+  passphrase in `dev/state/release-dev.key.sealed`, its public half in `release-dev.pub`, its 2-of-3 shares B (a
+  sealed file) and C (printed). Every signature with it asks for the passphrase on the terminal, or reads it from
+  stdin (`--passphrase-stdin`, what the GUI does); never from an environment variable or an argument. A release
+  build never trusts it (`AZLIN_RELEASE_PUBKEY` naming it fails the build), and its images carry the `dev`
+  channel, which a release build refuses. The automated suites sign their test images with a key of their own
+  run (`dev/state/release-run.key`), with no prompt.
+- **Phase B (from the Developer ID): the production pair.** The current key is a Keychain item behind Touch ID
+  (`biometryCurrentSet`); `azctl release key new` refuses until that signer exists (it is a marked seam in
+  `ctl/relkey.rs`). The next key is made on the offline machine, whole, as an encrypted export:
+  `azctl release key new --offline-export <file>`. `AZLIN_RELEASE_PUBKEY = "<current>,<next>"`.
+- **The shares.** The current key's seed is split 2 of 3 (KEYVAULT25 6.7): A on the paired phone (a re-split
+  at pairing), B a passphrase-sealed file in the safe, C a printed sheet kept elsewhere. Any two rebuild it:
+  `azctl release key import --share <B file> --share <C file>`, checked against the public key the shares name.
+- `azctl release key status`: the dev key, the compiled-in keys' ids, the Keychain.
+
+## What a node checks
+
+From its signed nodes row a node knows its profile and its `desired_release`; its arch is compiled in. It reads
+the active image covering its profile at that version from the control database (nothing else: no bucket, no
+peer, no mirror) and runs, in s3d before the fetch and in init again before `kexec_file_load`:
+
+1. a compiled-in release key's signature over the exact manifest bytes; on a release build, the `release`
+   channel (a dev image is refused here, whatever signed it);
+2. the manifest's arch is the node's;
+3. the version is ordered and not below what runs or the promoted floor without a release key's downgrade
+   permission, never below a signed manifest floor, and the running version is not below `min_from`;
+4. the CPU baseline is one the node's CPU runs (from `/proc/cpuinfo`);
+5. every driver bound now to one of its storage or network controllers is in the manifest's `drivers`;
+6. the kernel is at most 64 MiB, and every chunk and the whole kernel have their listed SHA-256 (a wrong chunk is
+   named and the read stops);
+7. for a release image (and always on a release build): a phone's `azlin-activate-v1` approval naming this exact
+   manifest, its signing key, not past its `not_after`, given with Face ID or Touch ID at the strong tier by an
+   approver of the node's current approver list. init walks the approver lists from the one it holds in the ESP,
+   each signed by two different groups (current release key, next release key, an approver of the list before),
+   never below the manifest's `approvers_min`.
+
+init keeps the promoted floor (`release-floor`), the highest signed floor (`image-floor`) and the newest accepted
+approver list (`approvers`) in the ESP, which s3d cannot write.
+
+When the control database is down, `azctl image push <slug> <version> --node <n> --approval <file>` sends the
+signed image to a node's admin port, where the same checks run behind the same upgrade gate.
 
 ## Rolling out
 
 ```sh
-azctl rollout start v2                         # canary first (highest slot), one node per block, waits per node
-azctl rollout start v2 --block b1 --soak-secs 1200
-azctl rollout status                           # desired against running release, the halt flag, recent actions
-azctl rollout halt --reason "latency up"       # freezes every rollout (nodes honour the knob)
+azctl rollout start v1.2.0                     # every target node needs an active image covering its profile at v1.2.0
+azctl rollout start v1.2.0 --block b1 --soak-secs 1200
+azctl rollout status                           # desired against running, the halt flag, recent actions, active versions
+azctl rollout halt --reason "latency up"
 azctl rollout resume
-azctl release allow-downgrade v1 --out v1.downgrade   # with the release key, where releases are signed
-azctl rollback v1 --permission v1.downgrade    # every node (of --block) back to v1 at once
+azctl release allow-downgrade v1.1.0 --out v1.1.0.downgrade --dev   # with the release key (phase A: the dev key)
+azctl rollback v1.1.0 --permission v1.1.0.downgrade
+azctl image retire generic-x86-v1 v1.0.0
+azctl image gc --apply                         # keeps what runs, each rollback target, the newest media
 ```
 
-**No downgrade without the release key (F17).** The signature names its release (`azlin-sig-v2 <key
-id> <version> <sig>` over `azlin-release-v2`, the version and `SHA256SUMS`), so a release row cannot
-pass old bytes off as a new version. Every release ever published stays validly signed, so the
-version is checked twice. s3d keeps the highest release it ran (`release-floor.json` on its first
-data disk) and refuses a lower ordered version before it fetches anything. init, which stages the
-kernel, decides again on its own: it refuses a version below what runs or below its own floor
-(`release-floor` in the ESP, which s3d cannot write, raised when a slot is promoted), and a version
-it cannot order. A floor file that exists and does not read refuses every hand-over and raises an
-error event; a missing one is the first boot.
+After the hand-over init writes the other ESP slot, kexecs, and after ten healthy minutes makes the new slot the
+cold-boot default; a panic or hang before that resets into the old slot (the rollback).
 
-A downgrade needs a permission the release key signed for that exact version
-(`azlin-downgrade-v1 <key id> <version> <sig>`). `azctl rollback --permission` hands it to every node
-(`POST /admin/allow-downgrade`, the admin token), which checks it and passes it to init with the
-kernel (`/run/azlin/next/downgrade.sig`); then it sets `desired_release`. Whoever can write Turso,
-or s3d itself, cannot make one. Release tags are ordered versions (`v1`, `v1.2`, `v1.2.3`); a
-release build refuses anything else. Test labels (`v-chaos-...`) only roll out in dev builds'
-process mode, where no init stages a kernel.
+## New servers
 
-What a node does (`azinit s3d`, M7): on its next control poll it sees `desired_release`; it waits for the
-gate (every peer ready and not draining, no missing piece in the block, its own repair done, no halt; this
-is the block store's gate: the v1 gate, which puts the server into maintenance and waits until no placement
-group drops below the rule because of it, is not built yet),
-fetches `SHA256SUMS` and the signature, verifies them for that version against the compiled-in keys, refuses a version below its floor, downloads its target's
-kernel, checks the SHA-256, drains for 60 s, writes the kernel and the version to `/run/azlin/next/` and
-touches `ready`. `init` copies the kernel into the other ESP slot, records the pending promotion, loads it
-with `kexec_file_load` and kexecs (about five seconds, no firmware boot). After ten healthy minutes init
-makes the new slot the cold-boot default in `limine.conf`; a panic or hang before that resets into the old
-slot and init logs the rollback; an s3d that fails five starts within ten minutes rolls back too (a reboot
-into the old default, or the other slot made the default again once promoted; at most once a day).
-Every release file is fetched from the control database first (`release_blobs`: `release publish`
-stores each kernel and `SHA256SUMS` there in 1 MiB rows, read in order; the versions below every
-node's release are retired), then from its URL (the node's resolver, its 7-day stale answers
-included), then, when the URL is the node's own block, from each of the block's nodes by IP with the
-URL's host as the TLS name, then from the mirror `azctl node-config release_mirror <base URL>` names
-(the same paths below it; leave it unset, R2 is no longer a mirror). Where the bytes come from is not a
-trust input: each is checked against the signed `SHA256SUMS`, at most 64 MiB, so a control-database
-writer can choose among signed releases but cannot make one, and the other sources keep a fix rolling
-out while the control plane is down. `rollout start` waits for `node_status.release` and the soak before the
-next node; a node that does not come back stops the rollout (`rollout-stopped` in `rollout_log`).
+`azctl image media generic-x86-v1 <version> --iso` writes the ISO of an active image (read from the control
+database, checked against its signed manifest) for the iDRAC's virtual media. `node provision` and `node move`
+copy the disk image of the newest active image covering the server's profile over SSH into the rescue system,
+which checks its SHA-256 before `dd` and writes the profile's boot arguments into the ESP's `limine.conf`; the
+rescue system never fetches a URL.
 
-Mixed versions in one block are expected during a rollout (§7.7 rule 1): every persistent format carries a
-version and the new release writes the old format until all nodes run it.
+## Testing without hardware
 
-## Testing the mechanism without hardware
-
-`azctl test chaos --processes --scenario rolling-upgrade` publishes a test release signed with the dev key
-and rolls it out across the three process-mode nodes under load (they re-execute themselves instead of
-kexec). `bad-release` publishes one with an untrusted signature and checks that no node moves and every
-node logs an `upgrade` error. `upgrade-panic` and `upgrade-hang` make the canary die or never answer
-and check that the rollout stops with the block still serving. `mixed-versions` keeps one node on the
-new release for a while before the rest follow. The real kexec path is exercised by `azctl test e2e --vms`
-with a published release and on the first server; neither has run yet.
+`azctl test chaos --processes --scenario rolling-upgrade` publishes a dev image signed with the run's key and
+rolls it out across the process-mode nodes (they re-execute themselves instead of kexec). `bad-release`
+publishes one signed with a key nobody trusts and checks that no node moves. `azctl test e2e --only images`
+stores a 12 MiB file in the environment's sqld and reads it back two rows per query, and checks the images'
+guard rails on the real sqld. The real kexec path runs only on Linux (`azctl test kernel`, the VM drills).

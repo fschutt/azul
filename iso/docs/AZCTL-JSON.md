@@ -46,11 +46,12 @@ AzCtl app's fixtures (`apps/azctl/fixtures/map-show.json`, `map-plan.json`, `map
   outputs of `key create`, `creds` and `voucher issue`, which exist to show them once, and the
   local environment's test drives (`dev keys`, `dev drive create`), whose S3 secret and drive token
   appear only with `--show-secrets` (otherwise they read `"********"`). Commands that print a secret
-  for a person (`secrets get`, `release keygen`, `jwt`) refuse `--json` (kind `refused`). azctl
+  for a person (`secrets get`, `jwt`) refuse `--json` (kind `refused`); a release key's share is never in a
+  document (`release key new` writes share C to `--share-c` under `--json`). azctl
   reads secrets from the keychain and the secrets repo as it always does.
 - **Every command answers with a document under `--json`.** A command without a document of its
   own prints `{"exit": <code>}` in the envelope (`test ...`, `build ...`,
-  `bucket move`, `site drain`, `release prepare | publish`, `secrets init | edit | push`); one whose
+  `bucket move`, `site drain`, `release prepare`, `secrets init | edit | push`); one whose
   text has no structure prints `{"text": "..."}` (`site status`); the small mutating commands
   (`config set`, `bucket create | set | delete`, `key revoke`, `node add`, `node-config`, ...) answer
   with an action document with `done` true.
@@ -612,10 +613,11 @@ promoted:<v>; `last_error`: init's newest warning; `dropped`: lines lost before 
 {"contract":1,"command":"rollout status","env":"dev","at":1759900000,"halted":false,
  "blocks":[{"name":"b1","nodes":[{"name":"n1","running":"v0.1.0","desired":null,"pending":false}]}],
  "recent":[{"at":1759800000,"action":"rollout","detail":"b1 n3: v0.1.0 -> v0.2.0"}],
- "releases":[{"version":"v0.2.0","created_at":1759700000,"targets":["cloud-x86.img"]}]}
+ "releases":[{"version":"v0.2.0","created_at":1759700000,"targets":["generic-x86-v1"]}]}
 ```
 
-`releases`: the published versions, newest first (what `rollout start` and `rollback` accept).
+`releases`: the versions with active images, newest first (what `rollout start` and `rollback` accept);
+`targets` are the image lines active at that version, `created_at` when the newest of them went live.
 
 ### `secrets status`
 
@@ -985,7 +987,8 @@ computer, `cert schedule`; null without a HOME)}`.
 ### `site list` / `site create` / `site set` / `site prefer`
 
 `{"sites": [<site>]}` (or `{"site": <site>}`), a site being `{"name","provider","location","target",
-"weight","draining","notes","created_at"}`.
+"weight","draining","notes","created_at"}`; `target` is the site's hardware profile (a slug of `profile
+list`; the name is contract 1's). A node's `target` (`node list`) is its profile too.
 
 ### `watch [--dry-run] [--interval N]`
 
@@ -1274,6 +1277,90 @@ envelope's body). `prices competitors show`: `{"newest":{a table} or null,"versi
 
 ---
 
+### Release images, hardware profiles and release keys
+
+The image pipeline of [RELEASES.md](RELEASES.md): the GUI runs each step, shows its document, and never holds
+a key, writes Turso itself or offers a way around a failed check. A check that fails is a finding (exit 1)
+or a `refused` error, never a prompt. Passphrases (phase A's dev key) go to stdin with `--passphrase-stdin`;
+the Touch ID prompt of phase B is the OS's own.
+
+`image list`:
+
+```json
+{"contract":1,"command":"image list","env":"trial","at":1792000000,
+ "images":[{"image_slug":"generic-x86-v1","version":"v1.2.0","arch":"x86","state":"active","kernel_size":12582912,
+            "uploaded_by":"5c1e0a77","uploaded_at":1792000000,"verified_at":1792000100,"activated_at":1792000200,
+            "retired_at":null,"approvals":1}]}
+```
+
+`state`: `uploaded` | `verified` | `active` | `retired`; `uploaded_by` is the signing key's id.
+
+`image import-ci <image_slug> <version> --run <id> | --dir <path>` (a finding exits 1):
+
+```json
+{"contract":1,"command":"image import-ci","env":"trial","at":1792000000,
+ "image_slug":"generic-x86-v1","version":"v1.2.0","staging":"/Users/x/.cache/azlin/images/generic-x86-v1/v1.2.0",
+ "channel":"release","commit":"3f2a...","ok":false,
+ "checks":[{"name":"SHA256SUMS matches the files","ok":true,"detail":"5 files"},
+           {"name":"the inputs are the pins of this azctl","ok":false,"detail":"kernel: 7.2.12 bb18... pinned, 7.2.13 ... built"}]}
+```
+
+The checks, in order: `SHA256SUMS matches the files`, `the manifest reads` (only when it does not),
+`the manifest names this image`, `every artifact's size and chunk hashes`, `the inputs are the pins of this
+azctl`, `the kernel is under its cap`, `no draft profile is covered`, `the manifest's commit is its tag's`,
+`the version is new and ordered for its line`, `every covered profile is registered with the same devices`.
+
+`image reproduce <image_slug> <version>` (exit 1 when not reproduced):
+
+```json
+{"contract":1,"command":"image reproduce","env":"trial","at":1792000000,"image_slug":"generic-x86-v1","version":"v1.2.0",
+ "reproduced":true,"differences":null,
+ "files":[{"file":"kernel","local":"ab12...","ci":"ab12..."},{"file":"manifest.json","local":"77be...","ci":"77be..."}]}
+```
+
+`image media <image_slug> <version> --iso | --disk`: `{"image_slug","version","media":"iso"|"disk","path"}`: a
+local file, read from the control database and checked against the signed manifest.
+
+`profile list`:
+
+```json
+{"contract":1,"command":"profile list","env":"trial","at":1792000000,
+ "profiles":[{"slug":"t640-x86-v4-xfs12disk","arch":"x86","cpu_level":"v4","draft":true,
+              "drivers":["ahci","mpt3sas","tg3"],"firmware":["intel-ucode/06-55-04"],"devices_sha256":"9c01...",
+              "registered":true,"confirmed_at":null,"retired_at":null,"differs":false,"servers":["n1"]}]}
+```
+
+`differs`: the row in the control database names another device set than the checked-in file.
+
+`profile capture <file> --slug <slug> [--out <file>]`: `{"slug","profile":"<the profile file>","written":path or null}`.
+
+`release key status`:
+
+```json
+{"contract":1,"command":"release key status","env":"dev","at":1792000000,
+ "dev_key":{"key_id":"5c1e0a77","sealed":true,"unsealed_file":false},
+ "compiled":{"current":"a1b2c3d4","next":"e5f6a7b8"},
+ "keychain":{"built":false,"note":"the production release key lives in the macOS Keychain ..."}}
+```
+
+The image, profile and key actions (plan with `--dry-run`, run with `--yes` where the table of the next
+section says so; `details` and `result`):
+
+| command | details | result |
+|---|---|---|
+| `image sign <image_slug> <version> [--dev] [--passphrase-stdin]` | `{"image_slug","version","channel","manifest_sha256","checks":[<as import-ci>, "the local build reproduced CI's bytes", "the signing key fits the channel"],"diff":[string]}`; a failed check is a warning in the plan and `refused` in the run | `{"key_id","sig":path}` |
+| `image upload <image_slug> <version>` | `{"image_slug","version","key_id","chunks":n,"profiles":[{"slug","devices_sha256"}]}`; refused when unsigned, uploaded already, or covering a draft | `{"state":"uploaded","chunks":n}` |
+| `image verify <image_slug> <version>` | `{"image_slug","version","key_id"}` | `{"state":"verified","bytes_read":n}` |
+| `image activate <image_slug> <version> --approval <file> --confirm <version>` | `{"image_slug","version","channel","state","servers":[names]}` (`servers`: the nodes whose profile it covers); a release image without `--approval` is refused, `--confirm` other than the version is `needs_confirmation` | `{"state":"active","servers":[..]}` |
+| `image push <image_slug> <version> --node <n> [--approval <file>]` | `{"image_slug","version","node"}` | `{"node","answer":{"staged":version}}` |
+| `image retire <image_slug> <version>` | `{}` (refused while a node is told to run it) | `{"state":"retired"}` |
+| `image gc [--apply]` | `{"delete":[{"target","version"}]}` (without `--apply`: the plan, `dry_run` true) | `{"rows_deleted":n}` |
+| `profile register [<slug>...]` | `{"profiles":[slugs]}` (steps: insert or update, draft or confirmed); a confirmed profile registered again with other devices is refused | `{"registered":[slugs]}` |
+| `release key new --dev --share-b <file> [--share-c <file>] [--passphrase-stdin]` | `{"dev","share_b","share_c","offline_export"}`; under `--json` share C needs `--share-c`; without `--dev` (the production key) `not_configured` until the Keychain signer exists | `{"key_id","public","share_b","share_c"}` (the public half only; never a share's content) |
+| `release key new --offline-export <file>` | as above | `{"key_id","public","export"}` |
+| `release key import --dev --share <file> --share <file> [--passphrase-stdin]` | `{"dev","shares":[paths]}` | `{"key_id","public"}` |
+| `release allow-downgrade <version> --out <file> [--dev] [--passphrase-stdin]` | done at once | `{"version","key_id","file"}` |
+
 ## Action commands (plan with `--dry-run`, run with `--yes`)
 
 Each answers with the action document; `details` and `result` per command:
@@ -1281,11 +1368,11 @@ Each answers with the action document; `details` and `result` per command:
 | command | details | result |
 |---|---|---|
 | `block order --type <server type> --count 3 [--locations fsn1] [--uplink-10g]` | `{"server_type","count","locations":[..],"uplink_10g","products":[{"id","name","price_monthly_net","price_setup_net","locations":[..]}],"chosen":{"id","name","location","price_monthly_net"} or null,"total_monthly_net":string or null}` | `{"transactions":[{"id","status"}]}` |
-| `node provision <server> --block b --slot s [--cloud cx32 --location fsn1] [--ip ..] [--site ..] [--target ..]` | `{"block","slot","name","hostname","server":{"provider":"hetzner-robot"/"hetzner-cloud","id"/"name","type","location","ip"},"site","target","image_url","data_disks":[..],"slot_taken_by":string or null,"refuses":[string]}` (`refuses`: what makes the run refuse, empty when it can go) | `{"node_id","node_toml":path,"healthy":bool}` |
-| `node move <node> <new-server> --boot-disk .. [--cloud cx32] [--ip ..] [--keep-data] [--cancel-old]` | `{"node","block","slot","new_server","cloud","location","target","site","boot_disk":{"device","data_partition"},"keep_data","node_toml":path or null,"cancel_old"}`; no node.toml on this computer: a warning, the run refuses; a stop before the nodes row changes undrains the node again | `{"node","ip","healthy":true,"old_server_cancelled":bool}` |
+| `node provision <server> --block b --slot s [--cloud cx32 --location fsn1] [--ip ..] [--site ..] [--profile ..]` | `{"block","slot","name","hostname","server":{"provider":"hetzner-robot"/"hetzner-cloud","id"/"name","type","location","ip"},"site","profile","target","image":{"image_slug","version","sha256"} or null,"image_url":null,"image_sha256","data_disks":[..],"slot_taken_by":string or null,"refuses":[string]}` (`refuses`: what makes the run refuse, empty when it can go; `target` is the profile again and `image_url` is always null, both kept for contract 1: the disk image of the newest active image covering the profile goes over SSH, never as a URL) | `{"node_id","node_toml":path,"healthy":bool}` |
+| `node move <node> <new-server> --boot-disk .. [--cloud cx32] [--ip ..] [--profile ..] [--keep-data] [--cancel-old]` | `{"node","block","slot","new_server","cloud","location","profile","target","site","boot_disk":{"device","data_partition"},"keep_data","node_toml":path or null,"cancel_old"}`; no node.toml on this computer: a warning, the run refuses; a stop before the nodes row changes undrains the node again | `{"node","ip","healthy":true,"old_server_cancelled":bool}` |
 | `node replace <old> <new-server> --boot-disk .. [--cancel-old]` | `{"old","block","slot","new_server","cancel_old","provision":{the provision plan's details, the old slot counted free}}`; the first step removes the old node (one transaction); a refusing provision plan refuses before anything changes | `{"removed","node","provision":{the provision result},"old_server_cancelled":bool}` |
 | `overflow up --endpoint .. --bucket .. [--access-key ..] [--name b-overflow] [--layout 2+1] [--server-type cx32] [--location fsn1]` | `{"name","layout","endpoint","bucket","access_key","secret_source","block_endpoint","servers":{"count","type","location","provider"}}` | `{"block_id","nodes":[name]}` |
-| `rollout start <version> [--block b] [--no-wait]` | `{"version","blocks":[..],"order":[{"block","node","from","to"}]}` | `{"set":[{"block","node"}],"complete":bool}`; every row the nodes act on is signed first, and each upgraded node not anchored to the keychain's generation is anchored (a failure is a warning; AZLINSEC17) |
+| `rollout start <version> [--block b] [--no-wait]` | `{"version","blocks":[..],"order":[{"block","node","from","to"}]}` (refused, `not_found`, unless an active image at the version covers every node of the order) | `{"set":[{"block","node"}],"complete":bool}`; every row the nodes act on is signed first, and each upgraded node not anchored to the keychain's generation is anchored (a failure is a warning; AZLINSEC17) |
 | `rollout halt [--reason ..]` | `{"reason"}` | `{"halted":true}` |
 | `rollout resume` | `{}` | `{"halted":false}` |
 | `rollback <version> [--block b]` | `{"version","nodes":[{"block","node","from"}]}` | `{"set":[{"block","node"}]}` |

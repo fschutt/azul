@@ -183,10 +183,14 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
    azctl --env trial schema apply
    azctl --env trial map key init  # the operator's map key (keychain); its public half anchors every node
    ```
-2. **A release** with the server's image: `azctl build --all`, then `azctl release prepare v1`, `release
-   sign v1`, `release publish v1` ([RELEASES.md](RELEASES.md)).
+2. **A release** with the server's image ([RELEASES.md](RELEASES.md)): the server's hardware profile registered
+   (`azctl profile register t640-x86-v4-xfs12disk`; a draft until the capture of step 5 confirms it), `azctl
+   release prepare v1 --floor v1 --min-from v1`, CI's unsigned image (`gh workflow run iso-image.yml -f tag=v1`),
+   then `azctl image import-ci`, `image reproduce`, `image sign`, `image upload`, `image verify` and `image
+   activate` with the phone's approval. Until the Developer ID and the paired phone exist only dev images
+   can be made, and a release build takes none of them.
 3. **Register the server:**
-   `azctl server add --name s1 --dc ams1 --provider rackrental --public-ip <ip> --ipmi-addr <idrac> --ipmi-user
+   `azctl server add --name s1 --dc ams1 --profile t640-x86-v4-xfs12disk --provider rackrental --public-ip <ip> --ipmi-addr <idrac> --ipmi-user
    <user> --ipmi-password - --link-gbit 10 --rent 514.00 --boot virtual-media --dry-run`, then without
    `--dry-run`. It writes `node.toml` (with the map key's anchor) and `boot.txt` into
    `<config>/trial/servers/s1/`, keeps the IPMI login in the secrets repo, seals the provider details and the
@@ -196,8 +200,10 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
 5. **Boot it** as `boot.txt` says: node.toml onto a small FAT volume labelled `AZLINESP`, the ISO and that
    volume as the iDRAC's virtual media, boot once from the virtual CD. Within minutes `azctl server status
    s1` shows the hardware report and the configuration check (HBA mode, CMR disks, the SSD, 10 Gbit/s,
-   RAM, clock, firewall). `boot.txt` names `azctl release status` for the ISO, which does not exist: the
-   release is the one published in step 2.
+   RAM, clock, firewall). The ISO comes from `azctl image media generic-x86-v1 v1 --iso`, which `boot.txt`
+   names: read from the control database and checked against its signed manifest. Before the first data:
+   run `iso/kernel/probes/capture.sh` on the server, correct the draft profile from it (`azctl profile
+   capture`), merge, and register it confirmed.
 6. **Disks:** `azctl server confirm s1` takes the admitted disks into the draft and starts their burn-in
    (3-4 days of writes, reads and self-tests; only an empty disk may start one). `azctl disk life s1`
    shows the progress. A disk without a file system: `azctl disk burnin s1 <serial> --format --confirm
