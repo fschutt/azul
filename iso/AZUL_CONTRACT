@@ -1,0 +1,5 @@
+# The revision of azul's examples/azlin-contract (the sibling checkout ../../azul) these services
+# are built for: its CONTRACT_VERSION and the digest of its golden fixtures
+# (azlin_contract::fixtures_digest). The test azlin-proto contract_rev_matches compares them.
+contract = 3
+fixtures = fnv1a64:a532e8e59fb85759
