@@ -377,7 +377,7 @@ impl MetaDb {
                 meta,
                 if_match,
                 if_none_match_any,
-                quota_bytes,
+                quota,
             } => {
                 // a placed chunk enters meta.db only through a checked commit; a plain put may
                 // name one only when it is there already (a copy shares its source's chunks)
@@ -397,7 +397,8 @@ impl MetaDb {
                     meta,
                     if_match.as_deref(),
                     *if_none_match_any,
-                    *quota_bytes,
+                    *quota,
+                    Skip::Nothing,
                     meta.created_at,
                 )?
             }
@@ -440,6 +441,7 @@ impl MetaDb {
                 bucket,
                 upload_id,
                 part,
+                quota,
             } => {
                 for c in part.chunks.iter().filter(|c| c.is_placed()) {
                     if !chunk_exists(tx, &c.id)? {
@@ -449,7 +451,7 @@ impl MetaDb {
                         )));
                     }
                 }
-                part_put(tx, index, bucket, upload_id, part)?
+                part_put(tx, index, bucket, upload_id, part, *quota)?
             }
             RaftRequest::MultipartComplete {
                 bucket,
@@ -459,7 +461,7 @@ impl MetaDb {
                 at,
                 if_match,
                 if_none_match_any,
-                quota_bytes,
+                quota,
             } => {
                 let up = load_upload(tx, bucket, upload_id)?;
                 let Some(up) = up else {
@@ -517,7 +519,9 @@ impl MetaDb {
                     &meta,
                     if_match.as_deref(),
                     *if_none_match_any,
-                    *quota_bytes,
+                    *quota,
+                    // the upload's parts become the object: they are not held twice
+                    Skip::Upload(upload_id),
                     *at,
                 )?;
                 if matches!(resp, RaftResponse::Written { .. }) {
@@ -698,14 +702,13 @@ impl MetaDb {
                 chunk_limit,
                 ttl_secs,
                 at,
-                quota_bytes,
+                quota,
             } => {
-                if *quota_bytes > 0 {
-                    let (used, _) = usage_tx(tx, bucket)?;
-                    let held = reserved_tx(tx, bucket, *at)?;
-                    if used.saturating_add(held).saturating_add(*reserved) > *quota_bytes {
-                        return Ok(RaftResponse::QuotaExceeded);
-                    }
+                // what the bucket holds, and what the other open sessions hold for their writes
+                let held = held_tx(tx, bucket, Skip::Nothing)?
+                    .saturating_add(reserved_tx(tx, bucket, *at)?);
+                if quota.refuses(held, *reserved, 0) {
+                    return Ok(RaftResponse::QuotaExceeded);
                 }
                 let expires = at.saturating_add((*ttl_secs).max(0));
                 let n = tx.execute(
@@ -753,7 +756,7 @@ impl MetaDb {
                 meta,
                 if_match,
                 if_none_match_any,
-                quota_bytes,
+                quota,
                 proof,
             } => {
                 let at = meta.created_at;
@@ -769,7 +772,8 @@ impl MetaDb {
                     meta,
                     if_match.as_deref(),
                     *if_none_match_any,
-                    *quota_bytes,
+                    *quota,
+                    Skip::Nothing,
                     at,
                 )?;
                 close_session(tx, &s, &resp, &proof.missing, &proof.shards, at)?;
@@ -779,13 +783,14 @@ impl MetaDb {
                 bucket,
                 upload_id,
                 part,
+                quota,
                 proof,
             } => {
                 let s = match open_for_commit(tx, proof, bucket, &part.chunks, part.at)? {
                     Ok(s) => s,
                     Err(answer) => return Ok(answer),
                 };
-                let resp = part_put(tx, index, bucket, upload_id, part)?;
+                let resp = part_put(tx, index, bucket, upload_id, part, *quota)?;
                 close_session(tx, &s, &resp, &proof.missing, &proof.shards, part.at)?;
                 resp
             }
@@ -1356,6 +1361,12 @@ impl MetaDb {
             .unwrap_or((0, 0)))
     }
 
+    /// What `bucket` holds against its quota: its stored bytes and the parts of its unfinished
+    /// uploads (the S3 front's early answer; the state machine checks again when it applies).
+    pub fn held(&self, bucket: &str) -> Result<u64> {
+        held_tx(&self.conn, bucket, Skip::Nothing)
+    }
+
     /// The stored bytes of every bucket with data, at most `max` of them: the leader's hourly
     /// report groups them by quota (`quota_usage`); a block holds far fewer buckets than that.
     pub fn usage_all(&self, max: usize) -> Result<Vec<(String, u64)>> {
@@ -1777,13 +1788,15 @@ fn expire_sessions(tx: &Transaction<'_>, at: i64) -> Result<()> {
     Ok(())
 }
 
-/// Stores one part of a multipart upload (a part sent again replaces the earlier one).
+/// Stores one part of a multipart upload (a part sent again replaces the earlier one). The part
+/// counts against the quota from now on, until its upload completes, is aborted or expires.
 fn part_put(
     tx: &Transaction<'_>,
     index: u64,
     bucket: &str,
     upload_id: &str,
     part: &PartMeta,
+    quota: QuotaCheck,
 ) -> Result<RaftResponse> {
     let exists: Option<i64> = tx
         .query_row(
@@ -1794,6 +1807,10 @@ fn part_put(
         .optional()?;
     if exists.is_none() {
         return Ok(RaftResponse::NoSuchUpload);
+    }
+    let held = held_tx(tx, bucket, Skip::Part(upload_id, part.number))?;
+    if quota.refuses(held, part.size, 0) {
+        return Ok(RaftResponse::QuotaExceeded);
     }
     let old: Option<Vec<u8>> = tx
         .query_row(
@@ -2017,7 +2034,8 @@ fn put(
     meta: &ObjectMeta,
     if_match: Option<&str>,
     if_none_match_any: bool,
-    quota: u64,
+    quota: QuotaCheck,
+    skip: Skip<'_>,
     at: i64,
 ) -> Result<RaftResponse> {
     let cur = current(tx, bucket, key)?;
@@ -2030,12 +2048,9 @@ fn put(
             _ => return Ok(RaftResponse::PreconditionFailed),
         }
     }
-    if quota > 0 {
-        let (used, _) = usage_tx(tx, bucket)?;
-        let replaced = cur.as_ref().map(|c| c.size).unwrap_or(0);
-        if used.saturating_sub(replaced) + meta.size > quota {
-            return Ok(RaftResponse::QuotaExceeded);
-        }
+    let replaced = cur.as_ref().map(|c| c.size).unwrap_or(0);
+    if quota.refuses(held_tx(tx, bucket, skip)?, meta.size, replaced) {
+        return Ok(RaftResponse::QuotaExceeded);
     }
     if let Some(c) = &cur {
         tombstone(tx, bucket, key, c.version, at)?;
@@ -2054,16 +2069,47 @@ fn put(
     })
 }
 
-fn usage_tx(tx: &Transaction<'_>, bucket: &str) -> Result<(u64, u64)> {
-    let r: Option<(i64, i64)> = tx
+/// Parts a write leaves out of what its bucket holds.
+#[derive(Debug, Clone, Copy)]
+enum Skip<'a> {
+    Nothing,
+    /// The upload whose parts a completion turns into the object.
+    Upload(&'a str),
+    /// The part a part sent again replaces.
+    Part(&'a str, u32),
+}
+
+/// What `bucket` holds against its quota: its objects' stored bytes and the parts of its
+/// unfinished uploads (less `skip`). Open sessions are counted apart, by their opening.
+fn held_tx(conn: &Connection, bucket: &str, skip: Skip<'_>) -> Result<u64> {
+    let stored: i64 = conn
         .query_row(
-            "select bytes, objects from bucket_usage where bucket=?1",
+            "select bytes from bucket_usage where bucket=?1",
             params![bucket],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
-        .optional()?;
-    Ok(r.map(|(b, o)| (b.max(0) as u64, o.max(0) as u64))
-        .unwrap_or((0, 0)))
+        .optional()?
+        .unwrap_or(0);
+    let parts: i64 = match skip {
+        Skip::Nothing => conn.query_row(
+            "select coalesce(sum(size), 0) from parts where bucket=?1",
+            params![bucket],
+            |r| r.get(0),
+        )?,
+        Skip::Upload(upload) => conn.query_row(
+            "select coalesce(sum(size), 0) from parts where bucket=?1 and upload_id<>?2",
+            params![bucket, upload],
+            |r| r.get(0),
+        )?,
+        Skip::Part(upload, number) => conn.query_row(
+            "select coalesce(sum(size), 0) from parts where bucket=?1 and not (upload_id=?2 and part=?3)",
+            params![bucket, upload, number],
+            |r| r.get(0),
+        )?,
+    };
+    Ok(u64::try_from(stored)
+        .unwrap_or(0)
+        .saturating_add(u64::try_from(parts).unwrap_or(0)))
 }
 
 fn load_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str) -> Result<Option<UploadMeta>> {
@@ -2181,6 +2227,9 @@ mod quota_tests;
 mod tests {
     use super::*;
 
+    /// A quota no test write comes near.
+    const ROOMY: QuotaCheck = QuotaCheck::Enforce(StoredBytes(u64::MAX));
+
     /// meta.db lies on the first data disk of a server without an SSD: like a disk's index it
     /// keeps its WAL index in the process's memory, not in a `-shm` file mapped from that disk,
     /// and a second connection reads what the first wrote.
@@ -2244,7 +2293,7 @@ mod tests {
                 meta: meta("e", seed),
                 if_match: None,
                 if_none_match_any: false,
-                quota_bytes: 0,
+                quota: ROOMY,
             };
             apply(db, index, put);
             index += 1;
@@ -2300,7 +2349,7 @@ mod tests {
                 meta: meta("e", seed),
                 if_match: None,
                 if_none_match_any: false,
-                quota_bytes: 0,
+                quota: ROOMY,
             };
             apply(&mut db, seed as u64, put);
         }
@@ -2327,7 +2376,7 @@ mod tests {
             meta: m,
             if_match: None,
             if_none_match_any: false,
-            quota_bytes: 0,
+            quota: ROOMY,
         };
         apply(&mut lost_db, 1, put);
         assert_eq!(lost_db.missing_count(None).unwrap(), 2);
@@ -2361,7 +2410,7 @@ mod tests {
             meta: meta("e", seed),
             if_match: None,
             if_none_match_any: false,
-            quota_bytes: 0,
+            quota: ROOMY,
         };
         let del = |key: &str| RaftRequest::Delete {
             bucket: "b".into(),
@@ -2407,7 +2456,7 @@ mod tests {
                 meta: meta("e", seed),
                 if_match: None,
                 if_none_match_any: false,
-                quota_bytes: 0,
+                quota: ROOMY,
             };
             apply(&mut db, seed as u64, put);
         }
@@ -2436,7 +2485,7 @@ mod tests {
             meta: meta(etag, seed),
             if_match: if_match.map(String::from),
             if_none_match_any: none,
-            quota_bytes: 0,
+            quota: ROOMY,
         };
         assert!(matches!(
             apply(&mut db, 1, put("e1", 1, None, true)),
@@ -2523,7 +2572,7 @@ mod tests {
                 meta: m,
                 if_match: None,
                 if_none_match_any: false,
-                quota_bytes: 0,
+                quota: ROOMY,
             }
         };
         apply(&mut db, 1, put("a", "v1", 1, 10));
@@ -2590,6 +2639,7 @@ mod tests {
                 bucket: b.clone(),
                 upload_id: "u".into(),
                 part: part(1, 1, MIN_PART_SIZE),
+                quota: ROOMY,
             },
         );
         apply(
@@ -2599,6 +2649,7 @@ mod tests {
                 bucket: b.clone(),
                 upload_id: "u".into(),
                 part: part(2, 2, 10),
+                quota: ROOMY,
             },
         );
         let complete = |parts: Vec<(u32, String)>| RaftRequest::MultipartComplete {
@@ -2609,7 +2660,7 @@ mod tests {
             at: 5,
             if_match: None,
             if_none_match_any: false,
-            quota_bytes: 0,
+            quota: ROOMY,
         };
         assert_eq!(
             apply(
@@ -2644,7 +2695,7 @@ mod tests {
             meta: src.clone(),
             if_match: None,
             if_none_match_any: false,
-            quota_bytes: 0,
+            quota: ROOMY,
         };
         apply(&mut db, 6, copy);
         apply(
@@ -2679,7 +2730,7 @@ mod tests {
             meta: meta("e", 9),
             if_match: None,
             if_none_match_any: false,
-            quota_bytes: 50,
+            quota: QuotaCheck::Enforce(StoredBytes(50)),
         };
         assert_eq!(apply(&mut db, 9, big), RaftResponse::QuotaExceeded);
     }
@@ -2698,7 +2749,7 @@ mod tests {
                     meta: meta("e", i as u8 + 1),
                     if_match: None,
                     if_none_match_any: false,
-                    quota_bytes: 0,
+                    quota: ROOMY,
                 },
             );
         }

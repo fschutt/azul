@@ -15,6 +15,48 @@ use serde::{Deserialize, Serialize};
 use crate::placement::liveness::{Liveness, Subject};
 use crate::receipt::Receipt;
 
+pub use azlin_contract::StoredBytes;
+
+/// What a write is checked against when it applies. The leader sets it from its control state
+/// before the entry is logged, so every node applies the same check. There is no "0 means no
+/// quota": a write goes unchecked only when it says why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QuotaCheck {
+    /// The bucket's quota. The write is refused when it would take the bucket's stored bytes and
+    /// the parts of its unfinished uploads past it.
+    Enforce(StoredBytes),
+    /// No check, for a write the operator ordered.
+    Exempt(ExemptReason),
+}
+
+/// Why a write goes past the quota check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExemptReason {
+    /// A restore from the off-site copy: it brings back what the drive held, whatever its quota
+    /// is now.
+    OffsiteRestore,
+}
+
+impl QuotaCheck {
+    /// The check for a bucket whose control row has `quota_bytes`; a bucket this node does not
+    /// know, or a quota below zero, has room for nothing.
+    pub fn of_quota(quota_bytes: Option<i64>) -> QuotaCheck {
+        let bytes = quota_bytes.and_then(|q| u64::try_from(q).ok()).unwrap_or(0);
+        QuotaCheck::Enforce(StoredBytes(bytes))
+    }
+
+    /// Whether a write is refused: the bucket holds `held` bytes, the write adds `adding` and
+    /// frees `freeing` (the version or the part it replaces).
+    pub fn refuses(self, held: u64, adding: u64, freeing: u64) -> bool {
+        match self {
+            QuotaCheck::Enforce(StoredBytes(quota)) => {
+                held.saturating_add(adding).saturating_sub(freeing) > quota
+            }
+            QuotaCheck::Exempt(_) => false,
+        }
+    }
+}
+
 /// Where one piece lives: `(disk label, volume, offset, length, BLAKE3)` (§4.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Locator {
@@ -152,8 +194,8 @@ pub enum RaftRequest {
         meta: ObjectMeta,
         if_match: Option<String>,
         if_none_match_any: bool,
-        /// Hard ceiling on stored bytes (0 = unlimited), filled in by the leader from its control state.
-        quota_bytes: u64,
+        /// The leader stamps the bucket's quota from its control state.
+        quota: QuotaCheck,
     },
     Delete {
         bucket: String,
@@ -173,6 +215,8 @@ pub enum RaftRequest {
         bucket: String,
         upload_id: String,
         part: PartMeta,
+        /// A part's bytes count against the quota until its upload ends.
+        quota: QuotaCheck,
     },
     MultipartComplete {
         bucket: String,
@@ -182,7 +226,7 @@ pub enum RaftRequest {
         at: i64,
         if_match: Option<String>,
         if_none_match_any: bool,
-        quota_bytes: u64,
+        quota: QuotaCheck,
     },
     MultipartAbort {
         bucket: String,
@@ -236,8 +280,8 @@ pub enum RaftRequest {
         /// How long it stays open after `at`.
         ttl_secs: i64,
         at: i64,
-        /// Hard ceiling on stored bytes (0 = unlimited), filled in by the leader.
-        quota_bytes: u64,
+        /// The leader stamps the bucket's quota; the open sessions' bytes count against it.
+        quota: QuotaCheck,
     },
     /// Ends a session without a commit (the body broke off, too few shards were saved): its chunk
     /// ids become orphans for the garbage collection.
@@ -252,7 +296,7 @@ pub enum RaftRequest {
         meta: ObjectMeta,
         if_match: Option<String>,
         if_none_match_any: bool,
-        quota_bytes: u64,
+        quota: QuotaCheck,
         proof: Proof,
     },
     /// One part of a multipart upload written in placed storage.
@@ -260,6 +304,7 @@ pub enum RaftRequest {
         bucket: String,
         upload_id: String,
         part: PartMeta,
+        quota: QuotaCheck,
         proof: Proof,
     },
     /// What a server knows about liveness: a server reports its own disks (from its engine's
@@ -382,6 +427,19 @@ impl RaftRequest {
                 | RaftRequest::Commit { .. }
                 | RaftRequest::PartCommit { .. }
         )
+    }
+
+    /// The bucket and the quota check of a write that adds bytes, for the leader's stamp.
+    pub fn quota_mut(&mut self) -> Option<(&str, &mut QuotaCheck)> {
+        match self {
+            RaftRequest::Put { bucket, quota, .. }
+            | RaftRequest::PartPut { bucket, quota, .. }
+            | RaftRequest::MultipartComplete { bucket, quota, .. }
+            | RaftRequest::SessionOpen { bucket, quota, .. }
+            | RaftRequest::Commit { bucket, quota, .. }
+            | RaftRequest::PartCommit { bucket, quota, .. } => Some((bucket.as_str(), quota)),
+            _ => None,
+        }
     }
 
     /// The proof of a placed write, for the leader's check.

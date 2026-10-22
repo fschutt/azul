@@ -34,7 +34,8 @@ use azlin_proto::node_toml::MetaToml;
 use azlin_proto::placement::liveness::{self, Liveness, OutSet, Subject};
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState};
 use azlin_proto::raft::{
-    ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, RaftRequest, RaftResponse, SESSION_SECS,
+    ChunkRef, LiveFact, ObjectMeta, PartMeta, Proof, QuotaCheck, RaftRequest, RaftResponse,
+    SESSION_SECS,
 };
 use azlin_proto::receipt::Receipt;
 use bytes::Bytes;
@@ -380,6 +381,8 @@ pub struct BodyWritten {
     pub session: Option<[u8; 16]>,
     /// The shards' receipts of a placed write.
     pub receipts: Vec<Receipt>,
+    /// The quota check the write was opened with; its commit carries the same.
+    pub quota: QuotaCheck,
 }
 
 impl BodyWritten {
@@ -410,7 +413,7 @@ impl BodyWritten {
                 meta,
                 if_match,
                 if_none_match_any,
-                quota_bytes: 0,
+                quota: self.quota,
                 proof,
             },
             None => RaftRequest::Put {
@@ -419,7 +422,7 @@ impl BodyWritten {
                 meta,
                 if_match,
                 if_none_match_any,
-                quota_bytes: 0,
+                quota: self.quota,
             },
         }
     }
@@ -431,12 +434,14 @@ impl BodyWritten {
                 bucket,
                 upload_id,
                 part,
+                quota: self.quota,
                 proof,
             },
             None => RaftRequest::PartPut {
                 bucket,
                 upload_id,
                 part,
+                quota: self.quota,
             },
         }
     }
@@ -470,12 +475,13 @@ async fn abort_session(node: &Node, session: [u8; 16]) {
 }
 
 /// Writes a request body: placed when this server runs placed storage, else through the block
-/// path. A placed write opens its session first (holding `declared` bytes against the quota),
+/// path. A placed write opens its session first (holding `declared` bytes against `quota`),
 /// and aborts it when the body or too many shards fail.
 pub async fn write_body<S>(
     node: &Node,
     bucket: &str,
     declared: u64,
+    quota: QuotaCheck,
     body: S,
     max_size: u64,
 ) -> Result<BodyWritten, NodeError>
@@ -491,6 +497,7 @@ where
             size,
             session: None,
             receipts: Vec::new(),
+            quota,
         });
     };
     let view = node
@@ -511,7 +518,7 @@ where
         chunk_limit: limit,
         ttl_secs: SESSION_SECS,
         at: 0,
-        quota_bytes: 0,
+        quota,
     };
     match node.propose(open).await? {
         RaftResponse::Ok => {}
@@ -540,6 +547,7 @@ where
             size: w.size,
             session: Some(session),
             receipts: w.receipts,
+            quota,
         }),
         Err(e) => {
             abort_session(node, session).await;
