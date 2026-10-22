@@ -54,3 +54,16 @@ fn the_proto_codes_are_the_contracts() {
     assert_eq!(code.as_str(), "quota_exceeded");
     assert_eq!(crate::errors::AzlinError::parse("map_stale"), Some(crate::AzlinError::MapStale));
 }
+
+#[test]
+fn the_payment_crates_are_azuls_public_ones() {
+    // The methods registry and the payment sandbox are public azul crates: the services build
+    // them from the sibling checkout, so no private copy can drift from what other apps use.
+    let iso = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest = std::fs::read_to_string(iso.join("Cargo.toml")).expect("iso/Cargo.toml");
+    for name in ["azul-pay-methods", "azul-pay-sandbox"] {
+        assert!(!iso.join("crates").join(name).exists(), "iso/crates/{name} is a private copy of azul's crate");
+        let dep = format!("{name} = {{ path = \"../../azul/examples/{name}\" }}");
+        assert!(manifest.contains(&dep), "iso/Cargo.toml does not take {name} from azul: want `{dep}`");
+    }
+}
