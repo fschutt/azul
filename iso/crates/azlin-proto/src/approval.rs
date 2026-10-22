@@ -415,6 +415,28 @@ pub fn sign_activation(key: &p256::ecdsa::SigningKey, unsigned: &str) -> String 
     format!("{unsigned}sig={}\n", crate::b64(sig.to_der().as_bytes()))
 }
 
+/// An approval key from 32 bytes (the stand-in phone of the tests and the GUI's fixtures; a real
+/// phone's key never leaves its Secure Enclave).
+pub fn approval_key_from_seed(seed: [u8; 32]) -> Result<p256::ecdsa::SigningKey, String> {
+    p256::ecdsa::SigningKey::from_slice(&seed).map_err(|e| e.to_string())
+}
+
+/// The approvals of a file that holds several, one after the other: each starts with the format
+/// line and ends with its `sig=` line.
+pub fn split_approvals(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if line.trim_end() == ACTIVATE_FORMAT || out.is_empty() {
+            out.push(String::new());
+        }
+        if let Some(cur) = out.last_mut() {
+            cur.push_str(line);
+        }
+    }
+    out.retain(|a| !a.trim().is_empty());
+    out
+}
+
 /// The SEC1 public key of an approval key, in base64 (an approver line's key).
 pub fn approver_public_key(key: &p256::ecdsa::SigningKey) -> String {
     crate::b64(key.verifying_key().to_encoded_point(false).as_bytes())
@@ -580,6 +602,17 @@ mod tests {
         // a node never goes below the list it holds
         let held = ApproverSet::parse(&list(5, Some(&ApproverSet::parse(&g.doc).unwrap()), &[("phone-1", &p)])).unwrap();
         assert_eq!(walk_chain(Some(&held), &[g], &keys, 1).unwrap().seq, 5);
+    }
+
+    #[test]
+    fn several_approvals_in_one_file_come_apart_whole() {
+        let m = manifest();
+        let bytes = m.to_bytes();
+        let a = approval(&m, &bytes, "5c1e0000", "phone-1", &phone(7));
+        let b = approval(&m, &bytes, "5c1e0000", "phone-2", &phone(9));
+        assert_eq!(split_approvals(&format!("{a}{b}")), [a.clone(), b]);
+        assert_eq!(split_approvals(&a), [a]);
+        assert!(split_approvals("").is_empty());
     }
 
     #[test]

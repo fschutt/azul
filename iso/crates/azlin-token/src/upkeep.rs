@@ -501,7 +501,7 @@ mod tests {
             ipv4: None,
             ipv6: None,
             site: None,
-            target: None,
+            profile: None,
             datacenter: None,
         };
         let sig = by.map(|m| m.sign_row(&azlin_proto::rowsig::node_msg(&n, 2)));

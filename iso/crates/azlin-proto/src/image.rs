@@ -376,6 +376,78 @@ pub fn check_kernel(m: &ImageManifest, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// The `release_blobs` target of an image's artifact: `<image_slug>/<artifact>`.
+pub fn blob_target(image_slug: &str, artifact: &str) -> String {
+    format!("{image_slug}/{artifact}")
+}
+
+/// The bytes of `artifact` of image `image_slug` at `version` from the control database: two rows
+/// per query, each chunk held to its listed hash as it arrives, so a wrong chunk is named and the
+/// read stops; never more than the listed size, at most [`KERNEL_CAP`] for a kernel.
+pub async fn read_artifact<H: crate::hrana::HttpPost>(
+    c: &crate::hrana::Client<H>,
+    image_slug: &str,
+    version: &str,
+    artifact: &Artifact,
+) -> Result<Vec<u8>, String> {
+    use crate::release::BLOB_ROWS_PER_READ;
+    if artifact.name == "kernel" && artifact.size > KERNEL_CAP {
+        return Err(format!("a kernel of {} bytes (at most {KERNEL_CAP})", artifact.size));
+    }
+    let target = blob_target(image_slug, &artifact.name);
+    let mut out: Vec<u8> = Vec::new();
+    let mut next: i64 = 0;
+    loop {
+        let rows = c
+            .query(
+                &format!(
+                    "select seq, bytes from release_blobs where version = ? and target = ? and \
+                     seq >= ? order by seq limit {BLOB_ROWS_PER_READ}"
+                ),
+                crate::args![version, target.clone(), next],
+            )
+            .await
+            .map_err(|e| format!("release_blobs: {e}"))?;
+        for r in rows.iter() {
+            if r.i64("seq") != next {
+                return Err(format!("{target} {version}: chunk {next} is missing"));
+            }
+            let bytes = r.blob("bytes");
+            check_chunk(artifact, next as usize, &bytes).map_err(|e| format!("{version}: {e}"))?;
+            out.extend_from_slice(&bytes);
+            next += 1;
+        }
+        if rows.len() < BLOB_ROWS_PER_READ {
+            break;
+        }
+    }
+    if out.len() as u64 != artifact.size || out.is_empty() {
+        return Err(format!(
+            "{target} {version}: {} bytes stored, the manifest lists {}",
+            out.len(),
+            artifact.size
+        ));
+    }
+    Ok(out)
+}
+
+/// The image a node installs from the active images of its profile and arch: the one at its
+/// desired version. None is an error naming both; nothing falls back to another version or
+/// source.
+pub fn pick_image<'a, T>(
+    active: &'a [T],
+    version_of: impl Fn(&T) -> &str,
+    desired: &str,
+    profile: &str,
+) -> Result<&'a T, String> {
+    active
+        .iter()
+        .find(|r| version_of(r) == desired)
+        .ok_or_else(|| {
+            format!("no active image for profile {profile} at {desired}: nothing is installed")
+        })
+}
+
 /// The floor a node keeps after it promoted image `m`: the higher of what it held and the
 /// manifest's own.
 pub fn next_signed_floor(held: Option<&str>, m: &ImageManifest) -> Option<String> {
@@ -459,11 +531,9 @@ mod tests {
         other[10] ^= 1;
         assert!(verify_image(std::slice::from_ref(&pk), &other, &sig).is_err());
         // the same key over the same bytes in another domain does not pass
-        let release = crate::release::sign_release(&k, "v1.2.0", &bytes);
-        assert!(verify_image(std::slice::from_ref(&pk), &bytes, &release).is_err());
         let downgrade = crate::release::sign_downgrade(&k, "v1.2.0");
         assert!(verify_image(std::slice::from_ref(&pk), &bytes, &downgrade).is_err());
-        assert!(crate::release::verify_release(std::slice::from_ref(&pk), "v1.2.0", &bytes, &sig).is_err());
+        assert!(crate::release::verify_downgrade(std::slice::from_ref(&pk), "v1.2.0", &sig).is_err());
         let (_, stranger) = key(4);
         assert!(verify_image(&[stranger], &bytes, &sig).is_err());
     }
@@ -570,6 +640,82 @@ mod tests {
         v.running = "v0.9.0";
         let why = check_manifest(&bytes, &sign_image(&k, &bytes), &[pk], &v).unwrap_err();
         assert!(why.contains("upgrade to v1.0.0 first"), "{why}");
+    }
+
+    #[test]
+    fn a_node_takes_the_active_image_of_its_profile_at_its_desired_version() {
+        let active = [(1, "v1.1.0"), (2, "v1.2.0")];
+        let got = pick_image(&active, |r| r.1, "v1.2.0", "qemu-x86-v1-virtio").unwrap();
+        assert_eq!(got.0, 2);
+    }
+
+    #[test]
+    fn a_node_with_no_active_image_for_its_profile_installs_nothing() {
+        let none: [(i64, &str); 0] = [];
+        let why = pick_image(&none, |r| r.1, "v1.2.0", "t640-x86-v4-xfs12disk").unwrap_err();
+        assert!(why.contains("t640-x86-v4-xfs12disk") && why.contains("v1.2.0"), "{why}");
+        let other = [(1, "v1.1.0")];
+        assert!(pick_image(&other, |r| r.1, "v1.2.0", "p").is_err(), "no other version instead");
+    }
+
+    /// The store the node reads: `release_blobs` rows, answered as sqld answers Hrana.
+    #[cfg(not(target_family = "wasm"))]
+    #[derive(Default, Clone)]
+    struct Blobs(std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<i64, Vec<u8>>>>);
+
+    #[cfg(not(target_family = "wasm"))]
+    impl crate::hrana::HttpPost for Blobs {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _bearer: Option<&'a str>,
+            body: Vec<u8>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let mut results = Vec::new();
+            for r in v["requests"].as_array().unwrap() {
+                if r["type"] != "execute" {
+                    results.push(serde_json::json!({"type": "ok", "response": {"type": "close"}}));
+                    continue;
+                }
+                let from: i64 = r["stmt"]["args"][2]["value"].as_str().unwrap().parse().unwrap();
+                let rows: Vec<serde_json::Value> = self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .range(from..)
+                    .take(crate::release::BLOB_ROWS_PER_READ)
+                    .map(|(seq, b)| serde_json::json!([
+                        {"type": "integer", "value": seq.to_string()},
+                        {"type": "blob", "base64": crate::b64(b)}
+                    ]))
+                    .collect();
+                let result = serde_json::json!({"cols": [{"name": "seq"}, {"name": "bytes"}], "rows": rows});
+                results.push(serde_json::json!({"type": "ok", "response": {"type": "execute", "result": result}}));
+            }
+            let body = serde_json::to_vec(&serde_json::json!({ "results": results })).unwrap();
+            Box::pin(async move { Ok((200, body)) })
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn the_node_reads_the_kernel_chunk_by_chunk_and_stops_at_a_wrong_one() {
+        let kernel: Vec<u8> = (0..(BLOB_CHUNK * 2 + 10)).map(|i| (i % 253) as u8).collect();
+        let a = Artifact::of("kernel", &kernel);
+        let store = Blobs::default();
+        for (i, c) in kernel.chunks(BLOB_CHUNK).enumerate() {
+            store.0.lock().unwrap().insert(i as i64, c.to_vec());
+        }
+        let c = crate::hrana::Client::new(store.clone(), "http://127.0.0.1:1", None);
+        let back = crate::hrana::ready(read_artifact(&c, "generic-x86-v1", "v1.2.0", &a)).unwrap();
+        assert_eq!(back, kernel);
+        store.0.lock().unwrap().insert(1, vec![0; BLOB_CHUNK]);
+        let why = crate::hrana::ready(read_artifact(&c, "generic-x86-v1", "v1.2.0", &a)).unwrap_err();
+        assert!(why.contains("chunk 1"), "{why}");
+        store.0.lock().unwrap().remove(&1);
+        assert!(crate::hrana::ready(read_artifact(&c, "generic-x86-v1", "v1.2.0", &a)).is_err(), "a gap");
+        assert_eq!(blob_target("generic-x86-v1", "kernel"), "generic-x86-v1/kernel");
     }
 
     #[test]

@@ -1685,7 +1685,7 @@ mod tests {
             ipv4: Some(ipv4.to_string()),
             ipv6: None,
             site: None,
-            target: None,
+            profile: None,
             datacenter: None,
         }
     }

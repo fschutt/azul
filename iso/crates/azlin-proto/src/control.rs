@@ -41,7 +41,11 @@ pub struct Site {
     pub name: String,
     pub provider: String,
     pub location: Option<String>,
-    pub target: String,
+    /// The hardware profile servers here have by default (a profile slug); empty: none, and
+    /// `server add` asks for one. Serialized as `target`, the name `azctl --json` contract 1 and
+    /// the nodes' control caches have.
+    #[serde(rename = "target", alias = "profile")]
+    pub profile: String,
     pub weight: i64,
     pub draining: bool,
     pub notes: Option<String>,
@@ -66,11 +70,14 @@ pub struct Node {
     pub ipv4: Option<String>,
     #[serde(default)]
     pub ipv6: Option<String>,
-    /// §7.14: the site (a `sites` row) and the image target of this server.
+    /// §7.14: the site (a `sites` row) this server stands at.
     #[serde(default)]
     pub site: Option<String>,
-    #[serde(default)]
-    pub target: Option<String>,
+    /// The hardware profile of this server (a slug of `hw_profiles`): which image it runs. Signed
+    /// with the row, in the place the image target had.
+    /// Serialized as `target`, the name of contract 1 and of the control caches on the nodes' disks.
+    #[serde(default, rename = "target", alias = "profile")]
+    pub profile: Option<String>,
     /// The building the server stands in (Hetzner's `dc`, e.g. `FSN1-DC14`; a Cloud server's
     /// datacenter): with the site, the failure domain of [`placement`].
     #[serde(default)]
@@ -771,7 +778,7 @@ mod tests {
             ipv4: None,
             ipv6: None,
             site: None,
-            target: None,
+            profile: None,
             datacenter: None,
         }
     }
@@ -1008,7 +1015,8 @@ pub mod rows {
             ipv4: r.opt_str("ipv4"),
             ipv6: r.opt_str("ipv6"),
             site: r.opt_str("site"),
-            target: r.opt_str("target"),
+            // `target` until `schema apply` renames the column
+            profile: r.opt_str("profile").or_else(|| r.opt_str("target")),
             datacenter: r.opt_str("datacenter").filter(|d| !d.is_empty()),
         }
     }
@@ -1020,8 +1028,11 @@ pub mod rows {
                 .opt_str("provider")
                 .unwrap_or_else(|| "hetzner-robot".into()),
             location: r.opt_str("location"),
-            // none recorded: no image (a server there needs --target)
-            target: r.opt_str("target").unwrap_or_default(),
+            // none recorded: a server there needs --profile
+            profile: r
+                .opt_str("profile")
+                .or_else(|| r.opt_str("target"))
+                .unwrap_or_default(),
             weight: r.opt_i64("weight").unwrap_or(100),
             draining: r.bool("draining"),
             notes: r.opt_str("notes"),

@@ -109,7 +109,7 @@ pub fn node_msg(n: &Node, version: i64) -> Vec<u8> {
         .opt_text(n.ipv6.as_deref())
         .opt_text(n.desired_release.as_deref())
         .opt_text(n.site.as_deref())
-        .opt_text(n.target.as_deref())
+        .opt_text(n.profile.as_deref())
         .int(n.created_at)
         .int(version);
     // the datacenter only when set: a row without one signs as before the field, so nodes from
@@ -707,7 +707,7 @@ pub async fn update_node<H: HttpPost>(
     now: i64,
     change: impl Fn(&mut Node),
 ) -> Result<bool, HranaError> {
-    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, target = ?, datacenter = ?, version = ?, sig = ? where id = ? and version = ?";
+    let sql = "update nodes set block_id = ?, slot = ?, name = ?, sign_pubkey = ?, box_pubkey = ?, cluster_addr = ?, public_url = ?, ipv4 = ?, ipv6 = ?, desired_release = ?, site = ?, profile = ?, datacenter = ?, version = ?, sig = ? where id = ? and version = ?";
     for _ in 0..CAS_TRIES {
         let rows = db
             .query("select * from nodes where id = ?", args![id])
@@ -731,7 +731,7 @@ pub async fn update_node<H: HttpPost>(
             n.ipv6.clone(),
             n.desired_release.clone(),
             n.site.clone(),
-            n.target.clone(),
+            n.profile.clone(),
             n.datacenter.clone(),
             next,
             sig,
@@ -1472,7 +1472,7 @@ mod tests {
             ipv4: None,
             ipv6: None,
             site: None,
-            target: None,
+            profile: None,
             datacenter: None,
         }
     }
@@ -1776,7 +1776,7 @@ mod tests {
             .opt_text(n.ipv6.as_deref())
             .opt_text(n.desired_release.as_deref())
             .opt_text(n.site.as_deref())
-            .opt_text(n.target.as_deref())
+            .opt_text(n.profile.as_deref())
             .int(n.created_at)
             .int(3)
             .bytes();
