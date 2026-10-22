@@ -351,7 +351,14 @@ draft. Boot it as `boot.txt` says, `azctl server confirm`, `azctl map apply`, `a
 `azctl offsite restore --node <name> --wait`: every live object of the copy goes through the new
 server's normal write path, in the old block, so the buckets answer at the same endpoint again.
 Objects written within the copier's lag are lost. With more than one server the peers rebuild the
-slot instead of the restore. Proven on the process stack, and by the restore drill (step 12 of "The
+slot instead of the restore.
+
+Known limit, until the copy keeps one directory per metadata group: the replacement's object
+versions restart (they are its own Raft log's indexes) while the copy's cursor holds the lost
+server's, so the copier may skip new writes until the new log passes the old cursor. After the
+restore, write one test object and check that `azctl offsite status --node <name>` counts it as
+copied within minutes; if it does not, the server has no working off-site copy: stop and fix that
+before taking writes. Proven on the process stack, and by the restore drill (step 12 of "The
 first server") on real servers.
 
 ## Growing past one server
