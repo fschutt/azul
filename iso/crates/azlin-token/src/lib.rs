@@ -1184,6 +1184,10 @@ mod recovery_tests;
 mod claim_tests;
 
 #[cfg(test)]
+#[path = "tests/grant_tests.rs"]
+mod grant_tests;
+
+#[cfg(test)]
 #[path = "tests/hello_tests.rs"]
 mod hello_tests;
 
