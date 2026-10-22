@@ -271,8 +271,9 @@ What the app must know besides the format:
   the token that asked: within 10 minutes that token with the same key gets the lockdown's grant
   again (later: `401 credentials_revoked`). A recovery-key lockdown asked again is signed anew
   over a fresh nonce. A repeat whose grant was used meanwhile (its token presented or
-  refreshed: the first answer did arrive) is `409 already_answered`. Without the header a
-  request is answered as before (no repeat), until the version minimum makes it required.
+  refreshed: the first answer did arrive) is `409 already_answered`. An app's grant without
+  the header (one with `x-azlin-client`) is `400 idempotency_required`, and nothing is written;
+  only an operator's tool, which sends no hello, may leave it out.
 - **A paid drive's devices do not run out idle.** A family unused for 90 days opens nothing, but
   not while its drive is paid or within the 14 days of read-only grace after `period_until`. The
   refresh answers `family_expires_at: {"at", "kind": "family_idle"}`: refresh before it.
@@ -360,3 +361,25 @@ What the app must know besides the format:
 - **The expiry**: an unpaid drive keeps writing 14 days after `period_until`, is read-only for 90
   days after that, and is then closed: its data is deleted 30 days later. AzDrive reminds 30, 7
   and 1 days before each of these, unless a month is kept for the drive.
+- **Every request says which app and contract it is: `x-azlin-client: azdrive/0.3.0; contract=3`**
+  (azlin-contract `ClientHello`; the kit stamps it on every token-server, node and iroh call). The
+  token server and every node hold it against the contract's `ClientMinimum` (`MIN_CONTRACT`, the
+  first release's contract, and `MIN_VERSIONS` per app, none yet) before anything is read: a
+  hello that does not read, an older contract or an app below its version is answered `426
+  client_too_old` - the token server with `{"error", "message", "min_contract", "min_version"?}`,
+  a node with `x-azlin-error: client_too_old`, `x-azlin-min-contract` and `x-azlin-min-version`.
+  Show "update the app" (the kit's `Code::UpdateApp`, also for a bare 426) and stop syncing; the
+  files on the drive are untouched. A request without a hello is no app (a webhook, a payment
+  page, rclone with a long-lived key, a browser on a presigned link) and is answered as before.
+  The minimum is raised only after a release whose apps all speak the newer contract; until then
+  a contract change is additive (a new field optional for one release). A code the app does not
+  know stays "Something went wrong" with its error ID: it is no proof that a newer app exists.
+- **The pick-up and the first refresh are not spread out in time** (decision 7). After the claim
+  the app refreshes and redeems its first month at once: the buyer wants the drive now. The token
+  server stores nothing that links them (day-granular rows, the first credentials' 6-hour
+  window), but whoever sees requests with their address and second sees a poll of the checkout
+  and a refresh of the new drive from one address a few seconds apart. So the token Worker keeps
+  no request logs: Workers Logs (`[observability]`) and Logpush are off in its wrangler.toml, and
+  its own log lines never name an address. Cloudflare still handles the connection itself, as
+  any host in front of a server does. A native token server (`azctl token`) writes no access log
+  either; a reverse proxy in front of one must be set up the same way.

@@ -3,6 +3,13 @@ name = "azlin-token"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-09-01"
 workers_dev = false
+# No request logs: a checkout's poll and the new drive's first refresh come from one address
+# seconds apart, and a log of both would link the payer to the drive (D37). Both settings hold
+# for every environment below.
+logpush = false
+
+[observability]
+enabled = false
 
 [build]
 # worker-build pinned to the `worker` crate of Cargo.lock (0.8.7): an unpinned install builds with
