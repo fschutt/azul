@@ -277,7 +277,8 @@ pub(crate) fn plan_family(master: &MasterKey, drive: &str, member: &str, now: i6
     };
     let stmts = vec![
         rowsig::family_insert(master, &row),
-        Stmt::new("insert or ignore into drive_members(drive, member, role, added_at) values(?,?,'member',?)", args![drive, member, day]),
+        // a member removed before and added again is live again
+        Stmt::new("insert into drive_members(drive, member, role, added_at) values(?,?,'member',?) on conflict(drive, member) do update set removed_at = null", args![drive, member, day]),
     ];
     PlannedFamily {
         token,
@@ -1229,7 +1230,7 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
             }),
         ));
     }
-    let members = svc.db.query("select member, role, added_at from drive_members where drive = ? and removed_at is null", args![id]).await.map_err(db_err)?;
+    let members = members(svc, id, now).await?;
     let ro = svc.db.query("select * from buckets where name = ?", args![drive.bucket.clone()]).await.map_err(db_err)?;
     let b = ro.first();
     let read_only_reason = read_only_reason(b, &drive.status);
@@ -1246,7 +1247,7 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
             "period_until": drive.period_until.map(azlin_proto::time::rfc3339),
             "lockdown_pending_until": drive.lockdown_pending_until.map(azlin_proto::time::rfc3339),
             "you": member,
-            "members": members.iter().map(|m| json!({"member": m.str("member"), "role": m.str("role"), "added_at": azlin_proto::time::rfc3339(m.i64("added_at"))})).collect::<Vec<_>>(),
+            "members": members.iter().filter(|m| m.is_live()).map(Member::to_json).collect::<Vec<_>>(),
             "usage_bytes": J::Null,
     });
     // a banned drive's status names the ban (CONTRACT ban v1)
@@ -1283,9 +1284,12 @@ pub async fn add_member<H: HttpPost>(
     }
     let name = given.unwrap_or_else(|| azlin_proto::random_id("m_"));
     // bounded (RCONTROL17 RC18): a device is removed before one past the limit is added
-    let sql = "select count(*) as n from drive_tokens where drive = ? and revoked_at is null";
-    let devices = svc.db.query(sql, args![id]).await.map_err(db_err)?;
-    if devices.first().map(|r| r.i64("n")).unwrap_or(0) >= DEVICES_MAX {
+    let devices: usize = members(svc, id, now)
+        .await?
+        .iter()
+        .map(|m| m.live_families.len())
+        .sum();
+    if i64::try_from(devices).unwrap_or(i64::MAX) >= DEVICES_MAX {
         let why = format!("a drive takes at most {DEVICES_MAX} devices: remove one first");
         return Err(Response::error(409, "too_many_devices", why));
     }
@@ -1303,6 +1307,226 @@ pub async fn add_member<H: HttpPost>(
         .commit(svc, planned.stmts, Guard::Always, vec![], &kept, now)
         .await?;
     granted(svc, id, &once, written, planned.token, 201, body, now).await
+}
+
+/// What a drive's member is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MemberState {
+    /// A live family used within [`FAMILY_IDLE_SECS`].
+    Active,
+    /// Live families, none used within [`FAMILY_IDLE_SECS`].
+    Idle,
+    /// Removed, or every family revoked (by a lockdown, a reuse): it opens nothing.
+    Revoked { at: i64, why: String },
+}
+
+/// A drive's member (a device, or the devices a claim code picked up as `owner`): the one view
+/// of `drive_members` and `drive_tokens` that the drive's info, the device limit and a removal
+/// read, so a revoked family never counts as a device anywhere.
+#[derive(Debug, Clone)]
+pub(crate) struct Member {
+    pub id: String,
+    pub role: String,
+    pub added_at: i64,
+    /// Its families that are not revoked.
+    pub live_families: Vec<String>,
+    pub state: MemberState,
+}
+
+impl Member {
+    pub(crate) fn is_live(&self) -> bool {
+        !matches!(self.state, MemberState::Revoked { .. })
+    }
+
+    fn to_json(&self) -> J {
+        let mut out = json!({
+            "member": self.id,
+            "role": self.role,
+            "added_at": azlin_proto::time::rfc3339(self.added_at),
+            "devices": self.live_families.len(),
+        });
+        let state = match &self.state {
+            MemberState::Active => "active",
+            MemberState::Idle => "idle",
+            MemberState::Revoked { at, why } => {
+                out["revoked_at"] = json!(azlin_proto::time::rfc3339(*at));
+                out["why"] = json!(why);
+                "revoked"
+            }
+        };
+        out["state"] = json!(state);
+        out
+    }
+}
+
+/// The members of `drive` with their state at `now`, in the order they were added.
+pub(crate) async fn members<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    now: i64,
+) -> Result<Vec<Member>, Response> {
+    let sql = "select m.member, m.role, m.added_at, m.removed_at, t.family, t.last_used_at, t.revoked_at, t.revoked_reason from drive_members m left join drive_tokens t on t.drive = m.drive and t.member = m.member where m.drive = ? order by m.added_at, m.member";
+    let rows = svc.db.query(sql, args![drive]).await.map_err(db_err)?;
+    // one row per family (or one without a family): grouped by member
+    struct Seen {
+        removed_at: Option<i64>,
+        used: Option<i64>,
+        revoked: Option<(i64, String)>,
+    }
+    let mut out: Vec<(Member, Seen)> = Vec::new();
+    for r in rows.iter() {
+        let id = r.str("member");
+        let at = out.iter().position(|(m, _)| m.id == id);
+        let at = match at {
+            Some(at) => at,
+            None => {
+                let member = Member {
+                    id: id.clone(),
+                    role: r.str("role"),
+                    added_at: r.i64("added_at"),
+                    live_families: Vec::new(),
+                    state: MemberState::Active,
+                };
+                let seen = Seen {
+                    removed_at: r.opt_i64("removed_at"),
+                    used: None,
+                    revoked: None,
+                };
+                out.push((member, seen));
+                out.len() - 1
+            }
+        };
+        let (member, seen) = &mut out[at];
+        let Some(family) = r.opt_str("family") else {
+            continue;
+        };
+        match r.opt_i64("revoked_at") {
+            None => {
+                member.live_families.push(family);
+                seen.used = seen.used.max(r.opt_i64("last_used_at"));
+            }
+            Some(at) => {
+                if seen.revoked.as_ref().is_none_or(|(last, _)| at > *last) {
+                    let why = r.opt_str("revoked_reason").unwrap_or_else(|| String::from("revoked"));
+                    seen.revoked = Some((at, why));
+                }
+            }
+        }
+    }
+    Ok(out
+        .into_iter()
+        .map(|(mut member, seen)| {
+            member.state = if let Some(at) = seen.removed_at {
+                MemberState::Revoked { at, why: String::from("removed") }
+            } else if member.live_families.is_empty() {
+                let (at, why) = seen
+                    .revoked
+                    .unwrap_or((member.added_at, String::from("no device")));
+                MemberState::Revoked { at, why }
+            } else if seen.used.is_some_and(|used| now - used < FAMILY_IDLE_SECS) {
+                MemberState::Active
+            } else {
+                MemberState::Idle
+            };
+            member
+        })
+        .collect())
+}
+
+/// `DELETE /v1/drives/{id}/members/{member}`: one device out, from another of the drive's
+/// devices - its families revoked, a signed revocation that cuts off the credentials made for
+/// it, `removed_at` set and logged, in one transaction. Never the asking device's own member
+/// (a lockdown is for that) nor a name of the server's own. 200 `{"removed", "removed_at"}`; the
+/// same request again answers the same.
+pub async fn remove_member<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    target: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = load_drive(svc, id).await?;
+    let (family, member) = authenticate(svc, id, req, now).await?;
+    not_pending(&drive, &member)?;
+    let once = Once::of(req, IdempotentScope::RemoveMember, &format!("family:{family}"))?;
+    if let Some(kept) = once.kept(svc, now).await? {
+        return removed_again(svc, id, target, kept).await;
+    }
+    member_name_ok(target)?;
+    if target == member {
+        let why = "this device's own member: remove it from another device, or lock the drive down";
+        return Err(Response::error(409, "own_member", why));
+    }
+    let live = members(svc, id, now)
+        .await?
+        .into_iter()
+        .any(|m| m.id == target && m.is_live());
+    if !live {
+        return Err(Response::error(404, "no_such_member", "the drive has no such device"));
+    }
+    let master = svc.current_master().await?;
+    let which = args![id, target];
+    let stmts = vec![
+        Stmt::new(
+            "update drive_members set removed_at = ? where drive = ? and member = ? and removed_at is null",
+            args![now, id, target],
+        ),
+        rowsig::family_revoke("drive = ? and member = ?", which, now, "removed"),
+        revocation(&master, id, Some(target.to_string()), now),
+        azlin_proto::stmts::lockdown_log(id, now, "remove_member", &member, Some(target)),
+    ];
+    let body = json!({ "removed": target, "removed_at": azlin_proto::time::rfc3339(now) });
+    let kept = Kept::Answer {
+        status: 200,
+        body: body.clone(),
+    };
+    match once
+        .commit(svc, stmts, Guard::Always, vec![], &kept, now)
+        .await?
+    {
+        Committed::Written(_) => {}
+        Committed::Repeat(kept) => return removed_again(svc, id, target, kept).await,
+        Committed::GuardFailed => {
+            return Err(Response::error(503, "try_again", "try the request again"))
+        }
+    }
+    removal_follow_up(svc, id, target, now).await?;
+    Ok(Response::json(200, body))
+}
+
+/// What a removal writes after its transaction, harmless when done again: the member's
+/// families revoked at `at`, MAC'd as revoked.
+async fn removal_follow_up<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    target: &str,
+    at: i64,
+) -> Result<(), Response> {
+    let master = svc.current_master().await?;
+    let filter = "drive = ? and member = ?";
+    rowsig::mac_revoked_families(&svc.db, &master, filter, args![drive, target], at)
+        .await
+        .map_err(db_err)?;
+    Ok(())
+}
+
+/// A removal asked again: its follow-up done once more (at the member's `removed_at`), the
+/// first answer.
+async fn removed_again<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    target: &str,
+    kept: Kept,
+) -> ApiResult {
+    let Kept::Answer { status, body } = kept else {
+        return Err(Response::error(500, "internal", "a removal's answer names a family"));
+    };
+    let sql = "select removed_at from drive_members where drive = ? and member = ?";
+    let rows = svc.db.query(sql, args![drive, target]).await.map_err(db_err)?;
+    if let Some(at) = rows.first().and_then(|r| r.opt_i64("removed_at")) {
+        removal_follow_up(svc, drive, target, at).await?;
+    }
+    Ok(Response::json(status, body))
 }
 
 /// The answer of a grant whose family was planned with the first token `token`: `body` with it

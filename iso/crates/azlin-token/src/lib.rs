@@ -1068,6 +1068,9 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "drives", id, "members"]) => {
                 drives::add_member(self, id, &req, now).await
             }
+            ("DELETE", ["v1", "drives", id, "members", member]) => {
+                drives::remove_member(self, id, member, &req, now).await
+            }
             ("POST", ["v1", "drives", id, "keys"]) => drives::create_key(self, id, &req, now).await,
             ("DELETE", ["v1", "drives", id, "keys", key]) => {
                 drives::revoke_key(self, id, key, &req, now).await
@@ -1208,6 +1211,10 @@ mod scripted_faults_tests;
 #[cfg(test)]
 #[path = "tests/control_tests.rs"]
 mod control_tests;
+
+#[cfg(test)]
+#[path = "tests/member_tests.rs"]
+mod member_tests;
 
 #[cfg(test)]
 #[path = "tests/renew_tests.rs"]

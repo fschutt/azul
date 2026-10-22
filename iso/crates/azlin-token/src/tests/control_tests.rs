@@ -523,10 +523,24 @@ fn a_fourth_restore_waits_for_the_others_and_one_as_of_the_future_is_refused() {
 
 #[test]
 fn a_drive_takes_at_most_64_devices() {
-    let full = vec![vec![("n", json!(64))]];
+    // 64 members, each with a live family (the device limit reads the members' view)
+    let full: Vec<Row> = (0..64)
+        .map(|i| {
+            vec![
+                ("member", json!(format!("m_{i}"))),
+                ("role", json!("member")),
+                ("added_at", json!(T - 86_400)),
+                ("removed_at", J::Null),
+                ("family", json!(format!("f_{i}"))),
+                ("last_used_at", json!(T - 86_400)),
+                ("revoked_at", J::Null),
+                ("revoked_reason", J::Null),
+            ]
+        })
+        .collect();
     let answers = with(
         rows("owner", false),
-        "count(*) as n from drive_tokens",
+        "from drive_members m left join drive_tokens t",
         full,
     );
     let (svc, seen, _) = scripted_sent(answers);
