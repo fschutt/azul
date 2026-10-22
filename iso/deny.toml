@@ -111,11 +111,12 @@ deny = [
     { crate = "openssl", reason = "the node and the CLI use rustls with aws-lc-rs only" },
     { crate = "openssl-sys", reason = "the node and the CLI use rustls with aws-lc-rs only" },
     { crate = "native-tls", reason = "the node and the CLI use rustls with aws-lc-rs only" },
-    # `ring` is NOT banned, though an earlier draft of this file did ban it. It is in the tree
-    # through rustls, rustls-webpki, noq-proto and tokio-websockets (the iroh stack), so a ban
-    # here only makes the gate unpassable. The property that actually matters is a runtime one —
-    # exactly one provider is installed per process (`install_default`, see
-    # azinit/src/util/http.rs) — and a dependency ban cannot express it. A unit test can.
+    # `ring` is not banned yet. iroh now runs on aws-lc-rs (azinit's and azlin-client's
+    # `tls-aws-lc-rs`), and `cargo tree --workspace --all-features --target all -i ring` prints
+    # nothing: no build compiles it. It stays in Cargo.lock as rustls-webpki's optional
+    # dependency. Once `cargo deny check bans` passes with the entry below, uncomment it, so a
+    # dependency that brings a second provider back fails the gate:
+    # { crate = "ring", reason = "one TLS provider per process: aws-lc-rs" },
 ]
 
 [sources]
