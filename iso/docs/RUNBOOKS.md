@@ -179,7 +179,7 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
    azctl secrets set trial/token-server.turso_org <org slug>
    azctl secrets set trial/token-server.turso_database azlin-trial
    azctl secrets set trial/cloudflare.token ...   # and cloudflare.zone_id, cloudflare.account_id
-   azctl secrets set trial/offsite.url ...        # and offsite.user, offsite.password: where `backup export --offsite` puts the Turso backups
+   azctl secrets set trial/offsite.url ...        # and offsite.user, offsite.password: the node's off-site copy and `backup export --offsite`
    azctl --env trial schema apply
    azctl --env trial map key init  # the operator's map key (keychain); its public half anchors every node
    ```
@@ -191,8 +191,11 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
    `--dry-run`. It writes `node.toml` (with the map key's anchor) and `boot.txt` into
    `<config>/trial/servers/s1/`, keeps the IPMI login in the secrets repo, seals the provider details and the
    costs (for the books), and adds the server to the map draft.
-4. **The off-site copy:** fill `[offsite]` in that `node.toml` (`url`, `user`, `password`; the password
-   lives only there, never in Turso).
+4. **The off-site copy:** `server add` wrote `[offsite]` into that `node.toml` from
+   `trial/offsite.url`, `.user` and `.password` (and `.roots` for a target not under DigiCert's roots);
+   without them it refused. The password lives only in node.toml and the secrets repo, never in Turso.
+   Check the section is there before making the config image: `grep -A3 '^\[offsite\]'
+   <config>/trial/servers/s1/node.toml`.
 5. **Boot it** as `boot.txt` says: node.toml onto a small FAT volume labelled `AZLINESP`, the ISO and that
    volume as the iDRAC's virtual media, boot once from the virtual CD. Within minutes `azctl server status
    s1` shows the hardware report and the configuration check (HBA mode, CMR disks, the SSD, 10 Gbit/s,
@@ -214,6 +217,64 @@ Rack Rental's answers to the questions in monetization5 §0.3 item 7.
     `azctl prices apply <draft>` ([PRICES.md](PRICES.md)).
 11. **Check:** `azctl check` (green), `azctl offsite status --node n1` (lag in seconds), a test drive
     through the token server, `azctl backup export --offsite` and `azctl backup drill --from <file>`.
+12. **The restore drill, before the first real customer.** A backup nobody has restored is a hypothesis.
+    This proves both halves (Turso's export and the object copy) on a scratch server, with n1 kept
+    intact. It takes about an hour plus the scratch server's boot.
+
+    a. Test data on n1, one object deleted again (the restore must not bring it back):
+
+    ```sh
+    azctl --env trial bucket create --name drill-1 --block b1 --quota 1GB
+    azctl --env trial key create --bucket drill-1 --expires 7d     # prints the access key id and secret
+    export AWS_ACCESS_KEY_ID=<id> AWS_SECRET_ACCESS_KEY=<secret> AWS_DEFAULT_REGION=us-east-1
+    E=https://n1.<domain>
+    head -c 67108864 /dev/urandom > d1.bin; head -c 1048576 /dev/urandom > d2.bin; echo gone > d3.bin
+    for f in d1.bin d2.bin d3.bin; do aws --endpoint-url $E s3 cp $f s3://drill-1/$f; done
+    aws --endpoint-url $E s3 rm s3://drill-1/d3.bin
+    ```
+
+    b. Wait until the copy has them: `azctl offsite status --node n1` prints `lag <n> s` with n under 60
+       and `last error null`. A lag that keeps growing, or an error, stops the drill: fix the copy first.
+
+    c. Turso's half:
+
+    ```sh
+    azctl backup export --offsite
+    # turso-trial-<date>.azlb: <n> tables, <rows> rows, <bytes> bytes, copied to https://<box>/azlin/backups/turso-trial-<date>.azlb
+    azctl backup drill --from turso-trial-<date>.azlb
+    # export of trial made <date>: restores   (and every table line ends in "ok"; exit code 0)
+    ```
+
+    d. The scratch server: one copier per copy, so power n1 off first (iDRAC: Power Control, Power Off
+       System; nothing else changes on n1). Register a scratch server the way step 3 does, under another
+       name and with no `--block`, so it gets a staging block of its own: `azctl server add --name drill1
+       --dc <dc> --provider <provider> --public-ip <ip> --boot rescue` (a Hetzner Cloud VM in its rescue
+       system will do). Its node.toml gets the same `[offsite]`. The scratch server must not write into
+       n1's copy (its own copier would replace the copy's cursor and snapshots), so before booting it
+       give it a read-only login: at the Storage Box make a sub-account with "read-only" set and the
+       copy's directory as its base, and put that sub-account's user and password into the `[offsite]`
+       of `<config>/trial/servers/drill1/node.toml` (the URL becomes `https://<user>-sub<n>.your-storagebox.de/`: the sub-account sees the copy's directory as its root). Its
+       copier then reports `offsite_error` for every write it tries; that is expected during the drill.
+       Boot it as its `boot.txt` says and wait for `azctl offsite status --node drill1` to answer.
+
+    e. The object half, onto the scratch server:
+
+    ```sh
+    azctl --env trial offsite restore --node drill1 --wait --yes
+    # {"bytes":68157440,"done":2,"failed":[],"state":"done","total":2}
+    ```
+
+       Pass: `state` done, `failed` empty, `done` equal to `total`, and `total` the number of live
+       objects n1 held (2 when drill-1 is the only bucket with data: d1 and d2, never d3). `bytes` is
+       their sum, 67108864 + 1048576. Each object was checked on the way in against the MD5 the copy
+       recorded when n1 wrote it; a mismatch lands in `failed` and fails the drill. A `total` of 3
+       means the deletion of d3 was lost: the copy's newest metadata snapshot did not carry it.
+
+    f. Clean up: power drill1 off and cancel its server at the provider, delete the read-only
+       sub-account, power n1 on again (it catches
+       up from its own disks and resumes copying), delete the drill bucket (`azctl bucket delete
+       drill-1`) and the local d*.bin files. Write the date and the two outputs of c and e into the
+       operator log.
 
 ## A disk dies, or shows trouble
 
@@ -264,7 +325,8 @@ azctl offsite repair --node n1 --bucket <b> --key <k>   # an object whose chunks
 
 Register and boot a new server as in "The first server" (steps 3-8), then `azctl offsite restore --node
 <new node> --wait`: every live object of the copy goes through the new server's normal write path.
-Objects written within the copier's lag are lost. Proven on the process stack only.
+Objects written within the copier's lag are lost. Proven on the process stack, and by the restore drill
+(step 12 of "The first server") on real servers.
 
 ## Growing past one server
 
