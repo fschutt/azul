@@ -21,7 +21,7 @@ dev = ["host", "azinit/dev", "dep:turmoil"]
 eric = ["host"]
 
 [dependencies]
-azlin-proto = { workspace = true }
+azlin-proto = { workspace = true, features = ["approvals"] }
 azinit = { workspace = true }
 azlin-token = { workspace = true, optional = true }
 # the payment methods registry: `test purchase` pays every local method the token server offers

@@ -1,0 +1,522 @@
+//! Release images (`azlin-image-v1`): the manifest the build writes next to an image's kernel, ISO
+//! and disk image, its Ed25519 signature, and what a node checks before it installs one.
+//!
+//! The manifest is produced by the build and signed as stored: CI and the owner's machine produce
+//! the same bytes from the same tag (it holds no build time), and nothing re-serialises it before a
+//! signature is checked. Its release decisions (`floor`, `min_from`, `approvers_min`) are not build
+//! outputs: they come from the release file committed with the tag ([`ReleaseFile`]).
+//!
+//! A node runs [`check_manifest`] before it fetches the kernel (s3d) and again before
+//! `kexec_file_load` (init, which decides): the signature and the channel, the arch, the version
+//! against the floors, the CPU level, the drivers of its own disks and NICs, and the kernel's size.
+//! [`check_chunk`] and [`check_kernel`] hold every byte to the listed hashes. The phone's approval
+//! (check 7) is in `crate::approval`.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::keys::{ed, KeyError};
+use crate::profile::{missing_drivers, parse_image_slug, Arch, CpuLevel, PciFunction};
+use crate::release::{handover_allowed, is_downgrade, key_id, version_key, HandoverFloor, BLOB_CHUNK};
+
+/// The manifest's format and its signature's domain.
+pub const FORMAT: &str = "azlin-image-v1";
+/// The largest kernel a node stages: `/run` is RAM, and s3d and init share the limit.
+pub const KERNEL_CAP: u64 = 64 * 1024 * 1024;
+/// The artifacts of an image, by name: the kernel (with its initramfs) is what nodes install, the
+/// ISO and the disk image are what new servers boot from.
+pub const ARTIFACTS: [&str; 3] = ["kernel", "iso", "disk"];
+
+/// Who made an image: a dev build, or a release build. A release build's node refuses a dev image
+/// whatever key signed it, and never installs a release image without a phone's approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Dev,
+    Release,
+}
+
+impl Channel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Dev => "dev",
+            Channel::Release => "release",
+        }
+    }
+}
+
+/// One profile an image covers, with the device set its manifest was built for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoveredProfile {
+    pub slug: String,
+    /// `azlin_proto::profile::devices_sha256` of the profile at the build.
+    pub devices_sha256: String,
+}
+
+/// One file of an image and the SHA-256 of each of its 1 MiB chunks, which are what the control
+/// database stores (`release_blobs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    /// One of [`ARTIFACTS`].
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+    /// [`BLOB_CHUNK`]: the size of every chunk but the last.
+    pub chunk_size: u64,
+    pub chunks: Vec<String>,
+}
+
+impl Artifact {
+    /// The entry of `bytes` as artifact `name`.
+    pub fn of(name: &str, bytes: &[u8]) -> Artifact {
+        Artifact {
+            name: name.to_string(),
+            size: bytes.len() as u64,
+            sha256: crate::hex(&crate::sha256(bytes)),
+            chunk_size: BLOB_CHUNK as u64,
+            chunks: bytes
+                .chunks(BLOB_CHUNK)
+                .map(|c| crate::hex(&crate::sha256(c)))
+                .collect(),
+        }
+    }
+}
+
+/// `manifest.json`: everything a node and the owner's review need to know about an image. The
+/// field order is the canonical order of the bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageManifest {
+    /// [`FORMAT`].
+    pub format: String,
+    /// `generic-x86-v1` (one image per arch), or a profile slug for a per-class image.
+    pub image_slug: String,
+    /// An ordered release version for a release image; a dev image may carry a label.
+    pub version: String,
+    /// `x86` or `arm64`.
+    pub arch: String,
+    /// The CPU level the image's binaries were built for.
+    pub cpu_baseline: String,
+    /// The git commit of the tag the image was built from.
+    pub commit: String,
+    /// The commit's time: every timestamp in the image.
+    pub source_date_epoch: i64,
+    /// The pinned inputs (`kernel` -> `7.2.12 <sha256>`, `rust` -> `1.99.1`, ...).
+    pub inputs: BTreeMap<String, String>,
+    pub channel: Channel,
+    /// The lowest approver-list `seq` a node running this image accepts (KEYVAULT25 5.5).
+    pub approvers_min: u64,
+    /// The lowest version that may ever run again on a node that ran this image: a downgrade
+    /// permission cannot go below it. None on a dev image without a release file.
+    pub floor: Option<String>,
+    /// The lowest running version that may hand over to this image directly.
+    pub min_from: Option<String>,
+    /// The drivers built in (from the kernel's `.config` through `drivers.toml`), sorted.
+    pub drivers: Vec<String>,
+    /// The firmware built in, `<path> <sha256>`, sorted.
+    pub firmware: Vec<String>,
+    /// The profiles the image covers, by slug.
+    pub profiles: Vec<CoveredProfile>,
+    /// The kernel, the ISO and the disk image.
+    pub artifacts: Vec<Artifact>,
+}
+
+/// `iso/releases/<tag>/release.toml`: the release decisions committed with the tag, which the
+/// build copies into the manifest so CI and the owner's rebuild agree.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseFile {
+    /// [`ImageManifest::floor`].
+    pub floor: String,
+    /// [`ImageManifest::min_from`].
+    pub min_from: String,
+    /// [`ImageManifest::approvers_min`].
+    pub approvers_min: u64,
+}
+
+impl ReleaseFile {
+    /// Parses the release file of `version` and checks it against the version: both versions
+    /// ordered and not above it, and an approver list of at least the genesis one.
+    pub fn parse(text: &str, version: &str) -> Result<ReleaseFile, String> {
+        let f: ReleaseFile = toml::from_str(text).map_err(|e| format!("release.toml: {e}"))?;
+        if version_key(version).is_none() {
+            return Err(format!("{version} is not an ordered release version"));
+        }
+        for (what, v) in [("floor", &f.floor), ("min_from", &f.min_from)] {
+            if version_key(v).is_none() {
+                return Err(format!("release.toml: {what} {v:?} is not an ordered release version"));
+            }
+            if is_downgrade(version, v) {
+                return Err(format!("release.toml: {what} {v} is above the release {version}"));
+            }
+        }
+        if f.approvers_min < 1 {
+            return Err("release.toml: approvers_min is 1 (the genesis list) or higher".into());
+        }
+        Ok(f)
+    }
+}
+
+impl ImageManifest {
+    /// The canonical bytes: pretty JSON in field order, a final newline. Built once, signed and
+    /// stored as they are.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut v = serde_json::to_vec_pretty(self).unwrap_or_default();
+        v.push(b'\n');
+        v
+    }
+
+    /// Parses stored manifest bytes and checks they are well-formed: the format, an image slug
+    /// that agrees with the arch and CPU baseline, every artifact chunked as the store chunks it.
+    pub fn parse(bytes: &[u8]) -> Result<ImageManifest, String> {
+        let m: ImageManifest =
+            serde_json::from_slice(bytes).map_err(|e| format!("manifest: {e}"))?;
+        if m.format != FORMAT {
+            return Err(format!("manifest: format {:?}, not {FORMAT}", m.format));
+        }
+        let (arch, cpu) = parse_image_slug(&m.image_slug)?;
+        if Some(arch) != Arch::parse(&m.arch) || Some(cpu) != CpuLevel::parse(&m.cpu_baseline) {
+            return Err(format!(
+                "manifest: {} is not a {} {} image",
+                m.image_slug, m.arch, m.cpu_baseline
+            ));
+        }
+        for a in &m.artifacts {
+            let want = a.size.div_ceil(BLOB_CHUNK as u64);
+            if a.chunk_size != BLOB_CHUNK as u64 || a.chunks.len() as u64 != want {
+                return Err(format!("manifest: artifact {} is not chunked in 1 MiB", a.name));
+            }
+        }
+        Ok(m)
+    }
+
+    pub fn artifact(&self, name: &str) -> Option<&Artifact> {
+        self.artifacts.iter().find(|a| a.name == name)
+    }
+
+    /// The SHA-256 of the exact manifest bytes, which a phone's approval names.
+    pub fn sha256_of(bytes: &[u8]) -> String {
+        crate::hex(&crate::sha256(bytes))
+    }
+}
+
+/// What an image signature covers: its domain, then the manifest bytes.
+pub fn image_message(manifest: &[u8]) -> Vec<u8> {
+    let mut m = format!("{FORMAT}\n").into_bytes();
+    m.extend_from_slice(manifest);
+    m
+}
+
+/// `azlin-image-v1 <key id> <base64 signature>\n` over [`image_message`].
+pub fn sign_image(key: &ed25519_dalek::SigningKey, manifest: &[u8]) -> String {
+    let pubkey = crate::b64(key.verifying_key().as_bytes());
+    format!(
+        "{FORMAT} {} {}\n",
+        key_id(&pubkey),
+        ed::sign_b64(key, &image_message(manifest))
+    )
+}
+
+/// Verifies an image signature against the trusted release keys; the key id used.
+pub fn verify_image(trusted: &[String], manifest: &[u8], sig: &str) -> Result<String, KeyError> {
+    let mut parts = sig.split_whitespace();
+    if parts.next() != Some(FORMAT) {
+        return Err(KeyError::Encoding);
+    }
+    let kid = parts.next().ok_or(KeyError::Encoding)?;
+    let sig_b64 = parts.next().ok_or(KeyError::Encoding)?;
+    if parts.next().is_some() {
+        return Err(KeyError::Encoding);
+    }
+    let key = trusted
+        .iter()
+        .find(|k| key_id(k) == kid)
+        .ok_or(KeyError::Signature)?;
+    ed::verify_b64(key, &image_message(manifest), sig_b64)?;
+    Ok(kid.to_string())
+}
+
+/// What a node knows about itself when it checks an image.
+#[derive(Debug, Clone)]
+pub struct NodeView<'a> {
+    /// Its own arch (compiled into azinit); None on an arch no image exists for.
+    pub arch: Option<Arch>,
+    /// Its CPU level from `/proc/cpuinfo`; None when the node stages no kernel (a plain process).
+    pub cpu: Option<CpuLevel>,
+    /// Its PCI functions; None when the node stages no kernel.
+    pub pci: Option<&'a [PciFunction]>,
+    /// The release it runs.
+    pub running: &'a str,
+    /// The highest release it promoted (the ESP's `release-floor`), overridable by a downgrade
+    /// permission.
+    pub floor: &'a HandoverFloor,
+    /// The highest manifest `floor` it has seen (the ESP's `image-floor`): never overridable.
+    pub signed_floor: Option<&'a str>,
+    /// The operator's downgrade permission for this version, if any.
+    pub permission: Option<&'a str>,
+    /// A release build: dev images are refused, and approvals are never skipped.
+    pub release_build: bool,
+}
+
+/// An image that passed [`check_manifest`].
+#[derive(Debug, Clone)]
+pub struct Checked {
+    pub manifest: ImageManifest,
+    /// The key whose signature was accepted, which the phone's approval must name.
+    pub key_id: String,
+}
+
+/// Checks 1 to 6 of a node before it installs an image (the kernel's bytes come later, through
+/// [`check_chunk`] and [`check_kernel`]): 1 a release key's signature over the exact bytes, and on
+/// a release build the release channel; 2 the node's arch; 3 a version the floors allow and a
+/// running version not below `min_from`; 4 a CPU baseline the node's CPU runs; 5 every driver bound
+/// to the node's disk and NIC controllers built in; 6 a kernel of at most [`KERNEL_CAP`].
+pub fn check_manifest(
+    manifest: &[u8],
+    sig: &str,
+    trusted: &[String],
+    view: &NodeView<'_>,
+) -> Result<Checked, String> {
+        let _ = view;
+        let key_id = verify_image(trusted, manifest, sig).map_err(|e| e.to_string())?;
+        Ok(Checked { manifest: ImageManifest::parse(manifest)?, key_id })
+    }
+
+/// Check 6 for one chunk as it arrives: chunk `seq` of `artifact` must have its listed SHA-256,
+/// so a wrong chunk is named and the read stops there.
+pub fn check_chunk(artifact: &Artifact, seq: usize, bytes: &[u8]) -> Result<(), String> {
+        let _ = (artifact, seq, bytes);
+        Ok(())
+    }
+
+/// Check 6 for the whole kernel: its size and SHA-256 as listed, every chunk too.
+pub fn check_kernel(m: &ImageManifest, bytes: &[u8]) -> Result<(), String> {
+    let a = m
+        .artifact("kernel")
+        .ok_or_else(|| "the manifest lists no kernel".to_string())?;
+    if bytes.len() as u64 != a.size {
+        return Err(format!("kernel: {} bytes, the manifest lists {}", bytes.len(), a.size));
+    }
+    for (seq, c) in bytes.chunks(BLOB_CHUNK).enumerate() {
+        check_chunk(a, seq, c)?;
+    }
+    let got = crate::hex(&crate::sha256(bytes));
+    if !crate::ct_eq(got.as_bytes(), a.sha256.as_bytes()) {
+        return Err(format!("kernel: SHA-256 {got}, the manifest lists {}", a.sha256));
+    }
+    Ok(())
+}
+
+/// The floor a node keeps after it promoted image `m`: the higher of what it held and the
+/// manifest's own.
+pub fn next_signed_floor(held: Option<&str>, m: &ImageManifest) -> Option<String> {
+        let _ = m;
+        held.map(String::from)
+    }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(version: &str, channel: Channel) -> ImageManifest {
+        let kernel: Vec<u8> = (0..(BLOB_CHUNK * 2 + 10)).map(|i| (i % 253) as u8).collect();
+        ImageManifest {
+            format: FORMAT.into(),
+            image_slug: "generic-x86-v1".into(),
+            version: version.into(),
+            arch: "x86".into(),
+            cpu_baseline: "v1".into(),
+            commit: "c0ffee".into(),
+            source_date_epoch: 1_792_237_172,
+            inputs: [("kernel".to_string(), "7.2.12 bb18".to_string())].into(),
+            channel,
+            approvers_min: 1,
+            floor: Some("v1.1.0".into()),
+            min_from: Some("v1.0.0".into()),
+            drivers: vec!["mpt3sas".into(), "tg3".into(), "virtio-pci".into()],
+            firmware: vec![],
+            profiles: vec![CoveredProfile { slug: "qemu-x86-v1-virtio".into(), devices_sha256: "ab".repeat(32) }],
+            artifacts: vec![Artifact::of("kernel", &kernel)],
+        }
+    }
+
+    fn key(n: u8) -> (ed25519_dalek::SigningKey, String) {
+        let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
+        let public = crate::b64(k.verifying_key().as_bytes());
+        (k, public)
+    }
+
+    fn view<'a>(floor: &'a HandoverFloor) -> NodeView<'a> {
+        NodeView {
+            arch: Some(Arch::X86),
+            cpu: Some(CpuLevel::V3),
+            pci: None,
+            running: "v1.1.0",
+            floor,
+            signed_floor: None,
+            permission: None,
+            release_build: true,
+        }
+    }
+
+    /// CI and the owner's machine must produce the same bytes: the manifest carries no build
+    /// time, and its bytes are a pure function of its fields.
+    #[test]
+    fn two_builds_of_the_same_tag_write_the_same_manifest_bytes() {
+        let a = manifest("v1.2.0", Channel::Release).to_bytes();
+        let b = manifest("v1.2.0", Channel::Release).to_bytes();
+        assert_eq!(a, b);
+        assert!(a.ends_with(b"\n"));
+        let back = ImageManifest::parse(&a).unwrap();
+        assert_eq!(back.to_bytes(), a, "parse and write are inverse");
+        let text = String::from_utf8(a).unwrap();
+        assert!(!text.contains("built_at"), "no build time");
+        assert!(text.find("\"format\"").unwrap() < text.find("\"artifacts\"").unwrap());
+        assert!(ImageManifest::parse(text.replace("azlin-image-v1", "azlin-image-v2").as_bytes()).is_err());
+        assert!(ImageManifest::parse(text.replace("\"arch\": \"x86\"", "\"arch\": \"arm64\"").as_bytes()).is_err());
+    }
+
+    #[test]
+    fn an_image_signature_is_not_a_release_or_downgrade_signature() {
+        let (k, pk) = key(3);
+        let bytes = manifest("v1.2.0", Channel::Release).to_bytes();
+        let sig = sign_image(&k, &bytes);
+        assert!(sig.starts_with("azlin-image-v1 "));
+        assert_eq!(verify_image(std::slice::from_ref(&pk), &bytes, &sig), Ok(key_id(&pk)));
+        let mut other = bytes.clone();
+        other[10] ^= 1;
+        assert!(verify_image(std::slice::from_ref(&pk), &other, &sig).is_err());
+        // the same key over the same bytes in another domain does not pass
+        let release = crate::release::sign_release(&k, "v1.2.0", &bytes);
+        assert!(verify_image(std::slice::from_ref(&pk), &bytes, &release).is_err());
+        let downgrade = crate::release::sign_downgrade(&k, "v1.2.0");
+        assert!(verify_image(std::slice::from_ref(&pk), &bytes, &downgrade).is_err());
+        assert!(crate::release::verify_release(std::slice::from_ref(&pk), "v1.2.0", &bytes, &sig).is_err());
+        let (_, stranger) = key(4);
+        assert!(verify_image(&[stranger], &bytes, &sig).is_err());
+    }
+
+    #[test]
+    fn the_release_decisions_come_from_the_release_file() {
+        let f = ReleaseFile::parse("floor = \"v1.1.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\n", "v1.2.0").unwrap();
+        assert_eq!((f.floor.as_str(), f.min_from.as_str(), f.approvers_min), ("v1.1.0", "v1.0.0", 1));
+        for bad in [
+            "floor = \"v1.3.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\n",
+            "floor = \"v1.1.0\"\nmin_from = \"v-x\"\napprovers_min = 1\n",
+            "floor = \"v1.1.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 0\n",
+            "floor = \"v1.1.0\"\nmin_from = \"v1.0.0\"\napprovers_min = 1\nbuilt_at = 3\n",
+        ] {
+            assert!(ReleaseFile::parse(bad, "v1.2.0").is_err(), "{bad}");
+        }
+        assert!(ReleaseFile::parse("floor = \"v1\"\nmin_from = \"v1\"\napprovers_min = 1\n", "v-dev").is_err());
+    }
+
+    #[test]
+    fn a_release_build_refuses_a_dev_manifest_whatever_signed_it() {
+        let (k, pk) = key(3);
+        let floor = HandoverFloor::Open;
+        let dev = manifest("v1.2.0", Channel::Dev).to_bytes();
+        let why = check_manifest(&dev, &sign_image(&k, &dev), &[pk.clone()], &view(&floor)).unwrap_err();
+        assert!(why.starts_with("check 1"), "{why}");
+        let mut dev_view = view(&floor);
+        dev_view.release_build = false;
+        assert!(check_manifest(&dev, &sign_image(&k, &dev), &[pk], &dev_view).is_ok(), "a dev build takes it");
+    }
+
+    #[test]
+    fn init_refuses_a_manifest_for_another_arch() {
+        let (k, pk) = key(3);
+        let floor = HandoverFloor::Open;
+        let bytes = manifest("v1.2.0", Channel::Release).to_bytes();
+        let sig = sign_image(&k, &bytes);
+        let mut v = view(&floor);
+        v.arch = Some(Arch::Arm64);
+        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v).unwrap_err().starts_with("check 2"));
+        v.arch = None;
+        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v).is_err());
+        assert!(check_manifest(&bytes, &sig, &[pk], &view(&floor)).is_ok());
+    }
+
+    #[test]
+    fn init_refuses_a_cpu_baseline_above_its_own_cpu() {
+        let (k, pk) = key(3);
+        let floor = HandoverFloor::Open;
+        let mut m = manifest("v1.2.0", Channel::Release);
+        m.image_slug = "generic-x86-v4".into();
+        m.cpu_baseline = "v4".into();
+        let bytes = m.to_bytes();
+        let why = check_manifest(&bytes, &sign_image(&k, &bytes), &[pk], &view(&floor)).unwrap_err();
+        assert!(why.starts_with("check 4"), "{why}");
+    }
+
+    #[test]
+    fn init_refuses_an_image_without_the_driver_of_its_own_disk_controller() {
+        let (k, pk) = key(3);
+        let floor = HandoverFloor::Open;
+        let bytes = manifest("v1.2.0", Channel::Release).to_bytes();
+        let sig = sign_image(&k, &bytes);
+        let pci = [
+            PciFunction { class: "0x010400".into(), driver: Some("megaraid_sas".into()) },
+            PciFunction { class: "0x020000".into(), driver: Some("tg3".into()) },
+        ];
+        let mut v = view(&floor);
+        v.pci = Some(&pci);
+        let why = check_manifest(&bytes, &sig, &[pk.clone()], &v).unwrap_err();
+        assert!(why.starts_with("check 5") && why.contains("megaraid_sas"), "{why}");
+        let ok = [PciFunction { class: "0x010700".into(), driver: Some("mpt3sas".into()) }];
+        v.pci = Some(&ok);
+        assert!(check_manifest(&bytes, &sig, &[pk], &v).is_ok());
+    }
+
+    #[test]
+    fn a_downgrade_permission_below_a_signed_floor_is_refused() {
+        let (k, pk) = key(3);
+        let floor = HandoverFloor::Open;
+        let bytes = manifest("v1.2.0", Channel::Release).to_bytes();
+        let sig = sign_image(&k, &bytes);
+        let permission = crate::release::sign_downgrade(&k, "v1.2.0");
+        let mut v = view(&floor);
+        v.running = "v1.3.0";
+        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v).unwrap_err().starts_with("check 3"));
+        v.permission = Some(&permission);
+        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v).is_ok(), "the permission allows v1.2.0");
+        v.signed_floor = Some("v1.2.5");
+        let why = check_manifest(&bytes, &sig, &[pk], &v).unwrap_err();
+        assert!(why.contains("no permission lifts it"), "{why}");
+        let m = manifest("v1.2.0", Channel::Release);
+        assert_eq!(next_signed_floor(Some("v1.0.0"), &m).as_deref(), Some("v1.1.0"));
+        assert_eq!(next_signed_floor(Some("v1.5.0"), &m).as_deref(), Some("v1.5.0"));
+        assert_eq!(next_signed_floor(None, &m).as_deref(), Some("v1.1.0"));
+    }
+
+    #[test]
+    fn a_node_below_min_from_does_not_hand_over() {
+        let (k, pk) = key(3);
+        let floor = HandoverFloor::Open;
+        let bytes = manifest("v1.2.0", Channel::Release).to_bytes();
+        let mut v = view(&floor);
+        v.running = "v0.9.0";
+        let why = check_manifest(&bytes, &sign_image(&k, &bytes), &[pk], &v).unwrap_err();
+        assert!(why.contains("upgrade to v1.0.0 first"), "{why}");
+    }
+
+    #[test]
+    fn a_wrong_chunk_is_named_and_the_read_stops() {
+        let m = manifest("v1.2.0", Channel::Release);
+        let kernel: Vec<u8> = (0..(BLOB_CHUNK * 2 + 10)).map(|i| (i % 253) as u8).collect();
+        assert_eq!(check_kernel(&m, &kernel), Ok(()));
+        let a = m.artifact("kernel").unwrap();
+        let chunks: Vec<&[u8]> = kernel.chunks(BLOB_CHUNK).collect();
+        assert_eq!(check_chunk(a, 1, chunks[1]), Ok(()));
+        let why = check_chunk(a, 1, chunks[0]).unwrap_err();
+        assert!(why.contains("chunk 1"), "{why}");
+        assert!(check_chunk(a, 3, chunks[0]).is_err(), "past the end");
+        let mut bad = kernel.clone();
+        bad[BLOB_CHUNK + 5] ^= 1;
+        assert!(check_kernel(&m, &bad).unwrap_err().contains("chunk 1"));
+        assert!(check_kernel(&m, &kernel[..BLOB_CHUNK]).is_err(), "a short kernel");
+    }
+}

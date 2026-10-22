@@ -25,6 +25,8 @@
 
 pub mod acme;
 pub mod alerts;
+#[cfg(feature = "approvals")]
+pub mod approval;
 pub mod claim;
 pub mod control;
 pub mod creds;
@@ -34,6 +36,7 @@ pub mod disklife;
 pub mod errors;
 pub mod hrana;
 pub mod hwcheck;
+pub mod image;
 pub mod ingest;
 pub mod inventory;
 pub mod keys;

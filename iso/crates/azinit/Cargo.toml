@@ -27,7 +27,7 @@ dev = ["host"]
 fuzzing = []
 
 [dependencies]
-azlin-proto = { workspace = true }
+azlin-proto = { workspace = true, features = ["approvals"] }
 tokio = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
