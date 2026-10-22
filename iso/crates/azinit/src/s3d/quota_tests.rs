@@ -1,0 +1,156 @@
+//! The leader's quota stamp: every write that adds bytes is logged with the quota of the bucket's
+//! control row, whatever the proposing node put there, and a bucket the leader's control state
+//! does not know is refused instead of written without a quota.
+
+use azlin_proto::control::{Bucket, ControlSnapshot};
+use azlin_proto::raft::{
+    ExemptReason, ObjectMeta, PartMeta, Proof, QuotaCheck, RaftRequest, StoredBytes,
+};
+
+use super::stamp_quota;
+
+fn bucket(name: &str, quota_bytes: i64) -> Bucket {
+    Bucket {
+        name: name.into(),
+        block_id: 1,
+        quota_bytes,
+        read_only: false,
+        canary: false,
+        created_at: 0,
+        deleted_at: None,
+        retention_days: 14,
+        lockdown_until: None,
+        ban_until: None,
+    }
+}
+
+fn snap(buckets: Vec<Bucket>) -> ControlSnapshot {
+    ControlSnapshot {
+        buckets,
+        ..Default::default()
+    }
+}
+
+/// What a proposing node sends: its own idea of the quota, which the leader replaces.
+const PROPOSED: QuotaCheck = QuotaCheck::Enforce(StoredBytes(u64::MAX));
+
+fn part(number: u32) -> PartMeta {
+    PartMeta {
+        number,
+        size: 1,
+        etag: "e".into(),
+        chunks: Vec::new(),
+        at: 0,
+    }
+}
+
+/// One entry of every kind that adds bytes, to `bucket`.
+fn writes(bucket: &str, quota: QuotaCheck) -> Vec<RaftRequest> {
+    vec![
+        RaftRequest::Put {
+            bucket: bucket.into(),
+            key: "k".into(),
+            meta: ObjectMeta::default(),
+            if_match: None,
+            if_none_match_any: false,
+            quota,
+        },
+        RaftRequest::Commit {
+            bucket: bucket.into(),
+            key: "k".into(),
+            meta: ObjectMeta::default(),
+            if_match: None,
+            if_none_match_any: false,
+            quota,
+            proof: Proof::default(),
+        },
+        RaftRequest::SessionOpen {
+            bucket: bucket.into(),
+            session: [1; 16],
+            nonce: [1; 32],
+            reserved: 1,
+            chunk_limit: 1,
+            ttl_secs: 60,
+            at: 0,
+            quota,
+        },
+        RaftRequest::PartPut {
+            bucket: bucket.into(),
+            upload_id: "u".into(),
+            part: part(1),
+            quota,
+        },
+        RaftRequest::PartCommit {
+            bucket: bucket.into(),
+            upload_id: "u".into(),
+            part: part(2),
+            quota,
+            proof: Proof::default(),
+        },
+        RaftRequest::MultipartComplete {
+            bucket: bucket.into(),
+            key: "k".into(),
+            upload_id: "u".into(),
+            parts: vec![(1, "e".into())],
+            at: 0,
+            if_match: None,
+            if_none_match_any: false,
+            quota,
+        },
+    ]
+}
+
+fn stamped(req: &mut RaftRequest) -> QuotaCheck {
+    *req.quota_mut().expect("a write that adds bytes").1
+}
+
+#[test]
+fn every_write_that_adds_bytes_is_logged_with_the_leader_s_quota() {
+    let st = snap(vec![bucket("d-a", 1000), bucket("d-minus", -5)]);
+    for mut req in writes("d-a", PROPOSED) {
+        stamp_quota(&mut req, &st).expect("a known bucket");
+        assert_eq!(
+            stamped(&mut req),
+            QuotaCheck::Enforce(StoredBytes(1000)),
+            "{req:?}"
+        );
+    }
+    for mut req in writes("d-minus", PROPOSED) {
+        stamp_quota(&mut req, &st).expect("a known bucket");
+        assert_eq!(
+            stamped(&mut req),
+            QuotaCheck::Enforce(StoredBytes(0)),
+            "a quota below zero holds nothing: {req:?}"
+        );
+    }
+}
+
+/// Before, a bucket missing from the leader's control state was stamped 0, which the state
+/// machine read as "no quota": any amount went in.
+#[test]
+fn a_bucket_the_leader_does_not_know_is_refused_not_unlimited() {
+    let st = snap(vec![bucket("d-a", 1000)]);
+    for mut req in writes("d-gone", PROPOSED) {
+        let refused = stamp_quota(&mut req, &st);
+        assert!(refused.is_err(), "{req:?}");
+        assert!(refused.unwrap_err().contains("d-gone"));
+    }
+}
+
+#[test]
+fn an_operator_s_exemption_stays_and_other_entries_carry_no_quota() {
+    let st = snap(vec![bucket("d-a", 1000)]);
+    let restore = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
+    for mut req in writes("d-a", restore) {
+        stamp_quota(&mut req, &st).expect("an exemption");
+        assert_eq!(stamped(&mut req), restore, "{req:?}");
+    }
+    let mut delete = RaftRequest::Delete {
+        bucket: "d-gone".into(),
+        key: "k".into(),
+        at: 0,
+        if_match: None,
+    };
+    assert!(stamp_quota(&mut delete, &st).is_ok(), "a delete adds nothing");
+    assert!(delete.quota_mut().is_none());
+}

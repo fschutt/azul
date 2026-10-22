@@ -257,6 +257,24 @@ fn a_process_mode_directory_is_judged_without_coverage_or_smart() {
     fails_with(&f, "read back");
 }
 
+/// Process mode's directories (and a local VM's virtual disks) share one device of the host:
+/// how fast one of them reads or writes against the others is the host's scheduling, not a
+/// disk's media. Twelve passes at once on a shared runner failed burn-ins at 41 MB/s against a
+/// median of 91 MB/s, so stage 0 never came up there. A real disk is still compared.
+#[test]
+fn a_process_mode_directory_is_not_judged_against_its_siblings_speed() {
+    let mut f = good();
+    f.process_mode = true;
+    f.tests_skipped = true;
+    f.read_mbps = Some(41);
+    f.siblings_read_mbps = Some(91);
+    f.write_mbps = Some(10);
+    assert_eq!(judge(&f), Ok(()));
+    f.process_mode = false;
+    f.tests_skipped = false;
+    fails_with(&f, "much slower");
+}
+
 #[test]
 fn the_median_needs_two_rates() {
     assert_eq!(median(&[]), None);

@@ -23,6 +23,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use azlin_proto::needle::{
     shard_payload_at, ShardHeader, ALIGN, BLOCK, BLOCK_HASH_LEN, MAX_SHARD_LEN, SHARD_HEADER_LEN,
@@ -52,7 +53,14 @@ pub struct ReadConfig {
     pub queue: usize,
     /// Read with `O_DIRECT` (Linux), past the page cache.
     pub direct: bool,
+    /// A `pread` that takes longer counts as timed out ([`READ_TIMEOUT`]).
+    pub timeout: Duration,
 }
+
+/// A read that takes longer than this has timed out, whatever it brought back: the kernel gives
+/// up on a SCSI command after 30 seconds, and a disk that answers that late is as good as gone
+/// for the read waiting on it.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Default for ReadConfig {
     fn default() -> ReadConfig {
@@ -60,6 +68,7 @@ impl Default for ReadConfig {
             threads: 4,
             queue: 64,
             direct: false,
+            timeout: READ_TIMEOUT,
         }
     }
 }
@@ -124,6 +133,12 @@ pub struct ReadStats {
     /// `pread`s that failed with an I/O error: the disk's own count, which process mode's disk
     /// monitor reads in place of the kernel's.
     pub io_errors: u64,
+    /// The milliseconds the `pread`s took, as the kernel counts the time spent reading in
+    /// `/sys/block/<d>/stat`: process mode's disk monitor judges a disk's read times by it.
+    pub read_ms: u64,
+    /// `pread`s that took longer than the reader's timeout, answered or failed: the disk
+    /// monitor's read timeouts.
+    pub timeouts: u64,
     /// Reads waiting right now.
     pub queued: u64,
 }
@@ -138,6 +153,11 @@ struct Counters {
     advised: AtomicU64,
     corrupt: AtomicU64,
     io_errors: AtomicU64,
+    /// `pread`s past the timeout.
+    timeouts: AtomicU64,
+    /// Microseconds the successful `pread`s took, counted finer than the milliseconds reported
+    /// so that many short reads add up.
+    read_us: AtomicU64,
 }
 
 /// One read waiting in the queue.
@@ -186,6 +206,8 @@ struct Shared {
     direct: AtomicBool,
     /// The most reads that may wait.
     queue_max: usize,
+    /// A `pread` that takes longer has timed out.
+    timeout: Duration,
     /// The chaos test hooks of the store.
     faults: Arc<Faults>,
     /// What the reader did.
@@ -221,6 +243,7 @@ impl Reader {
             files: Mutex::new(HashMap::new()),
             direct: AtomicBool::new(cfg.direct),
             queue_max: cfg.queue.max(1),
+            timeout: cfg.timeout,
             faults,
             counters: Counters::default(),
             #[cfg(test)]
@@ -324,6 +347,8 @@ impl Reader {
             advised: c.advised.load(Ordering::Relaxed),
             corrupt: c.corrupt.load(Ordering::Relaxed),
             io_errors: c.io_errors.load(Ordering::Relaxed),
+            read_ms: c.read_us.load(Ordering::Relaxed) / 1000,
+            timeouts: c.timeouts.load(Ordering::Relaxed),
             queued: self.queued() as u64,
         }
     }
@@ -502,7 +527,13 @@ fn serve(shared: &Shared, volume: u32, run: Vec<Pending>) {
     c.reads.fetch_add(run.len() as u64, Ordering::Relaxed);
     c.merged
         .fetch_add(run.len().saturating_sub(1) as u64, Ordering::Relaxed);
-    match read_span(shared, volume, start, end) {
+    // the time the disk took, its answer or its error: past the timeout the read timed out
+    let asked = std::time::Instant::now();
+    let read = read_span(shared, volume, start, end);
+    if asked.elapsed() >= shared.timeout {
+        c.timeouts.fetch_add(1, Ordering::Relaxed);
+    }
+    match read {
         Ok((bytes, base)) => {
             for p in run {
                 let answer = cut(&bytes, base, p.offset, p.len).and_then(|b| check(b, &p.check));
@@ -516,7 +547,11 @@ fn serve(shared: &Shared, volume: u32, run: Vec<Pending>) {
         }
         Err(e) => {
             shared.counters.io_errors.fetch_add(1, Ordering::Relaxed);
-            log::warn!(target: "azlin::disk", "{}: read v{volume}@{start}: {e}", shared.label);
+            // the warning names the disk and the error, so the reads of a dead disk fold into
+            // one node event with a count; where each read was goes to the debug log (one row
+            // per read held the node's other events back for minutes)
+            log::warn!(target: "azlin::disk", "{}: reads fail: {e}", shared.label);
+            log::debug!(target: "azlin::disk", "{}: read v{volume}@{start}: {e}", shared.label);
             for p in run {
                 let copy = io::Error::new(e.kind(), e.to_string());
                 // as above
@@ -533,6 +568,9 @@ fn read_span(shared: &Shared, volume: u32, start: u64, end: u64) -> io::Result<(
     if let Some(e) = shared.faults.read_error(&shared.label) {
         return Err(e);
     }
+    // the time the disk takes, as the kernel counts it: from the request to its bytes (a fault's
+    // latency stands for the disk's own)
+    let started = std::time::Instant::now();
     if let Some(wait) = shared.faults.io_delay(&shared.label) {
         std::thread::sleep(wait);
     }
@@ -568,6 +606,8 @@ fn read_span(shared: &Shared, volume: u32, start: u64, end: u64) -> io::Result<(
     let c = &shared.counters;
     c.preads.fetch_add(1, Ordering::Relaxed);
     c.bytes.fetch_add(n as u64, Ordering::Relaxed);
+    let us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    c.read_us.fetch_add(us, Ordering::Relaxed);
     Ok((Bytes::from(buf).slice(skew..skew + n), base))
 }
 

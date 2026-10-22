@@ -983,13 +983,14 @@ A failed drill is a finding (exit 1).
 
 ```json
 {"contract":1,"command":"offsite status","env":"dev","at":1759900000,
- "target":"http://127.0.0.1:8797/","lag_secs":0,"last_error":null,"copied_objects":42,
+ "target":"http://127.0.0.1:8797/","lag_secs":0,"waiting":false,"last_error":null,"copied_objects":42,
  "copied_bytes":104857600,"snapshot_index":1200,"updated_at":1759899990,
  "restore":{"state":"done","done":40,"total":40,"bytes":104000000,"failed":[]}}
 ```
 
 `lag_secs` is the age of the oldest committed version not copied yet (null: this node does not copy; only
-the leader does). `offsite repair --node <n> --bucket <b> --key <k>` answers
+the leader does); `waiting` says whether any version waits at all (a version written this second has a lag
+of 0), so "the copy holds every version" is `waiting: false` with `unreadable: 0`. `offsite repair --node <n> --bucket <b> --key <k>` answers
 `{"version":7,"chunks_fine":3,"chunks_repaired":1}`; `offsite restore --node <n> --wait` answers the
 restore's totals (a `failed` entry is a finding, exit 1).
 
@@ -1001,9 +1002,13 @@ restore's totals (a `failed` entry is a finding, exit 1).
 ```
 
 A table whose reloaded rows do not give the digest recorded at the export is a finding (exit 1).
-`backup export [--out F] [--offsite]` answers `{"file":"turso-live-2026-10-15.azlb","tables":61,"rows":5120,
-"bytes":402113,"offsite":"https://.../backups/turso-live-2026-10-15.azlb"}`; `backup restore --from F
---into-env E [--force]` answers `{"into_env":"drill","rows":5120,"tables":61}`.
+`backup export [--out F | --dir D] [--offsite]` answers `{"file":"turso-live-2026-10-15.azlb","tables":61,
+"rows":5120,"bytes":402113,"offsite":"https://.../backups/turso-live-2026-10-15.azlb","pruned":[],
+"pruned_offsite":["turso-live-2026-09-14.azlb"]}` (`pruned`: the exports older than
+`envs.<env>.backup_keep_days` deleted from `--dir`, `pruned_offsite` from the copy; the newest always
+stays); `backup schedule [--dry-run]` is a plan (`details.files`, `details.load`, `details.at`,
+`details.keep_days`); `backup restore --from F --into-env E [--force]` answers
+`{"into_env":"drill","rows":5120,"tables":61}`.
 
 ### `node-config` (no arguments)
 
@@ -1017,9 +1022,12 @@ A key holding `secret` or `sealed` shows only its size. `signed` false: the node
 
 ### `cert status`
 
-`{"domain","names","blocks":[{"block","not_before","not_after","days_left","due"}],"failover":{...}
-(D36, when configured),"schedule":{"installed":bool,"file":path} (the daily renewal job of this
-computer, `cert schedule`; null without a HOME)}`.
+`{"domain","names","blocks":[{"block","not_before","not_after","days_left","due","own"}],
+"failover":{...} (D36, when configured),"schedule":{"installed":bool,"file":path} (the daily
+renewal job of this computer, `cert schedule`; null without a HOME),"nodes":[{"node","block_id",
+"not_after","days_left","phase","failing","error"}] (each node's own certificate)}`. `own`: every
+node of the block serves its own certificate for these names, so the shared one is not needed and
+`due` is false.
 
 ### `site list` / `site create` / `site set` / `site prefer`
 
@@ -1117,7 +1125,11 @@ euros for the taxable amounts). `figures` also carries `kz46_euros`, `kz47_cents
 of the books; `--input-vat` overrides Kz 66). `checks`: the dry run, `[{"level":"error"|"warn"|
 "info","text"}]` (against the last period too; an `error` exits 1); `xml_path`: where `--xml FILE`
 wrote ELSTER's XML (`Anmeldungssteuern` 2026); `--corrected` marks a corrected return (Kz 10);
-`purchase_findings`: invoices of the period whose record looks wrong. `<filing>`: `{"id",
+`purchase_findings`: invoices of the period whose record looks wrong; `rates`: the rates the sales
+in other currencies were converted with, `[{"currency":"PLN","rule":"bmf_monthly_average"|
+"ecb_period_end","at":"2026-10","per_eur_micro":4374400}]` (`notes` says the same in words);
+`by_settlement`: the entries (`seq`) declared at their provider's euros, their currency quoted by
+neither the ECB nor the BMF. `<filing>`: `{"id",
 "return_kind","period","figures","journal_seq_to","filed_day","reference","paid_day","note"}`.
 
 `finance oss <YYYY-Qn> [--csv FILE]`:
@@ -1140,8 +1152,10 @@ for its quarter); `--csv` then exits 1.
 "chain_error":null|{"kind":"gap"|"bad_link"|"bad_hash",...},"error":null|"..."}`; a broken chain
 exits 1. `<entry>`: `{"seq","day","kind","checkout_id","country","scheme","rate_permille",
 "gross_cents","net_cents","vat_cents","month","quarter","corrects_period","evidence":"FR,FR,LT",
-"rule","conflict","service","provider_ref"}`; `rule`: `two_items` | `one_item` |
-`declared_fallback` | `single_item` | `no_evidence`.
+"rule","conflict","service","provider_ref","charged"}`; `rule`: `two_items` | `one_item` |
+`declared_fallback` | `single_item` | `no_evidence`; `charged`: null for a sale in euros, else
+`{"currency":"PLN","gross":26199}` (the minor units the payer was charged; `gross_cents` is then the
+euros its provider settled, and the returns convert `charged` at the law's rates).
 
 `finance evidence [--days 90]`: `{"days","from","sales","review":[<entry>],"conflicts":[<entry>],
 "blocked":[<entry>],"rules":{"two_items":3},"notes":[..]}`.

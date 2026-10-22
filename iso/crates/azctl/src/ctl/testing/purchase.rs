@@ -60,30 +60,59 @@ pub(super) struct Purchase {
 }
 
 impl Stack {
+    /// `r`'s status and JSON body, the answer given up after 20 s.
     pub(super) async fn json(&self, r: reqwest::RequestBuilder) -> Result<(u16, Value), String> {
-        let r = r.timeout(Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
+        self.json_within(r, Duration::from_secs(20)).await
+    }
+
+    /// `r`'s status and JSON body, the answer given up after `limit`. A check that waits on
+    /// the token server's own timeout needs a longer one than [`Stack::json`]'s: reqwest takes
+    /// the last timeout set on a request, so one set before `json` would be overwritten.
+    pub(super) async fn json_within(
+        &self,
+        r: reqwest::RequestBuilder,
+        limit: Duration,
+    ) -> Result<(u16, Value), String> {
+        let r = r.timeout(limit).send().await.map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
         let body = r.bytes().await.map_err(|e| e.to_string())?;
         Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
     }
 
     pub(super) async fn post(&self, path: &str, body: Value) -> Result<(u16, Value), String> {
-        self.json(self.http.post(format!("{}{path}", self.token)).json(&body)).await
+        self.json(self.http.post(format!("{}{path}", self.token)).json(&body))
+            .await
     }
 
     pub(super) async fn get(&self, path: &str) -> Result<(u16, Value), String> {
-        self.json(self.http.get(format!("{}{path}", self.token))).await
+        self.json(self.http.get(format!("{}{path}", self.token)))
+            .await
     }
 
     /// A call to the sandbox (its pages' scripts and its dev switches).
     pub(super) async fn sandbox(&self, path: &str, body: Value) -> Result<(u16, Value), String> {
-        self.json(self.http.post(format!("{}{path}", self.sandbox)).json(&body)).await
+        self.json(
+            self.http
+                .post(format!("{}{path}", self.sandbox))
+                .json(&body),
+        )
+        .await
     }
 
     /// The sandbox's Stripe-shaped API with its test key, a form body.
-    async fn stripe_api(&self, method: reqwest::Method, path: &str, form: &[(&str, &str)]) -> Result<(u16, Value), String> {
-        let (_, keys) = self.json(self.http.get(format!("{}/_dev/keys", self.sandbox))).await?;
-        let key = keys["providers"]["fake-stripe"]["secret_key"].as_str().unwrap_or("").to_string();
+    async fn stripe_api(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        form: &[(&str, &str)],
+    ) -> Result<(u16, Value), String> {
+        let (_, keys) = self
+            .json(self.http.get(format!("{}/_dev/keys", self.sandbox)))
+            .await?;
+        let key = keys["providers"]["fake-stripe"]["secret_key"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
         let body = azlin_token::providers::form_encode(form);
         let r = self
             .http
@@ -95,7 +124,11 @@ impl Stack {
     }
 
     /// A payer's form on a sandbox page: `(status, Location or body)`.
-    pub(super) async fn submit(&self, url: &str, fields: &[(&str, &str)]) -> Result<(u16, String), String> {
+    pub(super) async fn submit(
+        &self,
+        url: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<(u16, String), String> {
         let body = azlin_token::providers::form_encode(fields);
         let r = self
             .http
@@ -107,19 +140,31 @@ impl Stack {
             .await
             .map_err(|e| e.to_string())?;
         let status = r.status().as_u16();
-        let location = r.headers().get("location").and_then(|v| v.to_str().ok()).map(String::from);
+        let location = r
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
         let text = r.text().await.map_err(|e| e.to_string())?;
         Ok((status, location.unwrap_or(text)))
     }
 
     /// A dev switch of the sandbox.
     async fn switch(&self, name: &str) -> Result<(), String> {
-        let (status, v) = self.sandbox("/_dev/switch", json!({ "name": name })).await?;
+        let (status, v) = self
+            .sandbox("/_dev/switch", json!({ "name": name }))
+            .await?;
         expect(status == 200, format!("switch {name}: {status} {v}"))
     }
 
     /// A checkout through `provider` / `method` on `surface`, with `extra` fields.
-    pub(super) async fn checkout(&self, provider: &str, method: &str, surface: &str, extra: Value) -> Result<Purchase, String> {
+    pub(super) async fn checkout(
+        &self,
+        provider: &str,
+        method: &str,
+        surface: &str,
+        extra: Value,
+    ) -> Result<Purchase, String> {
         let (secret, public) = azlin_proto::claim::generate();
         let mut body = json!({"tier": TIER, "months": MONTHS, "provider": provider, "method": method,
                               "surface": surface, "claim_key": azlin_proto::b64(&public),
@@ -137,7 +182,11 @@ impl Stack {
     }
 
     /// The checkout's poll answer once `done` holds, within [`WEBHOOK_WAIT`].
-    pub(super) async fn poll(&self, id: &str, done: impl Fn(&Value) -> bool) -> Result<Value, String> {
+    pub(super) async fn poll(
+        &self,
+        id: &str,
+        done: impl Fn(&Value) -> bool,
+    ) -> Result<Value, String> {
         let deadline = Instant::now() + WEBHOOK_WAIT;
         loop {
             let (status, v) = self.get(&format!("/v1/checkout/{id}")).await?;
@@ -145,7 +194,10 @@ impl Stack {
                 return Ok(v);
             }
             if Instant::now() > deadline {
-                return Err(format!("checkout {id} after {} s: {status} {v}", WEBHOOK_WAIT.as_secs()));
+                return Err(format!(
+                    "checkout {id} after {} s: {status} {v}",
+                    WEBHOOK_WAIT.as_secs()
+                ));
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -153,35 +205,65 @@ impl Stack {
 
     /// A sandbox page's HTML.
     pub(super) async fn page(&self, url: &str) -> Result<String, String> {
-        let r = self.http.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|e| e.to_string())?;
+        let r = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
         r.text().await.map_err(|e| e.to_string())
     }
 
     /// Pays a local method's sandbox page with `input`, its documented success, the way its flow
     /// is paid: the test bank's Authorize, the code and the fake phone's approval, the phone
     /// number, the documented email (the sandbox's timeline then pays the voucher or the code).
-    async fn pay_local_page(&self, p: &Purchase, flow: Flow, input: &TestInput) -> Result<(), String> {
-        let url = p.answer["surface"]["url"].as_str().ok_or_else(|| format!("no page: {}", p.answer))?;
+    async fn pay_local_page(
+        &self,
+        p: &Purchase,
+        flow: Flow,
+        input: &TestInput,
+    ) -> Result<(), String> {
+        let url = p.answer["surface"]["url"]
+            .as_str()
+            .ok_or_else(|| format!("no page: {}", p.answer))?;
         let value = input.value.as_str();
         match (input.field.as_str(), flow) {
             ("action", Flow::Redirect) => {
-                let (status, back) = self.submit(url, &[("bank", "a"), ("action", value)]).await?;
-                expect(status == 303, format!("the test bank answered {status}: {back}"))
+                let (status, back) = self
+                    .submit(url, &[("bank", "a"), ("action", value)])
+                    .await?;
+                expect(
+                    status == 303,
+                    format!("the test bank answered {status}: {back}"),
+                )
             }
             ("action", _) => {
                 let phone = self.phone_of(&self.page(url).await?)?;
                 let (status, page) = self.submit(&phone, &[("action", value)]).await?;
-                expect(status == 200, format!("the fake phone answered {status}: {page}"))
+                expect(
+                    status == 200,
+                    format!("the fake phone answered {status}: {page}"),
+                )
             }
             ("code", _) => {
                 let (status, phone) = self.submit(url, &[("code", value)]).await?;
-                expect(status == 303, format!("the code answered {status}: {phone}"))?;
+                expect(
+                    status == 303,
+                    format!("the code answered {status}: {phone}"),
+                )?;
                 let (status, page) = self.submit(&phone, &[("action", "authorize")]).await?;
-                expect(status == 200, format!("the fake phone answered {status}: {page}"))
+                expect(
+                    status == 200,
+                    format!("the fake phone answered {status}: {page}"),
+                )
             }
             (field, _) => {
                 let (status, page) = self.submit(url, &[(field, value)]).await?;
-                expect(status == 200 || status == 303, format!("the page answered {status}: {page}"))
+                expect(
+                    status == 200 || status == 303,
+                    format!("the page answered {status}: {page}"),
+                )
             }
         }
     }
@@ -201,22 +283,53 @@ impl Stack {
 
     /// Pays a hosted Stripe-shaped page with a test card: the redirect back.
     async fn pay_card_page(&self, p: &Purchase, card: &str) -> Result<String, String> {
-        let url = p.answer["surface"]["url"].as_str().ok_or_else(|| format!("no page: {}", p.answer))?;
-        let (status, back) = self.submit(url, &[("card_number", card), ("exp", "12 / 34"), ("cvc", "123"), ("country", "DE")]).await?;
-        expect(status == 303, format!("the card page answered {status}: {back}"))?;
+        let url = p.answer["surface"]["url"]
+            .as_str()
+            .ok_or_else(|| format!("no page: {}", p.answer))?;
+        let (status, back) = self
+            .submit(
+                url,
+                &[
+                    ("card_number", card),
+                    ("exp", "12 / 34"),
+                    ("cvc", "123"),
+                    ("country", "DE"),
+                ],
+            )
+            .await?;
+        expect(
+            status == 303,
+            format!("the card page answered {status}: {back}"),
+        )?;
         Ok(back)
     }
 }
 
-/// `azctl --env dev --json --yes <args>`: its document, or why it failed.
+/// `azctl --env dev --json --yes <args>`: its document, or why it failed (an exit other than 0,
+/// a finding included).
 pub(super) fn azctl(args: &[&str]) -> Result<Value, String> {
+    azctl_run(args, false)
+}
+
+/// `azctl --env dev --json --yes <args>`: its document, also when it exits 1 with a finding (a
+/// document without a top-level `error`, iso/docs/AZCTL-JSON.md). For a check that reads the
+/// figures of a command whose findings are about something else: the UStVA of the running month
+/// is never ready to file, and its dry run says so.
+pub(super) fn azctl_doc(args: &[&str]) -> Result<Value, String> {
+    azctl_run(args, true)
+}
+
+fn azctl_run(args: &[&str], findings_ok: bool) -> Result<Value, String> {
     let out = std::process::Command::new(dev::self_exe())
         .args(["--env", dev::DEV_ENV, "--json", "--yes"])
         .args(args)
         .output()
         .map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-    if out.status.success() {
+    // some documents carry `"error": null` when they hold none
+    let finding =
+        out.status.code() == Some(1) && v.is_object() && v.get("error").is_none_or(Value::is_null);
+    if out.status.success() || (findings_ok && finding) {
         Ok(v)
     } else {
         Err(format!(
@@ -230,7 +343,9 @@ pub(super) fn azctl(args: &[&str]) -> Result<Value, String> {
 
 /// The signup sealed to `p`'s claim key, opened.
 pub(super) fn signup(p: &Purchase, poll: &Value) -> Result<Value, String> {
-    let sealed = poll["sealed_signup"].as_str().ok_or_else(|| format!("no sealed_signup: {poll}"))?;
+    let sealed = poll["sealed_signup"]
+        .as_str()
+        .ok_or_else(|| format!("no sealed_signup: {poll}"))?;
     let plain = azlin_proto::claim::open(&p.secret, &p.id, sealed).map_err(|e| e.to_string())?;
     serde_json::from_slice(&plain).map_err(|e| e.to_string())
 }
@@ -275,7 +390,11 @@ async fn tokens_of(
     expect(status == 200, format!("issue {status}: {issued}"))?;
     let sigs: Vec<String> = issued["blind_signatures"]
         .as_array()
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default();
     expect(sigs.len() == n, format!("{} of {n} signatures", sigs.len()))?;
     let Some((drive, token)) = drive else {
@@ -291,7 +410,12 @@ async fn tokens_of(
         body["stored_bytes"] = json!(1);
     }
     let r = s
-        .json(s.http.post(format!("{}/v1/drives/{drive}/redeem", s.token)).bearer_auth(token).json(&body))
+        .json(
+            s.http
+                .post(format!("{}/v1/drives/{drive}/redeem", s.token))
+                .bearer_auth(token)
+                .json(&body),
+        )
         .await?;
     if change && r.0 == 409 {
         return Ok(r.1);
@@ -310,7 +434,9 @@ fn drive_client(signup: &Value) -> S3Client {
         expires_at: 0,
     };
     S3Client::new(
-        signup["drive"]["location"]["endpoint"].as_str().unwrap_or(""),
+        signup["drive"]["location"]["endpoint"]
+            .as_str()
+            .unwrap_or(""),
         signup["drive"]["location"]["bucket"].as_str().unwrap_or(""),
         &creds,
     )
@@ -324,16 +450,31 @@ pub(super) async fn tick(s: &Stack) -> Result<(), String> {
 
 /// The first surface the options offer `method` on through `provider`, if they offer it.
 fn offered_surface(options: &Value, provider: &str, method: &str) -> Option<String> {
-    let offer = options["offers"].as_array()?.iter().find(|o| o["provider"] == provider)?;
-    let m = offer["methods"].as_array()?.iter().find(|m| m["method"] == method)?;
-    m["surfaces"].as_array()?.first()?.as_str().map(String::from)
+    let offer = options["offers"]
+        .as_array()?
+        .iter()
+        .find(|o| o["provider"] == provider)?;
+    let m = offer["methods"]
+        .as_array()?
+        .iter()
+        .find(|m| m["method"] == method)?;
+    m["surfaces"]
+        .as_array()?
+        .first()?
+        .as_str()
+        .map(String::from)
 }
 
 /// The payment events of `checkout` of `kind` in `payments list --all`.
 fn events(list: &Value, checkout: &str, kind: &str) -> Vec<Value> {
     list["events"]
         .as_array()
-        .map(|a| a.iter().filter(|e| e["checkout_id"] == checkout && e["kind"] == kind).cloned().collect())
+        .map(|a| {
+            a.iter()
+                .filter(|e| e["checkout_id"] == checkout && e["kind"] == kind)
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -351,8 +492,15 @@ impl Stack {
             .no_proxy()
             .build()
             .map_err(|e| e.to_string())?;
-        let token = std::env::var("AZLIN_TOKEN_URL").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| view.dev.token_url.clone());
-        Ok(Stack { http, token, sandbox })
+        let token = std::env::var("AZLIN_TOKEN_URL")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| view.dev.token_url.clone());
+        Ok(Stack {
+            http,
+            token,
+            sandbox,
+        })
     }
 }
 
@@ -369,31 +517,58 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     };
     let st = &stack;
 
-    s.run("the payment sandbox runs and the token server offers its stand-ins", || async {
-        let r = st.json(st.http.get(format!("{}/health", st.sandbox))).await?;
-        expect(r.0 == 200 && r.1["test_only"] == true, format!("sandbox {}: {}", r.0, r.1))?;
-        let (status, o) = st.get(&format!("/v1/checkout/options?tier={TIER}&months={MONTHS}&country=DE&currency=EUR")).await?;
-        expect(status == 200, format!("options {status}: {o}"))?;
-        let ids: Vec<&str> = o["offers"].as_array().map(|a| a.iter().filter_map(|x| x["provider"].as_str()).collect()).unwrap_or_default();
-        expect(ids.contains(&"fake-stripe") && ids.contains(&"fake-gocardless"), format!("offers {ids:?}"))?;
-        Ok(format!("offers {ids:?}, price {}", o["price"]["amount_cents"]))
-    })
+    s.run(
+        "the payment sandbox runs and the token server offers its stand-ins",
+        || async {
+            let r = st
+                .json(st.http.get(format!("{}/health", st.sandbox)))
+                .await?;
+            expect(
+                r.0 == 200 && r.1["test_only"] == true,
+                format!("sandbox {}: {}", r.0, r.1),
+            )?;
+            let (status, o) = st
+                .get(&format!(
+                    "/v1/checkout/options?tier={TIER}&months={MONTHS}&country=DE&currency=EUR"
+                ))
+                .await?;
+            expect(status == 200, format!("options {status}: {o}"))?;
+            let ids: Vec<&str> = o["offers"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x["provider"].as_str()).collect())
+                .unwrap_or_default();
+            expect(
+                ids.contains(&"fake-stripe") && ids.contains(&"fake-gocardless"),
+                format!("offers {ids:?}"),
+            )?;
+            Ok(format!(
+                "offers {ids:?}, price {}",
+                o["price"]["amount_cents"]
+            ))
+        },
+    )
     .await;
 
     // the operator's signed ladder (`map key init`, `prices draft seed`, `prices apply`), read
     // by the token server at its next tick
     let ladder = std::sync::Mutex::new(0i64);
-    s.run("a signed price ladder is what new customers buy from", || async {
-        azctl(&["map", "key", "init"])?;
-        azctl(&["prices", "draft", "seed"])?;
-        azctl(&["prices", "apply", "decided"])?;
-        tick(st).await?;
-        let (status, tiers) = st.get("/v1/tiers").await?;
-        let version = tiers["ladder"]["version"].as_i64().unwrap_or(0);
-        expect(status == 200 && version >= 1, format!("tiers {status}: {}", tiers["ladder"]))?;
-        *ladder.lock().unwrap_or_else(|p| p.into_inner()) = version;
-        Ok(format!("ladder version {version}"))
-    })
+    s.run(
+        "a signed price ladder is what new customers buy from",
+        || async {
+            azctl(&["map", "key", "init"])?;
+            azctl(&["prices", "draft", "seed"])?;
+            azctl(&["prices", "apply", "decided"])?;
+            tick(st).await?;
+            let (status, tiers) = st.get("/v1/tiers").await?;
+            let version = tiers["ladder"]["version"].as_i64().unwrap_or(0);
+            expect(
+                status == 200 && version >= 1,
+                format!("tiers {status}: {}", tiers["ladder"]),
+            )?;
+            *ladder.lock().unwrap_or_else(|p| p.into_inner()) = version;
+            Ok(format!("ladder version {version}"))
+        },
+    )
     .await;
     let version = *ladder.lock().unwrap_or_else(|p| p.into_inner());
 
@@ -436,9 +611,28 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
         let c = drive_client(&su);
         let data = b"a file bought through the payment sandbox".to_vec();
         let now = azinit::util::now();
-        let r = send(&st.http, c.put_object(now, "Documents/bought.txt", data.clone(), "text/plain", vec![])).await.map_err(|e| e.to_string())?;
-        expect(r.0 == 200, format!("put {} {}", r.0, String::from_utf8_lossy(&r.2)))?;
-        let r = send(&st.http, c.get_object(now, "Documents/bought.txt", None, vec![])).await.map_err(|e| e.to_string())?;
+        let r = send(
+            &st.http,
+            c.put_object(
+                now,
+                "Documents/bought.txt",
+                data.clone(),
+                "text/plain",
+                vec![],
+            ),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        expect(
+            r.0 == 200,
+            format!("put {} {}", r.0, String::from_utf8_lossy(&r.2)),
+        )?;
+        let r = send(
+            &st.http,
+            c.get_object(now, "Documents/bought.txt", None, vec![]),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         expect(r.0 == 200 && r.2 == data, format!("get {}", r.0))?;
         Ok("put and get, byte for byte".into())
     })
@@ -448,20 +642,49 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     }
 
     // 2. a renewal keeps the price its checkout locked
-    s.run("a renewal pays the price its checkout locked and adds months to the same drive", || async {
-        let (p, su) = first.clone().ok_or("no paid checkout")?;
-        let key = su["period_tokens"]["issue_key"].as_str().unwrap_or("").to_string();
-        let r = st.checkout("fake-stripe", "card", "page", json!({"renews": {"checkout_id": p.id, "issue_key": key}})).await?;
-        expect(r.answer["amount_cents"] == p.answer["amount_cents"], format!("{} after {}", r.answer["amount_cents"], p.answer["amount_cents"]))?;
-        expect(r.answer["price_lock"]["renews"] == p.id.as_str(), format!("lock {}", r.answer["price_lock"]))?;
-        st.pay_card_page(&r, "4242424242424242").await?;
-        let poll = st.poll(&r.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string()).await?;
-        let renewal = signup(&r, &poll)?;
-        expect(renewal["renewal_of"] == p.id.as_str() && renewal["drive"].is_null(), format!("{renewal}"))?;
-        let rkey = renewal["period_tokens"]["issue_key"].as_str().unwrap_or("");
-        tokens(st, &r.id, rkey, 1, None).await?;
-        Ok(format!("renewal {} at {}", r.id, r.answer["amount_cents"]))
-    })
+    s.run(
+        "a renewal pays the price its checkout locked and adds months to the same drive",
+        || async {
+            let (p, su) = first.clone().ok_or("no paid checkout")?;
+            let key = su["period_tokens"]["issue_key"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            let r = st
+                .checkout(
+                    "fake-stripe",
+                    "card",
+                    "page",
+                    json!({"renews": {"checkout_id": p.id, "issue_key": key}}),
+                )
+                .await?;
+            expect(
+                r.answer["amount_cents"] == p.answer["amount_cents"],
+                format!(
+                    "{} after {}",
+                    r.answer["amount_cents"], p.answer["amount_cents"]
+                ),
+            )?;
+            expect(
+                r.answer["price_lock"]["renews"] == p.id.as_str(),
+                format!("lock {}", r.answer["price_lock"]),
+            )?;
+            st.pay_card_page(&r, "4242424242424242").await?;
+            let poll = st
+                .poll(&r.id, |v| {
+                    v["status"] == "approved" && v["sealed_signup"].is_string()
+                })
+                .await?;
+            let renewal = signup(&r, &poll)?;
+            expect(
+                renewal["renewal_of"] == p.id.as_str() && renewal["drive"].is_null(),
+                format!("{renewal}"),
+            )?;
+            let rkey = renewal["period_tokens"]["issue_key"].as_str().unwrap_or("");
+            tokens(st, &r.id, rkey, 1, None).await?;
+            Ok(format!("renewal {} at {}", r.id, r.answer["amount_cents"]))
+        },
+    )
     .await;
 
     // 2b. a tier change (decision 5): period tokens only, redeemed as the drive's new tier
@@ -499,111 +722,226 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     .await;
 
     // 3. a monthly plan: the free month, then the next month paid when the sandbox advances it
-    s.run("a monthly plan starts with its free month and the next month's charge adds a month", || async {
-        let p = st.checkout("fake-stripe", "card", "page", json!({"recurring": true, "months": 1})).await?;
-        st.pay_card_page(&p, "4242424242424242").await?;
-        let poll = st.poll(&p.id, |v| v["status"] == "approved").await?;
-        expect(poll["months_paid"] == 1 && poll["recurring"] == true, format!("{poll}"))?;
-        let (status, v) = st.sandbox("/_dev/advance", json!({"provider": "fake-stripe", "months": 1})).await?;
-        expect(status == 200 && v["charged"].as_i64().unwrap_or(0) >= 1, format!("advance {status}: {v}"))?;
-        let poll = st.poll(&p.id, |v| v["months_paid"] == 2).await?;
-        Ok(format!("plan {}: {} months", p.id, poll["months_paid"]))
-    })
+    s.run(
+        "a monthly plan starts with its free month and the next month's charge adds a month",
+        || async {
+            let p = st
+                .checkout(
+                    "fake-stripe",
+                    "card",
+                    "page",
+                    json!({"recurring": true, "months": 1}),
+                )
+                .await?;
+            st.pay_card_page(&p, "4242424242424242").await?;
+            let poll = st.poll(&p.id, |v| v["status"] == "approved").await?;
+            expect(
+                poll["months_paid"] == 1 && poll["recurring"] == true,
+                format!("{poll}"),
+            )?;
+            let (status, v) = st
+                .sandbox(
+                    "/_dev/advance",
+                    json!({"provider": "fake-stripe", "months": 1}),
+                )
+                .await?;
+            expect(
+                status == 200 && v["charged"].as_i64().unwrap_or(0) >= 1,
+                format!("advance {status}: {v}"),
+            )?;
+            let poll = st.poll(&p.id, |v| v["months_paid"] == 2).await?;
+            Ok(format!("plan {}: {} months", p.id, poll["months_paid"]))
+        },
+    )
     .await;
 
     // 4. a SEPA debit through the GoCardless-shaped flow that the bank returns
     let returned = std::sync::Mutex::new(String::new());
-    s.run("a SEPA debit the bank returns reverses its checkout", || async {
-        st.switch("return_next_debit").await?;
-        let p = st.checkout("fake-gocardless", "sepa_debit", "page", json!({})).await?;
-        let url = p.answer["surface"]["url"].as_str().ok_or_else(|| format!("{}", p.answer))?.to_string();
-        let (status, page) = st.submit(&url, &[("holder", "Test Holder"), ("iban", "DE89 3704 0044 0532 0130 00")]).await?;
-        expect(status == 200 && page.contains("mandate"), format!("details {status}"))?;
-        let (status, _) = st.submit(&format!("{url}/mandate"), &[]).await?;
-        expect(status == 200, format!("mandate {status}"))?;
-        let (status, back) = st.submit(&format!("{url}/bank"), &[("decision", "confirm")]).await?;
-        expect(status == 303, format!("bank {status}: {back}"))?;
-        st.poll(&p.id, |v| v["status"] == "approved").await?;
-        let poll = st.poll(&p.id, |v| v["status"] == "reversed").await?;
-        *returned.lock().unwrap_or_else(|x| x.into_inner()) = p.id.clone();
-        Ok(format!("checkout {} {}", p.id, poll["status"]))
-    })
+    s.run(
+        "a SEPA debit the bank returns reverses its checkout",
+        || async {
+            st.switch("return_next_debit").await?;
+            let p = st
+                .checkout("fake-gocardless", "sepa_debit", "page", json!({}))
+                .await?;
+            let url = p.answer["surface"]["url"]
+                .as_str()
+                .ok_or_else(|| format!("{}", p.answer))?
+                .to_string();
+            let (status, page) = st
+                .submit(
+                    &url,
+                    &[
+                        ("holder", "Test Holder"),
+                        ("iban", "DE89 3704 0044 0532 0130 00"),
+                    ],
+                )
+                .await?;
+            expect(
+                status == 200 && page.contains("mandate"),
+                format!("details {status}"),
+            )?;
+            let (status, _) = st.submit(&format!("{url}/mandate"), &[]).await?;
+            expect(status == 200, format!("mandate {status}"))?;
+            let (status, back) = st
+                .submit(&format!("{url}/bank"), &[("decision", "confirm")])
+                .await?;
+            expect(status == 303, format!("bank {status}: {back}"))?;
+            st.poll(&p.id, |v| v["status"] == "approved").await?;
+            let poll = st.poll(&p.id, |v| v["status"] == "reversed").await?;
+            *returned.lock().unwrap_or_else(|x| x.into_inner()) = p.id.clone();
+            Ok(format!("checkout {} {}", p.id, poll["status"]))
+        },
+    )
     .await;
 
     // 5. a card payment charged back
     let charged_back = std::sync::Mutex::new(String::new());
-    s.run("a chargeback reverses the card payment's checkout", || async {
-        st.switch("chargeback_next").await?;
-        let p = st.checkout("fake-stripe", "card", "page", json!({})).await?;
-        st.pay_card_page(&p, "4242424242424242").await?;
-        st.poll(&p.id, |v| v["status"] == "approved").await?;
-        st.poll(&p.id, |v| v["status"] == "reversed").await?;
-        *charged_back.lock().unwrap_or_else(|x| x.into_inner()) = p.id.clone();
-        Ok(format!("checkout {} reversed", p.id))
-    })
+    s.run(
+        "a chargeback reverses the card payment's checkout",
+        || async {
+            st.switch("chargeback_next").await?;
+            let p = st
+                .checkout("fake-stripe", "card", "page", json!({}))
+                .await?;
+            st.pay_card_page(&p, "4242424242424242").await?;
+            st.poll(&p.id, |v| v["status"] == "approved").await?;
+            st.poll(&p.id, |v| v["status"] == "reversed").await?;
+            *charged_back.lock().unwrap_or_else(|x| x.into_inner()) = p.id.clone();
+            Ok(format!("checkout {} reversed", p.id))
+        },
+    )
     .await;
 
     // 6. a refund made at the provider (its dashboard: here the sandbox's API with its key)
-    s.run("a refund made at the provider is recorded on its checkout", || async {
-        let (p, _) = first.clone().ok_or("no paid checkout")?;
-        let secret = p.answer["surface"]["client_secret"].as_str().unwrap_or("");
-        let session = secret.split("_secret_").next().unwrap_or("");
-        let (status, cs) = st.stripe_api(reqwest::Method::GET, &format!("/v1/checkout/sessions/{session}"), &[]).await?;
-        let pi = cs["payment_intent"].as_str().ok_or_else(|| format!("session {status}: {cs}"))?.to_string();
-        let (status, refund) = st.stripe_api(reqwest::Method::POST, "/v1/refunds", &[("payment_intent", pi.as_str()), ("amount", "1000")]).await?;
-        expect(status == 200, format!("refund {status}: {refund}"))?;
-        // a refund of a part (EUR 10 of 59.99) is booked and leaves the checkout paid
-        let deadline = Instant::now() + WEBHOOK_WAIT;
-        while events(&azctl(&["payments", "list", "--all"])?, &p.id, "refund").is_empty() {
-            expect(Instant::now() < deadline, format!("no refund event on {} after {} s", p.id, WEBHOOK_WAIT.as_secs()))?;
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-        let (_, poll) = st.get(&format!("/v1/checkout/{}", p.id)).await?;
-        expect(poll["status"] == "approved", format!("a part refunded, still paid: {}", poll["status"]))?;
-        Ok(format!("refund {} on {}", refund["id"], p.id))
-    })
+    s.run(
+        "a refund made at the provider is recorded on its checkout",
+        || async {
+            let (p, _) = first.clone().ok_or("no paid checkout")?;
+            let secret = p.answer["surface"]["client_secret"].as_str().unwrap_or("");
+            let session = secret.split("_secret_").next().unwrap_or("");
+            let (status, cs) = st
+                .stripe_api(
+                    reqwest::Method::GET,
+                    &format!("/v1/checkout/sessions/{session}"),
+                    &[],
+                )
+                .await?;
+            let pi = cs["payment_intent"]
+                .as_str()
+                .ok_or_else(|| format!("session {status}: {cs}"))?
+                .to_string();
+            let (status, refund) = st
+                .stripe_api(
+                    reqwest::Method::POST,
+                    "/v1/refunds",
+                    &[("payment_intent", pi.as_str()), ("amount", "1000")],
+                )
+                .await?;
+            expect(status == 200, format!("refund {status}: {refund}"))?;
+            // a refund of a part (EUR 10 of 59.99) is booked and leaves the checkout paid
+            let deadline = Instant::now() + WEBHOOK_WAIT;
+            while events(&azctl(&["payments", "list", "--all"])?, &p.id, "refund").is_empty() {
+                expect(
+                    Instant::now() < deadline,
+                    format!(
+                        "no refund event on {} after {} s",
+                        p.id,
+                        WEBHOOK_WAIT.as_secs()
+                    ),
+                )?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let (_, poll) = st.get(&format!("/v1/checkout/{}", p.id)).await?;
+            expect(
+                poll["status"] == "approved",
+                format!("a part refunded, still paid: {}", poll["status"]),
+            )?;
+            Ok(format!("refund {} on {}", refund["id"], p.id))
+        },
+    )
     .await;
 
     // 6b. every local method the token server offers, each paid in the sandbox the way its
     // flow is paid (with its documented test data, as the registry has it), each a drive
-    s.run("every local method the token server offers is paid in the sandbox and its drive appears", || async {
-        let registry = Registry::builtin().map_err(|e| e.to_string())?;
-        let (mut paid, mut elsewhere) = (Vec::new(), Vec::new());
-        for route in registry.routes.iter().filter(|r| r.provider == "stripe" && r.faked()) {
-            // the card, SEPA and PayPal steps above pay those
-            if ["card", "sepa_debit", "paypal"].contains(&route.provider_type.as_str()) {
-                continue;
-            }
-            let Some(method) = registry.method(&route.method) else { continue };
-            let success = route.test_inputs.iter().filter(|t| t.outcome == Outcome::Succeeded).min_by_key(|t| t.after_minutes);
-            let Some(success) = success else { continue };
-            let mut done = false;
-            for country in method.countries.iter().filter(|c| *c != "*") {
-                let (status, o) = st.get(&format!("/v1/checkout/options?tier={TIER}&months={MONTHS}&country={country}")).await?;
-                let surface = if status == 200 { offered_surface(&o, "fake-stripe", &route.method) } else { None };
-                let Some(surface) = surface else { continue };
-                let extra = json!({"vat_country": country, "country": country});
-                let p = match st.checkout("fake-stripe", &route.method, &surface, extra).await {
-                    Ok(p) => p,
-                    // the operator's sales policy, not the payment method: try the next country
-                    Err(e) if e.contains("blocked_country") => continue,
-                    Err(e) => return Err(format!("{} in {country}: {e}", route.method)),
+    s.run(
+        "every local method the token server offers is paid in the sandbox and its drive appears",
+        || async {
+            let registry = Registry::builtin().map_err(|e| e.to_string())?;
+            let (mut paid, mut elsewhere) = (Vec::new(), Vec::new());
+            for route in registry
+                .routes
+                .iter()
+                .filter(|r| r.provider == "stripe" && r.faked())
+            {
+                // the card, SEPA and PayPal steps above pay those
+                if ["card", "sepa_debit", "paypal"].contains(&route.provider_type.as_str()) {
+                    continue;
+                }
+                let Some(method) = registry.method(&route.method) else {
+                    continue;
                 };
-                st.pay_local_page(&p, method.flow, success).await.map_err(|e| format!("{} in {country}: {e}", route.method))?;
-                let poll = st.poll(&p.id, |v| v["status"] == "approved" && v["sealed_signup"].is_string()).await?;
-                let su = signup(&p, &poll)?;
-                expect(su["drive"]["id"].is_string(), format!("{}: no drive in the signup", route.method))?;
-                paid.push(format!("{} ({country})", route.method));
-                done = true;
-                break;
+                let success = route
+                    .test_inputs
+                    .iter()
+                    .filter(|t| t.outcome == Outcome::Succeeded)
+                    .min_by_key(|t| t.after_minutes);
+                let Some(success) = success else { continue };
+                let mut done = false;
+                for country in method.countries.iter().filter(|c| *c != "*") {
+                    let (status, o) = st
+                        .get(&format!(
+                            "/v1/checkout/options?tier={TIER}&months={MONTHS}&country={country}"
+                        ))
+                        .await?;
+                    let surface = if status == 200 {
+                        offered_surface(&o, "fake-stripe", &route.method)
+                    } else {
+                        None
+                    };
+                    let Some(surface) = surface else { continue };
+                    let extra = json!({"vat_country": country, "country": country});
+                    let p = match st
+                        .checkout("fake-stripe", &route.method, &surface, extra)
+                        .await
+                    {
+                        Ok(p) => p,
+                        // the operator's sales policy, not the payment method: try the next country
+                        Err(e) if e.contains("blocked_country") => continue,
+                        Err(e) => return Err(format!("{} in {country}: {e}", route.method)),
+                    };
+                    st.pay_local_page(&p, method.flow, success)
+                        .await
+                        .map_err(|e| format!("{} in {country}: {e}", route.method))?;
+                    let poll = st
+                        .poll(&p.id, |v| {
+                            v["status"] == "approved" && v["sealed_signup"].is_string()
+                        })
+                        .await?;
+                    let su = signup(&p, &poll)?;
+                    expect(
+                        su["drive"]["id"].is_string(),
+                        format!("{}: no drive in the signup", route.method),
+                    )?;
+                    paid.push(format!("{} ({country})", route.method));
+                    done = true;
+                    break;
+                }
+                if !done {
+                    elsewhere.push(route.method.clone());
+                }
             }
-            if !done {
-                elsewhere.push(route.method.clone());
-            }
-        }
-        expect(!paid.is_empty(), format!("no local method was offered; not offered or not sold here: {elsewhere:?}"))?;
-        Ok(format!("paid: {}; not offered to a German business or not sold here: {}", paid.join(", "), elsewhere.join(", ")))
-    })
+            expect(
+                !paid.is_empty(),
+                format!("no local method was offered; not offered or not sold here: {elsewhere:?}"),
+            )?;
+            Ok(format!(
+                "paid: {}; not offered to a German business or not sold here: {}",
+                paid.join(", "),
+                elsewhere.join(", ")
+            ))
+        },
+    )
     .await;
 
     // 6c. a Pix through the stand-ins whose APIs want the payer's identity: the options say which
@@ -649,26 +987,58 @@ pub async fn run(view: &DevView, quick: bool) -> Suite {
     .await;
 
     // 7. the books: every sale and reversal in the payment events and the tax journal
-    s.run("the payment events and the tax journal hold every sale and reversal, the chain verifies", || async {
-        tick(st).await?;
-        let (p, _) = first.clone().ok_or("no paid checkout")?;
-        let sepa = returned.lock().unwrap_or_else(|x| x.into_inner()).clone();
-        let back = charged_back.lock().unwrap_or_else(|x| x.into_inner()).clone();
-        let list = azctl(&["payments", "list", "--all"])?;
-        expect(events(&list, &p.id, "paid").len() == 1, format!("the sale of {}", p.id))?;
-        expect(events(&list, &p.id, "refund").len() == 1, format!("the refund of {}", p.id))?;
-        let ret = events(&list, &sepa, "sepa_return");
-        expect(ret.len() == 1 && ret[0]["open"] == true, format!("the open SEPA return of {sepa}: {ret:?}"))?;
-        let cb = events(&list, &back, "chargeback");
-        expect(cb.len() == 1 && cb[0]["open"] == true, format!("the open chargeback of {back}: {cb:?}"))?;
-        let journal = azctl(&["finance", "journal"])?;
-        expect(journal["verified"] == true, format!("the journal's chain: {}", journal["chain_error"]))?;
-        let entries = journal["entries"].as_array().cloned().unwrap_or_default();
-        let of = |id: &str, kind: &str| entries.iter().filter(|e| e["checkout_id"] == id && e["kind"] == kind).count();
-        expect(of(&p.id, "sale") == 1 && of(&p.id, "reversal") == 1, format!("{}: sale and refund booked", p.id))?;
-        expect(of(&sepa, "reversal") == 1 && of(&back, "reversal") == 1, "the SEPA return and the chargeback booked".into())?;
-        Ok(format!("{} journal entries, chain verified", entries.len()))
-    })
+    s.run(
+        "the payment events and the tax journal hold every sale and reversal, the chain verifies",
+        || async {
+            tick(st).await?;
+            let (p, _) = first.clone().ok_or("no paid checkout")?;
+            let sepa = returned.lock().unwrap_or_else(|x| x.into_inner()).clone();
+            let back = charged_back
+                .lock()
+                .unwrap_or_else(|x| x.into_inner())
+                .clone();
+            let list = azctl(&["payments", "list", "--all"])?;
+            expect(
+                events(&list, &p.id, "paid").len() == 1,
+                format!("the sale of {}", p.id),
+            )?;
+            expect(
+                events(&list, &p.id, "refund").len() == 1,
+                format!("the refund of {}", p.id),
+            )?;
+            let ret = events(&list, &sepa, "sepa_return");
+            expect(
+                ret.len() == 1 && ret[0]["open"] == true,
+                format!("the open SEPA return of {sepa}: {ret:?}"),
+            )?;
+            let cb = events(&list, &back, "chargeback");
+            expect(
+                cb.len() == 1 && cb[0]["open"] == true,
+                format!("the open chargeback of {back}: {cb:?}"),
+            )?;
+            let journal = azctl(&["finance", "journal"])?;
+            expect(
+                journal["verified"] == true,
+                format!("the journal's chain: {}", journal["chain_error"]),
+            )?;
+            let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+            let of = |id: &str, kind: &str| {
+                entries
+                    .iter()
+                    .filter(|e| e["checkout_id"] == id && e["kind"] == kind)
+                    .count()
+            };
+            expect(
+                of(&p.id, "sale") == 1 && of(&p.id, "reversal") == 1,
+                format!("{}: sale and refund booked", p.id),
+            )?;
+            expect(
+                of(&sepa, "reversal") == 1 && of(&back, "reversal") == 1,
+                "the SEPA return and the chargeback booked".into(),
+            )?;
+            Ok(format!("{} journal entries, chain verified", entries.len()))
+        },
+    )
     .await;
     s
 }

@@ -53,8 +53,14 @@ impl<'a> Local<'a> {
     /// lists them.
     pub fn fields(&self) -> Vec<&'a str> {
         let mut out: Vec<&'a str> = Vec::new();
-        let known = FIELD_ORDER.iter().filter_map(|f| self.route.test_inputs.iter().find(|t| t.field == *f));
-        let others = self.route.test_inputs.iter().filter(|t| !FIELD_ORDER.contains(&t.field.as_str()));
+        let known = FIELD_ORDER
+            .iter()
+            .filter_map(|f| self.route.test_inputs.iter().find(|t| t.field == *f));
+        let others = self
+            .route
+            .test_inputs
+            .iter()
+            .filter(|t| !FIELD_ORDER.contains(&t.field.as_str()));
         for t in known.chain(others) {
             if !out.contains(&t.field.as_str()) {
                 out.push(t.field.as_str());
@@ -96,14 +102,24 @@ impl<'a> Local<'a> {
         let given = |f: &str| form.get(f).map(|v| v.trim()).filter(|v| !v.is_empty());
         for f in fields.iter().copied() {
             match given(f) {
-                Some(v) if !self.documented(f).contains(&v) => return Answer::Refused(self.only_documented()),
-                None if f != "email" || fields.len() == 1 => return Answer::Refused(self.only_documented()),
+                Some(v) if !self.documented(f).contains(&v) => {
+                    return Answer::Refused(self.only_documented())
+                }
+                None if f != "email" || fields.len() == 1 => {
+                    return Answer::Refused(self.only_documented())
+                }
                 _ => {}
             }
         }
-        let deciding = std::iter::once("email").chain(fields.iter().copied().filter(|f| *f != "email"));
+        let deciding =
+            std::iter::once("email").chain(fields.iter().copied().filter(|f| *f != "email"));
         for f in deciding {
-            let hit = given(f).and_then(|v| self.route.test_inputs.iter().find(|t| t.field == f && t.value == v));
+            let hit = given(f).and_then(|v| {
+                self.route
+                    .test_inputs
+                    .iter()
+                    .find(|t| t.field == f && t.value == v)
+            });
             if let Some(t) = hit {
                 return Answer::Matched(t.clone());
             }
@@ -122,9 +138,21 @@ impl<'a> Local<'a> {
     pub fn form(&self, pay: &str, phone: &str, status: &str, done: &str, message: &str) -> String {
         let name = kit::esc(&self.method.name);
         let error = format!("<div class=\"error\">{}</div>", kit::esc(message));
-        let hint = |f: &str| kit::esc(&self.documented(f).first().map(|v| v.to_string()).unwrap_or_default());
+        let hint = |f: &str| {
+            kit::esc(
+                &self
+                    .documented(f)
+                    .first()
+                    .map(|v| v.to_string())
+                    .unwrap_or_default(),
+            )
+        };
         let email = if self.fields().contains(&"email") {
-            let optional = if self.fields().len() > 1 { " (optional: a documented failure case)" } else { "" };
+            let optional = if self.fields().len() > 1 {
+                " (optional: a documented failure case)"
+            } else {
+                ""
+            };
             format!("<label>Email{optional}<input name=\"email\" placeholder=\"{}\" autocomplete=\"off\"></label>", hint("email"))
         } else {
             String::new()
@@ -200,7 +228,11 @@ impl<'a> Local<'a> {
 pub fn account_inputs(l: &Local<'_>) -> String {
     let mut out = String::new();
     for f in l.fields() {
-        let hint = l.documented(f).first().map(|v| v.to_string()).unwrap_or_default();
+        let hint = l
+            .documented(f)
+            .first()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
         out.push_str(&format!(
             "<label>{} (documented test account only)<input name=\"{}\" placeholder=\"{}\" autocomplete=\"off\"></label>",
             kit::esc(label(f)),
@@ -215,7 +247,9 @@ pub fn account_inputs(l: &Local<'_>) -> String {
 fn label(field: &str) -> &str {
     match field {
         "sort_code_account" => "Sort code and account number",
-        "clearing_account_personnummer" => "Clearing number, account number and personal identity number",
+        "clearing_account_personnummer" => {
+            "Clearing number, account number and personal identity number"
+        }
         "reg_account_cpr" => "Registration number, account number and CPR number",
         "bsb_account" => "BSB and account number",
         "bank_branch_account" => "Bank, branch and account number",
@@ -337,7 +371,10 @@ const RATES: &[(&str, i64)] = &[
 ];
 
 fn fake_rate(currency: &str) -> Option<i64> {
-    RATES.iter().find(|(x, _)| x.eq_ignore_ascii_case(currency)).map(|(_, r)| *r)
+    RATES
+        .iter()
+        .find(|(x, _)| x.eq_ignore_ascii_case(currency))
+        .map(|(_, r)| *r)
 }
 
 /// `minor` units of `from` in `to` at the fake rates, by the registry crate's one conversion;

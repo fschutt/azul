@@ -10,7 +10,7 @@ types are the same code the server tests use.
 | Need | Where | Client call |
 |---|---|---|
 | Signup: a drive of a tier, first credentials, the endpoint, the direct node URLs, the drive token | `POST /v1/drives` on the token server (Worker in production, `azctl token` or `dev up` locally) | `TokenServer::signup(tier, name) -> DriveBundle` |
-| Credential refresh (12 h credentials, 6 h early refresh, rotating refresh token, reuse detection) | `POST /v1/drives/{id}/refresh` | `TokenServer::refresh(SharedKeyring::spend(drive_id), name)` |
+| Credential refresh (12 h credentials, 6 h early refresh, rotating refresh token, reuse detection; `map`: the cluster map's `cluster`, `epoch` and `hash` for the `x-azlin-map` header, `null` while the server trusts no map) | `POST /v1/drives/{id}/credentials` | `TokenServer::refresh(SharedKeyring::spend(drive_id), name)` |
 | Object I/O with SigV4, path style | the block endpoint (`https://b1.s3.azlin.io`), `http://127.0.0.1:9000` locally | `Bucket::put/get/head/delete/list` |
 | Failover (§7.11): block endpoint, then `x-azlin-alt-endpoints`, then the direct node URLs from the bundle | every response carries `x-azlin-alt-endpoints`; the bundle carries `nodes[].public_url` | `Bucket::send` does it; `alternatives` is the learned list |
 | Metadata repo CAS (§13): `If-None-Match: *` create, `If-Match: <etag>` update, 412 on loss | conditional PUT on the nodes (linearizable through Raft) | `Bucket::put_if(key, data, if_match) -> Option<etag>` |
@@ -143,7 +143,7 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    with a malformed or low-order key, the answer is `400 {"error": "claim_key_required", "message"}`.
 2. **The seal.** On approval the server builds the signup response (exactly the old `signup` field:
    `drive`, `credentials`, `failover`, `nodes`, `quota_bytes`, `read_only`, `period_until`,
-   `drive_token`, `tier`) and seals its JSON bytes to the claim key:
+   `drive_token`, `tier`, `map`) and seals its JSON bytes to the claim key:
    ```text
    eph     = a fresh X25519 secret
    shared  = X25519(eph, claim_pk)
@@ -308,6 +308,9 @@ What the app must know besides the format:
 - **The quota counts stored bytes** (D28): `HeadBucket` on the drive's bucket answers
   `x-azlin-used-bytes` (what the node counts: each object's size as uploaded, after compression and
   encryption) and `x-azlin-quota-bytes`. Show these; a sum of plaintext sizes is not the quota.
+  The parts of an unfinished multipart upload count against the quota too (they are not in
+  `x-azlin-used-bytes`) until the upload completes, is aborted or expires after 7 days: abort an
+  upload the app gives up, or the space stays taken.
 - **Several recovery keys** (D51): the kit's code and a passkey's PRF output each give one.
   `POST /v1/drives/{id}/recovery_keys {"recovery_pubkey", "label"}` adds one (201 `{"key_id",
   "label", "recovery_pubkey", "created_at", "verified"}`), `GET` lists them, `DELETE

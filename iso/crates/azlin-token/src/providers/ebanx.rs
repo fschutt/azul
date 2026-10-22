@@ -28,9 +28,9 @@ use serde_json::Value;
 use azul_pay_methods::currency::{decimal_text, parse_decimal};
 
 use super::{
-    clean_currency, clean_id, clean_ref, ids, AdapterError, BoxFut, Checkout, Http, HttpRequest, JsonObject, Outcome,
-    OutcomeKind, ProviderAdapter, ProviderEvent, Reversal, Rsa, Secrets, Session, SessionRequest, Surface,
-    SurfaceKind, Verified, WebhookError, USER_AGENT,
+    clean_currency, clean_id, clean_ref, ids, AdapterError, BoxFut, Checkout, Http, HttpRequest,
+    JsonObject, Outcome, OutcomeKind, ProviderAdapter, ProviderEvent, Reversal, Rsa, Secrets,
+    Session, SessionRequest, Surface, SurfaceKind, Verified, WebhookError, USER_AGENT,
 };
 use crate::{log_err, Request};
 
@@ -120,13 +120,17 @@ struct Answer {
 
 impl Payment {
     fn amount(&self) -> Option<i64> {
-        let v = self.amount_ext_requested.as_ref().or(self.amount_ext.as_ref());
+        let v = self
+            .amount_ext_requested
+            .as_ref()
+            .or(self.amount_ext.as_ref());
         minor_of(v, self.currency_ext.as_deref())
     }
 
     /// The payment as an event read at `now`.
     fn event(&self, now: i64) -> Result<ProviderEvent, AdapterError> {
-        let hash = clean_id(self.hash.as_deref()).ok_or_else(|| AdapterError::Answer("a payment without a hash".into()))?;
+        let hash = clean_id(self.hash.as_deref())
+            .ok_or_else(|| AdapterError::Answer("a payment without a hash".into()))?;
         let status = clean_id(self.status.as_deref()).unwrap_or_default();
         Ok(ProviderEvent {
             id: format!("{hash}.{status}"),
@@ -188,33 +192,52 @@ impl Ebanx {
     }
 
     fn rsa(&self) -> Result<&dyn Rsa, AdapterError> {
-        self.rsa.as_deref().ok_or(AdapterError::Unsupported("EBANX's signatures need the host's RSA"))
+        self.rsa.as_deref().ok_or(AdapterError::Unsupported(
+            "EBANX's signatures need the host's RSA",
+        ))
     }
 
     /// One call to `/ws/{op}` with `fields`, signed with our JWS key where it is set, else after
     /// our integration key: the answer when EBANX says SUCCESS. EBANX answers its errors with
     /// HTTP 200 and `status: ERROR`.
-    async fn post(&self, http: &dyn Http, s: &Secrets, op: &str, fields: JsonObject) -> Result<Answer, AdapterError> {
+    async fn post(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        op: &str,
+        fields: JsonObject,
+    ) -> Result<Answer, AdapterError> {
         let jws = match (s.jws_key.as_deref(), s.jws_kid.as_deref()) {
             (Some(key), Some(kid)) => Some((key, kid)),
             (None, None) => None,
-            _ => return Err(AdapterError::Unsupported("EBANX's JWS needs both our key and its key id")),
+            _ => {
+                return Err(AdapterError::Unsupported(
+                    "EBANX's JWS needs both our key and its key id",
+                ))
+            }
         };
         let mut headers = vec![("User-Agent", USER_AGENT.to_string())];
         let body = match jws {
             Some((key, kid)) => {
                 let body = fields.end();
-                let der = super::key_der(key).ok_or(AdapterError::Unsupported("the JWS key is no PKCS#8 key"))?;
+                let der = super::key_der(key)
+                    .ok_or(AdapterError::Unsupported("the JWS key is no PKCS#8 key"))?;
                 let header = jws_header(kid);
                 let sig = self
                     .rsa()?
                     .sign_sha256(&der, format!("{header}.{body}").as_bytes())
                     .await
                     .map_err(|e| AdapterError::Answer(format!("signing: {e}")))?;
-                headers.push(("X-JWS-Signature", format!("{header}..{}", azlin_proto::b64url(&sig))));
+                headers.push((
+                    "X-JWS-Signature",
+                    format!("{header}..{}", azlin_proto::b64url(&sig)),
+                ));
                 body
             }
-            None => JsonObject::new().str("integration_key", &s.secret_key).merge(fields).end(),
+            None => JsonObject::new()
+                .str("integration_key", &s.secret_key)
+                .merge(fields)
+                .end(),
         };
         let url = format!("{}/ws/{op}", self.api);
         let req = HttpRequest {
@@ -227,14 +250,19 @@ impl Ebanx {
             headers,
             timeout: Some(s.timeout()),
         };
-        let reply = http.send(req).await.map_err(|e| AdapterError::Transport(e.chars().take(200).collect()))?;
+        let reply = http
+            .send(req)
+            .await
+            .map_err(|e| AdapterError::Transport(e.chars().take(200).collect()))?;
         let v: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
         let refused = |status: u16| AdapterError::Refused {
             status,
             code: code_of(&v).unwrap_or_else(|| "unknown".into()),
         };
         match reply.status {
-            429 | 500..=599 => Err(AdapterError::Unavailable { status: reply.status }),
+            429 | 500..=599 => Err(AdapterError::Unavailable {
+                status: reply.status,
+            }),
             200..=299 if v.get("status").and_then(Value::as_str) == Some("SUCCESS") => {
                 serde_json::from_value(v.clone()).map_err(|e| AdapterError::Answer(e.to_string()))
             }
@@ -244,10 +272,19 @@ impl Ebanx {
     }
 
     /// The payment `hash` as EBANX has it now.
-    async fn query(&self, http: &dyn Http, s: &Secrets, hash: &str) -> Result<Payment, AdapterError> {
-        let hash = clean_id(Some(hash)).ok_or(AdapterError::Unsupported("not an EBANX payment hash"))?;
-        let a = self.post(http, s, "query", JsonObject::new().str("hash", &hash)).await?;
-        a.payment.ok_or_else(|| AdapterError::Answer("no payment in the answer".into()))
+    async fn query(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        hash: &str,
+    ) -> Result<Payment, AdapterError> {
+        let hash =
+            clean_id(Some(hash)).ok_or(AdapterError::Unsupported("not an EBANX payment hash"))?;
+        let a = self
+            .post(http, s, "query", JsonObject::new().str("hash", &hash))
+            .await?;
+        a.payment
+            .ok_or_else(|| AdapterError::Answer("no payment in the answer".into()))
     }
 }
 
@@ -267,9 +304,13 @@ impl ProviderAdapter for Ebanx {
     }
 
     fn local_origin(&self) -> Option<String> {
-        self.id
-            .starts_with("fake-")
-            .then(|| super::host_of(&self.api).split(':').next().unwrap_or("").to_string())
+        self.id.starts_with("fake-").then(|| {
+            super::host_of(&self.api)
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
     }
 
     fn can_show(&self, surface: SurfaceKind) -> bool {
@@ -282,18 +323,30 @@ impl ProviderAdapter for Ebanx {
         false
     }
 
-    fn create_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
+    fn create_session<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async move {
             if req.surface != SurfaceKind::Browser {
-                return Err(AdapterError::Unsupported("EBANX's Payment Page opens in the browser only"));
+                return Err(AdapterError::Unsupported(
+                    "EBANX's Payment Page opens in the browser only",
+                ));
             }
-            let missing = AdapterError::Unsupported("EBANX's Payment Page needs the payer's name and email");
+            let missing =
+                AdapterError::Unsupported("EBANX's Payment Page needs the payer's name and email");
             let payer = req.payer.ok_or(missing.clone())?;
             let (Some(name), Some(email)) = (payer.name.as_deref(), payer.email.as_deref()) else {
                 return Err(missing);
             };
             let code = req.provider_type;
-            if code.is_empty() || !code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') {
+            if code.is_empty()
+                || !code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+            {
                 return Err(AdapterError::Unsupported("not an EBANX payment type code"));
             }
             // written by hand so the amount is the exact decimal, never a float
@@ -309,7 +362,9 @@ impl ProviderAdapter for Ebanx {
             let a = self.post(http, s, "request", fields).await?;
             let hash = clean_id(a.payment.as_ref().and_then(|p| p.hash.as_deref()))
                 .ok_or_else(|| AdapterError::Answer("a page without a payment hash".into()))?;
-            let url = a.redirect_url.ok_or_else(|| AdapterError::Answer("no redirect_url".into()))?;
+            let url = a
+                .redirect_url
+                .ok_or_else(|| AdapterError::Answer("no redirect_url".into()))?;
             Ok(Session {
                 session_id: hash.clone(),
                 surface: Surface::Browser { url },
@@ -319,14 +374,39 @@ impl ProviderAdapter for Ebanx {
         })
     }
 
-    fn switch_surface<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
-        Box::pin(async { Err(AdapterError::Unsupported("EBANX's Payment Page has one surface, the browser")) })
+    fn switch_surface<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a Checkout,
+        _req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
+        Box::pin(async {
+            Err(AdapterError::Unsupported(
+                "EBANX's Payment Page has one surface, the browser",
+            ))
+        })
     }
 
-    fn expire_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, session_id: &'a str, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn expire_session<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        session_id: &'a str,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
-            let hash = clean_id(Some(session_id)).ok_or(AdapterError::Unsupported("not an EBANX payment hash"))?;
-            match self.post(http, s, "cancel", JsonObject::new().str("payment_hash", &hash)).await {
+            let hash = clean_id(Some(session_id))
+                .ok_or(AdapterError::Unsupported("not an EBANX payment hash"))?;
+            match self
+                .post(
+                    http,
+                    s,
+                    "cancel",
+                    JsonObject::new().str("payment_hash", &hash),
+                )
+                .await
+            {
                 Ok(_) => Ok(()),
                 Err(e) if e.retryable() => Err(e),
                 // a confirmed payment cannot be cancelled: the notification approves it
@@ -340,14 +420,27 @@ impl ProviderAdapter for Ebanx {
 
     /// EBANX's RSA-SHA1 signature of the exact body, under its notification key (the fingerprint
     /// the headers name must be that key's).
-    fn verify_signature<'a>(&'a self, req: &'a Request, s: &'a Secrets) -> BoxFut<'a, Result<(), WebhookError>> {
+    fn verify_signature<'a>(
+        &'a self,
+        req: &'a Request,
+        s: &'a Secrets,
+    ) -> BoxFut<'a, Result<(), WebhookError>> {
         Box::pin(async move {
             let (key, fingerprint) = match (s.notify_key.as_deref(), self.id) {
                 (Some(k), _) => (k, s.notify_fingerprint.as_deref().unwrap_or("")),
-                (None, "ebanx") => (NOTIFY_KEY, s.notify_fingerprint.as_deref().unwrap_or(NOTIFY_FINGERPRINT)),
+                (None, "ebanx") => (
+                    NOTIFY_KEY,
+                    s.notify_fingerprint
+                        .as_deref()
+                        .unwrap_or(NOTIFY_FINGERPRINT),
+                ),
                 (None, _) => return Err(WebhookError::NotConfigured),
             };
-            let kind = req.header("x-signature-type").unwrap_or("").replace(' ', "").to_ascii_lowercase();
+            let kind = req
+                .header("x-signature-type")
+                .unwrap_or("")
+                .replace(' ', "")
+                .to_ascii_lowercase();
             if kind != "rsa,sha1" {
                 return Err(WebhookError::BadSignature);
             }
@@ -366,7 +459,10 @@ impl ProviderAdapter for Ebanx {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(WebhookError::BadSignature),
                 Err(e) => {
-                    log_err(&format!("{}: a notification's signature was not checked: {e}", self.id));
+                    log_err(&format!(
+                        "{}: a notification's signature was not checked: {e}",
+                        self.id
+                    ));
                     Err(WebhookError::NotConfigured)
                 }
             }
@@ -379,7 +475,12 @@ impl ProviderAdapter for Ebanx {
 
     /// Our token in the notification URL, then the hashes as hints: nothing of the notification
     /// itself is believed.
-    fn verify_webhook(&self, req: &Request, s: &Secrets, _now: i64) -> Result<Verified, WebhookError> {
+    fn verify_webhook(
+        &self,
+        req: &Request,
+        s: &Secrets,
+        _now: i64,
+    ) -> Result<Verified, WebhookError> {
         if s.webhook_secrets.is_empty() {
             return Err(WebhookError::NotConfigured);
         }
@@ -391,15 +492,20 @@ impl ProviderAdapter for Ebanx {
         if !ok {
             return Err(WebhookError::BadSignature);
         }
-        let body = std::str::from_utf8(&req.body).map_err(|_| WebhookError::Malformed("not text".into()))?;
+        let body = std::str::from_utf8(&req.body)
+            .map_err(|_| WebhookError::Malformed("not text".into()))?;
         let field = |name: &str| {
             body.split('&').find_map(|kv| {
                 let (k, v) = kv.split_once('=')?;
-                (k == name).then(|| azlin_proto::sigv4::uri_decode(&v.replace('+', " ")).unwrap_or_default())
+                (k == name).then(|| {
+                    azlin_proto::sigv4::uri_decode(&v.replace('+', " ")).unwrap_or_default()
+                })
             })
         };
         if field("operation").as_deref() != Some("payment_status_change") {
-            return Err(WebhookError::Malformed("not a payment status change".into()));
+            return Err(WebhookError::Malformed(
+                "not a payment status change".into(),
+            ));
         }
         let chargeback = field("notification_type").as_deref() == Some("chargeback");
         let hints: Vec<String> = field("hash_codes")
@@ -407,17 +513,32 @@ impl ProviderAdapter for Ebanx {
             .split(',')
             .filter_map(|h| clean_id(Some(h)))
             .take(MAX_HINTS)
-            .map(|h| if chargeback { format!("{CHARGEBACK}{h}") } else { h })
+            .map(|h| {
+                if chargeback {
+                    format!("{CHARGEBACK}{h}")
+                } else {
+                    h
+                }
+            })
             .collect();
         if hints.is_empty() {
             return Err(WebhookError::Malformed("no payment hash".into()));
         }
-        Ok(Verified { events: Vec::new(), hints })
+        Ok(Verified {
+            events: Vec::new(),
+            hints,
+        })
     }
 
     /// The payment and its confirmed refunds as EBANX has them now; a chargeback's hint reads
     /// the payment and says it was charged back.
-    fn read_hint<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, hint: &'a str, now: i64) -> BoxFut<'a, Result<Vec<ProviderEvent>, AdapterError>> {
+    fn read_hint<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        hint: &'a str,
+        now: i64,
+    ) -> BoxFut<'a, Result<Vec<ProviderEvent>, AdapterError>> {
         Box::pin(async move {
             if let Some(hash) = hint.strip_prefix(CHARGEBACK) {
                 let mut ev = self.query(http, s, hash).await?.event(now)?;
@@ -433,7 +554,13 @@ impl ProviderAdapter for Ebanx {
         })
     }
 
-    fn fetch<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, object_id: &'a str, now: i64) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
+    fn fetch<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        object_id: &'a str,
+        now: i64,
+    ) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
         Box::pin(async move { self.query(http, s, object_id).await?.event(now) })
     }
 
@@ -441,9 +568,20 @@ impl ProviderAdapter for Ebanx {
         let (kind, key) = match ev.kind.as_str() {
             "payment.CO" => (OutcomeKind::Paid { period: None }, None),
             "payment.PE" => (OutcomeKind::Pending, None),
-            "payment.CA" => (OutcomeKind::Declined { reason: "cancelled".into() }, None),
-            "payment.chargeback" => (OutcomeKind::Reversal(Reversal::Chargeback), ev.object_id.as_ref().map(|h| format!("cb.{h}"))),
-            "refund.CO" => (OutcomeKind::Reversal(Reversal::Refund), ev.object_id.clone()),
+            "payment.CA" => (
+                OutcomeKind::Declined {
+                    reason: "cancelled".into(),
+                },
+                None,
+            ),
+            "payment.chargeback" => (
+                OutcomeKind::Reversal(Reversal::Chargeback),
+                ev.object_id.as_ref().map(|h| format!("cb.{h}")),
+            ),
+            "refund.CO" => (
+                OutcomeKind::Reversal(Reversal::Refund),
+                ev.object_id.clone(),
+            ),
             // an open page is nothing yet
             _ => return None,
         };
@@ -452,22 +590,52 @@ impl ProviderAdapter for Ebanx {
         Some(o)
     }
 
-    fn cancel_recurring<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn cancel_recurring<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a Checkout,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         // nothing recurs at EBANX: there is nothing to end
         Box::pin(async { Ok(()) })
     }
 
     /// The checkout's payment hash (its chargebacks' keys are `cb.`, its refunds' ids short).
-    fn refund_target<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _period: Option<&'a str>, objects: &'a [String], _now: i64) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
-        Box::pin(async move { super::one_payment(objects, |o| o.len() >= 32 && o.bytes().all(|b| b.is_ascii_hexdigit())) })
+    fn refund_target<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _period: Option<&'a str>,
+        objects: &'a [String],
+        _now: i64,
+    ) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move {
+            super::one_payment(objects, |o| {
+                o.len() >= 32 && o.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        })
     }
 
-    fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn refund<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a Checkout,
+        payment: &'a str,
+        cents: i64,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
-            let hash = clean_id(Some(payment)).ok_or(AdapterError::Unsupported("an EBANX refund names a payment hash"))?;
+            let hash = clean_id(Some(payment)).ok_or(AdapterError::Unsupported(
+                "an EBANX refund names a payment hash",
+            ))?;
             // EBANX's refund takes the amount as a decimal string in the payment's currency;
             // our code for it makes a repeated request the same refund (EBANX refuses a code twice)
-            let code: String = format!("{}-r{cents}", c.provider_ref).chars().take(40).collect();
+            let code: String = format!("{}-r{cents}", c.provider_ref)
+                .chars()
+                .take(40)
+                .collect();
             let fields = JsonObject::new()
                 .str("operation", "request")
                 .str("hash", &hash)

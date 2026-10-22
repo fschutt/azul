@@ -58,6 +58,29 @@ async fn a_chunk_with_a_shard_missing_is_amber() {
     assert_eq!(checks[0].level(), Level::Amber);
 }
 
+/// The check lists a group's chunks from its homes: a chunk missing from the first home that
+/// answers is still listed by the others, and checked. It listed only the first, so a shard
+/// missing at position 0 hid its whole chunk from the check (chaos check-finds-every-fault: the
+/// missing shard was not reported).
+#[tokio::test]
+async fn a_chunk_missing_from_its_first_home_is_still_checked() {
+    let s = Stage0::new();
+    let c = chunk(4);
+    write(&s, &c, &[0]).await;
+    for deep in [false, true] {
+        let req = CheckRequest {
+            sample: None,
+            pg: Some(c.pg),
+            deep,
+        };
+        let checks = run(&s, req, None).await;
+        assert_eq!(checks.len(), 1, "deep {deep}: {checks:?}");
+        assert_eq!(checks[0].shards[0].state, ShardState::Missing);
+        assert_eq!(checks[0].present(), 5);
+        assert_eq!(checks[0].level(), Level::Amber);
+    }
+}
+
 #[tokio::test]
 async fn a_wrong_parity_shard_is_red_and_replaced_on_the_spot() {
     let s = Stage0::new();
@@ -147,4 +170,40 @@ async fn a_deep_check_reads_every_chunk_of_the_group() {
     let ids: Vec<String> = all.iter().map(|c| c.chunk.clone()).collect();
     assert!(ids.contains(&azlin_proto::hex(&a.id)));
     assert!(ids.contains(&azlin_proto::hex(&b.id)));
+}
+
+/// A shard whose header on the disk names another epoch than the store recorded for it is not
+/// the write the store indexed (`stale_epoch` in `azctl check`): the check reports it stale,
+/// decodes the chunk from the other shards and replaces it, and a second check finds it whole.
+#[tokio::test]
+async fn a_shard_whose_header_names_another_epoch_is_stale_and_replaced() {
+    use azlin_proto::needle::{ShardHeader, SHARD_HEADER_LEN};
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let s = Stage0::new();
+    let c = chunk(9);
+    write(&s, &c, &[]).await;
+    let home = s.placement(c.pg).disks[2];
+    let key = crate::s3d::pg::tests::skey(&c, 2);
+    let (path, at, _) = s.store.locate(home, &key).await.unwrap();
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut buf = vec![0u8; SHARD_HEADER_LEN];
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.read_exact(&mut buf).unwrap();
+    let mut h = ShardHeader::decode(&buf).expect("a shard header at the needle");
+    assert_eq!(h.epoch, 1);
+    h.epoch = 0;
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.write_all(&h.encode()).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    let checks = run(&s, only(c.pg), None).await;
+    assert_eq!(checks[0].shards[2].state, ShardState::Stale, "{checks:?}");
+    assert!(checks[0].fixed.contains(&2), "{:?}", checks[0].fixed);
+    let again = run(&s, only(c.pg), None).await;
+    assert_eq!(again[0].shards[2].state, ShardState::Ok);
+    assert_eq!(again[0].level(), Level::Green);
 }

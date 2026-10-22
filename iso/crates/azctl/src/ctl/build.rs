@@ -677,11 +677,7 @@ pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(),
 /// The arch of the `azinit` an image target (`image/build.sh --target=`) embeds, so that
 /// `--image-binaries --kernels --target qemu-arm64` builds the binary the kernel needs.
 fn image_target_arch(target: &str) -> Option<&'static str> {
-    match target {
-        "qemu-arm64" => Some("aarch64"),
-        "cloud-x86" => Some("x86_64"),
-        _ => None,
-    }
+    super::vm::Target::parse(target).ok().map(|t| t.arch())
 }
 
 fn host_suffix() -> &'static str {
@@ -838,9 +834,9 @@ pub fn write_sums(out: &Path, iso: &Path, sde: i64) -> anyhow::Result<()> {
 }
 
 fn target_of(file: &str) -> String {
-    for t in super::vm::Target::NAMES {
-        if file.starts_with(t) {
-            return t.into();
+    for t in super::vm::Target::ALL {
+        if file.starts_with(t.name()) {
+            return t.name().into();
         }
     }
     if file.contains("aarch64") {
@@ -855,8 +851,8 @@ fn target_of(file: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        image_rustflags, image_target_arch, release_keys_ok, static_pie_check, DEBIAN_IMAGE, INPUTS,
-        RUST_VERSION,
+        image_rustflags, image_target_arch, release_keys_ok, static_pie_check, target_of,
+        DEBIAN_IMAGE, INPUTS, RUST_VERSION,
     };
 
     /// The kernel options s3d cannot run without. Under `CONFIG_EXPERT` allnoconfig turns off
@@ -1047,6 +1043,8 @@ mod tests {
     fn an_image_target_names_the_azinit_its_kernel_embeds() {
         assert_eq!(image_target_arch("qemu-arm64"), Some("aarch64"));
         assert_eq!(image_target_arch("cloud-x86"), Some("x86_64"));
+        assert_eq!(image_target_arch("t640"), Some("x86_64"));
         assert_eq!(image_target_arch("aarch64"), None);
+        assert_eq!(target_of("t640.bzImage"), "t640");
     }
 }

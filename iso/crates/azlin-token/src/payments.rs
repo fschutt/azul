@@ -337,7 +337,8 @@ async fn renewal_price<H: HttpPost>(
                 Response::error(409, "tier_ended", why)
             })?;
             if t.price(&currency).is_none() {
-                let why = format!("this tier is no longer sold in {currency}; buy it at today's price");
+                let why =
+                    format!("this tier is no longer sold in {currency}; buy it at today's price");
                 return Err(Response::error(409, "currency_ended", why));
             }
             let amount = t.amount_cents(&currency, months).ok_or_else(bad_months)?;
@@ -393,7 +394,9 @@ fn payer_currencies<H: HttpPost>(
         .filter(|c| view.sells_in(c));
     let ladder = view.active(now);
     let tier = ladder.as_ref().and_then(|l| l.tier(tier_id));
-    crate::providers::routes::currencies_for(wanted.as_deref(), base, |c| tier.is_some_and(|t| t.price(c).is_some()))
+    crate::providers::routes::currencies_for(wanted.as_deref(), base, |c| {
+        tier.is_some_and(|t| t.price(c).is_some())
+    })
 }
 
 /// Whether the checkout that used a lock was paid (an unpaid one gave the lock back).
@@ -800,7 +803,10 @@ pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
 
 /// Adds a `checkouts` column `schema apply` has not added yet (a Worker on an older database):
 /// `column` is its name and type (`renews text`).
-pub(crate) async fn add_checkouts_column<H: HttpPost>(svc: &Service<H>, column: &str) -> Result<(), Response> {
+pub(crate) async fn add_checkouts_column<H: HttpPost>(
+    svc: &Service<H>,
+    column: &str,
+) -> Result<(), Response> {
     let add = format!("alter table checkouts add column {column}");
     match svc.db.execute(&add, vec![]).await {
         Ok(_) => Ok(()),
@@ -1111,7 +1117,8 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         // why the last attempt failed, while the payer may still try again (or it closed the
         // checkout); a database without the columns has none to say
         if status == "pending" || status == "declined" {
-            let sql = "select decline_reason, decline_code, decline_text from checkouts where id = ?";
+            let sql =
+                "select decline_reason, decline_code, decline_text from checkouts where id = ?";
             if let Ok(found) = svc.db.query(sql, args![id]).await {
                 if let Some(d) = found.first().filter(|d| d.opt_str("decline_reason").is_some()) {
                     decline = Some(DeclineWire {
@@ -1351,11 +1358,18 @@ pub async fn record_reversal<H: HttpPost>(
     let asked = kind == "refund"
         && svc
             .db
-            .query("select 1 as asked from refund_requests where checkout_id = ? limit 1", args![checkout])
+            .query(
+                "select 1 as asked from refund_requests where checkout_id = ? limit 1",
+                args![checkout],
+            )
             .await
             .map(|r| !r.is_empty())
             .unwrap_or(false);
-    let action = if asked { Some(REFUNDED_ON_REQUEST) } else { reversal_action(kind, earlier) };
+    let action = if asked {
+        Some(REFUNDED_ON_REQUEST)
+    } else {
+        reversal_action(kind, earlier)
+    };
     let day = azlin_proto::time::day_start(now);
     let mut stmts = vec![
         Stmt::new(crate::schema_table("payment_fx"), vec![]),

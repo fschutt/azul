@@ -157,6 +157,31 @@ pub(crate) fn priced(
     (svc.with_prices(prices_cfg()), sent)
 }
 
+/// A client learns the cluster map's epoch and hash at its credential refresh: with them it sends
+/// `x-azlin-map`, and a node answers 409 with the newer one only once the map moved on. A server
+/// that holds no map it trusts names none.
+#[test]
+fn the_credential_refresh_names_the_map_epoch_and_hash() {
+    use crate::drives::pending_tests::{call, rows, T};
+    let mut answers = priced_answers(&[(decided(1, T0), true)]);
+    answers.extend(rows("owner", false));
+    let (svc, _) = priced(answers);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 200, "{out}");
+    let map = operator_key().sign(&one_server()).expect("a valid map");
+    assert_eq!(
+        out["map"],
+        json!({"cluster": "eu1", "epoch": map.epoch, "hash": map.hash}),
+        "{out}"
+    );
+    let (svc, _) = priced(rows("owner", false));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 200, "{out}");
+    assert!(out.get("map").is_some_and(Value::is_null), "{out}");
+}
+
 fn get(path: &str) -> Request {
     let mut r = post(path, "");
     r.method = "GET".into();

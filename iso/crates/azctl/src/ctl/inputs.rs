@@ -177,8 +177,8 @@ const COMPILED_PREFIXES: &[&str] = &[
 fn compiled_files() -> Vec<String> {
     let Ok(out) = out_dir() else { return vec![] };
     let mut files = Vec::new();
-    for t in super::vm::Target::NAMES {
-        if let Ok(text) = std::fs::read_to_string(out.join(format!("{t}.files.txt"))) {
+    for t in super::vm::Target::ALL {
+        if let Ok(text) = std::fs::read_to_string(out.join(format!("{}.files.txt", t.name()))) {
             files.extend(text.lines().map(String::from));
         }
     }
@@ -370,6 +370,57 @@ pub async fn other_inputs(rep: &mut Report) {
         }),
         None => None,
     };
+    let utils = "https://mirrors.edge.kernel.org/pub/linux/utils";
+    let xfsprogs = listing_latest(
+        &c,
+        &format!("{utils}/fs/xfs/xfsprogs/"),
+        "xfsprogs-",
+        ".tar.xz",
+    )
+    .await;
+    let urcu = listing_latest(
+        &c,
+        "https://lttng.org/files/urcu/",
+        "userspace-rcu-",
+        ".tar.bz2",
+    )
+    .await;
+    // util-linux keeps a directory per series (v2.42/): the newest series, then its newest file
+    let util_linux = match listing_latest(&c, &format!("{utils}/util-linux/"), "v", "/").await {
+        Some(series) => {
+            listing_latest(
+                &c,
+                &format!("{utils}/util-linux/v{series}/"),
+                "util-linux-",
+                ".tar.xz",
+            )
+            .await
+        }
+        None => None,
+    };
+    let inih = gh_latest_tag("benhoyt/inih", "r")
+        .await
+        .map(|v| format!("r{v}"));
+    for (name, latest) in [
+        ("xfsprogs", xfsprogs),
+        ("urcu", urcu),
+        ("util-linux", util_linux),
+        ("inih", inih),
+    ] {
+        let pinned = INPUTS
+            .iter()
+            .find(|i| i.name == name)
+            .map(|i| i.version)
+            .unwrap_or("")
+            .to_string();
+        let current = latest.as_deref().map(|l| l == pinned).unwrap_or(true);
+        rep.inputs.push(InputState {
+            name: name.into(),
+            pinned,
+            latest,
+            current,
+        });
+    }
     for (name, pinned, latest) in [
         (
             "limine",
@@ -419,6 +470,71 @@ pub async fn other_inputs(rep: &mut Report) {
     }
 }
 
+/// The newest release in a web server's directory listing at `url`: the versions between
+/// `stem` and `ext` in its file names. None when the listing cannot be read.
+async fn listing_latest(c: &reqwest::Client, url: &str, stem: &str, ext: &str) -> Option<String> {
+    let page = c
+        .get(url)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .text()
+        .await
+        .ok()?;
+    newest_in_listing(&page, stem, ext)
+}
+
+/// The highest version `v` for which `<stem><v><ext>` appears in `page` (an HTML directory
+/// listing). A version is digits and dots only, so release candidates and signatures
+/// (`-rc1`, `.tar.xz.sign`) do not count as releases.
+pub fn newest_in_listing(page: &str, stem: &str, ext: &str) -> Option<String> {
+    let mut found: Vec<&str> = Vec::new();
+    let mut rest = page;
+    while let Some(at) = rest.find(stem) {
+        let after = &rest[at + stem.len()..];
+        let len = after
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(after.len());
+        let mut v = &after[..len];
+        let mut tail = &after[len..];
+        // the extension may start with a dot the version run took ("1.2.tar.xz")
+        if !tail.starts_with(ext) && ext.starts_with('.') {
+            if let Some(cut) = v.rfind('.') {
+                if after[cut..].starts_with(ext) {
+                    tail = &after[cut..];
+                    v = &after[..cut];
+                }
+            }
+        }
+        let next = tail.get(ext.len()..).and_then(|t| t.chars().next());
+        let whole = tail.starts_with(ext)
+            && !matches!(next, Some(c) if c.is_ascii_alphanumeric() || c == '.');
+        if whole && !v.is_empty() && v.starts_with(|c: char| c.is_ascii_digit()) {
+            found.push(v);
+        }
+        rest = &rest[at + stem.len()..];
+    }
+    found
+        .into_iter()
+        .max_by_key(|v| azlin_proto::control::semver_key(v))
+        .map(String::from)
+}
+
+/// The pinned inputs `check-inputs` compares with their latest release: the kernel on its own
+/// (its series and CVEs), the rest in [`other_inputs`].
+pub const WATCHED: &[&str] = &[
+    "kernel",
+    "limine",
+    "zig",
+    "sqld",
+    "xfsprogs",
+    "urcu",
+    "util-linux",
+    "inih",
+];
+
 pub struct CheckOpts {
     pub kernel: bool,
     pub cves: bool,
@@ -449,6 +565,13 @@ pub async fn check(o: CheckOpts) -> anyhow::Result<i32> {
     }
     if o.all {
         other_inputs(&mut rep).await;
+        // an input pinned without a watch would age unnoticed: the report says so
+        for i in INPUTS.iter().filter(|i| !WATCHED.contains(&i.name)) {
+            rep.notes.push(format!(
+                "{} {} is pinned but not compared with its releases (inputs.rs WATCHED)",
+                i.name, i.version
+            ));
+        }
     }
     let todo = rep.kernel_update
         || rep.kernel_series_eol
@@ -563,4 +686,47 @@ pub async fn bump_kernel(version: Option<String>) -> anyhow::Result<()> {
         "kernel {old} -> {new} (sha256 {sha}); run `azctl build --kernels` and `azctl test kernel`"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every pinned build input is watched for a newer release: an input added to the build
+    /// without a check would age unnoticed (mkfs.xfs's four sources were).
+    #[test]
+    fn every_pinned_input_is_watched() {
+        for i in INPUTS {
+            assert!(
+                WATCHED.contains(&i.name),
+                "{} is pinned but `azctl build check-inputs` does not look for a newer one",
+                i.name
+            );
+        }
+    }
+
+    /// The listings of kernel.org's mirror and lttng.org: the newest release by version, not by
+    /// text, without signatures and release candidates.
+    #[test]
+    fn the_newest_release_is_read_from_a_directory_listing() {
+        let xfs = r#"<a href="xfsprogs-6.9.0.tar.xz">xfsprogs-6.9.0.tar.xz</a>
+<a href="xfsprogs-7.2.0.tar.sign">xfsprogs-7.2.0.tar.sign</a>
+<a href="xfsprogs-7.2.0.tar.xz">xfsprogs-7.2.0.tar.xz</a>
+<a href="xfsprogs-7.10.0-rc1.tar.xz">xfsprogs-7.10.0-rc1.tar.xz</a>
+<a href="xfsprogs-7.3.1.tar.xz">xfsprogs-7.3.1.tar.xz</a>"#;
+        assert_eq!(
+            newest_in_listing(xfs, "xfsprogs-", ".tar.xz").as_deref(),
+            Some("7.3.1")
+        );
+        let urcu = r#"<a href="userspace-rcu-0.15.7.tar.bz2">x</a> <a href="userspace-rcu-0.15.7.tar.bz2.asc">x</a>
+<a href="userspace-rcu-0.9.9.tar.bz2">x</a>"#;
+        assert_eq!(
+            newest_in_listing(urcu, "userspace-rcu-", ".tar.bz2").as_deref(),
+            Some("0.15.7")
+        );
+        let series =
+            r#"<a href="v2.9/">v2.9/</a> <a href="v2.42/">v2.42/</a> <a href="v2.41/">v2.41/</a>"#;
+        assert_eq!(newest_in_listing(series, "v", "/").as_deref(), Some("2.42"));
+        assert_eq!(newest_in_listing("nothing here", "v", "/"), None);
+    }
 }

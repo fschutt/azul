@@ -2,7 +2,7 @@
 # image/build.sh: kernels, initramfs, ISOs and disk images (§16 steps 3-6), driven by `azctl build`.
 # Runs natively on Debian/Ubuntu (the apt packages of image/Dockerfile) and inside the Dockerfile.
 #
-#   build.sh [all|kernels|images] [--target=qemu-arm64|cloud-x86]...
+#   build.sh [all|kernels|images] [--target=qemu-arm64|cloud-x86|t640]...
 #
 # Inputs come from the cache ($AZLIN_BUILD_CACHE, default ~/.cache/azlin/build): the kernel tarball,
 # Limine and Zig, each checked against its pinned SHA-256 (the same table as crates/azctl/src/ctl/build.rs).
@@ -31,7 +31,7 @@ for a in "$@"; do
     *) echo "unknown argument $a" >&2; exit 2 ;;
   esac
 done
-[ ${#TARGETS[@]} -eq 0 ] && TARGETS=(qemu-arm64 cloud-x86)
+[ ${#TARGETS[@]} -eq 0 ] && TARGETS=(qemu-arm64 cloud-x86 t640)
 
 mkdir -p "$OUT" "$WORK"
 log() { echo "== $*"; }
@@ -85,6 +85,7 @@ build_kernel() { # target
   case "$target" in
     qemu-arm64) arch=arm64; cpu=aarch64; cross=aarch64-linux-gnu-; image_name=Image; image_out="$OUT/qemu-arm64.Image" ;;
     cloud-x86)  arch=x86_64; cpu=x86_64; cross=""; image_name=bzImage; image_out="$OUT/cloud-x86.bzImage" ;;
+    t640)       arch=x86_64; cpu=x86_64; cross=""; image_name=bzImage; image_out="$OUT/t640.bzImage" ;;
     *) echo "unknown target $target" >&2; exit 2 ;;
   esac
   local bin="$OUT/azinit-$cpu" mkfs="$OUT/mkfs.xfs-$cpu"
@@ -130,6 +131,8 @@ cmdline() { # target
   case "$1" in
     qemu-arm64) echo "console=ttyAMA0 panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0 azlin.target=qemu-arm64" ;;
     cloud-x86)  echo "console=ttyS0,115200 panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0 azlin.target=cloud-x86" ;;
+    # iDRAC's virtual console (VGA) and its serial-over-LAN on COM2, which is last: /dev/console
+    t640)       echo "console=tty0 panic=10 loglevel=5 init=/init watchdog.stop_on_reboot=0 azlin.target=t640 console=ttyS1,115200" ;;
   esac
 }
 
@@ -157,7 +160,7 @@ prepare_limine() {
   fi
 }
 
-build_images() { # target (cloud-x86)
+build_images() { # target (cloud-x86 | t640)
   local target="$1"
   [ -f "$OUT/$target.bzImage" ] || build_kernel "$target"
   prepare_limine

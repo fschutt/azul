@@ -9,7 +9,10 @@ use azlin_proto::acme::{AcmeHttp, BoxFut, HttpRequest, Reply};
 use serde_json::{json, Value};
 
 use crate::providers::komoju::{self, Komoju};
-use crate::providers::{AdapterError, Checkout, Mode, OutcomeKind, ProviderAdapter, Reversal, Secrets, SessionRequest, Surface, SurfaceKind, WebhookError};
+use crate::providers::{
+    AdapterError, Checkout, Mode, OutcomeKind, ProviderAdapter, Reversal, Secrets, SessionRequest,
+    Surface, SurfaceKind, WebhookError,
+};
 use crate::tests::ready;
 use crate::Request;
 
@@ -41,9 +44,23 @@ impl Recorder {
 impl AcmeHttp for Recorder {
     fn send<'a>(&'a self, req: HttpRequest<'a>) -> BoxFut<'a, Result<Reply, String>> {
         let body = String::from_utf8_lossy(req.body.as_deref().unwrap_or_default()).into_owned();
-        let headers = req.headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        self.seen.lock().unwrap().push((req.method.to_string(), req.url.to_string(), body, headers));
-        let (status, answer) = self.answers.lock().unwrap().pop_front().unwrap_or((500, json!({})));
+        let headers = req
+            .headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        self.seen.lock().unwrap().push((
+            req.method.to_string(),
+            req.url.to_string(),
+            body,
+            headers,
+        ));
+        let (status, answer) = self
+            .answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or((500, json!({})));
         Box::pin(async move {
             Ok(Reply {
                 status,
@@ -55,7 +72,10 @@ impl AcmeHttp for Recorder {
 }
 
 fn header(h: &[(String, String)], name: &str) -> String {
-    h.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).unwrap_or_default()
+    h.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
 }
 
 pub(crate) fn komoju_keys() -> Secrets {
@@ -108,23 +128,53 @@ fn konbini() -> SessionRequest<'static> {
 
 #[test]
 fn a_konbini_session_names_the_yen_the_method_and_our_reference_and_nothing_of_the_payer() {
-    let http = Recorder::answering(vec![(200, json!({"id": "sess_1", "status": "pending", "session_url": "https://komoju.com/sessions/sess_1"}))]);
+    let http = Recorder::answering(vec![(
+        200,
+        json!({"id": "sess_1", "status": "pending", "session_url": "https://komoju.com/sessions/sess_1"}),
+    )]);
     let s = ready(adapter().create_session(&http, &komoju_keys(), &konbini())).expect("a session");
-    assert!(matches!(&s.surface, Surface::Browser { url } if url == "https://komoju.com/sessions/sess_1"), "{:?}", s.surface);
+    assert!(
+        matches!(&s.surface, Surface::Browser { url } if url == "https://komoju.com/sessions/sess_1"),
+        "{:?}",
+        s.surface
+    );
     let sent = http.seen();
     let (method, url, body, headers) = &sent[0];
-    assert_eq!((method.as_str(), url.as_str()), ("POST", "https://komoju.com/api/v1/sessions"));
-    assert_eq!(header(headers, "Authorization"), format!("Basic {}", azlin_proto::b64(b"komoju-secret:")));
+    assert_eq!(
+        (method.as_str(), url.as_str()),
+        ("POST", "https://komoju.com/api/v1/sessions")
+    );
+    assert_eq!(
+        header(headers, "Authorization"),
+        format!("Basic {}", azlin_proto::b64(b"komoju-secret:"))
+    );
     assert_eq!(header(headers, "X-KOMOJU-API-VERSION"), komoju::VERSION);
-    assert_eq!(header(headers, "X-KOMOJU-IDEMPOTENCY"), format!("{REF}/session"), "a retried POST is one session");
+    assert_eq!(
+        header(headers, "X-KOMOJU-IDEMPOTENCY"),
+        format!("{REF}/session"),
+        "a retried POST is one session"
+    );
     let b: Value = serde_json::from_str(body).unwrap();
-    assert_eq!((b["amount"].as_i64(), b["currency"].as_str()), (Some(8900), Some("JPY")), "yen have no minor unit");
+    assert_eq!(
+        (b["amount"].as_i64(), b["currency"].as_str()),
+        (Some(8900), Some("JPY")),
+        "yen have no minor unit"
+    );
     assert_eq!(b["payment_types"], json!(["konbini"]));
     assert_eq!(b["external_order_num"], REF);
-    assert!(b.get("email").is_none() && b.get("customer").is_none(), "KOMOJU's page asks the payer: {b}");
+    assert!(
+        b.get("email").is_none() && b.get("customer").is_none(),
+        "KOMOJU's page asks the payer: {b}"
+    );
     // the browser only
-    let page = SessionRequest { surface: SurfaceKind::Page, ..konbini() };
-    assert!(matches!(ready(adapter().create_session(&http, &komoju_keys(), &page)), Err(AdapterError::Unsupported(_))));
+    let page = SessionRequest {
+        surface: SurfaceKind::Page,
+        ..konbini()
+    };
+    assert!(matches!(
+        ready(adapter().create_session(&http, &komoju_keys(), &page)),
+        Err(AdapterError::Unsupported(_))
+    ));
 }
 
 fn hook(body: &Value, secret: &str) -> Request {
@@ -133,7 +183,10 @@ fn hook(body: &Value, secret: &str) -> Request {
         method: "POST".into(),
         path: "/v1/webhook/komoju".into(),
         query: None,
-        headers: vec![("X-Komoju-Signature".into(), komoju::signature(secret, &bytes))],
+        headers: vec![(
+            "X-Komoju-Signature".into(),
+            komoju::signature(secret, &bytes),
+        )],
         body: bytes,
         client_ip: None,
     }
@@ -150,47 +203,114 @@ fn payment_event(kind: &str, status: &str) -> Value {
 
 #[test]
 fn a_webhook_verifies_by_the_hex_hmac_of_its_body_and_reads_nothing_of_the_payer() {
-    let v = adapter().verify_webhook(&hook(&payment_event("payment.captured", "captured"), "komoju-webhook"), &komoju_keys(), T).expect("verified");
+    let v = adapter()
+        .verify_webhook(
+            &hook(
+                &payment_event("payment.captured", "captured"),
+                "komoju-webhook",
+            ),
+            &komoju_keys(),
+            T,
+        )
+        .expect("verified");
     let ev = &v.events[0];
-    assert_eq!((ev.kind.as_str(), ev.provider_ref.as_deref(), ev.amount_cents), ("payment.captured", Some(REF), Some(8900)));
-    assert!(ev.objects.contains(&"pay_1".to_string()) && ev.objects.contains(&"sess_1".to_string()));
+    assert_eq!(
+        (
+            ev.kind.as_str(),
+            ev.provider_ref.as_deref(),
+            ev.amount_cents
+        ),
+        ("payment.captured", Some(REF), Some(8900))
+    );
+    assert!(
+        ev.objects.contains(&"pay_1".to_string()) && ev.objects.contains(&"sess_1".to_string())
+    );
     let read = format!("{ev:?}");
     for payer in ["taro@example.test", "Taro", "09012345678"] {
         assert!(!read.contains(payer), "{payer} was read");
     }
-    let forged = hook(&payment_event("payment.captured", "captured"), "someone-else");
-    assert_eq!(adapter().verify_webhook(&forged, &komoju_keys(), T).err(), Some(WebhookError::BadSignature));
+    let forged = hook(
+        &payment_event("payment.captured", "captured"),
+        "someone-else",
+    );
+    assert_eq!(
+        adapter().verify_webhook(&forged, &komoju_keys(), T).err(),
+        Some(WebhookError::BadSignature)
+    );
     // the endpoint's ping changes nothing
-    let ping = adapter().verify_webhook(&hook(&json!({"id": "evt_p", "type": "ping", "resource": "event", "data": {}}), "komoju-webhook"), &komoju_keys(), T).expect("ping");
+    let ping = adapter()
+        .verify_webhook(
+            &hook(
+                &json!({"id": "evt_p", "type": "ping", "resource": "event", "data": {}}),
+                "komoju-webhook",
+            ),
+            &komoju_keys(),
+            T,
+        )
+        .expect("ping");
     assert!(ping.events.is_empty());
 }
 
 #[test]
 fn a_payment_s_statuses_are_the_payment_side_s_outcomes() {
     let outcome = |kind: &str, status: &str| {
-        let v = adapter().verify_webhook(&hook(&payment_event(kind, status), "komoju-webhook"), &komoju_keys(), T).unwrap();
+        let v = adapter()
+            .verify_webhook(
+                &hook(&payment_event(kind, status), "komoju-webhook"),
+                &komoju_keys(),
+                T,
+            )
+            .unwrap();
         adapter().map(&v.events[0]).map(|o| o.kind)
     };
-    assert_eq!(outcome("payment.captured", "captured"), Some(OutcomeKind::Paid { period: None }));
-    assert_eq!(outcome("payment.authorized", "authorized"), Some(OutcomeKind::Pending), "a voucher waits for the cash");
-    assert_eq!(outcome("payment.expired", "expired"), Some(OutcomeKind::Expired));
-    assert_eq!(outcome("payment.cancelled", "cancelled"), Some(OutcomeKind::Declined { reason: "cancelled".into() }));
+    assert_eq!(
+        outcome("payment.captured", "captured"),
+        Some(OutcomeKind::Paid { period: None })
+    );
+    assert_eq!(
+        outcome("payment.authorized", "authorized"),
+        Some(OutcomeKind::Pending),
+        "a voucher waits for the cash"
+    );
+    assert_eq!(
+        outcome("payment.expired", "expired"),
+        Some(OutcomeKind::Expired)
+    );
+    assert_eq!(
+        outcome("payment.cancelled", "cancelled"),
+        Some(OutcomeKind::Declined {
+            reason: "cancelled".into()
+        })
+    );
     let mut refunded = payment_event("payment.refund.created", "captured");
     refunded["data"]["refunds"] = json!([{"id": "ref_1", "amount": 8900}]);
-    let v = adapter().verify_webhook(&hook(&refunded, "komoju-webhook"), &komoju_keys(), T).unwrap();
+    let v = adapter()
+        .verify_webhook(&hook(&refunded, "komoju-webhook"), &komoju_keys(), T)
+        .unwrap();
     let o = adapter().map(&v.events[0]).expect("a refund");
-    assert_eq!((o.kind, o.key.as_deref(), o.amount_cents), (OutcomeKind::Reversal(Reversal::Refund), Some("ref_1"), Some(8900)));
+    assert_eq!(
+        (o.kind, o.key.as_deref(), o.amount_cents),
+        (
+            OutcomeKind::Reversal(Reversal::Refund),
+            Some("ref_1"),
+            Some(8900)
+        )
+    );
 }
 
 #[test]
 fn a_refund_names_the_captured_payment_and_is_one_request_however_often_it_is_asked() {
     let http = Recorder::answering(vec![
         (404, json!({"error": {"code": "not_found"}})),
-        (200, json!({"id": "pay_1", "resource": "payment", "status": "captured", "amount": 8900, "currency": "JPY"})),
+        (
+            200,
+            json!({"id": "pay_1", "resource": "payment", "status": "captured", "amount": 8900, "currency": "JPY"}),
+        ),
         (200, json!({"id": "pay_1", "status": "refunded"})),
     ]);
     let objects = vec!["sess_1".to_string(), "pay_1".to_string()];
-    let target = ready(adapter().refund_target(&http, &komoju_keys(), None, &objects, T)).expect("one");
+    let target =
+        ready(adapter().refund_target(&http, &komoju_keys(), None, &objects, T)).expect("one");
     assert_eq!(target.as_deref(), Some("pay_1"));
     let c = Checkout {
         provider_ref: REF.into(),
@@ -203,7 +323,13 @@ fn a_refund_names_the_captured_payment_and_is_one_request_however_often_it_is_as
     ready(adapter().refund(&http, &komoju_keys(), &c, "pay_1", 8900, T)).expect("refunded");
     let sent = http.seen();
     let (method, url, body, headers) = sent.last().unwrap();
-    assert_eq!((method.as_str(), url.as_str()), ("POST", "https://komoju.com/api/v1/payments/pay_1/refund"));
+    assert_eq!(
+        (method.as_str(), url.as_str()),
+        ("POST", "https://komoju.com/api/v1/payments/pay_1/refund")
+    );
     assert_eq!(serde_json::from_str::<Value>(body).unwrap()["amount"], 8900);
-    assert_eq!(header(headers, "X-KOMOJU-IDEMPOTENCY"), format!("{REF}/refund/pay_1/8900"));
+    assert_eq!(
+        header(headers, "X-KOMOJU-IDEMPOTENCY"),
+        format!("{REF}/refund/pay_1/8900")
+    );
 }

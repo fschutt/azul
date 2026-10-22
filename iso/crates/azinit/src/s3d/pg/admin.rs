@@ -10,6 +10,7 @@
 //! | `POST /admin/pg/disk` | `{"disk": D, "limit": 200, "after_pg": P}` | the live shards the disk holds, a page at a time, with the totals |
 //! | `POST /admin/pg/object` | `{"bucket": B, "key": K}` | the object's newest version and its chunks (id, group, length, epoch) |
 //! | `POST /admin/pg/compact` | `{"disk": D, "action": "start" \| "check" \| "abort"}` | the compaction's progress (`check`: whether it may start, else 409 with why) |
+//! | `POST /admin/pg/index` | `{"disk": D}` | `{"disk", "rows", "blake3"}`: the disk's index in short (409 for a failed disk) |
 //!
 //! `azctl check`, `azctl repair`, `azctl scrub` and `azctl disk compact` call them, and AzCtl's
 //! Health page through azctl.
@@ -354,6 +355,31 @@ pub async fn handle(
             answer(StatusCode::OK, json!({ "ok": true }))
         }
         ("POST", "/admin/pg/compact") => super::compact::admin(node, body).await,
+        ("POST", "/admin/pg/index") => {
+            let b: ScrubBody = match serde_json::from_slice(body) {
+                Ok(b) => b,
+                Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
+            };
+            let Some(svc) = node.shards.get() else {
+                return refuse(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "this server has no shard disks yet",
+                );
+            };
+            if !svc.store.has_disk(b.disk) {
+                return refuse(
+                    StatusCode::NOT_FOUND,
+                    format!("disk {} is not open on this server", b.disk),
+                );
+            }
+            match svc.store.index_digest(b.disk).await {
+                Ok((rows, blake3)) => answer(
+                    StatusCode::OK,
+                    json!({ "disk": b.disk, "rows": rows, "blake3": blake3 }),
+                ),
+                Err(e) => refuse(StatusCode::CONFLICT, format!("disk {}: {e}", b.disk)),
+            }
+        }
         _ => refuse(StatusCode::NOT_FOUND, "no such pg endpoint"),
     }
 }

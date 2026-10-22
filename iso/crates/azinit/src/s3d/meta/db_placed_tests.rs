@@ -9,6 +9,13 @@ use azlin_proto::placement::pg_of;
 
 const B: &str = "drive-a";
 
+/// A quota no test write comes near.
+const ROOMY: QuotaCheck = QuotaCheck::Enforce(StoredBytes(u64::MAX));
+
+fn quota(bytes: u64) -> QuotaCheck {
+    QuotaCheck::Enforce(StoredBytes(bytes))
+}
+
 fn apply(db: &mut MetaDb, index: u64, req: RaftRequest) -> RaftResponse {
     let tx = db.conn.transaction().unwrap();
     let r = MetaDb::apply(&tx, index, &req).unwrap();
@@ -20,7 +27,7 @@ fn nonce(seed: u8) -> [u8; 32] {
     [seed; 32]
 }
 
-fn open_session(sid: u8, reserved: u64, at: i64, quota: u64) -> RaftRequest {
+fn open_session(sid: u8, reserved: u64, at: i64, quota: QuotaCheck) -> RaftRequest {
     RaftRequest::SessionOpen {
         bucket: B.into(),
         session: [sid; 16],
@@ -29,7 +36,7 @@ fn open_session(sid: u8, reserved: u64, at: i64, quota: u64) -> RaftRequest {
         chunk_limit: 4,
         ttl_secs: 3600,
         at,
-        quota_bytes: quota,
+        quota,
     }
 }
 
@@ -64,7 +71,7 @@ fn commit(sid: u8, key: &str, size: u64, at: i64) -> RaftRequest {
         },
         if_match: None,
         if_none_match_any: false,
-        quota_bytes: 0,
+        quota: ROOMY,
         proof: proof(sid),
     }
 }
@@ -73,7 +80,7 @@ fn commit(sid: u8, key: &str, size: u64, at: i64) -> RaftRequest {
 fn a_placed_chunk_keeps_its_hash_and_epoch_through_meta_db() {
     let mut db = MetaDb::open_memory().unwrap();
     assert_eq!(
-        apply(&mut db, 1, open_session(1, 100, 10, 0)),
+        apply(&mut db, 1, open_session(1, 100, 10, ROOMY)),
         RaftResponse::Ok
     );
     let r = apply(&mut db, 2, commit(1, "k", 100, 11));
@@ -94,7 +101,7 @@ fn a_placed_chunk_keeps_its_hash_and_epoch_through_meta_db() {
 #[test]
 fn a_commit_whose_proof_the_leader_did_not_check_is_refused() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     let mut req = commit(1, "k", 100, 11);
     if let RaftRequest::Commit { proof, .. } = &mut req {
         proof.checked = false;
@@ -106,7 +113,7 @@ fn a_commit_whose_proof_the_leader_did_not_check_is_refused() {
 #[test]
 fn a_commit_whose_chunk_ids_do_not_come_from_its_session_is_refused() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     let mut req = commit(1, "k", 100, 11);
     if let RaftRequest::Commit { meta, .. } = &mut req {
         // ids from another nonce: chosen by the writer, unknown to the cleanup
@@ -119,12 +126,12 @@ fn a_commit_whose_chunk_ids_do_not_come_from_its_session_is_refused() {
 fn an_open_session_holds_its_bytes_against_the_quota_until_it_commits() {
     let mut db = MetaDb::open_memory().unwrap();
     assert_eq!(
-        apply(&mut db, 1, open_session(1, 60, 10, 100)),
+        apply(&mut db, 1, open_session(1, 60, 10, quota(100))),
         RaftResponse::Ok
     );
     assert_eq!(db.reserved(B).unwrap(), 60);
     assert_eq!(
-        apply(&mut db, 2, open_session(2, 50, 10, 100)),
+        apply(&mut db, 2, open_session(2, 50, 10, quota(100))),
         RaftResponse::QuotaExceeded,
         "60 held + 50 > 100"
     );
@@ -135,11 +142,11 @@ fn an_open_session_holds_its_bytes_against_the_quota_until_it_commits() {
     assert_eq!(db.reserved(B).unwrap(), 0, "the commit ends the hold");
     assert_eq!(db.usage(B).unwrap(), (60, 1));
     assert_eq!(
-        apply(&mut db, 4, open_session(3, 40, 12, 100)),
+        apply(&mut db, 4, open_session(3, 40, 12, quota(100))),
         RaftResponse::Ok
     );
     assert_eq!(
-        apply(&mut db, 5, open_session(4, 1, 12, 100)),
+        apply(&mut db, 5, open_session(4, 1, 12, quota(100))),
         RaftResponse::QuotaExceeded
     );
 }
@@ -147,7 +154,7 @@ fn an_open_session_holds_its_bytes_against_the_quota_until_it_commits() {
 #[test]
 fn a_commit_repeated_with_the_same_session_gets_the_first_answer_and_no_new_version() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     let first = apply(&mut db, 2, commit(1, "k", 100, 11));
     let again = apply(&mut db, 3, commit(1, "k", 100, 12));
     assert_eq!(first, again);
@@ -178,7 +185,7 @@ fn a_commit_or_abort_of_an_unknown_session_is_refused() {
 #[test]
 fn an_aborted_session_leaves_its_nonce_for_the_garbage_collection_and_frees_its_hold() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     let r = apply(
         &mut db,
         2,
@@ -205,9 +212,9 @@ fn an_aborted_session_leaves_its_nonce_for_the_garbage_collection_and_frees_its_
 #[test]
 fn a_commit_that_fails_its_condition_ends_the_session_and_leaves_an_orphan() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     apply(&mut db, 2, commit(1, "k", 100, 11));
-    apply(&mut db, 3, open_session(2, 100, 12, 0));
+    apply(&mut db, 3, open_session(2, 100, 12, ROOMY));
     let mut req = commit(2, "k", 100, 13);
     if let RaftRequest::Commit {
         if_none_match_any, ..
@@ -224,8 +231,8 @@ fn a_commit_that_fails_its_condition_ends_the_session_and_leaves_an_orphan() {
 #[test]
 fn an_expired_session_becomes_an_orphan_at_the_retention_tick() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
-    apply(&mut db, 2, open_session(2, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
+    apply(&mut db, 2, open_session(2, 100, 10, ROOMY));
     apply(&mut db, 3, commit(2, "k", 100, 11));
     let tick = |at: i64| RaftRequest::Retention {
         at,
@@ -250,7 +257,7 @@ fn an_expired_session_becomes_an_orphan_at_the_retention_tick() {
 #[test]
 fn a_placed_chunk_whose_last_reference_goes_is_queued_for_its_placement_group() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     apply(&mut db, 2, commit(1, "k", 100, 11));
     let id = chunks(1, 1, 100)[0].id;
     apply(
@@ -289,7 +296,7 @@ fn a_placed_chunk_whose_last_reference_goes_is_queued_for_its_placement_group() 
 #[test]
 fn a_copy_of_a_placed_object_shares_its_chunks_and_needs_no_receipts() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     apply(&mut db, 2, commit(1, "a", 100, 11));
     let src = db.object(B, "a", false).unwrap().unwrap();
     let copy = RaftRequest::Put {
@@ -301,7 +308,7 @@ fn a_copy_of_a_placed_object_shares_its_chunks_and_needs_no_receipts() {
         },
         if_match: None,
         if_none_match_any: false,
-        quota_bytes: 0,
+        quota: ROOMY,
     };
     assert!(matches!(
         apply(&mut db, 3, copy),
@@ -329,7 +336,7 @@ fn a_put_of_a_placed_chunk_that_no_commit_proved_is_refused() {
         },
         if_match: None,
         if_none_match_any: false,
-        quota_bytes: 0,
+        quota: ROOMY,
     };
     assert!(matches!(apply(&mut db, 1, put), RaftResponse::Error(_)));
     assert!(db.object(B, "k", false).unwrap().is_none());
@@ -338,7 +345,7 @@ fn a_put_of_a_placed_chunk_that_no_commit_proved_is_refused() {
 #[test]
 fn a_chunk_saved_with_a_position_missing_is_recorded_for_the_repair() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     let id = chunks(1, 1, 100)[0].id;
     let mut req = commit(1, "k", 100, 11);
     if let RaftRequest::Commit { proof, .. } = &mut req {
@@ -368,7 +375,7 @@ fn a_placed_part_commits_with_its_own_session_and_completes_like_any_part() {
             at: 10,
         },
     );
-    apply(&mut db, 2, open_session(1, 100, 10, 0));
+    apply(&mut db, 2, open_session(1, 100, 10, ROOMY));
     let part = RaftRequest::PartCommit {
         bucket: B.into(),
         upload_id: "u1".into(),
@@ -379,6 +386,7 @@ fn a_placed_part_commits_with_its_own_session_and_completes_like_any_part() {
             chunks: chunks(1, 1, 100),
             at: 11,
         },
+        quota: ROOMY,
         proof: proof(1),
     };
     assert!(matches!(
@@ -394,7 +402,7 @@ fn a_placed_part_commits_with_its_own_session_and_completes_like_any_part() {
         at: 12,
         if_match: None,
         if_none_match_any: false,
-        quota_bytes: 0,
+        quota: ROOMY,
     };
     assert!(matches!(
         apply(&mut db, 4, done),
@@ -407,9 +415,9 @@ fn a_placed_part_commits_with_its_own_session_and_completes_like_any_part() {
 #[test]
 fn the_versions_after_a_cursor_come_in_log_order_for_the_off_site_copy() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     apply(&mut db, 2, commit(1, "b", 100, 11));
-    apply(&mut db, 3, open_session(2, 100, 10, 0));
+    apply(&mut db, 3, open_session(2, 100, 10, ROOMY));
     apply(&mut db, 4, commit(2, "a", 100, 12));
     let all = db.versions_after(None, 10).unwrap();
     let keys: Vec<(u64, &str)> = all.iter().map(|v| (v.version, v.key.as_str())).collect();
@@ -432,7 +440,7 @@ fn a_meta_db_from_before_placed_chunks_gains_their_columns_when_it_opens() {
         .unwrap();
     }
     let mut db = MetaDb::open(&path).unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     assert!(matches!(
         apply(&mut db, 2, commit(1, "k", 100, 11)),
         RaftResponse::Written { .. }
@@ -500,7 +508,7 @@ fn a_liveness_report_replaces_what_its_reporter_said_before() {
 #[test]
 fn the_catalog_keeps_each_saved_chunks_shard_hashes_until_the_chunk_goes() {
     let mut db = MetaDb::open_memory().unwrap();
-    apply(&mut db, 1, open_session(1, 100, 10, 0));
+    apply(&mut db, 1, open_session(1, 100, 10, ROOMY));
     let id = chunks(1, 1, 100)[0].id;
     let shards = vec![
         (0u8, 7u32, [0xa0; 32]),
@@ -533,7 +541,7 @@ fn the_versions_holding_a_chunk_are_found_a_page_at_a_time() {
     let mut index = 0;
     for sid in 1..=3u8 {
         index += 1;
-        apply(&mut db, index, open_session(sid, 100, 10, 0));
+        apply(&mut db, index, open_session(sid, 100, 10, ROOMY));
         index += 1;
         apply(&mut db, index, commit(sid, &format!("k{sid}"), 100, 11));
     }

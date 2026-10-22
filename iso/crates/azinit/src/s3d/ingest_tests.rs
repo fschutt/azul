@@ -86,6 +86,7 @@ fn stage0() -> Stage0 {
             threads: 2,
             queue: 64,
             direct: false,
+            ..ReadConfig::default()
         },
         index: IndexConfig { cache_kib: 1024 },
         // the burn-in gate has its own tests in the store

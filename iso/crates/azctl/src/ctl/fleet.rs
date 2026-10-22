@@ -466,8 +466,8 @@ pub async fn server_net(
 }
 
 /// The image a server of this kind boots when nothing names one: `cloud-x86` on a Cloud server.
-/// None for a bare-metal one: no bare-metal image target exists yet, and guessing one would
-/// write an image that cannot boot the machine.
+/// None for a bare-metal one: its hardware decides the target, and guessing one would write an
+/// image that cannot boot the machine.
 pub fn image_for(server: &Server) -> Option<&'static str> {
     match server {
         Server::Robot(_) => None,
@@ -480,8 +480,8 @@ pub fn no_bare_metal_target() -> anyhow::Error {
     out::err(
         out::REFUSED,
         format!(
-            "no bare-metal image target exists yet ({} are the targets): name one with --target \
-             once the server's hardware profile is built, or provision a Cloud server with --cloud",
+            "a bare-metal server has no default image target ({} are the targets): name the one \
+             of its hardware with --target, or provision a Cloud server with --cloud",
             super::vm::Target::NAMES.join(", ")
         ),
     )

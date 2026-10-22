@@ -614,10 +614,20 @@ fn a_ladder_frozen_into_other_currencies_has_their_price_points_and_names_its_ra
     assert_eq!(in_cur(&l, "1TB", "PLN"), (2599, 26_199));
     assert_eq!(in_cur(&l, "1TB", "CHF"), (560, 5590));
     assert_eq!(in_cur(&l, "1TB", "JPY"), (1100, 11_000));
-    assert_eq!(in_cur(&l, "1TB", "EUR"), (599, 5999), "the euro row stays as it was");
+    assert_eq!(
+        in_cur(&l, "1TB", "EUR"),
+        (599, 5999),
+        "the euro row stays as it was"
+    );
     let pln = l.rates.get("PLN").expect("the zloty's rate");
-    assert_eq!((pln.per_eur_micro, pln.date.as_str(), pln.source.as_str()), (4_370_000, ECB_DATE, ECB_SOURCE));
-    assert!(!l.rates.contains_key("EUR"), "the euro is the unit, not a rate");
+    assert_eq!(
+        (pln.per_eur_micro, pln.date.as_str(), pln.source.as_str()),
+        (4_370_000, ECB_DATE, ECB_SOURCE)
+    );
+    assert!(
+        !l.rates.contains_key("EUR"),
+        "the euro is the unit, not a rate"
+    );
     assert_eq!(l.validate(), Ok(()));
 }
 
@@ -630,7 +640,10 @@ fn freezing_again_starts_from_the_euro_row_and_keeps_only_the_named_currencies()
     let again = freeze_currencies(&once, &conv, &["PLN".to_string()]).expect("frozen");
     // 5.99 x 4.5 = 26.955 -> 26.99; from the euro price, never from the old zloty price
     assert_eq!(in_cur(&again, "1TB", "PLN"), (2699, 26_999));
-    assert!(again.tier("1TB").and_then(|t| t.price("CHF")).is_none(), "CHF was not named again");
+    assert!(
+        again.tier("1TB").and_then(|t| t.price("CHF")).is_none(),
+        "CHF was not named again"
+    );
     assert_eq!(again.rates.keys().collect::<Vec<_>>(), ["PLN"]);
     assert_eq!(again.rates["PLN"].date, "2026-11-02");
 }
@@ -652,7 +665,11 @@ fn a_yearly_only_tier_stays_yearly_only_in_every_currency() {
 
 #[test]
 fn a_currency_the_converter_does_not_know_or_a_ladder_not_in_euros_is_not_frozen() {
-    let unknown = freeze_currencies(&decided(1, T0), &CurrencyConverter::default(), &["XYZ".to_string()]);
+    let unknown = freeze_currencies(
+        &decided(1, T0),
+        &CurrencyConverter::default(),
+        &["XYZ".to_string()],
+    );
     assert!(matches!(unknown, Err(PriceError::Invalid(why)) if why.contains("XYZ")));
     let mut dollars = decided(1, T0);
     dollars.currency = "USD".into();
@@ -660,7 +677,12 @@ fn a_currency_the_converter_does_not_know_or_a_ladder_not_in_euros_is_not_frozen
         let p = t.prices.remove("EUR").expect("EUR");
         t.prices.insert("USD".into(), p);
     }
-    assert!(freeze_currencies(&dollars, &CurrencyConverter::default(), &["PLN".to_string()]).is_err());
+    assert!(freeze_currencies(
+        &dollars,
+        &CurrencyConverter::default(),
+        &["PLN".to_string()]
+    )
+    .is_err());
 }
 
 #[test]
@@ -668,7 +690,10 @@ fn a_frozen_row_without_its_rate_or_outside_its_converted_range_is_invalid() {
     let l = frozen(&decided(1, T0), &["PLN"]);
     let mut no_rate = l.clone();
     no_rate.rates.clear();
-    assert!(no_rate.validate().is_err(), "a frozen row names the rate that made it");
+    assert!(
+        no_rate.validate().is_err(),
+        "a frozen row names the rate that made it"
+    );
     // 0.50 EUR is the smallest price: 2.19 zloty at 4.37, so 1.00 zloty is a typo
     let mut tiny = l.clone();
     if let Some(p) = tiny.tiers[0].prices.get_mut("PLN") {
@@ -696,7 +721,10 @@ fn the_rates_are_signed_with_the_prices() {
     assert_ne!(ladder_hash_hex(&forged), ladder_hash_hex(&l));
     let mut row2 = row.clone();
     row2.body = serde_json::to_string(&forged).expect("json");
-    assert_eq!(verify_ladder(&anchored(&key), &row2, T0), Err(Refusal::HashMismatch));
+    assert_eq!(
+        verify_ladder(&anchored(&key), &row2, T0),
+        Err(Refusal::HashMismatch)
+    );
     // a ladder without other currencies has no rates in its JSON at all
     let plain = serde_json::to_value(decided(1, T0)).expect("json");
     assert!(plain.get("rates").is_none(), "{plain}");
@@ -709,12 +737,16 @@ fn a_renewal_in_zloty_keeps_its_zloty_price_and_gets_todays_when_lower() {
     let conv = CurrencyConverter::default()
         .with_rate("PLN", 4_100_000, "2026-11-02", "the operator")
         .expect("rate");
-    let mut v2 = freeze_currencies(&decided(2, T0 + DAY), &conv, &["PLN".to_string()]).expect("frozen");
+    let mut v2 =
+        freeze_currencies(&decided(2, T0 + DAY), &conv, &["PLN".to_string()]).expect("frozen");
     v2.version = 2;
     let book = signed_book(&key, &[v1.clone(), v2.clone()], &[]);
     let held = book.locked(1, "1TB", "PLN", T0 + 2 * DAY).expect("held");
     // version 2's zloty prices are lower (4.10 per euro): a lock never pays more than today
     assert_eq!(held.price.month_cents, in_cur(&v2, "1TB", "PLN").0);
     assert!(held.price.month_cents < in_cur(&v1, "1TB", "PLN").0);
-    assert!(book.locked(1, "1TB", "SEK", T0 + 2 * DAY).is_none(), "no zloty-less currency invented");
+    assert!(
+        book.locked(1, "1TB", "SEK", T0 + 2 * DAY).is_none(),
+        "no zloty-less currency invented"
+    );
 }

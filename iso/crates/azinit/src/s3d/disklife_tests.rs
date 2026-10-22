@@ -403,7 +403,11 @@ fn a_disk_s_io_errors_are_the_store_s_failed_reads_not_the_kernel_s_command_erro
     d.dir = dir.path().to_path_buf();
     d.dev = "azlin-no-such-device".into();
     for process in [true, false] {
-        let raw = read_raw(1, "pk", &d, process, Some(7));
+        let reads = ReadStats {
+            io_errors: 7,
+            ..Default::default()
+        };
+        let raw = read_raw(1, "pk", &d, process, Some(reads));
         assert_eq!(raw.io_raw, Some(7), "process mode: {process}");
     }
 }
@@ -474,4 +478,54 @@ fn a_blank_disk_without_a_serial_is_confirmed_by_its_tag() {
     );
     let unconfirmed = format_plan(&disks, &req("sdo", ""), &[], true);
     assert!(matches!(unconfirmed, Err((409, _))), "{unconfirmed:?}");
+}
+
+/// Process mode has no `/sys/block`: the store's count of a directory disk's reads and the
+/// milliseconds they took make its samples, so the latency rule judges a slow directory disk as
+/// it does a slow disk on a server.
+#[test]
+fn process_mode_s_read_times_are_the_store_s() {
+    let prev = ReadStats {
+        preads: 10,
+        read_ms: 100,
+        ..Default::default()
+    };
+    let now = ReadStats {
+        preads: 14,
+        read_ms: 1700,
+        ..Default::default()
+    };
+    assert_eq!(read_ms(store_stat(&prev), store_stat(&now)), Some(400));
+}
+
+/// The disk monitor takes a disk out after a few reads timed out within an hour; the hour is
+/// counted from the store's running count as each look saw it, and the read timeouts reached
+/// the rules as 0 whatever the store counted.
+#[test]
+fn the_read_timeouts_of_the_last_hour_come_from_the_store_s_count() {
+    let seen = [(0, 0), (1_000, 2), (3_000, 5), (4_000, 6)];
+    assert_eq!(timeouts_within_hour(&seen, 4_000), 6, "all within the hour");
+    assert_eq!(
+        timeouts_within_hour(&seen, 5_000),
+        4,
+        "the two before 1400 are older"
+    );
+    assert_eq!(
+        timeouts_within_hour(&seen, 10_000),
+        0,
+        "none in the last hour"
+    );
+    let late = [(3_000, 4), (3_500, 5)];
+    assert_eq!(
+        timeouts_within_hour(&late, 3_500),
+        1,
+        "the first look is the baseline"
+    );
+    assert_eq!(timeouts_within_hour(&[], 100), 0);
+    let reopened = [(0, 3), (600, 4), (1_200, 1), (1_800, 2)];
+    assert_eq!(
+        timeouts_within_hour(&reopened, 1_800),
+        3,
+        "a new reader's count adds on: 3 -> 4, then 1 and 2 of the new one"
+    );
 }

@@ -151,6 +151,26 @@ pub fn mounted_as(target: &str, fstype: Option<&str>) -> bool {
 /// returns the new mount points sorted by label. At boot that is every data disk; on a rescan
 /// request it is the disks added since.
 pub fn mount_data(uid: u32) -> Vec<String> {
+    mount_data_returning(uid, &[])
+}
+
+/// The mount options of a data disk: noatime (reads cause no metadata writes), logbsize=256k
+/// (larger XFS log buffers, for the many small metadata updates of an object store). A disk
+/// whose dead mount was just let go of (`returning`) also gets `nouuid`: the shut-down file
+/// system stays in the kernel while anything still holds a file on it, and XFS refuses a second
+/// file system with its UUID until then. It cannot be the same disk mounted twice: init mounts
+/// one device per label, and the dead one no longer has a mount point.
+pub fn data_mount_options(returning: bool) -> &'static str {
+    if returning {
+        "logbsize=256k,nouuid"
+    } else {
+        "logbsize=256k"
+    }
+}
+
+/// [`mount_data`], with the labels in `returning` mounted as disks that come back
+/// ([`data_mount_options`]).
+pub fn mount_data_returning(uid: u32, returning: &[String]) -> Vec<String> {
     let mut mounts = Vec::new();
     if let Err(e) = std::fs::create_dir_all(DATA_ROOT) {
         initwarn!("{DATA_ROOT}: {e}");
@@ -180,10 +200,9 @@ pub fn mount_data(uid: u32) -> Vec<String> {
         }
         super::watchdog::alive();
         let (src, at) = (format!("/dev/{dev}"), target.clone());
-        // noatime: reads cause no metadata writes. logbsize=256k: larger XFS log buffers, for the
-        // many small metadata updates of an object store.
+        let opts = data_mount_options(returning.contains(&label));
         let mounted = sys::run_bounded("mount", MOUNT_LIMIT, move || {
-            sys::mount(&src, &at, "xfs", MountFlags::NOATIME, "logbsize=256k")
+            sys::mount(&src, &at, "xfs", MountFlags::NOATIME, opts)
         });
         match mounted {
             Some(Ok(())) => {
@@ -238,7 +257,14 @@ pub fn handle_requests(
             continue;
         }
         if name == "rescan" {
-            let new = mount_data(uid);
+            // a disk plugged back finds its label's mount point free again
+            let released = release_dead(mounts, mount_answers, sys::umount, PROBE_LIMIT);
+            let returning: Vec<String> = released
+                .iter()
+                .filter_map(|t| t.strip_prefix(&format!("{DATA_ROOT}/")))
+                .map(String::from)
+                .collect();
+            let new = mount_data_returning(uid, &returning);
             initlog!("rescan: {} new disk(s)", new.len());
             mounts.extend(new.iter().cloned());
             added.extend(new);
@@ -262,6 +288,66 @@ pub fn handle_requests(
         }
     }
     added
+}
+
+/// Whether the file system mounted at `target` still answers: a listing of its root. An XFS
+/// that shut down under a pulled or dead disk answers every access with EIO, and its mount stays
+/// until someone unmounts it.
+fn mount_answers(target: &str) -> bool {
+    match std::fs::read_dir(target) {
+        Ok(mut entries) => entries.next().is_none_or(|e| e.is_ok()),
+        Err(_) => false,
+    }
+}
+
+/// Lets go of the data mounts of `mounts` whose file system answers with an error: the disk
+/// under it was pulled or died. Such a mount pins its label, so the disk plugged back (the same
+/// label) could not be mounted there again. The unmount is lazy: s3d may still hold files on the
+/// dead file system until it lets go of the failed disk. The empty mount point goes too, so
+/// nothing written by path lands on the root file system; the next mount creates it again.
+/// A mount whose probe does not finish within `limit` stays: a pulled disk's file system
+/// answers at once (EIO), a hang is a disk still there and dying, and `run_bounded` also gives
+/// up at once while too many earlier calls hang, which must never let go of a live disk.
+/// Returns the mount points let go of.
+fn release_dead(
+    mounts: &mut Vec<String>,
+    answers: fn(&str) -> bool,
+    umount: fn(&str) -> std::io::Result<()>,
+    limit: std::time::Duration,
+) -> Vec<String> {
+    let mut gone = Vec::new();
+    for target in mounts.clone() {
+        super::watchdog::alive();
+        let t = target.clone();
+        match sys::run_bounded("probe", limit, move || answers(&t)) {
+            Some(false) => {}
+            Some(true) => continue,
+            None => {
+                initwarn!(
+                    "{target}: no answer within {} s; left mounted (a disk still there and dying)",
+                    limit.as_secs()
+                );
+                continue;
+            }
+        }
+        // the log ring may keep a segment open there: it moves to another disk first
+        super::ring::detach(&target);
+        let t = target.clone();
+        match sys::run_bounded("umount", limit, move || umount(&t)) {
+            Some(Ok(())) => {
+                initwarn!("{target}: its file system no longer answers (the disk was pulled or died); let go of it, so the disk can be mounted again when it is back");
+                mounts.retain(|m| *m != target);
+                let _ = std::fs::remove_dir(&target);
+                gone.push(target);
+            }
+            Some(Err(e)) => initwarn!("{target}: its file system no longer answers; umount: {e}"),
+            None => initwarn!(
+                "{target}: its file system no longer answers and its umount did not finish within {} s",
+                limit.as_secs()
+            ),
+        }
+    }
+    gone
 }
 
 /// How long PID 1 waits for one unmount. A disk that died can hang the call in the kernel, and
@@ -353,6 +439,47 @@ mod tests {
         assert_eq!(mounts, vec![target.clone()], "not unmounted: still listed");
         unmount_evacuated(&target, &mut mounts, works, Duration::from_millis(300));
         assert!(mounts.is_empty(), "unmounted: off the list");
+    }
+
+    /// A pulled disk leaves its XFS shut down and still mounted, and every access to it fails.
+    /// That dead mount pins the label, so the disk plugged back (same label) was never mounted
+    /// again ("rescan: 0 new disks"). A rescan lets go of a mount whose file system answers
+    /// with an error, so the returning disk is mounted in its place. Live mounts stay, and so
+    /// does one that hangs: that disk is still there, dying.
+    #[test]
+    fn a_rescan_lets_go_of_a_dead_mount_so_the_returning_disk_can_be_mounted() {
+        fn answers(target: &str) -> bool {
+            if target.ends_with("azlin-data7") {
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            !target.ends_with("azlin-data5")
+        }
+        fn works(_: &str) -> std::io::Result<()> {
+            Ok(())
+        }
+        let live = "/data/azlin-data1".to_string();
+        let dead = "/data/azlin-data5".to_string();
+        let hung = "/data/azlin-data7".to_string();
+        let mut mounts = vec![live.clone(), dead.clone(), hung.clone()];
+        let start = Instant::now();
+        let gone = release_dead(&mut mounts, answers, works, Duration::from_millis(300));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(gone, vec![dead]);
+        assert_eq!(mounts, vec![live, hung]);
+    }
+
+    /// A disk that comes back is mounted with `nouuid`: its old, shut-down file system can stay
+    /// in the kernel while something still holds a file on it, and XFS refuses a second one with
+    /// its UUID meanwhile. A disk mounted the usual way keeps the UUID check.
+    #[test]
+    fn a_returning_disk_is_mounted_past_the_uuid_its_dead_mount_still_holds() {
+        assert!(data_mount_options(true).split(',').any(|o| o == "nouuid"));
+        assert!(!data_mount_options(false).contains("nouuid"));
+        assert!(data_mount_options(false).contains("logbsize=256k"));
     }
 
     #[test]

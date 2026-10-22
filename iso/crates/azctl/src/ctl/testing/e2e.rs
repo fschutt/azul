@@ -1343,68 +1343,117 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
+    // a drive whose doc.txt is v1, then v2, then deleted, restored as of v1's time; with how many
+    // seconds the nodes' clock stood behind this machine's when v1 was written
+    let restore_as_of = || async {
+        let (_, v) = post("/v1/drives".into(), json!({"tier": "100GB"}), None).await?;
+        let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
+        let tok = v["drive_token"].as_str().unwrap_or("").to_string();
+        let c = s3_from(&v);
+        let r = send(
+            &t.http,
+            c.put_object((t.now)(), "doc.txt", b"v1".to_vec(), "", vec![]),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        expect(
+            r.0 == 200,
+            format!("put {} {}", r.0, String::from_utf8_lossy(&r.2)),
+        )?;
+        let here = azlin_proto::time::unix_now();
+        // "as of" is a time on the servers' clock, as a version's LastModified names it: this
+        // machine's clock may differ from a node's by more than the seconds between the two
+        // versions (a VM's clock started from its whole-second RTC)
+        let r = send(&t.http, c.head_object((t.now)(), "doc.txt"))
+            .await
+            .map_err(|e| e.to_string())?;
+        let lm = header(&r.1, "last-modified").ok_or("no last-modified on v1")?;
+        let as_of =
+            azlin_proto::time::parse_http_date(lm).ok_or(format!("bad last-modified {lm}"))?;
+        tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+        let r = send(
+            &t.http,
+            c.put_object((t.now)(), "doc.txt", b"v2-ransomware".to_vec(), "", vec![]),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        expect(r.0 == 200, "overwrite".into())?;
+        let r = send(&t.http, c.delete_object((t.now)(), "doc.txt"))
+            .await
+            .map_err(|e| e.to_string())?;
+        expect(r.0 == 204, "delete".into())?;
+        let (st, rr) = post(
+            format!("/v1/drives/{id}/restore"),
+            json!({"prefix": "", "as_of": as_of}),
+            Some(tok.clone()),
+        )
+        .await?;
+        expect(st == 202, format!("restore {st} {rr}"))?;
+        let rid = rr["request_id"].as_str().unwrap_or("").to_string();
+        let mut status = String::new();
+        for _ in 0..40 {
+            let (_, g) = getj(format!("/v1/drives/{id}/restore/{rid}"), Some(tok.clone())).await?;
+            status = g["status"].as_str().unwrap_or("").to_string();
+            if status == "done" || status == "failed" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        expect(status == "done", format!("restore status {status}"))?;
+        let r = send(&t.http, c.get_object((t.now)(), "doc.txt", None, vec![]))
+            .await
+            .map_err(|e| e.to_string())?;
+        expect(
+            r.0 == 200 && r.2 == b"v1",
+            format!("after restore: {} {:?}", r.0, String::from_utf8_lossy(&r.2)),
+        )?;
+        Ok::<(String, i64), String>(("doc.txt is v1 again".into(), here - as_of))
+    };
     s.run(
         "restore as of a time brings a deleted object back (D38)",
+        || async { restore_as_of().await.map(|(done, _)| done) },
+    )
+    .await;
+    // the same with every node's clock 2 s behind this machine's, as a VM's may stand (it starts
+    // from the whole-second RTC): "as of" taken on this machine's clock made v2 current there
+    let shifted = shift_node_clocks(-2).await;
+    s.run(
+        "restore as of a time brings a deleted object back with the nodes' clocks 2 s behind (D38)",
         || async {
-            let (_, v) = post("/v1/drives".into(), json!({"tier": "100GB"}), None).await?;
-            let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
-            let tok = v["drive_token"].as_str().unwrap_or("").to_string();
-            let c = s3_from(&v);
-            let r = send(
-                &t.http,
-                c.put_object((t.now)(), "doc.txt", b"v1".to_vec(), "", vec![]),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-            expect(
-                r.0 == 200,
-                format!("put {} {}", r.0, String::from_utf8_lossy(&r.2)),
-            )?;
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-            let as_of = (t.now)();
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-            let r = send(
-                &t.http,
-                c.put_object((t.now)(), "doc.txt", b"v2-ransomware".to_vec(), "", vec![]),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-            expect(r.0 == 200, "overwrite".into())?;
-            let r = send(&t.http, c.delete_object((t.now)(), "doc.txt"))
-                .await
-                .map_err(|e| e.to_string())?;
-            expect(r.0 == 204, "delete".into())?;
-            let (st, rr) = post(
-                format!("/v1/drives/{id}/restore"),
-                json!({"prefix": "", "as_of": as_of}),
-                Some(tok.clone()),
-            )
-            .await?;
-            expect(st == 202, format!("restore {st} {rr}"))?;
-            let rid = rr["request_id"].as_str().unwrap_or("").to_string();
-            let mut status = String::new();
-            for _ in 0..40 {
-                let (_, g) =
-                    getj(format!("/v1/drives/{id}/restore/{rid}"), Some(tok.clone())).await?;
-                status = g["status"].as_str().unwrap_or("").to_string();
-                if status == "done" || status == "failed" {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if shifted.is_empty() {
+                return Ok("skipped: no node of this stack takes test faults".into());
             }
-            expect(status == "done", format!("restore status {status}"))?;
-            let r = send(&t.http, c.get_object((t.now)(), "doc.txt", None, vec![]))
-                .await
-                .map_err(|e| e.to_string())?;
+            let (done, behind) = restore_as_of().await?;
             expect(
-                r.0 == 200 && r.2 == b"v1",
-                format!("after restore: {} {:?}", r.0, String::from_utf8_lossy(&r.2)),
+                behind >= 2,
+                format!("the nodes' clocks stood {behind} s behind this machine's, not 2"),
             )?;
-            Ok("doc.txt is v1 again".into())
+            Ok(format!("{done}, the nodes {behind} s behind"))
         },
     )
     .await;
+    for n in &shifted {
+        let _ = super::dev_helpers::set_fault(n, json!({"clock_offset": 0})).await;
+    }
     s
+}
+
+/// Shifts the clock of every node of the dev stack that takes test faults by `secs`; the nodes
+/// it shifted, for the caller to put back on this machine's clock (the dev nodes run on it).
+async fn shift_node_clocks(secs: i64) -> Vec<super::super::dev::DevNode> {
+    let Ok(view) = super::dev_helpers::DevView::load() else {
+        return Vec::new();
+    };
+    let mut shifted = Vec::new();
+    for n in &view.nodes {
+        if super::dev_helpers::set_fault(n, json!({"clock_offset": secs}))
+            .await
+            .is_ok()
+        {
+            shifted.push(n.clone());
+        }
+    }
+    shifted
 }
 
 /// `aws s3api` round-trips when the CLI is installed (skipped otherwise).

@@ -199,6 +199,10 @@ struct Live {
     bytes: u64,
     /// The disk died (`slow_then_dead` ran out, or a crash in a test): every I/O fails with EIO.
     dead: bool,
+    /// Reads and writes the fault failed since it was set: a chaos run with a rate of errors
+    /// waits for the first before it judges what the fault did.
+    failed_reads: u64,
+    failed_writes: u64,
 }
 
 /// What one write does on a faulty disk.
@@ -371,6 +375,22 @@ pub fn write_all_at(file: &File, offset: u64, buf: &[u8]) -> io::Result<()> {
     f.write_all(buf)
 }
 
+/// Fills `buf` from `offset` of `file`, whatever its cursor.
+#[cfg(unix)]
+pub fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)
+}
+
+/// Fills `buf` from `offset` of `file` (moves the cursor).
+#[cfg(not(unix))]
+pub fn read_exact_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = file;
+    f.seek(SeekFrom::Start(offset))?;
+    f.read_exact(buf)
+}
+
 #[derive(Default)]
 pub struct Faults {
     /// The faults per disk label, with the counters they need.
@@ -391,6 +411,9 @@ pub struct Faults {
     unsynced: Mutex<HashMap<PathBuf, u64>>,
     /// The armed crash point, if any ([`Faults::crash_point`]).
     crash_at: Mutex<Option<CrashArm>>,
+    /// A power cut that fires right after the next tracked write, before any sync covers it
+    /// ([`Faults::arm_power_cut`]).
+    cut_armed: Mutex<Option<PowerCut>>,
     /// A crash ends the process, as a node under test should. Off, a crash fails the I/O and
     /// kills the disk instead, so a unit test sees what was on disk at that moment.
     /// `/admin/fault` turns it on when it arms anything that crashes.
@@ -430,6 +453,7 @@ impl Faults {
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         *self.crash_at.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.cut_armed.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.refuse_writes.store(false, Ordering::Relaxed);
         self.track.store(false, Ordering::SeqCst);
         self.powered_off.store(false, Ordering::SeqCst);
@@ -455,7 +479,7 @@ impl Faults {
         for (label, l) in self.disks.read().unwrap_or_else(|p| p.into_inner()).iter() {
             disks.insert(
                 label.clone(),
-                json!({"fault": l.fault, "writes": l.writes, "ios": l.ios, "bytes": l.bytes, "dead": l.dead}),
+                json!({"fault": l.fault, "writes": l.writes, "ios": l.ios, "bytes": l.bytes, "dead": l.dead, "failed_reads": l.failed_reads, "failed_writes": l.failed_writes}),
             );
         }
         let crash_at = self
@@ -477,6 +501,12 @@ impl Faults {
             "corrupt_parity": self.corrupt_parity.load(Ordering::Relaxed),
             "abort_on_crash": self.abort_on_crash.load(Ordering::Relaxed),
         })
+    }
+
+    /// The reads and writes the faults of `disk` failed since they were set.
+    pub fn failed_ios(&self, disk: &str) -> (u64, u64) {
+        self.with_disk(disk, |l| (l.failed_reads, l.failed_writes))
+            .unwrap_or((0, 0))
     }
 
     /// Runs `f` on a disk's live faults; none when the disk has none.
@@ -550,14 +580,18 @@ impl Faults {
             return Some(power_off_error());
         }
         self.with_disk(disk, |l| {
-            if l.fault.removed {
-                return Some(removed_error());
+            let failed = if l.fault.removed {
+                Some(removed_error())
+            } else if l.dead {
+                Some(eio())
+            } else {
+                let rule = l.fault.read_eio.clone()?;
+                (rule.hits(path, offset, len) || l.roll(rule.per_million)).then(eio)
+            };
+            if failed.is_some() {
+                l.failed_reads = l.failed_reads.saturating_add(1);
             }
-            if l.dead {
-                return Some(eio());
-            }
-            let rule = l.fault.read_eio.clone()?;
-            (rule.hits(path, offset, len) || l.roll(rule.per_million)).then(eio)
+            failed
         })
         .flatten()
     }
@@ -593,7 +627,11 @@ impl Faults {
         }
         let (plan, lying) = self
             .with_disk(disk, |l| {
-                (l.plan_write(path, offset, buf.len()), l.fault.lying_fsync)
+                let plan = l.plan_write(path, offset, buf.len());
+                if matches!(plan, WritePlan::Fail(_)) {
+                    l.failed_writes = l.failed_writes.saturating_add(1);
+                }
+                (plan, l.fault.lying_fsync)
             })
             .unwrap_or((WritePlan::Normal, false));
         let tracked = lying || self.track.load(Ordering::Relaxed);
@@ -609,7 +647,7 @@ impl Faults {
                 .and_modify(|v| *v = (*v).min(at))
                 .or_insert(at);
         }
-        match plan {
+        let written = match plan {
             WritePlan::Normal => write_all_at(file, offset, buf),
             WritePlan::Fail(e) => Err(e),
             WritePlan::Misdirect { to } => write_all_at(file, to, buf),
@@ -634,7 +672,14 @@ impl Faults {
                 write_all_at(file, offset, buf.get(..keep).unwrap_or(buf))?;
                 Err(io::Error::from_raw_os_error(ENODEV))
             }
+        };
+        // an armed power cut goes right after a write landed, before its sync
+        if written.is_ok() && tracked {
+            if let Some(e) = self.cut_after_write() {
+                return Err(e);
+            }
         }
+        written
     }
 
     /// fdatasync through the fault layer: a lying disk answers success without syncing.
@@ -698,6 +743,35 @@ impl Faults {
             .into_iter()
             .map(|(path, synced)| cut_file(&path, synced, how.torn_tail, &mut rng))
             .collect()
+    }
+
+    /// Arms a power cut for the next write: it fires right after that write, before any sync
+    /// covers it, so the cut always takes a write no sync covered (tracking turns on with it).
+    /// With `abort_on_crash` the process ends there, as a node under test should; otherwise
+    /// the write fails and so does every I/O after it.
+    pub fn arm_power_cut(&self, how: PowerCut) {
+        *self.cut_armed.lock().unwrap_or_else(|p| p.into_inner()) = Some(how);
+        self.track.store(true, Ordering::SeqCst);
+        self.any.store(true, Ordering::SeqCst);
+    }
+
+    /// Fires an armed power cut after a write: what it cut goes to stderr (the node's log file
+    /// in process mode, where the chaos harness reads it), then the process ends.
+    fn cut_after_write(&self) -> Option<io::Error> {
+        let how = self
+            .cut_armed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()?;
+        let cuts = self.power_cut(&how);
+        if self.abort_on_crash.load(Ordering::SeqCst) {
+            eprintln!(
+                "simulated power cut: {}",
+                serde_json::to_string(&cuts).unwrap_or_default()
+            );
+            std::process::abort();
+        }
+        Some(power_off_error())
     }
 
     /// Makes the write path crash at `arm.point` (one of [`CRASH_POINTS`]).

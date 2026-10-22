@@ -13,7 +13,9 @@ rm -f "$IMG" "$IMG.zst" "$ESP"
 truncate -s 256M "$ESP"
 mformat -i "$ESP" -F -v AZLINESP ::
 mmd -i "$ESP" ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/azlin ::/azlin/slot-a ::/azlin/slot-b
-sed "s|init=/init|init=/init azlin.target=$TARGET|" "$(dirname "$0")/limine.conf" > "$OUT/.limine.conf"
+# t640: iDRAC's virtual console (VGA), then its serial-over-LAN on COM2 last (/dev/console)
+EXTRA_CMD=""; [ "$TARGET" = t640 ] && EXTRA_CMD=" console=tty0 console=ttyS1,115200"
+sed "s|init=/init|init=/init$EXTRA_CMD azlin.target=$TARGET|" "$(dirname "$0")/limine.conf" > "$OUT/.limine.conf"
 mcopy -i "$ESP" "$OUT/.limine.conf" ::/boot/limine/limine.conf
 mcopy -i "$ESP" "$LIMINE/share/limine/limine-bios.sys" ::/boot/limine/
 mcopy -i "$ESP" "$LIMINE/share/limine/BOOTX64.EFI" ::/EFI/BOOT/

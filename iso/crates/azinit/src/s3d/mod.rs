@@ -45,7 +45,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use azlin_proto::node_toml::{Dev, NodeToml};
-use azlin_proto::raft::{ChunkRef, ListPage, Locator, ObjectMeta, RaftRequest, RaftResponse};
+use azlin_proto::raft::{
+    ChunkRef, ListPage, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse,
+};
 use azlin_proto::rpc::{self, ProposeReply};
 use bytes::Bytes;
 use http::StatusCode;
@@ -145,6 +147,9 @@ pub struct Node {
     /// Between the upgrade gate and the handover: peers see this node not ready, so no two nodes of
     /// a block prepare and drain at once.
     pub preparing: AtomicBool,
+    /// This server's maintenance flag (unix seconds it ends; 0 for none): the v1 upgrade gate
+    /// sets it before the reboot, the liveness loop reports it, and a restart clears it.
+    pub maintenance_until: std::sync::atomic::AtomicI64,
     /// Unix seconds when s3d started, for the uptime and `node_status`.
     pub started_at: i64,
     /// The sequence number of the next request id.
@@ -289,6 +294,12 @@ impl Node {
         self.sm.lock().usage(bucket).unwrap_or((0, 0))
     }
 
+    /// What `bucket` holds against its quota: its stored bytes and the parts of its unfinished
+    /// uploads.
+    pub fn held(&self, bucket: &str) -> u64 {
+        self.sm.lock().held(bucket).unwrap_or(0)
+    }
+
     pub fn uploads_list(
         &self,
         bucket: &str,
@@ -392,34 +403,10 @@ impl Node {
                 }
             }
         }
-        let st = self.control.get();
-        match &mut req {
-            RaftRequest::Put {
-                bucket,
-                quota_bytes,
-                ..
-            }
-            | RaftRequest::Commit {
-                bucket,
-                quota_bytes,
-                ..
-            }
-            | RaftRequest::SessionOpen {
-                bucket,
-                quota_bytes,
-                ..
-            }
-            | RaftRequest::MultipartComplete {
-                bucket,
-                quota_bytes,
-                ..
-            } => {
-                *quota_bytes = st
-                    .bucket(bucket)
-                    .map(|b| b.quota_bytes.max(0) as u64)
-                    .unwrap_or(0);
-            }
-            _ => {}
+        if stamp_quota(&mut req, &self.control.get().snap).is_err() {
+            // a bucket made a moment ago may be newer than this leader's last poll
+            self.control.refresh_now().await;
+            stamp_quota(&mut req, &self.control.get().snap).map_err(ProposeError::Throttled)?;
         }
         self.raft.propose(req).await
     }
@@ -681,9 +668,11 @@ impl Node {
                 return;
             }
         }
-        log::warn!(target: "azlin::piece_lost", "piece of chunk {} in slot {slot} missing or corrupt; queued for repair", azlin_proto::hex(&chunk.id));
+        // a missing piece that repair rebuilds is not a lost one: `piece_lost` (an error) is
+        // the chunk that cannot be rebuilt, and the watcher pages on it as data lost
+        log::warn!(target: "azlin::piece_missing", "piece of chunk {} in slot {slot} missing or corrupt; queued for repair", azlin_proto::hex(&chunk.id));
         if let Err(e) = self.mark_missing(chunk, slot).await {
-            log::warn!(target: "azlin::piece_lost", "chunk {}: the missing mark for slot {slot} was not recorded: {e}", azlin_proto::hex(&chunk.id));
+            log::warn!(target: "azlin::piece_missing", "chunk {}: the missing mark for slot {slot} was not recorded: {e}", azlin_proto::hex(&chunk.id));
         }
     }
 
@@ -702,50 +691,109 @@ impl Node {
     /// Whether this node serves clients (`/health`, `ping.ready`): ready to work, and a newcomer
     /// only once its first slot audit marked what its slot misses.
     pub fn is_ready(&self) -> (bool, String) {
-        let (ok, why) = self.is_ready_to_work();
-        if !ok {
-            return (false, why);
-        }
-        if self.repair.audit.gating() {
-            return (
-                false,
-                "refilling the slot: the first slot audit is running".into(),
-            );
-        }
-        (true, why)
+        self.readiness().serves()
     }
 
     /// What the background work needs (repair, the slot audit): the control plane, a leader, the
-    /// log caught up, not draining.
+    /// log caught up, not draining, the control cache fresh.
     pub fn is_ready_to_work(&self) -> (bool, String) {
-        if self.control.removed() {
+        self.readiness().works()
+    }
+
+    fn readiness(&self) -> Readiness {
+        let m = self.raft.metrics();
+        Readiness {
+            removed: self.control.removed(),
+            loaded: self.control.is_loaded(),
+            draining: self.draining.load(Ordering::Relaxed),
+            leader: m.current_leader.is_some(),
+            caught_up: match (m.last_log_index, m.last_applied.as_ref()) {
+                (Some(l), Some(a)) => a.index + 64 >= l,
+                (None, _) => true,
+                _ => false,
+            },
+            fresh: self.control.is_fresh(),
+            auditing: self.repair.audit.gating(),
+        }
+    }
+}
+
+/// What a node's readiness is judged from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Readiness {
+    /// This node's `nodes` row is gone.
+    pub removed: bool,
+    /// The control plane's cache was loaded once.
+    pub loaded: bool,
+    pub draining: bool,
+    /// Raft has a leader.
+    pub leader: bool,
+    /// The Raft log is applied to within 64 entries of its end.
+    pub caught_up: bool,
+    /// The control cache is fresh enough for writes ([`control::Control::is_fresh`]).
+    pub fresh: bool,
+    /// The first slot audit of a newcomer runs.
+    pub auditing: bool,
+}
+
+impl Readiness {
+    /// What every answer needs: in the block, the control plane loaded, not draining, a
+    /// leader, the log caught up.
+    fn base(&self) -> (bool, String) {
+        if self.removed {
             return (
                 false,
                 "not in the block any more: this node's nodes row is gone".into(),
             );
         }
-        if !self.control.is_loaded() {
+        if !self.loaded {
             return (false, "control plane not loaded".into());
         }
-        if self.draining.load(Ordering::Relaxed) {
+        if self.draining {
             return (false, "draining".into());
         }
-        let m = self.raft.metrics();
-        if m.current_leader.is_none() {
+        if !self.leader {
             return (false, "no raft leader".into());
         }
-        let caught_up = match (m.last_log_index, m.last_applied.as_ref()) {
-            (Some(l), Some(a)) => a.index + 64 >= l,
-            (None, _) => true,
-            _ => false,
-        };
-        if !caught_up {
+        if !self.caught_up {
             return (false, "raft log not caught up".into());
         }
-        if !self.control.is_fresh() {
+        (true, "ok".into())
+    }
+
+    /// Whether the node takes requests (`/health`, which the load balancer follows). A stale
+    /// control cache does not stop it: each write is refused with 503 `unavailable`, the reads
+    /// go on from the cache, as the design's failure table has it for an unreachable Turso.
+    pub fn serves(&self) -> (bool, String) {
+        let (ok, why) = self.base();
+        if !ok {
+            return (false, why);
+        }
+        if self.auditing {
+            return (
+                false,
+                "refilling the slot: the first slot audit is running".into(),
+            );
+        }
+        if !self.fresh {
+            return (
+                true,
+                "serving reads; writes refused: the control cache is stale".into(),
+            );
+        }
+        (true, why)
+    }
+
+    /// Whether the background work runs (repair, the slot audit).
+    pub fn works(&self) -> (bool, String) {
+        let (ok, why) = self.base();
+        if !ok {
+            return (false, why);
+        }
+        if !self.fresh {
             return (false, "control cache stale".into());
         }
-        (true, "ok".into())
+        (true, why)
     }
 }
 
@@ -1287,6 +1335,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     if let Some(note) = meta::sm::replay_restores(&opened, log.purged_index()) {
         crate::event!(log::Level::Warn, "meta_restored", "{note}");
     }
+    // a snapshot damaged or lost on one device comes back from the other's copy
+    sm.heal_snapshots();
     let raft = RaftNode::start(
         node_id,
         RaftNode::config(a.fast_raft),
@@ -1328,6 +1378,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         pins: pins.clone(),
         draining: AtomicBool::new(false),
         preparing: AtomicBool::new(false),
+        maintenance_until: std::sync::atomic::AtomicI64::new(0),
         started_at: now(),
         req_seq: AtomicU64::new(1),
         stats: status::Stats::default(),
@@ -1525,8 +1576,9 @@ fn voters_of(nodes: &[azlin_proto::control::Node], n: u32) -> Option<BTreeMap<u6
     (n > 0 && slots.len() == n as usize && voters.len() == n as usize).then_some(voters)
 }
 
-/// The metadata group's voters: the cluster map's `meta_voters` once it names them, else the
-/// block's node rows (empty while the layout is not full).
+/// The metadata group's voters: the cluster map's ([`placed::map_voters`]: its `meta_voters`, or
+/// every server it lists) once there is one, else the block's node rows (empty while the layout is
+/// not full).
 fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
     if let Some(v) = control
         .map()
@@ -1553,6 +1605,12 @@ async fn bootstrap_loop(node: Arc<Node>) {
                 crate::event!(log::Level::Error, "bootstrap", "raft state unreadable: {e}");
                 return;
             }
+        }
+        // a fresh node that never reached the control plane knows neither the block nor the map:
+        // it would take itself for the whole group
+        if !node.control.is_loaded() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
         }
         let members = members_of(&node.control);
         let me_in = members.contains_key(&node.node_id);
@@ -1751,7 +1809,8 @@ fn s3_service(node: &Arc<Node>) -> s3::Front {
     b.set_auth(s3::auth::Auth { node: node.clone() });
     b.set_access(s3::auth::Auth { node: node.clone() });
     b.set_route(HealthRoute { node: node.clone() });
-    s3::Front(b.build())
+    let maps: Arc<dyn cluster::shards::MapView> = node.maps.clone();
+    s3::Front(b.build(), Some(maps))
 }
 
 /// "S3 over iroh": the node's Ed25519 identity is its iroh endpoint id;
@@ -2104,9 +2163,81 @@ async fn tls_loop(node: Arc<Node>) {
     }
 }
 
+/// The leader's quota stamp on a write that adds bytes: the bucket's quota from the control
+/// state, replacing whatever the proposing node put there; an operator's exemption stays. A
+/// bucket the control state does not know is refused, never written unchecked.
+pub fn stamp_quota(
+    req: &mut RaftRequest,
+    snap: &azlin_proto::control::ControlSnapshot,
+) -> Result<(), String> {
+    let Some((bucket, quota)) = req.quota_mut() else {
+        return Ok(());
+    };
+    if matches!(quota, QuotaCheck::Exempt(_)) {
+        return Ok(());
+    }
+    let row = snap
+        .bucket(bucket)
+        .ok_or_else(|| format!("bucket {bucket} is not in this leader's control state"))?;
+    *quota = QuotaCheck::of_quota(Some(row.quota_bytes));
+    Ok(())
+}
+
+#[cfg(test)]
+mod quota_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node whose control cache went stale (Turso unreachable for a day) refuses writes, each
+    /// with 503 `unavailable`, and goes on serving reads from the cache: it stays in the load
+    /// balancer. With `/health` failing on it, the balancer dropped every node at once and the
+    /// reads failed too, the whole service down for a write outage. Repair waits for a fresh
+    /// cache as before, and a newcomer's first slot audit still keeps it out.
+    #[test]
+    fn a_stale_control_cache_keeps_the_node_serving_reads() {
+        let up = Readiness {
+            loaded: true,
+            leader: true,
+            caught_up: true,
+            fresh: true,
+            ..Default::default()
+        };
+        assert!(up.serves().0 && up.works().0);
+        let stale = Readiness { fresh: false, ..up };
+        assert!(stale.serves().0, "{:?}", stale.serves());
+        assert_eq!(stale.works(), (false, "control cache stale".to_string()));
+        let auditing = Readiness {
+            auditing: true,
+            ..up
+        };
+        assert!(!auditing.serves().0 && auditing.works().0);
+        for down in [
+            Readiness {
+                draining: true,
+                ..up
+            },
+            Readiness {
+                leader: false,
+                ..up
+            },
+            Readiness {
+                caught_up: false,
+                ..up
+            },
+            Readiness {
+                loaded: false,
+                ..up
+            },
+            Readiness {
+                removed: true,
+                ..up
+            },
+        ] {
+            assert!(!down.serves().0 && !down.works().0, "{down:?}");
+        }
+    }
 
     fn row(id: i64, slot: u32) -> azlin_proto::control::Node {
         azlin_proto::control::Node {
