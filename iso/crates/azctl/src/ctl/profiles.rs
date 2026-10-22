@@ -18,7 +18,6 @@ pub struct ProfileSource {
     pub fragment: &'static str,
 }
 
-#[allow(unused_macros)]
 macro_rules! profile {
     ($slug:literal) => {
         ProfileSource {
@@ -30,10 +29,15 @@ macro_rules! profile {
 }
 
 /// Every profile, sorted by slug.
-pub const PROFILES: &[ProfileSource] = &[];
+pub const PROFILES: &[ProfileSource] = &[
+    profile!("hcloud-x86-v3-virtio"),
+    profile!("qemu-arm64-v80-virtio"),
+    profile!("qemu-x86-v1-virtio"),
+    profile!("t640-x86-v4-xfs12disk"),
+];
 
 /// `kernel/drivers.toml`: the drivers a profile may name and their Kconfig symbols.
-pub const DRIVERS_TOML: &str = "";
+pub const DRIVERS_TOML: &str = include_str!("../../../../kernel/drivers.toml");
 /// `kernel/common.config`: what every image's kernel has.
 pub const COMMON_CONFIG: &str = include_str!("../../../../kernel/common.config");
 /// `kernel/x86.config` and `kernel/arm64.config`: each arch's platform.

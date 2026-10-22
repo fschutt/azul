@@ -425,7 +425,7 @@ impl Profile {
             if d.class.len() != 4 || !d.class.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
                 return Err(dev("class is four lower-case hex digits"));
             }
-            if d.driver.is_empty() || !d.driver.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            if d.driver.is_empty() || !d.driver.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') {
                 return Err(dev("driver is a kernel driver name"));
             }
             if !ROLES.contains(&d.role.as_str()) {
@@ -756,6 +756,7 @@ role = "data-hba"
             ("pci = \"14e4:165f\"", "pci = \"14E4:165F\""),
             ("role = \"nic-other\"", "role = \"uplink\""),
             ("driver = \"tg3\"", "driver = \"tg3 \""),
+            ("driver = \"tg3\"", "driver = \"Tg3\""),
             ("firmware = [\"intel-ucode/06-55-04\"]", "firmware = [\"../etc/shadow\"]"),
             ("watchdog = ", "watchdogs = "),
         ] {

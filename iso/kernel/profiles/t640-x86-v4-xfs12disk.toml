@@ -1,0 +1,33 @@
+# DRAFT from Dell's published PowerEdge T640 specification, not captured. The capture of the rented machine
+# (iso/kernel/probes/README.md) replaces every line marked `confirm` and makes it a confirmed profile.
+slug = "t640-x86-v4-xfs12disk"
+draft = true
+arch = "x86"
+cpu_level = "v4"                      # Skylake-SP has AVX-512 F/BW/CD/DQ/VL. confirm: flags
+cpu_signature = "06-55-04"            # family 6, model 0x55, stepping 4. confirm: /proc/cpuinfo
+cpu_model = "Intel(R) Xeon(R) Silver 4108 or Gold 5120"   # confirm
+provider = "rackrental"
+watchdog = "iTCO_wdt"                 # confirm: /sys/class/watchdog/*/identity; ipmi_watchdog is the other one
+boot_args = "console=tty0 console=ttyS1,115200"   # the iDRAC's virtual console, and serial-over-LAN on COM2. confirm
+firmware = ["intel-ucode/06-55-04"]   # built in for early loading. confirm the stepping; 06-55-07 for Cascade Lake
+
+[[device]]                            # onboard LOM, 2 x 1 GbE, no firmware load
+pci = "14e4:165f"                     # BCM5720. confirm, with subsys
+class = "0200"
+driver = "tg3"
+role = "nic-other"
+
+[[device]]                            # the data controller: one of these. confirm which, and HBA / non-RAID mode
+pci = "1000:0097"                     # HBA330 (SAS3008, IT firmware): mpt3sas, class 0107
+class = "0107"                        # the alternatives: 1000:005f PERC H330, 1000:005d H730P,
+driver = "mpt3sas"                    # 1000:0016 H740P, each megaraid_sas, class 0104 (the fragment builds both)
+role = "data-hba"
+
+[[device]]                            # the chipset's SATA, if the boot SSD hangs there (else behind the controller)
+pci = "8086:a182"                     # C620 SATA in AHCI mode (sSATA: 8086:a1d2). confirm
+class = "0106"
+driver = "ahci"
+role = "boot"
+
+# the 10 Gbit/s uplink card: unknown until the capture (Intel X710 i40e, X550 ixgbe, Broadcom 57412/57416 bnxt_en,
+# Intel E810 ice with its DDP package). Its [[device]] entry is written from the capture.
