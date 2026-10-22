@@ -1392,17 +1392,37 @@ impl EventQueue {
         });
     }
 
-    /// The next `budget` events, the errors first (each kind oldest first), and one that says how
-    /// many were dropped since the last send.
+    /// The next `budget` events, the errors first, and one that says how many were dropped
+    /// since the last send. Among the errors and among the warnings the kinds take turns (the
+    /// kind with the oldest event first), each kind oldest first: a flood of one kind does not
+    /// hold back the first event of another.
     pub fn batch(&mut self, budget: usize) -> Vec<QueuedEvent> {
-        let at = |error: bool| {
-            self.items
-                .iter()
-                .enumerate()
-                .filter(move |(_, q)| (q.level == "error") == error)
-                .map(|(i, _)| i)
+        let in_turns = |error: bool| {
+            let mut kinds: Vec<(&str, Vec<usize>)> = Vec::new();
+            for (i, q) in self.items.iter().enumerate() {
+                if (q.level == "error") != error {
+                    continue;
+                }
+                match kinds.iter_mut().find(|(k, _)| *k == q.kind) {
+                    Some((_, of)) => of.push(i),
+                    None => kinds.push((q.kind.as_str(), vec![i])),
+                }
+            }
+            let rounds = kinds.iter().map(|(_, of)| of.len()).max().unwrap_or(0);
+            (0..rounds)
+                .flat_map(|r| {
+                    kinds
+                        .iter()
+                        .filter_map(|(_, of)| of.get(r).copied())
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<usize>>()
         };
-        let picks: Vec<usize> = at(true).chain(at(false)).take(budget).collect();
+        let picks: Vec<usize> = in_turns(true)
+            .into_iter()
+            .chain(in_turns(false))
+            .take(budget)
+            .collect();
         self.last_picks = picks;
         let mut v: Vec<QueuedEvent> = self
             .last_picks
