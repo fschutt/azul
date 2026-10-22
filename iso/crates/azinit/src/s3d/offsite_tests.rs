@@ -660,3 +660,14 @@ fn a_lost_chunk_is_asked_again_once_the_copy_moved_on() {
         "long enough"
     );
 }
+
+/// Only the leader of a server that is still in its block copies (or reports a missing copy): a
+/// fenced server (its row gone after a replace) must not write into the copy its replacement
+/// restores from, and must not page about a copy it no longer owns.
+#[test]
+fn a_fenced_server_neither_copies_nor_reports_a_missing_copy() {
+    assert!(super::copier_may_run(false, true, false));
+    assert!(!super::copier_may_run(false, true, true), "fenced");
+    assert!(!super::copier_may_run(true, true, false), "draining");
+    assert!(!super::copier_may_run(false, false, false), "not the leader");
+}

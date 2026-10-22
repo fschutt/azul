@@ -303,3 +303,36 @@ fn the_liveness_a_server_reports_is_its_own_disks_and_the_leader_judges_the_serv
         "the leader does not judge itself"
     );
 }
+
+/// A server the operator retired (every disk `Out`, as `server remove` and `server add --replace`
+/// leave the lost server) is no longer trusted at its map address, so a lost server that comes
+/// back cannot dial its peers. A server whose disks are not confirmed yet (none in the map) still
+/// is.
+#[test]
+fn a_retired_map_server_is_not_trusted_any_more() {
+    let mut m = map(2);
+    let key = |n: u8| {
+        let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
+        (azlin_proto::b64(k.verifying_key().as_bytes()), k.verifying_key().to_bytes())
+    };
+    let (k1, b1) = key(1);
+    let (k2, _) = key(2);
+    let (k3, b3) = key(3);
+    m.servers[0].sign_pubkey = k1;
+    m.servers[1].sign_pubkey = k2;
+    m.servers.push(Server {
+        id: 3,
+        dc: 1,
+        name: "s3".into(),
+        sign_pubkey: k3,
+        cluster_addr: "10.0.0.3:9001".into(),
+        public_url: String::new(),
+    });
+    for d in m.disks.iter_mut().filter(|d| d.server == 2) {
+        d.state = DiskState::Out;
+    }
+    let ids: Vec<u64> = map_pins(&m).iter().map(|p| p.0).collect();
+    assert_eq!(ids, vec![1, 3], "server 2 is retired");
+    assert!(map_pins(&m).iter().any(|p| p.2 == b1));
+    assert!(map_pins(&m).iter().any(|p| p.2 == b3), "no disks yet: still trusted");
+}

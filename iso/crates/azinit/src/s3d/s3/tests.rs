@@ -335,3 +335,19 @@ fn an_expired_session_and_a_removed_device_are_named_apart() {
         assert_eq!(code.s3(), s3);
     }
 }
+
+/// A node whose `nodes` row is gone (replaced by `server add --replace` or `node replace`) is
+/// fenced: every S3 request is refused before credentials are even looked at, so a lost server
+/// that comes back can never serve, or take writes for, the block its replacement now holds.
+#[test]
+fn a_fenced_node_refuses_every_s3_request_before_looking_at_credentials() {
+    let refused = auth::fence(true, "r1").expect_err("fenced");
+    assert_eq!(refused.code(), &s3s::S3ErrorCode::ServiceUnavailable);
+    assert!(auth::fence(false, "r1").is_ok());
+    // the access check asks first, before the anonymous releases read and every credential
+    let src = include_str!("auth.rs");
+    let check = &src[src.find("impl S3Access for Auth").unwrap()..];
+    let fence_at = check.find("fence(node.control.removed()").expect("check() fences");
+    let creds_at = check.find("cx.credentials()").unwrap();
+    assert!(fence_at < creds_at, "the fence comes first");
+}
