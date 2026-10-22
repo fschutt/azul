@@ -6,12 +6,14 @@
 //! A key from before several keys lives in `drives.recovery_pubkey` (its MAC `recovery_mac`) and
 //! is listed as [`LEGACY_KEY_ID`]; every key registered since is a `recovery_keys` row.
 
+use azlin_contract::IdempotentScope;
 use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt, Value};
 use azlin_proto::master::MasterKey;
 use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
 
 use crate::drives::{self, Drive};
+use crate::idempotent::{Committed, Guard, Kept, Once};
 use crate::{db_err, ApiResult, Request, Response, Service};
 
 /// The id a key from before several keys (`drives.recovery_pubkey`) is listed under.
@@ -198,21 +200,44 @@ async fn owner_call<H: HttpPost>(
     req: &Request,
     now: i64,
     grant: bool,
-) -> Result<Drive, Response> {
+) -> Result<(Drive, String), Response> {
     let drive = drives::load_drive(svc, id).await?;
-    let (_, member) = if grant {
+    let (family, member) = if grant {
         drives::authenticate(svc, id, req, now).await?
     } else {
         drives::authenticate_read(svc, id, req, now).await?
     };
     drives::not_pending(&drive, &member)?;
-    Ok(drive)
+    Ok((drive, family))
+}
+
+/// A call that changes the recovery keys: asked for the first time, or again after its answer
+/// was lost.
+enum Asked {
+    First(Once),
+    /// The first answer, again: it holds nothing secret and changes nothing, so it takes no
+    /// signature anew.
+    Again(Response),
+}
+
+/// The request `req` of the owner's family `family` that changes the recovery keys ([`Asked`]).
+async fn recovery_once<H: HttpPost>(
+    svc: &Service<H>,
+    req: &Request,
+    family: &str,
+    now: i64,
+) -> Result<Asked, Response> {
+    let once = Once::of(req, IdempotentScope::RecoveryKey, &format!("family:{family}"))?;
+    Ok(match once.kept(svc, now).await? {
+        Some(kept) => Asked::Again(kept_response(kept)),
+        None => Asked::First(once),
+    })
 }
 
 /// `GET /v1/drives/{id}/recovery_keys` (a read): `{"keys": [{"key_id", "label",
 /// "recovery_pubkey", "created_at", "verified"}]}`.
 pub async fn list<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
-    let drive = owner_call(svc, id, req, now, false).await?;
+    let (drive, _) = owner_call(svc, id, req, now, false).await?;
     let held = svc.verifying_masters(now).await?;
     let have = keys_of(svc, &drive).await?;
     let listed: Vec<J> = have.iter().map(|k| k.json(&held)).collect();
@@ -224,7 +249,11 @@ pub async fn list<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
 /// `recovery-add:<drive>:<recovery_pubkey>:<nonce>`, F12): one more key, up to [`MAX_KEYS`]; 201
 /// with the key as [`list`] shows it.
 pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
-    let drive = owner_call(svc, id, req, now, true).await?;
+    let (drive, family) = owner_call(svc, id, req, now, true).await?;
+    let once = match recovery_once(svc, req, &family, now).await? {
+        Asked::First(once) => once,
+        Asked::Again(answer) => return Ok(answer),
+    };
     let body = req.json();
     let pubkey = pubkey_of(&body)?;
     let label = label_of(&body, "")?;
@@ -269,12 +298,26 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
             key.pubkey.as_str()
         ],
     );
-    let stmts = [
+    let stmts = vec![
         Stmt::new(crate::schema_table("recovery_keys"), vec![]),
         guarded,
     ];
-    let done = svc.db.execute_many(&stmts).await.map_err(db_err)?;
-    if done.get(1).map_or(0, |r| r.affected_rows) == 0 {
+    key.mac = Some(mac);
+    let answer = key.json(&svc.verifying_masters(now).await?);
+    let kept = Kept::Answer {
+        status: 201,
+        body: answer.clone(),
+    };
+    // the answer kept only with the key: an insert the guard refused keeps nothing
+    let added = match once
+        .commit(svc, stmts, Guard::Changed, vec![], &kept, now)
+        .await?
+    {
+        Committed::Written(done) => done.get(1).map_or(0, |r| r.affected_rows) > 0,
+        Committed::Repeat(kept) => return Ok(kept_response(kept)),
+        Committed::GuardFailed => false,
+    };
+    if !added {
         // another add won meanwhile: whichever refusal holds now
         let have = keys_of(svc, &drive).await?;
         return Err(
@@ -290,11 +333,18 @@ pub async fn add<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
             },
         );
     }
-    key.mac = Some(mac);
-    Ok(Response::json(
-        201,
-        key.json(&svc.verifying_masters(now).await?),
-    ))
+    Ok(Response::json(201, answer))
+}
+
+/// A kept answer of a recovery-key change, as sent the first time.
+fn kept_response(kept: Kept) -> Response {
+    match kept {
+        Kept::Answer { status, body } => Response::json(status, body),
+        Kept::Family { .. } => {
+            let why = "a recovery key's kept answer names a token family";
+            Response::error(500, "internal", why)
+        }
+    }
 }
 
 /// `DELETE /v1/drives/{id}/recovery_keys/{key_id} {"nonce", "signature", "key_id"?}` (a grant,
@@ -309,7 +359,11 @@ pub async fn remove<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> ApiResult {
-    let drive = owner_call(svc, id, req, now, true).await?;
+    let (drive, family) = owner_call(svc, id, req, now, true).await?;
+    let once = match recovery_once(svc, req, &family, now).await? {
+        Asked::First(once) => once,
+        Asked::Again(answer) => return Ok(answer),
+    };
     let have = keys_of(svc, &drive).await?;
     let unknown = || Response::error(404, "no_such_key", "unknown recovery key");
     let last = || {
@@ -324,14 +378,28 @@ pub async fn remove<H: HttpPost>(
     }
     let what = format!("recovery-remove:{}:{key_id}", drive.id);
     key_consent(svc, &drive, &have, &req.json(), &what, now).await?;
-    let removed = if target.legacy {
+    let remove = if target.legacy {
         let sql = "update drives set recovery_pubkey = null, recovery_mac = null where id = ? and recovery_pubkey is not null and exists(select 1 from recovery_keys k where k.drive = ?)";
-        svc.db.execute(sql, args![id, id]).await
+        Stmt::new(sql, args![id, id])
     } else {
         let sql = "delete from recovery_keys where id = ? and drive = ? and ((select count(*) from recovery_keys k where k.drive = ?) > 1 or exists(select 1 from drives where id = ? and recovery_pubkey is not null))";
-        svc.db.execute(sql, args![key_id, id, id, id]).await
+        Stmt::new(sql, args![key_id, id, id, id])
     };
-    if removed.map_err(db_err)? == 0 {
+    let answer = json!({ "removed": key_id });
+    let kept = Kept::Answer {
+        status: 200,
+        body: answer.clone(),
+    };
+    // the answer kept only with the removal: one the guard refused keeps nothing
+    let removed = match once
+        .commit(svc, vec![remove], Guard::Changed, vec![], &kept, now)
+        .await?
+    {
+        Committed::Written(done) => done.first().map_or(0, |r| r.affected_rows),
+        Committed::Repeat(kept) => return Ok(kept_response(kept)),
+        Committed::GuardFailed => 0,
+    };
+    if removed == 0 {
         // changed meanwhile: whichever answer holds now
         let drive = drives::load_drive(svc, id).await?;
         let have = keys_of(svc, &drive).await?;
@@ -341,7 +409,7 @@ pub async fn remove<H: HttpPost>(
             unknown()
         });
     }
-    Ok(Response::json(200, json!({ "removed": key_id })))
+    Ok(Response::json(200, answer))
 }
 
 /// `POST /v1/drives/{id}/recovery {"recovery_pubkey", "label"?, "nonce", "signature",
@@ -355,7 +423,11 @@ pub async fn set_only<H: HttpPost>(
     req: &Request,
     now: i64,
 ) -> ApiResult {
-    let drive = owner_call(svc, id, req, now, true).await?;
+    let (drive, family) = owner_call(svc, id, req, now, true).await?;
+    let once = match recovery_once(svc, req, &family, now).await? {
+        Asked::First(once) => once,
+        Asked::Again(answer) => return Ok(answer),
+    };
     let body = req.json();
     let pubkey = pubkey_of(&body)?;
     let label = label_of(&body, KIT_LABEL)?;
@@ -365,7 +437,7 @@ pub async fn set_only<H: HttpPost>(
     let master = svc.current_master().await?;
     let key = new_key(&drive.id, pubkey, label, now);
     let only = "update drives set recovery_pubkey = null, recovery_mac = null where id = ?";
-    let stmts = [
+    let stmts = vec![
         Stmt::new(crate::schema_table("recovery_keys"), vec![]),
         Stmt::new(
             "delete from recovery_keys where drive = ?",
@@ -374,11 +446,19 @@ pub async fn set_only<H: HttpPost>(
         insert(&master, &key),
         Stmt::new(only, args![drive.id.as_str()]),
     ];
-    svc.db.transaction(&stmts).await.map_err(db_err)?;
-    Ok(Response::json(
-        200,
-        json!({"ok": true, "key_id": key.id, "label": key.label}),
-    ))
+    let answer = json!({"ok": true, "key_id": key.id, "label": key.label});
+    let kept = Kept::Answer {
+        status: 200,
+        body: answer.clone(),
+    };
+    match once
+        .commit(svc, stmts, Guard::Always, vec![], &kept, now)
+        .await?
+    {
+        Committed::Written(_) => Ok(Response::json(200, answer)),
+        Committed::Repeat(kept) => Ok(kept_response(kept)),
+        Committed::GuardFailed => Err(Response::error(503, "try_again", "try the request again")),
+    }
 }
 
 /// The key a recovery-key lockdown request (`{"nonce", "signature", "key_id"?}`, the signature

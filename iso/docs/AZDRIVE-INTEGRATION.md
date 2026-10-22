@@ -228,6 +228,21 @@ What the app must know besides the format:
   `unavailable` with `"spent": false`: a failure before the rotation. Retry with the SAME token
   after a pause. A 503 without `"spent": false` may have rotated: retry later with the same token,
   as after no answer. Only a 401 says the token is gone.
+- **A grant whose answer was lost is asked again with the same key.** The lockdown (by a token or
+  by the recovery key), `POST .../claim`, `POST .../members`, `POST .../restore` and the recovery
+  key changes (`POST .../recovery`, `POST` and `DELETE .../recovery_keys`) take
+  `x-azlin-idempotency: <22 characters of base64url, 16 random bytes>` (azlin-contract
+  `IdempotencyKey`; another value is `400 bad_request`). Make the key before the first try, keep
+  it on disk until a final answer came (an answer, or a 4xx other than 408 and 429) and send it
+  with every retry. The server writes the grant and its answer in one transaction and answers
+  the same key from the same caller with that grant again for 30 days: the same member, the same
+  pick-up (counted once, also the last one), the same restore, the same recovery key - a token
+  family rotated once more, so no usable token rests in the database. A device lockdown revokes
+  the token that asked: within 10 minutes that token with the same key gets the lockdown's grant
+  again (later: `401 credentials_revoked`). A recovery-key lockdown asked again is signed anew
+  over a fresh nonce. A repeat whose grant was used meanwhile (its token presented or
+  refreshed: the first answer did arrive) is `409 already_answered`. Without the header a
+  request is answered as before (no repeat), until the version minimum makes it required.
 - **A paid drive's devices do not run out idle.** A family unused for 90 days opens nothing, but
   not while its drive is paid or within the 14 days of read-only grace after `period_until`. The
   refresh answers `family_expires_at: {"at", "kind": "family_idle"}`: refresh before it.

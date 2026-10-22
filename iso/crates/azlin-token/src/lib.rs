@@ -27,6 +27,7 @@ pub mod ban;
 pub mod blind;
 pub mod cash;
 pub mod drives;
+pub mod idempotent;
 pub mod payments;
 pub mod pool;
 pub mod providers;
@@ -266,6 +267,11 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
         // what lets a late reversal find a paid checkout, once none can come
         Stmt::new(format!("delete from provider_objects where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS]),
         Stmt::new(format!("delete from refund_requests where checkout_id in ({QUIET})"), args![now - kept::PAYMENT_LINKS_SECS]),
+        // a grant's kept answer: a lost answer is asked for again within minutes, not months
+        Stmt::new(
+            "delete from idempotent_answers where day < ?",
+            args![now.div_euclid(86_400) - crate::idempotent::ANSWERS_KEPT_DAYS],
+        ),
         Stmt::new(
             "delete from quota_usage where at < ?",
             args![now - kept::CAPACITY_HISTORY_SECS],

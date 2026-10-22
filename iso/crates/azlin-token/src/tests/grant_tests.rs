@@ -75,6 +75,14 @@ pub(crate) fn kept_row(probe: &Probe) -> Row {
     vec![("answer", plain(&a[3])), ("mac", plain(&a[4]))]
 }
 
+/// The kept answer as a repeat moved it to its family's new generation.
+pub(crate) fn rekept_row(probe: &Probe) -> Row {
+    let update = statement(probe, "update idempotent_answers set answer")
+        .expect("the repeat keeps its new answer");
+    let a = &update["args"];
+    vec![("answer", plain(&a[0])), ("mac", plain(&a[1]))]
+}
+
 /// The family the first try inserted (`rowsig::family_insert`'s columns), as stored.
 pub(crate) fn family_of_insert(probe: &Probe) -> FamilyRow {
     let insert = statement(probe, "insert into drive_tokens").expect("a family was made");
@@ -212,15 +220,25 @@ fn a_lockdown_whose_transaction_fails_revokes_nobody_and_makes_no_family() {
 #[test]
 fn a_lockdown_asked_again_after_its_grant_was_used_is_refused() {
     let (_, first) = run(rows("owner", false), Some(("update buckets", Fail::Stmt)), lockdown(KEY), T);
+    let granted = family_of_insert(&first);
+    // its token presented, or refreshed (its next one not presented yet)
     let used = FamilyRow {
         current_used: true,
-        ..family_of_insert(&first)
+        ..granted.clone()
     };
-    let a = after_first(revoked_caller(rows("owner", false), T), kept_row(&first), &used);
-    let (r, again) = run(a, None, lockdown(KEY), T + 60);
-    assert_eq!(r.status, 409, "{}", body_of(&r));
-    assert_eq!(body_of(&r)["error"], ALREADY_ANSWERED);
-    assert!(!sent_any(&again, "update drive_tokens set current_hash"), "nothing rotated");
+    let refreshed = FamilyRow {
+        generation: 1,
+        current_hash: token_hash("dt_f.1.refreshed"),
+        used_hashes: granted.current_hash.clone(),
+        ..granted.clone()
+    };
+    for family in [used, refreshed] {
+        let a = after_first(revoked_caller(rows("owner", false), T), kept_row(&first), &family);
+        let (r, again) = run(a, None, lockdown(KEY), T + 60);
+        assert_eq!(r.status, 409, "{family:?}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], ALREADY_ANSWERED);
+        assert!(!sent_any(&again, "update drive_tokens set current_hash"), "nothing rotated");
+    }
 }
 
 #[test]
@@ -253,7 +271,12 @@ fn a_kept_answer_a_database_writer_planted_grants_nothing() {
 fn a_key_that_does_not_read_is_refused_before_anything_is_written() {
     let (r, probe) = run(rows("owner", false), None, lockdown("not a key"), T);
     assert_eq!(r.status, 400, "{}", body_of(&r));
-    assert!(probe.applied().is_empty(), "{:#?}", probe.applied());
+    let writes: Vec<String> = probe
+        .applied()
+        .into_iter()
+        .filter(|s| ["insert", "update", "delete", "create"].iter().any(|w| s.starts_with(w)))
+        .collect();
+    assert!(writes.is_empty(), "{writes:#?}");
 }
 
 // ---- a pick-up's claim ----
@@ -295,8 +318,9 @@ fn a_claim_whose_answer_was_lost_is_one_pick_up_however_often_it_is_asked_again(
     assert_eq!(r.status, 503, "{}", body_of(&r));
     assert!(wrote(&first, "claims = claims + 1"), "the first try was written whole");
     let mut granted = family_of_insert(&first);
+    let mut kept = kept_row(&first);
     for n in 1..=2 {
-        let a = after_first(claim_rows(1), kept_row(&first), &granted);
+        let a = after_first(claim_rows(1), kept, &granted);
         let (r, again) = run(a, None, claim(KEY), T + 5 * n);
         let body = body_of(&r);
         assert_eq!(r.status, 201, "repeat {n}: {body}");
@@ -308,6 +332,7 @@ fn a_claim_whose_answer_was_lost_is_one_pick_up_however_often_it_is_asked_again(
         assert!(!sent_any(&again, "claims = claims + 1"), "repeat {n} counted again");
         assert!(!sent_any(&again, "insert into drive_tokens"), "repeat {n}: a second family");
         granted = family_after_rotation(&again, &granted);
+        kept = rekept_row(&again);
     }
 }
 
