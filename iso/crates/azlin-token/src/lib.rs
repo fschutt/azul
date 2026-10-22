@@ -990,9 +990,12 @@ impl<H: HttpPost> Service<H> {
             let why = format!("a request body is at most {MAX_BODY_BYTES} bytes");
             return Response::error(413, "body_too_large", why);
         }
-        // Read, not enforced: until a minimum is set every app gets its answer.
         if let Some(note) = hello_note(&req) {
             log_err(&note);
+        }
+        // An app below the minimum is told to update before anything is read or written.
+        if let Some(old) = azlin_contract::client_too_old(req.header(azlin_contract::CLIENT_HEADER)) {
+            return client_too_old(&old);
         }
         let segs: Vec<&str> = req.path.trim_matches('/').split('/').collect();
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
@@ -1138,6 +1141,17 @@ impl<H: HttpPost> Service<H> {
             Err(e) => e,
         }
     }
+}
+
+/// `426 client_too_old`: the contract to speak and, when its app has one, the version to reach.
+fn client_too_old(old: &azlin_contract::ClientTooOld) -> Response {
+    let mut body = serde_json::to_value(old).unwrap_or_else(|_| json!({}));
+    body["error"] = json!(azlin_contract::AzlinError::ClientTooOld.as_str());
+    body["message"] = json!(format!(
+        "this app is too old for this service: update it (contract {} at least)",
+        old.min_contract
+    ));
+    Response::json(426, body)
 }
 
 fn recovery_limited() -> Response {

@@ -1692,11 +1692,50 @@ fn stale_map(newer: &str) -> s3s::HttpResponse {
     resp
 }
 
+/// The 426 for an app below the services' minimum (its `x-azlin-client` hello): `client_too_old`
+/// in `x-azlin-error`, the contract to speak in `x-azlin-min-contract`, the version to reach in
+/// `x-azlin-min-version` when its app has one. `None` lets the request go on, also one without
+/// a hello (no app: rclone, a browser on a presigned link).
+fn client_too_old(hello: Option<&http::HeaderValue>) -> Option<s3s::HttpResponse> {
+    // a hello that is not text reads as one that does not read
+    let text = hello.map(|v| v.to_str().unwrap_or("\u{fffd}"));
+    let old = azlin_proto::errors::client_too_old(text)?;
+    let (status, code) = AzlinError::ClientTooOld.s3();
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code><Message>this app is too old for this service: update it (contract {} at least)</Message></Error>",
+        old.min_contract
+    );
+    let mut resp = http::Response::new(s3s::Body::from(body));
+    *resp.status_mut() =
+        http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::UPGRADE_REQUIRED);
+    let headers = resp.headers_mut();
+    headers.insert(
+        "x-azlin-error",
+        http::HeaderValue::from_static(AzlinError::ClientTooOld.as_str()),
+    );
+    headers.insert("x-azlin-min-contract", http::HeaderValue::from(old.min_contract));
+    if let Some(version) = old.min_version {
+        if let Ok(v) = http::HeaderValue::from_str(&version.to_string()) {
+            headers.insert("x-azlin-min-version", v);
+        }
+    }
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/xml"),
+    );
+    Some(resp)
+}
+
 impl Front {
     pub async fn call(
         &self,
         req: http::Request<s3s::Body>,
     ) -> Result<s3s::HttpResponse, s3s::HttpError> {
+        if let Some(refused) =
+            client_too_old(req.headers().get(azlin_proto::errors::CLIENT_HEADER))
+        {
+            return Ok(refused);
+        }
         // the client's map against this node's: an older one gets the newer epoch, a newer one
         // is fetched (the design's lazy propagation of maps)
         if let Some(maps) = &self.1 {

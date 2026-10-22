@@ -8,10 +8,13 @@
 //! token's family: a repeat rotates that family once more, so no usable token rests in the
 //! database, and a family whose token was used already is not handed out again
 //! ([`ALREADY_ANSWERED`]). Each kept answer carries a token master's MAC: one a database writer
-//! planted points no repeat at a family of its choice. A request without the header gets a key
-//! of its own that nothing repeats, and is answered as before the keys existed.
+//! planted points no repeat at a family of its choice. An app's request without the header is
+//! refused ([`IDEMPOTENCY_REQUIRED`]); an operator tool's (no `x-azlin-client`) gets a key of its
+//! own that nothing repeats.
 
-use azlin_contract::{IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER};
+use azlin_contract::{
+    IdempotencyKey, IdempotentScope, ALREADY_ANSWERED, IDEMPOTENCY_HEADER, IDEMPOTENCY_REQUIRED,
+};
 use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt, Value};
 use azlin_proto::{args, rowsig};
 use serde::{Deserialize, Serialize};
@@ -100,6 +103,12 @@ impl Once {
                     Response::error(400, "bad_request", why)
                 })?;
                 (*key.as_bytes(), true)
+            }
+            // An app names every grant (the kit does on every try); only a caller that is no
+            // app, an operator's tool, may leave the key out.
+            None if req.header(azlin_contract::CLIENT_HEADER).is_some() => {
+                let why = "a grant needs its x-azlin-idempotency key";
+                return Err(Response::error(400, IDEMPOTENCY_REQUIRED, why));
             }
             None => {
                 let mut own = [0u8; 16];
