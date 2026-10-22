@@ -279,6 +279,27 @@ fn a_key_that_does_not_read_is_refused_before_anything_is_written() {
     assert!(writes.is_empty(), "{writes:#?}");
 }
 
+/// An app names every grant: one that says who it is (`x-azlin-client`) and sends a grant
+/// without its key is refused before anything is written, so no retry of it can grant twice.
+/// A caller that is no app (an operator's tool) is answered as before.
+#[test]
+fn an_app_s_grant_without_its_key_is_refused_before_anything_is_written() {
+    let mut unnamed = call("POST", "/v1/drives/d_x/lockdown", "{}");
+    let hello = format!("azdrive/0.3.0; contract={}", azlin_contract::CONTRACT_VERSION);
+    unnamed.headers.push((azlin_contract::CLIENT_HEADER.into(), hello));
+    let (r, probe) = run(rows("owner", false), None, unnamed, T);
+    assert_eq!(r.status, 400, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], azlin_contract::IDEMPOTENCY_REQUIRED);
+    let writes: Vec<String> = probe
+        .applied()
+        .into_iter()
+        .filter(|s| ["insert", "update", "delete", "create"].iter().any(|w| s.starts_with(w)))
+        .collect();
+    assert!(writes.is_empty(), "{writes:#?}");
+    let (tool, _) = run(rows("owner", false), None, call("POST", "/v1/drives/d_x/lockdown", "{}"), T);
+    assert_ne!(tool.status, 400, "{}", body_of(&tool));
+}
+
 // ---- a pick-up's claim ----
 
 /// Drive `d_x` with its claims row: `claims` taken, its window open for another day.

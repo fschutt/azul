@@ -1,5 +1,6 @@
-//! The client's hello (`x-azlin-client`) is read and noted, never enforced yet: an app that
-//! sends none, an unreadable one or another contract's still gets its answer.
+//! The client's hello (`x-azlin-client`) is read, noted and held against the minimum: an app
+//! below it gets `426 client_too_old` with what to reach; a caller without one (a webhook, a
+//! page, an operator's tool) is no app and gets its answer.
 
 use super::*;
 use crate::tests::{captured_logs, ready, service};
@@ -36,9 +37,22 @@ fn a_request_reads_its_hello() {
 }
 
 #[test]
-fn every_hello_is_answered_while_none_is_enforced() {
-    let old = format!("azdrive/0.0.1; contract={}", CONTRACT_VERSION.saturating_sub(1));
-    for hello in [None, Some("AzDrive/0.2"), Some(old.as_str()), Some(current().as_str())] {
+fn a_hello_below_the_minimum_answers_426_and_says_what_to_reach() {
+    let older = format!("azdrive/0.3.0; contract={}", azlin_contract::MIN_CONTRACT - 1);
+    for hello in ["azdrive/0.1", "AzDrive/0.2", older.as_str()] {
+        let r = ready(service(false).handle(health(Some(hello)), 1_792_540_800));
+        assert_eq!(r.status, 426, "{hello}");
+        let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!(body["error"], "client_too_old", "{hello}: {body}");
+        assert_eq!(body["min_contract"], azlin_contract::MIN_CONTRACT, "{body}");
+        assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()), "{body}");
+    }
+}
+
+#[test]
+fn no_hello_this_contract_s_and_a_newer_one_are_answered() {
+    let newer = format!("azdrive/9.0.0; contract={}", CONTRACT_VERSION + 1);
+    for hello in [None, Some(current().as_str()), Some(newer.as_str())] {
         let r = ready(service(false).handle(health(hello), 1_792_540_800));
         assert_eq!(r.status, 200, "{hello:?}");
     }

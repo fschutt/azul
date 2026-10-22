@@ -413,3 +413,24 @@ fn the_delete_pause_answers_delete_paused_and_how_long_it_still_holds() {
     assert_eq!(h.get("x-azlin-error").unwrap(), "delete_paused");
     assert_eq!(h.get("retry-after").unwrap(), "86400");
 }
+
+/// An app below the services' minimum is told so by a node too: 426 with `client_too_old` and
+/// the contract to speak, before anything is read or written. A request without a hello (rclone
+/// with a long-lived key, a browser on a presigned link) is no app and goes on.
+#[test]
+fn a_hello_below_the_minimum_is_answered_426_and_no_hello_goes_on() {
+    let header = |v: &str| http::HeaderValue::from_str(v).unwrap();
+    for old in ["azdrive/0.1", "azdrive/0.3.0; contract=0"] {
+        let resp = client_too_old(Some(&header(old))).expect(old);
+        assert_eq!(resp.status().as_u16(), 426, "{old}");
+        assert_eq!(resp.headers().get("x-azlin-error").unwrap(), "client_too_old");
+        assert_eq!(
+            resp.headers().get("x-azlin-min-contract").unwrap(),
+            azlin_proto::errors::MIN_CONTRACT.to_string().as_str()
+        );
+    }
+    let ours = format!("azdrive/0.3.0; contract={}", azlin_proto::errors::MIN_CONTRACT);
+    assert!(client_too_old(Some(&header(&ours))).is_none());
+    assert!(client_too_old(None).is_none());
+    assert_eq!(AzlinError::ClientTooOld.s3(), (426, "AzlinClientTooOld"));
+}
