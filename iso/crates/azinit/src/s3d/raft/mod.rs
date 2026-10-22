@@ -345,6 +345,29 @@ mod tests {
         );
     }
 
+    /// A block that grows: its first server runs the group alone, the map makes two new servers
+    /// voters, and the founder misses one ping (busy changing the membership) while the other
+    /// newcomer answers without a log. Two of three answered, both pristine, and the newcomer
+    /// formed a second group with the founder as a voter; its leader's appends then crashed the
+    /// founder's Raft (chaos leader-loss-mid-commit, stage 1'). A member that did not answer may
+    /// hold the block's history: nobody forms a block without hearing from every member.
+    #[test]
+    fn a_member_that_did_not_answer_may_hold_the_history_so_nobody_forms_a_block() {
+        assert_eq!(
+            bootstrap_decision(3, true, &[None, pristine()]),
+            Bootstrap::Wait
+        );
+        assert_eq!(
+            bootstrap_decision(5, true, &[pristine(), pristine(), pristine(), None]),
+            Bootstrap::Wait
+        );
+        // every member answered without a log: a new block
+        assert_eq!(
+            bootstrap_decision(3, true, &[pristine(), pristine()]),
+            Bootstrap::Initialize
+        );
+    }
+
     #[test]
     fn a_fresh_node_in_a_running_block_waits_to_be_added_and_never_initializes() {
         // a replacement (or a node whose meta disk was wiped): the others run the block, so its
