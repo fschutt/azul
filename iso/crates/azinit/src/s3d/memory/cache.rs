@@ -32,6 +32,8 @@ use crate::s3d::NodeError;
 /// The bytes one entry holds (the last block of a chunk may be shorter). 256 KiB: a range GET
 /// of a few KiB costs at most one block's read on a miss, and a 4 MiB chunk is 16 entries.
 pub const BLOCK: usize = 256 * 1024;
+/// What an entry costs beyond its bytes.
+pub const ENTRY_OVERHEAD: u64 = 0;
 /// The small FIFO's share of the limit: one tenth, as S3-FIFO proposes.
 const SMALL_SHARE: u64 = 10;
 /// The most a block's hit count rises: the main queue's chances to stay.
