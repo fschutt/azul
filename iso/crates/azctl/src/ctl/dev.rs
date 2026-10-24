@@ -604,8 +604,10 @@ pub const AGE_IDENTITY_FILE: &str = "age-test-identity";
 
 /// The local environment's secrets repo and age test identity in `dir`, made once: the backup
 /// export is encrypted to the repo's recipients and its drill and restore open it with the
-/// identity, all without the operator's repo or keychain. A plain folder (the commands find it
-/// through `secrets::REPO_ENV`), no git repository.
+/// identity, all without the operator's repo or keychain. A git repository made in-process
+/// ([`super::secrets::init_repo`], no git program), so `secrets set` commits into it as into the
+/// operator's and the Setup page reads each group's last change; the commands find it through
+/// `secrets::REPO_ENV`.
 pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
     let id_path = dir.join(AGE_IDENTITY_FILE);
     if !id_path.exists() {
@@ -621,8 +623,9 @@ pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
         .map_err(|e| anyhow::anyhow!("{}: {e}", id_path.display()))?;
     let repo = dir.join(SECRETS_REPO_DIR);
     std::fs::create_dir_all(&repo)?;
-    // no git: nobody reads a throwaway repo's history, and AzCtl may run where git is not
+    super::secrets::init_repo(&repo)?;
     super::secrets::lay_out(&repo, &id.to_public().to_string())?;
+    super::secrets::commit(&repo, "secrets: the local environment's throwaway repo")?;
     Ok((repo, identity))
 }
 

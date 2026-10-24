@@ -1,5 +1,5 @@
 //! The stack's databases as `dev up` and the stack start them (azctl's own stand-in for Turso,
-//! or sqld), and the local environment's secrets, which need no git.
+//! or sqld), and the local environment's secrets, which need no git program.
 
 use std::path::Path;
 
@@ -75,8 +75,8 @@ fn a_restart_serves_the_database_with_the_engine_the_environment_started_with() 
 }
 
 /// `dev up` on a machine without git (a shipped AzCtl started from Finder): the control plane's
-/// key and the token master are there before the throwaway secrets repo is made, and the repo
-/// needs no git, since nobody reads its history.
+/// key and the token master are there before the throwaway secrets repo is made, and the repo is
+/// a git repository made in-process (ctl/git.rs), so no git program is needed.
 #[cfg(unix)]
 #[test]
 fn the_local_environments_secrets_need_no_git_and_its_keys_come_first() {
@@ -98,8 +98,8 @@ fn the_local_environments_secrets_need_no_git_and_its_keys_come_first() {
         "the repo is laid out"
     );
     assert!(
-        !repo.join(".git").exists(),
-        "the throwaway repo keeps no history"
+        repo.join(".git").is_dir(),
+        "the throwaway repo is a git repository, made without the git program"
     );
 }
 
