@@ -583,14 +583,14 @@ mod tests {
         let bytes = m.to_bytes();
         let a = approval(&m, &bytes, "5c1e0000", "phone-1", &p);
         assert_eq!(
-            check_activation(&[a.clone()], &bytes, &m, "5c1e0000", &set, 1500),
+            check_activation(std::slice::from_ref(&a), &bytes, &m, "5c1e0000", &set, 1500),
             Ok("phone-1".into())
         );
         // the same approval for another manifest, key, time or phone does not hold
         let mut other = m.clone();
         other.version = "v1.2.1".into();
         assert!(check_activation(
-            &[a.clone()],
+            std::slice::from_ref(&a),
             &other.to_bytes(),
             &other,
             "5c1e0000",
@@ -598,9 +598,11 @@ mod tests {
             1500
         )
         .is_err());
-        assert!(check_activation(&[a.clone()], &bytes, &m, "99999999", &set, 1500).is_err());
         assert!(
-            check_activation(&[a.clone()], &bytes, &m, "5c1e0000", &set, 2001).is_err(),
+            check_activation(std::slice::from_ref(&a), &bytes, &m, "99999999", &set, 1500).is_err()
+        );
+        assert!(
+            check_activation(std::slice::from_ref(&a), &bytes, &m, "5c1e0000", &set, 2001).is_err(),
             "past not_after"
         );
         let forged = approval(&m, &bytes, "5c1e0000", "phone-1", &phone(8));
@@ -708,7 +710,7 @@ mod tests {
     fn a_fresh_node_refuses_a_chain_that_stops_below_the_manifests_approvers_min() {
         let p = phone(7);
         let (g, keys) = genesis(&[("phone-1", &p)]);
-        let why = walk_chain(None, &[g.clone()], &keys, 2).unwrap_err();
+        let why = walk_chain(None, std::slice::from_ref(&g), &keys, 2).unwrap_err();
         assert!(why.contains("stops at list 1"), "{why}");
         // a genesis signed by one release key only is no genesis
         let (cur, _) = release_key(1);

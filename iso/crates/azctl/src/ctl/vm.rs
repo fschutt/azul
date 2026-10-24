@@ -80,7 +80,7 @@ impl Target {
             .split_whitespace()
             .filter_map(|a| a.strip_prefix("console=ttyS"))
             .filter_map(|r| r.split(',').next()?.parse::<usize>().ok())
-            .last()
+            .next_back()
             .unwrap_or(0)
     }
 

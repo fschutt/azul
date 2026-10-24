@@ -184,7 +184,7 @@ pub async fn publish_test_image(
     };
     let sig = azlin_proto::image::sign_image(&key, &bytes);
     let kid = release::key_id(&azlin_proto::b64(key.verifying_key().as_bytes()));
-    super::profiles::register(ctl, &[profile.slug.clone()], false).await?;
+    super::profiles::register(ctl, std::slice::from_ref(&profile.slug), false).await?;
     for (seq, chunk) in kernel.chunks(release::BLOB_CHUNK).enumerate() {
         ctl.client
             .execute(

@@ -371,10 +371,10 @@ impl Tracker {
         let eta = rate.and_then(|r| eta_secs(doc.remaining_bytes, r));
         let moved_run = doc.moved_bytes.saturating_sub(self.start_moved);
         let whole = u128::from(moved_run) + u128::from(doc.remaining_bytes);
-        let done = if whole == 0 {
-            Some(1000)
-        } else {
-            u32::try_from(u128::from(moved_run) * 1000 / whole).ok()
+        // nothing to move is all done
+        let done = match (u128::from(moved_run) * 1000).checked_div(whole) {
+            None => Some(1000),
+            Some(permille) => u32::try_from(permille).ok(),
         };
         RebalanceView {
             doc,

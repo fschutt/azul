@@ -628,8 +628,13 @@ mod tests {
         let (k, pk) = key(3);
         let floor = HandoverFloor::Open;
         let dev = manifest("v1.2.0", Channel::Dev).to_bytes();
-        let why =
-            check_manifest(&dev, &sign_image(&k, &dev), &[pk.clone()], &view(&floor)).unwrap_err();
+        let why = check_manifest(
+            &dev,
+            &sign_image(&k, &dev),
+            std::slice::from_ref(&pk),
+            &view(&floor),
+        )
+        .unwrap_err();
         assert!(why.starts_with("check 1"), "{why}");
         let mut dev_view = view(&floor);
         dev_view.release_build = false;
@@ -647,11 +652,11 @@ mod tests {
         let sig = sign_image(&k, &bytes);
         let mut v = view(&floor);
         v.arch = Some(Arch::Arm64);
-        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v)
+        assert!(check_manifest(&bytes, &sig, std::slice::from_ref(&pk), &v)
             .unwrap_err()
             .starts_with("check 2"));
         v.arch = None;
-        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v).is_err());
+        assert!(check_manifest(&bytes, &sig, std::slice::from_ref(&pk), &v).is_err());
         assert!(check_manifest(&bytes, &sig, &[pk], &view(&floor)).is_ok());
     }
 
@@ -686,7 +691,7 @@ mod tests {
         ];
         let mut v = view(&floor);
         v.pci = Some(&pci);
-        let why = check_manifest(&bytes, &sig, &[pk.clone()], &v).unwrap_err();
+        let why = check_manifest(&bytes, &sig, std::slice::from_ref(&pk), &v).unwrap_err();
         assert!(
             why.starts_with("check 5") && why.contains("megaraid_sas"),
             "{why}"
@@ -708,12 +713,12 @@ mod tests {
         let permission = crate::release::sign_downgrade(&k, "v1.2.0");
         let mut v = view(&floor);
         v.running = "v1.3.0";
-        assert!(check_manifest(&bytes, &sig, &[pk.clone()], &v)
+        assert!(check_manifest(&bytes, &sig, std::slice::from_ref(&pk), &v)
             .unwrap_err()
             .starts_with("check 3"));
         v.permission = Some(&permission);
         assert!(
-            check_manifest(&bytes, &sig, &[pk.clone()], &v).is_ok(),
+            check_manifest(&bytes, &sig, std::slice::from_ref(&pk), &v).is_ok(),
             "the permission allows v1.2.0"
         );
         v.signed_floor = Some("v1.2.5");

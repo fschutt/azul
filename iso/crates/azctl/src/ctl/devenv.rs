@@ -337,12 +337,6 @@ pub fn up_plan_sized(
     Ok(a)
 }
 
-/// `dev up [--dry-run]`: the plan, or the start; the result is the environment
-/// (`dev status --quick`'s document) and whether it was up already.
-pub async fn up(opts: dev::UpOpts, dry_run: bool) -> anyhow::Result<Action> {
-    up_sized(opts, &super::devsim::Sizing::default(), dry_run).await
-}
-
 /// [`up`] with what a preset sized.
 pub async fn up_sized(
     opts: dev::UpOpts,

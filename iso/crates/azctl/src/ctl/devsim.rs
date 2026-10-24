@@ -250,7 +250,7 @@ pub struct PresetFit {
 /// Memory in GB with one decimal at most: `6`, `7.4`.
 pub fn gb(mb: u64) -> String {
     let tenths = (mb.saturating_mul(10) + 512) / 1024;
-    if tenths % 10 == 0 {
+    if tenths.is_multiple_of(10) {
         format!("{}", tenths / 10)
     } else {
         format!("{}.{}", tenths / 10, tenths % 10)

@@ -3573,9 +3573,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let text = std::fs::read_to_string(&file)?;
                     let profile = profiles::capture_to_profile(&text, &slug)
                         .map_err(|m| out::err(out::USAGE, m))?;
-                    match &path {
-                        Some(p) => std::fs::write(p, &profile)?,
-                        None => {}
+                    if let Some(p) = &path {
+                        std::fs::write(p, &profile)?;
                     }
                     let shown = profile.clone();
                     out::emit(

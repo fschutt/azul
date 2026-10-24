@@ -69,7 +69,7 @@ pub fn for_new_node(found: Option<OffsiteToml>, no_offsite: bool) -> Result<Offs
         "no off-site target for the new node: set <env>/offsite.url, offsite.user and offsite.password in the secrets repo (`azctl secrets set`), or pass --no-offsite for a node that keeps no off-site copy",
     )?;
     for (k, v) in [("user", &t.user), ("password", &t.password)] {
-        if v.as_deref().map_or(true, |s| s.trim().is_empty()) {
+        if v.as_deref().is_none_or(|s| s.trim().is_empty()) {
             return Err(format!(
                 "the off-site target {} has no offsite.{k} in the secrets repo",
                 t.url.as_deref().unwrap_or("")
