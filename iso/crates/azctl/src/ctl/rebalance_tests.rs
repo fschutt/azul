@@ -1,0 +1,273 @@
+//! How the data moves in the local environment (`ctl/rebalance.rs`): the fills, what moved and
+//! what is left, the state, and the tracker's rate, time to go and progress over successive
+//! looks. No node is asked: the nodes' answers are the documents they send.
+
+use serde_json::json;
+
+use super::*;
+use crate::ctl::sites::disk_status_from;
+
+const GIB: u64 = 1 << 30;
+
+fn disk(label: &str, used: u64, total: u64) -> DiskFill {
+    DiskFill {
+        label: label.into(),
+        used,
+        total,
+        fill_permille: fill_permille(used, total),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_fill_is_thousandths_of_the_total_and_nothing_without_one() {
+    assert_eq!(fill_permille(GIB / 2, GIB), 500);
+    assert_eq!(fill_permille(GIB, GIB), 1000);
+    assert_eq!(fill_permille(2 * GIB, GIB), 1000, "never past full");
+    assert_eq!(fill_permille(5, 0), 0);
+}
+
+#[test]
+fn what_a_rebalance_has_left_is_what_lies_above_the_mean_and_its_slack() {
+    // three disks of 30 GiB and a new empty one: the mean is 22.5 GiB, the slack 5 % of it
+    let disks = vec![
+        disk("azlin-data0", 30 * GIB, 64 * GIB),
+        disk("azlin-data1", 30 * GIB, 64 * GIB),
+        disk("azlin-data2", 30 * GIB, 64 * GIB),
+        disk("azlin-data3", 0, 64 * GIB),
+    ];
+    let mean = 90 * GIB / 4;
+    let slack = mean / 20;
+    assert_eq!(block_remaining(&disks), 3 * (30 * GIB - mean - slack));
+    // even disks, one disk, or nothing above the slack: nothing left, as the node stops there
+    let even = vec![disk("a", 10 * GIB, 64 * GIB), disk("b", 10 * GIB, 64 * GIB)];
+    assert_eq!(block_remaining(&even), 0);
+    assert_eq!(block_remaining(&disks[..1]), 0);
+    let close = vec![disk("a", 10 * GIB + 100, 64 * GIB), disk("b", 10 * GIB - 100, 64 * GIB)];
+    assert_eq!(block_remaining(&close), 0);
+}
+
+#[test]
+fn a_failed_or_evacuating_disk_takes_no_part_in_the_spread() {
+    let mut gone = disk("azlin-data0", 60 * GIB, 64 * GIB);
+    gone.failed = true;
+    let disks = vec![gone, disk("a", 10 * GIB, 64 * GIB), disk("b", 10 * GIB, 64 * GIB)];
+    assert_eq!(block_remaining(&disks), 0, "the node moves nothing onto or off a failed disk");
+}
+
+/// `GET /admin/disks` of a block-store node.
+fn disks_answer(rebalancing: bool, last: serde_json::Value, evacuations: serde_json::Value) -> serde_json::Value {
+    json!({
+        "disks": [
+            {"label": "azlin-data0", "used": 30 * GIB, "total": 64 * GIB, "failed": false, "evacuating": false},
+            {"label": "azlin-data1", "used": 30 * GIB, "total": 64 * GIB, "failed": false, "evacuating": false},
+            {"label": "azlin-data2", "used": 0, "total": 64 * GIB, "failed": false, "evacuating": false}
+        ],
+        "evacuations": evacuations,
+        "evacuated": [],
+        "rebalancing": rebalancing,
+        "last_rebalance": last,
+    })
+}
+
+#[test]
+fn a_rebalancing_node_shows_its_moves_so_far_and_what_is_left() {
+    let v = disks_answer(true, json!({"state": "running", "moved": 120, "bytes": 3 * GIB}), json!([]));
+    let n = node_fill_block(&disk_status_from("n1", &v));
+    assert_eq!(n.state, MoveState::Rebalancing);
+    assert_eq!((n.moved_pieces, n.moved_bytes), (120, 3 * GIB));
+    assert_eq!(n.remaining_bytes, block_remaining(&n.disks));
+    assert!(n.remaining_bytes > 0);
+    assert_eq!((n.used, n.total), (60 * GIB, 192 * GIB));
+    assert_eq!(n.fill_permille, 312);
+    assert_eq!(n.disks[2].fill_permille, 0);
+    assert_eq!(n.rate, None, "the block store reports no rate: the tracker measures it");
+}
+
+#[test]
+fn an_evacuating_node_has_the_disks_bytes_left_that_did_not_move_yet() {
+    let mut v = disks_answer(
+        false,
+        serde_json::Value::Null,
+        json!([{"label": "azlin-data1", "state": "running", "moved": 40, "bytes": 10 * GIB, "error": null}]),
+    );
+    v["disks"][1]["evacuating"] = json!(true);
+    let n = node_fill_block(&disk_status_from("n1", &v));
+    assert_eq!(n.state, MoveState::Evacuating);
+    assert_eq!((n.moved_pieces, n.moved_bytes), (40, 10 * GIB));
+    assert_eq!(n.remaining_bytes, 20 * GIB);
+    let d = n.disks.iter().find(|d| d.label == "azlin-data1").unwrap();
+    assert!(d.evacuating);
+    assert_eq!(d.moved_bytes, Some(10 * GIB));
+}
+
+#[test]
+fn an_idle_node_has_nothing_left_and_keeps_what_its_last_rebalance_moved() {
+    let v = disks_answer(false, json!({"state": "done", "moved": 300, "bytes": 9 * GIB}), json!([]));
+    let n = node_fill_block(&disk_status_from("n1", &v));
+    assert_eq!(n.state, MoveState::Idle);
+    assert_eq!(n.remaining_bytes, 0);
+    assert_eq!((n.moved_pieces, n.moved_bytes), (300, 9 * GIB));
+}
+
+fn pg(bytes_left: u64, rate: u64, bytes_moved: u64, settled: bool) -> PgHealth {
+    PgHealth {
+        bytes_left,
+        rate,
+        bytes_moved,
+        repaired: 77,
+        settled,
+        disks: vec![azlin_proto::pghealth::DiskHealth {
+            disk: 2,
+            label: "azlin-data1".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_v1_server_moves_what_its_pg_engine_says_at_the_rate_it_says() {
+    let v = disks_answer(false, serde_json::Value::Null, json!([]));
+    let d = disk_status_from("n1", &v);
+    let n = node_fill_v1(&d, Some(&pg(5 * GIB, 50 << 20, 2 * GIB, false)), &[]);
+    assert_eq!(n.state, MoveState::Rebalancing);
+    assert_eq!((n.moved_bytes, n.moved_pieces, n.remaining_bytes), (2 * GIB, 77, 5 * GIB));
+    assert_eq!(n.rate, Some(50 << 20));
+    let settled = node_fill_v1(&d, Some(&pg(0, 0, 2 * GIB, true)), &[]);
+    assert_eq!(settled.state, MoveState::Idle);
+    assert_eq!(settled.remaining_bytes, 0);
+}
+
+#[test]
+fn a_v1_disk_the_map_drains_is_evacuating() {
+    let v = disks_answer(false, serde_json::Value::Null, json!([]));
+    let d = disk_status_from("n1", &v);
+    let n = node_fill_v1(&d, Some(&pg(5 * GIB, 1, 0, false)), &[2]);
+    assert_eq!(n.state, MoveState::Evacuating);
+    let drained = n.disks.iter().find(|x| x.label == "azlin-data1").unwrap();
+    assert!(drained.evacuating, "map disk 2 is azlin-data1 on this server");
+    // a server without its PG engine yet (it is not in the map): its fills, nothing moving
+    let fresh = node_fill_v1(&d, None, &[]);
+    assert_eq!(fresh.state, MoveState::Idle);
+    assert_eq!(fresh.disks.len(), 3);
+}
+
+#[test]
+fn the_document_adds_up_its_nodes_and_its_state_is_the_busiest() {
+    let v = disks_answer(true, json!({"state": "running", "moved": 10, "bytes": GIB}), json!([]));
+    let a = node_fill_block(&disk_status_from("n1", &v));
+    let b = node_fill_block(&disk_status_from(
+        "n2",
+        &disks_answer(false, json!({"state": "done", "moved": 1, "bytes": 5}), json!([])),
+    ));
+    let gone = NodeFill::unanswered("n3", "connection refused");
+    let doc = combine(StoreKind::Block, 1_000, vec![a.clone(), b.clone(), gone], None, None);
+    assert_eq!(doc.state, MoveState::Rebalancing);
+    assert_eq!(doc.moved_bytes, a.moved_bytes + b.moved_bytes);
+    assert_eq!(doc.remaining_bytes, a.remaining_bytes);
+    assert_eq!(doc.nodes.len(), 3, "a node that did not answer is listed with why");
+    assert_eq!(doc.nodes[2].error.as_deref(), Some("connection refused"));
+    assert_eq!(doc.eta_secs, None, "no rate from the block store");
+    let v1 = combine(
+        StoreKind::V1,
+        1_000,
+        vec![node_fill_v1(&disk_status_from("n1", &v), Some(&pg(10 * GIB, GIB, 0, false)), &[])],
+        Some(4),
+        Some(false),
+    );
+    assert_eq!(v1.rate, Some(GIB));
+    assert_eq!(v1.eta_secs, Some(10));
+    assert_eq!(v1.map_epoch, Some(4));
+}
+
+/// A document of a run at `at_ms` with `moved` bytes moved and `left` to go.
+fn look(at_ms: i64, state: MoveState, moved: u64, left: u64) -> RebalanceDoc {
+    RebalanceDoc {
+        at_ms,
+        store: StoreKind::Block,
+        state,
+        moved_bytes: moved,
+        remaining_bytes: left,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_tracker_measures_the_rate_and_the_time_to_go_from_the_bytes_moved() {
+    let mut t = Tracker::default();
+    let first = t.push(look(0, MoveState::Rebalancing, 0, 100 * GIB));
+    assert_eq!(first.rate, None, "one look measures nothing");
+    assert_eq!(first.done_permille, Some(0));
+    let v = t.push(look(10_000, MoveState::Rebalancing, 10 * GIB, 90 * GIB));
+    assert_eq!(v.rate, Some(GIB), "10 GiB in 10 s");
+    assert_eq!(v.eta_secs, Some(90));
+    assert_eq!(v.done_permille, Some(100));
+    assert_eq!(v.moved_run_bytes, 10 * GIB);
+}
+
+#[test]
+fn without_moves_reported_the_rate_comes_from_what_is_left() {
+    let mut t = Tracker::default();
+    t.push(look(0, MoveState::Rebalancing, 0, 40 * GIB));
+    let v = t.push(look(20_000, MoveState::Rebalancing, 0, 20 * GIB));
+    assert_eq!(v.rate, Some(GIB), "20 GiB less to go in 20 s");
+    assert_eq!(v.eta_secs, Some(20));
+}
+
+#[test]
+fn the_nodes_own_rate_wins_over_the_measured_one() {
+    let mut t = Tracker::default();
+    t.push(look(0, MoveState::Rebalancing, 0, 100 * GIB));
+    let mut doc = look(10_000, MoveState::Rebalancing, 10 * GIB, 90 * GIB);
+    doc.rate = Some(3 * GIB);
+    let v = t.push(doc);
+    assert_eq!(v.rate, Some(3 * GIB));
+    assert_eq!(v.eta_secs, Some(30));
+}
+
+#[test]
+fn the_rate_is_measured_over_the_last_minute() {
+    let mut t = Tracker::default();
+    // a fast start, then a minute and more at 1 GiB/s
+    t.push(look(0, MoveState::Rebalancing, 0, 500 * GIB));
+    t.push(look(1_000, MoveState::Rebalancing, 50 * GIB, 450 * GIB));
+    let mut moved = 50 * GIB;
+    let mut at = 1_000;
+    let mut last = None;
+    for _ in 0..14 {
+        at += 5_000;
+        moved += 5 * GIB;
+        last = Some(t.push(look(at, MoveState::Rebalancing, moved, 500 * GIB - moved)));
+    }
+    assert_eq!(last.unwrap().rate, Some(GIB), "the fast start fell out of the window");
+}
+
+#[test]
+fn a_new_run_starts_the_tracker_again() {
+    let mut t = Tracker::default();
+    t.push(look(0, MoveState::Rebalancing, 0, 10 * GIB));
+    t.push(look(10_000, MoveState::Rebalancing, 10 * GIB, 0));
+    let idle = t.push(look(20_000, MoveState::Idle, 10 * GIB, 0));
+    assert_eq!((idle.rate, idle.done_permille), (None, None), "nothing moves");
+    let again = t.push(look(30_000, MoveState::Rebalancing, 2 * GIB, 8 * GIB));
+    assert_eq!(again.rate, None, "a fresh run: one look");
+    assert_eq!(again.done_permille, Some(0), "its own 100 %");
+    // counters that went back (a node restarted) start it again too
+    t.push(look(40_000, MoveState::Rebalancing, 4 * GIB, 6 * GIB));
+    let back = t.push(look(50_000, MoveState::Rebalancing, GIB, 6 * GIB));
+    assert_eq!(back.rate, None);
+}
+
+#[test]
+fn the_text_says_the_state_the_moves_and_each_node() {
+    let v = disks_answer(true, json!({"state": "running", "moved": 10, "bytes": GIB}), json!([]));
+    let doc = combine(StoreKind::Block, 0, vec![node_fill_block(&disk_status_from("n1", &v))], None, None);
+    let mut t = Tracker::default();
+    let view = t.push(doc);
+    let text = view_text(&view);
+    assert!(text.starts_with("rebalancing"), "{text}");
+    assert!(text.contains("n1"), "{text}");
+    assert!(text.contains("azlin-data2"), "{text}");
+    assert!(!text.contains('`'), "{text}");
+}

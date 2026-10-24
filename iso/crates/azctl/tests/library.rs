@@ -294,3 +294,28 @@ fn adding_storage_without_a_running_environment_says_there_is_none() {
     assert_eq!(f.kind, "no_environment", "{f:?}");
     assert!(!dir.path().join("dev").join("nodes").exists(), "no disk was made");
 }
+
+/// The rebalance view's poll and its stream need a running environment too; a tracker turns
+/// the polls into a rate without a node asked.
+#[test]
+fn the_moves_need_a_running_environment_and_the_tracker_needs_no_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut io = azctl::Io::new(Sink::default(), Sink::default());
+    for (k, v) in isolated(dir.path()) {
+        io = io.with_var(k, v);
+    }
+    let f = azctl::api::rebalance(io).expect_err("nothing runs");
+    assert_eq!(f.kind, "no_environment", "{f:?}");
+    let mut t = azctl::api::Tracker::default();
+    let doc = |at_ms, moved, left| azctl::api::RebalanceDoc {
+        at_ms,
+        state: azctl::api::MoveState::Rebalancing,
+        moved_bytes: moved,
+        remaining_bytes: left,
+        ..azctl::api::RebalanceDoc::default()
+    };
+    t.push(doc(0, 0, 1000));
+    let v = t.push(doc(1_000, 100, 900));
+    assert_eq!(v.rate, Some(100));
+    assert_eq!(v.eta_secs, Some(9));
+}
