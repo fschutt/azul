@@ -47,3 +47,24 @@ fn a_value_is_checked_before_it_is_stored_and_never_becomes_a_word() {
     forms.set(SECRET_VALUE, "the-token");
     assert_eq!(crate::setup::vars_for(&forms, call.command())[0].1, "the-token");
 }
+
+/// Each group says when its file of the secrets store last changed; when the store's history
+/// cannot be read, the screen says so plainly instead of showing no dates.
+#[test]
+fn a_groups_file_says_when_it_last_changed() {
+    let list = azctl::api::SecretsListDoc {
+        repo: "/x".to_string(),
+        files: vec![
+            azctl::api::RepoFile { path: "trial/cloudflare.yaml.age".to_string(), env: "trial".to_string(), changed_at: Some(86_400) },
+            azctl::api::RepoFile { path: "live/cloudflare.yaml.age".to_string(), env: "live".to_string(), changed_at: Some(7) },
+            azctl::api::RepoFile { path: "trial/offsite.yaml.age".to_string(), env: "trial".to_string(), changed_at: None },
+        ],
+        history_error: None,
+    };
+    assert_eq!(changed_at(&list, "trial", "cloudflare"), Some(86_400));
+    assert_eq!(changed_at(&list, "live", "cloudflare"), Some(7));
+    assert_eq!(changed_at(&list, "trial", "offsite"), None, "no commit holds it yet");
+    assert_eq!(changed_at(&list, "trial", "hetzner"), None);
+    let words = crate::setup::calls::SetupCall::SecretsList.args();
+    assert_eq!(words, ["setup", "secrets-list"]);
+}
