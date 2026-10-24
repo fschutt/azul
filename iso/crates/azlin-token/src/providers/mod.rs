@@ -28,6 +28,10 @@ pub mod stripe;
 mod routes_tests;
 
 #[cfg(test)]
+#[path = "../tests/pay_pages_tests.rs"]
+mod pay_pages_tests;
+
+#[cfg(test)]
 #[path = "../tests/fakes_tests.rs"]
 mod fakes_tests;
 
@@ -1539,8 +1543,8 @@ fn origin_of(url: &str) -> String {
 fn adapter_for(k: &Secrets) -> Result<Box<dyn ProviderAdapter>, String> {
     let api = k.api_base.as_deref();
     match k.id.as_str() {
-        // the pay site's fields page is named per environment (PROVIDER_STRIPE_FIELDS_PAGE)
-        // until it exists; without one Stripe is offered on its hosted page
+        // the pay site's fields page (PROVIDER_STRIPE_FIELDS_PAGE: pay.azlin.io/fields/stripe/v1,
+        // served by routes::stripe_fields_page); without one Stripe is offered on its hosted page
         "stripe" => {
             let page = k.fields_page.as_deref();
             Ok(Box::new(stripe::Stripe::new(

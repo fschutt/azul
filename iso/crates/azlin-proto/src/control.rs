@@ -4,6 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Why a bucket takes no writes (the contract's): each reason has its node code.
+pub use azlin_contract::ReadOnlyWhy;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Block {
     pub id: i64,
@@ -111,6 +114,19 @@ pub struct Bucket {
     /// nothing. Signed only when set (`rowsig::bucket_msg`), so an unbanned row signs as before.
     #[serde(default)]
     pub ban_until: Option<i64>,
+    /// Why it is read-only, while `read_only` is set: a node refuses writes with that reason's
+    /// code. A row from before the column reads as unpaid, the only reason there was. Signed only
+    /// when it is another (`rowsig::bucket_msg`).
+    #[serde(default)]
+    pub read_only_reason: ReadOnlyWhy,
+}
+
+impl Bucket {
+    /// Read-only for `why`, or writable again (`None`).
+    pub fn set_read_only(&mut self, why: Option<ReadOnlyWhy>) {
+        self.read_only = why.is_some();
+        self.read_only_reason = why.unwrap_or_default();
+    }
 }
 
 fn default_retention() -> i64 {
@@ -795,6 +811,7 @@ mod tests {
             retention_days: 14,
             lockdown_until: None,
             ban_until: None,
+            read_only_reason: ReadOnlyWhy::Unpaid,
         }
     }
 
@@ -1052,6 +1069,10 @@ pub mod rows {
             retention_days: r.opt_i64("retention_days").unwrap_or(14),
             lockdown_until: r.opt_i64("lockdown_until"),
             ban_until: r.opt_i64("ban_until"),
+            read_only_reason: r
+                .opt_str("read_only_reason")
+                .map(|why| ReadOnlyWhy::from_wire(&why))
+                .unwrap_or_default(),
         }
     }
 

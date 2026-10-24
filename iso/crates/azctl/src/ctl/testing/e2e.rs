@@ -1114,7 +1114,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     )
     .await;
 
-    s.run("blind period tokens: issue with the sealed issue key up to the paid months, redeem once each, no timestamps", || async {
+    s.run("blind period tokens: issue with the sealed issue key one month at a time, redeem once each, no timestamps", || async {
         let (secret, claim_key) = claim_pair();
         let (_, ck) = post("/v1/checkout".into(), json!({"tier": "100GB", "method": "sepa", "months": 3, "claim_key": claim_key}), None).await?;
         let id = ck["checkout_id"].as_str().unwrap_or("").to_string();
@@ -1143,31 +1143,37 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
         let issue_key = signup["period_tokens"]["issue_key"].as_str().unwrap_or("").to_string();
         expect(!issue_key.is_empty(), format!("no period_tokens.issue_key in the signup: {signup}"))?;
         expect(signup["period_tokens"]["months"] == 3, format!("period_tokens {}", signup["period_tokens"]))?;
-        let (st, bare) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": blinded}), None).await?;
+        // one month at a time: the first is due at the approval, the next 30 days later
+        let one = vec![blinded[0].clone()];
+        let (st, bare) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "blinded": one}), None).await?;
         expect(st == 400 && bare["error"] == "issue_key_required", format!("no issue key: {st} {bare}"))?;
-        let (st, wrong) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": "AAAA", "key_id": key_id, "blinded": blinded}), None).await?;
+        let (st, wrong) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": "AAAA", "key_id": key_id, "blinded": one}), None).await?;
         expect(st == 403 && wrong["error"] == "issue_key_wrong", format!("a wrong issue key: {st} {wrong}"))?;
-        let (st, unnamed) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "blinded": blinded}), None).await?;
+        let (st, unnamed) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "blinded": one}), None).await?;
         expect(st == 400 && unnamed["error"] == "key_id_required", format!("no key_id: {st} {unnamed}"))?;
         let stale = format!("100GB/{}", year - 1);
-        let (st, changed) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": stale, "blinded": blinded}), None).await?;
+        let (st, changed) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": stale, "blinded": one}), None).await?;
         expect(st == 409 && changed["error"] == "key_changed" && changed["key_id"] == key_id.as_str(), format!("a key the server no longer issues with: {st} {changed}"))?;
-        let (st, issued) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": blinded}), None).await?;
-        expect(st == 200, format!("issue {st} {issued}"))?;
+        let (st, all) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": blinded}), None).await?;
+        expect(st == 409 && all["error"] == "not_due" && all["schedule"]["issued"] == 0, format!("the whole prepay at once: {st} {all}"))?;
+        let (st, issued) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": one}), None).await?;
+        expect(st == 200 && issued["schedule"]["months"] == 3 && issued["schedule"]["issued"] == 1, format!("issue {st} {issued}"))?;
+        expect(issued["schedule"]["next_issue_at"].is_string(), format!("the next month's date: {issued}"))?;
         // the same request again (its answer was lost): the same answer, nothing counted twice
-        let (st, replay) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": blinded}), None).await?;
+        let (st, replay) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": one}), None).await?;
         expect(st == 200 && replay["blind_signatures"] == issued["blind_signatures"], format!("the same request again: {st} {replay}"))?;
         let sigs: Vec<String> = issued["blind_signatures"].as_array().unwrap_or(&vec![]).iter().filter_map(|s| s.as_str().map(String::from)).collect();
-        expect(sigs.len() == 3, format!("{} signatures", sigs.len()))?;
-        let (st, again) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": [blinded[0]]}), None).await?;
-        expect(st == 409, format!("a 4th token must be refused: {st} {again}"))?;
+        expect(sigs.len() == 1, format!("{} signatures", sigs.len()))?;
+        let (st, early) = post("/v1/tokens/issue".into(), json!({"checkout_id": id, "issue_key": issue_key, "key_id": key_id, "blinded": [blinded[1]]}), None).await?;
+        expect(st == 409 && early["error"] == "not_due", format!("the second month before it is due: {st} {early}"))?;
         let (sig, rnd) = azlin_token::blind::client_finalize(&pem, "100GB", year, &client_tokens[0], &sigs[0])?;
         let body = json!({"tier": "100GB", "year": year, "nonce": client_tokens[0].nonce_hex, "signature": sig, "randomizer": rnd});
         let (st, r) = post(format!("/v1/drives/{drive}/redeem"), body.clone(), Some(token.clone())).await?;
         expect(st == 200 && !r["period_until"].is_null(), format!("redeem {st} {r}"))?;
+        // the same token again from the same drive (a lost answer): the same period, not a second month
         let (st2, r2) = post(format!("/v1/drives/{drive}/redeem"), body, Some(token.clone())).await?;
-        expect(st2 == 409 && r2["error"] == "token_used", format!("double spend {st2} {r2}"))?;
-        Ok("3 issued, 4th refused, redeem once".into())
+        expect(st2 == 200 && r2["period_until"] == r["period_until"], format!("the same token again {st2} {r2}"))?;
+        Ok("1 of 3 issued, the next not due, redeemed once".into())
     })
     .await;
 

@@ -10,9 +10,13 @@ types are the same code the server tests use.
 | Need | Where | Client call |
 |---|---|---|
 | Signup: a drive of a tier, first credentials, the endpoint, the direct node URLs, the drive token | `POST /v1/drives` on the token server (Worker in production, `azctl token` or `dev up` locally) | `TokenServer::signup(tier, name) -> DriveBundle` |
-| Credential refresh (12 h credentials, 6 h early refresh, rotating refresh token, reuse detection; `map`: the cluster map's `cluster`, `epoch` and `hash` for the `x-azlin-map` header, `null` while the server trusts no map) | `POST /v1/drives/{id}/credentials` | `TokenServer::refresh(drive_id, drive_token)` |
+| Credential refresh (12 h credentials, 6 h early refresh, rotating refresh token, reuse detection; `map`: the cluster map's `cluster`, `epoch` and `hash` for the `x-azlin-map` header, `null` while the server trusts no map) | `POST /v1/drives/{id}/credentials` | `TokenServer::refresh(SharedKeyring::spend(drive_id), name)` |
 | Object I/O with SigV4, path style | the block endpoint (`https://b1.s3.azlin.io`), `http://127.0.0.1:9000` locally | `Bucket::put/get/head/delete/list` |
 | Failover (§7.11): block endpoint, then `x-azlin-alt-endpoints`, then the direct node URLs from the bundle | every response carries `x-azlin-alt-endpoints`; the bundle carries `nodes[].public_url` | `Bucket::send` does it; `alternatives` is the learned list |
+| Trusted endpoints: a hint (`x-azlin-alt-endpoints`) or a move (`wrong_block`) is followed only to an endpoint the token server's last answer listed (the block, `nodes[].url`, `failover`), never plain http for an https drive; another one makes the drive refresh its view | the client's rule | `failover::TrustedEndpoint` |
+| Map epoch: every S3 request names `x-azlin-map: <epoch>` of the refresh's `map`; a node with a newer map answers 409 `map_stale` with `x-azlin-map: <epoch> <hash>`, the client re-sends once with that epoch and refreshes its view before its next request | s3d `Front::call` | `Failover` + `AzlinDrive` |
+| Read-only reasons: a write to a read-only bucket is refused `read_only_unpaid`, `read_only_lockdown` (someone used the recovery code) or `read_only_operator`, and an unpaid drive still takes its owner's deletes (DeleteObject, DeleteObjects, multipart abort; not during a lockdown or an operator's freeze); the refresh and the status name `read_only_reason`; a lockdown's delete pause is 503 `delete_paused` with the pause's remaining seconds in `Retry-After` | s3d auth, `buckets.read_only_reason` | `user_errors` rows, `DriveStatus::payment_due` |
+| Requests sent twice: only safe or conditional ones are re-sent blind; a CompleteMultipartUpload whose outcome is unknown is checked by the key's ETag (`<md5 of the part md5s>-<n>`), also when the repeat answers `NoSuchUpload` or 412 | the client's rule | `azul_storage::s3::Idempotency` |
 | Metadata repo CAS (§13): `If-None-Match: *` create, `If-Match: <etag>` update, 412 on loss | conditional PUT on the nodes (linearizable through Raft) | `Bucket::put_if(key, data, if_match) -> Option<etag>` |
 | Big files (D16): parallel multipart upload, parallel ranged download | multipart API, `Range` | `Bucket::put` switches to multipart above `2 x part_size`; `get_parallel` |
 | Errors a client can act on | `x-azlin-error` (`turso-stale`, `quota`, `read-only`, `lockdown`, `revoked`, ...), `Retry-After`, `x-amz-request-id` | surfaced in the `anyhow` messages; map them to the §13.9 codes |
@@ -177,11 +181,31 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    it (the year turned between the two requests); any other key gets
    `409 {"error": "key_changed", "key_id": "<the current one>", "public_key_pem": "<its key, when the
    server holds it>"}` and nothing is signed or counted: blind again for that key and ask again.
+   **Monthly instalments (decision 6, 2026-10-22).** A prepay's months are issued one a month: the
+   k-th (from 0) from `approved_at + k * 30 days` on (`azlin_contract::INSTALMENT_SECS`), so a
+   refund or a chargeback (the checkout becomes `reversed`: `409 not_paid` from then on) stops the
+   months not issued yet. Every answer names where the checkout stands:
+   ```json
+   {"tier": "100GB", "key_id": "100GB/2026", "public_key_pem": "...", "blind_signatures": ["..."],
+    "schedule": {"months": 12, "issued": 2, "next_issue_at": "2026-12-05T08:00:00Z"}}
+   ```
+   (no `next_issue_at` once every month is issued). Asking for a month before it is due is
+   `409 {"error": "not_due", "schedule": {...}}`, nothing signed or counted; the count only passes
+   while the instalments due allow it, so two requests at once never sign a month early (the
+   loser gets `503 try_again` and is told where things stand when it asks again). The app asks for
+   the next month when the drive needs it (no unredeemed token of the drive left and its period
+   due), from whichever device looks first: the grant (checkout id, issue key, months) and the
+   open issue requests are kept in the drive's vault (an object encrypted with the drive key that
+   every device holding the key reads), not only on the computer that paid. The refusals are
+   `azlin_contract::IssueRefusal`; `is_final()` tells the ones asking again never helps
+   (`not_paid`, `issue_key_wrong`, `already_issued`, `mandate_stopped`, `no_such_checkout`).
    **The same request again gets the same answer**: the server keeps each answer (the blind
-   signatures, which name no token) for 30 days by checkout and a hash of `key_id` and the blinded
-   list in order; a client whose answer was lost sends the identical request (same `key_id`, same
-   blinded messages, same order) and gets the same signatures, counted once. A different request
-   past the paid months: `409 already_issued`; also `409 mandate_stopped`, `409 not_paid`. The server keeps
+   signatures, which name no token) for as long as its tokens can be redeemed (3 years) by checkout
+   and a hash of `key_id` and the blinded list in order; a client whose answer was lost sends the
+   identical request (same `key_id`, same blinded messages, same order) - whenever it next runs -
+   and gets the same signatures, counted once. A different request past the paid months:
+   `409 already_issued`; also `409 mandate_stopped`, `409 not_paid`. `GET /v1/tokens/keys` lists
+   every tier a ladder sells or sold and every tier a paid checkout still owes months of. The server keeps
    only a hash of the key on the checkout. Why: the checkout id alone is not a secret from the
    payment provider (it sees it), so before this anyone who learned it took the paid months' tokens
    before the app did. A checkout approved before this change has no issue key and gets `403`
@@ -198,8 +222,9 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    ```
    Every computer that opens it (the one that paid, or another one the claim code was taken to)
    calls `POST /v1/drives/{id}/claim {"ticket"}` without a drive token and gets `201 {"member":
-   "owner", "drive_token", "claims_left"}`: a token family of its own, so two pick-ups never
-   share (and revoke) one family. Use that token, not the sealed `drive_token`. At most 3
+   "pickup-<n>", "drive_token", "claims_left"}`: a token family and a member of its own, so two
+   pick-ups never share (and revoke) one family, and one computer can be removed from another
+   (`DELETE .../members/pickup-<n>`) without the others. Use that token, not the sealed `drive_token`. At most 3
    pick-ups, within 30 days of the first: then `409 claims_used` / `410 claim_expired`; `401` for a
    ticket the drive does not know (a drive provisioned before tickets: fall back to the sealed
    `drive_token`, the old way); `403 drive_banned`; `429` past 20 tries in 10 minutes. Each
@@ -216,10 +241,43 @@ What the app must know besides the format:
   expire sooner than 12 h after the poll. Refresh when `expires_at` is past or near, as at any time.
 - **Approved without `sealed_signup`** means the handoff is gone (purged after 30 days, or a checkout
   from before this contract): the app cannot get that drive; say so and offer support.
-- **A refresh answering 503 is retried, never a reason to drop the token.** `not_verified`: the
-  token family is from before the token server MAC'd its rows (AZLINSEC17 F25) and the operator has
-  not adopted it yet (minutes, during an upgrade); `try_again`: the family changed between the
-  check and the rotation. Retry with the SAME token after a pause. Only a 401 says the token is gone.
+- **A refresh without an answer is retried with the same token.** The rotation is the refresh's
+  last write: until the token it answered is presented, the token it rotated from refreshes again
+  (the answer was lost: no network, a timeout, a 5xx after the rotation) - any number of times.
+  Once the new token was used once, the old one is a reuse. So after no answer keep the old token
+  and send it again; never carry on with another one.
+- **A 503 that says `"spent": false` is retried at once, never a reason to drop the token.**
+  `not_verified`: the token family is from before the token server MAC'd its rows (AZLINSEC17
+  F25) and the operator has not adopted it yet (minutes, during an upgrade); `try_again`: the
+  family changed between the check and the rotation (another refresh of the same token won);
+  `unavailable` with `"spent": false`: a failure before the rotation. Retry with the SAME token
+  after a pause. A 503 without `"spent": false` may have rotated: retry later with the same token,
+  as after no answer. Only a 401 says the token is gone.
+- **One device out: `DELETE /v1/drives/{id}/members/{member}`** (a grant, by another device's
+  token): the member's token families are revoked, a signed revocation cuts off the credentials
+  made for it, `removed_at` is set. `409 own_member` for the asking device's own member (use a
+  lockdown), `404 no_such_member` for one the drive does not have (or that is gone already).
+  `GET /v1/drives/{id}` lists only members with a live family (`state`: `active` | `idle`,
+  `devices`: its live families), and the device limit counts the same families.
+- **A grant whose answer was lost is asked again with the same key.** The lockdown (by a token or
+  by the recovery key), `POST .../claim`, `POST .../members`, `DELETE .../members/{member}`, `POST .../restore` and the recovery
+  key changes (`POST .../recovery`, `POST` and `DELETE .../recovery_keys`) take
+  `x-azlin-idempotency: <22 characters of base64url, 16 random bytes>` (azlin-contract
+  `IdempotencyKey`; another value is `400 bad_request`). Make the key before the first try, keep
+  it on disk until a final answer came (an answer, or a 4xx other than 408 and 429) and send it
+  with every retry. The server writes the grant and its answer in one transaction and answers
+  the same key from the same caller with that grant again for 30 days: the same member, the same
+  pick-up (counted once, also the last one), the same restore, the same recovery key - a token
+  family rotated once more, so no usable token rests in the database. A device lockdown revokes
+  the token that asked: within 10 minutes that token with the same key gets the lockdown's grant
+  again (later: `401 credentials_revoked`). A recovery-key lockdown asked again is signed anew
+  over a fresh nonce. A repeat whose grant was used meanwhile (its token presented or
+  refreshed: the first answer did arrive) is `409 already_answered`. An app's grant without
+  the header (one with `x-azlin-client`) is `400 idempotency_required`, and nothing is written;
+  only an operator's tool, which sends no hello, may leave it out.
+- **A paid drive's devices do not run out idle.** A family unused for 90 days opens nothing, but
+  not while its drive is paid or within the 14 days of read-only grace after `period_until`. The
+  refresh answers `family_expires_at: {"at", "kind": "family_idle"}`: refresh before it.
 - **The token just replaced still reads.** Every refresh rotates the drive token. A call that
   only reads or adds - `GET /v1/drives/{id}`, `GET /v1/drives/{id}/restore/{req}`,
   `POST /v1/drives/{id}/redeem`, `POST /v1/vouchers/redeem` with a `drive_id` - also takes the
@@ -262,6 +320,9 @@ What the app must know besides the format:
 - **The quota counts stored bytes** (D28): `HeadBucket` on the drive's bucket answers
   `x-azlin-used-bytes` (what the node counts: each object's size as uploaded, after compression and
   encryption) and `x-azlin-quota-bytes`. Show these; a sum of plaintext sizes is not the quota.
+  The parts of an unfinished multipart upload count against the quota too (they are not in
+  `x-azlin-used-bytes`) until the upload completes, is aborted or expires after 7 days: abort an
+  upload the app gives up, or the space stays taken.
 - **Several recovery keys** (D51): the kit's code and a passkey's PRF output each give one.
   `POST /v1/drives/{id}/recovery_keys {"recovery_pubkey", "label"}` adds one (201 `{"key_id",
   "label", "recovery_pubkey", "created_at", "verified"}`), `GET` lists them, `DELETE
@@ -275,6 +336,51 @@ What the app must know besides the format:
   over `recovery-lookup:<challenge>` -> `{"drives": [{"drive_id", "key_id"}]}`, empty when the key
   is nobody's (a typo in the code gives another key). 401 `bad_challenge`: get a new challenge;
   429: wait 10 minutes. Then the lockdown above with that drive id.
-- **Keep the claim secret until the drive is saved and the period tokens are issued, then delete it
-  and the issue key.** Whoever holds the claim secret and the checkout id can open the signup (and
-  with it the issue key) within the 30 days; the server cannot.
+- **Keep the claim secret until the drive is saved and its period grant is in the drive's vault,
+  then delete it.** Whoever holds the claim secret and the checkout id can open the signup (and
+  with it the issue key) within the 30 days; the server cannot. The issue key lives on in the
+  vault, encrypted with the drive key, until every month is issued.
+- **Renewing a drive** (AD-02): every paid checkout of a drive is its price lock - keep its
+  `checkout_id`, its issue key and the answer's `ladder_version` with the drive's period tokens
+  (the vault). Renew with `POST /v1/checkout {..., "renews": {"checkout_id", "issue_key"}}`: the
+  locked price, once per lock (409 `lock_used`, 403 `lock_key_wrong`, 409 `tier_ended`). A drive
+  without a lock buys `"grant": "period_tokens"` at today's price. Either sign-up holds no drive:
+  `{"renewal_of": <earlier checkout or null>, "grant": "period_tokens", "tier", "period_tokens"}` -
+  its months are the drive's the app made the checkout for. The renewal is the drive's lock after.
+- **A monthly plan** (`recurring`): its sign-up's `period_tokens.recurring` is true; each payment
+  adds a month to the checkout. Paid up, an issue answers 409 `not_due` with the schedule of the
+  next payment: keep the issue key until the plan ends (then `already_issued`). `POST
+  /v1/checkout/{id}/cancel {"issue_key"}` is the cancel button (section 312k BGB).
+- **Another tier** (decision 5): buy `"grant": "period_tokens"` of the new tier (`"upgrade": true`
+  for a bigger one: only then is its capacity asked) and redeem its token with `"change_tier":
+  true` (and `"stored_bytes"`, the drive's `x-azlin-used-bytes`). A bigger tier is taken at once:
+  the answer `{"period_until", "tier", "credited_days"}` - the remaining days' worth at the new
+  tier's price. A smaller one is refused 409 `change_not_due {"from"}` until a week before the
+  period ends and 409 `does_not_fit {"stored", "quota"}` while the data does not fit; the token is
+  not spent. A token of another tier without `change_tier` buys its month's worth in the drive's
+  tier.
+- **The expiry**: an unpaid drive keeps writing 14 days after `period_until`, is read-only for 90
+  days after that, and is then closed: its data is deleted 30 days later. AzDrive reminds 30, 7
+  and 1 days before each of these, unless a month is kept for the drive.
+- **Every request says which app and contract it is: `x-azlin-client: azdrive/0.3.0; contract=3`**
+  (azlin-contract `ClientHello`; the kit stamps it on every token-server, node and iroh call). The
+  token server and every node hold it against the contract's `ClientMinimum` (`MIN_CONTRACT`, the
+  first release's contract, and `MIN_VERSIONS` per app, none yet) before anything is read: a
+  hello that does not read, an older contract or an app below its version is answered `426
+  client_too_old` - the token server with `{"error", "message", "min_contract", "min_version"?}`,
+  a node with `x-azlin-error: client_too_old`, `x-azlin-min-contract` and `x-azlin-min-version`.
+  Show "update the app" (the kit's `Code::UpdateApp`, also for a bare 426) and stop syncing; the
+  files on the drive are untouched. A request without a hello is no app (a webhook, a payment
+  page, rclone with a long-lived key, a browser on a presigned link) and is answered as before.
+  The minimum is raised only after a release whose apps all speak the newer contract; until then
+  a contract change is additive (a new field optional for one release). A code the app does not
+  know stays "Something went wrong" with its error ID: it is no proof that a newer app exists.
+- **The pick-up and the first refresh are not spread out in time** (decision 7). After the claim
+  the app refreshes and redeems its first month at once: the buyer wants the drive now. The token
+  server stores nothing that links them (day-granular rows, the first credentials' 6-hour
+  window), but whoever sees requests with their address and second sees a poll of the checkout
+  and a refresh of the new drive from one address a few seconds apart. So the token Worker keeps
+  no request logs: Workers Logs (`[observability]`) and Logpush are off in its wrangler.toml, and
+  its own log lines never name an address. Cloudflare still handles the connection itself, as
+  any host in front of a server does. A native token server (`azctl token`) writes no access log
+  either; a reverse proxy in front of one must be set up the same way.

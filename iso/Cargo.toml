@@ -7,8 +7,6 @@ members = [
     "crates/azinit",
     "crates/azctl",
     "crates/azlin-client",
-    "crates/azul-pay-sandbox",
-    "crates/azul-pay-methods",
     "crates/azlin-compress",
     "crates/azlin-preflate",
 ]
@@ -28,10 +26,17 @@ azlin-proto = { path = "crates/azlin-proto" }
 azlin-token = { path = "crates/azlin-token" }
 azlin-tax = { path = "crates/azlin-tax" }
 azinit = { path = "crates/azinit" }
-azul-pay-sandbox = { path = "crates/azul-pay-sandbox" }
-azul-pay-methods = { path = "crates/azul-pay-methods" }
 azlin-compress = { path = "crates/azlin-compress" }
 azlin-preflate = { path = "crates/azlin-preflate" }
+# What the apps and the services say to each other, from the sibling azul checkout (public, serde
+# only); iso/AZUL_CONTRACT names the revision these services are built for.
+azlin-contract = { path = "../../azul/examples/azlin-contract" }
+# The payment methods registry and the payment sandbox (public, test data only), from the same
+# sibling checkout.
+azul-pay-methods = { path = "../../azul/examples/azul-pay-methods" }
+azul-pay-sandbox = { path = "../../azul/examples/azul-pay-sandbox" }
+# the app's half of a checkout: its bridge parser reads what the pay site's pages send
+azul-pay = { path = "../../azul/examples/azul-pay" }
 
 # async + http
 tokio = { version = "=1.53.2", features = ["rt-multi-thread", "net", "fs", "io-util", "sync", "time", "macros", "signal", "process"] }

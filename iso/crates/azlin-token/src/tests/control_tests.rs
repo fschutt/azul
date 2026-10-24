@@ -323,7 +323,7 @@ fn a_tick_records_what_failed_where_the_watcher_sees_it_and_names_no_checkout() 
         .unwrap()
         .pending_approvals
         .insert(checkout.into(), T - 1);
-    ready(svc.tick(T));
+    ready(svc.tick(T, &crate::SchedulerToken::scheduler()));
     let events = server_events(&sent);
     let kinds: Vec<&str> = events.iter().map(|(k, _)| k.as_str()).collect();
     assert!(kinds.contains(&"token_upkeep"), "{events:#?}");
@@ -343,7 +343,7 @@ fn a_tick_reports_itself_and_when_its_turso_token_ends_where_the_watcher_looks()
     let claims = br#"{"a":"rw","exp":1798588800}"#;
     svc.db
         .set_token(Some(format!("h.{}.s", azlin_proto::b64url(claims))));
-    ready(svc.tick(T));
+    ready(svc.tick(T, &crate::SchedulerToken::scheduler()));
     let sent = sent.lock().unwrap();
     let sql = |s: &J| s["sql"].as_str().unwrap_or("").to_string();
     let made = sent
@@ -523,10 +523,24 @@ fn a_fourth_restore_waits_for_the_others_and_one_as_of_the_future_is_refused() {
 
 #[test]
 fn a_drive_takes_at_most_64_devices() {
-    let full = vec![vec![("n", json!(64))]];
+    // 64 members, each with a live family (the device limit reads the members' view)
+    let full: Vec<Row> = (0..64)
+        .map(|i| {
+            vec![
+                ("member", json!(format!("m_{i}"))),
+                ("role", json!("member")),
+                ("added_at", json!(T - 86_400)),
+                ("removed_at", J::Null),
+                ("family", json!(format!("f_{i}"))),
+                ("last_used_at", json!(T - 86_400)),
+                ("revoked_at", J::Null),
+                ("revoked_reason", J::Null),
+            ]
+        })
+        .collect();
     let answers = with(
         rows("owner", false),
-        "count(*) as n from drive_tokens",
+        "from drive_members m left join drive_tokens t",
         full,
     );
     let (svc, seen, _) = scripted_sent(answers);
@@ -631,4 +645,31 @@ fn a_config_printed_for_a_log_shows_no_master_and_no_issuer_key() {
         shown.contains("100GB/2026"),
         "it names what it holds: {shown}"
     );
+}
+
+#[test]
+fn only_the_scheduler_makes_the_token_the_periodic_work_takes() {
+    // The hosts' loops (other crates) and the dev route in lib.rs make it; no route of the
+    // server's own files may, or a request would wait for the whole periodic work again.
+    fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("the source folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != "tests") {
+                    walk(&path, found);
+                }
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if text.contains("SchedulerToken::scheduler()") {
+                found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    );
+    assert_eq!(found, ["lib.rs"], "made outside the scheduler's places");
 }

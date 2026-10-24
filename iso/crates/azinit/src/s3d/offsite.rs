@@ -45,7 +45,7 @@ use std::time::Duration;
 
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::OffsiteToml;
-use azlin_proto::raft::{ObjectMeta, RaftResponse, MAX_OBJECT_SIZE};
+use azlin_proto::raft::{ExemptReason, ObjectMeta, QuotaCheck, RaftResponse, MAX_OBJECT_SIZE};
 use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -2079,9 +2079,12 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), St
         .await
         .map_err(dav_err)?
         .ok_or_else(|| format!("{path} is not in the copy"))?;
-    let written = super::placed::write_body(node, &s.bucket, s.size, body, MAX_OBJECT_SIZE)
-        .await
-        .map_err(|e| e.to_string())?;
+    // the operator's restore brings back what the drive held, whatever its quota is now
+    let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
+    let written =
+        super::placed::write_body(node, &s.bucket, None, s.size, quota, body, MAX_OBJECT_SIZE)
+            .await
+            .map_err(|e| e.to_string())?;
     if written.size != s.size || (written.md5 != s.etag && !s.etag.contains('-')) {
         written.abort(node).await;
         return Err(format!(

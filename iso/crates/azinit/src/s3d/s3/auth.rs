@@ -179,6 +179,26 @@ pub fn delete_paused(lockdown_until: Option<i64>, now: i64) -> bool {
     lockdown_until.is_some_and(|until| until > now)
 }
 
+/// The seconds a lockdown's delete pause still holds at `now`, while it holds.
+pub fn delete_pause_left(lockdown_until: Option<i64>, now: i64) -> Option<u64> {
+    let until = lockdown_until.filter(|until| *until > now)?;
+    u64::try_from(until - now).ok()
+}
+
+/// The code and sentence a write to a read-only bucket is refused with: each reason its own,
+/// so a recovery's freeze never reads as a payment that did not come.
+pub fn read_only_refusal(why: azlin_proto::control::ReadOnlyWhy) -> (AzlinError, &'static str) {
+    use azlin_proto::control::ReadOnlyWhy;
+    let sentence = match why {
+        ReadOnlyWhy::Unpaid => "drive is read-only: its paid period ended",
+        ReadOnlyWhy::LockdownPending => {
+            "drive is read-only: its recovery code was used, the lockdown's notice runs"
+        }
+        ReadOnlyWhy::Operator | ReadOnlyWhy::Unknown => "drive is read-only for now",
+    };
+    (why.code(), sentence)
+}
+
 /// What the members of an operator's credential start with (`azctl` issues them, e.g. for
 /// `drives delete-objects`): a banned drive's deletes of reported objects come from these. A
 /// drive token's family never has such a member (the token server refuses the name).
@@ -208,6 +228,87 @@ pub fn ban_refusal(
         return Some("this drive is banned: it takes no writes");
     }
     None
+}
+
+/// Whether a credential is a drive member's (one of the owner's devices): read-only only while
+/// its drive was when it was minted. An access link's credential, a long-lived key or an
+/// operator's credential is not, and is read-only by design.
+fn drive_member(caller: &Caller) -> bool {
+    let Some(principal) = caller.principal.as_ref() else {
+        return false;
+    };
+    let Some(member) = principal.member.as_deref() else {
+        return false;
+    };
+    principal.prefix.is_none() && !member.starts_with(OPERATOR_PREFIX)
+}
+
+/// What a write with read-only credentials is told on a bucket that takes writes, when it is
+/// more than a refusal: a drive member's credentials were minted while the drive was read-only
+/// (unpaid until its payment arrived), so they are stale and the client refreshes them. An
+/// access link's credential, a long-lived key or an operator's credential is read-only by
+/// design and refused as it is (`None`).
+pub fn stale_credentials_refusal(caller: &Caller) -> Option<AzlinError> {
+    drive_member(caller).then_some(AzlinError::CredentialsStale)
+}
+
+/// Whether an operation only removes data: what an unpaid drive's owner may still do. Deleting
+/// one version is a DeleteObject too.
+pub fn is_delete(op: &str) -> bool {
+    matches!(op, "DeleteObject" | "DeleteObjects" | "AbortMultipartUpload")
+}
+
+/// What a bucket's read-only state and a lockdown's delete pause make of a write, before the
+/// credential's own permission is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteGate {
+    /// Neither stops it.
+    Open,
+    /// Refused with the code of the bucket's read-only reason ([`read_only_refusal`]).
+    ReadOnly(azlin_proto::control::ReadOnlyWhy),
+    /// A lockdown's delete pause, with the seconds it still holds.
+    DeletePaused(u64),
+}
+
+/// How a write `op` meets a bucket that is read-only for `read_only` (`None`: writable) and in a
+/// lockdown's delete pause until `lockdown_until`.
+///
+/// An unpaid drive takes no new data, but its owner still deletes: deleting never needs the
+/// payment that did not come, and it is how an owner gets back under a smaller plan (rule V7).
+/// A lockdown is the exception: someone used the recovery code, and a thief who locked the owner
+/// out must delete nothing, so its deletes wait out the pause and are told how long, and a freeze
+/// that outlasts the pause still refuses them. An operator's freeze holds deletes too: a bucket
+/// move's final pass copies a source that must not change, and a delete it missed would come
+/// back on the new block. A reason this build does not know holds everything.
+pub fn write_gate(
+    op: &str,
+    read_only: Option<azlin_proto::control::ReadOnlyWhy>,
+    lockdown_until: Option<i64>,
+    now: i64,
+) -> WriteGate {
+    use azlin_proto::control::ReadOnlyWhy;
+    if op.starts_with("Delete") {
+        if let Some(left) = delete_pause_left(lockdown_until, now) {
+            return WriteGate::DeletePaused(left);
+        }
+    }
+    match read_only {
+        None => WriteGate::Open,
+        Some(ReadOnlyWhy::Unpaid) if is_delete(op) => WriteGate::Open,
+        Some(why) => WriteGate::ReadOnly(why),
+    }
+}
+
+/// Whether a read-only credential may still run `op`: the owner's delete on an unpaid drive.
+/// A drive member's credential is minted read-only while its drive is unpaid, so without this
+/// the deletes [`write_gate`] lets through would be refused right after it.
+pub fn read_only_owner_deletes(
+    op: &str,
+    read_only: Option<azlin_proto::control::ReadOnlyWhy>,
+    caller: &Caller,
+) -> bool {
+    use azlin_proto::control::ReadOnlyWhy;
+    is_delete(op) && read_only == Some(ReadOnlyWhy::Unpaid) && drive_member(caller)
 }
 
 /// What a request that names a key or prefix outside its credential's prefix is told.
@@ -439,24 +540,32 @@ impl S3Access for Auth {
                 ));
             }
             if is_write(&op) {
-                if row.read_only {
-                    return Err(errors::azlin(
-                        AzlinError::ReadOnlyUnpaid,
-                        "drive is read-only",
-                        &alt,
-                        &rid,
-                    ));
+                // An unpaid drive still takes its owner's deletes; a lockdown keeps them paused
+                // (the client waits out what is left of the pause). See write_gate.
+                let read_only = row.read_only.then_some(row.read_only_reason);
+                match write_gate(&op, read_only, row.lockdown_until, now()) {
+                    WriteGate::Open => {}
+                    WriteGate::ReadOnly(reason) => {
+                        let (code, why) = read_only_refusal(reason);
+                        return Err(errors::azlin(code, why, &alt, &rid));
+                    }
+                    WriteGate::DeletePaused(left) => {
+                        return Err(errors::azlin_after(
+                            AzlinError::DeletePaused,
+                            "deletes are paused for 24 h after a lockdown",
+                            left,
+                            &alt,
+                            &rid,
+                        ));
+                    }
                 }
-                // A lockdown's delete pause: a thief who locked the owner out deletes nothing for
-                // 24 h.
-                if op.starts_with("Delete") && delete_paused(row.lockdown_until, now()) {
-                    return Err(errors::plain(
-                        S3ErrorCode::AccessDenied,
-                        "deletes are paused for 24 h after a lockdown",
-                        &rid,
-                    ));
-                }
-                if !caller.perms.can_write() {
+                if !caller.perms.can_write()
+                    && !read_only_owner_deletes(&op, read_only, &caller)
+                {
+                    if let Some(code) = stale_credentials_refusal(&caller) {
+                        let why = "credentials from while the drive was read-only: refresh them";
+                        return Err(errors::azlin(code, why, &alt, &rid));
+                    }
                     return Err(errors::plain(
                         S3ErrorCode::AccessDenied,
                         "read-only credentials",

@@ -1436,6 +1436,7 @@ mod tests {
             retention_days: 14,
             lockdown_until: Some(f.now + 3600),
             ban_until: Some(f.now + 3600),
+            read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
         };
         let s = signed(rowsig::bucket_msg(&row, 1), 1);
         snap.sigs.insert(rowsig::bucket_key("d-in"), s);

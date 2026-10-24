@@ -46,6 +46,10 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("restore_requests", "sig", "text"),
     // AZLINSEC17 F25: the token server's own rows carry a token master's MAC (rowsig::row_mac)
     ("drive_tokens", "mac", "text"),
+    // a family's current token not presented yet: the token before it may refresh again
+    ("drive_tokens", "current_used", "integer not null default 1"),
+    // why a bucket is read-only (unpaid | lockdown_pending | operator); none: unpaid
+    ("buckets", "read_only_reason", "text"),
     ("drives", "recovery_mac", "text"),
     // AZLINSEC17 F24: period tokens need the issue key of the sealed signup
     ("checkouts", "issue_key_hash", "text"),
@@ -717,6 +721,7 @@ impl Ctl {
             retention_days,
             lockdown_until: None,
             ban_until: None,
+            read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
         };
         let insert = rowsig::bucket_insert(&master, &row);
         self.client.execute(&insert.sql, insert.args).await?;
@@ -739,7 +744,8 @@ impl Ctl {
     ) -> anyhow::Result<()> {
         self.bucket_change(name, |b| {
             if let Some(v) = read_only {
-                b.read_only = v;
+                // the operator's own freeze; lifting it leaves no reason behind
+                b.set_read_only(v.then_some(azlin_proto::control::ReadOnlyWhy::Operator));
             }
             if let Some(v) = canary {
                 b.canary = v;

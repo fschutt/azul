@@ -465,7 +465,8 @@ async fn leader_put(
             meta,
             if_match,
             if_none_match_any: if_none_match,
-            quota_bytes: 0,
+            // the simulated bucket has room for everything the simulation writes
+            quota: azlin_proto::raft::QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(u64::MAX)),
         },
     )
     .await

@@ -464,6 +464,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-contract"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "azlin-compress"
 version = "0.1.0"
 dependencies = [
@@ -492,6 +499,7 @@ dependencies = [
 name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azul-pay-methods",
  "base64 0.22.1",
  "blake3",
@@ -535,8 +543,10 @@ dependencies = [
 name = "azlin-token"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-proto",
  "azlin-tax",
+ "azul-pay",
  "azul-pay-methods",
  "azul-pay-sandbox",
  "base64 0.22.1",
@@ -552,9 +562,16 @@ dependencies = [
  "rsa 0.10.0-rc.18",
  "serde",
  "serde_json",
- "sha1",
+ "sha1 0.11.0",
  "sha2 0.11.0",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azul-pay"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -570,11 +587,11 @@ name = "azul-pay-sandbox"
 version = "0.1.0"
 dependencies = [
  "azul-pay-methods",
- "hmac 0.13.0",
- "rsa 0.10.0-rc.18",
+ "hmac 0.12.1",
+ "rsa 0.9.10",
  "serde_json",
- "sha1",
- "sha2 0.11.0",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -4841,7 +4858,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_urlencoded",
- "sha1",
+ "sha1 0.11.0",
  "sha2 0.11.0",
  "smallvec",
  "std-next",
@@ -4892,7 +4909,7 @@ dependencies = [
  "base64-simd",
  "hmac 0.13.0",
  "jiff",
- "sha1",
+ "sha1 0.11.0",
  "smallvec",
  "thiserror 2.0.21",
 ]
@@ -5140,6 +5157,17 @@ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
  "base16ct 1.0.0",
  "serde",
+]
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
 ]
 
 [[package]]

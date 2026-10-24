@@ -20,8 +20,8 @@ lspci -nnk | grep -i -A3 -e sas -e raid -e ethernet >> t640.txt
 dmesg | grep -i -e tco -e wdt -e edac -e megaraid -e mpt3sas >> t640.txt
 ```
 
-and commit the output here as `t640.txt`. What a fragment for it has to cover, each checked
-against the probe rather than assumed:
+and commit the output here as `t640.txt`. What the fragment has to cover, each checked against
+the probe rather than assumed:
 
 - **CPU vendor:** Intel (`CONFIG_CPU_SUP_INTEL`), with its machine-check and memory-error
   reporting (`X86_MCE_INTEL`, an `EDAC` driver for its memory controller).
