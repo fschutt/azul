@@ -1043,3 +1043,20 @@ async fn a_stray_on_another_positions_home_after_the_full_scan_goes_home_on_the_
     );
     assert!(s.pass(NOW + 60).await.tasks.is_empty(), "settled");
 }
+
+/// A group the survey finds uneven only because a chunk's writer is still sending its shards
+/// (or one landed between two disks' digests) has nothing to move: the pass counts it settled.
+/// Under a steady load some group was always mid-write, the engine never said settled, and
+/// fill-then-add-bays waited 900 s on "16 groups to work on, 0 bytes left".
+#[tokio::test]
+async fn a_group_only_mid_write_does_not_keep_the_engine_from_settling() {
+    let s = Stage0::new();
+    let c = chunk(12);
+    write(&s, &c, &[5]).await;
+    let t = crate::util::now();
+    let r = s.pass(t).await;
+    let h = healed(&r, c.pg);
+    assert_eq!((h.rebuilt, h.in_flight), (0, 1), "left to its writer");
+    assert!(s.engine.health().settled, "nothing to move: settled");
+    assert_eq!(s.engine.health().settled_epoch, Some(s.map.epoch));
+}
