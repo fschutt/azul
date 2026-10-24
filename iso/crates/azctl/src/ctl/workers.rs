@@ -98,6 +98,9 @@ pub struct WorkerConfig {
     pub crons: Vec<String>,
     /// The addresses it answers at (custom domains).
     pub domains: Vec<String>,
+    /// `wrangler.toml` has a section of this environment: without one its settings are the
+    /// top-level ones, which name another environment's script (live's), so nothing is deployed.
+    pub own_section: bool,
 }
 
 /// The settings of `worker` for `env` as its `wrangler.toml` text says (the environment's
@@ -135,6 +138,7 @@ pub fn wrangler_config(text: &str, env: &str) -> anyhow::Result<WorkerConfig> {
         })
         .unwrap_or_default();
     Ok(WorkerConfig {
+        own_section: section.is_some(),
         script: text_of("name"),
         main_module: text_of("main").trim_start_matches("build/").to_string(),
         compatibility_date: text_of("compatibility_date"),
@@ -169,6 +173,19 @@ pub fn is_var_name(name: &str) -> bool {
     !name.is_empty()
         && name.starts_with(|c: char| c.is_ascii_uppercase())
         && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// The settings of `worker` in `env`, for a change: refused for an environment `wrangler.toml`
+/// has no section of, whose script would be another environment's.
+fn config_for_change(cfg: &CtlConfig, env: &str, worker: Worker) -> anyhow::Result<WorkerConfig> {
+    let c = config_of(cfg, env, worker)?;
+    if !c.own_section {
+        return Err(out::err(
+            out::NOT_CONFIGURED,
+            format!("the {} has no settings for the environment {env} (a section of its own in its wrangler settings)", worker.name()),
+        ));
+    }
+    Ok(c)
 }
 
 /// The settings of `worker` in `env`: its `wrangler.toml`, the environment's own settings over
@@ -432,6 +449,9 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> WorkersDoc {
             ..WorkerState::default()
         };
         match config_of(cfg, env, w) {
+            Ok(c) if !c.own_section => {
+                s.problem = Some(format!("no settings for the environment {env}: nothing is deployed for it"));
+            }
             Ok(c) => {
                 s.script = c.script.clone();
                 s.vars = c.vars.clone();
@@ -507,7 +527,7 @@ fn need_account(cfg: &CtlConfig, env: &str) -> anyhow::Result<String> {
 /// (`dry_run`) names them and their sizes, never a value.
 pub async fn push_secrets(cfg: &CtlConfig, env: &str, worker: Worker, dry_run: bool) -> anyhow::Result<Action> {
     let acct = need_account(cfg, env)?;
-    let c = config_of(cfg, env, worker)?;
+    let c = config_for_change(cfg, env, worker)?;
     let stored = stored_file(cfg, env, worker.target().file).unwrap_or_default();
     let mut a = Action::new(
         "golive worker push",
@@ -572,7 +592,7 @@ pub async fn deploy(
     dry_run: bool,
 ) -> anyhow::Result<Action> {
     let acct = need_account(cfg, env)?;
-    let mut c = config_of(cfg, env, worker)?;
+    let mut c = config_for_change(cfg, env, worker)?;
     let dir = bundle.or_else(|| default_bundle(worker)).ok_or_else(|| {
         out::err(
             out::NOT_FOUND,

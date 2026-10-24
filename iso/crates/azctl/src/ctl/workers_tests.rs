@@ -32,9 +32,13 @@ fn an_environments_section_wins_over_the_top_level_as_wrangler_reads_it() {
     assert_eq!(c.crons, vec!["*/5 * * * *".to_string()]);
     // only the custom domains: a route pattern is no address the Worker owns
     assert_eq!(c.domains, vec!["token-trial.example.net".to_string()]);
+    assert!(c.own_section);
+    // an environment without its own section reads the top level, another environment's script:
+    // it is marked, and nothing is deployed for it
     let top = wrangler_config(WRANGLER, "nowhere").unwrap();
     assert_eq!(top.script, "azlin-token");
     assert!(top.domains.is_empty());
+    assert!(!top.own_section);
 }
 
 #[test]
