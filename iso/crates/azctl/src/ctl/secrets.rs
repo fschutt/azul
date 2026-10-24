@@ -2042,7 +2042,7 @@ mod tests {
         let doc = list_doc(&cfg).unwrap();
         assert_eq!(doc.files.len(), 1);
         assert_eq!(doc.files[0].changed_at, None);
-        let why = doc.history_error.expect("the reason the dates are missing");
+        let why = doc.history_error.clone().expect("the reason the dates are missing");
         assert!(why.contains(&stick.display().to_string()), "{why}");
         assert!(list_text(&doc).contains(&why), "the text says it too");
     }
