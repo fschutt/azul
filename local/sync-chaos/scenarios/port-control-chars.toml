@@ -1,0 +1,28 @@
+id = "port-control-chars"
+class = "portability"
+title = "Remote names with control characters, DEL, C1 codes or a backslash are refused on every system and listed"
+rules = ["P4", "S8", "O1"]
+refs = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["no-name-check"]
+devices = [{ name = "b" }]
+steps = [
+  { do = "tamper", op = "put", key = "bell\u0007.txt", text = "c0" },
+  { do = "tamper", op = "put", key = "del\u007f.txt", text = "del" },
+  { do = "tamper", op = "put", key = "nel\u0085.txt", text = "c1" },
+  { do = "tamper", op = "put", key = "esc\u001b[31mred.txt", text = "escape" },
+  { do = "tamper", op = "put", key = "back\\slash.txt", text = "backslash" },
+  { do = "tamper", op = "put", key = "ok.txt", text = "ok" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "files_count", device = "b", count = 1 },
+  { check = "file", device = "b", path = "ok.txt", text = "ok" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "bell<U+0007>.txt" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "del<U+007F>.txt" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "nel<U+0085>.txt" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "back\\slash.txt" },
+]

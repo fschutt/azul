@@ -1,0 +1,22 @@
+id = "port-sparse-zero-byte"
+class = "portability"
+title = "A 0-byte file stays a real 0-byte file (never 'not downloaded yet'); a sparse file arrives byte for byte"
+rules = ["P7"]
+refs = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "empty.txt", text = "" },
+  { do = "sparse", device = "a", path = "disk.img", size = 16777216, data_at = 8388608, text = "middle" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "file", device = "b", path = "empty.txt", size = 0 },
+  { check = "file", device = "b", path = "disk.img", same_as = "{root:a}/disk.img" },
+  { check = "remote_file", key = "empty.txt", text = "" },
+  { check = "last_pass_quiet", device = "b" },
+]

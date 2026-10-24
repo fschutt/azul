@@ -1,0 +1,34 @@
+id = "port-locked-file"
+class = "portability"
+title = "A file another app holds locked cannot be replaced: it is listed and retried, the other files of the pass still arrive"
+rules = ["P9", "E6", "O1"]
+refs = []
+platforms = ["macos"]
+mode = "host"
+status = "runnable"
+catches = ["silent-skip"]
+# macOS's immutable flag stands for a lock (rename over it fails with EPERM, as a file held open
+# without FILE_SHARE_DELETE does on Windows). The Windows lock itself is in the Windows guest's
+# scenario (port-windows-ntfs).
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "open-in-excel.xlsx", text = "v1" },
+  { do = "write", device = "a", path = "other.txt", text = "v1" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "chflags", device = "b", path = "open-in-excel.xlsx", flags = "uchg" },
+  { do = "write", device = "a", path = "open-in-excel.xlsx", text = "v2" },
+  { do = "write", device = "a", path = "other.txt", text = "v2" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "check", check = "file", device = "b", path = "other.txt", text = "v2" },
+  { do = "check", check = "file", device = "b", path = "open-in-excel.xlsx", text = "v1" },
+  { do = "chflags", device = "b", path = "open-in-excel.xlsx", flags = "nouchg" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "b", code = "locked", key = "open-in-excel.xlsx" },
+  { check = "file", device = "b", path = "open-in-excel.xlsx", text = "v2" },
+  { check = "no_temp_files", device = "b" },
+  { check = "converged" },
+]

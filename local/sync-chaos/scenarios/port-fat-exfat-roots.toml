@@ -1,0 +1,41 @@
+id = "port-fat-exfat-roots"
+class = "portability"
+title = "Roots on FAT32 and exFAT (a USB stick, an SD card): coarse times and unstable inode numbers cause no churn; names the disk refuses are listed, never renamed"
+rules = ["P14", "P4", "P5"]
+refs = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["silent-skip"]
+devices = [{ name = "a", fs = "fat32:40m" }, { name = "b", fs = "exfat:16m" }]
+steps = [
+  { do = "write", device = "a", path = "dcim/IMG_0001.JPG", text = "photo 1" },
+  { do = "write", device = "a", path = "notes.txt", text = "notes" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "tamper", op = "put", key = "note:1.txt", text = "colon" },
+  { do = "tamper", op = "put", key = "why?.txt", text = "question" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+  { do = "write", device = "b", path = "notes.txt", text = "notes, edited on the card" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "file", device = "a", path = "notes.txt", text = "notes, edited on the card" },
+  { check = "file", device = "b", path = "dcim/IMG_0001.JPG", text = "photo 1" },
+  # Linux's vfat and exfat refuse these names (or strip a trailing dot without a word): they
+  # stay on the drive and are listed. macOS's drivers store them through private-use
+  # characters, so there they are valid here and only flagged for Windows.
+  { check = "problem", device = "b", code = "invalid-here", key = "note:1.txt", platforms = ["linux"] },
+  { check = "problem", device = "a", code = "invalid-here", key = "why?.txt", platforms = ["linux"] },
+  { check = "files_count", device = "a", count = 2, platforms = ["linux"] },
+  { check = "problem", device = "a", code = "portability", key = "why?.txt", platforms = ["macos"] },
+  { check = "file", device = "b", path = "note:1.txt", text = "colon", platforms = ["macos"] },
+  { check = "last_pass_quiet", device = "a" },
+  { check = "last_pass_quiet", device = "b" },
+  { check = "remote_count", count = 4 },
+]

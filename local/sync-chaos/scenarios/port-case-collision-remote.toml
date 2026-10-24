@@ -1,0 +1,30 @@
+id = "port-case-collision-remote"
+class = "portability"
+title = "Report.txt and report.txt from a case-sensitive disk reach a disk that ignores case: one comes down, the other is listed, nothing is overwritten"
+rules = ["P1", "P5", "O1"]
+refs = []
+platforms = ["macos", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["fold-blind"]
+# a's root is a case-sensitive APFS volume (a Linux machine on the host), b's the host's own
+# disk, which ignores case.
+devices = [{ name = "a", fs = "apfs-cs:16m" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "Report.txt", text = "upper" },
+  { do = "write", device = "a", path = "report.txt", text = "lower" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "file", device = "b", path = "Report.txt", text = "upper" },
+  { check = "files_count", device = "b", glob = "[Rr]eport.txt", count = 1 },
+  { check = "problem", device = "b", code = "name-collision", key = "report.txt" },
+  { check = "remote_file", key = "Report.txt", text = "upper" },
+  { check = "remote_file", key = "report.txt", text = "lower" },
+  { check = "file", device = "a", path = "report.txt", text = "lower" },
+  { check = "trash_empty", device = "b" },
+  { check = "last_pass_quiet", device = "a" },
+]

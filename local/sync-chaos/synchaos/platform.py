@@ -17,6 +17,8 @@ MAC_FS = {
 MIN_SIZE = {"fat32": "40m"}
 LINUX_MKFS = {
     "ext4": ["mkfs.ext4", "-q", "-F"],
+    # ext4 with case folding (Linux 5.2+): a folder marked +F ignores case like NTFS and APFS.
+    "ext4cf": ["mkfs.ext4", "-q", "-F", "-O", "casefold", "-E", "encoding=utf8"],
     "xfs": ["mkfs.xfs", "-q", "-f"],
     "btrfs": ["mkfs.btrfs", "-q", "-f"],
     "fat32": ["mkfs.vfat", "-F", "32"],
@@ -104,6 +106,9 @@ class Volume:
             subprocess.run(_sudo(["mount", "-o", opts, self.image, self.mount]), check=True)
             if self.kind not in ("fat32", "exfat", "ntfs"):
                 subprocess.run(_sudo(["chown", f"{os.getuid()}:{os.getgid()}", self.mount]), check=True)
+            if self.kind == "ext4cf" and not os.path.isdir(os.path.join(self.mount, "root")):
+                os.mkdir(os.path.join(self.mount, "root"))
+                subprocess.run(["chattr", "+F", os.path.join(self.mount, "root")], check=True)
         self.attached = True
 
     def detach(self, force=True):

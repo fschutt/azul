@@ -447,7 +447,8 @@ def st_editor_save(w, s):
     tmp = os.path.join(folder, f".{name}.new-4913")
     _write(tmp, s["text"].encode())
     os.rename(tmp, p)
-    os.unlink(swap)
+    if not s.get("keep_swap"):
+        os.unlink(swap)
     w.texts.add(s["text"])
 
 
@@ -968,7 +969,7 @@ class Outcome:
 def skip_reason(sc, client, mode, system):
     if sc.status == "pending":
         return "pending", sc.pending
-    if sc.mode != mode:
+    if sc.mode != mode and not (mode == "vm" and sc.mode == "host"):
         return "skip", f"a {sc.mode} scenario ({sc.linux_round})" if sc.linux_round else f"a {sc.mode} scenario"
     if system not in sc.platforms:
         return "skip", f"meaningful on {', '.join(sc.platforms)}, not {system}"

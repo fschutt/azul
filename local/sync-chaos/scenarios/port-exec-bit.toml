@@ -1,0 +1,26 @@
+id = "port-exec-bit"
+class = "portability"
+title = "The executable bit travels both ways as part of the file; nothing else of the mode does"
+rules = ["P6"]
+refs = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "bin/deploy.sh", text = "#!/bin/sh\necho hi\n", exec = true },
+  { do = "write", device = "a", path = "notes.txt", text = "plain" },
+  { do = "chmod", device = "a", path = "notes.txt", mode = "666" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "check", check = "file", device = "b", path = "bin/deploy.sh", exec = true },
+  { do = "check", check = "remote_file", key = "bin/deploy.sh", exec = true },
+  { do = "chmod", device = "a", path = "bin/deploy.sh", mode = "644" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "file", device = "b", path = "bin/deploy.sh", exec = false },
+  { check = "remote_file", key = "bin/deploy.sh", exec = false },
+  { check = "file", device = "b", path = "notes.txt", mode_max = "755" },
+]
