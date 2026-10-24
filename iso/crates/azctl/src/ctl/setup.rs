@@ -584,6 +584,43 @@ pub fn secret_set(cfg: &CtlConfig, env: &str, key: &str, value: &str) -> anyhow:
     Ok(a)
 }
 
+/// Stores several secrets of `env` in one run, one after the other (one file's keys never race
+/// two runs): `values` is a JSON object of `file.key` to value, as a window hands it over in
+/// [`SECRET_VAR`]. The answer names the keys, never a value.
+///
+/// # Errors
+/// No object, a key that is none or a value that is empty (before anything is stored), no
+/// secrets store.
+pub fn secrets_set(cfg: &CtlConfig, env: &str, values: &str) -> anyhow::Result<Action> {
+    let map: serde_json::Map<String, serde_json::Value> = serde_json::from_str(values)
+        .map_err(|_| out::err(out::USAGE, "the secrets come as an object of names and values"))?;
+    let mut pairs = Vec::new();
+    for (key, v) in &map {
+        let value = v.as_str().unwrap_or_default().trim();
+        if !secret_key_ok(key) {
+            return Err(out::err(out::USAGE, format!("{key:?} is no secret's name (file.key)")));
+        }
+        if value.is_empty() {
+            return Err(out::err(out::USAGE, format!("the value of {key} is empty")));
+        }
+        pairs.push((key.clone(), value.to_string()));
+    }
+    if pairs.is_empty() {
+        return Err(out::err(out::USAGE, "no secret to store"));
+    }
+    for (key, value) in &pairs {
+        super::secrets::set(cfg, &format!("{env}/{key}"), value)?;
+    }
+    let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
+    let mut a = Action::new(
+        "setup secrets-set",
+        false,
+        format!("{} of {env} are stored, encrypted", keys.join(", ")),
+    );
+    a.finish(json!({ "env": env, "keys": keys }));
+    Ok(a)
+}
+
 // ---- the cluster-map key -------------------------------------------------------------------------
 
 /// Makes `env`'s first cluster-map key (generation 0) in this computer's key store and its root
@@ -991,6 +1028,150 @@ pub async fn ci_build(cfg: &CtlConfig, tag: &str, profile: Option<&str>, dry_run
         return Err(out::err(out::REFUSED, format!("GitHub did not start the build: {why}")));
     }
     a.finish(json!({ "tag": tag, "repo": repo, "workflow": workflow }));
+    Ok(a)
+}
+
+// ---- the release keys and the approvers ---------------------------------------------------------
+
+/// The release keys and the approvers as the Setup page shows them. Read from files, the
+/// compiled-in keys and the control database: nothing is unlocked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReleaseKeysDoc {
+    /// The sealed development key's id (phase A), when one was made on this computer.
+    pub dev_key: Option<String>,
+    /// This azctl can make and use the development key (a development build).
+    pub dev_build: bool,
+    /// The production keys this version trusts (their ids): the current one and the next.
+    pub current: Option<String>,
+    pub next: Option<String>,
+    /// The production key's signer (the key store behind Touch ID) is part of this version.
+    pub keychain: bool,
+    /// The newest approver list in the control database, when there is one.
+    pub approvers: Option<ApproverList>,
+    /// Why the approver lists could not be read.
+    pub problem: Option<String>,
+}
+
+/// An approver list: the paired phones that approve releases.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApproverList {
+    pub seq: u64,
+    pub approvers: Vec<ApproverRow>,
+    /// The servers accept it: it chains back to a first list both release keys signed, each
+    /// change signed by two groups.
+    pub valid: bool,
+    /// Why they do not, when they do not.
+    pub problem: Option<String>,
+}
+
+/// One approver of a list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApproverRow {
+    pub device_id: String,
+    pub name: String,
+    /// When it was added (unix seconds).
+    pub added: i64,
+}
+
+/// The newest list of `rows` and whether the servers accept it (`trusted`: the release keys).
+#[must_use]
+pub fn approver_list(rows: &[azlin_proto::approval::ListRow], trusted: &[String]) -> Option<ApproverList> {
+    let newest = rows.iter().max_by_key(|r| r.seq)?;
+    let parsed = azlin_proto::approval::ApproverSet::parse(&newest.doc);
+    let walked = azlin_proto::approval::walk_chain(None, rows, trusted, 0);
+    let (valid, problem) = match &walked {
+        Ok(set) if set.seq == newest.seq => (true, None),
+        Ok(set) => (false, Some(format!("the servers stop at list {}", set.seq))),
+        Err(e) => (false, Some(e.clone())),
+    };
+    Some(ApproverList {
+        seq: newest.seq,
+        approvers: parsed
+            .map(|set| {
+                set.approvers
+                    .iter()
+                    .map(|a| ApproverRow { device_id: a.device_id.clone(), name: a.name.clone(), added: a.added })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        valid,
+        problem,
+    })
+}
+
+/// The release keys of this computer and this version, and the approvers `env`'s database holds.
+pub async fn release_keys(cfg: &CtlConfig, env: &str) -> ReleaseKeysDoc {
+    let state = super::dev::state_dir();
+    let compiled: Vec<String> = super::release::RELEASE_PUBKEYS
+        .map(|s| s.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect())
+        .unwrap_or_default();
+    let mut d = ReleaseKeysDoc {
+        dev_key: super::relkey::dev_public_key(&state)
+            .filter(|_| state.join(super::relkey::DEV_SEALED).exists())
+            .map(|p| azlin_proto::release::key_id(&p)),
+        dev_build: cfg!(feature = "dev"),
+        current: compiled.first().map(|k| azlin_proto::release::key_id(k)),
+        next: compiled.get(1).map(|k| azlin_proto::release::key_id(k)),
+        keychain: super::relkey::KEYCHAIN_SIGNER,
+        ..ReleaseKeysDoc::default()
+    };
+    match super::ctl_for(cfg, env) {
+        Ok(ctl) => match super::image::approver_lists(&ctl).await {
+            Ok(rows) => d.approvers = approver_list(&rows, &super::release::trusted_pubkeys()),
+            Err(e) => d.problem = Some(e.to_string()),
+        },
+        Err(e) => d.problem = Some(e.to_string()),
+    }
+    d
+}
+
+/// The development key's passphrase and share B's, as a window hands them over in
+/// [`SECRET_VAR`]: `{"key": .., "share": ..}`, both set and different.
+///
+/// # Errors
+/// Not that object, a passphrase missing, both the same.
+pub fn dev_passes(values: &str) -> anyhow::Result<(zeroize::Zeroizing<String>, zeroize::Zeroizing<String>)> {
+    let v: serde_json::Value = serde_json::from_str(values)
+        .map_err(|_| out::err(out::USAGE, "the passphrases come as an object of key and share"))?;
+    let get = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let (key, share) = (zeroize::Zeroizing::new(get("key")), zeroize::Zeroizing::new(get("share")));
+    if key.is_empty() || share.is_empty() {
+        return Err(out::err(out::USAGE, "the key's passphrase and share B's are both needed"));
+    }
+    if *key == *share {
+        return Err(out::err(out::USAGE, "share B needs a passphrase of its own, not the key's"));
+    }
+    Ok((key, share))
+}
+
+/// Makes the development release key with its shares (`release key new --dev`): share B sealed
+/// into `share_b`, share C's text into `share_c` for printing; the passphrases from `values`
+/// ([`dev_passes`]; the plan needs none). The plan (`dry_run`) changes nothing.
+///
+/// # Errors
+/// A release build, the passphrases, the files.
+pub fn release_key_new(share_b: &str, share_c: &str, values: Option<&str>, dry_run: bool) -> anyhow::Result<Action> {
+    let passphrases = match (dry_run, values) {
+        (true, _) => None,
+        (false, Some(v)) => Some(dev_passes(v)?),
+        (false, None) => return Err(out::err(out::USAGE, "the passphrases are missing")),
+    };
+    let mut a = super::relkey::key_new(
+        &super::dev::state_dir(),
+        super::relkey::NewOpts {
+            dev: true,
+            share_b: std::path::PathBuf::from(share_b.trim()),
+            share_c: Some(std::path::PathBuf::from(share_c.trim())),
+            offline_export: None,
+            pass: super::relkey::Passphrase::Stdin,
+            passphrases,
+            dry_run,
+        },
+    )?;
+    a.action = "setup release-key-new".to_string();
     Ok(a)
 }
 

@@ -23,8 +23,9 @@ pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
 pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
 pub use super::secrets::{RecoveryKey, SecretsInit};
 pub use super::setup::{
-    CiState, ControlState, EncryptionCheck, EncryptionDoc, EncryptionRow, KeysState, Seal, SecretsState, SetupDoc,
-    CI_TOKEN, DEFAULT_WORKFLOW, KNOWN_SECRETS, SECRET_VAR,
+    control_url_ok, github_repo_of, repo_name_ok, secret_key_ok, ApproverList, ApproverRow, CiState, ControlState,
+    EncryptionCheck, EncryptionDoc, EncryptionRow, KeysState, ReleaseKeysDoc, Seal, SecretsState, SetupDoc, CI_TOKEN,
+    DEFAULT_WORKFLOW, KNOWN_SECRETS, SECRET_VAR,
 };
 pub use super::alerts::RuleRow;
 pub use super::profiles::ProfileView;
@@ -324,6 +325,41 @@ pub fn setup_secret_set(io: Io, env: Option<&str>, key: &str) -> Result<Action, 
         secrets_env(&env);
         let value = crate::ctx::var(SECRET_VAR).unwrap_or_default();
         super::setup::secret_set(&cfg, &env, &key, &value)
+    })
+}
+
+/// Stores several secrets of the environment in one run; they come in the run's [`SECRET_VAR`]
+/// as a JSON object of `file.key` to value.
+pub fn setup_secrets_set(io: Io, env: Option<&str>) -> Result<Action, Failure> {
+    call(io, env, move |cfg, env| async move {
+        secrets_env(&env);
+        let values = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+        super::setup::secrets_set(&cfg, &env, &values)
+    })
+}
+
+/// The release keys of this computer and this version, and the environment's approvers.
+/// Unlocks nothing.
+pub fn release_keys(io: Io, env: Option<&str>) -> Result<ReleaseKeysDoc, Failure> {
+    call(io, env, |cfg, env| async move { Ok(super::setup::release_keys(&cfg, &env).await) })
+}
+
+/// Makes the development release key with its shares: share B sealed into the file `share_b`,
+/// share C's text into `share_c`; the two passphrases come in the run's [`SECRET_VAR`] as
+/// `{"key": .., "share": ..}`. Its plan (`dry_run`) changes nothing.
+pub fn release_key_new(io: Io, share_b: &str, share_c: &str, dry_run: bool) -> Result<Action, Failure> {
+    let (share_b, share_c) = (share_b.to_string(), share_c.to_string());
+    call(io, None, move |_cfg, _env| async move {
+        let values = crate::ctx::var(SECRET_VAR).ok();
+        super::setup::release_key_new(&share_b, &share_c, values.as_deref(), dry_run)
+    })
+}
+
+/// Ends the silence `id` now: what it held back pages on the watcher's next run.
+pub fn silence_expire(io: Io, env: Option<&str>, id: i64) -> Result<Action, Failure> {
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::alerts::silence_expire(&ctl, id).await
     })
 }
 

@@ -5503,6 +5503,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                                     share_c,
                                     offline_export,
                                     pass: passphrase_of(passphrase_stdin),
+                                    passphrases: None,
                                     dry_run,
                                 },
                             )?;
