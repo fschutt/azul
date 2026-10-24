@@ -1,6 +1,17 @@
 # azctl command reference
 
-Generated from `azctl --help`, one section per subcommand (last from the build of 2026-10-17; the profile, image and release key sections and the `--profile` options were written by hand on 2026-10-22 before a build: regenerate them from `--help`). The sections of the payment code merged the same day (`test purchase`, `payments unsettled` / `settle`, `prices rates`, the `--currencies` flags) were written from the code before it was ever built: regenerate them from `--help` once it compiles. So were `backup export --dir`, `backup schedule` and `server add --offsite` (2026-10-19, the generic off-site copy). Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
+Generated from a built azctl's `--help` by `scripts/gen_commands_md.py`, one section per subcommand; the text
+after a section's help block is written by hand and kept by the generator. From `iso/`:
+`python3 scripts/gen_commands_md.py target/debug/azctl` regenerates this file, and with `--check` it exits 1 and
+names the commands whose help changed when the file is stale.
+
+Not regenerated since the build of 2026-10-17: the sections and flags added since (the profile, image and
+release key commands and `--profile`; `test purchase`, `payments unsettled` / `settle`, `prices rates`,
+`--currencies`; `backup export --dir`, `backup schedule`, `server add --offsite`) were written by hand from the
+code, and some commands are missing (`dev add-server`, `dev restart`, `test money`, `test contract`,
+`payments refund`, `payments import-settlement`). The next regeneration fixes them; then delete this paragraph.
+
+Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
 
 The node binary has two roles: `azinit` (PID 1 of the image) and `azinit s3d --node-toml <path> [--data-dir <dir>]... [--max-volume-bytes N] [--fast-raft]`; `azctl dev up` starts it for you.
 
