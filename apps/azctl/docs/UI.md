@@ -98,8 +98,20 @@ button lists what a disk holds; a row's menu locates that chunk.
 
 ![Servers & disks / Map](screenshots/16g-servers.png)
 
-Map: the cluster map as a tree (datacenter, server, disks by state), the rule, what the layout
-survives, the draft's pending changes with Apply, and Drain / Remove on a server's row.
+Map: the cluster-map editor. Protection stays at the top: the chunk's shape (4 + 2, fixed for
+now), what the layout survives (a disk, a server, a datacenter) before and after the changes and
+why, and a glossary of its words. The picture draws each datacenter with its servers and their
+disks as tiles (state colour, bay, size, share, test progress, fill; new things dashed, things
+leaving struck through); hovering shows the facts, a click the actions (a disk's state and share;
+a server's Empty, Remove once empty, This server is dead; Add a server per datacenter; Add
+datacenter). The placement rules each say what this map would survive under them; Custom takes
+its own limits. The unpublished changes read as sentences with who made each step, with Undo,
+Discard all changes and Preview; the preview says what moves, how long it takes, the protection
+now, during the move and after, and asks for the cluster's name before a change that lowers
+protection is applied. After Apply the moves show until the servers settled; the space (raw,
+usable, stored) shows now and after.
+
+![Servers & disks / Map, the preview](screenshots/16g3-servers-preview.png)
 
 ![Servers & disks / Disks](screenshots/16g1-servers-disks.png)
 
