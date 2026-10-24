@@ -78,14 +78,14 @@ fn two_runs_on_two_threads_never_mix_their_output() {
 #[test]
 fn a_variable_a_run_sets_stays_out_of_the_process_and_the_next_run() {
     let name = "AZCTL_CTX_TEST_SET_BY_A_RUN";
-    let (io, _out, _err) = io();
-    let (_run, entered) = begin(io);
+    let (first, _out, _err) = io();
+    let (_run, entered) = begin(first);
     set_var(name, "inside");
     assert_eq!(var(name).as_deref(), Ok("inside"));
     drop(entered);
     assert!(std::env::var(name).is_err(), "the process saw the run's variable");
-    let (io, _out, _err) = io();
-    let (_run, entered) = begin(io);
+    let (next, _out, _err) = io();
+    let (_run, entered) = begin(next);
     assert!(var(name).is_err(), "the next run saw the last one's variable");
     drop(entered);
 }
