@@ -22,16 +22,41 @@ fn the_events_table_takes_the_page_under_the_filters() {
     assert_eq!(logs_table_height(300.0, 0, false, false), 220.0, "never under a few rows");
 }
 
+/// A published layout survives a lost disk, server or datacenter when its rule puts no more of
+/// a chunk's pieces there than a chunk may lose, and there is more than one of them.
 #[test]
-fn the_stage_ladder_names_the_stage_from_the_map_s_datacenters_and_servers() {
-    assert_eq!(stage_of(1, 1).0, "azctl-capacity-stage-0", "one server: stage 0");
-    assert_eq!(stage_of(1, 2).0, "azctl-capacity-stage-0-to-1", "two servers are skipped on purpose");
-    assert_eq!(stage_of(1, 3).0, "azctl-capacity-stage-1");
-    assert_eq!(stage_of(2, 3).0, "azctl-capacity-stage-1-to-1p");
-    assert_eq!(stage_of(3, 3).0, "azctl-capacity-stage-1p");
-    assert_eq!(stage_of(3, 6).0, "azctl-capacity-stage-2");
-    assert_eq!(stage_of(3, 9).0, "azctl-capacity-stage-3");
-    assert_eq!(stage_of(4, 12).0, "azctl-capacity-stage-4");
-    assert_eq!(stage_of(0, 0).0, "azctl-capacity-stage-none", "no map places nothing yet");
-    assert_eq!(stage_of(1, 1).1, "azctl-capacity-next-0", "stage 0 grows by disks, then servers");
+fn what_a_layout_survives_follows_its_rule_and_its_servers() {
+    // one server, every piece on its disks
+    assert_eq!(survives(6, 6, 1, 1), (true, false, false));
+    // three servers of one datacenter, two pieces each
+    assert_eq!(survives(2, 6, 3, 1), (true, true, false));
+    // three datacenters, two pieces each
+    assert_eq!(survives(2, 2, 3, 3), (true, true, true));
+    // the rule allows it, but there is only one datacenter to lose
+    assert_eq!(survives(1, 2, 6, 1), (true, true, false));
+}
+
+/// What would make a layout survive more, in words: the servers or datacenters it needs.
+#[test]
+fn the_next_step_names_what_more_the_layout_needs() {
+    crate::l10n::in_english();
+    assert_eq!(
+        growth_next(6, 6, 1, 1),
+        "To survive a lost server, a chunk's 6 pieces must lie on at least 3 servers (at most 2 on one): add servers, then change the placement rule."
+    );
+    assert_eq!(
+        growth_next(2, 6, 3, 1),
+        "To survive a lost datacenter, a chunk's 6 pieces must lie in at least 3 datacenters (at most 2 in one): add datacenters, then change the placement rule."
+    );
+    assert_eq!(growth_next(2, 2, 3, 3), "It survives a lost server and a lost datacenter: grow by adding disks and servers; the rule stays.");
+}
+
+/// The Overview's fill bar marks the same thresholds as the Capacity page: azctl's.
+#[test]
+fn the_overview_marks_a_blocks_fill_where_the_capacity_page_does() {
+    let th = azctl::api::thresholds();
+    assert_eq!(fill_marks(), [th.warn, th.order, th.stop_placing]);
+    assert_eq!(fill_tone(th.stop_placing), ui::Tone::Bad);
+    assert_eq!(fill_tone(th.order), ui::Tone::Warn);
+    assert_eq!(fill_tone(0.0), ui::Tone::Ok);
 }

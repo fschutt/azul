@@ -157,9 +157,9 @@ fn the_buttons_run_compaction_planned_and_the_triggers_at_once() {
         scrub_args(7),
         vec!["scrub", "start", "--disk", "7", "--deep"]
     );
-    assert_eq!(repair_args("now"), vec!["repair", "now"]);
-    assert_eq!(repair_args("pause"), vec!["repair", "pause", "--for", "4h"]);
-    assert_eq!(repair_args("resume"), vec!["repair", "resume"]);
+    assert_eq!(repair_args("now", "4h"), vec!["repair", "now"]);
+    assert_eq!(repair_args("pause", "12h"), vec!["repair", "pause", "--for", "12h"]);
+    assert_eq!(repair_args("resume", "4h"), vec!["repair", "resume"]);
 }
 
 fn line(condition: &str, findings: u64, rebuilding: u32) -> DiskLine {

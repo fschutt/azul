@@ -46,16 +46,16 @@ fn the_alerts_list_reads_into_its_page() {
 #[test]
 fn the_buttons_mute_unmute_and_test_for_the_alerts_node_or_block() {
     assert_eq!(
-        mute_args("node-down", Some(3), Some(1)),
+        mute_args("node-down", Some(3), Some(1), "2h"),
         vec!["alerts", "mute", "node-down", "--for", "2h", "--node", "3"]
     );
     assert_eq!(
-        mute_args("block-down", None, Some(1)),
-        vec!["alerts", "mute", "block-down", "--for", "2h", "--block", "1"]
+        mute_args("block-down", None, Some(1), "8h"),
+        vec!["alerts", "mute", "block-down", "--for", "8h", "--block", "1"]
     );
     assert_eq!(
-        mute_args("token-server-errors", None, None),
-        vec!["alerts", "mute", "token-server-errors", "--for", "2h"]
+        mute_args("token-server-errors", None, None, "1d"),
+        vec!["alerts", "mute", "token-server-errors", "--for", "1d"]
     );
     assert_eq!(
         unmute_args("node-down", Some(3), None),

@@ -725,4 +725,23 @@ mod tests {
         assert!(f.toggle(Toggle::AuthorityAll, true));
         assert!(!f.gag_order, "flipping a list toggle changes no form value");
     }
+
+    /// A new operator's forms hold no provider, location, uplink, boot method or tax of the
+    /// owner's own setup: what is empty takes azctl's default, and a drop-down shows it.
+    #[test]
+    fn no_field_starts_out_with_one_operators_provider_details() {
+        let f = Forms::default();
+        for field in [
+            Field::OrderLocations,
+            Field::ProvLocation,
+            Field::SrvProvider,
+            Field::SrvLinkGbit,
+            Field::SrvBoot,
+            Field::CostCurrency,
+            Field::CostVat,
+        ] {
+            assert_eq!(f.get(field), "", "{field:?} starts out empty");
+        }
+    }
+
 }

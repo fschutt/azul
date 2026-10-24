@@ -144,3 +144,26 @@ fn the_node_firewall_is_always_on_so_a_node_saying_otherwise_is_a_fault() {
     crate::l10n::in_english();
     assert_eq!(admin_from_words(&silent), "anyone", "an empty admin_from opens the admin port to anyone");
 }
+
+/// A provider's cards show, and its servers are asked for, only where the environment names
+/// a provider project in azctl's configuration.
+#[test]
+fn the_providers_cards_show_only_where_a_provider_is_set_up() {
+    let mut c = crate::model::ConfigDoc::default();
+    assert!(!providers_set_up(Some(&c), "trial"), "nothing set up");
+    assert!(!providers_set_up(None, "trial"), "no configuration read yet");
+    c.envs.insert(
+        "trial".to_string(),
+        crate::model::EnvConfig {
+            hetzner_project: Some("azlin-trial".to_string()),
+            ..crate::model::EnvConfig::default()
+        },
+    );
+    assert!(providers_set_up(Some(&c), "trial"));
+    assert!(!providers_set_up(Some(&c), "live"), "per environment");
+    let mut f = Filters::default();
+    let keys = |f: &Filters| Page::Capacity.fetches(f).into_iter().map(|x| x.key).collect::<Vec<_>>();
+    assert!(!keys(&f).contains(&"hetzner".to_string()));
+    f.providers = true;
+    assert!(keys(&f).contains(&"hetzner".to_string()));
+}

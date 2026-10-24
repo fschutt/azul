@@ -400,3 +400,22 @@ fn the_cluster_plan_lists_its_servers_and_disks_and_grows_by_a_server() {
     assert_eq!(more.servers[0].disks, 3);
     assert!(more.apply(&MapChange::AddDisk { server: 99 }).is_err());
 }
+
+/// AzDrive, which Open AzDrive starts, is a program of the settings: an installed app, then a
+/// build in the azul checkout beside this one, then PATH.
+#[test]
+fn azdrive_is_found_as_an_installed_app_or_in_the_azul_checkout() {
+    let app = "/Applications/AzDrive.app/Contents/MacOS/AzDrive";
+    let built = "/src/azul/target/release/AzDrive";
+    let found = discover(Tool::AzDrive, &places(), &Fake::with_files(&[app, built]));
+    let paths: Vec<String> = found
+        .iter()
+        .filter(|c| c.found)
+        .map(|c| c.path.display().to_string())
+        .collect();
+    assert_eq!(paths, vec![app.to_string(), built.to_string()]);
+    let r = resolve(Tool::AzDrive, &LocalConfig::default(), &places(), &Fake::with_files(&[built]))
+        .expect("the checkout's build");
+    assert_eq!(r.path, PathBuf::from(built));
+    assert_eq!(Tool::AzDrive.key(), "azdrive");
+}
