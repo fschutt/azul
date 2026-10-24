@@ -86,7 +86,11 @@ mod lb;
 #[cfg(any(test, feature = "dev"))]
 #[cfg_attr(not(feature = "dev"), allow(dead_code))]
 mod localdb;
-// the watcher's helpers of the local stack (`azctl hook-mock`, `azctl cron-tick`)
+// the off-site WebDAV stand-in, and the mock host that runs the stack's test stand-ins on its
+// threads (`azctl mock-host`)
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+mod davmock;
 #[cfg(any(test, feature = "dev"))]
 #[cfg_attr(not(feature = "dev"), allow(dead_code))]
 mod mocks;
@@ -105,15 +109,14 @@ pub use ctl::api;
 
 /// The roles that are servers of their own: they install a process-wide logger and run until
 /// their process ends, so they run only in a process of their own ([`Io::owns_process`]).
-const SERVER_ROLES: [&str; 9] = [
+const SERVER_ROLES: [&str; 8] = [
     "token",
     "lb",
     "proxy",
     "acme-mock",
     "pay-sandbox",
     "local-db",
-    "hook-mock",
-    "cron-tick",
+    "mock-host",
     "s3d",
 ];
 
@@ -157,11 +160,10 @@ fn dispatch(args: Vec<String>) -> i32 {
         // the local stack's databases without sqld (`azctl dev up` starts it)
         #[cfg(feature = "dev")]
         Some("local-db") => ctx::block_on(localdb::main(tail(&args))),
-        // the watcher's test webhook and its scheduled run (the local stack starts them)
+        // the stack's test stand-ins on threads of one process: the off-site WebDAV stand-in,
+        // the watcher's test webhook and its tick (`dev up` and the stack start it)
         #[cfg(feature = "dev")]
-        Some("hook-mock") => ctx::block_on(mocks::hook_main(tail(&args))),
-        #[cfg(feature = "dev")]
-        Some("cron-tick") => ctx::block_on(mocks::tick_main(tail(&args))),
+        Some("mock-host") => ctx::block_on(mocks::host_main(tail(&args))),
         // a process-mode node of the local environment: azinit's S3 server, linked here, so no
         // second binary is needed (`dev up --processes` starts it as `azctl s3d`)
         #[cfg(feature = "dev")]
@@ -179,7 +181,7 @@ fn dispatch(args: Vec<String>) -> i32 {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "dev") {
-                    "|lb|proxy|acme-mock|pay-sandbox|local-db|hook-mock|cron-tick|s3d"
+                    "|lb|proxy|acme-mock|pay-sandbox|local-db|mock-host|s3d"
                 } else {
                     ""
                 }

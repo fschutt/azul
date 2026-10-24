@@ -208,7 +208,7 @@ fn each_part_names_the_processes_it_runs() {
     use Component::*;
     assert_eq!(ControlDb.processes(false), ["sqld"]);
     assert_eq!(AppsDb.processes(false), ["apps-db"]);
-    assert_eq!(Watcher.processes(false), ["worker-watcher", "hook", "watcher-tick"]);
+    assert_eq!(Watcher.processes(false), ["worker-watcher", "mocks"], "its webhook and tick in the mock host");
     assert_eq!(Meet.processes(false), ["worker-meet"]);
     assert!(Storage.processes(false).is_empty(), "the servers keep their pids in their folders");
     let all: Vec<&str> = Component::ALL

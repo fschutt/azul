@@ -2152,10 +2152,10 @@ fn copy_tree(from: &Path, to: &Path) -> Result<u64, String> {
     Ok(bytes)
 }
 
-// ---- the off-site target (local/mockdav.py) ------------------------------------------------
+// ---- the off-site target (the mock host's WebDAV stand-in, crate::davmock) -------------------
 
 /// The admin address of the WebDAV stand-in for the off-site target: `AZLIN_DEV_DAV_ADMIN`, else
-/// 127.0.0.1:8798 on the environment's port base (`local/mockdav.py --admin`).
+/// 127.0.0.1:8798 on the environment's port base (the mock host's `--dav-admin`).
 fn dav_admin() -> String {
     crate::ctx::var("AZLIN_DEV_DAV_ADMIN")
         .unwrap_or_else(|_| format!("127.0.0.1:{}", dev::port(8798)))

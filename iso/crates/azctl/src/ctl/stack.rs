@@ -33,7 +33,9 @@ use super::dev::{self, DevJson, DEV_ENV};
 use super::devsim::UpRequest;
 use super::out::{self, Action};
 use super::workers::{self, Inputs, Runner, Worker};
-use crate::localcfg::{self, on_base, LocalConfig, OnDisk, Preset, Tool, APPS_DB_PORT, HOOK_PORT};
+use crate::localcfg::{
+    self, on_base, LocalConfig, OnDisk, Preset, Tool, APPS_DB_PORT, DAV_ADMIN_PORT, DAV_PORT, HOOK_PORT,
+};
 use crate::localstack::{
     self, part_state, stack_state, CheckOutcome, CheckStep, Component, Found, LocalStack, Part,
     PartState, PartStatus, ProcState, StackProblem, StackRequest, StackStatus,
@@ -654,32 +656,49 @@ fn worker_port(s: &LocalStack, w: Worker) -> u16 {
         .unwrap_or_default()
 }
 
-/// Starts the watcher's helpers: the test webhook it pages (before the Worker reads its
-/// secrets) and, once it answers, its scheduled run.
-fn start_hook(s: &LocalStack, dir: &Path) -> anyhow::Result<()> {
-    let mut cmd = crate::ctx::self_command();
-    cmd.arg("hook-mock")
-        .arg("--listen")
-        .arg(format!("127.0.0.1:{}", on_base(s.port_base, HOOK_PORT)))
-        .arg("--log")
-        .arg(dir.join("hooks.jsonl"));
-    dev::stop(dir, "hook");
-    dev::spawn_named(dir, "hook", cmd)
+/// The mock host's flags for `s`: the off-site WebDAV stand-in always (the stage-0 node copies to
+/// it; a block of nodes leaves it idle), the watcher's test webhook and its tick when the watcher
+/// runs.
+pub fn mocks_args(s: &LocalStack, dir: &Path) -> Vec<String> {
+    let mut a = vec!["mock-host".to_string()];
+    a.extend(dev::dav_args(
+        dir,
+        on_base(s.port_base, DAV_PORT),
+        on_base(s.port_base, DAV_ADMIN_PORT),
+    ));
+    if s.on(Component::Watcher) {
+        a.extend([
+            "--hook-listen".to_string(),
+            format!("127.0.0.1:{}", on_base(s.port_base, HOOK_PORT)),
+            "--hook-log".to_string(),
+            dir.join("hooks.jsonl").display().to_string(),
+            "--tick-url".to_string(),
+            format!("{}{WATCHER_CRON}", s.url(Component::Watcher)),
+            "--tick-every".to_string(),
+            WATCHER_EVERY_SECS.to_string(),
+        ]);
+    }
+    a
 }
 
-fn start_tick(s: &LocalStack, dir: &Path) -> anyhow::Result<()> {
+/// Starts the mock host of `s` before `dev up`, which then takes its WebDAV stand-in for the
+/// stage-0 node's off-site copy instead of starting one; waits until the stand-in answers.
+async fn start_mocks(s: &LocalStack, dir: &Path) -> anyhow::Result<()> {
     let mut cmd = crate::ctx::self_command();
-    cmd.arg("cron-tick")
-        .arg("--url")
-        .arg(format!("{}{WATCHER_CRON}", s.url(Component::Watcher)))
-        .arg("--every")
-        .arg(WATCHER_EVERY_SECS.to_string());
-    dev::stop(dir, "watcher-tick");
-    dev::spawn_named(dir, "watcher-tick", cmd)
+    cmd.args(mocks_args(s, dir));
+    dev::stop(dir, dev::MOCKS);
+    dev::spawn_named(dir, dev::MOCKS, cmd)?;
+    let admin = format!("http://127.0.0.1:{}/_stats", on_base(s.port_base, DAV_ADMIN_PORT));
+    wait_for("the stack's test stand-ins", &admin, DB_WAIT, &dir.join("mocks.log")).await?;
+    crate::ctx::set_var(
+        dev::DEV_DAV_ENV,
+        format!("http://127.0.0.1:{}/", on_base(s.port_base, DAV_PORT)),
+    );
+    Ok(())
 }
 
 /// Starts the Workers `ws` of `s`, then waits for each (a Rust Worker compiles on its first
-/// start); the watcher's tick once the watcher answers.
+/// start). The watcher's test webhook and its tick run in the mock host already.
 async fn start_workers(s: &LocalStack, dir: &Path, p: &StackPaths, ws: &[Worker]) -> anyhow::Result<()> {
     if ws.is_empty() {
         return Ok(());
@@ -700,9 +719,6 @@ async fn start_workers(s: &LocalStack, dir: &Path, p: &StackPaths, ws: &[Worker]
         .and_then(|c| c.path.parent().map(Path::to_path_buf));
     let path = path_with(&node_dir.into_iter().collect::<Vec<_>>());
     let i = inputs(s, dir, p).await?;
-    if ws.contains(&Worker::Watcher) {
-        start_hook(s, dir)?;
-    }
     for w in ws {
         say!("the {} Worker: starting with {}", w.name(), runner.words().0.display());
         workers::start(dir, *w, &runner, &checkout, worker_port(s, *w), &i, &path)?;
@@ -712,9 +728,6 @@ async fn start_workers(s: &LocalStack, dir: &Path, p: &StackPaths, ws: &[Worker]
         let log = dir.join(format!("{}.log", w.process()));
         wait_for(&format!("the {} Worker", w.name()), &url, workers::START_WAIT, &log).await?;
         say!("the {} Worker: http://127.0.0.1:{}", w.name(), worker_port(s, *w));
-        if *w == Worker::Watcher {
-            start_tick(s, dir)?;
-        }
     }
     Ok(())
 }
@@ -810,6 +823,7 @@ async fn up_parts(cfg: &CtlConfig, s: &LocalStack, dir: &Path) -> anyhow::Result
     make_keys(&p, &control)?;
 
     say!("step 2 of 5: the storage and its services");
+    start_mocks(s, dir).await?;
     let local = super::localrun::settings();
     let mut with = local.clone();
     with.services = s.services(&local.services);
@@ -888,9 +902,6 @@ pub async fn restart(c: Component) -> anyhow::Result<()> {
                 _ => Worker::Meet,
             };
             workers::stop(&dir, w, checkout().as_deref());
-            if w == Worker::Watcher {
-                dev::stop(&dir, "watcher-tick");
-            }
             start_workers(&s, &dir, &p, &[w]).await?;
         }
         Component::AppsDb => {

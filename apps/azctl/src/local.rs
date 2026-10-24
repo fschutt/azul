@@ -196,6 +196,7 @@ pub fn service_title(name: &str) -> String {
         "worker-token" => t("azctl-stack-part-token-server"),
         "worker-watcher" | "watcher-tick" => t("azctl-stack-part-watcher"),
         "hook" => t("azctl-stack-service-hook"),
+        "mocks" => t("azctl-stack-service-mocks"),
         "worker-meet" => t("azctl-stack-part-meet"),
         other => other.to_string(),
     }

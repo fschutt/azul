@@ -10,7 +10,7 @@
   {"component":"payment-sandbox","state":"running","address":"http://127.0.0.1:8784","pids":[4105],"logs":["/Users/me/azul-apps/iso/dev/state/sandbox.log"],"detail":null},
   {"component":"token-server","state":"running","address":"http://127.0.0.1:8081","pids":[4106],"logs":["/Users/me/azul-apps/iso/dev/state/token.log"],"detail":null},
   {"component":"apps-db","state":"running","address":"http://127.0.0.1:8082","pids":[4107],"logs":["/Users/me/azul-apps/iso/dev/state/apps-db.log"],"detail":null},
-  {"component":"watcher","state":"failed","address":"http://127.0.0.1:8783","pids":[4108,4109],"logs":["/Users/me/azul-apps/iso/dev/state/worker-watcher.log","/Users/me/azul-apps/iso/dev/state/hook.log","/Users/me/azul-apps/iso/dev/state/watcher-tick.log"],"detail":"a process of it ended: its log says why"},
+  {"component":"watcher","state":"failed","address":"http://127.0.0.1:8783","pids":[4108,4109],"logs":["/Users/me/azul-apps/iso/dev/state/worker-watcher.log","/Users/me/azul-apps/iso/dev/state/mocks.log"],"detail":"a process of it ended: its log says why"},
   {"component":"meet","state":"off","address":"http://127.0.0.1:8790","pids":[],"logs":["/Users/me/azul-apps/iso/dev/state/worker-meet.log"],"detail":"AzMeet's server needs the azul-apps checkout (the Workers' sources), and AzCtl does not run from one"}
  ],
  "plan":null,

@@ -176,7 +176,7 @@ fn the_status_document_reads_into_the_card() {
     assert_eq!(st.parts.len(), Component::ALL.len());
     let watcher = st.parts.iter().find(|p| p.component == Component::Watcher).unwrap();
     assert_eq!(watcher.state, PartState::Failed);
-    assert_eq!(watcher.logs.len(), 3);
+    assert_eq!(watcher.logs.len(), 2, "the Worker and the mock host");
     assert!(!st.check.as_ref().unwrap().ok);
     let stopped = model::parse(include_str!("../../fixtures/dev-stack-status-stopped.json"), Some(0));
     assert!(matches!(

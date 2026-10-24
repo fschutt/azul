@@ -116,8 +116,8 @@ impl ProcLook for Procs {
 fn each_parts_state_comes_from_its_processes_and_its_log_is_named() {
     let s = plan();
     let procs = Procs {
-        pids: BTreeMap::from([("sqld", 10), ("lb", 11), ("token", 12), ("worker-watcher", 13), ("hook", 14)]),
-        alive: vec![10, 12, 13, 14, 21],
+        pids: BTreeMap::from([("sqld", 10), ("lb", 11), ("token", 12), ("worker-watcher", 13)]),
+        alive: vec![10, 12, 13, 21],
     };
     let nodes = vec![NodeProc {
         pid: Some(21),
@@ -130,7 +130,7 @@ fn each_parts_state_comes_from_its_processes_and_its_log_is_named() {
     assert_eq!(state(Component::LoadBalancer), PartState::Failed, "its pid file outlived it");
     assert_eq!(state(Component::TokenServer), PartState::Running);
     assert_eq!(state(Component::AppsDb), PartState::Stopped);
-    assert_eq!(state(Component::Watcher), PartState::Failed, "its tick is missing");
+    assert_eq!(state(Component::Watcher), PartState::Failed, "its mock host (webhook, tick) is missing");
     assert_eq!(state(Component::Relay), PartState::Off);
     let db = parts.iter().find(|p| p.component == Component::ControlDb).unwrap();
     assert_eq!(db.pids, [10]);

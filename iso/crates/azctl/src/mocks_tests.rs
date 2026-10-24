@@ -1,5 +1,6 @@
-//! The watcher's helpers of the local stack: the test webhook records what the watcher sends and
-//! answers as Discord, a plain webhook and healthchecks.io answer; the tick's arguments.
+//! The stack's test stand-ins: the test webhook records what the watcher sends and answers as
+//! Discord, a plain webhook and healthchecks.io answer; the mock host runs the stand-ins it is
+//! given; the tick waits for the watcher.
 
 use serde_json::Value;
 
@@ -29,18 +30,6 @@ fn the_test_webhook_records_what_the_watcher_sends_and_answers_as_the_services_d
     assert_eq!(h.handle("DELETE", "/_received", b"").0, 204);
     let (_, _, body) = h.handle("GET", "/_received", b"");
     assert_eq!(serde_json::from_slice::<Vec<Value>>(&body).unwrap().len(), 0, "forgotten");
-}
-
-#[test]
-fn the_ticks_arguments_read_and_a_tick_needs_an_address_and_a_pause() {
-    let words = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<String>>();
-    let (url, every) = tick_args(&words(&["--url", "http://127.0.0.1:8783/__scheduled", "--every", "300"])).unwrap();
-    assert_eq!(url, "http://127.0.0.1:8783/__scheduled");
-    assert_eq!(every, std::time::Duration::from_secs(300));
-    assert!(tick_args(&words(&["--every", "5"])).is_err(), "no address");
-    assert!(tick_args(&words(&["--url", "http://x", "--every", "0"])).is_err(), "no pause");
-    assert!(tick_args(&words(&["--url", "http://x", "--every", "soon"])).is_err());
-    assert!(tick_args(&words(&["--url", "http://x", "--now"])).is_err());
 }
 
 /// The stack's test stand-ins that nothing stops or restarts on its own run in one process, each

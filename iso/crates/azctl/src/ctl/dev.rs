@@ -415,30 +415,38 @@ pub fn stop(dir: &Path, what: &str) {
     }
 }
 
-/// Starts the WebDAV stand-in for the off-site copy (`local/mockdav.py`) as the dev stack's `dav`
-/// process, keeping the copy under the state directory, with its fault admin on `admin`. Its
-/// base URL.
+/// Starts the WebDAV stand-in for the off-site copy on a thread of the mock host (the dev stack's
+/// `mocks` process), keeping the copy under the state directory, with its fault admin on
+/// `admin`; a mock host that runs already serves it. Its base URL.
 pub fn start_dav(port: u16, admin: u16) -> anyhow::Result<String> {
-    let script = workspace_root()
-        .map(|w| w.join("local").join("mockdav.py"))
-        .filter(|p| p.is_file())
-        .ok_or_else(|| anyhow::anyhow!("local/mockdav.py is not found from here"))?;
     let dir = state_dir();
-    let root = dir.join("offsite");
-    std::fs::create_dir_all(&root)?;
-    stop(&dir, "dav");
-    let mut cmd = crate::ctx::command("python3");
-    cmd.arg(&script)
-        .args([
-            "--port",
-            &port.to_string(),
-            "--admin",
-            &admin.to_string(),
-            "--root",
-        ])
-        .arg(&root);
-    spawn(&dir, "dav", cmd)?;
-    Ok(format!("http://127.0.0.1:{port}/"))
+    let url = format!("http://127.0.0.1:{port}/");
+    // the stack starts the host before `dev up`, with the watcher's stand-ins beside this one
+    if read_pid(&dir, MOCKS).is_some_and(pid_alive) {
+        return Ok(url);
+    }
+    let mut cmd = crate::ctx::self_command();
+    cmd.arg("mock-host").args(dav_args(&dir, port, admin));
+    stop(&dir, MOCKS);
+    spawn(&dir, MOCKS, cmd)?;
+    Ok(url)
+}
+
+/// The process of the mock host: the off-site WebDAV stand-in and, for the stack, the watcher's
+/// test webhook and its tick, each on a thread of it (`azctl mock-host`).
+pub const MOCKS: &str = "mocks";
+
+/// The mock host's flags for the WebDAV stand-in on `port`, its faults on `admin`, its files in
+/// `dir`'s `offsite` folder.
+pub fn dav_args(dir: &Path, port: u16, admin: u16) -> Vec<String> {
+    vec![
+        "--dav-listen".to_string(),
+        format!("127.0.0.1:{port}"),
+        "--dav-admin".to_string(),
+        format!("127.0.0.1:{admin}"),
+        "--dav-root".to_string(),
+        dir.join("offsite").display().to_string(),
+    ]
 }
 
 /// `url` as a node sees it: a VM reaches the host's services at the slirp address (its own
@@ -812,8 +820,22 @@ async fn up_inner(
         for sub in ["sqld", "nodes", "token", "lb", "config"] {
             let _ = std::fs::remove_dir_all(dir.join(sub));
         }
+        // a process that runs keeps its pid file and its log (the stack's mock host, started
+        // before this; a stray, which `dev down` can then still stop)
+        let live: Vec<String> = std::fs::read_dir(&dir)?
+            .flatten()
+            .filter_map(|f| {
+                let name = f.file_name().to_string_lossy().to_string();
+                let stem = name.strip_suffix(".pid")?.to_string();
+                read_pid(&dir, &stem).is_some_and(pid_alive).then_some(stem)
+            })
+            .collect();
         for f in std::fs::read_dir(&dir)?.flatten() {
             let name = f.file_name().to_string_lossy().to_string();
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
+            if live.iter().any(|l| l == stem) {
+                continue;
+            }
             if name.ends_with(".log") || name.ends_with(".pid") || name.ends_with(".jwt") {
                 let _ = std::fs::remove_file(f.path());
             }
@@ -2312,8 +2334,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
         super::workers::stop(&dir, w, checkout.as_deref());
     }
     for what in [
-        "watcher-tick",
-        "hook",
+        MOCKS,
         "apps-db",
         "lb",
         "token",
@@ -2352,7 +2373,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
 
 /// The services of an environment besides its nodes, in the order the documents list them: `dev
 /// up`'s, then the local stack's (the apps' database, the Workers, the watcher's helpers).
-pub const SERVICES: [&str; 13] = [
+pub const SERVICES: [&str; 12] = [
     "sqld",
     "lb",
     "token",
@@ -2364,8 +2385,7 @@ pub const SERVICES: [&str; 13] = [
     "worker-token",
     "worker-watcher",
     "worker-meet",
-    "hook",
-    "watcher-tick",
+    MOCKS,
 ];
 
 /// Where a service of `dev` answers (`proxy`: its admin address).
@@ -2382,7 +2402,8 @@ fn service_url(dev: &DevJson, what: &str) -> Option<String> {
         "worker-token" => Some(dev.token_url.clone()),
         "worker-watcher" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::WATCHER_PORT))),
         "worker-meet" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::MEET_PORT))),
-        "hook" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::HOOK_PORT))),
+        // the off-site WebDAV stand-in's address (the host's other stand-ins are the stack's)
+        "mocks" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::DAV_PORT))),
         _ => None,
     }
 }

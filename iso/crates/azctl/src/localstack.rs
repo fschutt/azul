@@ -43,13 +43,12 @@ pub enum Component {
 
 /// The process names the stack keeps pid files for beside `dev up`'s own (`sqld`, `lb`, ...):
 /// what `dev down` stops too.
-pub const STACK_PROCESSES: [&str; 6] = [
+pub const STACK_PROCESSES: [&str; 5] = [
     "apps-db",
     "worker-token",
     "worker-watcher",
     "worker-meet",
-    "hook",
-    "watcher-tick",
+    "mocks",
 ];
 
 impl Component {
@@ -161,7 +160,8 @@ impl Component {
             Component::TokenServer if token_worker => &["worker-token"],
             Component::TokenServer => &["token"],
             Component::AppsDb => &["apps-db"],
-            Component::Watcher => &["worker-watcher", "hook", "watcher-tick"],
+            // its test webhook and its tick run on threads of the mock host
+            Component::Watcher => &["worker-watcher", "mocks"],
             Component::Meet => &["worker-meet"],
         }
     }

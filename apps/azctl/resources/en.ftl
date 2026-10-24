@@ -2846,6 +2846,7 @@ azctl-stack-check-works = It works: a test purchase went through in { $n } steps
 azctl-stack-check-fails = It does not work yet: the step “{ $step }” failed ({ $why }).
 azctl-stack-check-nothing = The check did not get to its first step.
 azctl-stack-service-hook = the watcher's test inbox
+azctl-stack-service-mocks = the stack's test stand-ins (the off-site copy's target, the watcher's test inbox)
 azctl-job-dev-stack-up = Start the local stack
 azctl-job-dev-stack-down = Stop the local stack
 azctl-job-dev-stack-wipe = Wipe the local stack
