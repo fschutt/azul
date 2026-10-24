@@ -5,8 +5,8 @@
 //! here as a library for the tests.
 //!
 //! - `host` feature: `ctl` (the default role), `token`
-//! - `dev` feature: `lb`, `proxy`, `acme-mock`, `pay-sandbox` (the payment sandbox), the fake
-//!   payment provider, `--long-lived` keys
+//! - `dev` feature: `dev-lb` (the local load balancer), `proxy`, `acme-mock`, `pay-sandbox` (the
+//!   payment sandbox), the fake payment provider, `--long-lived` keys
 //!
 //! A run never ends the process and never prints past its [`Io`]: help and usage errors come
 //! back as exit codes, and a run's variables, `--json` state and HTTP client are its own
@@ -93,8 +93,10 @@ pub use ctx::{Io, SelfCommand, CANCELLED};
 pub use ctl::api;
 
 /// The roles that are servers of their own: they install a process-wide logger and run until
-/// their process ends, so they run only in a process of their own ([`Io::owns_process`]).
-const SERVER_ROLES: [&str; 5] = ["token", "lb", "proxy", "acme-mock", "pay-sandbox"];
+/// their process ends, so they run only in a process of their own ([`Io::owns_process`]). They
+/// are dispatched before the ctl commands, so none may take a command's name (`lb` is the
+/// operator's Cloudflare command; the local balancer is `dev-lb`).
+const SERVER_ROLES: [&str; 5] = ["token", "dev-lb", "proxy", "acme-mock", "pay-sandbox"];
 
 /// Runs `azctl <args>` (`args` without the program name) with `io`: its exit code. A
 /// [`CANCELLED`] run printed no document.
@@ -124,7 +126,7 @@ fn dispatch(args: Vec<String>) -> i32 {
         #[cfg(feature = "host")]
         Some("token") => ctx::block_on(token_native::main(tail(&args))),
         #[cfg(feature = "dev")]
-        Some("lb") => ctx::block_on(lb::main(tail(&args))),
+        Some("dev-lb") => ctx::block_on(lb::main(tail(&args))),
         #[cfg(feature = "dev")]
         Some("proxy") => ctx::block_on(proxy::main(tail(&args))),
         // the local stack's ACME CA (`azctl dev up` starts it)
@@ -146,7 +148,7 @@ fn dispatch(args: Vec<String>) -> i32 {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "dev") {
-                    "|lb|proxy|acme-mock|pay-sandbox"
+                    "|dev-lb|proxy|acme-mock|pay-sandbox"
                 } else {
                     ""
                 }

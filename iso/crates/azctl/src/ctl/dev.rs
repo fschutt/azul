@@ -755,7 +755,7 @@ pub async fn up_sized(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::R
 }
 
 async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Result<()> {
-    // the load balancer and the fault proxy are `azctl lb` / `azctl proxy` of the dev build: without
+    // the load balancer and the fault proxy are `azctl dev-lb` / `azctl proxy` of the dev build: without
     // it the nodes came up and nothing listened on the endpoint
     anyhow::ensure!(
         cfg!(feature = "dev"),
@@ -975,7 +975,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
     // 4. the load balancer
     if run.lb {
         let mut cmd = crate::ctx::self_command();
-        cmd.arg("lb")
+        cmd.arg("dev-lb")
             .arg("--listen")
             .arg(format!("127.0.0.1:{}", port(LB_PORT)))
             .arg("--admin")
