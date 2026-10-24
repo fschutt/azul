@@ -1,6 +1,7 @@
 //! Secrets for `ctl` live in the OS keychain (D20-style: never plaintext on disk): the macOS Keychain
-//! (`security`), the freedesktop Secret Service (`secret-tool`) on Linux, the Credential Manager on
-//! Windows. Environment variables override for CI (`AZLIN_SECRET_<NAME>`). Where no keychain exists
+//! (through the Security framework, in-process), the freedesktop Secret Service (`secret-tool`) on
+//! Linux, the Credential Manager on Windows (PowerShell). A read tells a secret that is not there
+//! from a keychain that could not be read, and says the latter. Environment variables override for CI (`AZLIN_SECRET_<NAME>`). Where no keychain exists
 //! (containers, the cloud sandbox) an encrypted file (argon2id + XSalsa20-Poly1305) with a passphrase
 //! from `AZLIN_KEYCHAIN_PASSPHRASE` stands in, and `ctl` says so.
 //!
@@ -13,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -322,26 +323,37 @@ pub fn public(name: &str) -> Option<String> {
     keyring().public(name)
 }
 
-/// `name` from the keychain itself (no environment override).
+/// `name` from the keychain itself (no environment override): none when it is not there. A
+/// keychain that could not be read is said, with its reason, and reads as none: the caller then
+/// asks for the secret as it would for a missing one, and the person sees why it is missing.
 fn backend_get(name: &str) -> Option<String> {
-    match backend() {
-        Backend::MacOs => run(crate::ctx::command("security").args(["find-generic-password", "-a", SERVICE, "-s", name, "-w"]), None),
-        Backend::SecretTool => run(crate::ctx::command("secret-tool").args(["lookup", "service", SERVICE, "key", name]), None),
-        Backend::Windows => run(
-            crate::ctx::command("powershell").args(["-NoProfile", "-Command", &format!(
-                "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;$c=$v.Retrieve('{SERVICE}','{name}');$c.RetrievePassword();$c.Password"
-            )]),
-            None,
-        ),
-        Backend::File => file::get(name),
+    match backend_read(name) {
+        Ok(v) => v,
+        Err(e) => {
+            errln!("warning: {name} was not read from the keychain: {e}");
+            None
+        }
     }
-    .map(|s| s.trim_end_matches(['\r', '\n']).to_string())
-    .filter(|s| !s.is_empty())
+}
+
+/// `name` from the keychain itself: none when it is not there, the keychain's own error when it
+/// could not be read (locked and its password refused, a cancelled prompt, no Secret Service, a
+/// wrong passphrase for the encrypted file).
+pub fn backend_read(name: &str) -> Result<Option<String>, String> {
+    let read = match backend() {
+        Backend::MacOs => macos::read(name),
+        Backend::SecretTool => secret_tool_read(name),
+        Backend::Windows => windows_read(name),
+        Backend::File => file::read(name),
+    }?;
+    Ok(read
+        .map(|s| s.trim_end_matches(['\r', '\n']).to_string())
+        .filter(|s| !s.is_empty()))
 }
 
 /// Stores `value` as `name`. The value never goes on a command line (`ps` shows those to every
-/// user of the computer): the macOS `security` and Windows' PowerShell read it from stdin, as
-/// `secret-tool` does. The macOS write is read back, since `security -i` answers 0 either way.
+/// user of the computer): the macOS Keychain takes it in-process, Windows' PowerShell and
+/// `secret-tool` read it from stdin.
 pub fn set(name: &str, value: &str) -> Result<(), String> {
     keyring().set(name, value)
 }
@@ -349,16 +361,10 @@ pub fn set(name: &str, value: &str) -> Result<(), String> {
 /// [`set`] in the keychain itself.
 fn backend_set(name: &str, value: &str) -> Result<(), String> {
     match backend() {
-        Backend::MacOs => {
-            let cmd = macos_add_command(name, value)?;
-            run(crate::ctx::command("security").arg("-i"), Some(&cmd)).ok_or("security failed")?;
-            match backend_get(name) {
-                Some(v) if v == value.trim_end_matches(['\r', '\n']) => Ok(()),
-                _ => Err(format!("the macOS keychain did not take {name}")),
-            }
-        }
-        Backend::SecretTool => run(
-            crate::ctx::command("secret-tool").args([
+        Backend::MacOs => macos::write(name, value),
+        Backend::SecretTool => {
+            let mut c = crate::ctx::command("secret-tool");
+            c.args([
                 "store",
                 "--label",
                 &format!("azlin ctl: {name}"),
@@ -366,51 +372,41 @@ fn backend_set(name: &str, value: &str) -> Result<(), String> {
                 SERVICE,
                 "key",
                 name,
-            ]),
-            Some(value),
-        )
-        .map(|_| ())
-        .ok_or("secret-tool failed".into()),
+            ]);
+            let o = run_tool("secret-tool", &mut c, Some(value), SECRET_TOOL_INSTALL)?;
+            tool_result("the Secret Service", "take", name, &o)
+        }
         Backend::Windows => {
             if value.contains(['\r', '\n']) {
                 return Err(format!("{name}: a value of more than one line"));
             }
             let script = windows_add_script(name);
-            let args = ["-NoProfile", "-Command", script.as_str()];
-            run(
-                crate::ctx::command("powershell").args(args),
-                Some(&format!("{value}\n")),
-            )
-            .map(|_| ())
-            .ok_or("powershell failed".into())
+            let mut c = crate::ctx::command("powershell");
+            c.args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()]);
+            let o = run_tool("PowerShell", &mut c, Some(&format!("{value}\n")), POWERSHELL_INSTALL)?;
+            tool_result("the Windows Credential Manager", "take", name, &o)
         }
         Backend::File => file::set(name, value),
     }
-}
-
-/// The `security -i` command that stores `value` as `name`: the value hex-encoded (`-X`), so it
-/// needs no quoting and appears nowhere in clear; a name is a plain path (letters, digits, `/`,
-/// `-`, `_`, `.`), so it cannot end the command.
-pub fn macos_add_command(name: &str, value: &str) -> Result<String, String> {
-    let plain = !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'));
-    if !plain {
-        return Err(format!(
-            "keychain name {name:?}: only letters, digits and / - _ ."
-        ));
-    }
-    Ok(format!(
-        "add-generic-password -U -a {SERVICE} -s {name} -X {}\n",
-        azlin_proto::hex(value.as_bytes())
-    ))
 }
 
 /// The PowerShell script that stores the line on its stdin as `name` in the Credential Manager.
 pub fn windows_add_script(name: &str) -> String {
     format!(
         "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$p=[Console]::In.ReadLine();$v=New-Object Windows.Security.Credentials.PasswordVault;$v.Add((New-Object Windows.Security.Credentials.PasswordCredential('{SERVICE}','{}',$p)))",
+        name.replace('\'', "''")
+    )
+}
+
+/// The exit code of [`windows_get_script`] when the vault holds no credential of the name.
+pub(crate) const VAULT_NOT_FOUND_EXIT: i32 = 3;
+
+/// The PowerShell script that writes the credential `name` to its stdout, or ends with
+/// [`VAULT_NOT_FOUND_EXIT`] when the vault has none: `Retrieve` throws ERROR_NOT_FOUND (HRESULT
+/// 0x80070490, wrapped in PowerShell's own exception) for that, and anything else is thrown on.
+pub fn windows_get_script(name: &str) -> String {
+    format!(
+        "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;try{{$c=$v.Retrieve('{SERVICE}','{}')}}catch{{$x=$_.Exception;while($x){{if($x.HResult -eq -2147023728){{exit {VAULT_NOT_FOUND_EXIT}}};$x=$x.InnerException}};throw}};$c.RetrievePassword();[Console]::Out.Write($c.Password)",
         name.replace('\'', "''")
     )
 }
@@ -423,48 +419,184 @@ pub fn delete(name: &str) -> Result<(), String> {
 /// [`delete`] in the keychain itself.
 fn backend_delete(name: &str) -> Result<(), String> {
     match backend() {
-        Backend::MacOs => {
-            let args = ["delete-generic-password", "-a", SERVICE, "-s", name];
-            run(crate::ctx::command("security").args(args), None);
-            Ok(())
-        }
+        Backend::MacOs => macos::delete(name),
         Backend::SecretTool => {
-            let args = ["clear", "service", SERVICE, "key", name];
-            run(crate::ctx::command("secret-tool").args(args), None);
-            Ok(())
+            let mut c = crate::ctx::command("secret-tool");
+            c.args(["clear", "service", SERVICE, "key", name]);
+            let o = run_tool("secret-tool", &mut c, None, SECRET_TOOL_INSTALL)?;
+            // `clear` with nothing to clear ends silently with 1: only its words are a failure
+            match tool_result("the Secret Service", "remove", name, &o) {
+                Err(_) if o.stderr.iter().all(u8::is_ascii_whitespace) => Ok(()),
+                r => r,
+            }
         }
         Backend::Windows => {
             let script = format!(
-                "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;try{{$v.Remove($v.Retrieve('{SERVICE}','{name}'))}}catch{{}}"
+                "[void][Windows.Security.Credentials.PasswordVault,Windows.Security.Credentials,ContentType=WindowsRuntime];$v=New-Object Windows.Security.Credentials.PasswordVault;try{{$v.Remove($v.Retrieve('{SERVICE}','{}'))}}catch{{}}",
+                name.replace('\'', "''")
             );
-            run(
-                crate::ctx::command("powershell").args(["-NoProfile", "-Command", &script]),
-                None,
-            );
-            Ok(())
+            let mut c = crate::ctx::command("powershell");
+            c.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+            let o = run_tool("PowerShell", &mut c, None, POWERSHELL_INSTALL)?;
+            tool_result("the Windows Credential Manager", "remove", name, &o)
         }
         Backend::File => file::delete(name),
     }
 }
 
-fn run(cmd: &mut Command, stdin: Option<&str>) -> Option<String> {
+/// errSecItemNotFound: the macOS Keychain has no such item.
+pub(crate) const MACOS_NOT_FOUND: i32 = -25300;
+
+/// What a read of the macOS Keychain answered: the item's bytes, or its status code with the
+/// system's words for it. errSecItemNotFound is "not there"; every other status is an error.
+pub(crate) fn macos_answer(name: &str, found: Result<Vec<u8>, (i32, String)>) -> Result<Option<String>, String> {
+    match found {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| format!("{name} in the macOS Keychain is not text")),
+        Err((MACOS_NOT_FOUND, _)) => Ok(None),
+        Err((code, why)) => Err(format!("the macOS Keychain did not read {name}: {why} (status {code})")),
+    }
+}
+
+/// The macOS Keychain through the Security framework, in-process. An item is a generic password
+/// whose account is [`SERVICE`] and whose service is the secret's name, as the `security` tool
+/// wrote them before, so those items stay where azctl finds them.
+#[cfg(target_os = "macos")]
+mod macos {
+    use security_framework::passwords;
+
+    pub(super) fn read(name: &str) -> Result<Option<String>, String> {
+        let found = passwords::get_generic_password(name, super::SERVICE).map_err(|e| (e.code(), e.to_string()));
+        super::macos_answer(name, found)
+    }
+
+    /// Adds the item, or replaces the value of the one there.
+    pub(super) fn write(name: &str, value: &str) -> Result<(), String> {
+        passwords::set_generic_password(name, super::SERVICE, value.as_bytes())
+            .map_err(|e| format!("the macOS Keychain did not take {name}: {e} (status {})", e.code()))
+    }
+
+    pub(super) fn delete(name: &str) -> Result<(), String> {
+        match passwords::delete_generic_password(name, super::SERVICE) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == super::MACOS_NOT_FOUND => Ok(()),
+            Err(e) => Err(format!("the macOS Keychain did not remove {name}: {e} (status {})", e.code())),
+        }
+    }
+}
+
+/// `AZLIN_KEYCHAIN=macos` elsewhere: there is no macOS Keychain to use.
+#[cfg(not(target_os = "macos"))]
+mod macos {
+    const ONLY: &str = "the macOS Keychain exists only on macOS (AZLIN_KEYCHAIN=macos)";
+
+    pub(super) fn read(_name: &str) -> Result<Option<String>, String> {
+        Err(ONLY.into())
+    }
+
+    pub(super) fn write(_name: &str, _value: &str) -> Result<(), String> {
+        Err(ONLY.into())
+    }
+
+    pub(super) fn delete(_name: &str) -> Result<(), String> {
+        Err(ONLY.into())
+    }
+}
+
+/// How a computer without `secret-tool` gets it, or does without.
+const SECRET_TOOL_INSTALL: &str = "install it (libsecret-tools on Debian and Ubuntu, libsecret on Fedora), or keep the secrets in the encrypted file (AZLIN_KEYCHAIN=file with AZLIN_KEYCHAIN_PASSPHRASE)";
+
+/// How a Windows without PowerShell gets it.
+const POWERSHELL_INSTALL: &str = "Windows PowerShell is part of Windows: restore it, or keep the secrets in the encrypted file (AZLIN_KEYCHAIN=file with AZLIN_KEYCHAIN_PASSPHRASE)";
+
+/// What `secret-tool lookup` answered: it prints the secret and ends with 0, ends with 1 and says
+/// nothing when nothing matches, and says why on its stderr when it could not ask the Secret
+/// Service (no D-Bus session, a locked collection it was not let into).
+pub(crate) fn secret_tool_answer(name: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<Option<String>, String> {
+    if ok {
+        return Ok(Some(String::from_utf8_lossy(stdout).into_owned()));
+    }
+    let why = String::from_utf8_lossy(stderr);
+    let why = why.trim();
+    if why.is_empty() {
+        Ok(None)
+    } else {
+        Err(format!("the Secret Service did not read {name}: {why}"))
+    }
+}
+
+fn secret_tool_read(name: &str) -> Result<Option<String>, String> {
+    let mut c = crate::ctx::command("secret-tool");
+    c.args(["lookup", "service", SERVICE, "key", name]);
+    let o = run_tool("secret-tool", &mut c, None, SECRET_TOOL_INSTALL)?;
+    secret_tool_answer(name, o.status.success(), &o.stdout, &o.stderr)
+}
+
+/// What [`windows_get_script`] answered (`code`: its exit code, none when it was killed).
+pub(crate) fn powershell_answer(name: &str, code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Result<Option<String>, String> {
+    match code {
+        Some(0) => Ok(Some(String::from_utf8_lossy(stdout).into_owned())),
+        Some(VAULT_NOT_FOUND_EXIT) => Ok(None),
+        _ => {
+            let why = String::from_utf8_lossy(stderr);
+            let why = why.trim();
+            let why = if why.is_empty() {
+                format!("PowerShell ended with {code:?}")
+            } else {
+                why.to_string()
+            };
+            Err(format!("the Windows Credential Manager did not read {name}: {why}"))
+        }
+    }
+}
+
+fn windows_read(name: &str) -> Result<Option<String>, String> {
+    let script = windows_get_script(name);
+    let mut c = crate::ctx::command("powershell");
+    c.args(["-NoProfile", "-NonInteractive", "-Command", script.as_str()]);
+    let o = run_tool("PowerShell", &mut c, None, POWERSHELL_INSTALL)?;
+    powershell_answer(name, o.status.code(), &o.stdout, &o.stderr)
+}
+
+/// Runs `cmd`, a keychain's own tool `program`, with `stdin` written to it: its output. One that
+/// is not installed is named with how to get it (`install`).
+fn run_tool(program: &str, cmd: &mut Command, stdin: Option<&str>, install: &str) -> Result<Output, String> {
     cmd.stdin(if stdin.is_some() {
         Stdio::piped()
     } else {
         Stdio::null()
     })
     .stdout(Stdio::piped())
-    .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
+    .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("{program} is not installed on this computer: {install}")
+        } else {
+            format!("{program} did not start: {e}")
+        }
+    })?;
     if let Some(input) = stdin {
         if let Some(mut si) = child.stdin.take() {
-            let _ = si.write_all(input.as_bytes());
+            si.write_all(input.as_bytes())
+                .map_err(|e| format!("{program} did not take the value: {e}"))?;
         }
     }
-    let out = child.wait_with_output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+    child.wait_with_output().map_err(|e| format!("{program}: {e}"))
+}
+
+/// A keychain tool's run (`what` it was to do to `name`) as a result: its stderr when it failed.
+fn tool_result(keychain: &str, what: &str, name: &str, o: &Output) -> Result<(), String> {
+    if o.status.success() {
+        return Ok(());
+    }
+    let why = String::from_utf8_lossy(&o.stderr);
+    let why = why.trim();
+    Err(if why.is_empty() {
+        format!("{keychain} did not {what} {name} ({})", o.status)
+    } else {
+        format!("{keychain} did not {what} {name}: {why}")
+    })
 }
 
 pub fn file_path() -> PathBuf {
@@ -525,8 +657,10 @@ mod file {
         super::super::config::write_private(&super::file_path(), &out).map_err(|e| format!("{e:#}"))
     }
 
-    pub fn get(name: &str) -> Option<String> {
-        load().ok().and_then(|(_, m)| m.get(name).cloned())
+    /// `name` from the file: none when the file does not hold it; an error when the file does
+    /// not open (no passphrase, a wrong one, a broken file).
+    pub fn read(name: &str) -> Result<Option<String>, String> {
+        load().map(|(_, m)| m.get(name).cloned())
     }
 
     pub fn set(name: &str, value: &str) -> Result<(), String> {
