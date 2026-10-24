@@ -272,9 +272,20 @@ pub async fn restore_due<H: HttpPost>(
     }
     if a.released_at.is_none() {
         let master = svc.current_master().await?;
-        let opened = reopen(&svc.db, &master, &drive, &a, "policy", now)
-            .await
-            .map_err(db_err)?;
+        let opened = reopen(
+            &svc.db,
+            &master,
+            &Reopen {
+                drive: &drive.id,
+                bucket: &drive.bucket,
+                period_until,
+                locked_at: a.locked_at,
+            },
+            "policy",
+            now,
+        )
+        .await
+        .map_err(db_err)?;
         if opened {
             return Ok(None);
         }
@@ -304,27 +315,35 @@ pub async fn restore_due<H: HttpPost>(
     Ok(Some(answer))
 }
 
+/// The locked drive [`reopen`] opens: its id and bucket, its period as it stands (counted from
+/// its old period end) and the day it was locked.
+#[derive(Debug, Clone, Copy)]
+pub struct Reopen<'a> {
+    pub drive: &'a str,
+    pub bucket: &'a str,
+    pub period_until: i64,
+    pub locked_at: i64,
+}
+
 /// Opens a locked drive again, its files on the servers (they never left, or the operator
-/// brought them back and checked them): the days paid beyond the day it was locked start
-/// tomorrow ([`period_after_restore`]), the drive is active, its archive row restored with who
-/// did it, its log says so, and its bucket is unlocked last (signed) - a failure before that
-/// leaves the drive locked, and the step runs again. Whether it opened (not when its period
-/// moved meanwhile: asked again, it does).
+/// brought them back and checked them, `azctl archive import`): the days paid beyond the day it
+/// was locked start tomorrow ([`period_after_restore`]), the drive is active, its archive row
+/// restored with who did it (`by`), its log says so, and its bucket is unlocked last (signed) -
+/// a failure before that leaves the drive locked, and the step runs again. Whether it opened
+/// (not when its period moved meanwhile: asked again, it does).
 pub async fn reopen<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
-    drive: &Drive,
-    archive: &Archive,
+    it: &Reopen<'_>,
     by: &str,
     now: i64,
 ) -> Result<bool, HranaError> {
-    let period_until = drive.period_until.unwrap_or(0);
     let tomorrow = azlin_proto::time::day_start(now) + 86_400;
-    let until = period_after_restore(period_until, archive.locked_at, tomorrow);
+    let until = period_after_restore(it.period_until, it.locked_at, tomorrow);
     let changed = db
         .execute(
             "update drives set status = 'active', period_until = ? where id = ? and status in ('archived', 'restore_pending') and period_until = ?",
-            args![until, drive.id.clone(), period_until],
+            args![until, it.drive, it.period_until],
         )
         .await?;
     if changed != 1 {
@@ -338,12 +357,12 @@ pub async fn reopen<H: HttpPost>(
     db.execute_many(&[
         Stmt::new(
             "update drive_archives set state = 'restored', restored_at = ?, restored_by = ? where drive = ? and locked_at = ?",
-            args![day, by, drive.id.clone(), archive.locked_at],
+            args![day, by, it.drive, it.locked_at],
         ),
-        azlin_proto::stmts::lockdown_log(&drive.id, now, "archive_restored", by, Some(&detail)),
+        azlin_proto::stmts::lockdown_log(it.drive, now, "archive_restored", by, Some(&detail)),
     ])
     .await?;
-    rowsig::update_bucket(db, master, &drive.bucket, |b| b.unlock_archived()).await?;
+    rowsig::update_bucket(db, master, it.bucket, |b| b.unlock_archived()).await?;
     Ok(true)
 }
 

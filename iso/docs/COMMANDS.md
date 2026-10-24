@@ -57,6 +57,7 @@ Commands:
   payments     Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; never a drive
   prices       Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the pricing explorer
   drives       Abuse (CONTRACT ban v1): ban a drive with a grace period, lift a ban, delete the objects behind a reported share link
+  archive      The cold archive of drives locked unpaid past their read-only time: the review list (every unpaid drive's timeline and the next step), a locked drive's files to an offline disk and back. Nothing here deletes a customer's data
   finance      Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return, the DATEV export, the evidence, the rates, the deadlines, the costs, a projection
   authority    Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond
   audit        The operator's actions (`rollout_log`): every one of the window, newest first
@@ -3835,6 +3836,41 @@ Options:
       --dry-run          Show the plan; change nothing
   -h, --help             Print help
 ```
+
+### `azctl archive`
+
+The cold archive of drives locked unpaid past their read-only time: the review list (every unpaid drive's timeline and the next step), a locked drive's files to an offline disk and back. Nothing here deletes a customer's data
+
+```
+azctl archive [OPTIONS] <COMMAND>
+
+Commands:
+  list          The review list: every unpaid drive with its timeline (grace, read-only, the day it locks), every locked one with its archive, and what to do next; the tasks first in mind [aliases: review]
+  export        Copy a locked drive's files as the nodes hold them (encrypted by its app, never opened) to a new folder on an offline disk: one file per object, a manifest with each one's BLAKE3, a summary signed by the token master. Its live copy stays until `verify` and `release-live`
+  verify        Read an export back: the summary's signature, the manifest, every object's BLAKE3, and while the live copy exists, that it holds nothing the archive lacks. Whole, the index records it (MAC'd): what `release-live` needs
+  release-live  Drop the live copy of a locked drive after a verified export: its files stay only on the offline disk - a move, not a deletion. The block's leader purges it through Raft
+  import        Bring a locked drive's files back from its disk once its owner proved it is theirs and paid (restore pending): every object written and read back, then the drive opens
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+Written by hand (not regenerated yet). The flags: `export <DRIVE> --to <DIR> [--label <LABEL>] [--dry-run]`,
+`verify <DRIVE> [--from <DIR>]`, `release-live <DRIVE> [--dry-run]`, `import <DRIVE> --from <DIR> [--dry-run]`.
+
+The life of an unpaid drive: writable 14 days after its period, read-only for 90 days (the app warns its owner
+30, 7 and 1 days before each step and copies its files to the owner's computer), then locked by the token server:
+nothing is read or written, the drive is listed in `drive_archives` and on this list as a task. The operator
+exports it to an offline disk, verifies the export, then releases the live copy (the cluster's space comes back;
+the disk, the folder and the day are in the index and the drive's log). An archive is kept ten years at the least
+and never deleted by age. When the owner proves the drive is theirs (a signature of its recovery key or of one of
+its devices over a challenge of the token server) and pays its grace and read-only time, the token server opens it
+at once if its files never left the servers, else it is `restore_pending` and this list names the disk to import
+from. The list's contact column is honest: Azlin keeps no name, email or address with a drive and never links a
+payment to one; the app's notices are the only channel.
 
 ### `azctl finance`
 

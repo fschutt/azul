@@ -19,6 +19,7 @@ pub mod alerts;
 pub mod api;
 pub mod api_golive;
 pub mod approvers;
+pub mod archive;
 pub mod audit;
 pub mod authority;
 pub mod backup;
@@ -394,6 +395,13 @@ pub enum Cmd {
     Drives {
         #[command(subcommand)]
         cmd: DrivesCmd,
+    },
+    /// The cold archive of drives locked unpaid past their read-only time: the review list (every
+    /// unpaid drive's timeline and the next step), a locked drive's files to an offline disk and
+    /// back. Nothing here deletes a customer's data.
+    Archive {
+        #[command(subcommand)]
+        cmd: ArchiveCmd,
     },
     /// Azlin's own VAT (iso/docs/TAX-PLAN.md): revenue, the UStVA, the OSS return, the DATEV
     /// export, the evidence, the rates, the deadlines, the costs, a projection.
@@ -1801,6 +1809,58 @@ pub enum DrivesCmd {
         /// Why (the drive's log keeps it with the operator).
         #[arg(long)]
         reason: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ArchiveCmd {
+    /// The review list: every unpaid drive with its timeline (grace, read-only, the day it locks),
+    /// every locked one with its archive, and what to do next; the tasks first in mind.
+    #[command(alias = "review")]
+    List,
+    /// Copy a locked drive's files as the nodes hold them (encrypted by its app, never opened) to
+    /// a new folder on an offline disk: one file per object, a manifest with each one's BLAKE3,
+    /// a summary signed by the token master. Its live copy stays until `verify` and
+    /// `release-live`.
+    Export {
+        drive: String,
+        /// The mounted disk's folder (`/Volumes/AZ-COLD-07`); the archive is a new folder in it.
+        #[arg(long)]
+        to: std::path::PathBuf,
+        /// The disk's name as written on it; read from the path when it says (`/Volumes/<name>`).
+        #[arg(long)]
+        label: Option<String>,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Read an export back: the summary's signature, the manifest, every object's BLAKE3, and
+    /// while the live copy exists, that it holds nothing the archive lacks. Whole, the index
+    /// records it (MAC'd): what `release-live` needs.
+    Verify {
+        drive: String,
+        /// The archive's folder; by default the one the index names.
+        #[arg(long)]
+        from: Option<std::path::PathBuf>,
+    },
+    /// Drop the live copy of a locked drive after a verified export: its files stay only on the
+    /// offline disk - a move, not a deletion. The block's leader purges it through Raft.
+    ReleaseLive {
+        drive: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Bring a locked drive's files back from its disk once its owner proved it is theirs and
+    /// paid (restore pending): every object written and read back, then the drive opens.
+    Import {
+        drive: String,
+        /// The archive's folder on the mounted disk.
+        #[arg(long)]
+        from: std::path::PathBuf,
         /// Show the plan; change nothing.
         #[arg(long)]
         dry_run: bool,
@@ -7949,6 +8009,46 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(dry_run, &e, yes)?;
                     let link = share.as_deref();
                     drives::delete_objects(&ctl, &drive, link, &keys, &reason, yes, dry_run).await?
+                }
+            };
+            out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;
+        }
+        Cmd::Archive { cmd } => {
+            let e = env_of(&cfg, &env);
+            let a = match cmd {
+                ArchiveCmd::List => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let d = archive::review(&ctl).await?;
+                    out::emit(&d, archive::review_text)?;
+                    return Ok(0);
+                }
+                ArchiveCmd::Export {
+                    drive,
+                    to,
+                    label,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let ctl = ctl_for(&cfg, &e)?;
+                    archive::export(&ctl, &drive, &to, label.as_deref(), yes, dry_run).await?
+                }
+                ArchiveCmd::Verify { drive, from } => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    archive::verify(&ctl, &drive, from.as_deref()).await?
+                }
+                ArchiveCmd::ReleaseLive { drive, dry_run } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                    archive::release_live(&ops, &drive, yes, dry_run).await?
+                }
+                ArchiveCmd::Import {
+                    drive,
+                    from,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let ctl = ctl_for(&cfg, &e)?;
+                    archive::import(&ctl, &drive, &from, yes, dry_run).await?
                 }
             };
             out::emit(&a, |a| action_text(a, |a| format!("{}: done\n", a.summary)))?;

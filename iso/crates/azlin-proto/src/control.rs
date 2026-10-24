@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 
 /// Why a bucket takes no writes (the contract's): each reason has its node code.
 pub use azlin_contract::ReadOnlyWhy;
+/// An unpaid drive's times (the contract's): writable for the grace after its period, read-only
+/// for the read-only time, then locked; its archive kept at the least for the keep time.
+pub use azlin_contract::{ARCHIVE_DEBT_SECS, ARCHIVE_KEEP_SECS, READ_ONLY_SECS, WRITABLE_GRACE_SECS};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Block {

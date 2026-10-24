@@ -794,6 +794,30 @@ The operator's actions (`rollout_log`), newest first:
 
 `locked`: the grace is over; `hours_left` is null then.
 
+### `archive list` (the review list of unpaid and locked drives)
+
+```json
+{"contract":1,"command":"archive list","env":"dev","at":1759900000,
+ "drives":[{"drive":"d_x","status":"restore_pending","stage":"restore_pending",
+   "period_until":1750000000,"read_only_at":1751209600,"locks_at":1758985600,
+   "archive":{"locked_at":1758985600,"state":"restore_pending","keep_until":2074345600,
+     "disk_label":"AZ-COLD-07","disk_path":"/Volumes/AZ-COLD-07/d_x-20260927",
+     "exported_at":1759017600,"exported_by":"ctl:op","objects":1234,"bytes":5368709120,
+     "manifest_blake3":"<hex>","verified_at":1759104000,"released_at":1759190400,"mac":"g0:<hex>",
+     "proof_at":1759795200,"proof_key":"recovery_key:rk_legacy","restore_requested_at":1759795200,
+     "restored_at":null},
+   "next":"TASK: its owner proved it and paid - bring its files back from disk AZ-COLD-07 (...): azctl archive import d_x --from ...",
+   "task":true}],
+ "contact":"none on file: Azlin keeps no name, email or address with a drive and never links a payment to one (D37); ..."}
+```
+
+`stage`: `grace` (writable, unpaid), `read_only`, `locked`, `restore_pending`. The timeline is the contract's:
+read-only 14 days after `period_until`, locked 90 days after that (`locks_at`; a locked drive's is its archive's).
+`archive` is null before the lock. `task`: the operator acts (export, verify, release-live, import, or review an
+archive kept past `keep_until`; nothing deletes one by age). `contact` is the same for every drive: there is none.
+`archive export|verify|release-live|import` answer with the action document; `release-live` is destructive (it
+drops the live copy after a verified export: a move to the offline disk).
+
 ### `payments cash list`
 
 ```json
