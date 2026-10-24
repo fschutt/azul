@@ -1028,4 +1028,42 @@ mod tests {
         assert!(diff.iter().any(|x| x.starts_with("floor")));
         assert_eq!(manifest_diff(None, &new), ["the first image of its line"]);
     }
+
+    /// `image list`'s `prepared`: the image staged last on this computer, each step read from
+    /// its staging folder (the reproduction's record, the signature), and whether Turso has it.
+    #[test]
+    fn the_prepared_image_is_the_one_staged_last_with_its_steps_from_the_files() {
+        let root = tempfile::tempdir().unwrap();
+        let older = root.path().join("generic-x86-v1").join("v1.1.0");
+        let newer = root.path().join("generic-x86-v1").join("v1.2.0");
+        std::fs::create_dir_all(&older).unwrap();
+        std::fs::create_dir_all(&newer).unwrap();
+        staged(&older, b"k1", |m| m.version = "v1.1.0".into());
+        staged(&newer, b"k2", |_| {});
+        let at = |dir: &Path, secs: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(dir.join("manifest.json"))
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+        };
+        at(&older, 1_000_000);
+        at(&newer, 2_000_000);
+        let (slug, version, dir) = newest_staged(root.path()).expect("two are staged");
+        assert_eq!((slug.as_str(), version.as_str()), ("generic-x86-v1", "v1.2.0"));
+        let p = prepared_of(&dir, &slug, &version, &[], None);
+        assert_eq!(p.imported_at, Some(2_000_000));
+        assert!(!p.signed && !p.uploaded && p.reproduced.is_none(), "{p:?}");
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(p.differences, ["the first image of its line"]);
+        // reproduced, signed and uploaded, each from its own evidence
+        let same = |f: &str| Reproduced { file: f.into(), local: Some("a".into()), ci: Some("a".into()) };
+        std::fs::write(dir.join("reproduced.json"), serde_json::to_vec(&vec![same("kernel"), same("manifest.json")]).unwrap()).unwrap();
+        std::fs::write(dir.join("manifest.sig"), "azlin-image-v1 k sig").unwrap();
+        let in_turso = ImageRow { image_slug: slug.clone(), version: version.clone(), ..ImageRow::default() };
+        let p = prepared_of(&dir, &slug, &version, &[in_turso], None);
+        assert!(p.signed && p.uploaded && p.reproduced == Some(true), "{p:?}");
+        assert!(newest_staged(&root.path().join("nothing")).is_none(), "no staging folder: nothing prepared");
+    }
 }

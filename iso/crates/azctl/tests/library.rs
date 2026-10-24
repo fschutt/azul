@@ -161,6 +161,67 @@ fn the_dev_servers_refuse_to_run_inside_another_program() {
     }
 }
 
+/// The documents the AzCtl GUI reads typed are the library's own structs: its fixtures read into
+/// them with the fields its pages show (`image_slug`, `uploaded_by`, `approvals`, not the names a
+/// fixture once made up).
+#[test]
+fn the_guis_status_images_and_silences_fixtures_read_into_the_shared_types() {
+    let status: azctl::api::StatusDoc =
+        serde_json::from_str(include_str!("../../../../apps/azctl/fixtures/status.json")).unwrap();
+    assert!(!status.blocks.is_empty() && !status.blocks[0].nodes.is_empty(), "{status:?}");
+    let images: azctl::api::ImagesDoc =
+        serde_json::from_str(include_str!("../../../../apps/azctl/fixtures/image-list.json")).unwrap();
+    assert!(!images.images.is_empty());
+    for i in &images.images {
+        assert!(!i.image_slug.is_empty() && !i.uploaded_by.is_empty(), "{i:?}");
+    }
+    assert!(images.images.iter().any(|i| i.approvals > 0), "{images:?}");
+    let prepared = images.prepared.expect("the fixture prepares an image");
+    assert!(!prepared.image_slug.is_empty() && !prepared.version.is_empty(), "{prepared:?}");
+    let silences: azctl::api::SilencesDoc = serde_json::from_str(include_str!(
+        "../../../../apps/azctl/fixtures/alerts-silence-list.json"
+    ))
+    .unwrap();
+    assert!(!silences.silences.is_empty());
+    assert!(silences.silences.iter().all(|s| !s.matchers.is_empty() && s.ends_at > s.starts_at));
+}
+
+/// A typed call is a run of its own like `run`: it answers its struct, or the error document's
+/// fields, and prints nothing.
+#[test]
+fn a_typed_call_answers_the_error_documents_fields_and_prints_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vars = isolated(dir.path());
+    // a control plane nobody answers on
+    vars.push(("AZLIN_TURSO_URL".to_string(), "http://127.0.0.1:9".to_string()));
+    vars.push(("AZLIN_TURSO_TOKEN".to_string(), "test".to_string()));
+    let io = |vars: &[(String, String)]| {
+        let (out, err) = (Sink::default(), Sink::default());
+        let mut io = azctl::Io::new(out.clone(), err);
+        for (k, v) in vars {
+            io = io.with_var(k, v);
+        }
+        (io, out)
+    };
+    let (i, out) = io(&vars);
+    let f = azctl::api::status(i, Some("trial"), None).expect_err("nobody answers");
+    assert_eq!(f.kind, "unreachable", "{f:?}");
+    assert!(!f.message.is_empty());
+    assert!(out.text().is_empty(), "{:?}", out.text());
+    let (i, _) = io(&vars);
+    assert_eq!(azctl::api::images(i, Some("trial")).expect_err("nobody answers").kind, "unreachable");
+    let (i, _) = io(&vars);
+    assert_eq!(azctl::api::silences(i, Some("trial")).expect_err("nobody answers").kind, "unreachable");
+}
+
+#[test]
+fn a_cancelled_typed_call_says_so() {
+    let (out, err) = (Sink::default(), Sink::default());
+    let io = azctl::Io::new(out, err).with_cancel(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let f = azctl::api::status(io, Some("trial"), None).expect_err("cancelled before it began");
+    assert_eq!(f.kind, azctl::api::CANCELLED_KIND);
+}
+
 #[test]
 fn a_cancelled_run_comes_back_with_the_cancelled_code_and_no_document() {
     let dir = tempfile::tempdir().unwrap();

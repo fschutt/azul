@@ -211,6 +211,35 @@ fn a_registered_server_hands_its_id_and_boot_instructions_to_the_next_step() {
     assert!(boot.contains("AZLINESP"));
 }
 
+/// A disk's next step, from what its row says (its lifecycle, its disk in the map, the weight
+/// the rules give it), planned like every map change: what azctl's advice names as a command.
+#[test]
+fn a_disks_next_step_is_a_planned_map_change() {
+    let row = |lifecycle: &str, map_state: Option<&str>| LifeRowBody {
+        lifecycle: lifecycle.into(),
+        map_disk: Some(7),
+        map_state: map_state.map(String::from),
+        weight_milli: Some(250),
+        ..LifeRowBody::default()
+    };
+    let next = |r: &LifeRowBody| disk_next(r).map(|q| (q.kind, q.args.join(" ")));
+    assert_eq!(next(&row("suspect", Some("in"))), Some((ActionKind::DiskWeight, "disk weight 7 250".into())));
+    assert_eq!(next(&row("drain-advised", Some("in"))), Some((ActionKind::DiskState, "disk state 7 draining".into())));
+    assert_eq!(next(&row("drained", Some("draining"))), Some((ActionKind::DiskState, "disk state 7 out".into())));
+    assert_eq!(
+        next(&row("untested", Some("in"))),
+        Some((ActionKind::DiskState, "disk state 7 draining".into())),
+        "in the map but never burned in here: it drains first"
+    );
+    assert_eq!(next(&row("untested", None)), None, "the Burn in button");
+    assert_eq!(next(&row("serving", Some("in"))), None);
+    let mut no_disk = row("suspect", Some("in"));
+    no_disk.map_disk = None;
+    assert_eq!(next(&no_disk), None, "nothing to change without its disk in the map");
+    let plan = disk_next(&row("drain-advised", Some("in"))).unwrap().plan_args();
+    assert_eq!(plan.last().map(String::as_str), Some("--dry-run"), "planned first");
+}
+
 #[test]
 fn the_disks_as_their_nodes_see_them_read_from_disk_life() {
     let ServersBody::Life(d) = servers_body(fixture!("disk-life.json")) else {
@@ -223,7 +252,12 @@ fn the_disks_as_their_nodes_see_them_read_from_disk_life() {
     assert_eq!(burning.slot, "Slot 01");
     let suspect = d.disks.iter().find(|r| r.lifecycle == "suspect").unwrap();
     assert_eq!(suspect.smart.as_ref().and_then(|s| s.pending), Some(2));
-    assert_eq!(suspect.advice, vec!["azctl disk weight 4 500"]);
+    // azctl's advice is the command to type; the row offers it as a button instead
+    assert!(suspect.advice.is_empty(), "{:?}", suspect.advice);
+    assert_eq!(
+        disk_next(suspect).map(|r| (r.kind, r.args)),
+        Some((ActionKind::DiskWeight, vec!["disk".to_string(), "weight".into(), "4".into(), "500".into()]))
+    );
     assert_eq!(
         d.safe_to_remove,
         vec!["ams1-s1: safe to remove: Slot 07, serial ZL2ABC07"]

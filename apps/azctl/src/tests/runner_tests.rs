@@ -47,7 +47,7 @@ fn job(args: &[&str], cancel: &Arc<AtomicBool>, stream: bool) -> Vec<JobEvent> {
     let mut events = Vec::new();
     drive(
         &Backend::Library,
-        args.iter().map(|s| s.to_string()).collect(),
+        Work::Args(args.iter().map(|s| s.to_string()).collect()),
         stream,
         None,
         Vec::new(),
@@ -139,7 +139,7 @@ fn a_job_whose_window_is_gone_is_cancelled() {
     let mut events = Vec::new();
     drive(
         &Backend::Library,
-        vec!["--json".to_string(), "config".to_string(), "show".to_string()],
+        Work::Args(vec!["--json".to_string(), "config".to_string(), "show".to_string()]),
         false,
         None,
         Vec::new(),
@@ -170,7 +170,7 @@ fn a_jobs_variables_reach_its_run_and_stay_out_of_the_process() {
     let mut events = Vec::new();
     drive(
         &Backend::Library,
-        ["--json", "--env", "trial", "config", "show"].iter().map(|s| s.to_string()).collect(),
+        Work::Args(["--json", "--env", "trial", "config", "show"].iter().map(|s| s.to_string()).collect()),
         false,
         None,
         vars,
@@ -187,6 +187,63 @@ fn a_jobs_variables_reach_its_run_and_stay_out_of_the_process() {
     let doc: serde_json::Value = serde_json::from_str(done.stdout.trim()).expect("one document");
     assert_eq!(doc["effective"]["turso_url"], "libsql://handed-by-the-job.example", "{doc}");
     assert!(std::env::var("AZLIN_TURSO_URL").map_or(true, |v| !v.contains("handed-by-the-job")));
+}
+
+/// The commands the library answers typed: the page's fetch names its command, the job calls
+/// the library's function instead of reading a document.
+#[test]
+fn status_images_and_silences_are_typed_calls_and_nothing_else_is() {
+    let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    assert_eq!(Call::of_args(&a(&["status"])), Some(Call::Status { block: None }));
+    assert_eq!(Call::of_args(&a(&["status", "b1"])), Some(Call::Status { block: Some("b1".into()) }));
+    assert_eq!(Call::of_args(&a(&["image", "list"])), Some(Call::Images));
+    assert_eq!(Call::of_args(&a(&["alerts", "silence", "list"])), Some(Call::Silences));
+    assert_eq!(Call::of_args(&a(&["alert", "silence", "list"])), Some(Call::Silences), "azctl's alias");
+    for other in [&["status", "b1", "--extra"][..], &["image", "list", "--all"], &["alerts", "list"], &["disks"]] {
+        assert_eq!(Call::of_args(&a(other)), None, "{other:?}");
+    }
+    // the same command line for the E2E's fake and for the markers
+    for call in [Call::Status { block: None }, Call::Status { block: Some("b1".into()) }, Call::Images, Call::Silences] {
+        assert_eq!(Call::of_args(&call.args()), Some(call.clone()));
+    }
+}
+
+/// A typed call runs in-process like any job and ends with the library's answer, not a
+/// document on stdout: here the error's fields of a control plane nobody answers on.
+#[test]
+fn a_typed_job_ends_with_the_librarys_answer() {
+    let dir = std::env::temp_dir().join(format!("azctl-runner-typed-{}", std::process::id()));
+    let at = |p: &str| dir.join(p).display().to_string();
+    let vars = vec![
+        ("HOME".to_string(), at("home")),
+        ("AZLIN_CONFIG_DIR".to_string(), at("config")),
+        ("AZLIN_DEV_STATE".to_string(), at("dev")),
+        ("AZLIN_KEYCHAIN".to_string(), "file".to_string()),
+        ("AZLIN_KEYCHAIN_PASSPHRASE".to_string(), "test".to_string()),
+        ("AZLIN_TURSO_URL".to_string(), "http://127.0.0.1:9".to_string()),
+        ("AZLIN_TURSO_TOKEN".to_string(), "test".to_string()),
+    ];
+    let mut events = Vec::new();
+    drive(
+        &Backend::Library,
+        Work::Call { call: Call::Status { block: None }, env: Some("trial".into()) },
+        false,
+        None,
+        vars,
+        &Arc::new(AtomicBool::new(false)),
+        |batch| {
+            events.extend(batch);
+            true
+        },
+        || false,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let done = done_of(&events);
+    assert!(done.stdout.is_empty(), "{done:?}");
+    match &done.answer {
+        Some(Err(f)) => assert_eq!(f.kind, "unreachable", "{f:?}"),
+        other => panic!("not the library's error: {other:?}"),
+    }
 }
 
 /// The commands a job runs start azctl again as AzCtl itself (`--cli`), never as a binary

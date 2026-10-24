@@ -5,103 +5,92 @@
  "at": 1759900000,
  "images": [
   {
-   "slug": "generic-x86-v1",
-   "version": "v0.3.0",
-   "arch": "x86",
-   "line": "generic-x86",
-   "cpu_level": "v1",
-   "state": "active",
-   "size_bytes": 46137344,
-   "kernel_size": 15728640,
-   "key_id": "k-dev-2026",
-   "profiles": [
-    "qemu-x86-v1-virtio",
-    "t640-x86-v4-xfs12disk"
-   ],
-   "servers": [
-    "n1"
-   ],
-   "uploaded_at": 1759400000,
-   "verified_at": 1759410000,
-   "activated_at": 1759420000,
-   "retired_at": null
-  },
-  {
-   "slug": "generic-x86-v1",
-   "version": "v0.4.0",
-   "arch": "x86",
-   "line": "generic-x86",
-   "cpu_level": "v1",
-   "state": "verified",
-   "size_bytes": 46661632,
-   "kernel_size": 15728640,
-   "key_id": "k-dev-2026",
-   "profiles": [
-    "qemu-x86-v1-virtio",
-    "hcloud-x86-v3-virtio",
-    "t640-x86-v4-xfs12disk"
-   ],
-   "servers": [],
-   "uploaded_at": 1759810000,
-   "verified_at": 1759814000,
-   "activated_at": null,
-   "retired_at": null
-  },
-  {
-   "slug": "generic-x86-v1",
+   "image_slug": "generic-x86-v1",
    "version": "v0.5.0",
    "arch": "x86",
-   "line": "generic-x86",
-   "cpu_level": "v1",
+   "cpu_baseline": "v1",
    "state": "uploaded",
-   "size_bytes": 46923776,
    "kernel_size": 15728640,
-   "key_id": "k-dev-2026",
-   "profiles": [
-    "qemu-x86-v1-virtio",
-    "hcloud-x86-v3-virtio",
-    "t640-x86-v4-xfs12disk"
-   ],
-   "servers": [],
+   "uploaded_by": "k-dev-2026",
    "uploaded_at": 1759896400,
    "verified_at": null,
    "activated_at": null,
-   "retired_at": null
+   "retired_at": null,
+   "approvals": 0,
+   "profiles": [
+    "qemu-x86-v1-virtio",
+    "hcloud-x86-v3-virtio",
+    "t640-x86-v4-xfs12disk"
+   ]
   },
   {
-   "slug": "generic-x86-v1",
+   "image_slug": "generic-x86-v1",
+   "version": "v0.4.0",
+   "arch": "x86",
+   "cpu_baseline": "v1",
+   "state": "verified",
+   "kernel_size": 15728640,
+   "uploaded_by": "k-dev-2026",
+   "uploaded_at": 1759810000,
+   "verified_at": 1759814000,
+   "activated_at": null,
+   "retired_at": null,
+   "approvals": 0,
+   "profiles": [
+    "qemu-x86-v1-virtio",
+    "hcloud-x86-v3-virtio",
+    "t640-x86-v4-xfs12disk"
+   ]
+  },
+  {
+   "image_slug": "generic-x86-v1",
+   "version": "v0.3.0",
+   "arch": "x86",
+   "cpu_baseline": "v1",
+   "state": "active",
+   "kernel_size": 15728640,
+   "uploaded_by": "k-dev-2026",
+   "uploaded_at": 1759400000,
+   "verified_at": 1759410000,
+   "activated_at": 1759420000,
+   "retired_at": null,
+   "approvals": 1,
+   "profiles": [
+    "qemu-x86-v1-virtio",
+    "t640-x86-v4-xfs12disk"
+   ]
+  },
+  {
+   "image_slug": "generic-x86-v1",
    "version": "v0.2.0",
    "arch": "x86",
-   "line": "generic-x86",
-   "cpu_level": "v1",
+   "cpu_baseline": "v1",
    "state": "retired",
-   "size_bytes": 45088768,
    "kernel_size": 15204352,
-   "key_id": "k-dev-2025",
-   "profiles": [
-    "qemu-x86-v1-virtio"
-   ],
-   "servers": [],
+   "uploaded_by": "k-dev-2025",
    "uploaded_at": 1750900000,
    "verified_at": 1750910000,
    "activated_at": 1750920000,
-   "retired_at": 1759500000
+   "retired_at": 1759500000,
+   "approvals": 1,
+   "profiles": [
+    "qemu-x86-v1-virtio"
+   ]
   }
  ],
  "prepared": {
-  "slug": "generic-x86-v1",
+  "image_slug": "generic-x86-v1",
   "version": "v0.6.0",
-  "imported_from": "run 1234",
+  "staging": "/Users/op/.cache/azlin/images/generic-x86-v1/v0.6.0",
   "imported_at": 1759898200,
   "reproduced": true,
   "signed": false,
   "uploaded": false,
   "differences": [
-   "kernel 7.2.11 -> 7.2.12",
-   "profile hcloud-x86-v3-virtio: driver virtio_blk added",
-   "upgrade floor v0.3.0 -> v0.4.0"
+   "input kernel: 7.2.11 -> 7.2.12",
+   "profile hcloud-x86-v3-virtio: driver added: virtio_blk",
+   "floor: v0.3.0 -> v0.4.0"
   ],
   "errors": []
- },
- "activation": null
+ }
 }

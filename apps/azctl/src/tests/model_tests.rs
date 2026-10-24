@@ -90,6 +90,7 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("finance-summary", fixture!("finance-summary.json"), 0),
     ("finance-deadlines", fixture!("finance-deadlines.json"), 0),
     ("image-list", fixture!("image-list.json"), 0),
+    ("alerts-silence-list", fixture!("alerts-silence-list.json"), 0),
     ("profile-list", fixture!("profile-list.json"), 0),
     ("release-key-status", fixture!("release-key-status.json"), 0),
     ("approvers-list", fixture!("approvers-list.json"), 0),
@@ -135,6 +136,70 @@ fn every_fixture_is_a_document_of_its_command_or_an_error() {
             Parsed::Bad(why) => panic!("{name}: {why}"),
         }
     }
+}
+
+/// A typed answer of the library is the same document the page gets from a command's JSON:
+/// the shared struct, in the run's envelope.
+#[test]
+fn a_typed_answer_is_the_document_its_json_would_be() {
+    use crate::runner::Answer;
+    let status: azctl::api::StatusDoc = serde_json::from_str(fixture!("status.json")).unwrap();
+    let from_json = doc(fixture!("status.json"));
+    let Parsed::Doc(typed) = of_answer(Ok(Answer::Status(status)), Some("dev"), "status") else {
+        panic!("a typed answer is a document")
+    };
+    assert_eq!(typed.body, from_json.body);
+    assert_eq!(typed.head.command.as_deref(), Some("status"));
+    assert_eq!(typed.head.env.as_deref(), Some("dev"));
+    assert!(!typed.findings);
+    let images: azctl::api::ImagesDoc = serde_json::from_str(fixture!("image-list.json")).unwrap();
+    let Parsed::Doc(typed) = of_answer(Ok(Answer::Images(images)), Some("dev"), "image list") else {
+        panic!("a typed answer is a document")
+    };
+    assert_eq!(typed.body, doc(fixture!("image-list.json")).body);
+    let silences: azctl::api::SilencesDoc = serde_json::from_str(fixture!("alerts-silence-list.json")).unwrap();
+    let Parsed::Doc(typed) = of_answer(Ok(Answer::Silences(silences)), Some("dev"), "alerts silence list") else {
+        panic!("a typed answer is a document")
+    };
+    assert_eq!(typed.body, doc(fixture!("alerts-silence-list.json")).body);
+}
+
+/// A typed call's error reads as an error document's, without the commands it quotes.
+#[test]
+fn a_typed_error_is_the_failure_an_error_document_would_be() {
+    let f = azctl::api::Failure {
+        kind: "not_configured".into(),
+        message: "no Turso URL for trial: run `azctl init`".into(),
+        completed: Vec::new(),
+        next: None,
+    };
+    match of_answer(Err(f), Some("trial"), "status") {
+        Parsed::Error(e) => {
+            assert_eq!(e.kind, "not_configured");
+            assert_eq!(e.message, "no Turso URL for trial");
+            assert_eq!(e.head.env.as_deref(), Some("trial"));
+        }
+        other => panic!("not an error: {other:?}"),
+    }
+}
+
+/// The image list is the library's struct: `image_slug`, the signing key as `uploaded_by`, the
+/// approvals, the profiles, and the image prepared on this computer.
+#[test]
+fn the_image_list_reads_the_shared_fields() {
+    let Body::Images(d) = doc(fixture!("image-list.json")).body else {
+        panic!("not the image list")
+    };
+    let active = d.images.iter().find(|i| i.state == "active").expect("an active image");
+    assert_eq!(active.image_slug, "generic-x86-v1");
+    assert_eq!(active.uploaded_by, "k-dev-2026");
+    assert_eq!(active.cpu_baseline, "v1");
+    assert!(active.approvals >= 1);
+    assert!(active.profiles.iter().any(|p| p == "t640-x86-v4-xfs12disk"));
+    let p = d.prepared.expect("an image prepared here");
+    assert_eq!((p.image_slug.as_str(), p.version.as_str()), ("generic-x86-v1", "v0.6.0"));
+    assert_eq!(p.reproduced, Some(true));
+    assert!(!p.signed && !p.uploaded);
 }
 
 #[test]
@@ -834,6 +899,36 @@ fn every_way_azctl_quotes_a_command_reads_without_it() {
     }
 }
 
+/// azctl does not always quote its commands: an unquoted `azctl <command> ...` goes the same
+/// way, a text that is nothing but a command goes whole, and azctl's name before anything but
+/// a command stays.
+#[test]
+fn an_unquoted_command_reads_without_it_too() {
+    let cases = [
+        (
+            "n1 (qemu-x86-v1-virtio) installs v0.4.0 only when its desired_release names it: azctl rollout start",
+            "n1 (qemu-x86-v1-virtio) installs v0.4.0 only when its desired_release names it",
+        ),
+        ("azctl disk weight 4 500", ""),
+        ("azctl disk replace <serial of d1> (or try again: azctl disk burnin n1 d1)", ""),
+        ("azctl build --image generic-x86-v1 --offline at tag v0.6.0", ""),
+        (
+            "the map has it in, but this node never burned it in: azctl disk state 4 draining, then azctl disk burnin n1 d1",
+            "the map has it in, but this node never burned it in",
+        ),
+        (
+            "n3 has no admin token: it cannot be anchored from here (the hard reset: azctl node move n3 <its server> --keep-data)",
+            "n3 has no admin token: it cannot be anchored from here (the hard reset)",
+        ),
+        // azctl's name before what it does is no command
+        ("azctl prepares the returns; you file them in Mein ELSTER", "azctl prepares the returns; you file them in Mein ELSTER"),
+        ("azctl has no command that purges early.", "azctl has no command that purges early."),
+    ];
+    for (azctls, shown) in cases {
+        assert_eq!(without_commands(azctls), shown, "from {azctls:?}");
+    }
+}
+
 /// What finishes a run that stopped halfway: azctl names the command; AzCtl keeps only the
 /// words a person acts on and shows nothing when the command was all.
 #[test]
@@ -860,6 +955,9 @@ fn no_fixture_shows_a_command_to_type_once_read() {
         let text = std::fs::read_to_string(&path).expect("a fixture");
         let shown = format!("{:?}", parse(&text, Some(0)));
         assert!(!shown.contains("`azctl "), "{}: {shown}", path.display());
+        for command in AZCTL_COMMANDS {
+            assert!(!shown.contains(&format!("azctl {command} ")), "{}: {shown}", path.display());
+        }
         read += 1;
     }
     assert!(read > 100, "{read} fixtures");
