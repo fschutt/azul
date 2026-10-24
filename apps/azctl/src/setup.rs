@@ -20,6 +20,7 @@ pub mod control;
 pub mod encryption;
 pub mod hardware;
 pub mod mapkey;
+pub mod pairing;
 pub mod relkeys;
 pub mod secrets;
 pub mod store;

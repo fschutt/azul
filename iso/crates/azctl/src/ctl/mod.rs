@@ -18,6 +18,7 @@ pub mod acme;
 pub mod alerts;
 pub mod api;
 pub mod api_golive;
+pub mod approvers;
 pub mod audit;
 pub mod authority;
 pub mod backup;
@@ -486,6 +487,22 @@ pub enum Cmd {
     Image {
         #[command(subcommand)]
         cmd: ImageCmd,
+    },
+    /// Pair a phone in person (a QR code, then the same six digits on both screens); `pair list`,
+    /// `pair forget <device id>`. Pairing gives no rights: `approvers add` does.
+    Pair {
+        #[command(subcommand)]
+        cmd: Option<PairCmd>,
+        /// The name the phone shows for this computer (kept for later pairings).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// The phones that approve release images: the list in the control database, and changes to
+    /// it (signed by two of: this computer's release key, the offline next key, a current
+    /// approver on its phone).
+    Approvers {
+        #[command(subcommand)]
+        cmd: Option<ApproversCmd>,
     },
     /// Releases to nodes: `rollout start <version>` (canary first, one node per block), halt, resume, status.
     Rollout {
@@ -1047,6 +1064,76 @@ pub enum ReleaseKeyCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum PairCmd {
+    /// The phones paired with this computer, and whether each is in the approver list.
+    List,
+    /// This computer no longer lets the phone in (it stays in the approver list until removed).
+    Forget { device_id: String },
+}
+
+/// Which signatures an approver-list change gathers.
+#[derive(clap::Args, Debug)]
+pub struct CosignArgs {
+    /// Do not sign with this computer's release key (the offline next key and a phone sign).
+    #[arg(long)]
+    no_release: bool,
+    /// With the sealed dev key (phase A); else the Keychain's release key (phase B).
+    #[arg(long)]
+    dev: bool,
+    /// The dev key's passphrase from one line of stdin.
+    #[arg(long)]
+    passphrase_stdin: bool,
+    /// Signature lines made elsewhere: the offline next key's (`approvers sign-next`), or the
+    /// file an earlier run kept.
+    #[arg(long = "sig")]
+    sigs: Vec<std::path::PathBuf>,
+    /// Ask a current approver to sign on its phone.
+    #[arg(long)]
+    ask_phone: bool,
+    /// The list an earlier run kept for the offline machine: signed again exactly as it is.
+    #[arg(long)]
+    doc: Option<std::path::PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ApproversCmd {
+    /// The current list (walked from the genesis), the paired phones, this computer.
+    List,
+    /// A paired phone becomes an approver.
+    Add {
+        device_id: String,
+        #[command(flatten)]
+        cosign: CosignArgs,
+    },
+    /// An approver leaves the list (never the last one: `replace` a lost phone).
+    Remove {
+        device_id: String,
+        #[command(flatten)]
+        cosign: CosignArgs,
+    },
+    /// A lost phone leaves and a paired one comes, in one list (this computer and the offline
+    /// next key sign it).
+    Replace {
+        remove: String,
+        add: String,
+        #[command(flatten)]
+        cosign: CosignArgs,
+    },
+    /// On the offline machine: the next key's signature line over a kept list.
+    SignNext {
+        doc: std::path::PathBuf,
+        /// The next key's offline export.
+        #[arg(long)]
+        key: std::path::PathBuf,
+        /// Where the line goes (default: stdout).
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        #[arg(long)]
+        passphrase_stdin: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum ImageCmd {
     /// The images in the control database, newest first, with their state and approvals.
     List,
@@ -1097,6 +1184,9 @@ pub enum ImageCmd {
         /// The phone's approval (azlin-activate-v1), collected by the GUI.
         #[arg(long)]
         approval: Option<std::path::PathBuf>,
+        /// Ask a paired approver's phone now and wait for it (two minutes), instead of a file.
+        #[arg(long, conflicts_with = "approval")]
+        ask_phone: bool,
         /// The version again: activation is never a slip.
         #[arg(long, default_value = "")]
         confirm: String,
@@ -1111,6 +1201,9 @@ pub enum ImageCmd {
         node: String,
         #[arg(long)]
         approval: Option<std::path::PathBuf>,
+        /// Ask a paired approver's phone now and wait for it (two minutes), instead of a file.
+        #[arg(long, conflicts_with = "approval")]
+        ask_phone: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -3489,6 +3582,123 @@ fn passphrase_of(stdin: bool) -> relkey::Passphrase {
     }
 }
 
+/// The record of the phone `device_id` paired with this computer.
+fn paired_record(device_id: &str) -> anyhow::Result<azlin_pair::DeviceRecord> {
+    approvers::paired()
+        .into_iter()
+        .find(|p| p.record.device_id == device_id)
+        .map(|p| p.record)
+        .ok_or_else(|| {
+            out::err(
+                out::NOT_FOUND,
+                format!("{device_id} is not paired with this computer (`azctl pair`, then `azctl pair list`)"),
+            )
+        })
+}
+
+/// The signatures the options of an approver-list change ask for: the files' lines read in.
+fn cosign_of(a: CosignArgs) -> anyhow::Result<approvers::Cosign> {
+    let mut lines = Vec::new();
+    for f in &a.sigs {
+        lines.push(std::fs::read_to_string(f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?);
+    }
+    let doc = match &a.doc {
+        Some(f) => Some(std::fs::read_to_string(f).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?),
+        None => None,
+    };
+    Ok(approvers::Cosign {
+        release: !a.no_release,
+        dev: a.dev,
+        pass: passphrase_of(a.passphrase_stdin),
+        passphrase: None,
+        lines,
+        ask_phone: a.ask_phone,
+        doc,
+    })
+}
+
+fn paired_text(phones: &[approvers::PairedView]) -> String {
+    if phones.is_empty() {
+        return "no phone is paired with this computer (`azctl pair`)\n".into();
+    }
+    phones
+        .iter()
+        .map(|p| {
+            format!(
+                "{:<24} {:<8} {}/{}  {}  {}\n",
+                p.name,
+                p.platform,
+                p.method,
+                p.tier,
+                p.device_id,
+                if p.in_list {
+                    "approves"
+                } else {
+                    "does not approve (`azctl approvers add <device id>`)"
+                }
+            )
+        })
+        .collect()
+}
+
+fn approvers_text(d: &approvers::ApproversDoc) -> String {
+    let mut t = match &d.current {
+        None => "no approver list yet: the first one is signed by both release keys\n".to_string(),
+        Some(l) => {
+            let mut t = format!("approver list {} ({}):\n", l.seq, &l.sha256[..16]);
+            for a in &l.approvers {
+                t.push_str(&format!(
+                    "  {:<24} {}  added {}{}\n",
+                    a.name,
+                    a.device_id,
+                    azlin_proto::time::rfc3339(a.added),
+                    if a.paired { "  paired here" } else { "" }
+                ));
+            }
+            t
+        }
+    };
+    if let Some(p) = &d.problem {
+        t.push_str(&format!("problem: {p}\n"));
+    }
+    t.push_str("paired with this computer:\n");
+    for line in paired_text(&d.paired).lines() {
+        t.push_str(&format!("  {line}\n"));
+    }
+    t.push_str(&format!("this computer: {} ({})\n", d.this_name, d.this_computer));
+    t
+}
+
+fn approver_outcome_text(o: &approvers::ApproverOutcome) -> String {
+    match o {
+        approvers::ApproverOutcome::Done(c) => format!(
+            "approver list {} stored and read back, signed by: {}\napprovers now: {}\n",
+            c.seq,
+            c.groups.join(", "),
+            c.after
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        approvers::ApproverOutcome::NeedsSecondGroup {
+            plan,
+            groups,
+            doc_file,
+            sigs_file,
+        } => format!(
+            "approver list {} is signed by one group only ({}): nothing was stored.\n\
+             Sign it on the offline machine:\n  azctl approvers sign-next {} --key <the next key's export> --out next.sig\n\
+             then run this again with: --doc {} --sig {} --sig next.sig\n",
+            plan.seq,
+            if groups.is_empty() { "none".to_string() } else { groups.join(", ") },
+            doc_file.display(),
+            doc_file.display(),
+            sigs_file.display()
+        ),
+    }
+}
+
 fn action_text(a: &Action, line: impl FnOnce(&Action) -> String) -> String {
     if a.dry_run {
         a.text()
@@ -5703,10 +5913,19 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             image_slug,
                             version,
                             approval,
+                            ask_phone,
                             confirm,
                             dry_run,
                         } => {
                             live_guard_unless(dry_run, &e, yes)?;
+                            // the phone is asked only for a run that would go ahead: a plan, or
+                            // a version not confirmed, is answered before anyone is bothered
+                            let approval = if ask_phone && !dry_run && confirm == version {
+                                let rows = approvers::lists(&ctl).await?;
+                                Some(image::ask_phone(&rows, &image_slug, &version).await?)
+                            } else {
+                                approval
+                            };
                             let a = image::activate(
                                 &ctl,
                                 &image_slug,
@@ -5725,10 +5944,21 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             version,
                             node,
                             approval,
+                            ask_phone,
                             dry_run,
                         } => {
                             live_guard_unless(dry_run, &e, yes)?;
                             let ops = ops::Ops::new(cfg.clone(), e.clone())?;
+                            // during an outage the lists come from the last read beside the image
+                            let approval = if ask_phone && !dry_run {
+                                let rows = match approvers::lists(&ops.ctl).await {
+                                    Ok(rows) => rows,
+                                    Err(_) => image::cached_lists(&image_slug, &version)?,
+                                };
+                                Some(image::ask_phone(&rows, &image_slug, &version).await?)
+                            } else {
+                                approval
+                            };
                             let a = image::push(
                                 &ops,
                                 &image_slug,
@@ -5781,6 +6011,90 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             })?;
                         }
                     }
+                }
+            }
+        }
+        Cmd::Pair { cmd, name } => match cmd {
+            None => {
+                let v = approvers::pair_here(name.as_deref()).await?;
+                let text = format!(
+                    "paired with \"{}\" ({}). It approves nothing until `azctl approvers add {}`.\n",
+                    v.name, v.platform, v.device_id
+                );
+                out::emit(&v, |_| text)?;
+            }
+            Some(PairCmd::List) => {
+                let e = env_of(&cfg, &env);
+                let ctl = ctl_for(&cfg, &e)?;
+                let d = approvers::approvers(&ctl).await?;
+                let text = paired_text(&d.paired);
+                out::emit(&d.paired, |_| text)?;
+            }
+            Some(PairCmd::Forget { device_id }) => {
+                if !approvers::forget(&device_id)? {
+                    return Err(out::err(
+                        out::NOT_FOUND,
+                        format!("{device_id} is not paired with this computer"),
+                    ));
+                }
+                let a = done(
+                    "pair forget",
+                    format!("{device_id} no longer gets in (the approver list is unchanged)"),
+                    json!({ "device_id": device_id }),
+                );
+                out::emit(&a, |a| format!("{}\n", a.summary))?;
+            }
+        },
+        Cmd::Approvers { cmd } => {
+            let e = env_of(&cfg, &env);
+            match cmd.unwrap_or(ApproversCmd::List) {
+                ApproversCmd::List => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let d = approvers::approvers(&ctl).await?;
+                    out::emit(&d, approvers_text)?;
+                }
+                ApproversCmd::SignNext {
+                    doc,
+                    key,
+                    out: file,
+                    passphrase_stdin,
+                } => {
+                    let text = std::fs::read_to_string(&doc)?;
+                    let line = approvers::sign_next(&text, &key, passphrase_of(passphrase_stdin))?;
+                    if let Some(f) = &file {
+                        std::fs::write(f, &line)?;
+                    }
+                    let shown = match &file {
+                        Some(f) => format!("the next key's signature is in {}\n", f.display()),
+                        None => line.clone(),
+                    };
+                    out::emit(&json!({ "line": line, "file": file }), |_| shown)?;
+                }
+                cmd => {
+                    let (edit, cosign) = match cmd {
+                        ApproversCmd::Add { device_id, cosign } => {
+                            (approvers::ApproverEdit::Add(paired_record(&device_id)?), cosign)
+                        }
+                        ApproversCmd::Remove { device_id, cosign } => {
+                            (approvers::ApproverEdit::Remove(device_id), cosign)
+                        }
+                        ApproversCmd::Replace {
+                            remove,
+                            add,
+                            cosign,
+                        } => (
+                            approvers::ApproverEdit::Replace {
+                                remove,
+                                add: paired_record(&add)?,
+                            },
+                            cosign,
+                        ),
+                        ApproversCmd::List | ApproversCmd::SignNext { .. } => return Ok(0),
+                    };
+                    live_guard(&e, yes)?;
+                    let ctl = ctl_for(&cfg, &e)?;
+                    let o = approvers::change(&ctl, &e, &edit, cosign_of(cosign)?).await?;
+                    out::emit(&o, approver_outcome_text)?;
                 }
             }
         }

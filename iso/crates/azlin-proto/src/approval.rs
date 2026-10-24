@@ -22,7 +22,7 @@ pub const APPROVERS_FORMAT: &str = "azlin-approvers-v1";
 pub const APPROVERS_SIG_DOMAIN: &str = "azlin-approvers-sig-v1";
 
 /// The statement's keys, in the order the phone writes them.
-const KEYS: [&str; 17] = [
+pub const KEYS: [&str; 17] = [
     "image_slug",
     "version",
     "arch",
@@ -107,6 +107,35 @@ impl Activation {
     }
 }
 
+/// The keys the phone appends to the requester's part of a statement, in this order.
+pub const PHONE_KEYS: [&str; 3] = ["method", "tier", "approved_at"];
+
+/// The requester's part of a statement: the format line and every key of [`KEYS`] before
+/// [`PHONE_KEYS`], from `fields` (what azctl sends and the phone shows).
+pub fn request_text(fields: &[(&str, String)]) -> String {
+    let mut s = format!("{ACTIVATE_FORMAT}\n");
+    for key in &KEYS[..KEYS.len() - PHONE_KEYS.len()] {
+        let v = fields
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        s.push_str(&format!("{key}={v}\n"));
+    }
+    s
+}
+
+/// `request` (a [`request_text`]) completed by the phone: how it checked its owner, the tier,
+/// and when. These are the bytes it signs.
+pub fn complete(request: &str, method: &str, tier: &str, approved_at: i64) -> String {
+    format!("{request}method={method}\ntier={tier}\napproved_at={approved_at}\n")
+}
+
+/// The approval file: the signed statement, then `sig=<base64 DER>`.
+pub fn activation_file(signed: &str, der: &[u8]) -> String {
+    format!("{signed}sig={}\n", crate::b64(der))
+}
+
 /// The statement for `fields` in [`KEYS`] order, unsigned (what the phone signs).
 pub fn statement(fields: &[(&str, String)]) -> String {
     let mut s = format!("{ACTIVATE_FORMAT}\n");
@@ -132,6 +161,32 @@ pub struct Approver {
     pub added: i64,
     /// A name for people.
     pub name: String,
+}
+
+impl Approver {
+    /// Its line in an `azlin-approvers-v1` document.
+    pub fn line(&self) -> String {
+        format!(
+            "approver={} p256-ecdsa {} {} {}\n",
+            self.device_id,
+            crate::b64(&self.public_key),
+            self.added,
+            self.name
+        )
+    }
+}
+
+/// The `azlin-approvers-v1` document of list `seq` on top of the list whose document hashes to
+/// `prev_sha256` (none for the genesis), naming `approvers` in this order.
+pub fn approvers_document(seq: u64, prev_sha256: Option<&str>, approvers: &[Approver]) -> String {
+    let mut doc = format!(
+        "{APPROVERS_FORMAT}\nseq={seq}\nprev_sha256={}\n",
+        prev_sha256.unwrap_or("none")
+    );
+    for a in approvers {
+        doc.push_str(&a.line());
+    }
+    doc
 }
 
 /// An approver list, as accepted.
@@ -242,13 +297,16 @@ pub fn sign_approvers_release(key: &ed25519_dalek::SigningKey, doc: &str) -> Str
 pub fn sign_approvers_device(key: &p256::ecdsa::SigningKey, device_id: &str, doc: &str) -> String {
     use p256::ecdsa::signature::Signer;
     let sig: p256::ecdsa::Signature = key.sign(&approvers_message(doc));
-    format!(
-        "approver {device_id} {}\n",
-        crate::b64(sig.to_der().as_bytes())
-    )
+    approver_sig_line(device_id, sig.to_der().as_bytes())
 }
 
-fn p256_verify(public_key: &[u8], msg: &[u8], der: &[u8]) -> bool {
+/// The signature line of an approver whose key made `der` over [`approvers_message`].
+pub fn approver_sig_line(device_id: &str, der: &[u8]) -> String {
+    format!("approver {device_id} {}\n", crate::b64(der))
+}
+
+/// Whether `der` is an ECDSA P-256 signature of `msg` by the SEC1 key `public_key`.
+pub fn p256_verify(public_key: &[u8], msg: &[u8], der: &[u8]) -> bool {
     let Ok(vk) = p256::ecdsa::VerifyingKey::from_sec1_bytes(public_key) else {
         return false;
     };
@@ -446,7 +504,7 @@ fn check_one(
 pub fn sign_activation(key: &p256::ecdsa::SigningKey, unsigned: &str) -> String {
     use p256::ecdsa::signature::Signer;
     let sig: p256::ecdsa::Signature = key.sign(unsigned.as_bytes());
-    format!("{unsigned}sig={}\n", crate::b64(sig.to_der().as_bytes()))
+    activation_file(unsigned, sig.to_der().as_bytes())
 }
 
 /// An approval key from 32 bytes (the stand-in phone of the tests and the GUI's fixtures; a real
@@ -751,5 +809,34 @@ mod tests {
         assert!(Activation::parse(&swapped).is_err());
         assert!(Activation::parse(a.trim_end()).is_err(), "no final newline");
         assert!(Activation::parse(&a.replace("azlin-activate-v1", "azlin-activate-v2")).is_err());
+    }
+
+    #[test]
+    fn the_requesters_part_completed_by_the_phone_is_the_whole_statement() {
+        let fields: Vec<(&str, String)> = KEYS
+            .iter()
+            .map(|k| {
+                let v = match *k {
+                    "method" => "face".to_string(),
+                    "tier" => "strong".to_string(),
+                    "approved_at" => "1010".to_string(),
+                    other => format!("{other}-value"),
+                };
+                (*k, v)
+            })
+            .collect();
+        let request = request_text(&fields);
+        assert!(!request.contains("method="), "the phone appends its own lines");
+        assert_eq!(complete(&request, "face", "strong", 1010), statement(&fields));
+        let key = approval_key_from_seed([7; 32]).unwrap();
+        assert_eq!(
+            sign_activation(&key, &statement(&fields)),
+            {
+                use p256::ecdsa::signature::Signer;
+                let sig: p256::ecdsa::Signature = key.sign(statement(&fields).as_bytes());
+                activation_file(&statement(&fields), sig.to_der().as_bytes())
+            },
+            "RFC 6979 signatures are deterministic, so both ways give the same file"
+        );
     }
 }

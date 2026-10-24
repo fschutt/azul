@@ -1440,6 +1440,11 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 .or_default()
                 .finish(id, parsed, format::now());
             rows_changed(&mut s.tables, tables_of(&key));
+            // a pairing goes on by itself: its code shown, it waits for the phone; paired, the
+            // approver list is read again
+            if key == setup::relkeys::PAIR_KEY || key == setup::relkeys::PAIR_CODE_KEY {
+                setup::relkeys::answered(app, s, info, &key);
+            }
             // the configuration says whether a provider is set up: its cards and its servers
             if key == "config" {
                 let before = s.filters.providers;
@@ -1838,6 +1843,10 @@ extern "C" fn on_poll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Tim
         poll_moves(&handle, s, &mut info.callback_info);
         stackview::poll(&handle, s, &mut info.callback_info);
         mapedit::poll(&handle, s, &mut info.callback_info);
+        // a pairing's code and a phone being asked show the time left
+        if setup::relkeys::ticking(s) {
+            return TimerCallbackReturn::continue_and_refresh_dom();
+        }
     }
     TimerCallbackReturn::continue_unchanged()
 }

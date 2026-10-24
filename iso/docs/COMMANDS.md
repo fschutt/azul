@@ -5824,7 +5824,7 @@ Options:
   -h, --help       Print help
 ```
 
-Their arguments: `image import-ci <image_slug> <version> (--run <id> | --dir <path>)`, `image reproduce <image_slug> <version>`, `image sign <image_slug> <version> [--dev] [--passphrase-stdin] [--dry-run]`, `image upload|verify|retire <image_slug> <version> [--dry-run]`, `image activate <image_slug> <version> [--approval <file>] --confirm <version> [--dry-run]`, `image push <image_slug> <version> --node <n> [--approval <file>] [--dry-run]`, `image media <image_slug> <version> --iso|--disk`, `image gc [--apply]`.
+Their arguments: `image import-ci <image_slug> <version> (--run <id> | --dir <path>)`, `image reproduce <image_slug> <version>`, `image sign <image_slug> <version> [--dev] [--passphrase-stdin] [--dry-run]`, `image upload|verify|retire <image_slug> <version> [--dry-run]`, `image activate <image_slug> <version> [--approval <file> | --ask-phone] --confirm <version> [--dry-run]`, `image push <image_slug> <version> --node <n> [--approval <file> | --ask-phone] [--dry-run]` (`--ask-phone`: a paired approver's phone is asked now, and the run waits two minutes for it), `image media <image_slug> <version> --iso|--disk`, `image gc [--apply]`.
 
 #### `azctl image list`
 
@@ -6032,6 +6032,18 @@ Options:
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
 ```
+
+### `azctl pair`
+
+Pair a phone in person (a QR code, then the same six digits on both screens); `pair list`, `pair forget <device id>`. Pairing gives no rights: `approvers add` does
+
+Its arguments: `pair [--name <name>]` (the name the phone shows for this computer; the six digits are compared by the person at the terminal: `--yes` never answers it and `--json` is refused), `pair list`, `pair forget <device_id>`.
+
+### `azctl approvers`
+
+The phones that approve release images: the list in the control database, and changes to it (signed by two of: this computer's release key, the offline next key, a current approver on its phone)
+
+Its arguments: `approvers [list]`, `approvers add <device_id>`, `approvers remove <device_id>`, `approvers replace <lost_device_id> <new_device_id>`, each with `[--no-release] [--dev] [--passphrase-stdin] [--sig <file>]... [--ask-phone] [--doc <kept list>]`; `approvers sign-next <doc> --key <export> [--out <file>] [--passphrase-stdin]` (on the offline machine). A change signed by one group only stores nothing and keeps its list and signatures in `~/.config/azlin/approvers/<env>-<seq>.doc|.sigs`.
 
 ### `azctl rollout`
 

@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [features]
 default = ["host"]
-host = ["dep:clap", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age", "dep:gix", "dep:zip", "dep:flate2", "dep:libc", "dep:security-framework", "dep:windows-sys", "dep:zstd", "dep:rustix"]
+host = ["dep:clap", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age", "dep:gix", "dep:zip", "dep:flate2", "dep:libc", "dep:security-framework", "dep:windows-sys", "dep:zstd", "dep:rustix", "dep:azlin-pair"]
 dev = ["host", "azinit/dev", "dep:turmoil"]
 # The direct ELSTER submission (ctl/eric.rs). It needs the crate eric-sdk 0.7.2 (Apache-2.0, the
 # eric-rs repository), not in the lockfile yet: after its review add
@@ -29,6 +29,9 @@ eric = ["host"]
 
 [dependencies]
 azlin-proto = { workspace = true, features = ["approvals", "shares"] }
+# pairing a phone and asking it for approvals (ctl/approvers.rs): the protocol the phone app
+# shares, over iroh (1.3.0, already in Cargo.lock through azinit and azlin-client)
+azlin-pair = { path = "../azlin-pair", features = ["iroh"], optional = true }
 azinit = { workspace = true }
 azlin-token = { workspace = true, optional = true }
 # the payment methods registry: `test purchase` pays every local method the token server offers

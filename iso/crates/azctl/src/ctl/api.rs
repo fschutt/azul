@@ -509,6 +509,145 @@ pub fn dev_disk_evacuate(io: Io, node: &str, disk: &str, dry_run: bool) -> Resul
     })
 }
 
+// ---- the approvers, pairing a phone, asking it --------------------------------------------------
+
+pub use super::approvers::{
+    ApprovalSession, ApproverChange, ApproverEdit, ApproverEntry, ApproverOp, ApproverOutcome,
+    ApproverPlan, ApproversDoc, AskFor, AskOutcome, Cosign, ListView, PairCode, PairOptions,
+    PairSession, PairStart, PairedView,
+};
+
+/// The Setup page's change of the approver list: its plan (`dry_run`) or its run; the
+/// development key's passphrase comes in the run's [`SECRET_VAR`].
+pub fn setup_approver_change(
+    io: Io,
+    env: Option<&str>,
+    op: &ApproverOp,
+    ask_phone: bool,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let op = op.clone();
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        let given = crate::ctx::var(SECRET_VAR).ok();
+        super::approvers::change_action(&ctl, &env, &op, ask_phone, given.as_deref(), dry_run)
+            .await
+    })
+}
+/// The pending request and the waiting screen's status; a paired phone's record.
+pub use azlin_pair::approve::{DeskStatus, PendingView};
+pub use azlin_pair::DeviceRecord;
+
+/// The current approver list (walked from the genesis), the phones paired with this computer,
+/// this computer's id and name.
+pub fn approvers(io: Io, env: Option<&str>) -> Result<ApproversDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::approvers::approvers(&ctl).await
+    })
+}
+
+/// A paired phone becomes an approver: the next list, signed per `cosign` (the release key, the
+/// offline next key's line, a current approver on its phone), stored and read back; or kept for
+/// the offline machine when one group signed.
+pub fn approver_add(
+    io: Io,
+    env: Option<&str>,
+    record: &DeviceRecord,
+    cosign: Cosign,
+) -> Result<ApproverOutcome, Failure> {
+    let edit = ApproverEdit::Add(record.clone());
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::approvers::change(&ctl, &env, &edit, cosign).await
+    })
+}
+
+/// An approver leaves the list (`device_id`), signed and stored as [`approver_add`] does. A lost
+/// phone is replaced in one list with [`approver_change`] and [`ApproverEdit::Replace`].
+pub fn approver_remove(
+    io: Io,
+    env: Option<&str>,
+    device_id: &str,
+    cosign: Cosign,
+) -> Result<ApproverOutcome, Failure> {
+    approver_change(io, env, ApproverEdit::Remove(device_id.to_string()), cosign)
+}
+
+/// Any change of the approver list.
+pub fn approver_change(
+    io: Io,
+    env: Option<&str>,
+    edit: ApproverEdit,
+    cosign: Cosign,
+) -> Result<ApproverOutcome, Failure> {
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::approvers::change(&ctl, &env, &edit, cosign).await
+    })
+}
+
+/// Starts pairing a phone: the QR code to show (and the name the phone will show for this
+/// computer). The session waits for the phone in the background.
+pub fn pair_start(io: Io, opts: &PairOptions) -> Result<PairSession, Failure> {
+    let (_run, _entered) = ctx::begin(io);
+    let r = (|| -> anyhow::Result<PairSession> {
+        super::approvers::set_name(opts.name.trim())?;
+        let key = super::approvers::endpoint_key()?;
+        PairSession::start(&key, opts.name.trim())
+    })();
+    r.map_err(|e| Failure::of(&e))
+}
+
+/// Blocks until a phone proved it scanned the code: the six digits to compare ("check that your
+/// phone shows the same 6 digits"). [`PairSession::cancel`] from another thread ends the wait.
+pub fn pair_wait(session: &PairSession) -> Result<PairCode, Failure> {
+    session.wait().map_err(|e| Failure::of(&e))
+}
+
+/// The owner compared the digits (`same`); on yes, and once the phone accepted too, the phone is
+/// paired and kept in the keychain. It approves nothing until it is added to the list.
+pub fn pair_confirm(io: Io, session: &PairSession, same: bool) -> Result<PairedView, Failure> {
+    let paired = session.confirm(same).map_err(|e| Failure::of(&e))?;
+    let (_run, _entered) = ctx::begin(io);
+    let view = super::approvers::paired_view(&paired, None);
+    super::approvers::keep_paired(paired).map_err(|e| Failure::of(&e))?;
+    Ok(view)
+}
+
+/// Forgets a paired phone on this computer (it no longer gets in); false when it was not paired.
+pub fn pair_forget(io: Io, device_id: &str) -> Result<bool, Failure> {
+    let (_run, _entered) = ctx::begin(io);
+    super::approvers::forget(device_id).map_err(|e| Failure::of(&e))
+}
+
+/// The record of a paired phone, for [`approver_add`].
+pub fn paired_record(io: Io, device_id: &str) -> Option<DeviceRecord> {
+    let (_run, _entered) = ctx::begin(io);
+    super::approvers::paired()
+        .into_iter()
+        .find(|p| p.record.device_id == device_id)
+        .map(|p| p.record)
+}
+
+/// Asks the paired approver phones (`ask`, an image to put live): the request waits on this
+/// computer until the phone, opened, fetches it. [`ApprovalSession::status`] tells the waiting
+/// screen whether the phone connected; [`approval_wait`] gives the answer.
+pub fn approval_request(io: Io, env: Option<&str>, ask: AskFor) -> Result<ApprovalSession, Failure> {
+    let prepared = call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::approvers::prepare(&ctl, &ask).await
+    })?;
+    ApprovalSession::start(prepared).map_err(|e| Failure::of(&e))
+}
+
+/// Blocks until the phone answered or the request expired (two minutes). An approved activation
+/// comes with the file `image activate --approval` takes, written beside the image.
+pub fn approval_wait(io: Io, session: &ApprovalSession) -> Result<AskOutcome, Failure> {
+    let (_run, _entered) = ctx::begin(io);
+    session.wait().map_err(|e| Failure::of(&e))
+}
+
 // ---- the whole local stack ------------------------------------------------------------------------
 
 /// A computer AzDrive runs as on the local stack.

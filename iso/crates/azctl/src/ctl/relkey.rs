@@ -312,6 +312,17 @@ pub fn signer(
     dev: bool,
     pass: Passphrase,
 ) -> anyhow::Result<ed25519_dalek::SigningKey> {
+    signer_with(state, dev, pass, None)
+}
+
+/// [`signer`], the dev key's passphrase `given` by a window when it has one (else read from
+/// `pass`).
+pub fn signer_with(
+    state: &Path,
+    dev: bool,
+    pass: Passphrase,
+    given: Option<&str>,
+) -> anyhow::Result<ed25519_dalek::SigningKey> {
     if !dev {
         let seed = KeychainSigner::signing_key()?;
         return Ok(ed25519_dalek::SigningKey::from_bytes(&seed));
@@ -326,7 +337,10 @@ pub fn signer(
             state.join(DEV_SEALED).display()
         )
     })?;
-    let pass = read_passphrase(pass, "passphrase of the dev release key", false)?;
+    let pass = match given {
+        Some(p) if !p.is_empty() => Zeroizing::new(p.to_string()),
+        _ => read_passphrase(pass, "passphrase of the dev release key", false)?,
+    };
     let seed = open(&pass, &sealed).map_err(|e| anyhow::anyhow!("the dev release key: {e}"))?;
     let seed: [u8; 32] = seed
         .as_slice()
@@ -551,22 +565,9 @@ fn print_share_c(c: &str) {
         }
         errln!("  {}\n", words.last().unwrap_or(&""));
     }
-    if let Ok(qr) = qrcode::QrCode::with_error_correction_level(c.as_bytes(), qrcode::EcLevel::M) {
-        let w = qr.width();
-        let colors = qr.to_colors();
-        for y in (0..w).step_by(2) {
-            let mut row = String::from("  ");
-            for x in 0..w {
-                let top = colors[y * w + x] == qrcode::Color::Dark;
-                let bottom = y + 1 < w && colors[(y + 1) * w + x] == qrcode::Color::Dark;
-                row.push(match (top, bottom) {
-                    (true, true) => '█',
-                    (true, false) => '▀',
-                    (false, true) => '▄',
-                    (false, false) => ' ',
-                });
-            }
-            errln!("{row}");
+    if let Some(qr) = azlin_pair::qr::QrModules::of(c) {
+        for row in qr.half_blocks() {
+            errln!("  {row}");
         }
     }
 }
