@@ -682,8 +682,61 @@ pub(crate) async fn answer_again<H: HttpPost>(
     }
 }
 
+/// A new drive's grant (a voucher's sign-up) asked again: its kept answer names the drive and
+/// its first family, which is rotated once more ([`fresh_grant`]: refused when that token was
+/// used, so the first answer did arrive). The drive's claim ticket is derived from the token the
+/// answer carries, so the drive gets the new token's ticket while nobody picked it up yet; the
+/// rotation, the ticket and the kept answer's new generation go in one transaction. The sign-up
+/// is built anew around the new token (`status`, as the first answer was).
+pub(crate) async fn signup_again<H: HttpPost>(
+    svc: &Service<H>,
+    once: &Once,
+    kept: Kept,
+    now: i64,
+) -> ApiResult {
+    let Kept::Family {
+        family,
+        generation,
+        status,
+        body,
+    } = kept
+    else {
+        return Err(Response::error(500, "internal", "a sign-up's kept answer holds no family"));
+    };
+    let drive_id = body["drive"].as_str().unwrap_or_default().to_string();
+    let caller = fresh_grant(svc, &drive_id, &family, generation, now).await?;
+    let (update, token, generation) = rotation(svc, &caller, now).await?;
+    let kept = Kept::Family {
+        family: caller.family.clone(),
+        generation,
+        status,
+        body,
+    };
+    let moved = once.kept_again(svc, &kept).await?;
+    let master = svc.current_master().await?;
+    let ticket_hash = token_hash(&pool::claim_ticket(&token));
+    let claim_mac = rowsig::row_mac(&master, &rowsig::claim_msg(&drive_id, &ticket_hash));
+    let ticket = Stmt::new(
+        "update drive_claims set ticket_hash = ?, mac = ? where drive = ? and claims = 0",
+        args![ticket_hash, claim_mac, drive_id.clone()],
+    );
+    let rows = svc
+        .db
+        .transaction(&[update, moved, ticket])
+        .await
+        .map_err(db_err)?;
+    if rows.first().map_or(0, |r| r.affected_rows) == 0 {
+        return Err(changed_meanwhile());
+    }
+    let drive = load_drive(svc, &drive_id).await?;
+    let first = pool::first_credentials_at(now);
+    let mut signup = signup_response(svc, &drive, "Azlin Storage", "owner", &token, first).await?;
+    signup["claim"] = pool::claim_fields(&token);
+    Ok(Response::json(status, signup))
+}
+
 /// The family a drive token names (`dt_<family>.<generation>.<random>`).
-fn family_in(token: &str) -> Option<&str> {
+pub(crate) fn family_in(token: &str) -> Option<&str> {
     token.strip_prefix("dt_").and_then(|t| t.split('.').next())
 }
 

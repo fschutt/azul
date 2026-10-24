@@ -1444,19 +1444,6 @@ pub async fn consume_code<H: HttpPost>(
     Ok(n == 1)
 }
 
-/// Gives a consumed voucher back: what it paid for could not be applied.
-async fn give_back_code<H: HttpPost>(svc: &Service<H>, hash: Option<&str>) {
-    let Some(h) = hash else {
-        return;
-    };
-    let sql = "update vouchers set redeemed = 0 where code_hash = ?";
-    if let Err(e) = svc.db.execute(sql, args![h]).await {
-        log_err(&format!(
-            "voucher: not given back after a failed redemption: {e}"
-        ));
-    }
-}
-
 /// Redeems a voucher code: `Some((tier, months, value_cents))` and marks it redeemed, or `None`.
 pub async fn redeem_code<H: HttpPost>(
     svc: &Service<H>,
@@ -1609,6 +1596,16 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
             Ok(Response::json(200, answer))
         }
         None => {
+            // the same voucher asked again (its answer was lost): the drive it made, by the
+            // code's hash - who holds the code is the caller, and the voucher reads as spent now
+            let caller = match voucher::normalize(code) {
+                Some(n) => format!("voucher:{}", voucher::hash(&n)),
+                None => format!("voucher:{}", code.trim().to_ascii_uppercase()),
+            };
+            let once = Once::of(req, IdempotentScope::Voucher, &caller)?;
+            if let Some(kept) = once.kept(svc, now).await? {
+                return drives::signup_again(svc, &once, kept, now).await;
+            }
             let found = find_code(svc, code).await?;
             let (hash, tier, months, value_cents) = found.ok_or_else(voucher_invalid)?;
             let tier_id = tier
@@ -1639,26 +1636,46 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 tiers::count_refusal(svc, &t.id, now).await;
                 return Err(tier_unavailable(why));
             }
-            if !consume_code(svc, hash.as_deref()).await? {
-                return Err(voucher_invalid());
-            }
             // a drive of the pool, as for a paid checkout (D37): the voucher is anonymous, its
             // redemption must not date the drive either
-            let (mut drive, token) = match pool::take(svc, &t.id, now).await {
-                Ok(taken) => taken,
-                Err(e) => {
-                    give_back_code(svc, hash.as_deref()).await;
-                    return Err(e);
-                }
-            };
+            let (mut drive, token) = pool::take(svc, &t.id, now).await?;
+            // the voucher spent, the drive's period and the answer kept in one transaction: a
+            // failure spends nothing (the drive taken stays unused), a voucher spent meanwhile
+            // adds nothing; the answer keeps only the drive and its family, rotated on a repeat
             let until = drive.period_until.unwrap_or(0) + days * 86_400;
-            svc.db
-                .execute(
-                    "update drives set period_until = ? where id = ?",
-                    args![until, drive.id.clone()],
-                )
-                .await
-                .map_err(db_err)?;
+            let spend: Vec<Stmt> = hash
+                .iter()
+                .map(|h| {
+                    Stmt::new(
+                        "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0 and voided = 0",
+                        args![h.clone()],
+                    )
+                })
+                .collect();
+            let guard = if spend.is_empty() { Guard::Always } else { Guard::Changed };
+            let period = vec![Stmt::new(
+                "update drives set period_until = ? where id = ?",
+                args![until, drive.id.clone()],
+            )];
+            let generation = token
+                .split('.')
+                .nth(1)
+                .and_then(|g| g.parse::<i64>().ok())
+                .unwrap_or(0);
+            let kept = Kept::Family {
+                family: drives::family_in(&token).unwrap_or_default().to_string(),
+                generation,
+                status: 201,
+                body: json!({ "drive": drive.id }),
+            };
+            match once.commit(svc, spend, guard, period, &kept, now).await? {
+                Committed::Written(_) => {}
+                Committed::Repeat(kept) => return drives::signup_again(svc, &once, kept, now).await,
+                Committed::GuardFailed => {
+                    log_err(&format!("voucher: spent meanwhile; drive {} stays unused", drive.id));
+                    return Err(voucher_invalid());
+                }
+            }
             drive.period_until = Some(until);
             let first = pool::first_credentials_at(now);
             let signup =
