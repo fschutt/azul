@@ -105,7 +105,7 @@ pub use ctl::api;
 
 /// The roles that are servers of their own: they install a process-wide logger and run until
 /// their process ends, so they run only in a process of their own ([`Io::owns_process`]).
-const SERVER_ROLES: [&str; 8] = [
+const SERVER_ROLES: [&str; 9] = [
     "token",
     "lb",
     "proxy",
@@ -114,6 +114,7 @@ const SERVER_ROLES: [&str; 8] = [
     "local-db",
     "hook-mock",
     "cron-tick",
+    "s3d",
 ];
 
 /// Runs `azctl <args>` (`args` without the program name) with `io`: its exit code. A
@@ -161,6 +162,10 @@ fn dispatch(args: Vec<String>) -> i32 {
         Some("hook-mock") => ctx::block_on(mocks::hook_main(tail(&args))),
         #[cfg(feature = "dev")]
         Some("cron-tick") => ctx::block_on(mocks::tick_main(tail(&args))),
+        // a process-mode node of the local environment: azinit's S3 server, linked here, so no
+        // second binary is needed (`dev up --processes` starts it as `azctl s3d`)
+        #[cfg(feature = "dev")]
+        Some("s3d") => ctx::block_on(azinit::s3d::main(tail(&args))),
         Some("version") | Some("--version") | Some("-V") => {
             outln!("azctl {}{}", azlin_proto::version(), flavour());
             0
@@ -174,7 +179,7 @@ fn dispatch(args: Vec<String>) -> i32 {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "dev") {
-                    "|lb|proxy|acme-mock|pay-sandbox|local-db|hook-mock|cron-tick"
+                    "|lb|proxy|acme-mock|pay-sandbox|local-db|hook-mock|cron-tick|s3d"
                 } else {
                     ""
                 }

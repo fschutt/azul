@@ -466,9 +466,10 @@ fn dev_release_pubkeys() -> Vec<String> {
     v
 }
 
-/// The node binary for process mode: the local settings' (the CLI: `$AZLIN_AZINIT`), else the
-/// first found beside the running program, in its app bundle, in the checkout's builds, PATH or
-/// Homebrew (`localcfg::discover`).
+/// A node program of one's own for process mode: the local settings' (the CLI: `$AZLIN_AZINIT`),
+/// else the first found beside the running program, in its app bundle, in the checkout's builds,
+/// PATH or Homebrew (`localcfg::discover`). Without a setting a node runs as azctl itself
+/// ([`node_program`]).
 ///
 /// # Errors
 /// None chosen and none found, or the chosen one gone (`not_configured`).
@@ -1799,13 +1800,32 @@ fn write_disk_total(nd: &DevNode, bytes: u64) -> anyhow::Result<()> {
 }
 
 /// Starts one node's `s3d` process with the arguments `up` used.
+/// The role a process-mode node runs as: azinit's own word, which azctl takes too.
+pub const NODE_ROLE: &str = "s3d";
+
+/// The program a process-mode node runs as: the node program the settings name (a build to try),
+/// else none, azctl itself, which links the node's code (`AzCtl --cli s3d` in the GUI).
+///
+/// # Errors
+/// The node program the settings name is gone (`not_configured`).
+pub fn node_program() -> anyhow::Result<Option<PathBuf>> {
+    if super::localrun::settings().paths.azinit.is_some() {
+        azinit_exe().map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
     if dev.mode == "vms" {
         return spawn_vm(dev, nd);
     }
-    let mut cmd = crate::ctx::command(azinit_exe()?);
-    cmd.arg("s3d")
+    let mut cmd = match node_program()? {
+        Some(azinit) => crate::ctx::command(azinit),
+        None => crate::ctx::self_command(),
+    };
+    cmd.arg(NODE_ROLE)
         .arg("--node-toml")
         .arg(ndir.join("node.toml"))
         .arg("--max-volume-bytes")

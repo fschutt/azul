@@ -151,7 +151,8 @@ pub fn report() -> LocalReport {
                 used,
                 version,
                 need: match tool {
-                    Tool::Azinit => Need::Processes,
+                    // azctl runs a process-mode node itself: a node program is a choice
+                    Tool::Azinit => Need::Optional,
                     Tool::VmImage | Tool::VmDisks => Need::Vms,
                     Tool::QemuX86 | Tool::QemuArm if tool == vm_tool => Need::Vms,
                     Tool::QemuX86 | Tool::QemuArm | Tool::Node | Tool::Wrangler | Tool::AzDrive => {
