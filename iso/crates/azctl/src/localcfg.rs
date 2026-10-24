@@ -235,7 +235,10 @@ impl Shape {
     /// Why not, in a sentence.
     pub fn check(&self, store: StoreKind) -> Result<(), String> {
         if !(1..=MAX_SERVERS).contains(&self.servers) {
-            return Err(format!("from 1 to {MAX_SERVERS} servers, not {}", self.servers));
+            return Err(format!(
+                "from 1 to {MAX_SERVERS} servers, not {}",
+                self.servers
+            ));
         }
         if !(1..=MAX_DISKS_PER_SERVER).contains(&self.disks_per_server) {
             return Err(format!(
@@ -350,7 +353,9 @@ impl MapPlan {
         match *change {
             MapChange::AddServer { disks } => {
                 if !(1..=MAX_DISKS_PER_SERVER).contains(&disks) {
-                    return Err(format!("from 1 to {MAX_DISKS_PER_SERVER} disks, not {disks}"));
+                    return Err(format!(
+                        "from 1 to {MAX_DISKS_PER_SERVER} disks, not {disks}"
+                    ));
                 }
                 next.servers.push(PlannedServer { disks });
             }
@@ -360,7 +365,9 @@ impl MapPlan {
                     .get_mut(server)
                     .ok_or_else(|| format!("there is no server {server}"))?;
                 if s.disks >= MAX_DISKS_PER_SERVER {
-                    return Err(format!("a server takes at most {MAX_DISKS_PER_SERVER} disks"));
+                    return Err(format!(
+                        "a server takes at most {MAX_DISKS_PER_SERVER} disks"
+                    ));
                 }
                 s.disks += 1;
             }
@@ -572,7 +579,11 @@ impl Tool {
             Tool::Node => Some("node"),
             Tool::Wrangler => Some("wrangler"),
             Tool::IrohRelay => Some("iroh-relay"),
-            Tool::AzDrive => Some(if cfg!(windows) { "AzDrive.exe" } else { "AzDrive" }),
+            Tool::AzDrive => Some(if cfg!(windows) {
+                "AzDrive.exe"
+            } else {
+                "AzDrive"
+            }),
             Tool::VmImage | Tool::VmDisks | Tool::StateDir => None,
         }
     }
@@ -797,7 +808,11 @@ impl LocalConfig {
     /// `AZLIN_PAY_SANDBOX_PORT`, `AZLIN_VM_MEMORY_MB`, `AZLIN_VM_CPUS`, `AZLIN_DEV_DB`
     /// (`builtin` or `sqld`), `AZLIN_DEV_DB_MEMORY` (`1`: the built-in one in memory).
     pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> LocalConfig {
-        let text = |n: &str| var(n).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let text = |n: &str| {
+            var(n)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
         let path = |n: &str| text(n).map(PathBuf::from);
         let mut c = LocalConfig::default();
         c.paths.azinit = path("AZLIN_AZINIT");
@@ -871,7 +886,10 @@ impl LocalConfig {
             ));
         }
         if self.vms.new_disk_gib == Some(0) {
-            p.push(Problem::new("vms.new_disk_gib", "a new disk needs at least 1 GiB"));
+            p.push(Problem::new(
+                "vms.new_disk_gib",
+                "a new disk needs at least 1 GiB",
+            ));
         }
         p
     }
@@ -885,16 +903,36 @@ impl LocalConfig {
         let mut fixed: Vec<(u16, u16, &str)> = vec![
             (on_base(base, SQLD_PORT), 1, "the database"),
             (on_base(base, DAV_PORT), 2, "the off-site stand-in"),
-            (on_base(base, NODE_S3_PORT), NODE_PORT_ROOM, "the servers' S3 ports"),
-            (on_base(base, NODE_ADMIN_PORT), NODE_PORT_ROOM, "the servers' admin ports"),
-            (on_base(base, NODE_CLUSTER_PORT), NODE_PORT_ROOM, "the servers' cluster ports"),
-            (on_base(base, PROXY_BASE_PORT), PROXY_PORT_ROOM, "the fault proxy's listeners"),
+            (
+                on_base(base, NODE_S3_PORT),
+                NODE_PORT_ROOM,
+                "the servers' S3 ports",
+            ),
+            (
+                on_base(base, NODE_ADMIN_PORT),
+                NODE_PORT_ROOM,
+                "the servers' admin ports",
+            ),
+            (
+                on_base(base, NODE_CLUSTER_PORT),
+                NODE_PORT_ROOM,
+                "the servers' cluster ports",
+            ),
+            (
+                on_base(base, PROXY_BASE_PORT),
+                PROXY_PORT_ROOM,
+                "the fault proxy's listeners",
+            ),
         ];
         if s.on(Role::LoadBalancer) {
             fixed.push((on_base(base, LB_ADMIN_PORT), 1, "the load balancer's admin"));
         }
         if s.on(Role::Relay) {
-            fixed.push((s.port_of(Role::Relay).saturating_add(1), 1, "the relay's metrics"));
+            fixed.push((
+                s.port_of(Role::Relay).saturating_add(1),
+                1,
+                "the relay's metrics",
+            ));
         }
         let st = &self.stack;
         if st.apps_db_on() {
@@ -913,7 +951,10 @@ impl LocalConfig {
             let port = s.port_of(r);
             let field = format!("services.{}.port", r.key());
             if port < 1024 {
-                p.push(Problem::new(field, format!("a port from 1024 to 65535, not {port}")));
+                p.push(Problem::new(
+                    field,
+                    format!("a port from 1024 to 65535, not {port}"),
+                ));
                 continue;
             }
             if let Some((_, other)) = taken.iter().find(|(q, _)| *q == port) {
@@ -927,7 +968,10 @@ impl LocalConfig {
                 .iter()
                 .find(|(start, room, _)| (*start..start.saturating_add(*room)).contains(&port))
             {
-                p.push(Problem::new(field, format!("port {port} is kept for {what}")));
+                p.push(Problem::new(
+                    field,
+                    format!("port {port} is kept for {what}"),
+                ));
                 continue;
             }
             taken.push((port, r));
@@ -1145,7 +1189,8 @@ pub fn discover(tool: Tool, places: &Places, look: &dyn Look) -> Vec<Candidate> 
                     .into_iter()
                     .filter(|d| look.is_file(&d.join("kernel")))
                     .collect();
-                images.sort_by_key(|d| (d.file_name().is_none_or(|n| n != own.as_str()), d.clone()));
+                images
+                    .sort_by_key(|d| (d.file_name().is_none_or(|n| n != own.as_str()), d.clone()));
                 v.extend(images.into_iter().map(|d| (d, Source::RepoOut)));
             }
         }
@@ -1185,7 +1230,10 @@ pub fn discover(tool: Tool, places: &Places, look: &dyn Look) -> Vec<Candidate> 
             if tool == Tool::Wrangler {
                 if let Some(r) = repo {
                     let bin = ["iso", "azworker", "token", "node_modules", ".bin", name];
-                    v.push((bin.iter().fold(r.to_path_buf(), |p, s| p.join(s)), Source::Repo));
+                    v.push((
+                        bin.iter().fold(r.to_path_buf(), |p, s| p.join(s)),
+                        Source::Repo,
+                    ));
                 }
             }
             if tool == Tool::IrohRelay {
@@ -1204,19 +1252,34 @@ pub fn discover(tool: Tool, places: &Places, look: &dyn Look) -> Vec<Candidate> 
             }
             if tool == Tool::AzDrive {
                 // the installed app, then a build in the azul checkout beside this one
-                for apps in [Some(PathBuf::from("/Applications")), places.home.as_ref().map(|h| h.join("Applications"))]
-                    .into_iter()
-                    .flatten()
+                for apps in [
+                    Some(PathBuf::from("/Applications")),
+                    places.home.as_ref().map(|h| h.join("Applications")),
+                ]
+                .into_iter()
+                .flatten()
                 {
-                    let app = apps.join("AzDrive.app").join("Contents").join("MacOS").join(name);
+                    let app = apps
+                        .join("AzDrive.app")
+                        .join("Contents")
+                        .join("MacOS")
+                        .join(name);
                     v.push((app, Source::Installed));
                 }
                 if let Some(azul) = repo.and_then(Path::parent).map(|p| p.join("azul")) {
-                    v.push((azul.join("target").join("release").join(name), Source::RepoRelease));
+                    v.push((
+                        azul.join("target").join("release").join(name),
+                        Source::RepoRelease,
+                    ));
                 }
             }
             v.extend(places.path.iter().map(|d| (d.join(name), Source::Path)));
-            v.extend(places.homebrew.iter().map(|d| (d.join(name), Source::Homebrew)));
+            v.extend(
+                places
+                    .homebrew
+                    .iter()
+                    .map(|d| (d.join(name), Source::Homebrew)),
+            );
             if tool == Tool::Sqld {
                 if let Some(c) = &places.cache {
                     v.push((c.join("sqld").join("sqld"), Source::Download));
@@ -1252,7 +1315,12 @@ fn bundle_resources(exe: &Path) -> Option<PathBuf> {
 
 /// The candidates a settings page shows for `tool`: the setting first (when there is one), what
 /// the chosen image implies (its blank disks beside it), then [`discover`]'s.
-pub fn candidates(tool: Tool, cfg: &LocalConfig, places: &Places, look: &dyn Look) -> Vec<Candidate> {
+pub fn candidates(
+    tool: Tool,
+    cfg: &LocalConfig,
+    places: &Places,
+    look: &dyn Look,
+) -> Vec<Candidate> {
     let mut v = Vec::new();
     if let Some(p) = cfg.paths.get(tool) {
         v.push(Candidate {
@@ -1291,7 +1359,12 @@ pub fn candidates(tool: Tool, cfg: &LocalConfig, places: &Places, look: &dyn Loo
 ///
 /// # Errors
 /// The setting names one that is not there; nothing set and nothing found.
-pub fn resolve(tool: Tool, cfg: &LocalConfig, places: &Places, look: &dyn Look) -> Result<Candidate, Missing> {
+pub fn resolve(
+    tool: Tool,
+    cfg: &LocalConfig,
+    places: &Places,
+    look: &dyn Look,
+) -> Result<Candidate, Missing> {
     if let Some(p) = cfg.paths.get(tool) {
         let found = present(tool, p, look);
         if found || tool == Tool::StateDir {

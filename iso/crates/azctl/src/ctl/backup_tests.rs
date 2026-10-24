@@ -250,5 +250,9 @@ fn the_daily_export_planned_from_azctl_runs_azctl_as_its_cli() {
     let f = schedule_files(&words, "trial", (4, 5), "/x", "/y").unwrap();
     let cmd = "'/Applications/AzCtl.app/Contents/MacOS/AzCtl' '--cli' backup export --offsite --dir '/x' --env trial --yes";
     assert!(f.launchd.1.contains(cmd), "{}", f.launchd.1);
-    assert!(f.systemd_service.1.contains(&format!("ExecStart={cmd}")), "{}", f.systemd_service.1);
+    assert!(
+        f.systemd_service.1.contains(&format!("ExecStart={cmd}")),
+        "{}",
+        f.systemd_service.1
+    );
 }

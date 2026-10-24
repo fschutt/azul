@@ -236,9 +236,12 @@ fn public_name(name: &str) -> String {
 fn public_half(name: &str, value: &str) -> Option<String> {
     use azlin_proto::master::MasterKey;
     match leaf(name) {
-        "token-master" => MasterKey::parse_list(value)
-            .ok()
-            .map(|keys| keys.iter().map(MasterKey::anchor).collect::<Vec<_>>().join(",")),
+        "token-master" => MasterKey::parse_list(value).ok().map(|keys| {
+            keys.iter()
+                .map(MasterKey::anchor)
+                .collect::<Vec<_>>()
+                .join(",")
+        }),
         "token-master-next" => MasterKey::parse(value).ok().map(|k| k.anchor()),
         "map-key" => azlin_proto::placement::sign::MapKey::from_entry(value)
             .ok()

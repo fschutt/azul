@@ -11,7 +11,7 @@ person, an alert must open.
 |---|---|---|---|
 | unit | the fault layer, the shard store under faults, the canary, the alert rules, the VM drill disks | `cargo test` | any machine |
 | sim | placement, receipts, repair and map changes under seeded faults, invariants after every event | `azctl test sim --store` | any machine, seconds per seed |
-| chaos | 86 scenarios against a process-mode stack, each with its expected outcome | `azctl test chaos --store` | the Mac (process mode) |
+| chaos | 93 scenarios against a process-mode stack, each with its expected outcome | `azctl test chaos --store` | the Mac (process mode) |
 | VM | real kernels, real block devices: sector errors, slow and pulled disks, links between datacenters, growth, a datacenter lost | `local/drills/*.sh` | the 8 GB Mac (stage 0, 1'), the 16 GB Linux PC (to 3 x 3), 18 cloud servers |
 | soak | hours of random faults under a checker that verifies every acknowledged object | `azctl test soak` | any stack, for hours |
 | canary | production: a bucket written and read back around the clock | `azctl canary --loop` | an always-on host with the operator's credentials |
@@ -104,7 +104,7 @@ per catalogue side by side: `gh workflow run iso.yml --ref <branch> -f round=cha
 alone; `both` adds the regular jobs), optionally `-f chaos_only="power-cut disk-returns"`.
 
 
-86 scenarios. **Last results** (process mode, a fresh environment per scenario): 41 passed at the
+93 scenarios. **Last results** (process mode, a fresh environment per scenario): 41 passed at the
 integration of 2026-10-15; the fixes of 2026-10-17 made repair-priority, maintenance-compaction, the five
 drain scenarios, the off-site lag, target-down, target-full and restore drills, turso-restore-drill and the
 block catalogue's four TLS scenarios pass as well. The whole catalogue has not been rerun on the final
@@ -163,6 +163,7 @@ three servers (P8), and so do the ones that need `gc` (P6) or `mode_a` (P7).
 | `drain-on-read-errors` | one disk answers 5 % of reads with EIO, past the weekly I/O-error limit | drained automatically; the failed reads were rebuilt from other shards | disk_draining / disk_attention / disk | disk-attention | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
 | `drain-on-scrub-errors` | bytes rot in many needles of one disk; a deep scrub runs | the scrub's bad needles pass the threshold and the disk is drained; the bad shards are rebuilt | shard_corrupt / scrub_finding / shard_wrong, disk_draining / disk_attention / disk | disk-attention | ingest, repair, scrub, lifecycle (P3, P4, P5) | 0 |  |
 | `drain-on-latency` | one disk's reads take 300-800 ms for long enough to count as persistent outliers | drained automatically; user reads stopped waiting on it (first 4 of 5) | disk_draining / disk_attention / disk | disk-attention | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
+| `drain-on-bad-sectors` | every read of one disk's first volume fails with EIO, as bad sectors do; the disk's id file reads fine | drained automatically for its I/O errors; the shards it cannot read are rebuilt at their new homes from the other shards and its copies dropped unread; the disk ends empty and every object reads back | disk_draining / disk_attention / disk | disk-attention | ingest, repair, lifecycle (P3, P4, P5) | 0 |  |
 | `stale-disk-returns` | a disk is pulled, its PGs heal elsewhere, objects are deleted; then the disk returns with its old contents | nothing deleted comes back; the returning disk's shards that were rebuilt elsewhere are strays and are deleted once the new holders report them settled; every read is right | disk_failed | - | ingest, repair, gc (P3, P4, P6) | 0 |  |
 | `disk-returns` | a disk is pulled under load and its groups heal into the others, objects are written meanwhile; then the same disk is plugged back and `azctl disk rescan` runs | the rescan takes the disk back under its map id (its id file names it, never an empty mount point or another disk); it serves and takes shards again; a deep scrub of it starts; what was rebuilt elsewhere goes as strays; every PG at 6 of 6; everything written before, while and after reads back | disk_failed, disk_returned | disk-failed | ingest, repair (P3, P4) | 0 |  |
 | `offsite-lag` | the WebDAV target answers every request 3 s late | writes are not slowed (the copy is not in the ack rule); the lag grows past the test threshold and the offsite-lag alert opens; when the target is fast again the lag returns to near 0 | offsite_lag | offsite-lag | ingest, offsite (P3) | 0 |  |
@@ -170,6 +171,7 @@ three servers (P8), and so do the ones that need `gc` (P6) or `mode_a` (P7).
 | `offsite-target-full` | the WebDAV target answers 507 Insufficient Storage | writes go on; the copier reports the full target as an error event and an alert; nothing counts as copied that was not | offsite_error | offsite-lag | ingest, offsite (P3) | 0 |  |
 | `offsite-restore-drill` | the server is lost: its disks and metadata are wiped; the off-site restore rebuilds it from the copy | every object committed before the copy's lag reads back with its bytes; objects committed within the lag are the only ones that may be missing, and the drill names them | offsite_repair | - | ingest, offsite (P3) | 0 |  |
 | `offsite-replace-drill` | the server is lost and rebuilt from the copy (a new metadata group, its log from 1); new objects are written and overwrite old ones; then it is lost and rebuilt again | the writes after the first rebuild reach the copy although their versions are below the lost group's cursor (each group copies into its own directory); the second rebuild reads every object back with its newest bytes, never an older version | offsite_repair | - | ingest, offsite (P3) | 0 |  |
+| `offsite-copy-audit` | the WebDAV target loses a copied object and a sidecar and rots another object's bytes behind the copier's back (a lying provider, rot at the provider) | within one audit period (30 s here) an offsite_gap event names the gaps and each is written again from the server; the next audit has nothing to write again; a restore drill afterwards puts back every object with an empty failed list | offsite_gap | offsite-gap | offsite (P3) | 0 |  |
 | `offsite-single-chunk-repair` | one chunk loses 3 of its 6 shards (beyond parity) while the node serves | reads of that chunk fail closed until the copier fetches its 4 MiB range from the copy and writes 6 new shards; then it reads back; other objects are served throughout | chunk_lost / piece_lost, offsite_repair | chunks-lost | ingest, offsite, repair (P3, P4) | 0 |  |
 | `quota-exact-boundary` | a bucket with a quota of stored bytes is filled to exactly the quota, then one byte more is written | the write that reaches the quota exactly succeeds; the next byte is refused with quota_exceeded; the open sessions' reserved bytes count; reads and deletes go on | - | - | ingest, sessions (P3) | 0 | yes |
 | `expired-sessions` | upload sessions are opened and never committed; the clock passes their expiry | their reserved bytes return to the quota and their chunk ids are queued for deletion; the space comes back after GC | - | - | ingest, sessions, gc (P3, P6) | 0 |  |
@@ -201,6 +203,12 @@ three servers (P8), and so do the ones that need `gc` (P6) or `mode_a` (P7).
 | `server-drain` | `azctl server drain` on one of three servers under load | its shards are copied away by backfill while it serves; no PG drops below 6 of 6 because of the drain; then it is removed and nothing is lost | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
 | `conn-reset-mid-shard` | 5 % of the shard RPC transfers between servers are reset | the ingest retries the same (chunk, position), then the next candidate; every acknowledged object reads back | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
 | `store-mixed-versions` | one server on the new release, two on the old, under load; then the rest follow | shards, receipts and maps written by either release are read by both; nothing is lost | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
+| `store-restart-loop` | every node is restarted, one after the other, under load | requests the node took before it began to drain are answered before its Raft stops (never a 500); every acknowledged object reads back | - | - | ingest (P3) | 0 |  |
+| `store-restart-all` | every node is killed at once (SIGKILL) under load, then started again | the nodes come back from their logs and indexes; every acknowledged object reads back; every PG at 6 of 6 | - | - | ingest (P3) | 0 |  |
+| `store-sqld-restart` | sqld (Turso) is stopped and started three times under load | the data path goes on; the control cache and the events catch up after each restart | - | - | ingest (P3) | 0 |  |
+| `store-mass-delete` | 500 deletes in a burst against the delete throttle | some deletes are answered SlowDown (503), none fails otherwise; the rest of the load is not slowed | - | - | ingest (P3) | 0 |  |
+| `store-big-object-kill` | a follower is killed while a big object is uploaded to the leader | the PUT completes or fails cleanly, never half an object; the object reads back whole when acknowledged | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
+| `store-multipart-leader-kill` | the metadata leader is killed between two parts of a multipart upload | the upload continues on the new leader and completes; the object reads back whole | - | - | ingest, placement, repair, multi_server (P1, P3, P4, P8) | 1' |  |
 
 The disk faults the scenarios set, as `/admin/fault` takes them (`{"disk": "azlin-data3", "fault":
 {...}}`, or `{"disks": {"azlin-data3": {...}, ...}}`):
@@ -321,7 +329,7 @@ three hours, once the canary had run.
 | `store_recovered` | the store at start, after cutting a torn tail or rebuilding an index | crashes after append, power cuts, index corrupt |
 | `receipt_refused` | the commit check | bad receipts |
 | `map_refused` | the node's map poll, on a forged, older, forked or chain-breaking map | replayed and forged maps |
-| `offsite_error`, `offsite_lag`, `offsite_repair` | the off-site copier | the off-site scenarios, three disks die |
+| `offsite_error`, `offsite_lag`, `offsite_gap`, `offsite_repair` | the off-site copier | the off-site scenarios (the audit's gaps: offsite-copy-audit), three disks die |
 | `disk_refused` / `disk`, `disk_draining` / `disk` | admission; the node's disk monitor, on every change of a disk's level or life | SMR, the map's burn-in gate, every drain trigger |
 | `compaction` | the PG engine's maintenance compaction: done, stopped, or its disk does not open again | maintenance compaction |
 | `burnin` | the burn-in job: started, passed, failed with its reasons (an error), a refused start | burn-in on SMART growth, burn-in on a busy disk |

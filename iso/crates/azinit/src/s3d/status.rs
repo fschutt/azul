@@ -94,6 +94,25 @@ pub struct Stats {
     window_errors: AtomicU64,
     /// S3 connections open now.
     connections: AtomicU64,
+    /// S3 requests being answered now ([`InFlight`]).
+    in_flight: AtomicU64,
+}
+
+/// One S3 request being answered: counted in [`Stats`] until it is dropped, so a node that shuts
+/// down stops its Raft only once the requests it took have their answers.
+pub struct InFlight(Arc<Node>);
+
+impl InFlight {
+    pub fn new(node: Arc<Node>) -> InFlight {
+        node.stats.in_flight.fetch_add(1, Ordering::Relaxed);
+        InFlight(node)
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.stats.in_flight.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl Stats {
@@ -110,6 +129,23 @@ impl Stats {
     /// The S3 connections open now.
     pub fn open_connections(&self) -> u64 {
         self.connections.load(Ordering::Relaxed)
+    }
+
+    /// The S3 requests being answered now.
+    pub fn in_flight(&self) -> u64 {
+        self.in_flight.load(Ordering::Relaxed)
+    }
+
+    /// Waits until no S3 request is being answered, at most `limit`; false when some still were.
+    pub async fn settle(&self, limit: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + limit;
+        while self.in_flight() > 0 {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        true
     }
 
     pub fn record(&self, _op: &str, ms: u64, error: bool) {
@@ -283,7 +319,11 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
     let texts = |k: &str| -> Vec<String> {
         v.get(k)
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let lists: Vec<azlin_proto::approval::ListRow> = v
@@ -293,8 +333,16 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
             a.iter()
                 .map(|l| azlin_proto::approval::ListRow {
                     seq: l.get("seq").and_then(|s| s.as_u64()).unwrap_or(0),
-                    doc: l.get("doc").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-                    sigs: l.get("sigs").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                    doc: l
+                        .get("doc")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    sigs: l
+                        .get("sigs")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("")
+                        .to_string(),
                 })
                 .collect()
         })
@@ -330,7 +378,10 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
             return Err(bad(e));
         }
     };
-    super::status::status_event("upgrade", format!("{version} pushed to the admin port: verified, draining and handing over"));
+    super::status::status_event(
+        "upgrade",
+        format!("{version} pushed to the admin port: verified, draining and handing over"),
+    );
     tokio::spawn(async move {
         super::upgrade::drain(&node).await;
         let r = super::upgrade::apply(&node, plan).await;
@@ -340,7 +391,11 @@ async fn image_push(node: Arc<Node>, body: &[u8]) -> Result<String, AdminError> 
                 super::upgrade::leave_maintenance(&node).await;
             }
             node.draining.store(false, Ordering::Relaxed);
-            crate::event!(log::Level::Error, "upgrade", "the pushed image did not hand over: {e}");
+            crate::event!(
+                log::Level::Error,
+                "upgrade",
+                "the pushed image did not hand over: {e}"
+            );
         }
     });
     Ok(version)
@@ -2036,5 +2091,19 @@ mod tests {
             matches!(read, Ok(Ok(0)) | Ok(Err(_))),
             "the server closed the connection: {read:?}"
         );
+    }
+
+    /// A node that shuts down waits for the S3 requests it is answering, and no longer than its
+    /// limit.
+    #[tokio::test]
+    async fn settle_waits_for_the_requests_being_answered() {
+        let s = Stats::default();
+        s.in_flight.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            !s.settle(Duration::from_millis(60)).await,
+            "one is still answered"
+        );
+        s.in_flight.fetch_sub(1, Ordering::Relaxed);
+        assert!(s.settle(Duration::from_millis(60)).await);
     }
 }

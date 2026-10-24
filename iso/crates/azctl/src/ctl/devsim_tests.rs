@@ -20,18 +20,33 @@ const LINUX_16GB: Option<u64> = Some(15_872);
 fn the_three_presets_start_one_node_stage_0_and_six_servers_of_the_cluster_map() {
     let single = Preset::Single.plan();
     assert_eq!(
-        (single.nodes, single.layout.as_str(), single.disks_per_node, single.store),
+        (
+            single.nodes,
+            single.layout.as_str(),
+            single.disks_per_node,
+            single.store
+        ),
         (1, "1+0", 3, StoreKind::Block)
     );
     let stage0 = Preset::Stage0.plan();
     assert_eq!(
-        (stage0.nodes, stage0.layout.as_str(), stage0.disks_per_node, stage0.store),
+        (
+            stage0.nodes,
+            stage0.layout.as_str(),
+            stage0.disks_per_node,
+            stage0.store
+        ),
         (1, "4+2", 12, StoreKind::V1),
         "one server, 4+2 across its twelve disks, as the T640 runs it"
     );
     let cluster = Preset::Cluster.plan();
     assert_eq!(
-        (cluster.nodes, cluster.layout.as_str(), cluster.disks_per_node, cluster.store),
+        (
+            cluster.nodes,
+            cluster.layout.as_str(),
+            cluster.disks_per_node,
+            cluster.store
+        ),
         (6, "4+2", 2, StoreKind::V1),
         "six servers on the cluster map, so a seventh can join it"
     );
@@ -42,10 +57,18 @@ fn a_preset_starts_from_the_shape_the_settings_give_it() {
     let mut cfg = LocalConfig::default();
     cfg.shapes.insert(
         Preset::Cluster,
-        Shape { servers: 8, disks_per_server: 3, k: 4, m: 2 },
+        Shape {
+            servers: 8,
+            disks_per_server: 3,
+            k: 4,
+            m: 2,
+        },
     );
     let c = up_choice_in(&cfg, Some("cluster"), None, None, None).unwrap();
-    assert_eq!((c.nodes, c.layout.as_str(), c.disks_per_node), (8, "4+2", 3));
+    assert_eq!(
+        (c.nodes, c.layout.as_str(), c.disks_per_node),
+        (8, "4+2", 3)
+    );
     assert_eq!(c.store, Some(StoreKind::V1));
     assert_eq!(Preset::Cluster.plan_in(&cfg).nodes, 8);
     let f = preset_fit_in(&cfg, Preset::Cluster, false, LINUX_16GB);
@@ -64,7 +87,12 @@ fn a_shape_the_store_cannot_run_is_refused_before_anything_starts() {
     let mut cfg = LocalConfig::default();
     cfg.shapes.insert(
         Preset::Cluster,
-        Shape { servers: 3, disks_per_server: 1, k: 4, m: 2 },
+        Shape {
+            servers: 3,
+            disks_per_server: 1,
+            k: 4,
+            m: 2,
+        },
     );
     let e = up_choice_in(&cfg, Some("cluster"), None, None, None).unwrap_err();
     assert!(e.to_string().contains("at least 2 disks"), "{e}");
@@ -74,7 +102,12 @@ fn a_shape_the_store_cannot_run_is_refused_before_anything_starts() {
 fn the_first_map_of_the_cluster_lists_every_server_with_its_disks_and_one_piece_each() {
     let shape = LocalConfig::default().shape(Preset::Cluster);
     let servers: Vec<(Server, Vec<String>)> = (1..=6)
-        .map(|id| (server(id, 0), vec![format!("tag-{id}-a"), format!("tag-{id}-b")]))
+        .map(|id| {
+            (
+                server(id, 0),
+                vec![format!("tag-{id}-a"), format!("tag-{id}-b")],
+            )
+        })
         .collect();
     let m = first_map_of("eu1", DEV_DC, shape.rule(), 1_700_000_000, 64, servers).unwrap();
     m.validate().expect("a map nodes take");
@@ -83,10 +116,17 @@ fn the_first_map_of_the_cluster_lists_every_server_with_its_disks_and_one_piece_
     assert_eq!(m.disks.len(), 12);
     assert!(m.disks.iter().all(|d| d.state == DiskState::In));
     assert_eq!(m.rule.max_per_server, 1, "one piece of a chunk per server");
-    assert!(m.servers.iter().all(|s| m.dc(s.dc).is_some_and(|d| d.name == DEV_DC)));
+    assert!(m
+        .servers
+        .iter()
+        .all(|s| m.dc(s.dc).is_some_and(|d| d.name == DEV_DC)));
     let one = vec![(server(1, 0), (0..12).map(|i| format!("t{i}")).collect())];
     let s0 = first_map_of("eu1", DEV_DC, Rule::ONE_SERVER, 1_700_000_000, 64, one).unwrap();
-    assert_eq!((s0.servers.len(), s0.disks.len(), s0.rule), (1, 12, Rule::ONE_SERVER), "stage 0");
+    assert_eq!(
+        (s0.servers.len(), s0.disks.len(), s0.rule),
+        (1, 12, Rule::ONE_SERVER),
+        "stage 0"
+    );
 }
 
 #[test]
@@ -110,7 +150,11 @@ fn every_preset_is_a_layout_dev_up_takes() {
         block_layout(&up_opts(&c, true, None)).unwrap()
     };
     assert_eq!(layout("single"), (1, 0, 1, false), "a block of one slot");
-    assert_eq!(layout("stage0"), (1, 0, 1, true), "stage 0: the map places 4+2");
+    assert_eq!(
+        layout("stage0"),
+        (1, 0, 1, true),
+        "stage 0: the map places 4+2"
+    );
     assert_eq!(
         layout("cluster"),
         (6, 0, 6, true),
@@ -133,9 +177,15 @@ fn the_cluster_of_vms_is_refused_on_an_8_gb_machine_with_the_reason() {
     let f = preset_fit(Preset::Cluster, true, MAC_8GB);
     assert!(!f.fits);
     let why = f.reason.clone().unwrap_or_default();
-    assert!(why.starts_with("too little RAM: cluster needs about 6 GB for its VMs"), "{why}");
+    assert!(
+        why.starts_with("too little RAM: cluster needs about 6 GB for its VMs"),
+        "{why}"
+    );
     assert!(why.contains("this machine has 8 GB"), "{why}");
-    assert!(!why.contains("Linux PC"), "no advice about one setup: {why}");
+    assert!(
+        !why.contains("Linux PC"),
+        "no advice about one setup: {why}"
+    );
     assert!(!why.contains('`'), "the reason names no command: {why}");
 }
 
@@ -180,7 +230,10 @@ fn one_more_server_counts_what_runs_already() {
     let f = add_fit("one more server", running, true, 2560, MAC_8GB);
     assert!(!f.fits);
     let why = f.reason.clone().unwrap_or_default();
-    assert!(why.starts_with("too little RAM: one more server needs about 2.5 GB for its VM "), "{why}");
+    assert!(
+        why.starts_with("too little RAM: one more server needs about 2.5 GB for its VM "),
+        "{why}"
+    );
     assert_eq!(f.need_mb, running + 2560 + QEMU_OVERHEAD_MB);
     assert!(add_fit("one more server", running, true, 2560, LINUX_16GB).fits);
     // as processes it is a few hundred MB
@@ -223,10 +276,20 @@ fn a_preset_takes_no_nodes_layout_or_disks_beside_it() {
 #[test]
 fn without_a_preset_the_flags_and_their_defaults_hold_as_before() {
     let c = up_choice(None, None, None, None).unwrap();
-    assert_eq!((c.nodes, c.layout.as_str(), c.disks_per_node), (0, "2+1", 2));
-    assert_eq!(c.sizing, Sizing::default(), "nothing sized, nothing hot-plugged");
+    assert_eq!(
+        (c.nodes, c.layout.as_str(), c.disks_per_node),
+        (0, "2+1", 2)
+    );
+    assert_eq!(
+        c.sizing,
+        Sizing::default(),
+        "nothing sized, nothing hot-plugged"
+    );
     let c = up_choice(None, Some(1), Some("4+2"), Some(12)).unwrap();
-    assert_eq!((c.nodes, c.layout.as_str(), c.disks_per_node), (1, "4+2", 12));
+    assert_eq!(
+        (c.nodes, c.layout.as_str(), c.disks_per_node),
+        (1, "4+2", 12)
+    );
 }
 
 #[test]
@@ -235,7 +298,10 @@ fn a_preset_records_its_name_its_memory_its_disk_size_and_hot_plugging() {
     assert_eq!(c.sizing.preset, Some(Preset::Stage0));
     assert_eq!(c.sizing.vm_memory_mb, Some(2560));
     assert_eq!(c.sizing.disk_bytes, Some(PRESET_DISK_BYTES));
-    assert!(c.sizing.hotplug, "a preset's VMs take a new disk while they run");
+    assert!(
+        c.sizing.hotplug,
+        "a preset's VMs take a new disk while they run"
+    );
 }
 
 #[test]
@@ -254,7 +320,11 @@ fn an_environment_knows_its_store_and_one_from_before_the_field_tells_it_by_its_
         nodes: vec![node()],
         ..Default::default()
     };
-    assert_eq!(d.store_kind(), StoreKind::V1, "one node with a larger layout is stage 0");
+    assert_eq!(
+        d.store_kind(),
+        StoreKind::V1,
+        "one node with a larger layout is stage 0"
+    );
     d.layout = "1+0".into();
     assert_eq!(d.store_kind(), StoreKind::Block);
     let mut grown = DevJson {
@@ -263,7 +333,11 @@ fn an_environment_knows_its_store_and_one_from_before_the_field_tells_it_by_its_
         store: "v1".into(),
         ..Default::default()
     };
-    assert_eq!(grown.store_kind(), StoreKind::V1, "a server added to stage 0 keeps it v1");
+    assert_eq!(
+        grown.store_kind(),
+        StoreKind::V1,
+        "a server added to stage 0 keeps it v1"
+    );
     grown.store = "block".into();
     assert_eq!(grown.store_kind(), StoreKind::Block);
 }
@@ -354,8 +428,14 @@ fn a_vm_takes_a_blank_disk_in_its_next_bay_through_its_monitor() {
     assert_eq!(p.label, "azlin-data12");
     assert_eq!(p.serial.as_deref(), Some("azlin-blank12"));
     assert_eq!(p.size_bytes, Some(NEW_VM_DISK_BYTES));
-    assert_eq!(p.image, Some(PathBuf::from("/dev-state/nodes/n1/disk12.img")));
-    assert_eq!(p.monitor, Some(PathBuf::from("/dev-state/nodes/n1/monitor.sock")));
+    assert_eq!(
+        p.image,
+        Some(PathBuf::from("/dev-state/nodes/n1/disk12.img"))
+    );
+    assert_eq!(
+        p.monitor,
+        Some(PathBuf::from("/dev-state/nodes/n1/monitor.sock"))
+    );
     assert_eq!(
         p.monitor_commands,
         vec![
@@ -370,7 +450,10 @@ fn a_vm_takes_a_blank_disk_in_its_next_bay_through_its_monitor() {
 #[test]
 fn the_monitor_commands_name_the_drive_and_the_device_as_the_vms_own_disks_are_named() {
     let args = crate::ctl::vm::disk_args(Path::new("/x"), &[PathBuf::from("/x/disk0.img")], true);
-    assert!(args.iter().any(|a| a.starts_with("if=none,id=d0,")), "{args:?}");
+    assert!(
+        args.iter().any(|a| a.starts_with("if=none,id=d0,")),
+        "{args:?}"
+    );
     assert!(args.contains(&"scsi-hd,drive=d0,id=sd0,bus=scsi0.0,scsi-id=0,lun=0".to_string()));
     let p = disk_add_plan(&running("vms", "block", true), "n1", None, 1, &[]).unwrap();
     assert!(
@@ -398,18 +481,33 @@ fn a_process_node_takes_a_new_directory_after_its_highest() {
         .collect();
     let p = disk_add_plan(&dev, "n1", None, 0, &labels).unwrap();
     assert_eq!((p.bay, p.label.as_str()), (3, "azlin-data3"));
-    assert_eq!(p.dir, Some(PathBuf::from("/dev-state/nodes/n1/azlin-data3")));
+    assert_eq!(
+        p.dir,
+        Some(PathBuf::from("/dev-state/nodes/n1/azlin-data3"))
+    );
     assert!(p.monitor_commands.is_empty() && p.image.is_none() && p.serial.is_none());
     // an evacuated disk keeps its directory: its number is not handed out again
-    let p = disk_add_plan(&dev, "n1", None, 0, &["azlin-data0".into(), "azlin-data5".into()])
-        .unwrap();
+    let p = disk_add_plan(
+        &dev,
+        "n1",
+        None,
+        0,
+        &["azlin-data0".into(), "azlin-data5".into()],
+    )
+    .unwrap();
     assert_eq!(p.bay, 6);
 }
 
 #[test]
 fn a_directory_disk_takes_no_size_and_a_vm_disk_at_least_one_gib() {
-    let e = disk_add_plan(&running("processes", "block", false), "n1", Some(4 << 30), 0, &[])
-        .unwrap_err();
+    let e = disk_add_plan(
+        &running("processes", "block", false),
+        "n1",
+        Some(4 << 30),
+        0,
+        &[],
+    )
+    .unwrap_err();
     assert_eq!(kind_of(&e), "usage");
     let e = disk_add_plan(&running("vms", "v1", true), "n1", Some(100 << 20), 12, &[]).unwrap_err();
     assert_eq!(kind_of(&e), "usage");
@@ -421,18 +519,37 @@ fn a_directory_disk_takes_no_size_and_a_vm_disk_at_least_one_gib() {
 fn a_disk_for_a_node_the_environment_lacks_is_not_found() {
     let e = disk_add_plan(&running("processes", "block", false), "n9", None, 0, &[]).unwrap_err();
     assert_eq!(kind_of(&e), "not_found");
-    assert!(e.to_string().contains("n1"), "it names the nodes there are: {e}");
+    assert!(
+        e.to_string().contains("n1"),
+        "it names the nodes there are: {e}"
+    );
 }
 
 #[test]
 fn the_plan_says_how_each_store_takes_the_disk_in() {
     let block = disk_add_plan(&running("processes", "block", false), "n1", None, 0, &[]).unwrap();
-    assert!(block.steps.iter().any(|s| s.contains("spreads")), "{:?}", block.steps);
+    assert!(
+        block.steps.iter().any(|s| s.contains("spreads")),
+        "{:?}",
+        block.steps
+    );
     let v1 = disk_add_plan(&running("processes", "v1", false), "n1", None, 0, &[]).unwrap();
-    assert!(v1.steps.iter().any(|s| s.contains("burns")), "{:?}", v1.steps);
-    assert!(v1.steps.iter().any(|s| s.contains("map epoch")), "{:?}", v1.steps);
+    assert!(
+        v1.steps.iter().any(|s| s.contains("burns")),
+        "{:?}",
+        v1.steps
+    );
+    assert!(
+        v1.steps.iter().any(|s| s.contains("map epoch")),
+        "{:?}",
+        v1.steps
+    );
     let vm = disk_add_plan(&running("vms", "v1", true), "n1", None, 12, &[]).unwrap();
-    assert!(vm.steps.iter().any(|s| s.contains("formats")), "{:?}", vm.steps);
+    assert!(
+        vm.steps.iter().any(|s| s.contains("formats")),
+        "{:?}",
+        vm.steps
+    );
 }
 
 #[test]
@@ -448,8 +565,14 @@ fn the_next_epoch_takes_the_new_disk_in_at_full_weight() {
     );
     assert!(next.validate().is_ok(), "{:?}", next.validate());
     // the disk is there already, or the server is not
-    assert_eq!(kind_of(&with_disk(&next, 1, "tag-new", 16_000, 0).unwrap_err()), "refused");
-    assert_eq!(kind_of(&with_disk(&m, 7, "x", 16_000, 0).unwrap_err()), "not_found");
+    assert_eq!(
+        kind_of(&with_disk(&next, 1, "tag-new", 16_000, 0).unwrap_err()),
+        "refused"
+    );
+    assert_eq!(
+        kind_of(&with_disk(&m, 7, "x", 16_000, 0).unwrap_err()),
+        "not_found"
+    );
 }
 
 #[test]
@@ -459,9 +582,21 @@ fn a_server_joins_the_next_epoch_with_its_disks_in() {
     let next = with_server(&m, "dev1", |dc| server(2, dc), &tags, 16_000, 1_700_000_100).unwrap();
     assert_eq!(next.epoch, m.epoch + 1);
     assert_eq!(next.servers.len(), 2);
-    assert_eq!(next.dcs.len(), 1, "it stands in the first server's datacenter");
-    assert_eq!(next.disks_of(2).filter(|d| d.state == DiskState::In).count(), 12);
-    assert_eq!(next.rule, m.rule, "the rule stays: a group's six shards may spread over both");
+    assert_eq!(
+        next.dcs.len(),
+        1,
+        "it stands in the first server's datacenter"
+    );
+    assert_eq!(
+        next.disks_of(2)
+            .filter(|d| d.state == DiskState::In)
+            .count(),
+        12
+    );
+    assert_eq!(
+        next.rule, m.rule,
+        "the rule stays: a group's six shards may spread over both"
+    );
     assert!(next.validate().is_ok(), "{:?}", next.validate());
     let again = with_server(&next, "dev1", |dc| server(2, dc), &tags, 16_000, 0).unwrap_err();
     assert_eq!(kind_of(&again), "refused", "a server joins once");
@@ -477,7 +612,10 @@ fn evacuating_a_v1_disk_is_the_next_epoch_with_it_draining_and_six_disks_left() 
     let e = with_draining(&stage0_map(6), 1, "tag-0", 0).unwrap_err();
     assert_eq!(kind_of(&e), "refused");
     assert!(e.to_string().contains(&format!("{SHARDS} disks")), "{e}");
-    assert_eq!(kind_of(&with_draining(&m, 1, "nope", 0).unwrap_err()), "not_found");
+    assert_eq!(
+        kind_of(&with_draining(&m, 1, "nope", 0).unwrap_err()),
+        "not_found"
+    );
 }
 
 #[test]
@@ -493,7 +631,11 @@ fn one_more_server_is_refused_when_it_does_not_fit_beside_what_runs() {
     dev.vm_memory_mb = Some(2560);
     let e = node_add_check(&dev, Some(8192)).unwrap_err();
     assert_eq!(kind_of(&e), "refused");
-    assert!(e.to_string().starts_with("too little RAM: one more server needs about 2.5 GB"), "{e}");
+    assert!(
+        e.to_string()
+            .starts_with("too little RAM: one more server needs about 2.5 GB"),
+        "{e}"
+    );
     assert!(node_add_check(&dev, Some(15_872)).is_ok());
     assert!(node_add_check(&running("processes", "v1", false), Some(8192)).is_ok());
 }
@@ -510,7 +652,10 @@ fn an_hmp_answer_is_its_lines_without_the_prompt_the_echo_and_the_escapes() {
         "(qemu) device_add scsi-hd,drive=d12\r\nDuplicate ID 'sd12' for device\r\n(qemu) ",
         "device_add scsi-hd,drive=d12",
     );
-    assert_eq!(hmp_error(&dup).as_deref(), Some("Duplicate ID 'sd12' for device"));
+    assert_eq!(
+        hmp_error(&dup).as_deref(),
+        Some("Duplicate ID 'sd12' for device")
+    );
     assert!(hmp_error("Error: Bus 'scsi0.0' not found").is_some());
     assert!(hmp_error("unknown command: 'drive_ad'").is_some());
 }
@@ -552,9 +697,21 @@ fn a_new_disk_and_a_new_server_say_what_happens_next() {
 
 #[test]
 fn the_settings_new_disk_size_is_what_add_disk_gives_a_vm_and_a_directory_disk_takes_none() {
-    assert_eq!(new_disk_size(true, None, Some(8)), Some(8 << 30), "the settings' size");
-    assert_eq!(new_disk_size(true, Some(2 << 30), Some(8)), Some(2 << 30), "the asked one wins");
-    assert_eq!(new_disk_size(true, None, None), None, "none: the library's default");
+    assert_eq!(
+        new_disk_size(true, None, Some(8)),
+        Some(8 << 30),
+        "the settings' size"
+    );
+    assert_eq!(
+        new_disk_size(true, Some(2 << 30), Some(8)),
+        Some(2 << 30),
+        "the asked one wins"
+    );
+    assert_eq!(
+        new_disk_size(true, None, None),
+        None,
+        "none: the library's default"
+    );
     assert_eq!(
         new_disk_size(false, None, Some(8)),
         None,
@@ -565,13 +722,28 @@ fn the_settings_new_disk_size_is_what_add_disk_gives_a_vm_and_a_directory_disk_t
 #[test]
 fn a_vm_is_the_profile_asked_for_else_the_settings_else_this_machines() {
     let x86 = "qemu-x86-v1-virtio";
-    assert_eq!(crate::ctl::vm::Target::chosen(Some(x86), None).unwrap().name(), x86);
+    assert_eq!(
+        crate::ctl::vm::Target::chosen(Some(x86), None)
+            .unwrap()
+            .name(),
+        x86
+    );
     let arm = crate::ctl::vm::Target::names()
         .into_iter()
         .find(|n| n.contains("arm64"))
         .unwrap();
-    assert_eq!(crate::ctl::vm::Target::chosen(None, Some(arm)).unwrap().name(), arm);
-    assert_eq!(crate::ctl::vm::Target::chosen(Some(x86), Some(arm)).unwrap().name(), x86);
+    assert_eq!(
+        crate::ctl::vm::Target::chosen(None, Some(arm))
+            .unwrap()
+            .name(),
+        arm
+    );
+    assert_eq!(
+        crate::ctl::vm::Target::chosen(Some(x86), Some(arm))
+            .unwrap()
+            .name(),
+        x86
+    );
     assert_eq!(
         crate::ctl::vm::Target::chosen(None, None).unwrap(),
         crate::ctl::vm::Target::native()

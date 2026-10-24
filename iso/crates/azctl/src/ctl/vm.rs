@@ -35,12 +35,15 @@ impl Target {
     }
 
     pub fn parse(s: &str) -> anyhow::Result<Target> {
-        let slug = Target::names().into_iter().find(|n| *n == s).ok_or_else(|| {
-            anyhow::anyhow!(
-                "{s} is not a VM profile (the VM profiles: {})",
-                Target::names().join(", ")
-            )
-        })?;
+        let slug = Target::names()
+            .into_iter()
+            .find(|n| *n == s)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{s} is not a VM profile (the VM profiles: {})",
+                    Target::names().join(", ")
+                )
+            })?;
         let p = super::profiles::get(slug)?;
         Ok(Target {
             slug,
@@ -77,7 +80,7 @@ impl Target {
             .split_whitespace()
             .filter_map(|a| a.strip_prefix("console=ttyS"))
             .filter_map(|r| r.split(',').next()?.parse::<usize>().ok())
-            .last()
+            .next_back()
             .unwrap_or(0)
     }
 
@@ -146,7 +149,10 @@ impl Target {
     /// The command line QEMU hands the kernel: the profile's console, then what the boot loader
     /// of a real server passes (limine.conf), slot A.
     pub fn cmdline(&self) -> String {
-        format!("{} panic=10 loglevel=5 init=/init azlin.slot=a", self.boot_args)
+        format!(
+            "{} panic=10 loglevel=5 init=/init azlin.slot=a",
+            self.boot_args
+        )
     }
 
     pub fn qemu(&self) -> &'static str {
@@ -415,7 +421,10 @@ pub fn hmp(sock: &Path, cmd: &str) -> std::io::Result<String> {
     const PROMPT: &[u8] = b"(qemu)";
     let has_prompt = |b: &[u8]| b.windows(PROMPT.len()).any(|w| w == PROMPT);
     let ends_with_prompt = |b: &[u8]| {
-        let end = b.iter().rposition(|c| !c.is_ascii_whitespace()).map_or(0, |i| i + 1);
+        let end = b
+            .iter()
+            .rposition(|c| !c.is_ascii_whitespace())
+            .map_or(0, |i| i + 1);
         b[..end].ends_with(PROMPT)
     };
     // a read that timed out is the monitor being quiet, not an error
@@ -545,13 +554,19 @@ mod tests {
     #[test]
     fn the_t640_boots_the_x86_image_with_its_console_on_com2() {
         let t = Target::for_profile("t640-x86-v4-xfs12disk").expect("a profile");
-        assert_eq!((t.arch, t.image_slug().as_str()), (Arch::X86, "generic-x86-v1"));
+        assert_eq!(
+            (t.arch, t.image_slug().as_str()),
+            (Arch::X86, "generic-x86-v1")
+        );
         assert_eq!(t.qemu(), "qemu-system-x86_64");
         assert_eq!(t.console_port(), 1);
         let line = t.cmdline();
-        let last = line.split_whitespace().filter(|a| a.starts_with("console=")).last();
+        let last = line.split_whitespace().rfind(|a| a.starts_with("console="));
         assert_eq!(last, Some("console=ttyS1,115200"), "{line}");
-        assert_eq!(Target::parse("qemu-x86-v1-virtio").unwrap().console_port(), 0);
+        assert_eq!(
+            Target::parse("qemu-x86-v1-virtio").unwrap().console_port(),
+            0
+        );
         assert!(Target::for_profile("t641-x86-disk").is_err());
     }
 
@@ -599,14 +614,29 @@ mod tests {
                 .map(|v| v.get_name().to_string())
                 .collect();
             assert_eq!(shown, crate::ctl::profiles::slugs(), "{path:?}");
-            assert!(c.get_arguments().all(|a| a.get_id() != "target"), "{path:?} still has --target");
+            assert!(
+                c.get_arguments().all(|a| a.get_id() != "target"),
+                "{path:?} still has --target"
+            );
         }
-        assert_eq!(Target::names(), ["qemu-arm64-v80-virtio", "qemu-x86-v1-virtio"]);
+        assert_eq!(
+            Target::names(),
+            ["qemu-arm64-v80-virtio", "qemu-x86-v1-virtio"]
+        );
         for n in Target::names() {
             assert_eq!(Target::parse(n).unwrap().name(), n);
         }
-        for retired in ["sx65", "generic-x86", "cloud-x86", "qemu-arm64", "t640-x86-v4-xfs12disk"] {
-            assert!(Target::parse(retired).is_err(), "{retired} is no VM profile");
+        for retired in [
+            "sx65",
+            "generic-x86",
+            "cloud-x86",
+            "qemu-arm64",
+            "t640-x86-v4-xfs12disk",
+        ] {
+            assert!(
+                Target::parse(retired).is_err(),
+                "{retired} is no VM profile"
+            );
         }
         let parse = |args: &[&str]| {
             let argv: Vec<String> = std::iter::once("azctl")
@@ -623,14 +653,18 @@ mod tests {
                 .chain(["--profile".to_string(), t.to_string()])
                 .collect()
         };
-        let refs = |v: &Vec<String>| -> bool {
-            parse(&v.iter().map(String::as_str).collect::<Vec<_>>())
-        };
+        let refs =
+            |v: &Vec<String>| -> bool { parse(&v.iter().map(String::as_str).collect::<Vec<_>>()) };
         assert!(!refs(&with("cloud-x86")), "refused at parse time");
         assert!(!parse(&create), "site create needs --profile");
         assert!(refs(&with("t640-x86-v4-xfs12disk")));
         let docs = include_str!("../../../../docs/COMMANDS.md");
-        for retired in ["sx65", "generic-x86 ", "--target cloud-x86", "--target qemu-arm64"] {
+        for retired in [
+            "sx65",
+            "generic-x86 ",
+            "--target cloud-x86",
+            "--target qemu-arm64",
+        ] {
             assert!(!docs.contains(retired), "COMMANDS.md still names {retired}");
         }
     }
@@ -639,7 +673,10 @@ mod tests {
     /// starting empty, so what led up to it is still there to read.
     #[test]
     fn the_console_log_is_appended_to_over_restarts() {
-        let a = console_args(&Target::parse("qemu-x86-v1-virtio").unwrap(), Path::new("/x"));
+        let a = console_args(
+            &Target::parse("qemu-x86-v1-virtio").unwrap(),
+            Path::new("/x"),
+        );
         assert_eq!(
             a,
             [
@@ -656,7 +693,10 @@ mod tests {
     /// test read nothing init said.
     #[test]
     fn the_t640_s_console_log_is_its_second_serial_port() {
-        let a = console_args(&Target::for_profile("t640-x86-v4-xfs12disk").unwrap(), Path::new("/x"));
+        let a = console_args(
+            &Target::for_profile("t640-x86-v4-xfs12disk").unwrap(),
+            Path::new("/x"),
+        );
         assert_eq!(
             a,
             [

@@ -202,7 +202,11 @@ fn node_of(name: &str, disks: Vec<DiskFill>) -> NodeFill {
 /// A block-store node from its `GET /admin/disks` (as `disk status` reads it).
 pub fn node_fill_block(d: &DiskStatusDoc) -> NodeFill {
     let mut n = node_of(&d.node, disk_fills(d));
-    let running: Vec<_> = d.evacuations.iter().filter(|e| e.state == "running").collect();
+    let running: Vec<_> = d
+        .evacuations
+        .iter()
+        .filter(|e| e.state == "running")
+        .collect();
     if !running.is_empty() {
         n.state = MoveState::Evacuating;
         n.moved_pieces = running.iter().map(|e| e.moved).sum();
@@ -367,10 +371,10 @@ impl Tracker {
         let eta = rate.and_then(|r| eta_secs(doc.remaining_bytes, r));
         let moved_run = doc.moved_bytes.saturating_sub(self.start_moved);
         let whole = u128::from(moved_run) + u128::from(doc.remaining_bytes);
-        let done = if whole == 0 {
-            Some(1000)
-        } else {
-            u32::try_from(u128::from(moved_run) * 1000 / whole).ok()
+        // nothing to move is all done
+        let done = match (u128::from(moved_run) * 1000).checked_div(whole) {
+            None => Some(1000),
+            Some(permille) => u32::try_from(permille).ok(),
         };
         RebalanceView {
             doc,
@@ -405,7 +409,10 @@ pub fn view_text(v: &RebalanceView) -> String {
                 .map(|r| format!(" at {}/s", human_bytes(r)))
                 .unwrap_or_default(),
             v.eta_secs
-                .map(|s| format!(", about {} to go", human_secs(i64::try_from(s).unwrap_or(i64::MAX))))
+                .map(|s| format!(
+                    ", about {} to go",
+                    human_secs(i64::try_from(s).unwrap_or(i64::MAX))
+                ))
                 .unwrap_or_default(),
         ),
     };
@@ -485,8 +492,7 @@ pub async fn rebalance() -> anyhow::Result<RebalanceDoc> {
     let (mut map_epoch, mut draining) = (None, Vec::new());
     if store == StoreKind::V1 {
         let ctl = dev::dev_ctl(&dev);
-        if let Ok(Some((_, m))) =
-            super::map::published(&ctl, dev::DEV_ENV, dev::DEV_CLUSTER).await
+        if let Ok(Some((_, m))) = super::map::published(&ctl, dev::DEV_ENV, dev::DEV_CLUSTER).await
         {
             map_epoch = Some(m.epoch);
             draining = m
@@ -531,7 +537,10 @@ pub async fn rebalance() -> anyhow::Result<RebalanceDoc> {
 ///
 /// # Errors
 /// No running environment.
-pub async fn watch(every: Duration, mut on: impl FnMut(&RebalanceView) -> bool) -> anyhow::Result<()> {
+pub async fn watch(
+    every: Duration,
+    mut on: impl FnMut(&RebalanceView) -> bool,
+) -> anyhow::Result<()> {
     let mut tracker = Tracker::default();
     loop {
         let view = tracker.push(rebalance().await?);

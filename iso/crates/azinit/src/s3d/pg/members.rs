@@ -25,6 +25,8 @@ pub enum ReadFail {
     Corrupt,
     /// The disk or its server cannot answer now.
     Unavailable(String),
+    /// This server's disk holds it but cannot read it (an I/O error).
+    Unreadable(String),
 }
 
 /// Reaches the disks of the map.
@@ -165,6 +167,7 @@ impl Members {
                 Ok(r) => Ok(r),
                 Err(GetError::Missing) => Err(ReadFail::Missing),
                 Err(GetError::Corrupt) => Err(ReadFail::Corrupt),
+                Err(GetError::Unreadable(why)) => Err(ReadFail::Unreadable(why)),
                 Err(GetError::Busy(why)) | Err(GetError::Bad(why)) => {
                     Err(ReadFail::Unavailable(why))
                 }

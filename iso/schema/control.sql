@@ -47,6 +47,7 @@ create table if not exists buckets (
   retention_days integer not null default 14,   -- D48 / D58: 14 included, 60 / 90, 365+ cold
   lockdown_until integer,               -- §18.7: deletes and overwrites refused for everyone else
   ban_until integer,                    -- CONTRACT ban v1: no writes, no presigned links; nothing after it
+  read_only_reason text,                -- why read_only: unpaid (also null) | lockdown_pending | operator
   created_at integer not null, deleted_at integer,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)
   sig text);                            -- a token-master generation's signature (rowsig.rs)
@@ -329,7 +330,7 @@ create table if not exists node_config (       -- changes that need no reboot (�
 -- The token server's tables (§10.1, §18.2). Drive side and payment side are never joined (D37).
 create table if not exists drives (            -- drive side: no payer information, ever; times are day starts (D37)
   id text primary key, bucket text not null, block_id integer not null, tier text not null,
-  quota_bytes integer not null, status text not null default 'active',   -- pool | active | read_only | cancelled | retired
+  quota_bytes integer not null, status text not null default 'active',   -- pool | active | read_only | closed (unpaid past its read-only time) | cancelled | retired
   recovery_pubkey text,                                    -- Ed25519 derived from the recovery code (§18.7)
   recovery_mac text,                                       -- AZLINSEC17 F25: a token master's MAC of the key
   period_until integer,                                    -- paid until (extended by redeemed period tokens)
@@ -342,7 +343,8 @@ create table if not exists drive_tokens (      -- refresh-token families (§4.9)
   current_hash text not null, generation integer not null default 0,
   used_hashes text not null default '',                    -- recent previous hashes, reuse means a leak
   created_at integer not null, last_used_at integer, revoked_at integer, revoked_reason text,
-  mac text);                                               -- AZLINSEC17 F25: a token master's MAC of the row
+  mac text,                                                -- AZLINSEC17 F25: a token master's MAC of the row
+  current_used integer not null default 1);                -- 0 until the current token is presented: the one before may refresh again (a lost answer)
 create table if not exists recovery_nonces (   -- AZLINSEC17 F14: a recovery lockdown's nonce counts once; no time (D37)
   drive text not null, nonce_hash text not null, primary key (drive, nonce_hash));
 create table if not exists recovery_keys (     -- §18.7, D51: a drive's recovery keys (the kit, a passkey, ...); any one locks it down
@@ -382,6 +384,7 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   provider_session text,                                   -- the provider's session now (Stripe cs_..., GoCardless BRQ...)
   recurring integer not null default 0,                    -- 1: a monthly plan the provider charges until it is cancelled
   recurring_ended integer,                                 -- the day the plan ended (the payer's cancel, or at the provider)
+  tokens_only integer not null default 0,                  -- 1: period tokens only, for a drive the app has (no pool drive)
   decline_reason text,                                     -- why the last attempt failed, in shared words (insufficient_funds, ...)
   decline_code text,                                       -- the provider's own code of it (insufficient_funds, AM04, 302)
   decline_text text);                                      -- the provider's fixed sentence about it, when it names nobody
@@ -394,10 +397,17 @@ create table if not exists provider_objects (  -- payment side: the provider's o
   provider text not null, object_id text not null, checkout_id text not null,
   day integer not null,                                    -- the day it was linked (unix seconds / 86400)
   primary key (provider, object_id));
-create table if not exists token_issues (      -- AZLINSEC17: a period-token issue asked again gets its answer again; 30 days
+create table if not exists token_issues (      -- AZLINSEC17: a period-token issue asked again gets its answer again, as long as its tokens can be redeemed
   checkout_id text not null, request_hash text not null, key_id text not null,
   signatures text not null,                                -- the blind signatures (they name no token)
   day integer not null, primary key (checkout_id, request_hash));
+create table if not exists idempotent_answers (  -- a grant's first answer, given again to the same request after it was lost; 30 days
+  scope text not null,                                     -- the kind of request (azlin_contract::IdempotentScope)
+  key_hash text not null, caller_hash text not null,       -- SHA-256 of the client's key and of what the caller proved
+  answer text not null,                                    -- the answer; one with a drive token names only its family
+  mac text not null,                                       -- a token master's MAC of the request and the answer
+  day integer not null,                                    -- the day it was written (unix seconds / 86400)
+  primary key (scope, key_hash, caller_hash));
 create table if not exists drive_pool (        -- D37: drives made ahead of any purchase; a slot names its drive only sealed
   slot text primary key, tier text not null,
   gen integer not null,                                    -- the token-master generation whose pool key sealed it
@@ -458,6 +468,19 @@ create table if not exists restore_requests (  -- "restore the drive as of ..." 
   requested_at integer not null, status text not null default 'queued',   -- queued | running | done | failed
   done_at integer, objects integer, error text,
   sig text);                            -- AZLINSEC17: the leader applies only signed requests
+create table if not exists share_grants (     -- S14: a prefix of an owner's bucket shared with another drive
+  id text primary key, bucket text not null, prefix text not null,
+  owner_drive text not null, grantee_drive text not null,
+  perms text not null,                          -- ro | rw
+  cap_bytes integer not null default 0,         -- what the grantee may store there; taken from its own quota
+  created_at integer not null, accepted_at integer, revoked_at integer,
+  version integer not null default 1, sig text);   -- signed: nodes take a share only signed (rowsig)
+create table if not exists restore_announcements (  -- a restore the clients take as one, not as a rollback (V3)
+  bucket text not null, epoch integer not null,       -- one above the bucket's newest
+  kind text not null, as_of integer, prefix text not null default '',   -- offsite | point_in_time
+  announced_at integer not null, announced_by text not null,
+  sig text,                                           -- Ed25519 of a token-master generation (announce.rs)
+  primary key (bucket, epoch));
 create table if not exists token_rate_limits ( -- per-IP windows for signups (S1), never kept past the window
   bucket text primary key, window_start integer not null, count integer not null);
 create table if not exists webhook_events (    -- the provider's webhook event ids of the last 8 days: each counts once
@@ -546,6 +569,8 @@ create index if not exists revocations_created on revocations(created_at);     -
 create index if not exists access_keys_bucket on access_keys(bucket);          -- every node's poll
 create index if not exists link_blocks_bucket on link_blocks(bucket);          -- every node's poll
 create index if not exists restore_requests_queue on restore_requests(status, requested_at);  -- leaders, every 3 s
+create index if not exists share_grants_bucket on share_grants(bucket);              -- every node's poll
+create index if not exists share_grants_grantee on share_grants(grantee_drive);      -- a drive's shares
 create index if not exists disk_health_at on disk_health(at);                  -- the watcher
 create index if not exists node_events_kind_at on node_events(kind, at);       -- the watcher's alert rules
 create index if not exists drives_lockdown_due on drives(lockdown_pending_until) where lockdown_pending_until is not null;  -- the tick

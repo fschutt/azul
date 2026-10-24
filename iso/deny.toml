@@ -117,7 +117,7 @@ deny = [
     # optional dependency, which cargo-deny's feature-resolved graph does not count. A dependency
     # that brings a second provider back fails here.
     { crate = "ring", reason = "one TLS provider per process: aws-lc-rs" },
-    # AzDrive's compression rebuilds deflate streams with the vendored crates/azlin-preflate
+    # AzDrive's compression rebuilds deflate streams with the vendored azlin-preflate (azul examples/, used here by the fuzz targets)
     # (preflate-rs 0.7.6 with its own range coder). Every published preflate-rs version depends on
     # cabac, and every cabac release is LGPL-3.0-or-later, which this project does not link.
     { crate = "cabac", reason = "LGPL-3.0-or-later; azlin-compress uses the vendored azlin-preflate, which does not need it" },

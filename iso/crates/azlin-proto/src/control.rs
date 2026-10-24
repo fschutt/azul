@@ -4,6 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Why a bucket takes no writes (the contract's): each reason has its node code.
+pub use azlin_contract::ReadOnlyWhy;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Block {
     pub id: i64,
@@ -111,6 +114,19 @@ pub struct Bucket {
     /// nothing. Signed only when set (`rowsig::bucket_msg`), so an unbanned row signs as before.
     #[serde(default)]
     pub ban_until: Option<i64>,
+    /// Why it is read-only, while `read_only` is set: a node refuses writes with that reason's
+    /// code. A row from before the column reads as unpaid, the only reason there was. Signed only
+    /// when it is another (`rowsig::bucket_msg`).
+    #[serde(default)]
+    pub read_only_reason: ReadOnlyWhy,
+}
+
+impl Bucket {
+    /// Read-only for `why`, or writable again (`None`).
+    pub fn set_read_only(&mut self, why: Option<ReadOnlyWhy>) {
+        self.read_only = why.is_some();
+        self.read_only_reason = why.unwrap_or_default();
+    }
 }
 
 fn default_retention() -> i64 {
@@ -276,6 +292,52 @@ pub struct LinkBlock {
     pub created_at: i64,
     #[serde(default)]
     pub lifted_at: Option<i64>,
+}
+
+/// A prefix of a drive's bucket shared with another drive (S14, `share_grants`). The grantee's
+/// devices get credentials for the prefix (member `share:<id>`, see [`share_of_member`]); what
+/// they write there counts against the share and fits in `cap_bytes`, which the grantee's own
+/// quota gives up while the share is accepted, so it never fills the owner's quota.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShareGrant {
+    pub id: String,
+    /// The owner's bucket and the shared prefix in it (ends in `/`).
+    pub bucket: String,
+    pub prefix: String,
+    pub owner_drive: String,
+    pub grantee_drive: String,
+    /// `ro` or `rw`.
+    pub perms: String,
+    /// The most bytes the grantee's writes may store under the prefix (rw).
+    pub cap_bytes: i64,
+    pub created_at: i64,
+    /// When the grantee took the share (its cap reserved from the grantee's quota).
+    #[serde(default)]
+    pub accepted_at: Option<i64>,
+    #[serde(default)]
+    pub revoked_at: Option<i64>,
+}
+
+impl ShareGrant {
+    /// Accepted and not revoked: its credentials count.
+    pub fn live(&self) -> bool {
+        self.accepted_at.is_some() && self.revoked_at.is_none()
+    }
+
+    /// Live, and its grantee may write.
+    pub fn writable(&self) -> bool {
+        self.live() && self.perms == "rw"
+    }
+}
+
+/// The member of a share's credentials: `share:<grant id>`.
+pub const SHARE_MEMBER_PREFIX: &str = "share:";
+
+/// The grant id a credential's member names, when it is a share's.
+pub fn share_of_member(member: Option<&str>) -> Option<&str> {
+    member?
+        .strip_prefix(SHARE_MEMBER_PREFIX)
+        .filter(|id| !id.is_empty())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -506,6 +568,9 @@ pub struct ControlSnapshot {
     /// fix 5); none in a cache from before.
     #[serde(default)]
     pub sigs: std::collections::BTreeMap<String, crate::rowsig::RowSig>,
+    /// The shares of this block's buckets (S14), signed; none in a cache from before.
+    #[serde(default)]
+    pub share_grants: Vec<ShareGrant>,
 }
 
 /// A node's failure domain: its site and its datacenter (`fsn1/FSN1-DC14`); `None` when no
@@ -659,6 +724,11 @@ impl ControlSnapshot {
         self.buckets.iter().find(|b| b.name == name)
     }
 
+    /// Share grant `id` (S14).
+    pub fn share_grant(&self, id: &str) -> Option<&ShareGrant> {
+        self.share_grants.iter().find(|g| g.id == id)
+    }
+
     pub fn moved_away(&self, name: &str) -> bool {
         self.moved_away.iter().any(|b| b == name)
     }
@@ -795,6 +865,7 @@ mod tests {
             retention_days: 14,
             lockdown_until: None,
             ban_until: None,
+            read_only_reason: ReadOnlyWhy::Unpaid,
         }
     }
 
@@ -1052,6 +1123,10 @@ pub mod rows {
             retention_days: r.opt_i64("retention_days").unwrap_or(14),
             lockdown_until: r.opt_i64("lockdown_until"),
             ban_until: r.opt_i64("ban_until"),
+            read_only_reason: r
+                .opt_str("read_only_reason")
+                .map(|why| ReadOnlyWhy::from_wire(&why))
+                .unwrap_or_default(),
         }
     }
 
@@ -1074,6 +1149,21 @@ pub mod rows {
             report_id: r.opt_i64("report_id"),
             created_at: r.i64("created_at"),
             lifted_at: r.opt_i64("lifted_at"),
+        }
+    }
+
+    pub fn row_share_grant(r: Row<'_>) -> ShareGrant {
+        ShareGrant {
+            id: r.str("id"),
+            bucket: r.str("bucket"),
+            prefix: r.str("prefix"),
+            owner_drive: r.str("owner_drive"),
+            grantee_drive: r.str("grantee_drive"),
+            perms: r.str("perms"),
+            cap_bytes: r.i64("cap_bytes"),
+            created_at: r.i64("created_at"),
+            accepted_at: r.opt_i64("accepted_at"),
+            revoked_at: r.opt_i64("revoked_at"),
         }
     }
 

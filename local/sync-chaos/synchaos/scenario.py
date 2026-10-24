@@ -23,7 +23,7 @@ STEPS = {
 CHECKS = {
     "file", "link", "outside_untouched", "remote_never_has", "remote_file", "remote_consistent",
     "problem", "conflict_copies", "kept_live", "kept", "trash_has", "trash_empty",
-    "no_temp_files", "converged", "max_ops", "retry_after_respected", "files_count",
+    "no_temp_files", "quarantined", "converged", "max_ops", "retry_after_respected", "files_count",
     "remote_count", "run_ok", "free_at_least", "last_pass_quiet", "kept_soak", "state_private",
     "mtime", "remote_puts",
 }

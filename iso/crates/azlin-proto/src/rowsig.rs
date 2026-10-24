@@ -135,9 +135,14 @@ pub fn bucket_msg(b: &Bucket, version: i64) -> Vec<u8> {
         .int(version);
     // a ban (CONTRACT ban v1) only when set: an unbanned row signs as before the field, so nodes
     // from before verify it as ever (and refuse a banned row they cannot verify)
-    match b.ban_until {
-        Some(until) => m.text("ban_until").int(until).bytes(),
-        None => m.bytes(),
+    let m = match b.ban_until {
+        Some(until) => m.text("ban_until").int(until),
+        None => m,
+    };
+    // the read-only reason the same way: unpaid, the only one before the field, signs as before
+    match b.read_only_reason {
+        crate::control::ReadOnlyWhy::Unpaid => m.bytes(),
+        why => m.text("read_only_reason").text(why.as_str()).bytes(),
     }
 }
 
@@ -294,6 +299,28 @@ pub fn key_revocation_key(id: &str) -> String {
 }
 pub fn link_block_key(id: i64) -> String {
     format!("link_blocks:{id}")
+}
+pub fn share_grant_key(id: &str) -> String {
+    format!("share_grants:{id}")
+}
+
+/// A `share_grants` row at `version` (S14): every field a node acts on. A revocation is a newer
+/// version, so a writer who puts back the row from before it brings an older version, which a
+/// node refuses.
+pub fn share_grant_msg(g: &crate::control::ShareGrant, version: i64) -> Vec<u8> {
+    Msg::new("share_grants")
+        .text(&g.id)
+        .text(&g.bucket)
+        .text(&g.prefix)
+        .text(&g.owner_drive)
+        .text(&g.grantee_drive)
+        .text(&g.perms)
+        .int(g.cap_bytes)
+        .int(g.created_at)
+        .opt_int(g.accepted_at)
+        .opt_int(g.revoked_at)
+        .int(version)
+        .bytes()
 }
 pub fn tls_cert_key(block_id: i64) -> String {
     format!("tls_certs:{block_id}")
@@ -455,6 +482,14 @@ pub fn verify_snapshot(
         );
         if j.grant(&key, &msg, true, &format!("tls_domain_certs {}", d.domain)) {
             snap.tls_domain_certs.push(d);
+        }
+    }
+    // a share grants writes and a cap: signed, and never an older version (a revocation undone)
+    for g in std::mem::take(&mut snap.share_grants) {
+        let key = share_grant_key(&g.id);
+        let msg = share_grant_msg(&g, j.version(&key));
+        if j.grant(&key, &msg, true, &format!("share_grants {}", g.id)) {
+            snap.share_grants.push(g);
         }
     }
     j.revocations(&mut snap.revocations);
@@ -630,6 +665,64 @@ pub fn bucket_insert(master: &MasterKey, b: &Bucket) -> Stmt {
     )
 }
 
+/// A new `share_grants` row, signed at version 1.
+pub fn share_grant_insert(master: &MasterKey, g: &crate::control::ShareGrant) -> Stmt {
+    let sig = master.sign_row(&share_grant_msg(g, 1));
+    Stmt::new(
+        "insert into share_grants(id, bucket, prefix, owner_drive, grantee_drive, perms, cap_bytes, created_at, accepted_at, revoked_at, version, sig) values(?,?,?,?,?,?,?,?,?,?,1,?)",
+        args![
+            g.id.clone(),
+            g.bucket.clone(),
+            g.prefix.clone(),
+            g.owner_drive.clone(),
+            g.grantee_drive.clone(),
+            g.perms.clone(),
+            g.cap_bytes,
+            g.created_at,
+            g.accepted_at,
+            g.revoked_at,
+            sig
+        ],
+    )
+}
+
+/// Changes a `share_grants` row and signs it at the next version (compare-and-swap, as
+/// [`update_bucket`]); the row after the change, none when there is no such grant.
+pub async fn update_share_grant<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    id: &str,
+    change: impl Fn(&mut crate::control::ShareGrant),
+) -> Result<Option<crate::control::ShareGrant>, HranaError> {
+    let sql = "update share_grants set perms = ?, cap_bytes = ?, accepted_at = ?, revoked_at = ?, version = ?, sig = ? where id = ? and version = ?";
+    for _ in 0..CAS_TRIES {
+        let rows = db
+            .query("select * from share_grants where id = ?", args![id])
+            .await?;
+        let Some(r) = rows.first() else {
+            return Ok(None);
+        };
+        let (mut g, version) = (crate::control::rows::row_share_grant(r), r.i64("version"));
+        change(&mut g);
+        let next = version + 1;
+        let sig = master.sign_row(&share_grant_msg(&g, next));
+        let values = args![
+            g.perms.clone(),
+            g.cap_bytes,
+            g.accepted_at,
+            g.revoked_at,
+            next,
+            sig,
+            id,
+            version
+        ];
+        if db.execute(sql, values).await? == 1 {
+            return Ok(Some(g));
+        }
+    }
+    Err(conflict(&format!("share grant {id}")))
+}
+
 /// Changes a bucket row and signs it at the next version: compare-and-swap on the version, so a
 /// concurrent writer's change is neither lost nor left with a signature over other values. `false`
 /// when there is no such bucket.
@@ -639,8 +732,6 @@ pub async fn update_bucket<H: HttpPost>(
     name: &str,
     change: impl Fn(&mut Bucket),
 ) -> Result<bool, HranaError> {
-    let sql = "update buckets set block_id = ?, quota_bytes = ?, read_only = ?, canary = ?, retention_days = ?, lockdown_until = ?, deleted_at = ?, version = ?, sig = ? where name = ? and version = ?";
-    let with_ban = "update buckets set block_id = ?, quota_bytes = ?, read_only = ?, canary = ?, retention_days = ?, lockdown_until = ?, deleted_at = ?, ban_until = ?, version = ?, sig = ? where name = ? and version = ?";
     for _ in 0..CAS_TRIES {
         let rows = db
             .query("select * from buckets where name = ?", args![name])
@@ -648,49 +739,45 @@ pub async fn update_bucket<H: HttpPost>(
         let Some(r) = rows.first() else {
             return Ok(false);
         };
-        // a database before `buckets.ban_until` (CONTRACT ban v1) keeps unbanned rows as before
+        // a database before `buckets.ban_until` (CONTRACT ban v1) or `read_only_reason` keeps
+        // rows without them as before
         let has_ban = r.cols.iter().any(|c| c == "ban_until");
+        let has_reason = r.cols.iter().any(|c| c == "read_only_reason");
         let (mut b, version) = (row_bucket(r), r.i64("version"));
         change(&mut b);
         if b.ban_until.is_some() && !has_ban {
             let why = "buckets has no ban_until column yet: `azctl schema apply`";
             return Err(HranaError::Protocol(why.to_string()));
         }
+        if b.read_only_reason != crate::control::ReadOnlyWhy::Unpaid && !has_reason {
+            let why = "buckets has no read_only_reason column yet: `azctl schema apply`";
+            return Err(HranaError::Protocol(why.to_string()));
+        }
         let next = version + 1;
         let sig = master.sign_row(&bucket_msg(&b, next));
-        let (statement, values) = if has_ban {
-            let values = args![
-                b.block_id,
-                b.quota_bytes,
-                b.read_only,
-                b.canary,
-                b.retention_days,
-                b.lockdown_until,
-                b.deleted_at,
-                b.ban_until,
-                next,
-                sig,
-                name,
-                version
-            ];
-            (with_ban, values)
-        } else {
-            let values = args![
-                b.block_id,
-                b.quota_bytes,
-                b.read_only,
-                b.canary,
-                b.retention_days,
-                b.lockdown_until,
-                b.deleted_at,
-                next,
-                sig,
-                name,
-                version
-            ];
-            (sql, values)
-        };
-        if db.execute(statement, values).await? == 1 {
+        let mut sets = String::from("block_id = ?, quota_bytes = ?, read_only = ?, canary = ?, retention_days = ?, lockdown_until = ?, deleted_at = ?");
+        let mut values = args![
+            b.block_id,
+            b.quota_bytes,
+            b.read_only,
+            b.canary,
+            b.retention_days,
+            b.lockdown_until,
+            b.deleted_at
+        ];
+        if has_ban {
+            sets.push_str(", ban_until = ?");
+            values.push(crate::hrana::Value::from(b.ban_until));
+        }
+        if has_reason {
+            sets.push_str(", read_only_reason = ?");
+            values.push(crate::hrana::Value::from(b.read_only_reason.as_str()));
+        }
+        values.extend(args![next, sig, name, version]);
+        let statement = format!(
+            "update buckets set {sets}, version = ?, sig = ? where name = ? and version = ?"
+        );
+        if db.execute(&statement, values).await? == 1 {
             return Ok(true);
         }
     }
@@ -897,6 +984,9 @@ pub struct Resigned {
     pub revoked_keys: usize,
     pub link_blocks: usize,
     pub restores: usize,
+    /// Share grants (S14) and restore announcements (V3).
+    pub shares: usize,
+    pub announcements: usize,
     /// Long-lived keys (`access_keys.sig`, AZLINSEC17 F35; signed by `azctl`, not by
     /// [`resign_all`]).
     pub access_keys: usize,
@@ -917,6 +1007,8 @@ impl Resigned {
             + self.revoked_keys
             + self.link_blocks
             + self.restores
+            + self.shares
+            + self.announcements
             + self.access_keys
     }
 }
@@ -1097,6 +1189,49 @@ pub async fn resign_all<H: HttpPost>(
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
         Err(e) => return Err(e),
     }
+    // shares (S14): a grant a node takes only signed; made by the token server on its first share
+    match db.query("select * from share_grants", vec![]).await {
+        Ok(rows) => {
+            for r in rows.iter() {
+                let g = crate::control::rows::row_share_grant(r);
+                let v = r.i64("version");
+                let msg = share_grant_msg(&g, v);
+                if !take(&msg, r.opt_str("sig")) {
+                    out.left += 1;
+                    continue;
+                }
+                let sig = master.sign_row(&msg);
+                let update = "update share_grants set sig = ? where id = ? and version = ?";
+                stmts.push(Stmt::new(update, args![sig, g.id, v]));
+                out.shares += 1;
+            }
+        }
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        Err(e) => return Err(e),
+    }
+    // restore announcements (V3): the token server answers only signed ones
+    match db
+        .query("select * from restore_announcements", vec![])
+        .await
+    {
+        Ok(rows) => {
+            for r in rows.iter() {
+                let (a, old) = crate::announce::Announcement::of_row(&r);
+                let msg = a.msg();
+                if !take(&msg, old) {
+                    out.left += 1;
+                    continue;
+                }
+                let sig = master.sign_row(&msg);
+                let update =
+                    "update restore_announcements set sig = ? where bucket = ? and epoch = ?";
+                stmts.push(Stmt::new(update, args![sig, a.bucket, a.epoch]));
+                out.announcements += 1;
+            }
+        }
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        Err(e) => return Err(e),
+    }
     for chunk in stmts.chunks(100) {
         db.execute_many(chunk).await?;
     }
@@ -1124,11 +1259,14 @@ pub struct FamilyRow {
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub revoked_at: Option<i64>,
+    /// Whether the current token was presented since the rotation that made it. Until it is,
+    /// the token rotated from last may ask for a refresh again: its answer was lost.
+    pub current_used: bool,
 }
 
 /// What a `drive_tokens` row's MAC covers.
 pub fn family_msg(f: &FamilyRow) -> Vec<u8> {
-    Msg::new("drive_tokens")
+    let msg = Msg::new("drive_tokens")
         .text(&f.family)
         .text(&f.drive)
         .text(&f.member)
@@ -1137,8 +1275,33 @@ pub fn family_msg(f: &FamilyRow) -> Vec<u8> {
         .text(&f.used_hashes)
         .int(f.created_at)
         .opt_int(f.last_used_at)
-        .opt_int(f.revoked_at)
-        .bytes()
+        .opt_int(f.revoked_at);
+    // An unused current token is part of the MAC, so a writer cannot open the lost-answer grace;
+    // a used one adds nothing, so the rows from before the flag keep their MACs.
+    if f.current_used {
+        msg.bytes()
+    } else {
+        msg.text("current_unused").bytes()
+    }
+}
+
+/// A `drive_tokens` row whose MAC a held master verified: what a rotation or a first use may
+/// change, and only while the row is still what was seen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedFamily(FamilyRow);
+
+impl VerifiedFamily {
+    /// `row` when `mac` is its MAC under one of `masters`.
+    #[must_use]
+    pub fn check(masters: &[MasterKey], row: FamilyRow, mac: Option<&str>) -> Option<Self> {
+        mac_ok(masters, &family_msg(&row), mac).then_some(VerifiedFamily(row))
+    }
+
+    /// The row as it was verified.
+    #[must_use]
+    pub fn row(&self) -> &FamilyRow {
+        &self.0
+    }
 }
 
 /// What a drive's `recovery_mac` covers: the drive and its recovery key (none: none registered).
@@ -1217,6 +1380,8 @@ pub fn row_family(r: &Row<'_>) -> FamilyRow {
         created_at: r.i64("created_at"),
         last_used_at: r.opt_i64("last_used_at"),
         revoked_at: r.opt_i64("revoked_at"),
+        // a row from before the flag counts as used: no grace for it
+        current_used: r.opt_i64("current_used").is_none_or(|v| v != 0),
     }
 }
 
@@ -1224,7 +1389,7 @@ pub fn row_family(r: &Row<'_>) -> FamilyRow {
 pub fn family_insert(master: &MasterKey, f: &FamilyRow) -> Stmt {
     let mac = row_mac(master, &family_msg(f));
     Stmt::new(
-        "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at, revoked_at, mac) values(?,?,?,?,?,?,?,?,?,?)",
+        "insert into drive_tokens(family, drive, member, current_hash, generation, used_hashes, created_at, last_used_at, revoked_at, mac, current_used) values(?,?,?,?,?,?,?,?,?,?,?)",
         args![
             f.family.as_str(),
             f.drive.as_str(),
@@ -1235,27 +1400,52 @@ pub fn family_insert(master: &MasterKey, f: &FamilyRow) -> Stmt {
             f.created_at,
             f.last_used_at,
             f.revoked_at,
-            mac
+            mac,
+            i64::from(f.current_used)
         ],
     )
 }
 
-/// A family's token rotated: `new` (the same family, member and drive) replaces what the family
-/// holds, MAC'd by `master`. Applies to nothing when the family was revoked or handed to another
-/// member meanwhile (zero rows: the caller answers "try again").
-pub fn family_rotate(master: &MasterKey, new: &FamilyRow) -> Stmt {
+/// A family's token rotated: `new` (the same family, member and drive) replaces `seen`, MAC'd by
+/// `master`. A compare-and-swap: it applies to nothing when the family rotated, was revoked or
+/// handed to another member since it was seen (zero rows: the caller answers "try again"), so two
+/// refreshes of one token never both get a token.
+pub fn family_rotate(master: &MasterKey, seen: &VerifiedFamily, new: &FamilyRow) -> Stmt {
     let mac = row_mac(master, &family_msg(new));
+    let seen = seen.row();
     Stmt::new(
-        "update drive_tokens set current_hash = ?, generation = ?, used_hashes = ?, last_used_at = ?, mac = ? where family = ? and drive = ? and member = ? and revoked_at is null",
+        "update drive_tokens set current_hash = ?, generation = ?, used_hashes = ?, last_used_at = ?, mac = ?, current_used = ? where family = ? and drive = ? and member = ? and current_hash = ? and generation = ? and revoked_at is null",
         args![
             new.current_hash.as_str(),
             new.generation,
             new.used_hashes.as_str(),
             new.last_used_at,
             mac,
-            new.family.as_str(),
-            new.drive.as_str(),
-            new.member.as_str()
+            i64::from(new.current_used),
+            seen.family.as_str(),
+            seen.drive.as_str(),
+            seen.member.as_str(),
+            seen.current_hash.as_str(),
+            seen.generation
+        ],
+    )
+}
+
+/// The first use of the family's current token, MAC'd by `master`: from then on the token
+/// rotated from last is a reuse. Applies only to the row as it was seen.
+pub fn family_mark_used(master: &MasterKey, seen: &VerifiedFamily) -> Stmt {
+    let used = FamilyRow {
+        current_used: true,
+        ..seen.row().clone()
+    };
+    let mac = row_mac(master, &family_msg(&used));
+    Stmt::new(
+        "update drive_tokens set current_used = 1, mac = ? where family = ? and current_hash = ? and generation = ? and current_used = 0 and revoked_at is null",
+        args![
+            mac,
+            used.family.as_str(),
+            used.current_hash.as_str(),
+            used.generation
         ],
     )
 }
@@ -1513,6 +1703,7 @@ mod tests {
             retention_days: 14,
             lockdown_until: None,
             ban_until: None,
+            read_only_reason: crate::control::ReadOnlyWhy::Unpaid,
         }
     }
 
@@ -1537,6 +1728,29 @@ mod tests {
             ban_until: Some(until),
             ..bucket("d-x")
         };
+        // why it is read-only: unpaid (the only reason before) signs as before, another reason
+        // is signed, so a Turso writer cannot turn a lockdown's freeze into "unpaid"
+        let frozen = |why: crate::control::ReadOnlyWhy| Bucket {
+            read_only: true,
+            read_only_reason: why,
+            ..bucket("d-x")
+        };
+        let unpaid = frozen(crate::control::ReadOnlyWhy::Unpaid);
+        assert_eq!(
+            bucket_msg(&unpaid, 7),
+            bucket_msg(
+                &Bucket {
+                    read_only: true,
+                    ..bucket("d-x")
+                },
+                7
+            )
+        );
+        assert_ne!(
+            bucket_msg(&frozen(crate::control::ReadOnlyWhy::LockdownPending), 7),
+            bucket_msg(&unpaid, 7),
+            "the reason is signed"
+        );
         assert_ne!(
             bucket_msg(&banned(T0 + 3600), 7),
             before,
@@ -1846,6 +2060,81 @@ mod tests {
         assert_eq!(v.snap.moving_in, vec!["d-in".to_string()]);
     }
 
+    /// A share grants writes into another drive's bucket (S14): a node keeps a signed grant only,
+    /// and a revoked one stays revoked when a writer puts back the row from before.
+    #[test]
+    fn a_share_grant_counts_signed_and_its_revocation_cannot_be_undone() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let grant = crate::control::ShareGrant {
+            id: "s1".into(),
+            bucket: "d-x".into(),
+            prefix: "shared/".into(),
+            owner_drive: "d_x".into(),
+            grantee_drive: "d_y".into(),
+            perms: "rw".into(),
+            cap_bytes: 1 << 30,
+            created_at: T0 - 60,
+            accepted_at: Some(T0 - 30),
+            revoked_at: None,
+        };
+        let snap_of = |g: &crate::control::ShareGrant, version: i64, signed: bool| {
+            let mut snap = ControlSnapshot {
+                share_grants: vec![g.clone()],
+                ..Default::default()
+            };
+            if signed {
+                let msg = share_grant_msg(g, version);
+                snap.sigs
+                    .insert(share_grant_key(&g.id), sig(&m0, msg, version));
+            }
+            snap
+        };
+        let v = verify_snapshot(
+            snap_of(&grant, 2, true),
+            &t,
+            &Sticky::default(),
+            &policy(T0),
+        );
+        assert_eq!(v.snap.share_grants.len(), 1);
+        assert!(v.snap.share_grant("s1").is_some_and(|g| g.writable()));
+        let planted = verify_snapshot(
+            snap_of(&grant, 2, false),
+            &t,
+            &Sticky::default(),
+            &policy(T0),
+        );
+        assert!(planted.snap.share_grants.is_empty(), "unsigned: no share");
+        let bigger = crate::control::ShareGrant {
+            cap_bytes: 1 << 40,
+            ..grant.clone()
+        };
+        let mut changed = snap_of(&grant, 2, true);
+        changed.share_grants = vec![bigger];
+        let changed = verify_snapshot(changed, &t, &Sticky::default(), &policy(T0));
+        assert!(
+            changed.snap.share_grants.is_empty(),
+            "a cap changed under the signature"
+        );
+        let revoked = crate::control::ShareGrant {
+            revoked_at: Some(T0),
+            ..grant.clone()
+        };
+        let r = verify_snapshot(snap_of(&revoked, 3, true), &t, &v.sticky, &policy(T0));
+        assert!(r.snap.share_grant("s1").is_some_and(|g| !g.live()));
+        let replay = verify_snapshot(snap_of(&grant, 2, true), &t, &r.sticky, &policy(T0));
+        assert!(
+            replay.snap.share_grants.is_empty(),
+            "the row from before the revocation"
+        );
+        assert_eq!(
+            crate::control::share_of_member(Some("share:s1")),
+            Some("s1")
+        );
+        assert_eq!(crate::control::share_of_member(Some("share:")), None);
+        assert_eq!(crate::control::share_of_member(Some("m_phone")), None);
+    }
+
     #[test]
     fn an_older_signed_version_of_a_row_is_a_replay() {
         let m0 = master(0, 1);
@@ -1981,6 +2270,7 @@ mod tests {
             created_at: T0 - 86_400,
             last_used_at: Some(T0),
             revoked_at: None,
+            current_used: true,
         }
     }
 
@@ -2058,7 +2348,9 @@ mod tests {
             generation: 4,
             ..f.clone()
         };
-        let mac = text_arg(&family_rotate(&m1, &new), 4);
+        let seen = VerifiedFamily::check(&held, f.clone(), Some(&row_mac(&m1, &family_msg(&f))))
+            .expect("its own MAC");
+        let mac = text_arg(&family_rotate(&m1, &seen, &new), 4);
         assert!(mac_ok(&held, &family_msg(&new), Some(&mac)));
         assert!(!mac_ok(&held, &family_msg(&f), Some(&mac)));
         let pending = FamilyRow {
@@ -2071,6 +2363,116 @@ mod tests {
         assert!(!mac_ok(&held, &family_msg(&pending), Some(&mac)));
         let inserted = text_arg(&family_insert(&m1, &f), 9);
         assert!(mac_ok(&held, &family_msg(&f), Some(&inserted)));
+    }
+
+    #[test]
+    fn a_family_whose_current_token_was_never_presented_is_maced_as_such() {
+        let m1 = master(1, 2);
+        let held = vec![m1.clone()];
+        let used = family();
+        // a row from before the flag reads the same as before: its MAC still verifies
+        let before = Msg::new("drive_tokens")
+            .text(&used.family)
+            .text(&used.drive)
+            .text(&used.member)
+            .text(&used.current_hash)
+            .int(used.generation)
+            .text(&used.used_hashes)
+            .int(used.created_at)
+            .opt_int(used.last_used_at)
+            .opt_int(used.revoked_at)
+            .bytes();
+        assert_eq!(family_msg(&used), before);
+        // a writer cannot open the lost-answer grace of a family by clearing the flag
+        let unused = FamilyRow {
+            current_used: false,
+            ..used.clone()
+        };
+        let mac = row_mac(&m1, &family_msg(&used));
+        assert!(!mac_ok(&held, &family_msg(&unused), Some(&mac)));
+        assert!(VerifiedFamily::check(&held, unused.clone(), Some(&mac)).is_none());
+        let own = row_mac(&m1, &family_msg(&unused));
+        assert!(VerifiedFamily::check(&held, unused, Some(&own)).is_some());
+    }
+
+    #[test]
+    fn a_row_without_the_flag_counts_as_used() {
+        let cols: Vec<String> = ["family", "drive", "member", "current_hash", "generation"]
+            .iter()
+            .map(|c| c.to_string())
+            .collect();
+        let values = vec![
+            Value::Text("f_abc".into()),
+            Value::Text("d_x".into()),
+            Value::Text("owner".into()),
+            Value::Text("a1b2".into()),
+            Value::Integer(3),
+        ];
+        let row = Row {
+            cols: &cols,
+            values: &values,
+        };
+        assert!(row_family(&row).current_used, "the safe side: no grace");
+        let mut cols = cols.clone();
+        cols.push("current_used".into());
+        let mut values = values.clone();
+        values.push(Value::Integer(0));
+        let row = Row {
+            cols: &cols,
+            values: &values,
+        };
+        assert!(!row_family(&row).current_used);
+    }
+
+    #[test]
+    fn a_rotation_changes_only_the_row_it_saw_and_marks_the_new_token_unused() {
+        let m1 = master(1, 2);
+        let held = vec![m1.clone()];
+        let f = family();
+        let seen = VerifiedFamily::check(&held, f.clone(), Some(&row_mac(&m1, &family_msg(&f))))
+            .expect("its own MAC");
+        let new = FamilyRow {
+            current_hash: "e5".into(),
+            generation: 4,
+            current_used: false,
+            ..f.clone()
+        };
+        let update = family_rotate(&m1, &seen, &new);
+        let sql = update.sql.to_ascii_lowercase();
+        let filter = sql.split(" where ").nth(1).expect("a where clause");
+        assert!(filter.contains("current_hash = ?"), "{sql}");
+        assert!(filter.contains("generation = ?"), "{sql}");
+        assert!(
+            update.args.contains(&Value::Text(f.current_hash.clone())),
+            "the hash it saw"
+        );
+        assert!(
+            update.args.contains(&Value::Integer(f.generation)),
+            "the generation it saw"
+        );
+        let set = sql.split(" where ").next().unwrap_or_default();
+        assert!(set.contains("current_used = ?"), "{sql}");
+        assert!(
+            update.args.contains(&Value::Integer(0)),
+            "the new token is not used yet"
+        );
+        // the first use of a fresh token: flagged, MAC'd again, only on the row it saw
+        let fresh =
+            VerifiedFamily::check(&held, new.clone(), Some(&row_mac(&m1, &family_msg(&new))))
+                .expect("its own MAC");
+        let mark = family_mark_used(&m1, &fresh);
+        let sql = mark.sql.to_ascii_lowercase();
+        assert!(sql.contains("current_used = 1"), "{sql}");
+        assert!(
+            sql.contains("current_hash = ?") && sql.contains("generation = ?"),
+            "{sql}"
+        );
+        let used = FamilyRow {
+            current_used: true,
+            ..new
+        };
+        let mac = text_arg(&mark, 0);
+        assert!(mac_ok(&held, &family_msg(&used), Some(&mac)));
     }
 
     #[test]

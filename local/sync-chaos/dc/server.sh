@@ -19,6 +19,11 @@
 #   server.sh netem <port> <tc netem args...> | netem-clear
 #                                      Linux: delay/loss/rate on the loopback traffic to one port
 #   server.sh churn <state-dir> <key> <times>   put and delete one small object over and over
+#   server.sh read-only <state-dir> on|off      the device's drive read-only, as an unpaid period
+#                                      past its grace leaves it, or writable again (the token
+#                                      server's dev hook)
+#   server.sh drive-info <state-dir> <python expr on d>   the drive's info must satisfy it
+#   server.sh policy-test              the token server's account-policy tests (cargo, in iso/)
 #
 # Needs: a built azctl (iso/target, `cargo build -p azctl -p azinit --features azctl/dev,azinit/dev`),
 # sqld, the azcloud binary (AZCLOUD_BIN; azul's examples/azcloud-api, `cargo build --release`).
@@ -99,5 +104,35 @@ case "$cmd" in
       "$AZCLOUD" --state-dir "$state" rm "$key" >/dev/null
     done
     ;;
-  *) sed -n '2,27p' "$0" >&2; exit 2 ;;
+  read-only)
+    state="$1" on="${2:-on}"
+    stack_env
+    drive="$("$AZCLOUD" --state-dir "$state" --json info | json "d['id']")"
+    case "$on" in
+      on) body='{"on": true}' ;;
+      off) body='{"on": false}' ;;
+      *) die "server.sh read-only <state-dir> on|off" ;;
+    esac
+    curl -fsS -X POST "$TOKEN_URL/v1/drives/$drive/read_only" -H 'content-type: application/json' -d "$body" >/dev/null
+    # the device's next credentials are what an unpaid (or paid) refresh hands out
+    "$AZCLOUD" --state-dir "$state" --json refresh >/dev/null
+    ;;
+  drive-info)
+    state="$1" expr="$2"
+    stack_env
+    info="$("$AZCLOUD" --state-dir "$state" --json info)"
+    ok="$(printf '%s' "$info" | json "bool($expr)")"
+    [ "$ok" = True ] || die "the drive's info fails $expr: $info"
+    ;;
+  policy-test)
+    # the Linux round compiles here; on the Mac every cargo goes through the build lock
+    lock="${HOME}/Development/tools/tools/with_cargo_lock.sh"
+    cd "$LOCAL/../iso"
+    if [ -x "$lock" ]; then
+      "$lock" cargo test -p azlin-token --lib policy_tests
+    else
+      cargo test -p azlin-token --lib policy_tests
+    fi
+    ;;
+  *) sed -n '2,32p' "$0" >&2; exit 2 ;;
 esac

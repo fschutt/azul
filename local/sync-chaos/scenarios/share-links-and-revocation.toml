@@ -6,7 +6,7 @@ sources = ["FILEN-028", "SYNCCOM-024", "MBOX-007", "MBOX-012", "ICLOUD-014", "TE
 platforms = ["macos", "linux", "windows"]
 mode = "host"
 status = "pending"
-pending = "needs share-key distribution in the upload transaction (azul-storage sharing.rs today shares chosen files by link)"
+pending = "needs share-key distribution in the upload transaction (azul-storage sharing.rs today shares chosen files by link); the server half exists: signed share grants with caps paid from the grantee's quota, folder-only credentials, revocation that cuts them at once (iso azlin-token shares.rs, the nodes' Charged writes; azctl test e2e --only shares)"
 adapters = ["engine"]
 # The safe outcome, for the client that will run it:
 outcome = "A file uploaded into a shared folder is wrapped for every recipient in the same commit; an expiring link deletes nothing; a revoked share key reads nothing new; link abuse is handled per link on a domain apart from the app."

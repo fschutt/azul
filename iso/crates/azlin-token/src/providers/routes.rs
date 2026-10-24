@@ -18,6 +18,8 @@ use super::{
     offers, ordered, AdapterError, Amount, Checkout, MethodOffer, OfferCtx, Outcome, OutcomeKind,
     Payer, PayerError, Provider, SessionRequest, SurfaceKind, WebhookError,
 };
+use azlin_contract::{AbandonAnswer, AbandonWire, CheckoutId, CheckoutRefusal};
+
 use crate::{db_err, log_err, payments, ApiResult, Request, Response, Service};
 
 /// How long a provider session is open for paying (Stripe takes 30 minutes to 24 hours).
@@ -739,16 +741,39 @@ pub async fn surface<H: HttpPost>(
     ))
 }
 
-/// `POST /v1/checkout/{id}/abandon`: the popover closed before paying; the provider session is
-/// expired so a forgotten tab cannot take money later. A session that was paid meanwhile stays
-/// (`pending`, the webhook approves it).
+/// `POST /v1/checkout/{id}/abandon`: the popover closed before the payment was confirmed; the
+/// provider session is expired so a forgotten tab cannot take money later. The answer is the
+/// contract's `AbandonWire`: `expired` (and `declined`, `reversed`, `rejected` for one that
+/// ended before) lets the app drop the checkout's claim key; a cash checkout waits for its
+/// letter (`pending`). A checkout that was paid - approved, or a session completed meanwhile
+/// whose webhook is still on its way - is refused as 409 `checkout_paid`: its drive comes with
+/// the payment, and an app that read a 200 as "abandoned" would throw its key away.
 pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiResult {
     let c = stored(svc, id).await?;
-    if c.status != "pending" {
-        return Ok(Response::json(
+    let checkout_id = CheckoutId::parse(id)
+        .map_err(|_| Response::refused(CheckoutRefusal::NoSuchCheckout, "unknown checkout"))?;
+    let answered = |answer: AbandonAnswer| {
+        Response::answer(
             200,
-            json!({"checkout_id": id, "status": c.status}),
-        ));
+            &AbandonWire {
+                checkout_id: checkout_id.clone(),
+                answer,
+            },
+        )
+    };
+    let paid = || {
+        let why = "the checkout was paid: its drive comes with the payment's confirmation";
+        Response::refused(CheckoutRefusal::CheckoutPaid, why)
+    };
+    match c.status.as_str() {
+        "pending" => {}
+        "approved" => return Err(paid()),
+        "expired" => return Ok(answered(AbandonAnswer::Expired)),
+        "declined" => return Ok(answered(AbandonAnswer::Declined)),
+        "reversed" => return Ok(answered(AbandonAnswer::Reversed)),
+        "rejected" => return Ok(answered(AbandonAnswer::Rejected)),
+        // a letter of cash in the post, or a status no abandon knows: nothing ends it here
+        _ => return Ok(answered(AbandonAnswer::StillPending)),
     }
     if let (Some(provider), Some(session)) = (&c.provider, &c.provider_session) {
         let p = svc.providers.get(provider).ok_or_else(|| {
@@ -761,11 +786,9 @@ pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiRe
         let http = http_of(svc)?;
         match p.adapter.expire_session(http, &p.keys, session, now).await {
             Ok(()) => {}
+            // paid meanwhile: the checkout stays pending, its webhook approves it
             Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
-                return Ok(Response::json(
-                    200,
-                    json!({"checkout_id": id, "status": "pending"}),
-                ));
+                return Err(paid())
             }
             // not expired: the app may ask again, the checkout stays as it is
             Err(e) => return Err(unavailable(p, "a session was not expired", &e)),
@@ -773,10 +796,7 @@ pub async fn abandon<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> ApiRe
     }
     let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
     svc.db.execute(sql, args![id]).await.map_err(db_err)?;
-    Ok(Response::json(
-        200,
-        json!({"checkout_id": id, "status": "expired"}),
-    ))
+    Ok(answered(AbandonAnswer::Expired))
 }
 
 /// `POST /v1/checkout/{id}/cancel {"issue_key"}`: ends a recurring plan (§ 312k BGB's cancel
@@ -1488,4 +1508,72 @@ pub fn return_page(which: &str) -> Response {
     ));
     r.headers.push(("cache-control".into(), "no-store".into()));
     r
+}
+
+/// The pay site's Stripe card fields page for the app's popover (`/fields/stripe/v1`): static,
+/// Stripe.js and its own script only, its inputs in the fragment.
+const STRIPE_FIELDS_HTML: &str = include_str!("../../pages/fields-stripe-v1.html");
+const STRIPE_FIELDS_JS: &str = include_str!("../../pages/fields-stripe-v1.js");
+/// The sources Stripe's security guide names for Stripe.js and its frames, and nothing else.
+const STRIPE_FIELDS_CSP: &str = "default-src 'none'; \
+    script-src 'self' https://js.stripe.com https://*.js.stripe.com; \
+    frame-src https://js.stripe.com https://*.js.stripe.com https://hooks.stripe.com; \
+    connect-src https://api.stripe.com; img-src https://*.stripe.com; style-src 'unsafe-inline'; \
+    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+fn static_page(body: &str, content_type: &str) -> Response {
+    let mut r = Response::text(200, body, content_type);
+    r.headers.push(("cache-control".into(), "no-store".into()));
+    r.headers
+        .push(("x-content-type-options".into(), "nosniff".into()));
+    r
+}
+
+/// `GET /fields/stripe/v1`.
+pub fn stripe_fields_page() -> Response {
+    let mut r = static_page(STRIPE_FIELDS_HTML, "text/html; charset=utf-8");
+    r.headers
+        .push(("content-security-policy".into(), STRIPE_FIELDS_CSP.into()));
+    r.headers
+        .push(("referrer-policy".into(), "no-referrer".into()));
+    r
+}
+
+/// `GET /fields/stripe/v1.js`.
+pub fn stripe_fields_script() -> Response {
+    static_page(STRIPE_FIELDS_JS, "text/javascript; charset=utf-8")
+}
+
+/// `GET /_bridge/{message}`: a fields page's message to the app. The app cancels these before
+/// they load; a browser showing the page gets nothing and the page stays.
+pub fn bridge_answer() -> Response {
+    Response {
+        status: 204,
+        headers: vec![("cache-control".into(), "no-store".into())],
+        body: Vec::new(),
+    }
+}
+
+/// The pay site's page at `path` (a GET): the fields page and its script, the bridge's answer
+/// and the return pages. Static, so the Worker answers them before anything else is set up.
+pub fn pay_page(path: &str) -> Option<Response> {
+    match path {
+        "/fields/stripe/v1" => return Some(stripe_fields_page()),
+        "/fields/stripe/v1.js" => return Some(stripe_fields_script()),
+        _ => {}
+    }
+    if path
+        .strip_prefix("/_bridge/")
+        .is_some_and(|m| !m.is_empty() && !m.contains('/'))
+    {
+        return Some(bridge_answer());
+    }
+    let page = return_page(path.strip_prefix("/return/")?);
+    (page.status == 200).then_some(page)
+}
+
+/// Whether the pay site's origin answers `path`: its pages only, never the token API (a page
+/// there could otherwise reach the API from the origin the popover trusts).
+pub fn pay_site_serves(path: &str) -> bool {
+    pay_page(path).is_some()
 }

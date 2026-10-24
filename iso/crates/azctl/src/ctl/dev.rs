@@ -133,7 +133,11 @@ fn record_own_ports(dir: &Path, services: &crate::localcfg::LocalServices) -> an
 fn recorded_own_ports(dir: &Path) -> Option<std::collections::BTreeMap<u16, u16>> {
     let text = std::fs::read(dir.join(OWN_PORTS_FILE)).ok()?;
     let m: std::collections::BTreeMap<String, u16> = serde_json::from_slice(&text).ok()?;
-    Some(m.into_iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect())
+    Some(
+        m.into_iter()
+            .filter_map(|(k, v)| Some((k.parse().ok()?, v)))
+            .collect(),
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -259,8 +263,8 @@ pub fn dev_generation_overlap() -> i64 {
         .unwrap_or(30)
 }
 
-/// The stage-0 node's `[offsite] url` in dev: the WebDAV stand-in (`local/mockdav.py`, which
-/// [`start_dav`] starts); unset, the node keeps no off-site copy.
+/// The stage-0 node's `[offsite] url` in dev: the WebDAV stand-in (on a thread of the mock host,
+/// which [`start_dav`] starts); unset, the node keeps no off-site copy.
 pub const DEV_DAV_ENV: &str = "AZLIN_DEV_DAV";
 /// `1`: each dev node gets a directory standing in for the metadata group's SSD (node.toml
 /// `[meta] dir`), so its Raft log is mirrored onto its first data disk as at stage 0.
@@ -780,7 +784,7 @@ async fn up_inner(
     sizing: &super::devsim::Sizing,
     local: &crate::localcfg::LocalConfig,
 ) -> anyhow::Result<()> {
-    // the load balancer and the fault proxy are `azctl lb` / `azctl proxy` of the dev build: without
+    // the load balancer and the fault proxy are `azctl dev-lb` / `azctl proxy` of the dev build: without
     // it the nodes came up and nothing listened on the endpoint
     anyhow::ensure!(
         cfg!(feature = "dev"),
@@ -915,9 +919,7 @@ async fn up_inner(
             slot,
             name: format!("n{}", slot + 1),
             idx: slot as u16,
-            proxy_port: run
-                .proxy
-                .then_some(port(PROXY_BASE_PORT) + slot as u16),
+            proxy_port: run.proxy.then_some(port(PROXY_BASE_PORT) + slot as u16),
             release_override: (slot + 1 == n)
                 .then(|| opts.canary_release.clone())
                 .flatten(),
@@ -1081,8 +1083,7 @@ async fn up_inner(
             ok = false;
         }
     }
-    if run.token && !wait_http(&format!("{token_url}/v1/tiers"), Duration::from_secs(30)).await
-    {
+    if run.token && !wait_http(&format!("{token_url}/v1/tiers"), Duration::from_secs(30)).await {
         say!(
             "token server: NOT healthy; see {}",
             dir.join("token.log").display()
@@ -1148,14 +1149,15 @@ pub fn block_layout(opts: &UpOpts) -> anyhow::Result<(u32, u32, u32, bool)> {
             k: crate::localcfg::v1_layout().0,
             m: crate::localcfg::v1_layout().1,
         };
-        shape
-            .check(super::devsim::StoreKind::V1)
-            .map_err(|e| {
-                super::out::err(
-                    super::out::USAGE,
-                    format!("{e} (--nodes {servers}, --disks-per-node {})", opts.disks_per_node),
-                )
-            })?;
+        shape.check(super::devsim::StoreKind::V1).map_err(|e| {
+            super::out::err(
+                super::out::USAGE,
+                format!(
+                    "{e} (--nodes {servers}, --disks-per-node {})",
+                    opts.disks_per_node
+                ),
+            )
+        })?;
         return Ok((servers, 0, servers, true));
     }
     let n = if opts.nodes == 0 { k + m } else { opts.nodes };
@@ -1168,7 +1170,7 @@ pub fn block_layout(opts: &UpOpts) -> anyhow::Result<(u32, u32, u32, bool)> {
 }
 
 /// The stage 0 node's off-site target: `AZLIN_DEV_DAV` when set, else the WebDAV stand-in
-/// started here (`local/mockdav.py` on 8797, its fault admin on 8798, on the default port base), so every stage 0
+/// started here (the mock host's, on 8797, its fault admin on 8798, on the default port base), so every stage 0
 /// environment keeps an off-site copy as the first server does. Written into the node's
 /// node.toml as the node reaches it (a VM at the slirp address). Without the stand-in the node
 /// keeps no copy, and `azctl check` says so.
@@ -1299,7 +1301,8 @@ async fn first_map(
     disks: usize,
     rule: azlin_proto::placement::map::Rule,
 ) -> anyhow::Result<()> {
-    let burned = futures::future::try_join_all(nodes.iter().map(|nd| burn_in_all(nd, disks))).await?;
+    let burned =
+        futures::future::try_join_all(nodes.iter().map(|nd| burn_in_all(nd, disks))).await?;
     let (key, _) = super::map::key_init(ctl, DEV_ENV).await?;
     let mut servers = Vec::new();
     for (nd, rows) in nodes.iter().zip(burned) {
@@ -1817,8 +1820,7 @@ pub const DISK_TOTAL_FILE: &str = "disk-total";
 /// Makes every directory disk of `nd` report `bytes` as its size from its next start on.
 fn write_disk_total(nd: &DevNode, bytes: u64) -> anyhow::Result<()> {
     let file = Path::new(&nd.dir).join(DISK_TOTAL_FILE);
-    std::fs::write(&file, bytes.to_string())
-        .map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))
+    std::fs::write(&file, bytes.to_string()).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))
 }
 
 /// Starts one node's `s3d` process with the arguments `up` used.
@@ -1900,8 +1902,7 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
         monitor: ndir.join("monitor.sock"),
         // `local/drills/` starts the stack with AZLIN_VM_DRILLS=1 to reach the disks; a preset's
         // VMs take a new disk while they run (`dev disk add`) on the same controller
-        drill_disks: dev.hotplug
-            || crate::ctx::var_os("AZLIN_VM_DRILLS").is_some_and(|v| v == "1"),
+        drill_disks: dev.hotplug || crate::ctx::var_os("AZLIN_VM_DRILLS").is_some_and(|v| v == "1"),
     };
     let cmd = super::vm::command(&spec)?;
     spawn(&ndir, "s3d", cmd).map(|_| ())
@@ -2249,10 +2250,10 @@ pub async fn restart(parts: &[Part]) -> anyhow::Result<Vec<String>> {
     Ok(done)
 }
 
-/// Starts the load balancer (`azctl lb`) in front of `nodes`' S3 ports, its admin beside it.
+/// Starts the load balancer (`azctl dev-lb`) in front of `nodes`' S3 ports, its admin beside it.
 pub fn spawn_lb(dir: &Path, nodes: &[DevNode]) -> anyhow::Result<()> {
     let mut cmd = crate::ctx::self_command();
-    cmd.arg("lb")
+    cmd.arg("dev-lb")
         .arg("--listen")
         .arg(format!("127.0.0.1:{}", port(LB_PORT)))
         .arg("--admin")
@@ -2830,7 +2831,9 @@ pub fn spawn_relay(dir: &Path) -> anyhow::Result<()> {
     std::fs::write(rdir.join("relay.toml"), toml)?;
     stop(dir, "relay");
     let mut cmd = crate::ctx::command(bin);
-    cmd.arg("--dev").arg("--config-path").arg(rdir.join("relay.toml"));
+    cmd.arg("--dev")
+        .arg("--config-path")
+        .arg(rdir.join("relay.toml"));
     cmd.env("RUST_LOG", "info");
     spawn(dir, "relay", cmd).map(|_| ())
 }

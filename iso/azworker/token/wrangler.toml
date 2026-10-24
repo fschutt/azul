@@ -3,6 +3,13 @@ name = "azlin-token"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-09-01"
 workers_dev = false
+# No request logs: a checkout's poll and the new drive's first refresh come from one address
+# seconds apart, and a log of both would link the payer to the drive (D37). Both settings hold
+# for every environment below.
+logpush = false
+
+[observability]
+enabled = false
 
 [build]
 # worker-build pinned to the `worker` crate of Cargo.lock (0.8.7): an unpinned install builds with
@@ -28,13 +35,16 @@ command = "cargo install -q worker-build --version 0.8.7 --locked && worker-buil
 # and PROVIDER_<ID>_WEBHOOK_SECRET (dLocal also _LOGIN and _TRANS_KEY; EBANX, once its requests are
 # signed, _JWS_KEY and the key's id _JWS_KID; KOMOJU the two of every provider). PROVIDER_STRIPE_PUBLIC
 # is Stripe's publishable key, and PROVIDER_STRIPE_FIELDS_PAGE the page the app's popover shows
-# Stripe's card fields on (empty: Stripe's hosted page only). PAY_BASE_URL is where the return pages
-# are (empty: this Worker). A provider's optional settings are read like its secrets, so put them
-# with `wrangler secret put` (a var would have to be named in every environment below):
-# PROVIDER_<ID>_TIMEOUT_SECS (one call's limit, 1 to 120 seconds, default 20), PROVIDER_<ID>_PAGE_HOSTS
-# (the hosts of its payment pages, comma-separated, `*.domain` for subdomains: a live dLocal, EBANX or
-# KOMOJU does not start without them), PROVIDER_<ID>_METHODS (the methods a contract covers), and
-# PROVIDER_EBANX_NOTIFY_KEY with _NOTIFY_FINGERPRINT (only when EBANX publishes a new notification key).
+# Stripe's card fields on (empty: Stripe's hosted page only). PAY_BASE_URL is the pay site with the
+# fields and return pages (empty: this Worker's own origin). The pay site pay.azlin.io is the live
+# Worker's second route (one Worker per custom domain; the pages are static, the same for trial and
+# live), and on it only those pages are answered. A provider's optional settings are read like its
+# secrets, so put them with `wrangler secret put` (a var would have to be named in every environment
+# below): PROVIDER_<ID>_TIMEOUT_SECS (one call's limit, 1 to 120 seconds, default 20),
+# PROVIDER_<ID>_PAGE_HOSTS (the hosts of its payment pages, comma-separated, `*.domain` for
+# subdomains: a live dLocal, EBANX or KOMOJU does not start without them), PROVIDER_<ID>_METHODS (the
+# methods a contract covers), and PROVIDER_EBANX_NOTIFY_KEY with _NOTIFY_FINGERPRINT (only when EBANX
+# publishes a new notification key).
 [vars]
 BASE_URL = "https://token.azlin.io"
 DEV = "0"
@@ -57,13 +67,13 @@ crons = ["*/5 * * * *"]
 
 [env.trial]
 name = "azlin-token-trial"
-vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "" }
+vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
 routes = [{ pattern = "token-trial.azlin.io", custom_domain = true }]
 
 [env.live]
 name = "azlin-token"
-vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "" }
-routes = [{ pattern = "token.azlin.io", custom_domain = true }]
+vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
+routes = [{ pattern = "token.azlin.io", custom_domain = true }, { pattern = "pay.azlin.io", custom_domain = true }]
 
 # The fully local stack (iso/docs/GETTING-STARTED.md): `npx wrangler dev --env local --port 8081`,
 # the Worker build of the token server in place of the native one (`azctl dev up --no-token`), on the

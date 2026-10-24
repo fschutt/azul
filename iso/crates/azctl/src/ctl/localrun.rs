@@ -10,7 +10,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::localcfg::{self, LocalConfig, LocalReport, Missing, Need, OnDisk, Places, Role, Tool, ToolReport};
+use crate::localcfg::{
+    self, LocalConfig, LocalReport, Missing, Need, OnDisk, Places, Role, Tool, ToolReport,
+};
 
 use super::out;
 
@@ -206,7 +208,10 @@ pub fn report() -> LocalReport {
     LocalReport {
         items,
         problems,
-        vm_profiles: super::vm::Target::names().into_iter().map(String::from).collect(),
+        vm_profiles: super::vm::Target::names()
+            .into_iter()
+            .map(String::from)
+            .collect(),
     }
 }
 
@@ -219,7 +224,11 @@ pub fn report_text(r: &LocalReport) -> String {
             || "not found".to_string(),
             |c| format!("{} ({:?})", c.path.display(), c.source),
         );
-        let version = i.version.as_deref().map(|v| format!(", {v}")).unwrap_or_default();
+        let version = i
+            .version
+            .as_deref()
+            .map(|v| format!(", {v}"))
+            .unwrap_or_default();
         t.push_str(&format!("{:<11} {used}{version}\n", i.tool.key()));
     }
     for p in &r.problems {

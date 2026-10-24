@@ -435,8 +435,14 @@ pub async fn add(
         node.name, node.id, block.name
     ));
     let profile = spec.profile.clone();
-    progress.check(ctl.node_change(node.id, |row| row.profile = Some(profile.clone())).await)?;
-    progress.did(format!("{}'s signed row names profile {}", node.name, spec.profile));
+    progress.check(
+        ctl.node_change(node.id, |row| row.profile = Some(profile.clone()))
+            .await,
+    )?;
+    progress.did(format!(
+        "{}'s signed row names profile {}",
+        node.name, spec.profile
+    ));
     progress.next(format!("azctl server add --name {} ... again is refused; finish by hand: node.toml, secrets, draft", spec.name));
     toml.map.keys = vec![map_key.anchor()];
     toml.map.cluster = spec.cluster.clone();
@@ -762,7 +768,12 @@ pub async fn status(
 }
 
 /// The check against the map as it will be once the server's admitted disks are in.
-fn check_rows(d: &Draft, server: ServerId, inv: &Inventory, profile_devices: Option<&str>) -> Vec<hwcheck::Row> {
+fn check_rows(
+    d: &Draft,
+    server: ServerId,
+    inv: &Inventory,
+    profile_devices: Option<&str>,
+) -> Vec<hwcheck::Row> {
     let mut prospective = d.clone();
     // a server the draft does not hold yet only lacks its prospective disks: the check still
     // runs, and its rule row says the server has no disks in the map
@@ -820,7 +831,10 @@ pub async fn confirm(
     if let Some(r) = hwcheck::blocks_confirm(&check) {
         return Err(out::err(
             out::REFUSED,
-            format!("server {server}: {} ({}): no disks are taken while it is red", r.title, r.fix),
+            format!(
+                "server {server}: {} ({}): no disks are taken while it is red",
+                r.title, r.fix
+            ),
         ));
     }
     let confirmed = map::confirm_server(&mut d, server, &inv, &serials)?;

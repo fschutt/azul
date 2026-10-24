@@ -382,3 +382,35 @@ async fn a_read_past_the_timeout_counts_as_timed_out() {
     assert_eq!(&got[..], &p[..], "it answers in the end");
     assert_eq!(r.stats().timeouts, 1);
 }
+
+/// A read whose caller stopped waiting before its turn (a chunk read takes the first four of the
+/// five shards it asks for and drops the fifth) is not read from the disk: on a slow disk those
+/// reads took the time the drain moving its shards away needed.
+#[tokio::test]
+async fn a_read_nobody_waits_for_any_more_is_not_read_from_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let payloads: Vec<Vec<u8>> = (0..2).map(|i| data(100_000, i)).collect();
+    let offsets = volume(dir.path(), &payloads);
+    let r = reader(dir.path(), 1, 64);
+    let len = shard_payload_at(100_000) + 100_000;
+    r.pause(true);
+    let given_up = {
+        let (r, p, at) = (r.clone(), payloads[0].clone(), offsets[0]);
+        tokio::spawn(async move { r.read(1, at, len, whole(0, &p)).await })
+    };
+    let wanted = {
+        let (r, p, at) = (r.clone(), payloads[1].clone(), offsets[1]);
+        tokio::spawn(async move { r.read(1, at, len, whole(1, &p)).await })
+    };
+    wait_queued(&r, 2).await;
+    given_up.abort();
+    assert!(given_up.await.unwrap_err().is_cancelled());
+    r.pause(false);
+    assert_eq!(&wanted.await.unwrap().unwrap()[..], &payloads[1][..]);
+    assert_eq!(
+        r.served(),
+        vec![(1, offsets[1])],
+        "only the read still awaited"
+    );
+    assert_eq!(r.stats().queued, 0);
+}

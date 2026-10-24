@@ -27,14 +27,17 @@
     )
 )]
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azlin_proto::ingest::{bucket_id, chunk_id, AckCheck, ACK_RECEIPTS};
 use azlin_proto::placement::liveness::OutSet;
-use azlin_proto::placement::map::{ClusterMap, ServerId};
-use azlin_proto::placement::{pg_of, Placement, DATA_SHARDS, PARITY_SHARDS, SHARDS};
+use azlin_proto::placement::map::{ClusterMap, DiskState, ServerId};
+use azlin_proto::placement::{
+    pg_of, DiskId, Placement, Placer, DATA_SHARDS, PARITY_SHARDS, SHARDS,
+};
 use azlin_proto::raft::{ChunkRef, CHUNK_SIZE};
 use azlin_proto::receipt::Receipt;
 use azlin_proto::shard::{data_ranges, GetReply, GetShard, PutReply, PutShard, ShardKey};
@@ -143,6 +146,9 @@ pub struct Placed {
     /// for a compaction): their positions take substitutes. The placement itself is unchanged by
     /// them; only what is counted out (`out`) moves positions.
     skip: OutSet,
+    /// The disks the map has draining, and the placement they still hold shards under (the map
+    /// with them in): a reader asks the positions on them last. None when no disk drains.
+    draining: Option<(Placer, BTreeSet<DiskId>)>,
 }
 
 impl Placed {
@@ -152,11 +158,44 @@ impl Placed {
 
     /// The map with `out` counted out of the placement and `skip` gone around by writers.
     pub fn with_skip(map: ClusterMap, out: &OutSet, skip: OutSet) -> Placed {
+        let leaving: BTreeSet<DiskId> = map
+            .disks
+            .iter()
+            .filter(|d| d.state == DiskState::Draining)
+            .map(|d| d.id)
+            .collect();
+        let draining = (!leaving.is_empty()).then(|| {
+            let mut held = map.clone();
+            for d in held.disks.iter_mut() {
+                if leaving.contains(&d.id) {
+                    d.state = DiskState::In;
+                }
+            }
+            (Placer::new(&held), leaving)
+        });
         Placed {
             epoch: map.epoch,
             check: AckCheck::new(&map, out),
             skip,
+            draining,
         }
+    }
+
+    /// The positions of group `pg` in the order a whole-chunk read asks them: those whose shard
+    /// still lies on a draining disk last, so a slow disk the monitor drains is read only when
+    /// another position fails.
+    fn read_order(&self, pg: u32) -> Vec<u8> {
+        let mut order: Vec<u8> = (0..SHARDS as u8).collect();
+        if let Some((held, leaving)) = &self.draining {
+            if let Ok(p) = held.place(pg) {
+                order.sort_by_key(|pos| {
+                    p.disks
+                        .get(usize::from(*pos))
+                        .is_some_and(|d| leaving.contains(d))
+                });
+            }
+        }
+        order
     }
 
     pub fn epoch(&self) -> u64 {
@@ -506,24 +545,23 @@ pub async fn read_chunk<T: Shards>(
     let len = chunk.len as usize;
     let mut have: Vec<(usize, Vec<u8>)> = Vec::with_capacity(SHARDS);
     let mut failed: Vec<String> = Vec::new();
-    let mut asked = 0u8;
+    let order = view.read_order(pg);
+    let mut next = order.iter().copied();
     let mut inflight = FuturesUnordered::new();
-    while usize::from(asked) < DATA_SHARDS + 1 {
+    for pos in next.by_ref().take(DATA_SHARDS + 1) {
         inflight.push(get_position(
-            &**t, view, pg, &placement, &chunk.id, asked, None,
+            &**t, view, pg, &placement, &chunk.id, pos, None,
         ));
-        asked += 1;
     }
     while let Some((pos, res)) = inflight.next().await {
         match res {
             Ok(b) => have.push((usize::from(pos), b.to_vec())),
             Err(e) => {
                 failed.push(format!("shard {pos}: {e}"));
-                if usize::from(asked) < SHARDS {
+                if let Some(pos) = next.next() {
                     inflight.push(get_position(
-                        &**t, view, pg, &placement, &chunk.id, asked, None,
+                        &**t, view, pg, &placement, &chunk.id, pos, None,
                     ));
-                    asked += 1;
                 }
             }
         }

@@ -100,6 +100,12 @@ Each against the stage-0 stack; STORETEST's `azctl test chaos --store` carries t
 8. **Off-site lag.** `POST http://127.0.0.1:8798/_fault {"status": 503}` for longer than the alert threshold
    (an hour; the node_config knob `offsite_lag_alert_secs` shortens it): an `offsite_lag` event and the
    `offsite-lag` alert; `{}` clears it. The lag is the age of the last successful copy.
+9. **Off-site audit.** Every 6 hours (node_config `offsite_audit_secs`) the copier checks that the copy
+   lists every version it passed and its sidecar, and reads one version in 100 back whole against its
+   chunks' BLAKE3 or its MD5 (`offsite_audit_sample`; 1 reads every one). A gap is written again at once
+   and raised as an `offsite_gap` event (the `offsite-gap` alert); `azctl offsite status` shows the last
+   pass. `POST http://127.0.0.1:8798/_damage {"suffix": ".obj", "nth": 1, "mode": "delete"}` makes one;
+   the store chaos scenario `offsite-copy-audit` runs it end to end.
 
 ## 5. Not done in P3
 

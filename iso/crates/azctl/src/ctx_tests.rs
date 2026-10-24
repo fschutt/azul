@@ -50,7 +50,11 @@ fn a_task_on_the_runs_runtime_writes_to_the_runs_writers() {
     drop(entered);
     assert_eq!(code, 0);
     assert!(out.text().contains("from a worker\n"), "{}", out.text());
-    assert!(out.text().contains("from the blocking pool\n"), "{}", out.text());
+    assert!(
+        out.text().contains("from the blocking pool\n"),
+        "{}",
+        out.text()
+    );
 }
 
 #[test]
@@ -83,10 +87,16 @@ fn a_variable_a_run_sets_stays_out_of_the_process_and_the_next_run() {
     set_var(name, "inside");
     assert_eq!(var(name).as_deref(), Ok("inside"));
     drop(entered);
-    assert!(std::env::var(name).is_err(), "the process saw the run's variable");
+    assert!(
+        std::env::var(name).is_err(),
+        "the process saw the run's variable"
+    );
     let (next, _out, _err) = io();
     let (_run, entered) = begin(next);
-    assert!(var(name).is_err(), "the next run saw the last one's variable");
+    assert!(
+        var(name).is_err(),
+        "the next run saw the last one's variable"
+    );
     drop(entered);
 }
 
@@ -121,7 +131,10 @@ fn azctl_again_is_the_self_command_with_its_prefix() {
     }));
     let c = self_command();
     drop(entered);
-    assert_eq!(c.get_program(), OsStr::new("/Applications/AzCtl.app/Contents/MacOS/AzCtl"));
+    assert_eq!(
+        c.get_program(),
+        OsStr::new("/Applications/AzCtl.app/Contents/MacOS/AzCtl")
+    );
     let args: Vec<&OsStr> = c.get_args().collect();
     assert_eq!(args, vec![OsStr::new("--cli")]);
 }
@@ -164,8 +177,16 @@ fn cancel_stops_a_waiting_command_and_returns_cancelled() {
     drop(entered);
     setter.join().unwrap();
     assert_eq!(code, CANCELLED);
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-    assert!(out.text().is_empty(), "a cancelled run printed {:?}", out.text());
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        out.text().is_empty(),
+        "a cancelled run printed {:?}",
+        out.text()
+    );
 }
 
 #[test]

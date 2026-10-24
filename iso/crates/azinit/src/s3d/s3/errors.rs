@@ -25,6 +25,21 @@ pub fn with_azlin(mut e: S3Error, code: AzlinError, alt: &[String], request_id: 
     e
 }
 
+/// [`azlin`] whose `Retry-After` is `secs` (what is left of a pause), not the code's default.
+pub fn azlin_after(
+    code: AzlinError,
+    msg: impl Into<String>,
+    secs: u64,
+    alt: &[String],
+    request_id: &str,
+) -> S3Error {
+    let mut e = azlin(code, msg, alt, request_id);
+    let mut h = e.headers().cloned().unwrap_or_default();
+    insert(&mut h, "retry-after", &secs.to_string());
+    e.set_headers(h);
+    e
+}
+
 /// `e` with `code` in `x-azlin-error` and nothing else added: for a refusal s3s answers before a
 /// request has an ID.
 pub fn named(mut e: S3Error, code: AzlinError) -> S3Error {

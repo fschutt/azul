@@ -30,8 +30,8 @@ use azlin_proto::placement::SHARDS;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub use crate::localcfg::{Preset, StoreKind};
 use crate::localcfg::LocalConfig;
+pub use crate::localcfg::{Preset, StoreKind};
 
 use super::control::Ctl;
 use super::dev::{self, DevJson, DevNode, UpOpts};
@@ -137,7 +137,13 @@ pub fn up_choice(
     layout: Option<&str>,
     disks_per_node: Option<u32>,
 ) -> anyhow::Result<UpChoice> {
-    up_choice_in(&super::localrun::settings(), preset, nodes, layout, disks_per_node)
+    up_choice_in(
+        &super::localrun::settings(),
+        preset,
+        nodes,
+        layout,
+        disks_per_node,
+    )
 }
 
 /// [`up_choice`] with the presets' shapes and VM memory of `cfg`.
@@ -244,7 +250,7 @@ pub struct PresetFit {
 /// Memory in GB with one decimal at most: `6`, `7.4`.
 pub fn gb(mb: u64) -> String {
     let tenths = (mb.saturating_mul(10) + 512) / 1024;
-    if tenths % 10 == 0 {
+    if tenths.is_multiple_of(10) {
         format!("{}", tenths / 10)
     } else {
         format!("{}.{}", tenths / 10, tenths % 10)
@@ -267,7 +273,15 @@ pub fn env_need_mb(nodes: u32, vms: bool, vm_memory_mb: u32) -> u64 {
 
 /// `need_mb` against `total_mb`; `what` names the thing in the reason ("cluster", "one more
 /// server"), `nodes` and `vms` the noun after it, `with` what the second figure counts.
-fn judge(what: &str, nodes: u32, vms: bool, nodes_mb: u64, need_mb: u64, with: &str, total_mb: Option<u64>) -> Fit {
+fn judge(
+    what: &str,
+    nodes: u32,
+    vms: bool,
+    nodes_mb: u64,
+    need_mb: u64,
+    with: &str,
+    total_mb: Option<u64>,
+) -> Fit {
     let budget_mb = total_mb.map(|t| t.saturating_sub(SYSTEM_RESERVE_MB));
     let fits = budget_mb.is_none_or(|b| need_mb <= b);
     let reason = match (fits, total_mb) {
@@ -301,7 +315,11 @@ fn judge(what: &str, nodes: u32, vms: bool, nodes_mb: u64, need_mb: u64, with: &
 /// Whether an environment of `nodes` (VMs of `vm_memory_mb` each, or processes) fits a machine
 /// of `total_mb`.
 pub fn env_fit(what: &str, nodes: u32, vms: bool, vm_memory_mb: u32, total_mb: Option<u64>) -> Fit {
-    let per = if vms { u64::from(vm_memory_mb) } else { PROCESS_NODE_MB };
+    let per = if vms {
+        u64::from(vm_memory_mb)
+    } else {
+        PROCESS_NODE_MB
+    };
     let with = if vms {
         "with QEMU and the local services"
     } else {
@@ -338,8 +356,18 @@ pub fn preset_fits_in(cfg: &LocalConfig, vms: bool, total_mb: Option<u64>) -> Ve
 
 /// Whether one more node (a VM of `vm_memory_mb`, or a process) fits beside `running_mb` the
 /// environment takes already ([`env_need_mb`] of what runs).
-pub fn add_fit(what: &str, running_mb: u64, vms: bool, vm_memory_mb: u32, total_mb: Option<u64>) -> Fit {
-    let one = if vms { u64::from(vm_memory_mb) } else { PROCESS_NODE_MB };
+pub fn add_fit(
+    what: &str,
+    running_mb: u64,
+    vms: bool,
+    vm_memory_mb: u32,
+    total_mb: Option<u64>,
+) -> Fit {
+    let one = if vms {
+        u64::from(vm_memory_mb)
+    } else {
+        PROCESS_NODE_MB
+    };
     let with = if vms {
         "with what runs, QEMU and the local services"
     } else {
@@ -372,7 +400,8 @@ pub fn server_fit(nodes: u32, vms: bool, vm_memory_mb: u32, total_mb: Option<u64
 /// A VM's guest memory: `AZLIN_VM_MEMORY_MB` (`var`), else what the preset sized (`sized`), else
 /// what the layout gives a node of `disks` ([`dev::vm_memory_mb`]).
 pub fn effective_vm_memory_mb(var: Option<u32>, sized: Option<u32>, disks: u32) -> u32 {
-    var.or(sized).unwrap_or_else(|| dev::vm_memory_mb(None, disks))
+    var.or(sized)
+        .unwrap_or_else(|| dev::vm_memory_mb(None, disks))
 }
 
 /// macOS `sysctl -n hw.memsize` (bytes) in MB.
@@ -687,7 +716,11 @@ pub fn disk_add_plan(
         p.label = format!("azlin-data{bay}");
         let dir = ndir.join(&p.label);
         p.steps = vec![
-            format!("a new directory disk {} for {node} ({})", p.label, dir.display()),
+            format!(
+                "a new directory disk {} for {node} ({})",
+                p.label,
+                dir.display()
+            ),
             format!("{node} picks it up"),
         ];
         if store == StoreKind::V1 {
@@ -775,11 +808,7 @@ pub fn parse_disk_size(size: Option<&str>) -> anyhow::Result<Option<u64>> {
 pub fn disk_add_preview(node: &str, size: Option<u64>) -> anyhow::Result<Action> {
     let dev = dev::load_dev()?;
     let p = plan_now(&dev, node, size)?;
-    let mut a = Action::new(
-        "dev disk add",
-        true,
-        format!("Add {} to {node}", p.label),
-    );
+    let mut a = Action::new("dev disk add", true, format!("Add {} to {node}", p.label));
     a.steps = p.steps.clone();
     a.details = serde_json::to_value(&p)?;
     Ok(a)
@@ -803,7 +832,12 @@ fn plug(p: &DiskAddPlan) -> anyhow::Result<()> {
         .map_err(|e| {
             out::err(
                 out::REFUSED,
-                format!("{}: {e} (bay {} of {} is taken)", image.display(), p.bay, p.node),
+                format!(
+                    "{}: {e} (bay {} of {} is taken)",
+                    image.display(),
+                    p.bay,
+                    p.node
+                ),
             )
         })?;
     file.set_len(size)?;
@@ -815,7 +849,10 @@ fn plug(p: &DiskAddPlan) -> anyhow::Result<()> {
                 unplug(p);
                 return Err(out::err(
                     out::UNREACHABLE,
-                    format!("{}'s VM does not answer on its QEMU monitor ({e}): does it run?", p.node),
+                    format!(
+                        "{}'s VM does not answer on its QEMU monitor ({e}): does it run?",
+                        p.node
+                    ),
                 ));
             }
         };
@@ -855,7 +892,12 @@ fn strings(v: &Value) -> Vec<String> {
 async fn rescan(nd: &DevNode) -> anyhow::Result<Vec<String>> {
     let r = dh::admin_post_with(nd, "/admin/disks/rescan", json!({}), RESCAN_WAIT)
         .await
-        .map_err(|e| out::err(out::UNREACHABLE, format!("{}: the disk rescan: {e}", nd.name)))?;
+        .map_err(|e| {
+            out::err(
+                out::UNREACHABLE,
+                format!("{}: the disk rescan: {e}", nd.name),
+            )
+        })?;
     let v: Value = serde_json::from_str(&r)?;
     Ok(strings(&v["added"]))
 }
@@ -893,7 +935,12 @@ async fn burnin(nd: &DevNode, disk: &str, confirm: &str, format: bool) -> anyhow
     let body = json!({ "disk": disk, "confirm": confirm, "wipe": true, "format": format });
     let r = dh::admin_post(nd, "/admin/disks/burnin", body)
         .await
-        .map_err(|e| out::err(out::REFUSED, format!("{}: the burn-in of {disk}: {e}", nd.name)))?;
+        .map_err(|e| {
+            out::err(
+                out::REFUSED,
+                format!("{}: the burn-in of {disk}: {e}", nd.name),
+            )
+        })?;
     Ok(serde_json::from_str(&r).unwrap_or(Value::Null))
 }
 
@@ -941,7 +988,8 @@ async fn start_rebalance(nd: &DevNode) -> anyhow::Result<()> {
 
 /// A node's id as the map's server id.
 fn server_id(nd: &DevNode) -> anyhow::Result<ServerId> {
-    ServerId::try_from(nd.id).map_err(|_| anyhow::anyhow!("{}: node id {} is no server id", nd.name, nd.id))
+    ServerId::try_from(nd.id)
+        .map_err(|_| anyhow::anyhow!("{}: node id {} is no server id", nd.name, nd.id))
 }
 
 /// The disk monitor's tag of `label` on `nd`.
@@ -959,7 +1007,10 @@ async fn tag_of(nd: &DevNode, label: &str) -> anyhow::Result<String> {
         .ok_or_else(|| {
             out::err(
                 out::NOT_FOUND,
-                format!("{}: no disk {label} (or its disk monitor does not answer)", nd.name),
+                format!(
+                    "{}: no disk {label} (or its disk monitor does not answer)",
+                    nd.name
+                ),
             )
         })
 }
@@ -980,7 +1031,12 @@ pub async fn disk_add(node: &str, size: Option<u64>) -> anyhow::Result<DiskAdded
         .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {node}")))?;
     plug(&p)?;
     match &p.size_bytes {
-        Some(s) => say!("{node}: a blank {} disk in bay {} ({})", human_bytes(*s), p.bay, p.serial.as_deref().unwrap_or("")),
+        Some(s) => say!(
+            "{node}: a blank {} disk in bay {} ({})",
+            human_bytes(*s),
+            p.bay,
+            p.serial.as_deref().unwrap_or("")
+        ),
         None => say!("{node}: the directory disk {}", p.label),
     }
     let opened = rescan(&nd).await?;
@@ -1002,7 +1058,10 @@ pub async fn disk_add(node: &str, size: Option<u64>) -> anyhow::Result<DiskAdded
             added.label = l.to_string();
         }
         added.tag = answer["tag"].as_str().map(String::from);
-        say!("{node}: formatting {serial} as {} for its burn-in", added.label);
+        say!(
+            "{node}: formatting {serial} as {} for its burn-in",
+            added.label
+        );
     } else {
         anyhow::ensure!(
             opened.contains(&p.label),
@@ -1079,7 +1138,10 @@ pub async fn node_add(dc: Option<&str>) -> anyhow::Result<NodeAdded> {
     let ctl = dev::dev_ctl(&dev);
     // refused before minutes of start and burn-in, when epochs are waiting already
     next_epoch_base(&ctl).await?;
-    let dc = dc.map(str::trim).filter(|d| !d.is_empty()).unwrap_or(DEV_DC);
+    let dc = dc
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .unwrap_or(DEV_DC);
     let (nd, disks) = dev::add_server_disks(dc).await?;
     say!("{}: started, {} disks burned in", nd.name, disks.len());
     let row = ctl.node_by_name(&nd.name).await?;
@@ -1185,7 +1247,10 @@ pub fn with_server(
     if next.server(server.id).is_some() {
         return Err(out::err(
             out::REFUSED,
-            format!("server {} ({}) is in the map already", server.id, server.name),
+            format!(
+                "server {} ({}) is in the map already",
+                server.id, server.name
+            ),
         ));
     }
     let id = server.id;
@@ -1203,13 +1268,26 @@ pub fn with_server(
 /// # Errors
 /// No such disk (`not_found`), one draining already, or fewer disks left in than a chunk has
 /// pieces (`refused`).
-pub fn with_draining(map: &ClusterMap, server: ServerId, tag: &str, now: i64) -> anyhow::Result<ClusterMap> {
+pub fn with_draining(
+    map: &ClusterMap,
+    server: ServerId,
+    tag: &str,
+    now: i64,
+) -> anyhow::Result<ClusterMap> {
     let disk = map
         .disks_of(server)
         .find(|d| d.tag == tag && d.state != DiskState::Out)
-        .ok_or_else(|| out::err(out::NOT_FOUND, format!("server {server} has no disk {tag} in the map")))?;
+        .ok_or_else(|| {
+            out::err(
+                out::NOT_FOUND,
+                format!("server {server} has no disk {tag} in the map"),
+            )
+        })?;
     if disk.state == DiskState::Draining {
-        return Err(out::err(out::REFUSED, format!("disk {} drains already", disk.id)));
+        return Err(out::err(
+            out::REFUSED,
+            format!("disk {} drains already", disk.id),
+        ));
     }
     let id = disk.id;
     let left = map
@@ -1257,9 +1335,12 @@ async fn next_epoch_base(ctl: &Ctl) -> anyhow::Result<(MapKey, ClusterMap)> {
 
 /// Signs `next` with the dev map key and publishes it; the nodes take it on their next poll.
 async fn publish_next(ctl: &Ctl, key: &MapKey, next: &ClusterMap) -> anyhow::Result<u64> {
-    let row = key
-        .sign(next)
-        .map_err(|e| out::err(out::REFUSED, format!("signing map epoch {}: {e}", next.epoch)))?;
+    let row = key.sign(next).map_err(|e| {
+        out::err(
+            out::REFUSED,
+            format!("signing map epoch {}: {e}", next.epoch),
+        )
+    })?;
     super::map::publish(ctl, &row).await?;
     say!(
         "cluster map {} epoch {}: {} servers, {} disks in",
@@ -1296,7 +1377,12 @@ pub async fn disk_evacuate(
         .iter()
         .find(|n| n.name == node)
         .cloned()
-        .ok_or_else(|| out::err(out::NOT_FOUND, format!("no node {node} in the local environment")))?;
+        .ok_or_else(|| {
+            out::err(
+                out::NOT_FOUND,
+                format!("no node {node} in the local environment"),
+            )
+        })?;
     let tag = tag_of(&nd, label).await?;
     let ctl = dev::dev_ctl(&dev);
     let (key, published) = next_epoch_base(&ctl).await?;

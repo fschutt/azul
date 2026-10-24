@@ -43,7 +43,10 @@ fn what_a_rebalance_has_left_is_what_lies_above_the_mean_and_its_slack() {
     let even = vec![disk("a", 10 * GIB, 64 * GIB), disk("b", 10 * GIB, 64 * GIB)];
     assert_eq!(block_remaining(&even), 0);
     assert_eq!(block_remaining(&disks[..1]), 0);
-    let close = vec![disk("a", 10 * GIB + 100, 64 * GIB), disk("b", 10 * GIB - 100, 64 * GIB)];
+    let close = vec![
+        disk("a", 10 * GIB + 100, 64 * GIB),
+        disk("b", 10 * GIB - 100, 64 * GIB),
+    ];
     assert_eq!(block_remaining(&close), 0);
 }
 
@@ -51,12 +54,24 @@ fn what_a_rebalance_has_left_is_what_lies_above_the_mean_and_its_slack() {
 fn a_failed_or_evacuating_disk_takes_no_part_in_the_spread() {
     let mut gone = disk("azlin-data0", 60 * GIB, 64 * GIB);
     gone.failed = true;
-    let disks = vec![gone, disk("a", 10 * GIB, 64 * GIB), disk("b", 10 * GIB, 64 * GIB)];
-    assert_eq!(block_remaining(&disks), 0, "the node moves nothing onto or off a failed disk");
+    let disks = vec![
+        gone,
+        disk("a", 10 * GIB, 64 * GIB),
+        disk("b", 10 * GIB, 64 * GIB),
+    ];
+    assert_eq!(
+        block_remaining(&disks),
+        0,
+        "the node moves nothing onto or off a failed disk"
+    );
 }
 
 /// `GET /admin/disks` of a block-store node.
-fn disks_answer(rebalancing: bool, last: serde_json::Value, evacuations: serde_json::Value) -> serde_json::Value {
+fn disks_answer(
+    rebalancing: bool,
+    last: serde_json::Value,
+    evacuations: serde_json::Value,
+) -> serde_json::Value {
     json!({
         "disks": [
             {"label": "azlin-data0", "used": 30 * GIB, "total": 64 * GIB, "failed": false, "evacuating": false},
@@ -72,7 +87,11 @@ fn disks_answer(rebalancing: bool, last: serde_json::Value, evacuations: serde_j
 
 #[test]
 fn a_rebalancing_node_shows_its_moves_so_far_and_what_is_left() {
-    let v = disks_answer(true, json!({"state": "running", "moved": 120, "bytes": 3 * GIB}), json!([]));
+    let v = disks_answer(
+        true,
+        json!({"state": "running", "moved": 120, "bytes": 3 * GIB}),
+        json!([]),
+    );
     let n = node_fill_block(&disk_status_from("n1", &v));
     assert_eq!(n.state, MoveState::Rebalancing);
     assert_eq!((n.moved_pieces, n.moved_bytes), (120, 3 * GIB));
@@ -81,7 +100,10 @@ fn a_rebalancing_node_shows_its_moves_so_far_and_what_is_left() {
     assert_eq!((n.used, n.total), (60 * GIB, 192 * GIB));
     assert_eq!(n.fill_permille, 312);
     assert_eq!(n.disks[2].fill_permille, 0);
-    assert_eq!(n.rate, None, "the block store reports no rate: the tracker measures it");
+    assert_eq!(
+        n.rate, None,
+        "the block store reports no rate: the tracker measures it"
+    );
 }
 
 #[test]
@@ -103,7 +125,11 @@ fn an_evacuating_node_has_the_disks_bytes_left_that_did_not_move_yet() {
 
 #[test]
 fn an_idle_node_has_nothing_left_and_keeps_what_its_last_rebalance_moved() {
-    let v = disks_answer(false, json!({"state": "done", "moved": 300, "bytes": 9 * GIB}), json!([]));
+    let v = disks_answer(
+        false,
+        json!({"state": "done", "moved": 300, "bytes": 9 * GIB}),
+        json!([]),
+    );
     let n = node_fill_block(&disk_status_from("n1", &v));
     assert_eq!(n.state, MoveState::Idle);
     assert_eq!(n.remaining_bytes, 0);
@@ -132,7 +158,10 @@ fn a_v1_server_moves_what_its_pg_engine_says_at_the_rate_it_says() {
     let d = disk_status_from("n1", &v);
     let n = node_fill_v1(&d, Some(&pg(5 * GIB, 50 << 20, 2 * GIB, false)), &[]);
     assert_eq!(n.state, MoveState::Rebalancing);
-    assert_eq!((n.moved_bytes, n.moved_pieces, n.remaining_bytes), (2 * GIB, 77, 5 * GIB));
+    assert_eq!(
+        (n.moved_bytes, n.moved_pieces, n.remaining_bytes),
+        (2 * GIB, 77, 5 * GIB)
+    );
     assert_eq!(n.rate, Some(50 << 20));
     let settled = node_fill_v1(&d, Some(&pg(0, 0, 2 * GIB, true)), &[]);
     assert_eq!(settled.state, MoveState::Idle);
@@ -146,7 +175,10 @@ fn a_v1_disk_the_map_drains_is_evacuating() {
     let n = node_fill_v1(&d, Some(&pg(5 * GIB, 1, 0, false)), &[2]);
     assert_eq!(n.state, MoveState::Evacuating);
     let drained = n.disks.iter().find(|x| x.label == "azlin-data1").unwrap();
-    assert!(drained.evacuating, "map disk 2 is azlin-data1 on this server");
+    assert!(
+        drained.evacuating,
+        "map disk 2 is azlin-data1 on this server"
+    );
     // a server without its PG engine yet (it is not in the map): its fills, nothing moving
     let fresh = node_fill_v1(&d, None, &[]);
     assert_eq!(fresh.state, MoveState::Idle);
@@ -155,24 +187,46 @@ fn a_v1_disk_the_map_drains_is_evacuating() {
 
 #[test]
 fn the_document_adds_up_its_nodes_and_its_state_is_the_busiest() {
-    let v = disks_answer(true, json!({"state": "running", "moved": 10, "bytes": GIB}), json!([]));
+    let v = disks_answer(
+        true,
+        json!({"state": "running", "moved": 10, "bytes": GIB}),
+        json!([]),
+    );
     let a = node_fill_block(&disk_status_from("n1", &v));
     let b = node_fill_block(&disk_status_from(
         "n2",
-        &disks_answer(false, json!({"state": "done", "moved": 1, "bytes": 5}), json!([])),
+        &disks_answer(
+            false,
+            json!({"state": "done", "moved": 1, "bytes": 5}),
+            json!([]),
+        ),
     ));
     let gone = NodeFill::unanswered("n3", "connection refused");
-    let doc = combine(StoreKind::Block, 1_000, vec![a.clone(), b.clone(), gone], None, None);
+    let doc = combine(
+        StoreKind::Block,
+        1_000,
+        vec![a.clone(), b.clone(), gone],
+        None,
+        None,
+    );
     assert_eq!(doc.state, MoveState::Rebalancing);
     assert_eq!(doc.moved_bytes, a.moved_bytes + b.moved_bytes);
     assert_eq!(doc.remaining_bytes, a.remaining_bytes);
-    assert_eq!(doc.nodes.len(), 3, "a node that did not answer is listed with why");
+    assert_eq!(
+        doc.nodes.len(),
+        3,
+        "a node that did not answer is listed with why"
+    );
     assert_eq!(doc.nodes[2].error.as_deref(), Some("connection refused"));
     assert_eq!(doc.eta_secs, None, "no rate from the block store");
     let v1 = combine(
         StoreKind::V1,
         1_000,
-        vec![node_fill_v1(&disk_status_from("n1", &v), Some(&pg(10 * GIB, GIB, 0, false)), &[])],
+        vec![node_fill_v1(
+            &disk_status_from("n1", &v),
+            Some(&pg(10 * GIB, GIB, 0, false)),
+            &[],
+        )],
         Some(4),
         Some(false),
     );
@@ -240,7 +294,11 @@ fn the_rate_is_measured_over_the_last_minute() {
         moved += 5 * GIB;
         last = Some(t.push(look(at, MoveState::Rebalancing, moved, 500 * GIB - moved)));
     }
-    assert_eq!(last.unwrap().rate, Some(GIB), "the fast start fell out of the window");
+    assert_eq!(
+        last.unwrap().rate,
+        Some(GIB),
+        "the fast start fell out of the window"
+    );
 }
 
 #[test]
@@ -249,7 +307,11 @@ fn a_new_run_starts_the_tracker_again() {
     t.push(look(0, MoveState::Rebalancing, 0, 10 * GIB));
     t.push(look(10_000, MoveState::Rebalancing, 10 * GIB, 0));
     let idle = t.push(look(20_000, MoveState::Idle, 10 * GIB, 0));
-    assert_eq!((idle.rate, idle.done_permille), (None, None), "nothing moves");
+    assert_eq!(
+        (idle.rate, idle.done_permille),
+        (None, None),
+        "nothing moves"
+    );
     let again = t.push(look(30_000, MoveState::Rebalancing, 2 * GIB, 8 * GIB));
     assert_eq!(again.rate, None, "a fresh run: one look");
     assert_eq!(again.done_permille, Some(0), "its own 100 %");
@@ -261,8 +323,18 @@ fn a_new_run_starts_the_tracker_again() {
 
 #[test]
 fn the_text_says_the_state_the_moves_and_each_node() {
-    let v = disks_answer(true, json!({"state": "running", "moved": 10, "bytes": GIB}), json!([]));
-    let doc = combine(StoreKind::Block, 0, vec![node_fill_block(&disk_status_from("n1", &v))], None, None);
+    let v = disks_answer(
+        true,
+        json!({"state": "running", "moved": 10, "bytes": GIB}),
+        json!([]),
+    );
+    let doc = combine(
+        StoreKind::Block,
+        0,
+        vec![node_fill_block(&disk_status_from("n1", &v))],
+        None,
+        None,
+    );
     let mut t = Tracker::default();
     let view = t.push(doc);
     let text = view_text(&view);

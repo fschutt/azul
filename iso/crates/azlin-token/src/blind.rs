@@ -2,6 +2,10 @@
 //! and year; a paid checkout gets up to `months` blind signatures at once, in good faith; the drive side
 //! redeems a token for one month without learning who paid. No timestamps anywhere (nonce hashes only).
 
+use azlin_contract::{
+    IssueAnswer, IssueRefusal, IssueSchedule, RedeemAnswer, RedeemRefusal, Rfc3339, StoredBytes,
+    CHANGE_AHEAD_SECS,
+};
 use azlin_proto::args;
 use azlin_proto::hrana::{HranaError, HttpPost, Stmt};
 use blind_rsa_signatures::{
@@ -71,15 +75,18 @@ fn issuer_for<H: HttpPost>(
 }
 
 /// `GET /v1/tokens/keys`: the public keys per tier and year (for AzDrive to verify what it
-/// finalizes), for every tier a signed ladder sells or sold; the tiers whose key this server
-/// lacks are listed under `missing`.
+/// finalizes), for every tier a signed ladder sells or sold and every tier a paid checkout still
+/// owes months of (a tier retired from the ladders keeps issuing its prepays); the tiers whose
+/// key this server lacks are listed under `missing`.
 pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     let mut out = Vec::new();
     let mut missing = Vec::new();
     // the clock's year (AZLINSEC17 F31)
     let year = svc.config().issuer_year(now);
     let view = tiers::view(svc, now).await;
-    for tier in view.issued_tiers() {
+    let mut listed = view.issued_tiers();
+    listed.extend(owed_tiers(svc).await?);
+    for tier in listed {
         let (key, pem) = match issuer_for(svc, &tier, year) {
             Ok(k) => k,
             Err(_) => {
@@ -102,14 +109,36 @@ pub async fn keys<H: HttpPost>(svc: &Service<H>, now: i64) -> ApiResult {
     ))
 }
 
-/// `POST /v1/tokens/issue {"checkout_id", "blinded": ["<base64>", ...]}`: one blind signature per paid
-/// month, issued once (`tokens_issued`), without waiting for the debit to settle.
+/// The tiers of the approved checkouts with months not issued yet.
+async fn owed_tiers<H: HttpPost>(svc: &Service<H>) -> Result<Vec<String>, Response> {
+    let sql =
+        "select distinct tier from checkouts where status = 'approved' and tokens_issued < months";
+    let rows = svc.db.query(sql, vec![]).await.map_err(db_err)?;
+    Ok(rows
+        .iter()
+        .map(|r| r.str("tier"))
+        .filter(|t| !t.is_empty())
+        .collect())
+}
+
+/// An issue refused as the contract words it, at its status, with a sentence for logs.
+fn refused(refusal: IssueRefusal, why: impl Into<String>) -> Response {
+    let mut v =
+        serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
+    v["message"] = json!(why.into());
+    Response::json(refusal.status(), v)
+}
+
+/// `POST /v1/tokens/issue {"checkout_id", "issue_key", "key_id", "blinded": ["<base64>", ...]}`:
+/// one blind signature per blinded message, without waiting for the debit to settle. A prepay
+/// is issued in monthly instalments ([`IssueSchedule`]): the months asked for must be due, so a
+/// refund or a chargeback stops the ones not issued yet. The answer names the schedule after it.
 pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> ApiResult {
     let body = req.json();
     let checkout = body
         .get("checkout_id")
         .and_then(|c| c.as_str())
-        .ok_or_else(|| Response::error(400, "bad_request", "checkout_id required"))?;
+        .ok_or_else(|| refused(IssueRefusal::BadRequest, "checkout_id required"))?;
     let blinded: Vec<String> = body
         .get("blinded")
         .and_then(|b| b.as_array())
@@ -120,9 +149,8 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         })
         .unwrap_or_default();
     if blinded.is_empty() || blinded.len() > 24 {
-        return Err(Response::error(
-            400,
-            "bad_request",
+        return Err(refused(
+            IssueRefusal::BadRequest,
             "1 to 24 blinded messages",
         ));
     }
@@ -133,7 +161,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         .and_then(|k| k.as_str())
         .ok_or_else(|| {
             let why = "issue_key required: period_tokens.issue_key of the sealed signup";
-            Response::error(400, "issue_key_required", why)
+            refused(IssueRefusal::IssueKeyRequired, why)
         })?;
     // the key the messages were blinded for (`key_id` of GET /v1/tokens/keys): the year may turn
     // between the two requests, and a signature by another key would not verify for the client
@@ -142,53 +170,101 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         .and_then(|k| k.as_str())
         .ok_or_else(|| {
             let why = "key_id required: the key the messages are blinded for";
-            Response::error(400, "key_id_required", why)
+            refused(IssueRefusal::KeyIdRequired, why)
         })?
         .to_string();
-    let r = svc
-        .db
-        .query(
-            "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash from checkouts where id = ?",
-            args![checkout],
-        )
-        .await
-        .map_err(db_err)?;
+    let with_plan = "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at, recurring, recurring_ended from checkouts where id = ?";
+    let r = match svc.db.query(with_plan, args![checkout]).await {
+        Ok(r) => r,
+        // a database before monthly plans: none runs
+        Err(HranaError::Stmt(msg, _)) if msg.contains("recurring") => svc
+            .db
+            .query(
+                "select status, tier, months, tokens_issued, mandate_ref, issue_key_hash, approved_at, created_at from checkouts where id = ?",
+                args![checkout],
+            )
+            .await
+            .map_err(db_err)?,
+        Err(e) => return Err(db_err(e)),
+    };
     let row = r
         .first()
-        .ok_or_else(|| Response::error(404, "no_such_checkout", "unknown checkout"))?;
+        .ok_or_else(|| refused(IssueRefusal::NoSuchCheckout, "unknown checkout"))?;
+    // not approved, or reversed after it (a refund, a chargeback): no more months
     if row.str("status") != "approved" {
-        return Err(Response::error(
-            409,
-            "not_paid",
+        return Err(refused(
+            IssueRefusal::NotPaid,
             "the checkout is not approved",
         ));
     }
     let kept = row.opt_str("issue_key_hash");
     if !crate::payments::issue_key_ok(kept.as_deref(), Some(issue_key)) {
-        let why = "not this checkout's issue key";
-        return Err(Response::error(403, "issue_key_wrong", why));
+        return Err(refused(
+            IssueRefusal::IssueKeyWrong,
+            "not this checkout's issue key",
+        ));
     }
     let tier = row.str("tier");
+    let months = row.i64("months");
+    let issued = row.i64("tokens_issued");
+    // the instalments count from the approval (a row from before the column: its creation)
+    let approved_at = row
+        .opt_i64("approved_at")
+        .or_else(|| row.opt_i64("created_at"))
+        .unwrap_or(now);
+    // a monthly plan that runs adds a month at each payment: paid up, it waits for the next
+    let running_plan =
+        row.opt_i64("recurring") == Some(1) && row.opt_i64("recurring_ended").is_none();
+    let schedule = |issued: i64| {
+        let count = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
+        if running_plan {
+            IssueSchedule::recurring_at(count(months), count(issued), approved_at, now)
+        } else {
+            IssueSchedule::at(count(months), count(issued), approved_at)
+        }
+    };
     // the same request again (its answer was lost): the same answer, nothing counted twice
     let request = issue_request_hash(checkout, &key_id, &blinded);
     if let Some((earlier_key, sigs)) = earlier_issue(svc, checkout, &request).await? {
         let public = held_public(svc, &earlier_key);
-        return Ok(issue_answer(&tier, &earlier_key, public, &sigs));
+        return Ok(issue_answer(
+            &tier,
+            &earlier_key,
+            public,
+            sigs,
+            schedule(issued),
+        ));
     }
     // §18.2: after a repeated reversal no more tokens go to that mandate (`payments stop-mandate`)
     if let Some(mandate) = row.opt_str("mandate_ref") {
         if crate::payments::mandate_stopped(svc, &mandate).await? {
-            return Err(Response::error(
-                409,
-                "mandate_stopped",
-                "no more period tokens for this payment mandate",
-            ));
+            let why = "no more period tokens for this payment mandate";
+            return Err(refused(IssueRefusal::MandateStopped, why));
         }
     }
-    let months = row.i64("months");
-    let issued = row.i64("tokens_issued");
-    if issued + blinded.len() as i64 > months {
+    let n = blinded.len() as i64;
+    if issued + n > months && running_plan {
+        let next = schedule(issued);
+        let why = format!(
+            "{issued} of {months} paid months issued; the plan's next payment brings the next"
+        );
+        return Err(refused(IssueRefusal::NotDue { schedule: next }, why));
+    }
+    if issued + n > months {
         return Err(already_issued(issued, months));
+    }
+    let due = i64::from(IssueSchedule::due_by(
+        u32::try_from(months.max(0)).unwrap_or(u32::MAX),
+        approved_at,
+        now,
+    ));
+    if issued + n > due {
+        let next = schedule(issued);
+        let why = format!(
+            "{issued} of {months} months issued; the next from {}",
+            next.next_issue_at.as_ref().map_or("-", |at| at.as_str())
+        );
+        return Err(refused(IssueRefusal::NotDue { schedule: next }, why));
     }
     // this year's key, or last year's while the server still holds it (the year turned between
     // the client's GET /v1/tokens/keys and this request); else nothing is signed or counted
@@ -204,9 +280,13 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     let Some(sign_year) = named.filter(|_| usable) else {
         let current = format!("{tier}/{year}");
         let public = held_public(svc, &current);
-        return Err(Response::json(
-            409,
-            json!({"error": "key_changed", "message": "blind the messages for this key (GET /v1/tokens/keys)", "key_id": current, "public_key_pem": public}),
+        let changed = IssueRefusal::KeyChanged {
+            key_id: current,
+            public_key_pem: public,
+        };
+        return Err(refused(
+            changed,
+            "blind the messages for this key (GET /v1/tokens/keys)",
         ));
     };
     let (key_id, public) = issuer_for(svc, &tier, sign_year)?;
@@ -219,27 +299,27 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
         let mut out = Vec::new();
         for b in &blinded {
             let raw = azlin_proto::b64_decode(b).ok_or_else(|| {
-                Response::error(400, "bad_request", "blinded message is not base64")
+                refused(IssueRefusal::BadRequest, "blinded message is not base64")
             })?;
             let sig = issuer
                 .sk
                 .blind_sign(&raw)
-                .map_err(|e| Response::error(400, "bad_request", format!("blind sign: {e}")))?;
+                .map_err(|e| refused(IssueRefusal::BadRequest, format!("blind sign: {e}")))?;
             out.push(azlin_proto::b64(&sig));
         }
         out
     };
-    // counted and kept in one transaction: the count only while the months allow it, the answer
-    // only when the count happened; an identical request that won a race left its answer
-    let n = sigs.len() as i64;
+    // counted and kept in one transaction: the count only while the instalments due allow it
+    // (two requests at once never sign a month early), the answer only when the count happened;
+    // an identical request that won a race left its answer
     let kept = serde_json::to_string(&sigs)
         .map_err(|e| Response::error(500, "internal", e.to_string()))?;
     let day = now.div_euclid(86_400);
     let stmts = [
         Stmt::new(crate::schema_table("token_issues"), vec![]),
         Stmt::new(
-            "update checkouts set tokens_issued = tokens_issued + ? where id = ? and tokens_issued + ? <= months",
-            args![n, checkout, n],
+            "update checkouts set tokens_issued = tokens_issued + ? where id = ? and tokens_issued + ? <= ?",
+            args![n, checkout, n, due],
         ),
         Stmt::new(
             "insert into token_issues(checkout_id, request_hash, key_id, signatures, day) select ?, ?, ?, ?, ? where changes() = 1",
@@ -248,17 +328,33 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     ];
     match svc.db.transaction(&stmts).await {
         Ok(done) if done.get(2).map_or(0, |r| r.affected_rows) == 1 => {}
-        Ok(_) => return Err(already_issued(issued, months)),
+        // another request counted months in between: asked again, it is told where they stand
+        Ok(_) => {
+            let why = "another request counted months meanwhile; ask again";
+            return Err(refused(IssueRefusal::TryAgain, why));
+        }
         Err(HranaError::Stmt(msg, _)) if msg.contains("UNIQUE") => {
             let Some((earlier_key, sigs)) = earlier_issue(svc, checkout, &request).await? else {
-                return Err(Response::error(503, "try_again", "try the request again"));
+                return Err(refused(IssueRefusal::TryAgain, "try the request again"));
             };
             let public = held_public(svc, &earlier_key);
-            return Ok(issue_answer(&tier, &earlier_key, public, &sigs));
+            return Ok(issue_answer(
+                &tier,
+                &earlier_key,
+                public,
+                sigs,
+                schedule(issued + n),
+            ));
         }
         Err(e) => return Err(db_err(e)),
     }
-    Ok(issue_answer(&tier, &key_id, Some(public), &sigs))
+    Ok(issue_answer(
+        &tier,
+        &key_id,
+        Some(public),
+        sigs,
+        schedule(issued + n),
+    ))
 }
 
 /// What identifies an issue request: its checkout, its key and its blinded messages in order.
@@ -292,24 +388,36 @@ fn held_public<H: HttpPost>(svc: &Service<H>, key_id: &str) -> Option<String> {
 }
 
 fn already_issued(issued: i64, months: i64) -> Response {
-    Response::error(
-        409,
-        "already_issued",
-        format!("{issued} of {months} tokens already issued"),
-    )
+    let why = format!("{issued} of {months} tokens already issued");
+    refused(IssueRefusal::AlreadyIssued, why)
 }
 
-fn issue_answer(tier: &str, key_id: &str, public: Option<String>, sigs: &[String]) -> Response {
-    Response::json(
-        200,
-        json!({"tier": tier, "key_id": key_id, "public_key_pem": public, "blind_signatures": sigs}),
-    )
+fn issue_answer(
+    tier: &str,
+    key_id: &str,
+    public: Option<String>,
+    sigs: Vec<String>,
+    schedule: IssueSchedule,
+) -> Response {
+    let answer = IssueAnswer {
+        tier: tier.to_string(),
+        key_id: key_id.to_string(),
+        public_key_pem: public,
+        blind_signatures: sigs,
+        schedule,
+    };
+    Response::answer(200, &answer)
 }
 
-/// The answers of `/v1/tokens/issue` past their 30 days (tick).
+/// How long the answers of `/v1/tokens/issue` are kept: as long as the tokens they sign can be
+/// redeemed. An app whose answer was lost asks again whenever it next runs - after a month
+/// away too - and the signatures name no token (they are blind).
+pub const ISSUES_KEPT_DAYS: i64 = TOKEN_VALID_YEARS * 366;
+
+/// The answers of `/v1/tokens/issue` past [`ISSUES_KEPT_DAYS`] (tick).
 pub async fn purge_issues<H: HttpPost>(svc: &Service<H>, now: i64) {
     let sql = "delete from token_issues where day < ?";
-    let before = now.div_euclid(86_400) - 30;
+    let before = now.div_euclid(86_400) - ISSUES_KEPT_DAYS;
     match svc.db.execute(sql, args![before]).await {
         Ok(_) => {}
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
@@ -354,10 +462,12 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         .and_then(azlin_proto::b64_decode)
         .and_then(|v| <[u8; 32]>::try_from(v).ok())
         .map(MessageRandomizer);
-    if tier != drive.tier {
-        return Err(Response::error(
-            400,
-            "wrong_tier",
+    // a token of another tier changes the drive's tier when asked to (decision 5), else buys
+    // its worth in the drive's tier; a tier the server cannot size is none
+    let other_tier = tier != drive.tier;
+    if other_tier && (tiers::quota_of(&tier).is_none() || tiers::quota_of(&drive.tier).is_none()) {
+        return Err(redeem_refused(
+            RedeemRefusal::WrongTier,
             "the token is for another tier",
         ));
     }
@@ -405,6 +515,9 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     pk.verify(&Signature(sig), randomizer, &msg)
         .map_err(|_| Response::error(400, "bad_token", "the token signature does not verify"))?;
     let nonce_hash = blake3::hash(&msg).to_hex().to_string();
+    if other_tier {
+        return redeem_other_tier(svc, id, &drive, &tier, &nonce_hash, &body, now).await;
+    }
     // The spend and the month are one transaction: a failure in between keeps the token. The
     // month is added by the database to the row as it stands, so two tokens redeemed at once are
     // two months. From a day's start (D37): a lapsed drive's new period says nothing finer.
@@ -459,11 +572,231 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     // paid: writable again, unless a recovery-key lockdown pending freezes it (D42). A retry runs
     // this again, so a failure here heals with it.
     let frozen = drive.lockdown_pending_until.is_some();
-    drives::change_bucket(svc, &drive.bucket, |b| b.read_only = frozen).await?;
+    let why = frozen.then_some(azlin_proto::control::ReadOnlyWhy::LockdownPending);
+    drives::change_bucket(svc, &drive.bucket, |b| b.set_read_only(why)).await?;
     Ok(Response::json(
         200,
         json!({"period_until": azlin_proto::time::rfc3339(until)}),
     ))
+}
+
+/// A redemption refused as the contract words it, at its status, with a sentence for logs.
+fn redeem_refused(refusal: RedeemRefusal, why: impl Into<String>) -> Response {
+    let mut v =
+        serde_json::to_value(&refusal).unwrap_or_else(|_| json!({"error": refusal.as_str()}));
+    v["message"] = json!(why.into());
+    Response::json(refusal.status(), v)
+}
+
+/// What a month of `a` and of `b` are worth against each other: their monthly prices in the
+/// active ladder's currency, else (no ladder, a tier it does not price) their sizes.
+async fn worths<H: HttpPost>(svc: &Service<H>, a: &str, b: &str, now: i64) -> (i64, i64) {
+    let view = tiers::view(svc, now).await;
+    let priced = view.active(now).and_then(|l| {
+        let worth = |t: &str| {
+            l.tier(t)
+                .and_then(|lt| tiers::cents_per_month(lt, &l.currency))
+        };
+        Some((worth(a)?, worth(b)?))
+    });
+    let sized = || {
+        let quota = |t: &str| tiers::quota_of(t).map_or(1, |(_, q)| q.max(1));
+        (quota(a), quota(b))
+    };
+    priced
+        .filter(|(x, y)| *x > 0 && *y > 0)
+        .unwrap_or_else(sized)
+}
+
+/// `secs` scaled by `num / den`, never past i64 (a period's seconds times a price or a size).
+fn scaled(secs: i64, num: i64, den: i64) -> i64 {
+    let v = i128::from(secs.max(0)) * i128::from(num) / i128::from(den.max(1));
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+/// The bytes the drive's bucket holds as a node of its block counted and signed them
+/// (HeadBucket's `x-azlin-usage-proof`, which the app passes on as `usage_proof`), fresh;
+/// `None` without such a statement. The app's own figure decides nothing: under-reported, it
+/// would let a drive keep more data than the smaller tier it pays for.
+async fn node_count<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &drives::Drive,
+    body: &serde_json::Value,
+    now: i64,
+) -> Result<Option<u64>, Response> {
+    use azlin_proto::usage::UsageProof;
+    let Some(header) = body.get("usage_proof").and_then(|p| p.as_str()) else {
+        return Ok(None);
+    };
+    let signers = svc.signers(now).await?;
+    let nodes = drives::signed_nodes(svc, drive.block_id, signers.as_deref()).await?;
+    let key_of = |id: i64| {
+        nodes
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| n.sign_pubkey.clone())
+    };
+    Ok(UsageProof::verify(header, &drive.bucket, now, key_of)
+        .ok()
+        .map(|proof| proof.held))
+}
+
+/// [`redeem`] of a token of another tier than the drive's (`tier`). With `"change_tier": true`
+/// it moves the drive to that tier (decision 5): a bigger one at once, the remaining days
+/// credited at their worth in it, from tomorrow plus the token's month; a smaller one only from
+/// [`CHANGE_AHEAD_SECS`] before the period ends and only when the drive's bytes fit as a node
+/// counted them ([`node_count`]),
+/// the month after the paid period. Without it the month buys its worth in the drive's tier
+/// (a month left from before a change). Refused before anything is spent; the spend, the drive
+/// row and the bucket's quota follow as in a month's redemption.
+async fn redeem_other_tier<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    drive: &drives::Drive,
+    tier: &str,
+    nonce_hash: &str,
+    body: &serde_json::Value,
+    now: i64,
+) -> ApiResult {
+    const MONTH: i64 = 2_592_000;
+    let tomorrow = azlin_proto::time::day_start(now) + 86_400;
+    let until_now = drive.period_until.unwrap_or(0);
+    let (_, quota_new) = tiers::quota_of(tier).unwrap_or_default();
+    let (_, quota_old) = tiers::quota_of(&drive.tier).unwrap_or_default();
+    let change = body
+        .get("change_tier")
+        .and_then(|c| c.as_bool())
+        .unwrap_or(false);
+    let (update, credited_days) = if change && quota_new > quota_old {
+        let (old, new) = worths(svc, &drive.tier, tier, now).await;
+        let credited = scaled(until_now - tomorrow, old, new);
+        let until = tomorrow + credited + MONTH;
+        let days = u32::try_from(credited / 86_400).unwrap_or(u32::MAX);
+        let sql = "update drives set tier = ?, quota_bytes = ?, period_until = ?, status = 'active' where id = ? and tier = ? and coalesce(period_until, 0) = ?";
+        let stmt = Stmt::new(
+            sql,
+            args![tier, quota_new, until, id, drive.tier.clone(), until_now],
+        );
+        (stmt, Some(days))
+    } else if change {
+        if until_now - now > CHANGE_AHEAD_SECS {
+            let from = Rfc3339::from_unix(until_now - CHANGE_AHEAD_SECS);
+            let why = "a smaller tier is taken at the end of the paid period";
+            return Err(redeem_refused(RedeemRefusal::ChangeNotDue { from }, why));
+        }
+        let Some(stored) = node_count(svc, drive, body, now).await? else {
+            let why =
+                "a move to a smaller tier needs a node's fresh signed count of the drive's bytes";
+            return Err(redeem_refused(RedeemRefusal::StoredBytesRequired, why));
+        };
+        let quota = u64::try_from(quota_new).unwrap_or(0);
+        if stored > quota {
+            let refusal = RedeemRefusal::DoesNotFit {
+                stored: StoredBytes(stored),
+                quota: StoredBytes(quota),
+            };
+            return Err(redeem_refused(
+                refusal,
+                "free space before the smaller tier",
+            ));
+        }
+        let sql = "update drives set tier = ?, quota_bytes = ?, period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ? and tier = ?";
+        let stmt = Stmt::new(
+            sql,
+            args![tier, quota_new, tomorrow, MONTH, id, drive.tier.clone()],
+        );
+        (stmt, None)
+    } else {
+        let (token, own) = worths(svc, tier, &drive.tier, now).await;
+        let secs = scaled(MONTH, token, own).max(86_400);
+        let sql = "update drives set period_until = max(coalesce(period_until, 0), ?) + ?, status = 'active' where id = ?";
+        (Stmt::new(sql, args![tomorrow, secs, id]), None)
+    };
+    let stmts = [
+        update,
+        Stmt::new(
+            "insert into period_tokens(nonce_hash, tier, drive) select ?, ?, ? where changes() = 1",
+            args![nonce_hash, tier, id],
+        ),
+        Stmt::new(
+            "select period_until, tier, quota_bytes from drives where id = ?",
+            args![id],
+        ),
+    ];
+    let after = match svc.db.transaction(&stmts).await {
+        Ok(rows) if rows.get(1).map_or(0, |r| r.affected_rows) == 1 => {
+            rows.get(2).and_then(|r| r.first()).map(|r| {
+                (
+                    r.opt_i64("period_until"),
+                    r.opt_str("tier"),
+                    r.opt_i64("quota_bytes"),
+                )
+            })
+        }
+        // the drive changed meanwhile: its own lost answer asked again, or another change
+        result => {
+            let earlier = svc
+                .db
+                .query(
+                    "select drive from period_tokens where nonce_hash = ?",
+                    args![nonce_hash],
+                )
+                .await
+                .map_err(db_err)?;
+            match earlier.first().map(|r| r.str("drive") == id) {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(redeem_refused(
+                        RedeemRefusal::TokenUsed,
+                        "this token was already redeemed",
+                    ))
+                }
+                None => {
+                    if let Err(e) = result {
+                        return Err(db_err(e));
+                    }
+                    return Err(redeem_refused(
+                        RedeemRefusal::TryAgain,
+                        "the drive changed meanwhile; try again",
+                    ));
+                }
+            }
+            svc.db
+                .query(
+                    "select period_until, tier, quota_bytes from drives where id = ?",
+                    args![id],
+                )
+                .await
+                .map_err(db_err)?
+                .first()
+                .map(|r| {
+                    (
+                        r.opt_i64("period_until"),
+                        r.opt_str("tier"),
+                        r.opt_i64("quota_bytes"),
+                    )
+                })
+        }
+    };
+    let (until, now_tier, quota) = after.unwrap_or((None, None, None));
+    let until = until.ok_or_else(|| Response::error(500, "internal", "the drive's period"))?;
+    // paid: writable again (unless a recovery-key lockdown pending freezes it, D42), at the
+    // tier's quota; a retry runs this again, so a failure here heals with it
+    let frozen = drive.lockdown_pending_until.is_some();
+    drives::change_bucket(svc, &drive.bucket, |b| {
+        b.set_read_only(frozen.then_some(azlin_proto::control::ReadOnlyWhy::LockdownPending));
+        if let Some(q) = quota {
+            b.quota_bytes = q;
+        }
+    })
+    .await?;
+    let changed = now_tier.filter(|t| change && t == tier);
+    let answer = RedeemAnswer {
+        period_until: Rfc3339::from_unix(until),
+        tier: changed,
+        credited_days: credited_days.filter(|_| change),
+    };
+    Ok(Response::answer(200, &answer))
 }
 
 /// The client side (AzDrive, tests): blind a fresh token message for `tier`/`year`.
@@ -510,6 +843,14 @@ pub fn client_finalize(
 #[cfg(test)]
 #[path = "tests/redeem_tests.rs"]
 mod redeem_tests;
+
+#[cfg(test)]
+#[path = "tests/instalment_tests.rs"]
+mod instalment_tests;
+
+#[cfg(test)]
+#[path = "tests/tier_change_tests.rs"]
+mod tier_change_tests;
 
 #[cfg(test)]
 mod tests {

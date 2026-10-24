@@ -2572,7 +2572,7 @@ criteria = "safe-to-deploy"
 [[exemptions.zstd]]
 version = "0.13.3"
 criteria = "safe-to-deploy"
-notes = "the zstd binding azlin-compress uses (the version azul-storage pins); not read."
+notes = "the zstd binding azctl unpacks a VM's blank disks with (ctl/vm.rs; the version azul-storage pins); not read."
 
 [[exemptions.zstd-safe]]
 version = "7.3.0"

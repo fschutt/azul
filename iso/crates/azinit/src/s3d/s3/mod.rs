@@ -27,7 +27,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use azlin_proto::errors::AzlinError;
-use azlin_proto::raft::{ObjectMeta, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS};
+use azlin_proto::raft::{
+    ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes, MAX_OBJECT_SIZE, MAX_PARTS,
+};
 use azlin_proto::rpc::UploadMeta;
 use bytes::Bytes;
 use futures::StreamExt;
@@ -54,16 +56,41 @@ struct Ctx {
     started: Instant,
     /// The operation's name, for the request stats and the error log.
     op: &'static str,
+    /// Counts the request as being answered while it is.
+    _in_flight: crate::s3d::status::InFlight,
 }
 
-/// What HeadBucket tells a client about its drive's quota: the stored bytes the node counts
-/// (each object's size as it arrived, after the client's compression and encryption) and the
-/// quota they are held against, `x-azlin-used-bytes` / `x-azlin-quota-bytes`.
-pub fn usage_headers(used: u64, quota: i64) -> Vec<(&'static str, String)> {
-    vec![
+/// What HeadBucket tells a client about its drive's quota: the bytes the quota holds (each
+/// object's size as it arrived, after the client's compression and encryption, and the parts of
+/// unfinished uploads) and the quota, `x-azlin-used-bytes` / `x-azlin-quota-bytes`, with the
+/// node's signed statement of the bytes ([`usage_proof`]) when it has one.
+pub fn usage_headers(used: u64, quota: i64, proof: Option<String>) -> Vec<(&'static str, String)> {
+    let mut headers = vec![
         ("x-azlin-used-bytes", used.to_string()),
         ("x-azlin-quota-bytes", quota.max(0).to_string()),
-    ]
+    ];
+    if let Some(proof) = proof {
+        headers.push((azlin_proto::usage::USAGE_PROOF_HEADER, proof));
+    }
+    headers
+}
+
+/// Node `node_id`'s statement that `bucket` holds `held` bytes at `now`, signed with its
+/// identity: the app hands it to the token server, which takes a smaller tier only when it fits.
+pub fn usage_proof(
+    node_id: i64,
+    bucket: &str,
+    held: u64,
+    seed: &azlin_proto::keys::Seed,
+    now: i64,
+) -> String {
+    azlin_proto::usage::UsageProof {
+        node_id,
+        bucket: bucket.to_string(),
+        held,
+        at: now,
+    }
+    .header(seed)
 }
 
 /// What s3s enforces in front of [`AzlinS3`] (body and form caps, signature rules): one place, so the
@@ -108,6 +135,7 @@ impl AzlinS3 {
             caller,
             started: Instant::now(),
             op,
+            _in_flight: crate::s3d::status::InFlight::new(self.node.clone()),
         })
     }
 
@@ -168,7 +196,7 @@ impl AzlinS3 {
 
     async fn propose(&self, cx: &Ctx, req: RaftRequest) -> S3Result<RaftResponse> {
         self.node
-            .propose(req)
+            .propose(charged(cx.caller.share(), req))
             .await
             .map_err(|e| self.node_err(cx, e))
     }
@@ -185,7 +213,16 @@ impl AzlinS3 {
 
     /// Reads and discards up to `cap` bytes of a request body (an early refusal of a PUT).
     async fn drain(body: Option<StreamingBlob>, cap: usize) {
-        let mut stream = Self::body_stream(body);
+        Self::drain_rest(&mut Self::body_stream(body), cap).await
+    }
+
+    /// Reads and discards up to `cap` more bytes of a body a refused write stopped reading (the
+    /// state machine's quota refusing the upload session, say): answered with the rest unread,
+    /// the client meets a closed connection instead of the XML.
+    async fn drain_rest<S>(stream: &mut S, cap: usize)
+    where
+        S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+    {
         let mut seen = 0usize;
         while let Some(Ok(chunk)) = stream.next().await {
             seen += chunk.len();
@@ -195,19 +232,47 @@ impl AzlinS3 {
         }
     }
 
-    fn quota_precheck(&self, cx: &Ctx, bucket: &str, incoming: u64) -> S3Result<()> {
-        let st = self.node.control.get();
-        let Some(b) = st.bucket(bucket) else {
-            return Ok(());
-        };
-        if b.quota_bytes <= 0 {
+    /// The early answer, before the body is read: `incoming` more bytes against what the bucket
+    /// holds for its owner (the owner's stored bytes and parts of unfinished uploads), net of the
+    /// object it replaces (`replaces`: its key), so a full drive still rewrites an object of the
+    /// same size. A share's write is held against the share's cap and the share's bytes instead
+    /// (S14); the owner's quota never counts it. The state machine checks again when the write
+    /// applies, with the leader's quota and in log order.
+    fn quota_precheck(
+        &self,
+        cx: &Ctx,
+        bucket: &str,
+        replaces: Option<&str>,
+        incoming: u64,
+    ) -> S3Result<()> {
+        let share = cx.caller.share();
+        let freed = replaces.map_or(0, |key| self.node.charged_size(bucket, key, share));
+        if let Some(share) = share {
+            let st = self.node.control.get();
+            let cap = st
+                .share_grant(share)
+                .filter(|g| g.writable())
+                .map_or(0, |g| g.cap_bytes.max(0) as u64);
+            let held = self.node.share_held(bucket, share);
+            if QuotaCheck::Enforce(StoredBytes(cap)).refuses(held, incoming, freed) {
+                return Err(self.azlin(cx, AzlinError::QuotaExceeded, "the share is full"));
+            }
             return Ok(());
         }
-        let (used, _) = self.node.usage(bucket);
-        if over_quota(used, incoming, b.quota_bytes) {
+        if self
+            .quota_of(bucket)
+            .refuses(self.node.held(bucket), incoming, freed)
+        {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
         }
         Ok(())
+    }
+
+    /// The quota check a write to `bucket` is proposed with, from this node's control state; the
+    /// leader stamps its own before the entry is logged.
+    fn quota_of(&self, bucket: &str) -> QuotaCheck {
+        let st = self.node.control.get();
+        QuotaCheck::of_quota(st.bucket(bucket).map(|b| b.quota_bytes))
     }
 
     fn written(&self, cx: &Ctx, r: RaftResponse) -> S3Result<(u64, String, i64, u64)> {
@@ -514,9 +579,26 @@ pub fn digest_mismatch(
     None
 }
 
-/// Whether `incoming` more bytes take a drive that stores `used` past its `quota` (0 or less: none).
-pub fn over_quota(used: u64, incoming: u64, quota: i64) -> bool {
-    quota > 0 && used.saturating_add(incoming) > quota.unsigned_abs()
+/// A write through a share's credential, charged to the share (S14): its Put, Commit,
+/// CompleteMultipartUpload, upload session or multipart part goes in a `Charged` entry, whose
+/// cap the leader fills from the grant. Everything else is proposed as it is.
+pub fn charged(share: Option<&str>, req: RaftRequest) -> RaftRequest {
+    match (share, &req) {
+        (
+            Some(s),
+            RaftRequest::Put { .. }
+            | RaftRequest::Commit { .. }
+            | RaftRequest::MultipartComplete { .. }
+            | RaftRequest::SessionOpen { .. }
+            | RaftRequest::PartPut { .. }
+            | RaftRequest::PartCommit { .. },
+        ) => RaftRequest::Charged {
+            share: s.to_string(),
+            cap_bytes: 0,
+            inner: Box::new(req),
+        },
+        _ => req,
+    }
 }
 
 /// What a request body's read error is to the data path: s3s's size limit is `TooLarge`
@@ -726,7 +808,7 @@ impl S3 for AzlinS3 {
                 Self::drain(input.body, 16 << 20).await;
                 return Err(meta_error(&cx.rid));
             }
-            if let Err(e) = self.quota_precheck(&cx, &input.bucket, declared) {
+            if let Err(e) = self.quota_precheck(&cx, &input.bucket, Some(&input.key), declared) {
                 // answer after the client has sent (a bounded part of) its body: closing the socket
                 // early makes most clients report a connection error instead of the XML
                 Self::drain(input.body, 16 << 20).await;
@@ -739,11 +821,26 @@ impl S3 for AzlinS3 {
                     return Err(e);
                 }
             };
-            let body = Self::body_stream(input.body);
-            let written =
-                placed::write_body(&self.node, &input.bucket, declared, body, MAX_OBJECT_SIZE)
-                    .await
-                    .map_err(|e| self.node_err(&cx, e))?;
+            let mut body = Self::body_stream(input.body);
+            let quota = self.quota_of(&input.bucket);
+            let written = match placed::write_body(
+                &self.node,
+                &input.bucket,
+                Some(&input.key),
+                declared,
+                quota,
+                &mut body,
+                MAX_OBJECT_SIZE,
+                cx.caller.share(),
+            )
+            .await
+            {
+                Ok(w) => w,
+                Err(e) => {
+                    Self::drain_rest(&mut body, 16 << 20).await;
+                    return Err(self.node_err(&cx, e));
+                }
+            };
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
                 .await?;
             let meta = ObjectMeta {
@@ -1081,7 +1178,7 @@ impl S3 for AzlinS3 {
                 }
             }
             if src_key != input.key {
-                self.quota_precheck(&cx, &input.bucket, src.size)?;
+                self.quota_precheck(&cx, &input.bucket, Some(&input.key), src.size)?;
             }
             let replace = input
                 .metadata_directive
@@ -1124,6 +1221,7 @@ impl S3 for AzlinS3 {
                 },
                 deleted_at: None,
             };
+            let quota = self.quota_of(&input.bucket);
             let r = self
                 .propose(
                     &cx,
@@ -1133,7 +1231,7 @@ impl S3 for AzlinS3 {
                         meta,
                         if_match: if_match_value(input.if_match.as_ref()),
                         if_none_match_any: none_match_any(input.if_none_match.as_ref()),
-                        quota_bytes: 0,
+                        quota,
                     },
                 )
                 .await?;
@@ -1293,12 +1391,28 @@ impl S3 for AzlinS3 {
             bucket_region: Some("us-east-1".into()),
             ..Default::default()
         });
-        // What the quota counts: the stored bytes that arrived, and the quota.
+        // What the quota counts and the quota: for the owner the bytes the drive holds (the
+        // stored bytes and the unfinished uploads' parts) with the node's signed word on them;
+        // for a share's credential what its share holds and its cap (S14), with no word on the
+        // drive.
         let bucket = req.input.bucket.to_string();
-        let (used, _) = self.node.usage(&bucket);
         let st = self.node.control.get();
-        let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
-        for (name, value) in usage_headers(used, quota) {
+        let (used, quota, proof) = match cx.caller.share() {
+            Some(share) => (
+                self.node.share_held(&bucket, share),
+                st.share_grant(share).map_or(0, |g| g.cap_bytes),
+                None,
+            ),
+            None => {
+                let held = self.node.held(&bucket);
+                let node_id = i64::try_from(self.node.cfg.node_id).unwrap_or(i64::MAX);
+                let now = crate::util::now();
+                let proof = usage_proof(node_id, &bucket, held, &self.node.cfg.seed, now);
+                let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
+                (held, quota, Some(proof))
+            }
+        };
+        for (name, value) in usage_headers(used, quota, proof) {
             if let Ok(v) = http::HeaderValue::from_str(&value) {
                 resp.headers.insert(name, v);
             }
@@ -1363,7 +1477,7 @@ impl S3 for AzlinS3 {
                 .upload_of(&cx, &input.bucket, &input.upload_id, &input.key)
                 .await
             {
-                Ok(_) => self.quota_precheck(&cx, &input.bucket, declared),
+                Ok(_) => self.quota_precheck(&cx, &input.bucket, None, declared),
                 Err(e) => Err(e),
             };
             let early = match early {
@@ -1379,11 +1493,26 @@ impl S3 for AzlinS3 {
                     return Err(e);
                 }
             };
-            let body = Self::body_stream(input.body);
-            let written =
-                placed::write_body(&self.node, &input.bucket, declared, body, MAX_OBJECT_SIZE)
-                    .await
-                    .map_err(|e| self.node_err(&cx, e))?;
+            let mut body = Self::body_stream(input.body);
+            let quota = self.quota_of(&input.bucket);
+            let written = match placed::write_body(
+                &self.node,
+                &input.bucket,
+                None,
+                declared,
+                quota,
+                &mut body,
+                MAX_OBJECT_SIZE,
+                cx.caller.share(),
+            )
+            .await
+            {
+                Ok(w) => w,
+                Err(e) => {
+                    Self::drain_rest(&mut body, 16 << 20).await;
+                    return Err(self.node_err(&cx, e));
+                }
+            };
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
                 .await?;
             let part = azlin_proto::raft::PartMeta {
@@ -1460,6 +1589,7 @@ impl S3 for AzlinS3 {
                     "object too large (max 5 TB)",
                 ));
             }
+            let quota = self.quota_of(&input.bucket);
             let r = self
                 .propose(
                     &cx,
@@ -1471,7 +1601,7 @@ impl S3 for AzlinS3 {
                         at: now(),
                         if_match: if_match_value(input.if_match.as_ref()),
                         if_none_match_any: none_match_any(input.if_none_match.as_ref()),
-                        quota_bytes: 0,
+                        quota,
                     },
                 )
                 .await?;
@@ -1676,11 +1806,52 @@ fn stale_map(newer: &str) -> s3s::HttpResponse {
     resp
 }
 
+/// The 426 for an app below the services' minimum (its `x-azlin-client` hello): `client_too_old`
+/// in `x-azlin-error`, the contract to speak in `x-azlin-min-contract`, the version to reach in
+/// `x-azlin-min-version` when its app has one. `None` lets the request go on, also one without
+/// a hello (no app: rclone, a browser on a presigned link).
+fn client_too_old(hello: Option<&http::HeaderValue>) -> Option<s3s::HttpResponse> {
+    // a hello that is not text reads as one that does not read
+    let text = hello.map(|v| v.to_str().unwrap_or("\u{fffd}"));
+    let old = azlin_proto::errors::client_too_old(text)?;
+    let (status, code) = AzlinError::ClientTooOld.s3();
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code><Message>this app is too old for this service: update it (contract {} at least)</Message></Error>",
+        old.min_contract
+    );
+    let mut resp = http::Response::new(s3s::Body::from(body));
+    *resp.status_mut() =
+        http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::UPGRADE_REQUIRED);
+    let headers = resp.headers_mut();
+    headers.insert(
+        "x-azlin-error",
+        http::HeaderValue::from_static(AzlinError::ClientTooOld.as_str()),
+    );
+    headers.insert(
+        "x-azlin-min-contract",
+        http::HeaderValue::from(old.min_contract),
+    );
+    if let Some(version) = old.min_version {
+        if let Ok(v) = http::HeaderValue::from_str(&version.to_string()) {
+            headers.insert("x-azlin-min-version", v);
+        }
+    }
+    headers.insert(
+        http::header::CONTENT_TYPE,
+        http::HeaderValue::from_static("application/xml"),
+    );
+    Some(resp)
+}
+
 impl Front {
     pub async fn call(
         &self,
         req: http::Request<s3s::Body>,
     ) -> Result<s3s::HttpResponse, s3s::HttpError> {
+        if let Some(refused) = client_too_old(req.headers().get(azlin_proto::errors::CLIENT_HEADER))
+        {
+            return Ok(refused);
+        }
         // the client's map against this node's: an older one gets the newer epoch, a newer one
         // is fetched (the design's lazy propagation of maps)
         if let Some(maps) = &self.1 {

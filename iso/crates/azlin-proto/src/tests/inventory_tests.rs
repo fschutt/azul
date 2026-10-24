@@ -104,7 +104,11 @@ fn an_unbound_storage_controller_is_a_red_check_row() {
     assert_eq!(level(&rows, "pci"), Some(Level::Red));
     assert!(hwcheck::blocks_confirm(&rows).is_some());
     inv.devices.clear();
-    assert_eq!(level(&hwcheck::check(&inv, &Context::default()), "pci"), None, "nothing reported, nothing judged");
+    assert_eq!(
+        level(&hwcheck::check(&inv, &Context::default()), "pci"),
+        None,
+        "nothing reported, nothing judged"
+    );
 }
 
 #[test]
@@ -113,13 +117,29 @@ fn a_server_whose_devices_differ_from_its_profile_is_not_confirmed() {
     let inv = t640(&seed);
     let level = |rows: &[hwcheck::Row], id: &str| rows.iter().find(|r| r.id == id).map(|r| r.level);
     let same = "1000:0097 1028:1f45 0107 mpt3sas\n14e4:165f 1028:0716 0200 tg3\n";
-    let rows = hwcheck::check(&inv, &Context { profile_devices: Some(same), ..Context::default() });
+    let rows = hwcheck::check(
+        &inv,
+        &Context {
+            profile_devices: Some(same),
+            ..Context::default()
+        },
+    );
     assert_eq!(level(&rows, "profile"), Some(Level::Green));
     let other = "1000:005d 1028:1f49 0104 megaraid_sas\n14e4:165f 1028:0716 0200 tg3\n";
-    let rows = hwcheck::check(&inv, &Context { profile_devices: Some(other), ..Context::default() });
+    let rows = hwcheck::check(
+        &inv,
+        &Context {
+            profile_devices: Some(other),
+            ..Context::default()
+        },
+    );
     let r = rows.iter().find(|r| r.id == "profile").unwrap();
     assert_eq!(r.level, Level::Red);
-    assert!(r.title.contains("megaraid_sas") && r.title.contains("mpt3sas"), "{}", r.title);
+    assert!(
+        r.title.contains("megaraid_sas") && r.title.contains("mpt3sas"),
+        "{}",
+        r.title
+    );
     assert!(hwcheck::blocks_confirm(&rows).is_some());
 }
 

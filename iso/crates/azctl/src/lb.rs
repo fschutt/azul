@@ -1,4 +1,4 @@
-//! `azctl lb`: the local load balancer (§10), a small TCP proxy that polls `/health` every 2 s and
+//! `azctl dev-lb`: the local load balancer (§10), a small TCP proxy that polls `/health` every 2 s and
 //! round-robins over healthy nodes, mimicking the Cloudflare load balancer. An admin endpoint has the
 //! test switches of §16.4 (send traffic to a draining node, take a backend out) and takes a new pool
 //! (`PUT /backends`), as Cloudflare's pool changes when a node is replaced.

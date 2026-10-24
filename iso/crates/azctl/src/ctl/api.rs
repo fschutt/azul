@@ -15,13 +15,15 @@ pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 /// The key store a run reads its secrets from, with the gate that unlocks the signing keys only
 /// for an operation that signs ([`Io::with_keyring`]).
 pub use super::keychain::{KeyStore, Keyring, UNLOCK_FOR};
-pub use super::ops::{thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds};
+pub use super::ops::{
+    thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds,
+};
 pub use super::out::Action;
+pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
+pub use super::secrets::{RecoveryKey, SecretsInit};
 /// The shape of every chunk the cluster map places: its pieces in all, the data pieces any of
 /// which read it back, and the spare pieces it may lose.
 pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
-pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
-pub use super::secrets::{RecoveryKey, SecretsInit};
 
 use crate::ctx::{self, Halt, Io};
 
@@ -57,7 +59,11 @@ impl Failure {
 /// `f` as one run with `io`: what [`crate::run`] does before a ctl command (the HTTP client, the
 /// dev port base, the configuration), then `f` with the configuration and the environment it
 /// works on (`env`, else the configured default).
-fn call<T, F>(io: Io, env: Option<&str>, f: impl FnOnce(super::config::CtlConfig, String) -> F) -> Result<T, Failure>
+fn call<T, F>(
+    io: Io,
+    env: Option<&str>,
+    f: impl FnOnce(super::config::CtlConfig, String) -> F,
+) -> Result<T, Failure>
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
 {
@@ -164,7 +170,11 @@ pub fn host_memory_mb() -> Option<u64> {
 /// Every preset as the local settings `cfg` shape it, with whether it fits a machine of
 /// `total_mb` as VMs (`vms`) or processes: what the GUI offers, a preset that does not fit
 /// greyed out with its reason. Nothing starts.
-pub fn preset_fits(cfg: &crate::localcfg::LocalConfig, vms: bool, total_mb: Option<u64>) -> Vec<PresetFit> {
+pub fn preset_fits(
+    cfg: &crate::localcfg::LocalConfig,
+    vms: bool,
+    total_mb: Option<u64>,
+) -> Vec<PresetFit> {
     super::devsim::preset_fits_in(cfg, vms, total_mb)
 }
 
@@ -205,7 +215,9 @@ pub fn dev_disk_add(io: Io, node: &str, size: Option<&str>) -> Result<DiskAdded,
 /// `dev rebalance`: one look at how the data of the running environment moves (the GUI polls
 /// it and keeps a [`Tracker`] for the rate and the time to go).
 pub fn rebalance(io: Io) -> Result<RebalanceDoc, Failure> {
-    call(io, None, |_, _| async move { super::rebalance::rebalance().await })
+    call(io, None, |_, _| async move {
+        super::rebalance::rebalance().await
+    })
 }
 
 /// `dev rebalance --watch` as a stream: `on` gets the tracker's view of a look every `every`
@@ -223,7 +235,9 @@ pub fn rebalance_watch(
 /// `dev node add [--dc <dc>]`: one more server joins the v1 store's cluster map.
 pub fn dev_node_add(io: Io, dc: Option<&str>) -> Result<NodeAdded, Failure> {
     let dc = dc.map(str::to_string);
-    call(io, None, |_, _| async move { super::devsim::node_add(dc.as_deref()).await })
+    call(io, None, |_, _| async move {
+        super::devsim::node_add(dc.as_deref()).await
+    })
 }
 
 /// `dev disk evacuate --node <node> --disk <label>`: its plan (`dry_run`), or the run the

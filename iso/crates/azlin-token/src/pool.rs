@@ -235,6 +235,7 @@ pub async fn provision<H: HttpPost>(
             retention_days: 14,
             lockdown_until: None,
             ban_until: None,
+            read_only_reason: azlin_proto::control::ReadOnlyWhy::Unpaid,
         };
         stmts.push(rowsig::bucket_insert(&master, &row));
         stmts.push(Stmt::new("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values(?,?,?,?,?,'pool',?,?)", args![id.clone(), bucket, block_id, tier.clone(), quota, until, at]));
@@ -249,6 +250,7 @@ pub async fn provision<H: HttpPost>(
             created_at: at,
             last_used_at: Some(at),
             revoked_at: None,
+            current_used: false,
         };
         stmts.push(rowsig::family_insert(&master, &owner));
         // each pick-up its own family later (CASHBAN17): only the ticket's hash, MAC'd
