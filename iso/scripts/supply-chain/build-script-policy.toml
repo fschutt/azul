@@ -168,6 +168,13 @@ review = "digest-only"
 reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
 reviewed = ["0.1.58:d6f07898ed6d6ff4c97533fb4932299c9eb7550cad1010281221421f8fcfebeb"]
 
+[crate."crc32fast"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs runs $RUSTC --version and sets two cfgs (stable ARM CRC32 and x86 VPCLMULQDQ intrinsics) by the minor version; nothing else (read 1.5.3)"
+reviewed = ["1.5.3:fcf2c2fc19f120808849109b865131a2527f4411607053e72d26b4a117ec697a"]
+
 [crate."curve25519-dalek"]  # build-script
 allow = true
 risk = "low"
@@ -188,6 +195,13 @@ risk = "low"
 review = "audited"
 reason = "proc macro building data-encoding specifications and decoding constant literals at compile time; pure source, no file, env or network access"
 reviewed = ["0.1.19:a9645f2fa679b8483b8f47a560c710a309dfcfd03861432b7250f2c0f9c97b35"]
+
+[crate."default-boxed-derive"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "derive(DefaultBoxed) for azlin-preflate (vendored preflate-rs): syn 1 / quote over the struct, no I/O, no environment, no processes (read 0.2.0)"
+reviewed = ["0.2.0:09ccde9cb1c7b986f5276504da03b49575fc744bd4bb99737412f2f81f09e6b2"]
 
 [crate."defmt"]  # build-script
 allow = true
@@ -328,6 +342,13 @@ risk = "low"
 review = "audited"
 reason = "0.3/0.4 build.rs read CARGO_CFG_SANITIZE (msan cfg); 0.3 also runs $RUSTC -vV (through RUSTC_WRAPPER) on Windows targets to pick the legacy RNG backend; 0.2 has no build script and is only linked into others' build code"
 reviewed = ["0.2.17:c512e046c289f7974ab75d17226b9d0e9a73aabe5bab0795ce802c8c8c9489ed", "0.3.4:e36395cd6efe5a932a346dd888f8cb9b0b384974729c5936cc5b946583f9b88f", "0.4.3:7f34d75edfac24afb8207c85830c3cd7df93ce6270a6f3a591ca522670cc0922"]
+
+[crate."git-version-macro"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "git_version! for lepton_jpeg: runs `git -C $CARGO_MANIFEST_DIR describe --abbrev=40 --always --dirty=M` with fallback '0' (no shell). lepton_jpeg parses the result as a u32, which a 40-digit hash never is, so nothing of it reaches the Lepton header. git_submodule_versions! (git submodule foreach through a shell) is not used by anything in the tree (read 0.3.9)"
+reviewed = ["0.3.9:0195e991d2ee1851c1290b16cdf98d03b0ff8e8081073282fa38aa0f7468b6d0"]
 
 [crate."heapless"]  # build-script
 allow = true
@@ -861,12 +882,12 @@ review = "audited"
 reason = "proc macros deriving enum<->string traits; reads STRUM_DEBUG only to print its own expansion"
 reviewed = ["0.28.0:20bec2cf4d64f029a269b515065e4e3b268abc3789b76e15de4c7d5e6feb816c"]
 
-[crate."syn"]  # build-dependency
+[crate."syn"]  # build-script
 allow = true
 risk = "low"
-review = "digest-only"
-reason = "build-dependency: ordinary library linked into other crates' build scripts; no build-time entry point of its own"
-reviewed = ["2.0.119:9b3c41ebfc9c758a8bc04e96fc927980d0aaa5940722189a62201ab7ea9ebb9e", "3.0.6:a2cbab4f2a0ee232aa71a24316509c388e196d6a9efc8c3c8237d8e1c9d71505"]
+review = "audited"
+reason = "1.0.109 (through default-boxed-derive) has a build.rs that runs $RUSTC --version and sets syn_* cfgs by the minor version and nightly; 2.x and 3.x have none and run only as the library of proc macros (read 1.0.109)"
+reviewed = ["2.0.119:9b3c41ebfc9c758a8bc04e96fc927980d0aaa5940722189a62201ab7ea9ebb9e", "3.0.6:a2cbab4f2a0ee232aa71a24316509c388e196d6a9efc8c3c8237d8e1c9d71505", "1.0.109:b46c8b60b3087ce87dcf923fd0f282690b868740eb20e5a11663581bdc1ea550"]
 
 [crate."system-configuration-sys"]  # build-script
 allow = true
@@ -1154,3 +1175,17 @@ risk = "low"
 review = "audited"
 reason = "build.rs runs $RUSTC --version and reads OPT_LEVEL to emit the select_unpredictable and size-profile (opt_level=s) cfgs; nothing else"
 reviewed = ["1.0.23:3609ee996f9b3c6e7f39fdb2a8d534b77bf806bf6379353b847cc8452a7ee505"]
+
+[crate."zstd-safe"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "build.rs reads CARGO_CFG_TARGET_ARCH / _OS and enables the std cfg on wasm32 and hermit; nothing else (read 7.3.0)"
+reviewed = ["7.3.0:6abc9c177d23c3895fe14e4d9bdbd9c43c84faa52eac5185353e2795d3d79331"]
+
+[crate."zstd-sys"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "links = 'zstd': build.rs compiles the bundled libzstd 1.5.7 C sources with cc (pkg-config only when ZSTD_SYS_USE_PKG_CONFIG is set, which this tree never does), no network, no shell; the C library azul-storage already links (read 2.1.2+zstd.1.5.7)"
+reviewed = ["2.1.2+zstd.1.5.7:dcc14b3b93362d856cc77a70c6d4118361469069b2b72db6c1d3e06320188cc0"]
