@@ -183,31 +183,59 @@ fn each_worker_lives_in_its_folder_of_the_checkout_and_answers_on_its_own_path()
     assert_eq!(Worker::Meet.process(), "worker-meet");
 }
 
-/// The runner: a wrangler on the PATH or in Homebrew's folders, else Node.js's npx there, which
-/// fetches the pinned wrangler (no setting names them: Node.js is a program like git).
+/// The runner: a wrangler of the pinned version on the PATH or in Homebrew's folders, else
+/// Node.js's npx there, which fetches the pinned wrangler; a wrangler of another version only
+/// when no npx is there (no setting names them: Node.js is a program like git). An older
+/// wrangler's workerd does not run the Rust Workers' wasm (wrangler 4.15's refused the
+/// watcher's exception handling and the Worker ended), so it yields to the pin.
 #[test]
-fn the_runner_is_wrangler_else_npx_on_the_path_or_in_homebrew() {
+fn the_runner_is_the_pinned_wrangler_else_npx_else_any_wrangler() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
     let dirs = vec![first.path().to_path_buf(), second.path().to_path_buf()];
     let is_file = |p: &std::path::Path| p.is_file();
-    assert_eq!(Runner::find_in(&dirs, &is_file), None, "neither");
+    let pinned = |_: &std::path::Path| Some(WRANGLER_VERSION.to_string());
+    let old = |_: &std::path::Path| Some("4.15.0".to_string());
+    let newer = |_: &std::path::Path| Some("4.200.1".to_string());
+    let silent = |_: &std::path::Path| None;
+    assert_eq!(Runner::find_in(&dirs, &is_file, &pinned), None, "neither");
     std::fs::write(second.path().join("npx"), b"").unwrap();
-    assert_eq!(
-        Runner::find_in(&dirs, &is_file),
-        Some(Runner::Npx(second.path().join("npx")))
-    );
+    let npx = Some(Runner::Npx(second.path().join("npx")));
+    assert_eq!(Runner::find_in(&dirs, &is_file, &pinned), npx);
     std::fs::write(second.path().join("wrangler"), b"").unwrap();
+    let wrangler = Some(Runner::Wrangler(second.path().join("wrangler")));
     assert_eq!(
-        Runner::find_in(&dirs, &is_file),
-        Some(Runner::Wrangler(second.path().join("wrangler"))),
-        "wrangler before npx"
+        Runner::find_in(&dirs, &is_file, &pinned),
+        wrangler,
+        "the pinned wrangler before npx"
+    );
+    assert_eq!(
+        Runner::find_in(&dirs, &is_file, &old),
+        npx,
+        "an older wrangler yields to npx, which fetches the pinned one"
+    );
+    assert_eq!(
+        Runner::find_in(&dirs, &is_file, &newer),
+        npx,
+        "a newer one is not what was tested"
+    );
+    assert_eq!(
+        Runner::find_in(&dirs, &is_file, &silent),
+        npx,
+        "a wrangler that does not say its version"
     );
     std::fs::write(first.path().join("npx"), b"").unwrap();
     assert_eq!(
-        Runner::find_in(&dirs, &is_file),
-        Some(Runner::Wrangler(second.path().join("wrangler"))),
-        "a wrangler anywhere wins over an npx"
+        Runner::find_in(&dirs, &is_file, &pinned),
+        wrangler,
+        "the pinned wrangler anywhere wins over an npx"
+    );
+    let only = tempfile::tempdir().unwrap();
+    std::fs::write(only.path().join("wrangler"), b"").unwrap();
+    assert_eq!(
+        Runner::find_in(&[only.path().to_path_buf()], &is_file, &old),
+        Some(Runner::Wrangler(only.path().join("wrangler"))),
+        "without npx the wrangler there is all there is"
     );
     let r = Runner::Npx(second.path().join("npx"));
     assert_eq!(
@@ -215,4 +243,16 @@ fn the_runner_is_wrangler_else_npx_on_the_path_or_in_homebrew() {
         Some(second.path()),
         "node beside it goes on the Worker's PATH"
     );
+}
+
+/// wrangler says its version alone on a line (4.15, 4.148), or after its name.
+#[test]
+fn a_wranglers_version_is_the_last_version_in_its_answer() {
+    assert_eq!(version_in("4.15.0\n").as_deref(), Some("4.15.0"));
+    assert_eq!(
+        version_in(" \u{26c5}\u{fe0f} wrangler 4.148.0\n------------------\n").as_deref(),
+        Some("4.148.0")
+    );
+    assert_eq!(version_in("zsh: command not found: wrangler\n"), None);
+    assert_eq!(version_in(""), None);
 }
