@@ -403,6 +403,18 @@ pub fn local_report(io: Io) -> crate::localcfg::LocalReport {
     super::localrun::report()
 }
 
+/// Why the servers cannot run as VMs on this computer under `cfg`, in plain words with how to get
+/// QEMU; none: they can. Only looks for the program (no `--version`), so a GUI asks it while it
+/// draws the Start.
+pub fn vms_unavailable(cfg: &crate::localcfg::LocalConfig) -> Option<String> {
+    // a profile that is no VM profile is the settings page's problem, said there
+    let target = super::vm::Target::chosen(None, cfg.vms.profile.as_deref()).ok()?;
+    let places = crate::localcfg::Places::of_this_machine(|n| std::env::var(n).ok(), None, None);
+    crate::localcfg::resolve(target.qemu_tool(), cfg, &places, &crate::localcfg::OnDisk)
+        .err()
+        .map(|_| super::localrun::QEMU_MISSING.to_string())
+}
+
 /// This machine's memory, MB (none where it cannot be read).
 pub fn host_memory_mb() -> Option<u64> {
     super::devsim::host_memory_mb()
@@ -488,6 +500,77 @@ pub fn dev_disk_evacuate(io: Io, node: &str, disk: &str, dry_run: bool) -> Resul
     call(io, None, |cfg, _| async move {
         let ops = super::ops::Ops::new(cfg, super::dev::DEV_ENV.to_string())?;
         super::devsim::disk_evacuate(&ops, &node, &disk, true, dry_run).await
+    })
+}
+
+// ---- the whole local stack ------------------------------------------------------------------------
+
+/// A computer AzDrive runs as on the local stack.
+pub use super::stack::TestProfile;
+/// The local stack's plan, parts and states, as the GUI's Local stack card shows them.
+pub use crate::localstack::{
+    CheckOutcome, CheckStep, Component, CustomStart, LocalStack, PartState, PartStatus,
+    StackProblem, StackRequest, StackState, StackStatus,
+};
+
+/// The plan of `req` under the run's local settings on this machine: each part on or off (with
+/// why), in order, on its port. Nothing starts.
+pub fn stack_plan(io: Io, req: &StackRequest) -> Result<LocalStack, Failure> {
+    let req = req.clone();
+    call(io, None, |_, _| async move { super::stack::plan(&req) })
+}
+
+/// `dev stack up`: every part of `req`'s plan in order, the operator's first steps, the check
+/// when asked. Its progress goes to the run's stderr line by line; the answer is the stack's
+/// status (with the check's outcome).
+pub fn stack_up(io: Io, req: &StackRequest) -> Result<StackStatus, Failure> {
+    let req = req.clone();
+    call(io, None, |cfg, _| async move {
+        super::stack::up(&cfg, &req).await
+    })
+}
+
+/// `dev stack down`: every part stops; the data stays until the next start.
+pub fn stack_down(io: Io) -> Result<Action, Failure> {
+    call(io, None, |_, _| async move {
+        super::devenv::down(false, false, true).await
+    })
+}
+
+/// `dev stack wipe`: its plan (`dry_run`), or the run the person confirmed (the GUI asks for the
+/// typed word before it calls this without `dry_run`): every part stops and the state goes.
+pub fn stack_wipe(io: Io, dry_run: bool) -> Result<Action, Failure> {
+    call(io, None, move |_, _| async move {
+        super::devenv::down(true, dry_run, true).await
+    })
+}
+
+/// `dev stack status`: each part's state from its processes; `ask`: each part that runs is asked
+/// whether it answers.
+pub fn stack_status(io: Io, ask: bool) -> Result<StackStatus, Failure> {
+    call(io, None, move |_, _| async move {
+        Ok(super::stack::status(ask).await)
+    })
+}
+
+/// `dev stack restart <part>`: the part again, with what it started with; the status after.
+pub fn stack_restart(io: Io, part: Component) -> Result<StackStatus, Failure> {
+    call(io, None, move |_, _| async move {
+        super::stack::restart(part).await?;
+        Ok(super::stack::status(false).await)
+    })
+}
+
+/// `dev stack check`: "Check it works", step by step.
+pub fn stack_check(io: Io) -> Result<CheckOutcome, Failure> {
+    call(io, None, |_, _| async move { super::stack::check().await })
+}
+
+/// `dev stack open-azdrive --profile a|b`: AzDrive as a test profile on the running stack, its
+/// secrets in the profile's keyring file.
+pub fn open_azdrive(io: Io, profile: TestProfile) -> Result<Action, Failure> {
+    call(io, None, move |_, _| async move {
+        super::stack::open_azdrive(profile, false)
     })
 }
 

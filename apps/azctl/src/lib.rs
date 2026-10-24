@@ -108,6 +108,9 @@ pub mod recovery;
 pub mod runner;
 pub mod servers;
 pub mod setup;
+// the Local page's Local stack card: its model, and its view and buttons
+pub mod stackcard;
+pub mod stackview;
 pub mod ui;
 pub mod view;
 
@@ -474,6 +477,9 @@ pub struct AzCtl {
     pub golive: golive::State,
     /// The Setup page's fields and open editor ([`setup`]).
     pub setup: setup::SetupState,
+    /// The Local page's Local stack card: its checkboxes, Wipe's typed confirmation, the log that
+    /// shows ([`stackcard`]).
+    pub stack: stackcard::StackCard,
 }
 
 impl AzCtl {
@@ -640,6 +646,8 @@ impl RunbookRun {
 /// A button's or a row's act.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
+    /// A button of the Local page's Local stack card.
+    Stack(stackcard::StackAct),
     Page(Page),
     /// A sub-page of a page (the sidebar's row under it).
     Section(Page, usize),
@@ -1812,6 +1820,7 @@ extern "C" fn on_poll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Tim
         poll_light(&handle, s, &mut info.callback_info);
         follow_node_log(&handle, s, &mut info.callback_info);
         poll_moves(&handle, s, &mut info.callback_info);
+        stackview::poll(&handle, s, &mut info.callback_info);
     }
     TimerCallbackReturn::continue_unchanged()
 }
@@ -2635,6 +2644,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 }
             }
         }
+        Act::Stack(a) => stackview::act(app, s, info, a),
         Act::LocalPreset(index) => {
             s.forms.local_preset = index.min(local::StartChoice::ALL.len() - 1);
         }
@@ -3302,6 +3312,7 @@ pub fn start() {
         lt_problems: Vec::new(),
         golive: golive::State::default(),
         setup: setup::SetupState::default(),
+        stack: stackcard::StackCard::default(),
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);

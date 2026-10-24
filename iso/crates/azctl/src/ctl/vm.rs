@@ -204,16 +204,67 @@ pub fn prepare_disk(index: u32, dest: &Path) -> anyhow::Result<()> {
         "missing {}: `azctl build --images` (Linux) or download the CI artifact",
         src.display()
     );
-    let st = crate::ctx::command("zstd")
-        .arg("-d")
-        .arg("--sparse")
-        .arg("-q")
-        .arg("-o")
-        .arg(dest)
-        .arg(&src)
-        .status()?;
-    anyhow::ensure!(st.success(), "zstd -d {} failed", src.display());
+    unpack_zst(&src, dest).map_err(|e| anyhow::anyhow!("unpacking {}: {e}", src.display()))?;
     Ok(())
+}
+
+/// Decompresses the zstd file `src` into `dest`, sparse: a block of zeros becomes a hole (a blank
+/// disk is gigabytes of them), as `zstd -d --sparse` writes it. The disk appears under its name
+/// only once it is whole; a broken image leaves nothing. Its length.
+///
+/// # Errors
+/// `src` does not open or is no zstd stream; `dest` cannot be written.
+pub fn unpack_zst(src: &Path, dest: &Path) -> anyhow::Result<u64> {
+    let part = dest.with_extension("part");
+    let r = unpack_into(src, &part);
+    match r {
+        Ok(len) => {
+            std::fs::rename(&part, dest)?;
+            Ok(len)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Err(e)
+        }
+    }
+}
+
+fn unpack_into(src: &Path, to: &Path) -> anyhow::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    const BLOCK: usize = 64 * 1024;
+    let input = std::fs::File::open(src)?;
+    let mut dec = zstd::stream::read::Decoder::new(input)?;
+    let mut out = std::fs::File::create(to)?;
+    let mut buf = vec![0u8; BLOCK];
+    let mut len: u64 = 0;
+    loop {
+        // a whole block, or what is left at the end (a read may bring less)
+        let mut n = 0;
+        while n < BLOCK {
+            let k = dec.read(&mut buf[n..])?;
+            if k == 0 {
+                break;
+            }
+            n += k;
+        }
+        if n == 0 {
+            break;
+        }
+        let block = &buf[..n];
+        if block.iter().all(|b| *b == 0) {
+            out.seek(SeekFrom::Current(i64::try_from(n)?))?;
+        } else {
+            out.write_all(block)?;
+        }
+        len += u64::try_from(n)?;
+        if n < BLOCK {
+            break;
+        }
+    }
+    // the file ends where the data ends, a hole at its end too
+    out.set_len(len)?;
+    out.sync_all()?;
+    Ok(len)
 }
 
 pub struct VmSpec {
@@ -488,6 +539,10 @@ pub fn qemu_ready(t: &Target) -> anyhow::Result<()> {
     anyhow::ensure!(runs, "{} does not run", q.display());
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "vm_zst_tests.rs"]
+mod zst_tests;
 
 #[cfg(test)]
 mod tests {

@@ -4804,6 +4804,8 @@ fn local_page(s: &AzCtl, app: &RefAny) -> Dom {
     let light = s.light();
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL));
     col.add_child(local_state(s, app, &light));
+    // the whole local stack: the databases, the relay, the Workers beside the storage
+    col.add_child(crate::stackview::card(s, app));
     if light.state.runs() {
         col.add_child(local_storage(s, app));
     }
@@ -4916,10 +4918,24 @@ fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     if s.host_mb.is_none() {
         col.add_child(quiet(tr("azctl-local-memory-unknown")));
     }
+    // without QEMU the servers run as processes only: VMs say why, in plain words
+    let vm_block = s
+        .forms
+        .local_vms
+        .then(|| azctl::api::vms_unavailable(&s.local_cfg))
+        .flatten();
+    if let Some(why) = &vm_block {
+        col.add_child(ui::note(why.clone(), Tone::Warn));
+    }
     let create = match picked_option {
         _ if !light.state.startable() => {
             unable("azctl-local-create", "azctl-local-runs-already", ids::LOCAL_CREATE)
         }
+        _ if vm_block.is_some() => unable(
+            "azctl-local-create",
+            vm_block.as_deref().unwrap_or_default(),
+            ids::LOCAL_CREATE,
+        ),
         Some(o) if !o.fits => unable(
             "azctl-local-create",
             o.why.as_deref().unwrap_or_default(),

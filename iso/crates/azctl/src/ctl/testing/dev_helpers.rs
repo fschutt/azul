@@ -146,10 +146,8 @@ pub fn kill_node(n: &DevNode, hard: bool) {
 }
 
 pub fn signal_node(n: &DevNode, sig: &str) {
-    if let Some(pid) = node_pid(n) {
-        let _ = crate::ctx::command("kill")
-            .args([&format!("-{sig}"), &pid.to_string()])
-            .status();
+    if let (Some(pid), Some(sig)) = (node_pid(n), crate::ctl::procs::Sig::parse(sig)) {
+        crate::ctl::procs::signal(pid, sig);
     }
 }
 

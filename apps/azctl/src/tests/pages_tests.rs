@@ -67,7 +67,12 @@ fn each_page_fetches_its_commands() {
     assert_eq!(args(&Page::Releases.fetches(&f), "rollout"), v(&["rollout", "status"]));
     assert_eq!(
         keys(&Page::Local.fetches(&f)),
-        ["dev-quick", "dev-keys", "dev-logs", "dev-rebalance"]
+        ["dev-quick", "dev-keys", "dev-logs", "dev-rebalance", "dev-stack"]
+    );
+    assert_eq!(
+        args(&Page::Local.fetches(&f), "dev-stack"),
+        v(&["dev", "stack", "status"]),
+        "the Local stack card: each part's state"
     );
     assert_eq!(args(&Page::Local.fetches(&f), "dev-rebalance"), v(&["dev", "rebalance"]));
     assert_eq!(args(&Page::Local.fetches(&f), "dev-quick"), v(&["dev", "status", "--quick"]));

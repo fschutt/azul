@@ -477,7 +477,32 @@ pub fn vars() -> Vec<(OsString, OsString)> {
 pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     c.envs(vars());
+    if let Some(path) = path_with_homebrew() {
+        c.env("PATH", path);
+    }
     c
+}
+
+/// The run's PATH with the Homebrew folders it lacks after it: AzCtl started from Finder has
+/// /usr/bin:/bin only, and the programs a child looks for (QEMU, sqld, Node.js) are usually there.
+#[cfg(unix)]
+fn path_with_homebrew() -> Option<OsString> {
+    let current = var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&current)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    for b in crate::localcfg::HOMEBREW_BINS {
+        let b = PathBuf::from(b);
+        if !dirs.contains(&b) {
+            dirs.push(b);
+        }
+    }
+    std::env::join_paths(dirs).ok()
+}
+
+#[cfg(not(unix))]
+fn path_with_homebrew() -> Option<OsString> {
+    None
 }
 
 /// [`command`] for tokio.

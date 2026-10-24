@@ -201,6 +201,10 @@ pub struct DevJson {
     /// server's address and nothing follows the node list). True in a dev.json from before.
     #[serde(default = "yes")]
     pub load_balancer: bool,
+    /// The engine the control plane's database started with, so a restart serves it the same
+    /// way whatever the settings say now; none in a dev.json from before (the settings then).
+    #[serde(default)]
+    pub db: Option<crate::localcfg::DbSettings>,
 }
 
 fn yes() -> bool {
@@ -259,8 +263,8 @@ pub fn dev_generation_overlap() -> i64 {
         .unwrap_or(30)
 }
 
-/// The stage-0 node's `[offsite] url` in dev: the WebDAV stand-in (`local/mockdav.py`, which
-/// [`start_dav`] starts); unset, the node keeps no off-site copy.
+/// The stage-0 node's `[offsite] url` in dev: the WebDAV stand-in (on a thread of the mock host,
+/// which [`start_dav`] starts); unset, the node keeps no off-site copy.
 pub const DEV_DAV_ENV: &str = "AZLIN_DEV_DAV";
 /// `1`: each dev node gets a directory standing in for the metadata group's SSD (node.toml
 /// `[meta] dir`), so its Raft log is mirrored onto its first data disk as at stage 0.
@@ -309,8 +313,9 @@ pub fn control_url() -> String {
     format!("libsql://127.0.0.1:{}?tls=0", port(SQLD_PORT))
 }
 
-/// The sqld binary: the local settings' (the CLI: `$AZLIN_SQLD`), else the first found in PATH,
-/// Homebrew or azctl's download (`ctl build fetch`).
+/// The sqld binary, when the settings choose sqld over the built-in database: the local
+/// settings' (the CLI: `$AZLIN_SQLD`), else the first found in PATH, Homebrew or azctl's
+/// download (`ctl build fetch`, x86-64 Linux only).
 ///
 /// # Errors
 /// None chosen and none found, or the chosen one gone (`not_configured`).
@@ -327,61 +332,32 @@ fn spawn(dir: &Path, what: &str, mut cmd: Command) -> anyhow::Result<u32> {
         .create(true)
         .append(true)
         .open(dir.join(format!("{what}.log")))?;
-    let child = cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log))
+        .stderr(Stdio::from(log));
+    let child = cmd
         .spawn()
-        .map_err(|e| anyhow::anyhow!("spawn {what}: {e}"))?;
+        .map_err(|e| super::localrun::spawn_error(what, cmd.get_program(), &e))?;
     std::fs::write(pid_path(dir, what), child.id().to_string())?;
     // The child outlives this process; detach without waiting (the pid file is the handle).
     std::mem::forget(child);
     Ok(0)
 }
 
-#[cfg(unix)]
+/// Ends `pid`: asks it to (TERM), or at once (`hard`, KILL).
 pub fn kill_pid(pid: u32, hard: bool) {
-    let sig = if hard { "-KILL" } else { "-TERM" };
-    let _ = crate::ctx::command("kill")
-        .args([sig, &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let sig = if hard {
+        super::procs::Sig::Kill
+    } else {
+        super::procs::Sig::Term
+    };
+    super::procs::signal(pid, sig);
 }
 
-#[cfg(not(unix))]
-pub fn kill_pid(pid: u32, _hard: bool) {
-    let _ = crate::ctx::command("taskkill")
-        .args(["/PID", &pid.to_string(), "/F"])
-        .status();
-}
-
-/// Whether `pid` runs. `kill -0` answers for a zombie too (a child of this process that ended and
-/// was not reaped, as the nodes `test chaos` starts are), so its state must not be `Z`.
-#[cfg(unix)]
+/// Whether `pid` runs: a child of this process that ended and was not reaped (as the nodes
+/// `test chaos` starts are) does not ([`super::procs::alive`]).
 pub fn pid_alive(pid: u32) -> bool {
-    let exists = crate::ctx::command("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !exists {
-        return false;
-    }
-    let state = crate::ctx::command("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .stderr(Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    !state.starts_with('Z')
-}
-
-#[cfg(not(unix))]
-pub fn pid_alive(_pid: u32) -> bool {
-    true
+    super::procs::alive(pid)
 }
 
 pub fn read_pid(dir: &Path, what: &str) -> Option<u32> {
@@ -390,6 +366,41 @@ pub fn read_pid(dir: &Path, what: &str) -> Option<u32> {
         .trim()
         .parse()
         .ok()
+}
+
+/// Stops the process `what` of `dir` and everything it started: it was started as the leader of
+/// its own process group ([`spawn_group`]), as a Worker is (wrangler starts workerd, which would
+/// otherwise keep the port).
+pub fn stop_group(dir: &Path, what: &str) {
+    use super::procs::{signal_group, Sig};
+    if let Some(pid) = read_pid(dir, what) {
+        signal_group(pid, Sig::Term);
+        for _ in 0..50 {
+            if !pid_alive(pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // what it started may outlive it: the whole group, hard
+        signal_group(pid, Sig::Kill);
+        let _ = std::fs::remove_file(pid_path(dir, what));
+    }
+}
+
+/// Starts `cmd` as the process `what` of `dir`: its pid file and its log there.
+pub fn spawn_named(dir: &Path, what: &str, cmd: Command) -> anyhow::Result<()> {
+    spawn(dir, what, cmd).map(|_| ())
+}
+
+/// Starts `cmd` as the process `what` of `dir` and the leader of a process group of its own, so
+/// [`stop_group`] reaches what it starts.
+pub fn spawn_group(dir: &Path, what: &str, mut cmd: Command) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    spawn(dir, what, cmd).map(|_| ())
 }
 
 pub fn stop(dir: &Path, what: &str) {
@@ -408,30 +419,38 @@ pub fn stop(dir: &Path, what: &str) {
     }
 }
 
-/// Starts the WebDAV stand-in for the off-site copy (`local/mockdav.py`) as the dev stack's `dav`
-/// process, keeping the copy under the state directory, with its fault admin on `admin`. Its
-/// base URL.
+/// Starts the WebDAV stand-in for the off-site copy on a thread of the mock host (the dev stack's
+/// `mocks` process), keeping the copy under the state directory, with its fault admin on
+/// `admin`; a mock host that runs already serves it. Its base URL.
 pub fn start_dav(port: u16, admin: u16) -> anyhow::Result<String> {
-    let script = workspace_root()
-        .map(|w| w.join("local").join("mockdav.py"))
-        .filter(|p| p.is_file())
-        .ok_or_else(|| anyhow::anyhow!("local/mockdav.py is not found from here"))?;
     let dir = state_dir();
-    let root = dir.join("offsite");
-    std::fs::create_dir_all(&root)?;
-    stop(&dir, "dav");
-    let mut cmd = crate::ctx::command("python3");
-    cmd.arg(&script)
-        .args([
-            "--port",
-            &port.to_string(),
-            "--admin",
-            &admin.to_string(),
-            "--root",
-        ])
-        .arg(&root);
-    spawn(&dir, "dav", cmd)?;
-    Ok(format!("http://127.0.0.1:{port}/"))
+    let url = format!("http://127.0.0.1:{port}/");
+    // the stack starts the host before `dev up`, with the watcher's stand-ins beside this one
+    if read_pid(&dir, MOCKS).is_some_and(pid_alive) {
+        return Ok(url);
+    }
+    let mut cmd = crate::ctx::self_command();
+    cmd.arg("mock-host").args(dav_args(&dir, port, admin));
+    stop(&dir, MOCKS);
+    spawn(&dir, MOCKS, cmd)?;
+    Ok(url)
+}
+
+/// The process of the mock host: the off-site WebDAV stand-in and, for the stack, the watcher's
+/// test webhook and its tick, each on a thread of it (`azctl mock-host`).
+pub const MOCKS: &str = "mocks";
+
+/// The mock host's flags for the WebDAV stand-in on `port`, its faults on `admin`, its files in
+/// `dir`'s `offsite` folder.
+pub fn dav_args(dir: &Path, port: u16, admin: u16) -> Vec<String> {
+    vec![
+        "--dav-listen".to_string(),
+        format!("127.0.0.1:{port}"),
+        "--dav-admin".to_string(),
+        format!("127.0.0.1:{admin}"),
+        "--dav-root".to_string(),
+        dir.join("offsite").display().to_string(),
+    ]
 }
 
 /// `url` as a node sees it: a VM reaches the host's services at the slirp address (its own
@@ -459,9 +478,10 @@ fn dev_release_pubkeys() -> Vec<String> {
     v
 }
 
-/// The node binary for process mode: the local settings' (the CLI: `$AZLIN_AZINIT`), else the
-/// first found beside the running program, in its app bundle, in the checkout's builds, PATH or
-/// Homebrew (`localcfg::discover`).
+/// A node program of one's own for process mode: the local settings' (the CLI: `$AZLIN_AZINIT`),
+/// else the first found beside the running program, in its app bundle, in the checkout's builds,
+/// PATH or Homebrew (`localcfg::discover`). Without a setting a node runs as azctl itself
+/// ([`node_program`]).
 ///
 /// # Errors
 /// None chosen and none found, or the chosen one gone (`not_configured`).
@@ -584,7 +604,8 @@ pub const AGE_IDENTITY_FILE: &str = "age-test-identity";
 
 /// The local environment's secrets repo and age test identity in `dir`, made once: the backup
 /// export is encrypted to the repo's recipients and its drill and restore open it with the
-/// identity, all without the operator's repo or keychain.
+/// identity, all without the operator's repo or keychain. A plain folder (the commands find it
+/// through `secrets::REPO_ENV`), no git repository.
 pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
     let id_path = dir.join(AGE_IDENTITY_FILE);
     if !id_path.exists() {
@@ -600,15 +621,8 @@ pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
         .map_err(|e| anyhow::anyhow!("{}: {e}", id_path.display()))?;
     let repo = dir.join(SECRETS_REPO_DIR);
     std::fs::create_dir_all(&repo)?;
-    if !repo.join(".git").exists() {
-        let st = crate::ctx::command("git")
-            .args(["init", "-q"])
-            .arg(&repo)
-            .status()?;
-        anyhow::ensure!(st.success(), "git init {}", repo.display());
-    }
+    // no git: nobody reads a throwaway repo's history, and AzCtl may run where git is not
     super::secrets::lay_out(&repo, &id.to_public().to_string())?;
-    super::secrets::commit(&repo, "secrets: the local environment's throwaway repo")?;
     Ok((repo, identity))
 }
 
@@ -701,12 +715,7 @@ fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
     made_once(&zone_token_path, &|| {
         format!("zone_{}", azlin_proto::b64url(&azlin_proto::random_vec(24)))
     })?;
-    let (repo, identity) = throwaway_vault(dir)?;
-    crate::ctx::set_var(super::secrets::REPO_ENV, &repo);
-    crate::ctx::set_var(
-        super::keychain::env_name(super::secrets::IDENTITY_SECRET),
-        identity,
-    );
+    // the keys first: a secrets repo that cannot be made must not hide the control plane's key
     let secrets = [
         ("jwt-seed", seed_path),
         ("token-master", master_path),
@@ -728,6 +737,12 @@ fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
             v,
         );
     }
+    let (repo, identity) = throwaway_vault(dir)?;
+    crate::ctx::set_var(super::secrets::REPO_ENV, &repo);
+    crate::ctx::set_var(
+        super::keychain::env_name(super::secrets::IDENTITY_SECRET),
+        identity,
+    );
     Ok(())
 }
 
@@ -741,20 +756,34 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
 /// controller that takes new disks. A fresh start that would not fit this machine's memory is
 /// refused before anything starts (and before the light says `starting`).
 pub async fn up_sized(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Result<()> {
+    up_with(opts, sizing, &super::localrun::settings()).await
+}
+
+/// [`up_sized`] with the local settings `local` instead of the run's: the stack starts the
+/// services its plan turns on, and the databases' engine it planned with.
+pub async fn up_with(
+    opts: UpOpts,
+    sizing: &super::devsim::Sizing,
+    local: &crate::localcfg::LocalConfig,
+) -> anyhow::Result<()> {
     let fresh = !dev_json_path().exists();
     if fresh {
         super::devsim::check_up_memory(&opts, sizing)?;
         let mode = if opts.processes { "processes" } else { "vms" };
         super::devenv::mark_starting(mode, &opts.layout);
     }
-    let r = up_inner(opts, sizing).await;
+    let r = up_inner(opts, sizing, local).await;
     if fresh {
         super::devenv::mark_done(&r);
     }
     r
 }
 
-async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Result<()> {
+async fn up_inner(
+    opts: UpOpts,
+    sizing: &super::devsim::Sizing,
+    local: &crate::localcfg::LocalConfig,
+) -> anyhow::Result<()> {
     // the load balancer and the fault proxy are `azctl dev-lb` / `azctl proxy` of the dev build: without
     // it the nodes came up and nothing listened on the endpoint
     anyhow::ensure!(
@@ -795,8 +824,22 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
         for sub in ["sqld", "nodes", "token", "lb", "config"] {
             let _ = std::fs::remove_dir_all(dir.join(sub));
         }
+        // a process that runs keeps its pid file and its log (the stack's mock host, started
+        // before this; a stray, which `dev down` can then still stop)
+        let live: Vec<String> = std::fs::read_dir(&dir)?
+            .flatten()
+            .filter_map(|f| {
+                let name = f.file_name().to_string_lossy().to_string();
+                let stem = name.strip_suffix(".pid")?.to_string();
+                read_pid(&dir, &stem).is_some_and(pid_alive).then_some(stem)
+            })
+            .collect();
         for f in std::fs::read_dir(&dir)?.flatten() {
             let name = f.file_name().to_string_lossy().to_string();
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
+            if live.iter().any(|l| l == stem) {
+                continue;
+            }
             if name.ends_with(".log") || name.ends_with(".pid") || name.ends_with(".jwt") {
                 let _ = std::fs::remove_file(f.path());
             }
@@ -804,19 +847,26 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
     }
     dev_secret_env(&dir);
     let (k, m, n, v1) = block_layout(&opts)?;
-    let local = super::localrun::settings();
     let run = starts(&local.services, &opts);
     // the services' own ports, so later commands on this state find them
     record_own_ports(&dir, &local.services)?;
     let relay = iroh_relay_url(run.relay);
 
-    // 1. sqld with JWT auth
-    let seed = control::jwt_seed(DEV_ENV).ok_or_else(|| anyhow::anyhow!("dev jwt seed"))?;
+    // 1. the control plane's database (azctl's stand-in for Turso, or sqld) with JWT auth
+    let seed = control::jwt_seed(DEV_ENV).ok_or_else(|| {
+        anyhow::anyhow!(
+            "the local environment's control-plane key is missing; see the warning above about {}",
+            dir.display()
+        )
+    })?;
     std::fs::write(dir.join("jwt.pub.pem"), control::jwt_public_pem(&seed))?;
-    let sqld = sqld_binary()?;
-    stop(&dir, "sqld");
-    spawn_sqld_at(&dir, &sqld)?;
-    say!("sqld: starting on 127.0.0.1:{}", port(SQLD_PORT));
+    let db = local.db.clone();
+    spawn_control_db(&dir, &db)?;
+    say!(
+        "the control plane's database: starting on 127.0.0.1:{} ({})",
+        port(SQLD_PORT),
+        db_words(&db)
+    );
     if !wait_http(
         &format!("http://127.0.0.1:{}/health", port(SQLD_PORT)),
         Duration::from_secs(30),
@@ -824,7 +874,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
     .await
     {
         anyhow::bail!(
-            "sqld did not come up; see {}",
+            "the control plane's database did not come up; see {}",
             dir.join("sqld.log").display()
         );
     }
@@ -939,6 +989,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
             sizing.disk_bytes
         },
         load_balancer: run.lb,
+        db: Some(db),
     };
 
     // 3. the fault proxy and the relay, then the nodes
@@ -974,16 +1025,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
 
     // 4. the load balancer
     if run.lb {
-        let mut cmd = crate::ctx::self_command();
-        cmd.arg("dev-lb")
-            .arg("--listen")
-            .arg(format!("127.0.0.1:{}", port(LB_PORT)))
-            .arg("--admin")
-            .arg(format!("127.0.0.1:{}", port(LB_ADMIN_PORT)));
-        for nd in &nodes {
-            cmd.arg("--backend").arg(format!("127.0.0.1:{}", nd.s3));
-        }
-        spawn(&dir, "lb", cmd)?;
+        spawn_lb(&dir, &nodes)?;
         say!("load balancer: starting on 127.0.0.1:{}", port(LB_PORT));
     } else {
         say!("load balancer: off; the endpoint is the first server, {endpoint}");
@@ -1128,7 +1170,7 @@ pub fn block_layout(opts: &UpOpts) -> anyhow::Result<(u32, u32, u32, bool)> {
 }
 
 /// The stage 0 node's off-site target: `AZLIN_DEV_DAV` when set, else the WebDAV stand-in
-/// started here (`local/mockdav.py` on 8797, its fault admin on 8798, on the default port base), so every stage 0
+/// started here (the mock host's, on 8797, its fault admin on 8798, on the default port base), so every stage 0
 /// environment keeps an off-site copy as the first server does. Written into the node's
 /// node.toml as the node reaches it (a VM at the slirp address). Without the stand-in the node
 /// keeps no copy, and `azctl check` says so.
@@ -1674,24 +1716,106 @@ pub async fn lb_follow(dev: &DevJson) {
     }
 }
 
-fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {
-    let mut cmd = crate::ctx::command(sqld);
-    cmd.args([
-        "--db-path",
-        &dir.join("sqld").to_string_lossy(),
-        "--http-listen-addr",
-        &format!("127.0.0.1:{}", port(SQLD_PORT)),
-        "--auth-jwt-key-file",
-        &dir.join("jwt.pub.pem").to_string_lossy(),
-    ])
-    .env("RUST_LOG", "warn");
-    spawn(dir, "sqld", cmd).map(|_| ())
+/// The arguments that serve a database of the stack on `port` with its data in `data` and its
+/// tokens checked against `key_file`: azctl's own `local-db` role (after azctl's own program),
+/// or sqld's (after the sqld program). The flags are sqld's in both; sqld keeps its data on
+/// disk whatever `storage` says.
+pub fn db_args(
+    engine: crate::localcfg::DbEngine,
+    storage: crate::localcfg::DbStorage,
+    data: &Path,
+    key_file: &Path,
+    port: u16,
+) -> Vec<String> {
+    use crate::localcfg::{DbEngine, DbStorage};
+    let listen = format!("127.0.0.1:{port}");
+    let data = data.display().to_string();
+    let key = key_file.display().to_string();
+    let mut a: Vec<String> = Vec::new();
+    match engine {
+        DbEngine::Builtin => {
+            a.extend(["local-db".into(), "--http-listen-addr".into(), listen]);
+            match storage {
+                DbStorage::Disk => a.extend(["--db-path".into(), data]),
+                DbStorage::Memory => a.push("--memory".into()),
+            }
+        }
+        DbEngine::Sqld => {
+            a.extend([
+                "--db-path".into(),
+                data,
+                "--http-listen-addr".into(),
+                listen,
+            ]);
+        }
+    }
+    a.extend(["--auth-jwt-key-file".into(), key]);
+    a
 }
 
-/// (Re)starts sqld for a dev environment that `up` created.
+/// The database a running environment serves: what it started with, else (a dev.json from
+/// before the record, or none yet) the settings.
+pub fn db_of(
+    dev: Option<&DevJson>,
+    settings: &crate::localcfg::DbSettings,
+) -> crate::localcfg::DbSettings {
+    dev.and_then(|d| d.db.clone())
+        .unwrap_or_else(|| settings.clone())
+}
+
+/// The database in words: which program, and where its data lives.
+pub fn db_words(db: &crate::localcfg::DbSettings) -> &'static str {
+    use crate::localcfg::{DbEngine, DbStorage};
+    match (db.engine(), db.storage()) {
+        (DbEngine::Builtin, DbStorage::Disk) => "azctl's own stand-in for Turso, on disk",
+        (DbEngine::Builtin, DbStorage::Memory) => "azctl's own stand-in for Turso, in memory",
+        (DbEngine::Sqld, _) => "sqld",
+    }
+}
+
+/// Starts a database of the stack as the process `what` of `dir` (its pid file and log there):
+/// `db`'s engine on `port`, its data in `data`, its tokens checked against `key_file`.
+///
+/// # Errors
+/// sqld chosen and not found (`not_configured`), or the process does not start.
+pub fn spawn_db(
+    dir: &Path,
+    what: &str,
+    db: &crate::localcfg::DbSettings,
+    data: &Path,
+    key_file: &Path,
+    port: u16,
+) -> anyhow::Result<()> {
+    use crate::localcfg::DbEngine;
+    let args = db_args(db.engine(), db.storage(), data, key_file, port);
+    let mut cmd = match db.engine() {
+        DbEngine::Builtin => crate::ctx::self_command(),
+        DbEngine::Sqld => crate::ctx::command(sqld_binary()?),
+    };
+    cmd.args(&args).env("RUST_LOG", "warn");
+    stop(dir, what);
+    spawn(dir, what, cmd).map(|_| ())
+}
+
+/// Starts the control plane's database of the environment in `dir` with `db`: its data in
+/// `sqld/`, its key `jwt.pub.pem`, its process `sqld` (whichever engine serves it).
+fn spawn_control_db(dir: &Path, db: &crate::localcfg::DbSettings) -> anyhow::Result<()> {
+    spawn_db(
+        dir,
+        "sqld",
+        db,
+        &dir.join("sqld"),
+        &dir.join("jwt.pub.pem"),
+        port(SQLD_PORT),
+    )
+}
+
+/// (Re)starts the control plane's database for a dev environment that `up` created, with the
+/// engine it started with.
 pub fn spawn_sqld(dir: &Path) -> anyhow::Result<()> {
-    let sqld = sqld_binary()?;
-    spawn_sqld_at(dir, &sqld)
+    let dev = load_dev().ok();
+    let db = db_of(dev.as_ref(), &super::localrun::settings().db);
+    spawn_control_db(dir, &db)
 }
 
 /// A process-mode node's disk size in bytes, when a test wants small disks to fill
@@ -1705,13 +1829,32 @@ fn write_disk_total(nd: &DevNode, bytes: u64) -> anyhow::Result<()> {
 }
 
 /// Starts one node's `s3d` process with the arguments `up` used.
+/// The role a process-mode node runs as: azinit's own word, which azctl takes too.
+pub const NODE_ROLE: &str = "s3d";
+
+/// The program a process-mode node runs as: the node program the settings name (a build to try),
+/// else none, azctl itself, which links the node's code (`AzCtl --cli s3d` in the GUI).
+///
+/// # Errors
+/// The node program the settings name is gone (`not_configured`).
+pub fn node_program() -> anyhow::Result<Option<PathBuf>> {
+    if super::localrun::settings().paths.azinit.is_some() {
+        azinit_exe().map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     let ndir = PathBuf::from(&nd.dir);
     if dev.mode == "vms" {
         return spawn_vm(dev, nd);
     }
-    let mut cmd = crate::ctx::command(azinit_exe()?);
-    cmd.arg("s3d")
+    let mut cmd = match node_program()? {
+        Some(azinit) => crate::ctx::command(azinit),
+        None => crate::ctx::self_command(),
+    };
+    cmd.arg(NODE_ROLE)
         .arg("--node-toml")
         .arg(ndir.join("node.toml"))
         .arg("--max-volume-bytes")
@@ -2112,6 +2255,21 @@ pub async fn restart(parts: &[Part]) -> anyhow::Result<Vec<String>> {
     Ok(done)
 }
 
+/// Starts the load balancer (`azctl dev-lb`) in front of `nodes`' S3 ports, its admin beside it.
+pub fn spawn_lb(dir: &Path, nodes: &[DevNode]) -> anyhow::Result<()> {
+    let mut cmd = crate::ctx::self_command();
+    cmd.arg("dev-lb")
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{}", port(LB_PORT)))
+        .arg("--admin")
+        .arg(format!("127.0.0.1:{}", port(LB_ADMIN_PORT)));
+    for nd in nodes {
+        cmd.arg("--backend").arg(format!("127.0.0.1:{}", nd.s3));
+    }
+    stop(dir, "lb");
+    spawn(dir, "lb", cmd).map(|_| ())
+}
+
 pub fn spawn_proxy(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
     let admin = dev
         .proxy_admin
@@ -2168,8 +2326,21 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
             stop(&e.path(), "s3d");
         }
     }
+    // the stack's Workers first (each with the workerd it started, and its secrets file in the
+    // checkout), then what reads the control plane, the control plane last
+    let checkout = workspace_root();
+    for w in [
+        super::devworkers::Worker::Meet,
+        super::devworkers::Worker::Watcher,
+        super::devworkers::Worker::Token,
+    ] {
+        if read_pid(&dir, w.process()).is_some() {
+            say!("{}: stopping", w.process());
+        }
+        super::devworkers::stop(&dir, w, checkout.as_deref());
+    }
     for what in [
-        "lb", "token", "acme", "sandbox", "proxy", "relay", "sqld", "dav",
+        MOCKS, "apps-db", "lb", "token", "acme", "sandbox", "proxy", "relay", "sqld", "dav",
     ] {
         if read_pid(&dir, what).is_some() {
             say!("{what}: stopping");
@@ -2177,6 +2348,9 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
         stop(&dir, what);
     }
     let _ = std::fs::remove_file(dev_json_path());
+    // the stack's plan goes with it; a start under way or a failure is no longer
+    let _ = std::fs::remove_file(dir.join(super::stack::PLAN_FILE));
+    super::stack::clear_marker(&dir);
     super::devenv::clear_marker();
     if wipe {
         // a test harness keeps the env's logs past the wipe (`AZLIN_KEEP_LOGS=<dir>`)
@@ -2194,8 +2368,22 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The services of an environment besides its nodes, in the order the documents list them.
-pub const SERVICES: [&str; 7] = ["sqld", "lb", "token", "acme", "sandbox", "proxy", "relay"];
+/// The services of an environment besides its nodes, in the order the documents list them: `dev
+/// up`'s, then the local stack's (the apps' database, the Workers, the watcher's helpers).
+pub const SERVICES: [&str; 12] = [
+    "sqld",
+    "lb",
+    "token",
+    "acme",
+    "sandbox",
+    "proxy",
+    "relay",
+    "apps-db",
+    "worker-token",
+    "worker-watcher",
+    "worker-meet",
+    MOCKS,
+];
 
 /// Where a service of `dev` answers (`proxy`: its admin address).
 fn service_url(dev: &DevJson, what: &str) -> Option<String> {
@@ -2207,6 +2395,24 @@ fn service_url(dev: &DevJson, what: &str) -> Option<String> {
         "sandbox" => dev.pay_sandbox.clone(),
         "proxy" => dev.proxy_admin.as_ref().map(|a| format!("http://{a}")),
         "relay" => dev.iroh_relay.clone(),
+        "apps-db" => Some(format!(
+            "http://127.0.0.1:{}",
+            port(crate::localcfg::APPS_DB_PORT)
+        )),
+        "worker-token" => Some(dev.token_url.clone()),
+        "worker-watcher" => Some(format!(
+            "http://127.0.0.1:{}",
+            port(crate::localcfg::WATCHER_PORT)
+        )),
+        "worker-meet" => Some(format!(
+            "http://127.0.0.1:{}",
+            port(crate::localcfg::MEET_PORT)
+        )),
+        // the off-site WebDAV stand-in's address (the host's other stand-ins are the stack's)
+        "mocks" => Some(format!(
+            "http://127.0.0.1:{}",
+            port(crate::localcfg::DAV_PORT)
+        )),
         _ => None,
     }
 }
@@ -2619,9 +2825,9 @@ fn iroh_relay_url(on: bool) -> Option<String> {
         .or_else(|| on.then(|| format!("http://127.0.0.1:{}", port(RELAY_PORT))))
 }
 
-/// Starts the local iroh relay (`iroh-relay --dev`, plain HTTP) as local/relay.sh does: its
+/// Starts the local iroh relay (`iroh-relay --dev`, plain HTTP; local/relay.sh installs it): its
 /// metrics on the next port (their default would be the load balancer's admin port).
-fn spawn_relay(dir: &Path) -> anyhow::Result<()> {
+pub fn spawn_relay(dir: &Path) -> anyhow::Result<()> {
     let bin = super::localrun::path(crate::localcfg::Tool::IrohRelay)?;
     let rdir = dir.join("relay");
     std::fs::create_dir_all(&rdir)?;
@@ -2653,6 +2859,10 @@ pub fn dev_ctl(dev: &DevJson) -> Ctl {
 pub fn is_dev(env: &str) -> bool {
     env == DEV_ENV
 }
+
+#[cfg(test)]
+#[path = "dev_db_tests.rs"]
+mod db_tests;
 
 #[cfg(all(test, unix))]
 mod tests {

@@ -423,17 +423,7 @@ pub fn meminfo_mb(text: &str) -> Option<u64> {
 
 /// This machine's memory, MB; none where it cannot be read.
 pub fn host_memory_mb() -> Option<u64> {
-    if cfg!(target_os = "macos") {
-        let out = crate::ctx::command("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output()
-            .ok()?;
-        memsize_mb(&String::from_utf8_lossy(&out.stdout))
-    } else if cfg!(target_os = "linux") {
-        meminfo_mb(&std::fs::read_to_string("/proc/meminfo").ok()?)
-    } else {
-        None
-    }
+    super::procs::host_memory_mb()
 }
 
 /// Whether a fresh `dev up` of `opts` with `sizing` fits a machine of `total_mb`.

@@ -265,6 +265,8 @@ pub enum Field {
     LtClusterDisks,
     LtClusterK,
     LtClusterM,
+    /// The Local stack card's Wipe: the word typed to confirm it (`crate::stackcard`).
+    StackWipeWord,
 }
 
 /// Every on / off choice of the pages.
@@ -300,6 +302,8 @@ pub enum Toggle {
     NodeLogFollow,
     /// Settings > Local testing: a local service on or off.
     Service(azctl::localcfg::Role),
+    /// Settings > Local testing: the stack's database and its parts beside the services.
+    Lt(crate::localtest::LtSwitch),
 }
 
 /// The fields' and toggles' values.
@@ -327,6 +331,9 @@ pub struct Forms {
     /// Settings > Local testing: the services' switches as the page shows them (a role not
     /// here is at its default).
     pub services_on: std::collections::BTreeMap<azctl::localcfg::Role, bool>,
+    /// Settings > Local testing: the stack's database and parts as the page shows them (a switch
+    /// not here is at its default).
+    pub lt_switches: std::collections::BTreeMap<crate::localtest::LtSwitch, bool>,
 }
 
 /// [`Field`] as a map key (ordered).
@@ -349,6 +356,7 @@ impl Default for Forms {
             node_log_follow: false,
             replace_dead: false,
             services_on: std::collections::BTreeMap::new(),
+            lt_switches: std::collections::BTreeMap::new(),
         };
         for (field, value) in [
             (Field::OrderCount, "3"),
@@ -431,6 +439,7 @@ impl Forms {
             Toggle::NodeLogFollow => self.node_log_follow,
             Toggle::ReplaceDead => self.replace_dead,
             Toggle::Service(r) => self.services_on.get(&r).copied().unwrap_or(r.on_by_default()),
+            Toggle::Lt(w) => self.lt_switches.get(&w).copied().unwrap_or(w.default_on()),
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {
                 listing_all
             }
@@ -453,6 +462,10 @@ impl Forms {
             Toggle::Service(r) => {
                 let on = self.toggle(t, false);
                 self.services_on.insert(r, !on);
+            }
+            Toggle::Lt(w) => {
+                let on = self.toggle(t, false);
+                self.lt_switches.insert(w, !on);
             }
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {}
         }

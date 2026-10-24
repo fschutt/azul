@@ -28,7 +28,7 @@ The unit tests in `iso/crates/azinit/src/s3d/offsite_tests.rs` hold the client t
 in-memory server that answers as strictly as RFC 4918 lets a server, with these quirks of servers
 in the field switched on alone and all at once: no `PROPFIND` at `Depth: infinity`, ranges
 answered whole, no `Allow` header, a quota (507), a missing base and missing parents. The local
-stack's stand-in (`local/mockdav.py`) answers the same way (`local/test_mockdav.py`).
+stack's stand-in (the mock host's WebDAV stand-in, `iso/crates/azctl/src/davmock.rs`) answers the same way (its tests: `davmock_tests.rs`).
 
 ## Pointing it at a provider
 

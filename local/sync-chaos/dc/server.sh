@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # server.sh: the server side of the sync harness's dc scenarios (run.sh --dc). It reuses the local
 # stack (local/up.sh), the v1 store's chaos catalogue (azctl test chaos --store), the VM drills
-# (local/drills/) and the off-site stand-in (local/mockdav.py); the client side is the azcloud
+# (local/drills/) and the off-site stand-in (the mock host's WebDAV); the client side is the azcloud
 # adapter (`azcloud sync`, the sync AzDrive ships), driven by the scenario's steps.
 #
 #   server.sh up [stage0|block]        the stack in process mode: stage0 = one node, 12 disks, 4+2,
-#                                      the off-site copy to mockdav; block = three nodes (2+1)
+#                                      the off-site copy to the WebDAV stand-in; block = three nodes (2+1)
 #   server.sh down                     local/down.sh
 #   server.sh chaos <scenario> [--block]   one store chaos scenario against the running stack
 #   server.sh azctl <args>             the stack's azctl
 #   server.sh kill-node <n> | start-node <n>
-#   server.sh offsite '<json>'         mockdav's fault (latency_ms, status, drop_puts, full_after_bytes)
-#   server.sh damage '<json>'          mockdav's damage (a copied object lost or rotted)
+#   server.sh offsite '<json>'         the WebDAV stand-in's fault (latency_ms, status, drop_puts, full_after_bytes)
+#   server.sh damage '<json>'          the WebDAV stand-in's damage (a copied object lost or rotted)
 #   server.sh offsite-wait-caught-up [secs]   until the copier's lag is under a minute
 #   server.sh verify <state-dir> <root> <prefix>
 #                                      a fresh device joins, syncs the prefix into an empty folder,

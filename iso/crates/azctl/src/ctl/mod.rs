@@ -33,6 +33,8 @@ pub mod control;
 pub mod dev;
 pub mod devenv;
 pub mod devsim;
+// the local stack's Workers under wrangler dev (the go-live deploys are `workers`)
+pub mod devworkers;
 pub mod drill;
 pub mod disklife;
 pub mod drives;
@@ -68,6 +70,8 @@ pub mod paysetup;
 pub mod prices;
 pub mod prices_charts;
 pub mod profiles;
+// the local environment's processes by pid: system calls, no kill, ps or sysctl
+pub mod procs;
 pub mod providers;
 pub mod rebalance;
 pub mod release;
@@ -78,6 +82,8 @@ pub mod settlement;
 pub mod setup;
 pub mod sites;
 pub mod speed;
+// the whole local stack from one call (`dev stack`, the GUI's Local stack card)
+pub mod stack;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub mod testing;
@@ -86,6 +92,7 @@ pub mod trial;
 pub mod verify;
 pub mod vm;
 pub mod voucher;
+// the cloud services deployed through Cloudflare's API (go-live); the local stack's are `devworkers`
 pub mod workers;
 
 #[cfg(test)]
@@ -3048,6 +3055,13 @@ pub enum DevCmd {
     /// keeping its state (the drives, the payments, the books): `token`, `sandbox`, `nodes` or
     /// `all`. How a running environment takes a rebuild; the payment sandbox starts empty.
     Restart { part: String },
+    /// The whole local stack: the databases, the relay, the storage and its services, the
+    /// Workers, the operator's first steps, a check that it works, AzDrive on test profiles
+    /// (`up`, `down`, `wipe`, `status`, `restart <part>`, `check`, `open-azdrive`).
+    Stack {
+        #[command(subcommand)]
+        cmd: stack::StackCmd,
+    },
     /// Starts AzDrive of the azul checkout on the local environment (with its own data folder).
     OpenAzdrive {
         /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
@@ -4515,6 +4529,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             DevCmd::OpenAzdrive { azul, dry_run } => {
                 let a = devenv::open_azdrive(azul.as_deref(), dry_run)?;
                 out::emit(&a, |a| devenv::action_text(a, devenv::result_text))?;
+            }
+            DevCmd::Stack { cmd } => {
+                return stack::run(cmd, &cfg, yes).await;
             }
         },
         Cmd::Test { cmd } => match cmd {

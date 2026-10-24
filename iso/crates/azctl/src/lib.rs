@@ -6,7 +6,9 @@
 //!
 //! - `host` feature: `ctl` (the default role), `token`
 //! - `dev` feature: `dev-lb` (the local load balancer), `proxy`, `acme-mock`, `pay-sandbox` (the
-//!   payment sandbox), the fake payment provider, `--long-lived` keys
+//!   payment sandbox), `local-db` (the stand-in for Turso), `mock-host` (the WebDAV stand-in,
+//!   the test webhook and the watcher's tick), `s3d` (a process-mode node), the fake payment
+//!   provider, `--long-lived` keys
 //!
 //! A run never ends the process and never prints past its [`Io`]: help and usage errors come
 //! back as exit codes, and a run's variables, `--json` state and HTTP client are its own
@@ -74,11 +76,26 @@ mod ctx;
 /// The local test environment's settings (paths, services, VMs, the presets' shapes) and where
 /// discovery finds what is not set.
 pub mod localcfg;
+/// The local stack as one thing: its parts, the order they start in, their addresses on the port
+/// base, and the state each part and the whole stack is in.
+pub mod localstack;
 
 #[cfg(feature = "host")]
 mod ctl;
 #[cfg(feature = "dev")]
 mod lb;
+// the local stack's stand-in for Turso (`azctl local-db`); its tests run in every test build
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+mod localdb;
+// the off-site WebDAV stand-in, and the mock host that runs the stack's test stand-ins on its
+// threads (`azctl mock-host`)
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+mod davmock;
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+mod mocks;
 #[cfg(feature = "dev")]
 mod pay_sandbox;
 #[cfg(feature = "dev")]
@@ -96,7 +113,16 @@ pub use ctl::api;
 /// their process ends, so they run only in a process of their own ([`Io::owns_process`]). They
 /// are dispatched before the ctl commands, so none may take a command's name (`lb` is the
 /// operator's Cloudflare command; the local balancer is `dev-lb`).
-const SERVER_ROLES: [&str; 5] = ["token", "dev-lb", "proxy", "acme-mock", "pay-sandbox"];
+const SERVER_ROLES: [&str; 8] = [
+    "token",
+    "dev-lb",
+    "proxy",
+    "acme-mock",
+    "pay-sandbox",
+    "local-db",
+    "mock-host",
+    "s3d",
+];
 
 /// The stack a run works on: the size of the CLI's main thread. clap's parsers of the whole
 /// command tree take more than the 2 MiB of a spawned thread in a debug build, and a command's
@@ -168,6 +194,17 @@ fn dispatch(args: Vec<String>) -> i32 {
         // the local stack's payment sandbox (`azctl dev up` starts it)
         #[cfg(feature = "dev")]
         Some("pay-sandbox") => pay_sandbox::main(tail(&args)),
+        // the local stack's databases without sqld (`azctl dev up` starts it)
+        #[cfg(feature = "dev")]
+        Some("local-db") => ctx::block_on(localdb::main(tail(&args))),
+        // the stack's test stand-ins on threads of one process: the off-site WebDAV stand-in,
+        // the watcher's test webhook and its tick (`dev up` and the stack start it)
+        #[cfg(feature = "dev")]
+        Some("mock-host") => ctx::block_on(mocks::host_main(tail(&args))),
+        // a process-mode node of the local environment: azinit's S3 server, linked here, so no
+        // second binary is needed (`dev up --processes` starts it as `azctl s3d`)
+        #[cfg(feature = "dev")]
+        Some("s3d") => ctx::block_on(azinit::s3d::main(tail(&args))),
         Some("version") | Some("--version") | Some("-V") => {
             outln!("azctl {}{}", azlin_proto::version(), flavour());
             0
@@ -181,7 +218,7 @@ fn dispatch(args: Vec<String>) -> i32 {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "dev") {
-                    "|dev-lb|proxy|acme-mock|pay-sandbox"
+                    "|dev-lb|proxy|acme-mock|pay-sandbox|local-db|mock-host|s3d"
                 } else {
                     ""
                 }

@@ -91,6 +91,8 @@ pub enum Body {
     Hetzner(HetznerDoc),
     Config(ConfigDoc),
     DevStatus(DevStatusDoc),
+    /// `dev stack status`: each part of the local stack (the library's struct, azctl::api).
+    StackStatus(azctl::api::StackStatus),
     DevKeys(DevKeysDoc),
     DevLogs(DevLogsDoc),
     /// `finance ...` (crate::finance).
@@ -1923,6 +1925,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "hetzner status" => Body::Hetzner(read(v)?),
         "config show" => Body::Config(read(v)?),
         "dev status" => Body::DevStatus(read(v)?),
+        "dev stack status" => Body::StackStatus(read(v)?),
         "dev settings" => Body::LocalReport(read(v)?),
         "dev keys" => Body::DevKeys(read(v)?),
         "dev logs" => Body::DevLogs(read(v)?),

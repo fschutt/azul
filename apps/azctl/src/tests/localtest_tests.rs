@@ -149,3 +149,32 @@ fn the_start_names_each_preset_by_the_numbers_of_its_shape() {
     );
     assert!(call.is_ok(), "{call:?}");
 }
+
+/// The stack's databases (built into AzCtl, or the external sqld, closest to Turso; on disk or in
+/// memory) and the parts the Local stack card starts by default show on the page and Save keeps
+/// them; what is at its default stays open.
+#[test]
+fn the_stacks_database_and_its_parts_show_on_the_page_and_save_back() {
+    use azctl::localcfg::{DbEngine, DbStorage};
+    let mut c = LocalConfig::default();
+    c.db.engine = Some(DbEngine::Sqld);
+    c.db.storage = Some(DbStorage::Memory);
+    c.stack.meet = Some(false);
+    c.stack.token_worker = Some(true);
+    let mut f = Forms::default();
+    fill(&mut f, &c);
+    assert!(f.toggle(Toggle::Lt(LtSwitch::DbSqld), false));
+    assert!(f.toggle(Toggle::Lt(LtSwitch::DbMemory), false));
+    assert!(!f.toggle(Toggle::Lt(LtSwitch::Meet), false));
+    assert!(f.toggle(Toggle::Lt(LtSwitch::AppsDb), false), "on by default");
+    assert!(f.toggle(Toggle::Lt(LtSwitch::TokenWorker), false));
+    assert_eq!(config_of(&f), Ok(c));
+    f.flip(Toggle::Lt(LtSwitch::DbSqld));
+    f.flip(Toggle::Lt(LtSwitch::Meet));
+    let saved = config_of(&f).unwrap();
+    assert_eq!(saved.db.engine, None, "the built-in database is the default");
+    assert_eq!(saved.stack.meet, None, "on is the default");
+    for w in LtSwitch::ALL {
+        assert!(w.label().starts_with("azctl-lt-") && w.tip().ends_with("-tip"), "{w:?}");
+    }
+}

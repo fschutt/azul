@@ -188,6 +188,16 @@ pub fn service_title(name: &str) -> String {
         "lb" => t("azctl-service-lb"),
         "token" => t("azctl-service-token"),
         "proxy" => t("azctl-service-proxy"),
+        // the local stack's parts beside `dev up`'s (crate::stackcard)
+        "acme" => t("azctl-stack-part-local-ca"),
+        "sandbox" => t("azctl-stack-part-payment-sandbox"),
+        "relay" => t("azctl-stack-part-relay"),
+        "apps-db" => t("azctl-stack-part-apps-db"),
+        "worker-token" => t("azctl-stack-part-token-server"),
+        "worker-watcher" | "watcher-tick" => t("azctl-stack-part-watcher"),
+        "hook" => t("azctl-stack-service-hook"),
+        "mocks" => t("azctl-stack-service-mocks"),
+        "worker-meet" => t("azctl-stack-part-meet"),
         other => other.to_string(),
     }
 }
@@ -539,16 +549,21 @@ pub fn open_azdrive_args() -> Vec<String> {
     vec!["dev".to_string(), "open-azdrive".to_string()]
 }
 
-/// Whether a job's label is the local environment's start (`dev up ...`).
+/// Whether a job's label is the local environment's start (`dev up ...`, the Local stack
+/// card's Start all).
 #[must_use]
 pub fn is_start(label: &str) -> bool {
-    label == "dev up" || label.starts_with("dev up ")
+    label == "dev up" || label.starts_with("dev up ") || label == "dev stack up"
 }
 
-/// Whether a job's label is the local environment's stop (`dev down ...`).
+/// Whether a job's label is the local environment's stop (`dev down ...`, the Local stack card's
+/// Stop and Wipe).
 #[must_use]
 pub fn is_stop(label: &str) -> bool {
-    label == "dev down" || label.starts_with("dev down ")
+    label == "dev down"
+        || label.starts_with("dev down ")
+        || label == "dev stack down"
+        || label == "dev stack wipe"
 }
 
 /// Whether "Use local everywhere" is on: AzCtl works on dev and the shared config names the local

@@ -49,6 +49,31 @@ pub fn path(tool: Tool) -> anyhow::Result<PathBuf> {
         .map_err(|m| missing(&m))
 }
 
+/// QEMU missing, in plain words with how to get it: the servers then run as processes.
+pub const QEMU_MISSING: &str = "QEMU is not installed, so the servers cannot run as VMs here. Get it with Homebrew (brew install qemu) or your system's packages, or run the servers as processes.";
+
+/// Why `program`, started as the part `what`, did not start: one that is not there with what it
+/// is for and how to get it, else the system's words with its name.
+pub fn spawn_error(what: &str, program: &std::ffi::OsStr, e: &std::io::Error) -> anyhow::Error {
+    let shown = program.to_string_lossy();
+    if e.kind() != std::io::ErrorKind::NotFound {
+        return anyhow::anyhow!("{what} did not start ({shown}): {e}");
+    }
+    let name = Path::new(program)
+        .file_name()
+        .map_or_else(|| shown.to_string(), |n| n.to_string_lossy().into_owned());
+    let how = match name.as_str() {
+        n if n.starts_with("qemu-system") => QEMU_MISSING.to_string(),
+        "sqld" => "sqld is not installed: install it, or keep the stack's built-in database (Local testing)".to_string(),
+        "node" | "npx" | "npx.cmd" | "wrangler" => {
+            "Node.js is not installed, and the Workers run with it: get it from nodejs.org or with Homebrew (brew install node)".to_string()
+        }
+        "iroh-relay" => "the relay program (iroh-relay) is not installed: local/relay.sh install, or choose it under Local testing".to_string(),
+        other => format!("{other} is not found on this computer"),
+    };
+    out::err(out::NOT_CONFIGURED, format!("{what} did not start: {how}"))
+}
+
 /// What `tool` is, in words.
 pub fn words(tool: Tool) -> &'static str {
     match tool {
@@ -79,12 +104,12 @@ fn cli_hint(tool: Tool) -> &'static str {
     match tool {
         Tool::Azinit => "build it with `cargo build -p azinit --features dev`",
         Tool::VmImage => "build it with `azctl build --kernels`, or download the CI artifact",
-        Tool::VmDisks => {
-            "build them with `azctl build --images` (Linux), or download the CI artifact"
+        Tool::VmDisks => "build them with `azctl build --images` (Linux), or download the CI artifact",
+        Tool::QemuX86 | Tool::QemuArm => "install it with Homebrew (brew install qemu) or your system's qemu package",
+        Tool::Sqld => {
+            "install sqld (on x86-64 Linux `azctl build fetch --only sqld`), or keep the built-in database: unset AZLIN_DEV_DB"
         }
-        Tool::QemuX86 | Tool::QemuArm => "install QEMU",
-        Tool::Sqld => "run `azctl build fetch`, or install `turso`",
-        Tool::IrohRelay => "install it with `local/relay.sh up`",
+        Tool::IrohRelay => "install it with `local/relay.sh install` (cargo install iroh-relay --features server)",
         Tool::AzDrive => "build it in the azul checkout, or pass --azul",
         Tool::StateDir => "set a folder",
     }
@@ -94,6 +119,12 @@ fn cli_hint(tool: Tool) -> &'static str {
 pub fn missing(m: &Missing) -> anyhow::Error {
     let gui = from_gui();
     let message = match m {
+        Missing::NotFound(Tool::QemuArm | Tool::QemuX86) if gui => QEMU_MISSING.to_string(),
+        // sqld is a choice: the built-in database needs nothing
+        Missing::NotFound(Tool::Sqld) if gui => format!(
+            "AzCtl cannot find {}. Choose it under Settings > Local testing, or use the built-in database there.",
+            words(Tool::Sqld)
+        ),
         Missing::NotFound(t) if gui => format!(
             "AzCtl cannot find {}. Choose it under Settings > Local testing.",
             words(*t)
@@ -144,7 +175,8 @@ pub fn report() -> LocalReport {
                 used,
                 version,
                 need: match tool {
-                    Tool::Azinit => Need::Processes,
+                    // azctl runs a process-mode node itself: a node program is a choice
+                    Tool::Azinit => Need::Optional,
                     Tool::VmImage | Tool::VmDisks => Need::Vms,
                     Tool::QemuX86 | Tool::QemuArm if tool == vm_tool => Need::Vms,
                     Tool::QemuX86 | Tool::QemuArm | Tool::AzDrive => {
@@ -152,7 +184,11 @@ pub fn report() -> LocalReport {
                     }
                     Tool::IrohRelay if cfg.services.on(Role::Relay) => Need::Always,
                     Tool::IrohRelay => Need::Optional,
-                    Tool::Sqld | Tool::StateDir => Need::Always,
+                    Tool::Sqld if cfg.db.engine() == crate::localcfg::DbEngine::Sqld => {
+                        Need::Always
+                    }
+                    Tool::Sqld => Need::Optional,
+                    Tool::StateDir => Need::Always,
                 },
             }
         })

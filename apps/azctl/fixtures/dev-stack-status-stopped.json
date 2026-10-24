@@ -1,0 +1,20 @@
+{"contract":1,"command":"dev stack status","env":"dev","at":1759900000,
+ "state":"stopped",
+ "parts":[
+  {"component":"control-db","state":"off","address":"http://127.0.0.1:8080","pids":[],"logs":[],"detail":null},
+  {"component":"relay","state":"off","address":"http://127.0.0.1:3340","pids":[],"logs":[],"detail":null},
+  {"component":"fault-proxy","state":"off","address":"http://127.0.0.1:9095","pids":[],"logs":[],"detail":null},
+  {"component":"storage","state":"off","address":"http://127.0.0.1:9001","pids":[],"logs":[],"detail":null},
+  {"component":"load-balancer","state":"off","address":"http://127.0.0.1:9000","pids":[],"logs":[],"detail":null},
+  {"component":"local-ca","state":"off","address":"http://127.0.0.1:8785/acme/directory","pids":[],"logs":[],"detail":null},
+  {"component":"payment-sandbox","state":"off","address":"http://127.0.0.1:8784","pids":[],"logs":[],"detail":null},
+  {"component":"token-server","state":"off","address":"http://127.0.0.1:8081","pids":[],"logs":[],"detail":null},
+  {"component":"apps-db","state":"off","address":"http://127.0.0.1:8082","pids":[],"logs":[],"detail":null},
+  {"component":"watcher","state":"off","address":"http://127.0.0.1:8783","pids":[],"logs":[],"detail":null},
+  {"component":"meet","state":"off","address":"http://127.0.0.1:8790","pids":[],"logs":[],"detail":null}
+ ],
+ "plan":null,
+ "state_dir":"/Users/me/azul-apps/iso/dev/state",
+ "failure":null,
+ "started_at":null,
+ "check":null}

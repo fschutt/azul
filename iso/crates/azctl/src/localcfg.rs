@@ -53,6 +53,16 @@ pub const NODE_CLUSTER_PORT: u16 = 17001;
 pub const NODE_PORT_ROOM: u16 = 64;
 /// The fault proxy's listeners: room for a thousand nodes.
 pub const PROXY_PORT_ROOM: u16 = 1000;
+/// The apps' own database (AzMeet's rooms and chat), apart from the control plane's as two Turso
+/// databases are.
+pub const APPS_DB_PORT: u16 = 8082;
+/// The watcher Worker (its status page).
+pub const WATCHER_PORT: u16 = 8783;
+/// AzMeet's rendezvous Worker.
+pub const MEET_PORT: u16 = 8790;
+/// The test webhook the watcher pages: Discord, the second channel and the healthchecks ping
+/// land there instead of on the internet.
+pub const HOOK_PORT: u16 = 8799;
 
 /// How far the stack's ports reach below and above the base: the relay is the lowest, the fault
 /// proxy's listeners the highest.
@@ -381,6 +391,104 @@ pub struct LocalConfig {
     pub vms: VmSettings,
     /// The presets whose starting shape differs from [`Preset::default_shape`].
     pub shapes: BTreeMap<Preset, Shape>,
+    /// Which program serves the stack's databases, and where it keeps them.
+    pub db: DbSettings,
+    /// The parts of the stack beside the storage and its services.
+    pub stack: StackSettings,
+}
+
+/// The program that serves the stack's databases (the control plane's and the apps').
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DbEngine {
+    /// AzCtl's own stand-in for Turso: the same requests over HTTP, SQLite underneath. A
+    /// shipped AzCtl needs nothing else.
+    #[default]
+    Builtin,
+    /// The external `sqld` (libSQL's server, what Turso runs): closest to Turso.
+    Sqld,
+}
+
+impl DbEngine {
+    /// Its word (the settings' value, `AZLIN_DEV_DB`).
+    pub fn name(self) -> &'static str {
+        match self {
+            DbEngine::Builtin => "builtin",
+            DbEngine::Sqld => "sqld",
+        }
+    }
+
+    /// The engine `word` names (case and spaces aside).
+    pub fn parse(word: &str) -> Option<DbEngine> {
+        let w = word.trim().to_ascii_lowercase();
+        [DbEngine::Builtin, DbEngine::Sqld]
+            .into_iter()
+            .find(|e| e.name() == w)
+    }
+}
+
+/// Where the built-in database keeps its data.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DbStorage {
+    /// A file in the state folder: the data survives a restart of the database or the stack.
+    #[default]
+    Disk,
+    /// Memory only: fast, and gone when the database stops.
+    Memory,
+}
+
+/// The stack's databases: none set, the built-in one on disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DbSettings {
+    pub engine: Option<DbEngine>,
+    /// Only the built-in engine reads it: sqld always keeps its data on disk.
+    pub storage: Option<DbStorage>,
+}
+
+impl DbSettings {
+    pub fn engine(&self) -> DbEngine {
+        self.engine.unwrap_or_default()
+    }
+
+    pub fn storage(&self) -> DbStorage {
+        self.storage.unwrap_or_default()
+    }
+}
+
+/// The parts of the local stack that are not services of the storage ([`Role`]): on or off,
+/// none meaning the default. They keep their ports on the base ([`APPS_DB_PORT`] and the next).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StackSettings {
+    /// The apps' own database (AzMeet's rooms and chat); none: on.
+    pub apps_db: Option<bool>,
+    /// The watcher Worker with its test webhook and its scheduled run; none: on.
+    pub watcher: Option<bool>,
+    /// AzMeet's rendezvous Worker; none: on.
+    pub meet: Option<bool>,
+    /// The token server runs as the Worker build (in workerd, through wrangler) instead of
+    /// azctl's own, which starts at once; none: azctl's own.
+    pub token_worker: Option<bool>,
+}
+
+impl StackSettings {
+    pub fn apps_db_on(&self) -> bool {
+        self.apps_db.unwrap_or(true)
+    }
+
+    pub fn watcher_on(&self) -> bool {
+        self.watcher.unwrap_or(true)
+    }
+
+    pub fn meet_on(&self) -> bool {
+        self.meet.unwrap_or(true)
+    }
+
+    pub fn token_worker(&self) -> bool {
+        self.token_worker.unwrap_or(false)
+    }
 }
 
 /// The programs and folders of the local environment; none: found by [`discover`].
@@ -679,9 +787,10 @@ impl LocalConfig {
             .unwrap_or_else(|| preset.default_shape())
     }
 
-    /// The settings the CLI's variables name (`var` reads one; a number that does not read
-    /// sets nothing): `AZLIN_AZINIT`, `AZLIN_SQLD`, `AZLIN_DEV_STATE`, `AZLIN_DEV_PORT_BASE`,
-    /// `AZLIN_PAY_SANDBOX_PORT`, `AZLIN_VM_MEMORY_MB`, `AZLIN_VM_CPUS`.
+    /// The settings the CLI's variables name (`var` reads one; a number or a word that does not
+    /// read sets nothing): `AZLIN_AZINIT`, `AZLIN_SQLD`, `AZLIN_DEV_STATE`, `AZLIN_DEV_PORT_BASE`,
+    /// `AZLIN_PAY_SANDBOX_PORT`, `AZLIN_VM_MEMORY_MB`, `AZLIN_VM_CPUS`, `AZLIN_DEV_DB`
+    /// (`builtin` or `sqld`), `AZLIN_DEV_DB_MEMORY` (`1`: the built-in one in memory).
     pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> LocalConfig {
         let text = |n: &str| {
             var(n)
@@ -698,6 +807,10 @@ impl LocalConfig {
             text("AZLIN_PAY_SANDBOX_PORT").and_then(|v| v.parse().ok());
         c.vms.memory_mb = text("AZLIN_VM_MEMORY_MB").and_then(|v| v.parse().ok());
         c.vms.cpus = text("AZLIN_VM_CPUS").and_then(|v| v.parse().ok());
+        c.db.engine = text("AZLIN_DEV_DB").and_then(|v| DbEngine::parse(&v));
+        c.db.storage = text("AZLIN_DEV_DB_MEMORY")
+            .filter(|v| v == "1")
+            .map(|_| DbStorage::Memory);
         c
     }
 
@@ -720,6 +833,12 @@ impl LocalConfig {
         c.vms.profile = over.vms.profile.clone().or(c.vms.profile);
         c.vms.new_disk_gib = over.vms.new_disk_gib.or(c.vms.new_disk_gib);
         c.shapes.extend(over.shapes.iter().map(|(p, s)| (*p, *s)));
+        c.db.engine = over.db.engine.or(c.db.engine);
+        c.db.storage = over.db.storage.or(c.db.storage);
+        c.stack.apps_db = over.stack.apps_db.or(c.stack.apps_db);
+        c.stack.watcher = over.stack.watcher.or(c.stack.watcher);
+        c.stack.meet = over.stack.meet.or(c.stack.meet);
+        c.stack.token_worker = over.stack.token_worker.or(c.stack.token_worker);
         c
     }
 
@@ -798,6 +917,17 @@ impl LocalConfig {
                 1,
                 "the relay's metrics",
             ));
+        }
+        let st = &self.stack;
+        if st.apps_db_on() {
+            fixed.push((on_base(base, APPS_DB_PORT), 1, "the apps' database"));
+        }
+        if st.watcher_on() {
+            fixed.push((on_base(base, WATCHER_PORT), 1, "the watcher"));
+            fixed.push((on_base(base, HOOK_PORT), 1, "the watcher's test webhook"));
+        }
+        if st.meet_on() {
+            fixed.push((on_base(base, MEET_PORT), 1, "AzMeet's server"));
         }
         let mut taken: Vec<(u16, Role)> = Vec::new();
         let mut p = Vec::new();
