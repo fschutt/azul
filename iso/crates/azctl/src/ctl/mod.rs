@@ -17,6 +17,7 @@ pub mod abroad;
 pub mod acme;
 pub mod alerts;
 pub mod api;
+pub mod api_golive;
 pub mod audit;
 pub mod authority;
 pub mod backup;
@@ -32,13 +33,16 @@ pub mod control;
 pub mod dev;
 pub mod devenv;
 pub mod devsim;
+pub mod drill;
 pub mod disklife;
 pub mod drives;
 pub mod eric;
 pub mod failover;
+pub mod fatimg;
 pub mod finance;
 pub mod firewall;
 pub mod fleet;
+pub mod golive;
 pub mod health;
 pub mod hetzner_dns;
 pub mod http;
@@ -58,6 +62,7 @@ pub mod ops;
 pub mod out;
 pub mod overflow;
 pub mod payments;
+pub mod paysetup;
 pub mod prices;
 pub mod prices_charts;
 pub mod rebalance;
@@ -78,6 +83,7 @@ pub mod trial;
 pub mod verify;
 pub mod vm;
 pub mod voucher;
+pub mod workers;
 
 #[cfg(test)]
 mod disklife_tests;
@@ -5078,52 +5084,22 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         return Err(out::needs_confirmation(q));
                     }
                     live_guard_unless(dry_run, &e, yes)?;
-                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let plan = providers::lb_sync(&api, &ctl, yes || dry_run)
-                        .await
-                        .map_err(|err| api.halfway(err, "azctl lb sync --yes"))?;
-                    let logged = if dry_run {
-                        None
-                    } else {
-                        let detail = format!(
-                            "{} creates, {} updates, {} deletes",
-                            plan.creates.len(),
-                            plan.updates.len(),
-                            plan.deletes.len()
-                        );
-                        ctl.log_done("ctl", "lb-sync", Some(&detail)).await
-                    };
-                    let mut a = Action::new(
-                        "lb sync",
-                        dry_run,
-                        format!(
-                            "Make Cloudflare match Turso: {} creates, {} updates, {} deletes",
-                            plan.creates.len(),
-                            plan.updates.len(),
-                            plan.deletes.len()
-                        ),
-                    );
-                    a.destructive = !plan.deletes.is_empty();
-                    a.warnings.extend(logged);
-                    for c in &plan.creates {
-                        a.steps.push(format!("create {c}"));
-                    }
-                    for u in &plan.updates {
-                        a.steps.push(format!("update {u}"));
-                    }
-                    for d in &plan.deletes {
-                        a.steps.push(format!("delete {d}"));
-                    }
-                    a.finish(json!({"creates": plan.creates, "updates": plan.updates, "deletes": plan.deletes}));
+                    let a = golive::dns_sync(&cfg, &e, &ctl, dry_run, yes).await?;
                     out::emit(&a, |a| {
                         let mut t = String::new();
-                        for c in &plan.creates {
+                        let list = |k: &str| -> Vec<String> {
+                            a.details[k]
+                                .as_array()
+                                .map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                                .unwrap_or_default()
+                        };
+                        for c in list("creates") {
                             t.push_str(&format!("created {c}\n"));
                         }
-                        for u in &plan.updates {
+                        for u in list("updates") {
                             t.push_str(&format!("updated {u}\n"));
                         }
-                        for d in &plan.deletes {
+                        for d in list("deletes") {
                             t.push_str(&format!("deleted {d}\n"));
                         }
                         if a.dry_run {
@@ -5174,25 +5150,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 DnsCmd::Rdns { dry_run } => {
                     live_guard_unless(dry_run, &e, yes)?;
-                    let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let records = providers::rdns_records(&api, &ctl).await?;
-                    let mut a = Action::new(
-                        "dns rdns",
-                        dry_run,
-                        format!("Set {} PTR records at Hetzner", records.len()),
-                    );
-                    for (ip, ptr) in &records {
-                        a.steps.push(format!("PTR {ip} -> {ptr}"));
-                    }
-                    a.details = json!({
-                        "records": records.iter().map(|(ip, ptr)| json!({"ip": ip, "ptr": ptr})).collect::<Vec<_>>(),
-                    });
-                    if !dry_run {
-                        let n = providers::rdns(&api, &ctl)
-                            .await
-                            .map_err(|err| api.halfway(err, "azctl dns rdns --yes"))?;
-                        a.finish(json!({ "set": n }));
-                    }
+                    let a = golive::dns_rdns(&cfg, &e, &ctl, dry_run).await?;
                     out::emit(&a, |a| {
                         action_text(a, |a| {
                             format!(
@@ -6734,7 +6692,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     };
                     let spec = servers::AddSpec {
                         out_dir: out_dir.unwrap_or_else(|| {
-                            config::config_dir().join(&e).join("servers").join(&name)
+                            golive::server_dir(&e, &name)
                         }),
                         name,
                         cluster,

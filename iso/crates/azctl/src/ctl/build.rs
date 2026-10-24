@@ -167,7 +167,8 @@ pub fn out_dir() -> anyhow::Result<PathBuf> {
     Ok(iso_dir()?.join("out"))
 }
 
-fn sha256_file(p: &Path) -> anyhow::Result<String> {
+/// The SHA-256 of a file, read in pieces, as hex.
+pub(crate) fn sha256_file(p: &Path) -> anyhow::Result<String> {
     use sha2::Digest;
     use std::io::Read;
     let mut f = std::fs::File::open(p)?;

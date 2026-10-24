@@ -19,6 +19,9 @@ pub use super::out::Action;
 pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
 pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
 pub use super::secrets::{RecoveryKey, SecretsInit};
+/// The go-live screens' calls: boot media, certificates, cloud services, DNS, payments, backups,
+/// the restore drill, vouchers.
+pub use super::api_golive::*;
 pub use super::setup::{
     ControlState, EncryptionRow, KeysState, SecretsState, SetupDoc, KNOWN_SECRETS, SECRET_VAR,
 };
@@ -57,7 +60,7 @@ impl Failure {
 /// `f` as one run with `io`: what [`crate::run`] does before a ctl command (the HTTP client, the
 /// dev port base, the configuration), then `f` with the configuration and the environment it
 /// works on (`env`, else the configured default).
-fn call<T, F>(io: Io, env: Option<&str>, f: impl FnOnce(super::config::CtlConfig, String) -> F) -> Result<T, Failure>
+pub(super) fn call<T, F>(io: Io, env: Option<&str>, f: impl FnOnce(super::config::CtlConfig, String) -> F) -> Result<T, Failure>
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
 {
@@ -110,7 +113,7 @@ pub fn silences(io: Io, env: Option<&str>) -> Result<SilencesDoc, Failure> {
 
 /// The secrets the commands on `env` use: the local environment's are its own throwaway repo and
 /// test identity, as the CLI's `secrets` commands take them.
-fn secrets_env(env: &str) {
+pub(super) fn secrets_env(env: &str) {
     if super::dev::is_dev(env) {
         super::dev::dev_secret_env_public();
     }

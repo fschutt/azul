@@ -119,6 +119,19 @@ pub async fn upload_export(
     Ok((format!("{shown}{at}"), gone))
 }
 
+/// The names in the off-site copy's backups folder (the exports `backup export --offsite` put
+/// there, any environment's).
+pub async fn exports(cfg: &CtlConfig, env: &str) -> anyhow::Result<Vec<String>> {
+    use azinit::s3d::offsite::{shown_url, DavClient};
+    let target = target(cfg, env, None)?;
+    let http = azinit::s3d::offsite::http_client(&target, None).map_err(|e| anyhow::anyhow!(e))?;
+    let dav = DavClient::new(&target, http).map_err(|e| anyhow::anyhow!(e))?;
+    let shown = shown_url(dav.target());
+    dav.list(BACKUPS)
+        .await
+        .map_err(|e| anyhow::anyhow!("{shown}{BACKUPS}: {e}"))
+}
+
 /// `offsite status --node N`: the copier's state on that node.
 pub async fn status(ops: &Ops, node: &str) -> anyhow::Result<Value> {
     let n = ops.ctl.node_by_name(node).await?;

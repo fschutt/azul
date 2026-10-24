@@ -299,7 +299,7 @@ pub fn load_sqlite(conn: &rusqlite::Connection, e: &Export) -> anyhow::Result<()
 }
 
 /// One table of a drill.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrillTable {
     pub name: String,
     pub rows: usize,
@@ -308,7 +308,7 @@ pub struct DrillTable {
 }
 
 /// What a drill found.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrillReport {
     /// The environment the export was made from (not the one the drill runs in).
     pub export_env: String,
@@ -646,6 +646,342 @@ pub fn prune_dir(
         std::fs::remove_file(dir.join(n))?;
     }
     Ok(gone)
+}
+
+// ---- exports, their list, the schedule and the drill, as a window takes them ------------------------
+
+/// What `backup export` made.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportDoc {
+    /// The file written on this computer.
+    pub file: String,
+    pub tables: usize,
+    pub rows: usize,
+    /// The encrypted file's size.
+    pub bytes: usize,
+    /// Where the off-site copy keeps it, when it went there.
+    pub offsite: Option<String>,
+    /// The older exports deleted here and off site.
+    pub pruned: Vec<String>,
+    pub pruned_offsite: Vec<String>,
+}
+
+/// Where an export goes: a file (`out`), a folder under its default name (`dir`, older exports
+/// pruned there), and the off-site copy (`offsite`, to the target `to` or the secrets store's).
+#[derive(Debug, Clone, Default)]
+pub struct ExportTo {
+    pub out: Option<std::path::PathBuf>,
+    pub dir: Option<std::path::PathBuf>,
+    pub offsite: bool,
+    pub to: Option<String>,
+}
+
+/// `backup export`: every table, encrypted to the secrets store's keys, written where `o` says,
+/// at `now`.
+pub async fn export_to(
+    cfg: &super::config::CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    o: ExportTo,
+    now: i64,
+) -> anyhow::Result<ExportDoc> {
+    let ex = export(ctl, env, now).await?;
+    let rows: usize = ex.tables.iter().map(|t| t.rows.len()).sum();
+    let packed = encode(&ex)?;
+    let repo = super::secrets::repo(cfg, false)?;
+    let sealed = super::secrets::encrypt(&repo, &packed)?;
+    let name = file_name(env, now);
+    let path = match (&o.dir, o.out) {
+        (Some(d), _) => {
+            std::fs::create_dir_all(d)?;
+            d.join(&name)
+        }
+        (None, f) => f.unwrap_or_else(|| std::path::PathBuf::from(&name)),
+    };
+    super::config::write_private(&path, &sealed)?;
+    let (mut offsite, mut pruned_offsite) = (None, Vec::new());
+    if o.offsite {
+        let (url, gone) = super::offsite::upload_export(cfg, env, o.to, &name, sealed.clone(), now).await?;
+        offsite = Some(url);
+        pruned_offsite = gone;
+    }
+    let pruned = match &o.dir {
+        Some(d) => prune_dir(d, env, now, cfg.backup_keep_days(env))?,
+        None => Vec::new(),
+    };
+    Ok(ExportDoc {
+        file: path.display().to_string(),
+        tables: ex.tables.len(),
+        rows,
+        bytes: sealed.len(),
+        offsite,
+        pruned,
+        pruned_offsite,
+    })
+}
+
+/// One export as the backups screen lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupFile {
+    pub name: String,
+    /// The day it was made (its first second, UTC).
+    pub day: i64,
+    /// Its size on this computer, when it is here.
+    pub bytes: Option<u64>,
+    /// It is in the scheduled exports' folder on this computer.
+    pub here: bool,
+    /// The off-site copy has it.
+    pub offsite: bool,
+}
+
+/// The daily export on this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleState {
+    /// Its agent (launchd) or timer (systemd) is written for this user.
+    pub installed: bool,
+    /// When it runs, `HH:MM` on this computer's clock.
+    pub at: String,
+    /// How many days of exports are kept.
+    pub keep_days: u32,
+}
+
+/// The last drill a window ran, kept on this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrillRecord {
+    /// When it ran.
+    pub at: i64,
+    /// The export it opened.
+    pub file: String,
+    /// When that export was made.
+    pub made_at: i64,
+    pub tables: usize,
+    /// Every table loaded and matched.
+    pub ok: bool,
+}
+
+/// The backups of the control database as the backups screen shows them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupsDoc {
+    pub env: String,
+    /// The scheduled exports' folder on this computer.
+    pub dir: String,
+    /// Newest first.
+    pub files: Vec<BackupFile>,
+    /// An off-site target is in the secrets store.
+    pub offsite_target: bool,
+    /// Why the off-site copy's list could not be read.
+    pub offsite_problem: Option<String>,
+    pub schedule: ScheduleState,
+    pub last_drill: Option<DrillRecord>,
+}
+
+/// The exports of `env` among the files here (`(name, size)`) and the names off site, one row
+/// per export, newest first; any other file is left out.
+#[must_use]
+pub fn merge_files(env: &str, here: &[(String, u64)], offsite: &[String]) -> Vec<BackupFile> {
+    let mut out: Vec<BackupFile> = Vec::new();
+    for (name, bytes) in here {
+        if let Some(day) = export_day(env, name) {
+            out.push(BackupFile {
+                name: name.clone(),
+                day,
+                bytes: Some(*bytes),
+                here: true,
+                offsite: false,
+            });
+        }
+    }
+    for name in offsite {
+        let Some(day) = export_day(env, name) else { continue };
+        match out.iter_mut().find(|f| f.name == *name) {
+            Some(f) => f.offsite = true,
+            None => out.push(BackupFile {
+                name: name.clone(),
+                day,
+                bytes: None,
+                here: false,
+                offsite: true,
+            }),
+        }
+    }
+    out.sort_by(|a, b| b.day.cmp(&a.day).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+/// Where this user's scheduler keeps the daily export's agent or timer.
+fn schedule_path(env: &str) -> Option<std::path::PathBuf> {
+    let home = std::path::PathBuf::from(crate::ctx::var("HOME").ok()?);
+    Some(if cfg!(target_os = "macos") {
+        home.join("Library/LaunchAgents").join(format!("{}.plist", schedule_label(env)))
+    } else {
+        home.join(".config/systemd/user").join(format!("{}.timer", schedule_unit(env)))
+    })
+}
+
+/// The daily export's state on this computer.
+#[must_use]
+pub fn schedule_state(cfg: &super::config::CtlConfig, env: &str) -> ScheduleState {
+    let (h, m) = cfg.backup_at(env);
+    ScheduleState {
+        installed: schedule_path(env).is_some_and(|p| p.is_file()),
+        at: format!("{h:02}:{m:02}"),
+        keep_days: cfg.backup_keep_days(env),
+    }
+}
+
+/// Where the last drill's record is kept.
+fn drill_record_path(env: &str) -> std::path::PathBuf {
+    super::config::config_dir().join(env).join("backup-drill.json")
+}
+
+/// The last drill a window ran in `env`, if any.
+#[must_use]
+pub fn last_drill(env: &str) -> Option<DrillRecord> {
+    serde_json::from_slice(&std::fs::read(drill_record_path(env)).ok()?).ok()
+}
+
+/// The backups of `env`: the exports here and off site, the schedule, the last drill.
+pub async fn backups_doc(cfg: &super::config::CtlConfig, env: &str) -> BackupsDoc {
+    let dir = schedule_dir(env);
+    let here: Vec<(String, u64)> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    Some((name, e.metadata().ok()?.len()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let offsite_target = super::offsite::target(cfg, env, None).is_ok();
+    let (offsite, offsite_problem) = if offsite_target {
+        match super::offsite::exports(cfg, env).await {
+            Ok(names) => (names, None),
+            Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+        }
+    } else {
+        (Vec::new(), None)
+    };
+    BackupsDoc {
+        env: env.to_string(),
+        dir: dir.display().to_string(),
+        files: merge_files(env, &here, &offsite),
+        offsite_target,
+        offsite_problem,
+        schedule: schedule_state(cfg, env),
+        last_drill: last_drill(env),
+    }
+}
+
+/// `backup drill` of the export `file`, its result kept as the last drill of `env`.
+pub fn drill_file(env: &str, file: &std::path::Path, now: i64) -> anyhow::Result<DrillReport> {
+    let data = std::fs::read(file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+    let ex = decode(&super::secrets::decrypt(&data)?)?;
+    let rep = drill(&ex)?;
+    let record = DrillRecord {
+        at: now,
+        file: file.display().to_string(),
+        made_at: rep.made_at,
+        tables: rep.tables.len(),
+        ok: rep.ok,
+    };
+    super::config::write_private(&drill_record_path(env), &serde_json::to_vec(&record)?)?;
+    Ok(rep)
+}
+
+/// The newest export of `env` in the scheduled exports' folder.
+#[must_use]
+pub fn newest_here(env: &str) -> Option<std::path::PathBuf> {
+    let dir = schedule_dir(env);
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names
+        .iter()
+        .filter_map(|n| export_day(env, n).map(|d| (d, n)))
+        .max_by_key(|(d, _)| *d)
+        .map(|(_, n)| dir.join(n))
+}
+
+/// The words a window shows for loading the schedule (the CLI's plan names its command).
+const LOAD_STEP: &str = "start it in this computer's scheduler";
+
+/// The daily export at `at` (`HH:MM`) keeping `keep_days` days, written and started on this
+/// computer: the environment's settings changed, the agent or timer written and loaded. The plan
+/// (`dry_run`) changes nothing.
+pub fn schedule_set(
+    cfg: &mut super::config::CtlConfig,
+    env: &str,
+    at: &str,
+    keep_days: u32,
+    dry_run: bool,
+) -> anyhow::Result<super::out::Action> {
+    let mut next = cfg.clone();
+    next.set(&format!("envs.{env}.backup_at"), at)?;
+    next.set(&format!("envs.{env}.backup_keep_days"), &keep_days.to_string())?;
+    let mut a = schedule(&next, env, true)?;
+    a.steps.retain(|s| !s.starts_with("load it:"));
+    a.steps.push(LOAD_STEP.to_string());
+    a.steps.push(format!("keep the exports of the last {keep_days} days"));
+    if dry_run {
+        return Ok(a);
+    }
+    *cfg = next;
+    cfg.save()?;
+    let mut done = schedule(cfg, env, false)?;
+    schedule_load(env)?;
+    done.steps.retain(|s| !s.starts_with("load it:"));
+    done.steps.push(LOAD_STEP.to_string());
+    let (h, m) = cfg.backup_at(env);
+    done.finish(serde_json::json!({ "at": format!("{h:02}:{m:02}"), "keep_days": keep_days, "loaded": true }));
+    Ok(done)
+}
+
+/// Loads the written agent (launchd) or timer (systemd) of `env`'s daily export into this
+/// user's scheduler, replacing one loaded before.
+fn schedule_load(env: &str) -> anyhow::Result<()> {
+    let path = schedule_path(env).ok_or_else(|| anyhow::anyhow!("no HOME"))?;
+    if cfg!(target_os = "macos") {
+        let uid = crate::ctx::command("id").arg("-u").output()?;
+        let uid = String::from_utf8_lossy(&uid.stdout).trim().to_string();
+        anyhow::ensure!(!uid.is_empty(), "this user's id could not be read");
+        // a schedule loaded before is replaced (not loaded yet: this fails, and that is fine)
+        let _ = crate::ctx::command("launchctl")
+            .args(["bootout", &format!("gui/{uid}/{}", schedule_label(env))])
+            .output();
+        let out = crate::ctx::command("launchctl")
+            .args(["bootstrap", &format!("gui/{uid}"), &path.display().to_string()])
+            .output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "the scheduler did not take the daily export: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    } else {
+        let reload = crate::ctx::command("systemctl").args(["--user", "daemon-reload"]).output()?;
+        anyhow::ensure!(
+            reload.status.success(),
+            "the scheduler did not read the daily export: {}",
+            String::from_utf8_lossy(&reload.stderr).trim()
+        );
+        let timer = format!("{}.timer", schedule_unit(env));
+        let out = crate::ctx::command("systemctl")
+            .args(["--user", "enable", "--now", &timer])
+            .output()?;
+        anyhow::ensure!(
+            out.status.success(),
+            "the scheduler did not start the daily export: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
