@@ -76,6 +76,18 @@ crypto_secretbox = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 age = { workspace = true, optional = true }
 turmoil = { workspace = true, optional = true }
+# this machine's memory on macOS (ctl/procs.rs: sysctlbyname instead of the sysctl program);
+# already in the lock through azinit
+libc = { workspace = true }
+
+# the local environment's processes by pid (ctl/procs.rs: kill(2), waitpid(2) instead of the kill
+# and ps programs); already in the lock through azinit and tempfile
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.5", features = ["process"] }
+
+# a process's state and its end on Windows (ctl/procs.rs); already in the lock through tokio
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

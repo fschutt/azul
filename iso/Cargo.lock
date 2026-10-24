@@ -374,6 +374,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonwebtoken",
+ "libc",
  "log",
  "mimalloc",
  "openraft",
@@ -382,6 +383,7 @@ dependencies = [
  "rcgen",
  "reqwest 0.12.28",
  "rusqlite",
+ "rustix",
  "rustls",
  "s3s",
  "serde",
@@ -392,6 +394,7 @@ dependencies = [
  "tokio",
  "toml 1.1.6+spec-1.1.0",
  "turmoil",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

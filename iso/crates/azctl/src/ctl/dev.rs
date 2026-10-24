@@ -340,49 +340,20 @@ fn spawn(dir: &Path, what: &str, mut cmd: Command) -> anyhow::Result<u32> {
     Ok(0)
 }
 
-#[cfg(unix)]
+/// Ends `pid`: asks it to (TERM), or at once (`hard`, KILL).
 pub fn kill_pid(pid: u32, hard: bool) {
-    let sig = if hard { "-KILL" } else { "-TERM" };
-    let _ = crate::ctx::command("kill")
-        .args([sig, &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let sig = if hard {
+        super::procs::Sig::Kill
+    } else {
+        super::procs::Sig::Term
+    };
+    super::procs::signal(pid, sig);
 }
 
-#[cfg(not(unix))]
-pub fn kill_pid(pid: u32, _hard: bool) {
-    let _ = crate::ctx::command("taskkill")
-        .args(["/PID", &pid.to_string(), "/F"])
-        .status();
-}
-
-/// Whether `pid` runs. `kill -0` answers for a zombie too (a child of this process that ended and
-/// was not reaped, as the nodes `test chaos` starts are), so its state must not be `Z`.
-#[cfg(unix)]
+/// Whether `pid` runs: a child of this process that ended and was not reaped (as the nodes
+/// `test chaos` starts are) does not ([`super::procs::alive`]).
 pub fn pid_alive(pid: u32) -> bool {
-    let exists = crate::ctx::command("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !exists {
-        return false;
-    }
-    let state = crate::ctx::command("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .stderr(Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    !state.starts_with('Z')
-}
-
-#[cfg(not(unix))]
-pub fn pid_alive(_pid: u32) -> bool {
-    true
+    super::procs::alive(pid)
 }
 
 pub fn read_pid(dir: &Path, what: &str) -> Option<u32> {
@@ -391,6 +362,36 @@ pub fn read_pid(dir: &Path, what: &str) -> Option<u32> {
         .trim()
         .parse()
         .ok()
+}
+
+/// Stops the process `what` of `dir` and everything it started: it was started as the leader of
+/// its own process group ([`spawn_group`]), as a Worker is (wrangler starts workerd, which would
+/// otherwise keep the port).
+pub fn stop_group(dir: &Path, what: &str) {
+    use super::procs::{signal_group, Sig};
+    if let Some(pid) = read_pid(dir, what) {
+        signal_group(pid, Sig::Term);
+        for _ in 0..50 {
+            if !pid_alive(pid) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // what it started may outlive it: the whole group, hard
+        signal_group(pid, Sig::Kill);
+        let _ = std::fs::remove_file(pid_path(dir, what));
+    }
+}
+
+/// Starts `cmd` as the process `what` of `dir` and the leader of a process group of its own, so
+/// [`stop_group`] reaches what it starts.
+pub fn spawn_group(dir: &Path, what: &str, mut cmd: Command) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    spawn(dir, what, cmd).map(|_| ())
 }
 
 pub fn stop(dir: &Path, what: &str) {

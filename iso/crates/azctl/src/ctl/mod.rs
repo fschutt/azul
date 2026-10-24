@@ -62,6 +62,8 @@ pub mod prices;
 pub mod prices_charts;
 pub mod rebalance;
 pub mod profiles;
+// the local environment's processes by pid: system calls, no kill, ps or sysctl
+pub mod procs;
 pub mod providers;
 pub mod release;
 pub mod relkey;
