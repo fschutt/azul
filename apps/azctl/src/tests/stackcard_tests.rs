@@ -184,3 +184,16 @@ fn the_status_document_reads_into_the_card() {
         Parsed::Doc(model::Document { body: Body::StackStatus(_), .. })
     ));
 }
+
+/// Start all and Stop light the status light as the Start and the Teardown do, and the light
+/// names the stack's parts in words when one is down.
+#[test]
+fn the_cards_start_and_stop_light_the_status_as_a_start_and_a_stop_do() {
+    assert!(crate::local::is_start("dev stack up"));
+    assert!(crate::local::is_stop("dev stack down") && crate::local::is_stop("dev stack wipe"));
+    assert!(!crate::local::is_start("dev stack status") && !crate::local::is_stop("dev stack check"));
+    en();
+    assert_eq!(crate::local::service_title("apps-db"), part_name(Component::AppsDb));
+    assert_eq!(crate::local::service_title("worker-meet"), part_name(Component::Meet));
+    assert!(!crate::local::service_title("hook").contains("hook"), "words, not a process name");
+}
