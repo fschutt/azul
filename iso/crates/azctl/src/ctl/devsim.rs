@@ -1,11 +1,14 @@
 //! The local environment as a model of the storage: `dev up --preset` starts it in one of three
 //! shapes sized for this machine, and refuses a shape this machine cannot hold before anything
-//! starts, so a start never ends in swap.
+//! starts, so a start never ends in swap. A preset is only a starting map: its servers, their
+//! disks and the layout come from the local settings, over the defaults table
+//! ([`crate::localcfg::Preset::default_shape`]):
 //!
-//! - `single`: one node, a block of one slot (1+0), three small disks - the least that runs;
-//! - `stage0`: one server whose twelve disks a signed cluster map places 4+2 across (the v1
+//! - `single`: one node on the block store, a block of one slot - the least that runs;
+//! - `stage0`: one server whose disks a signed cluster map places every chunk across (the v1
 //!   store), as the first rented server runs it;
-//! - `cluster`: six nodes, one block of six slots (4+2 across the nodes).
+//! - `cluster`: several servers on the cluster map, one group from the start, so a server joins
+//!   it while it runs.
 //!
 //! The memory check counts what an environment takes: each VM's guest memory and QEMU's own beside
 //! it (or each node's process), the local services (sqld, the load balancer, the token server, the
@@ -26,6 +29,9 @@ use azlin_proto::placement::sign::MapKey;
 use azlin_proto::placement::SHARDS;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+pub use crate::localcfg::{Preset, StoreKind};
+use crate::localcfg::LocalConfig;
 
 use super::control::Ctl;
 use super::dev::{self, DevJson, DevNode, UpOpts};
@@ -48,50 +54,13 @@ pub const SERVICES_MB: u64 = 512;
 /// MB. An 8 GB machine has 5.5 GB left for an environment.
 pub const SYSTEM_RESERVE_MB: u64 = 2560;
 
-/// The shapes `dev up --preset` starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Preset {
-    /// One node, a block of one slot, three small disks.
-    Single,
-    /// One server, 4+2 across its twelve disks (the v1 store's stage 0).
-    Stage0,
-    /// Six nodes, 4+2 across them.
-    Cluster,
-}
-
-/// Which store an environment runs. It decides how a new disk or a new server is taken in, and
-/// where the progress of the moves comes from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum StoreKind {
-    /// The block store: a block's k+m slots are its nodes, and a node spreads its pieces over its
-    /// own disks (`/admin/disks/rebalance`). A node never joins a block.
-    #[default]
-    Block,
-    /// The v1 store (stage 0 and the servers added to it): a signed cluster map places 4+2 over
-    /// every disk of every server; a disk or a server joins with the next map epoch, and the
-    /// servers' PG engines move the shards to where the new epoch puts them.
-    V1,
-}
-
-impl StoreKind {
-    /// The word dev.json and the documents use.
-    pub fn name(self) -> &'static str {
-        match self {
-            StoreKind::Block => "block",
-            StoreKind::V1 => "v1",
-        }
-    }
-}
-
 /// What a preset starts and how large it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PresetPlan {
     pub preset: Preset,
     pub nodes: u32,
     /// The layout `dev up` takes (`k+m`).
-    pub layout: &'static str,
+    pub layout: String,
     pub disks_per_node: u32,
     pub store: StoreKind,
     /// Each VM's guest memory, MB (`AZLIN_VM_MEMORY_MB` at `up` still wins).
@@ -101,55 +70,27 @@ pub struct PresetPlan {
 }
 
 impl Preset {
-    /// Every preset, smallest first: the order the GUI offers them in.
-    pub const ALL: [Preset; 3] = [Preset::Single, Preset::Stage0, Preset::Cluster];
-
-    /// Its word (`--preset <word>`).
-    pub fn name(self) -> &'static str {
-        match self {
-            Preset::Single => "single",
-            Preset::Stage0 => "stage0",
-            Preset::Cluster => "cluster",
-        }
-    }
-
-    /// The preset `word` names (case and spaces aside).
-    pub fn parse(word: &str) -> Option<Preset> {
-        let w = word.trim().to_ascii_lowercase();
-        Preset::ALL.into_iter().find(|p| p.name() == w)
-    }
-
+    /// What it starts with the default shapes.
     pub fn plan(self) -> PresetPlan {
-        match self {
-            Preset::Single => PresetPlan {
-                preset: self,
-                nodes: 1,
-                layout: "1+0",
-                disks_per_node: 3,
-                store: StoreKind::Block,
-                vm_memory_mb: 1024,
-                disk_bytes: PRESET_DISK_BYTES,
-            },
-            Preset::Stage0 => PresetPlan {
-                preset: self,
-                nodes: 1,
-                layout: "4+2",
-                disks_per_node: 12,
-                store: StoreKind::V1,
-                // what a server of the v1 store gets (dev::vm_memory_mb): a heal under load
-                // needs about 2 GiB
-                vm_memory_mb: dev::vm_memory_mb(None, 12),
-                disk_bytes: PRESET_DISK_BYTES,
-            },
-            Preset::Cluster => PresetPlan {
-                preset: self,
-                nodes: 6,
-                layout: "4+2",
-                disks_per_node: 2,
-                store: StoreKind::Block,
-                vm_memory_mb: 1024,
-                disk_bytes: PRESET_DISK_BYTES,
-            },
+        self.plan_in(&LocalConfig::default())
+    }
+
+    /// What it starts with the shapes and VM memory of `cfg`.
+    pub fn plan_in(self, cfg: &LocalConfig) -> PresetPlan {
+        let shape = cfg.shape(self);
+        PresetPlan {
+            preset: self,
+            nodes: shape.servers,
+            layout: shape.layout(),
+            disks_per_node: shape.disks_per_server,
+            store: self.store(),
+            // a server of the v1 store with many disks gets what a heal under load needs
+            // (dev::vm_memory_mb), a node of a few disks 1 GiB
+            vm_memory_mb: cfg
+                .vms
+                .memory_mb
+                .unwrap_or_else(|| dev::vm_memory_mb(None, shape.disks_per_server)),
+            disk_bytes: PRESET_DISK_BYTES,
         }
     }
 }
@@ -176,6 +117,8 @@ pub struct UpChoice {
     pub layout: String,
     pub disks_per_node: u32,
     pub sizing: Sizing,
+    /// The store a preset runs; none: told by the shape as it always was.
+    pub store: Option<StoreKind>,
 }
 
 /// The defaults of `dev up` without a preset: `--layout 2+1`, two disks per node, as many nodes
@@ -184,11 +127,26 @@ const DEFAULT_LAYOUT: &str = "2+1";
 const DEFAULT_DISKS: u32 = 2;
 
 /// The start `preset` (a word) or the flags (`--nodes`, `--layout`, `--disks-per-node`, none:
-/// their defaults) ask for.
+/// their defaults) ask for, with the run's local settings ([`up_choice_in`]).
 ///
 /// # Errors
-/// An unknown preset, or a preset with any of the flags beside it (`usage`).
+/// What [`up_choice_in`] refuses.
 pub fn up_choice(
+    preset: Option<&str>,
+    nodes: Option<u32>,
+    layout: Option<&str>,
+    disks_per_node: Option<u32>,
+) -> anyhow::Result<UpChoice> {
+    up_choice_in(&super::localrun::settings(), preset, nodes, layout, disks_per_node)
+}
+
+/// [`up_choice`] with the presets' shapes and VM memory of `cfg`.
+///
+/// # Errors
+/// An unknown preset, or a preset with any of the flags beside it (`usage`); a shape its store
+/// cannot run (`not_configured`: the settings say it).
+pub fn up_choice_in(
+    cfg: &LocalConfig,
     preset: Option<&str>,
     nodes: Option<u32>,
     layout: Option<&str>,
@@ -200,6 +158,7 @@ pub fn up_choice(
             layout: layout.unwrap_or(DEFAULT_LAYOUT).to_string(),
             disks_per_node: disks_per_node.unwrap_or(DEFAULT_DISKS),
             sizing: Sizing::default(),
+            store: None,
         });
     };
     let p = Preset::parse(word).ok_or_else(|| {
@@ -217,10 +176,16 @@ pub fn up_choice(
             ),
         ));
     }
-    let plan = p.plan();
+    cfg.shape(p).check(p.store()).map_err(|e| {
+        out::err(
+            out::NOT_CONFIGURED,
+            format!("the {} preset's shape: {e}", p.name()),
+        )
+    })?;
+    let plan = p.plan_in(cfg);
     Ok(UpChoice {
         nodes: plan.nodes,
-        layout: plan.layout.to_string(),
+        layout: plan.layout.clone(),
         disks_per_node: plan.disks_per_node,
         sizing: Sizing {
             preset: Some(p),
@@ -228,6 +193,7 @@ pub fn up_choice(
             disk_bytes: Some(plan.disk_bytes),
             hotplug: true,
         },
+        store: Some(plan.store),
     })
 }
 
@@ -245,6 +211,7 @@ pub fn up_opts(choice: &UpChoice, processes: bool, target: Option<String>) -> Up
         fault_proxy: false,
         canary_release: None,
         target,
+        store: choice.store,
     }
 }
 
@@ -351,19 +318,20 @@ pub fn env_fit(what: &str, nodes: u32, vms: bool, vm_memory_mb: u32, total_mb: O
     )
 }
 
-/// Whether `preset` fits a machine of `total_mb` (`vms`: as VMs, else as processes).
-pub fn preset_fit(preset: Preset, vms: bool, total_mb: Option<u64>) -> Fit {
-    let plan = preset.plan();
+/// Whether `preset` as `cfg` shapes it fits a machine of `total_mb` (`vms`: as VMs, else as
+/// processes).
+pub fn preset_fit_in(cfg: &LocalConfig, preset: Preset, vms: bool, total_mb: Option<u64>) -> Fit {
+    let plan = preset.plan_in(cfg);
     env_fit(preset.name(), plan.nodes, vms, plan.vm_memory_mb, total_mb)
 }
 
-/// Every preset with whether it fits a machine of `total_mb`.
-pub fn preset_fits(vms: bool, total_mb: Option<u64>) -> Vec<PresetFit> {
+/// Every preset with whether it fits a machine of `total_mb`, with the shapes of `cfg`.
+pub fn preset_fits_in(cfg: &LocalConfig, vms: bool, total_mb: Option<u64>) -> Vec<PresetFit> {
     Preset::ALL
         .into_iter()
         .map(|p| PresetFit {
-            plan: p.plan(),
-            fit: preset_fit(p, vms, total_mb),
+            plan: p.plan_in(cfg),
+            fit: preset_fit_in(cfg, p, vms, total_mb),
         })
         .collect()
 }
@@ -447,7 +415,7 @@ pub fn up_fit(opts: &UpOpts, sizing: &Sizing, total_mb: Option<u64>) -> anyhow::
     let (_, _, nodes, _) = dev::block_layout(opts)?;
     let vms = !opts.processes;
     let memory = effective_vm_memory_mb(
-        dev::env_u32("AZLIN_VM_MEMORY_MB"),
+        super::localrun::settings().vms.memory_mb,
         sizing.vm_memory_mb,
         opts.disks_per_node,
     );
@@ -1157,6 +1125,41 @@ pub fn with_disk(
 fn take_in(m: &mut ClusterMap, id: DiskId) -> anyhow::Result<()> {
     super::map::set_disk_state(m, id, DiskState::BurnIn)?;
     super::map::set_disk_state(m, id, DiskState::In)
+}
+
+/// The first epoch of a cluster map: one datacenter named `dc`, every server of `servers` in it
+/// (its `dc` field is set here) with its disks' tags, every disk `In` at full weight, under
+/// `rule`. No named voters: every server of the map votes.
+///
+/// # Errors
+/// A server or a disk the map refuses (a server twice, a tag twice).
+pub fn first_map_of(
+    cluster: &str,
+    dc: &str,
+    rule: azlin_proto::placement::map::Rule,
+    now: i64,
+    capacity_gb: u32,
+    servers: Vec<(Server, Vec<String>)>,
+) -> anyhow::Result<ClusterMap> {
+    let mut m = ClusterMap::first(cluster, rule, now);
+    let dc_id = super::map::ensure_dc(&mut m, dc, "dev");
+    for (mut server, tags) in servers {
+        server.dc = dc_id;
+        let id = server.id;
+        super::map::put_server(&mut m, server)?;
+        for tag in &tags {
+            let disk = m.next_disk_id();
+            m.disks.push(azlin_proto::placement::map::Disk {
+                id: disk,
+                server: id,
+                tag: tag.clone(),
+                capacity_gb,
+                state: DiskState::In,
+                weight_milli: 1000,
+            });
+        }
+    }
+    Ok(m)
 }
 
 /// The new server (`make` it for its datacenter's id) and its disks in the next epoch, in the

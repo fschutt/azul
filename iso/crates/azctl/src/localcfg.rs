@@ -1151,13 +1151,13 @@ pub fn resolve(tool: Tool, cfg: &LocalConfig, places: &Places, look: &dyn Look) 
         return Err(Missing::SettingGone(tool, p.clone()));
     }
     let list = candidates(tool, cfg, places, look);
-    if let Some(c) = list.iter().find(|c| c.found) {
-        return Ok(c.clone());
+    // the first place, whether its folder is there yet or not: a start makes it
+    if tool == Tool::StateDir {
+        return list.into_iter().next().ok_or(Missing::NotFound(tool));
     }
-    match (tool, list.into_iter().next()) {
-        (Tool::StateDir, Some(first)) => Ok(first),
-        _ => Err(Missing::NotFound(tool)),
-    }
+    list.into_iter()
+        .find(|c| c.found)
+        .ok_or(Missing::NotFound(tool))
 }
 
 #[cfg(test)]

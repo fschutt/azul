@@ -55,6 +55,7 @@ fn opts(nodes: u32, layout: &str) -> UpOpts {
         fault_proxy: false,
         canary_release: None,
         target: None,
+        store: None,
     }
 }
 

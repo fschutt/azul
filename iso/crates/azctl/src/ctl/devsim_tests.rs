@@ -6,6 +6,11 @@ use super::*;
 use crate::ctl::dev::{block_layout, DevJson, DevNode};
 use crate::localcfg::{LocalConfig, Shape};
 
+/// Whether `preset` with the default shapes fits a machine of `total_mb`.
+fn preset_fit(preset: Preset, vms: bool, total_mb: Option<u64>) -> Fit {
+    preset_fit_in(&LocalConfig::default(), preset, vms, total_mb)
+}
+
 /// The owner's Mac: 8 GB.
 const MAC_8GB: Option<u64> = Some(8192);
 /// The owner's Linux PC: 16 GB as /proc/meminfo counts it (the kernel keeps a little).

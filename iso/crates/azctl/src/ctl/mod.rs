@@ -4585,6 +4585,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         fault_proxy: false,
                         canary_release: None,
                         target: None,
+                        store: None,
                     })
                     .await?;
                 }
@@ -4626,6 +4627,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         fault_proxy: false,
                         canary_release: None,
                         target: None,
+                        store: None,
                     })
                     .await?;
                 }
@@ -4662,6 +4664,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         fault_proxy: false,
                         canary_release: None,
                         target: None,
+                        store: None,
                     })
                     .await?;
                 }
@@ -4688,6 +4691,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         fault_proxy: false,
                         canary_release: None,
                         target: None,
+                        store: None,
                     })
                     .await?;
                 }
@@ -4789,6 +4793,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     fault_proxy: false,
                     canary_release: None,
                     target: None,
+                    store: None,
                 };
                 let mut suites = Vec::new();
                 if started_here {
@@ -8049,6 +8054,7 @@ async fn test_e2e(
             fault_proxy: false,
             canary_release: Some("v99.0.0".into()),
             target: None,
+            store: None,
         })
         .await?;
     }
@@ -8127,6 +8133,7 @@ async fn test_soak(
             fault_proxy: false,
             canary_release: None,
             target: None,
+            store: None,
         })
         .await?;
     }
@@ -8207,6 +8214,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             fault_proxy: o.fault_proxy,
             canary_release: None,
             target: None,
+            store: None,
         })
         .await?;
     }

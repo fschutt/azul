@@ -135,10 +135,11 @@ pub fn host_memory_mb() -> Option<u64> {
     super::devsim::host_memory_mb()
 }
 
-/// Every preset with whether it fits a machine of `total_mb` as VMs (`vms`) or processes: what
-/// the GUI offers, a preset that does not fit greyed out with its reason. Nothing starts.
-pub fn preset_fits(vms: bool, total_mb: Option<u64>) -> Vec<PresetFit> {
-    super::devsim::preset_fits(vms, total_mb)
+/// Every preset as the local settings `cfg` shape it, with whether it fits a machine of
+/// `total_mb` as VMs (`vms`) or processes: what the GUI offers, a preset that does not fit
+/// greyed out with its reason. Nothing starts.
+pub fn preset_fits(cfg: &crate::localcfg::LocalConfig, vms: bool, total_mb: Option<u64>) -> Vec<PresetFit> {
+    super::devsim::preset_fits_in(cfg, vms, total_mb)
 }
 
 /// Whether one more server fits beside an environment of `nodes` (VMs of `vm_memory_mb` each,

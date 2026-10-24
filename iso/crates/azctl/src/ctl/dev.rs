@@ -14,43 +14,30 @@ use serde::{Deserialize, Serialize};
 use super::control::{self, Ctl};
 
 pub const DEV_ENV: &str = "dev";
-pub const SQLD_PORT: u16 = 8080;
-pub const TOKEN_PORT: u16 = 8081;
-pub const LB_PORT: u16 = 9000;
-pub const LB_ADMIN_PORT: u16 = 9090;
+// The stack's ports on the default base: their one table is `crate::localcfg`.
+pub use crate::localcfg::{
+    on_base, DEFAULT_PORT_BASE, LB_ADMIN_PORT, LB_PORT, PROXY_ADMIN_PORT, PROXY_BASE_PORT,
+    RELAY_PORT, SANDBOX_PORT, SQLD_PORT, TOKEN_PORT,
+};
 
-/// The port base of the default environment: its control plane's port. Every port of an
-/// environment keeps its distance to the base, so a second environment (its own
-/// `AZLIN_DEV_STATE`) runs next to the first on another base.
-pub const DEFAULT_PORT_BASE: u16 = SQLD_PORT;
 /// The variable naming the port base. `dev up` records the base in the state dir, so later
 /// commands on that state dir find it without the variable.
 pub const PORT_BASE_ENV: &str = "AZLIN_DEV_PORT_BASE";
 const PORT_BASE_FILE: &str = "port-base";
-/// How far the stack's ports reach below and above the base: local/'s iroh relay at 3340 is the
-/// lowest, the fault proxy's listeners from 18001 (with room for a thousand nodes) the highest.
-const PORTS_BELOW_BASE: u16 = DEFAULT_PORT_BASE - 3340;
-const PORTS_ABOVE_BASE: u16 = PROXY_BASE_PORT + 1000 - DEFAULT_PORT_BASE;
+/// The ports of the services that had one of their own at `up` (`{"8081": 18081}`, by their
+/// default port): later commands on the state dir find them without the settings.
+const OWN_PORTS_FILE: &str = "own-ports.json";
 
 /// A port base as given (`AZLIN_DEV_PORT_BASE`, the state dir's record): a number that leaves
 /// every port of the stack between 1024 and 65535.
 pub fn port_base_of(text: &str) -> anyhow::Result<u16> {
-    let lowest = 1024 + PORTS_BELOW_BASE;
-    let highest = u16::MAX - PORTS_ABOVE_BASE;
-    match text.trim().parse::<u16>() {
-        Ok(base) if (lowest..=highest).contains(&base) => Ok(base),
-        _ => anyhow::bail!(
-            "a port base is a number from {lowest} to {highest}, so every port of the stack keeps its distance to it: not {:?}",
+    let base = text.trim().parse::<u16>().map_err(|_| {
+        anyhow::anyhow!(
+            "a port base is a number, so every port of the stack keeps its distance to it: not {:?}",
             text.trim()
-        ),
-    }
-}
-
-/// `default`, a port of the environment on the default base, on `base`.
-pub fn on_base(base: u16, default: u16) -> u16 {
-    let moved = i32::from(default) + i32::from(base) - i32::from(DEFAULT_PORT_BASE);
-    // a base that [`port_base_of`] took keeps every port of the stack in range
-    u16::try_from(moved).unwrap_or(default)
+        )
+    })?;
+    crate::localcfg::port_base_ok(base).map_err(anyhow::Error::msg)
 }
 
 /// Records `base` as the port base of the environment in `dir`.
@@ -78,6 +65,15 @@ pub fn recorded_port_base(dir: &Path) -> anyhow::Result<Option<u16>> {
 fn current_port_base() -> anyhow::Result<u16> {
     let dir = state_dir();
     let recorded = recorded_port_base(&dir)?;
+    if super::localrun::from_gui() {
+        // a GUI's base applies at the next start: a running environment keeps its own
+        return match (recorded, super::localrun::settings().services.port_base) {
+            (Some(r), _) if dev_json_path().exists() => Ok(r),
+            (_, Some(asked)) => crate::localcfg::port_base_ok(asked).map_err(anyhow::Error::msg),
+            (Some(r), None) => Ok(r),
+            (None, None) => Ok(DEFAULT_PORT_BASE),
+        };
+    }
     let asked = match crate::ctx::var(PORT_BASE_ENV) {
         Ok(v) if !v.trim().is_empty() => {
             Some(port_base_of(&v).map_err(|e| anyhow::anyhow!("{PORT_BASE_ENV}: {e}"))?)
@@ -106,9 +102,38 @@ pub fn port_base() -> u16 {
     current_port_base().unwrap_or(DEFAULT_PORT_BASE)
 }
 
-/// `default`, a port of the default environment, on this environment's base.
+/// `default`, a port of the default environment, as this environment has it: the port of its
+/// own a service was given (a running environment keeps the ones it started with), else on the
+/// environment's base.
 pub fn port(default: u16) -> u16 {
-    on_base(port_base(), default)
+    own_port(default).unwrap_or_else(|| on_base(port_base(), default))
+}
+
+/// The port of its own the service whose default is `default` has.
+fn own_port(default: u16) -> Option<u16> {
+    if dev_json_path().exists() {
+        if let Some(recorded) = recorded_own_ports(&state_dir()) {
+            return recorded.get(&default).copied();
+        }
+    }
+    super::localrun::settings().services.own_port(default)
+}
+
+/// Records the services' own ports for the environment in `dir`.
+fn record_own_ports(dir: &Path, services: &crate::localcfg::LocalServices) -> anyhow::Result<()> {
+    let own: std::collections::BTreeMap<String, u16> = crate::localcfg::Role::ALL
+        .into_iter()
+        .filter_map(|r| Some((r.default_port().to_string(), services.get(r).port?)))
+        .collect();
+    std::fs::write(dir.join(OWN_PORTS_FILE), serde_json::to_vec(&own)?)?;
+    Ok(())
+}
+
+/// The own ports recorded in `dir`, by default port (none: no record).
+fn recorded_own_ports(dir: &Path) -> Option<std::collections::BTreeMap<u16, u16>> {
+    let text = std::fs::read(dir.join(OWN_PORTS_FILE)).ok()?;
+    let m: std::collections::BTreeMap<String, u16> = serde_json::from_slice(&text).ok()?;
+    Some(m.into_iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -168,6 +193,14 @@ pub struct DevJson {
     /// nodes added later (`dev node add`) get it too (`<node dir>/disk-total`).
     #[serde(default)]
     pub disk_bytes: Option<u64>,
+    /// The load balancer runs (the local settings may turn it off; then `endpoint` is the first
+    /// server's address and nothing follows the node list). True in a dev.json from before.
+    #[serde(default = "yes")]
+    pub load_balancer: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl DevJson {
@@ -229,23 +262,10 @@ pub const DEV_DAV_ENV: &str = "AZLIN_DEV_DAV";
 /// `[meta] dir`), so its Raft log is mirrored onto its first data disk as at stage 0.
 pub const DEV_META_SSD_ENV: &str = "AZLIN_DEV_META_SSD";
 
-pub const PROXY_ADMIN_PORT: u16 = 9095;
-pub const PROXY_BASE_PORT: u16 = 18001;
-
-/// Where the state lives: `$AZLIN_DEV_STATE`, else `<workspace>/iso/dev/state`, else `~/.local/share/azlin/dev`.
+/// Where the state lives: the local settings' folder (the CLI: `$AZLIN_DEV_STATE`), else the
+/// checkout's `iso/dev/state`, else `~/.local/share/azlin/dev` (`localcfg::discover`).
 pub fn state_dir() -> PathBuf {
-    if let Ok(d) = crate::ctx::var("AZLIN_DEV_STATE") {
-        return PathBuf::from(d);
-    }
-    if let Some(ws) = workspace_root() {
-        return ws.join("iso").join("dev").join("state");
-    }
-    let home = crate::ctx::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home)
-        .join(".local")
-        .join("share")
-        .join("azlin")
-        .join("dev")
+    super::localrun::path(crate::localcfg::Tool::StateDir).unwrap_or_else(|_| PathBuf::from("."))
 }
 
 /// The repository root (the directory holding `iso/PLAN.md`), found from the current dir or the binary.
@@ -285,28 +305,13 @@ pub fn control_url() -> String {
     format!("libsql://127.0.0.1:{}?tls=0", port(SQLD_PORT))
 }
 
-/// The sqld binary: `$AZLIN_SQLD`, `sqld` in PATH, or the cached download (`ctl build fetch`).
-pub fn sqld_binary() -> Option<PathBuf> {
-    if let Ok(p) = crate::ctx::var("AZLIN_SQLD") {
-        return Some(PathBuf::from(p));
-    }
-    for p in [
-        "/opt/sqld/libsql-server-x86_64-unknown-linux-gnu/sqld",
-        "/opt/sqld/sqld",
-    ] {
-        if Path::new(p).exists() {
-            return Some(PathBuf::from(p));
-        }
-    }
-    let cache = super::build::cache_dir().join("sqld").join("sqld");
-    if cache.exists() {
-        return Some(cache);
-    }
-    crate::ctx::var_os("PATH").and_then(|p| {
-        std::env::split_paths(&p)
-            .map(|d| d.join("sqld"))
-            .find(|f| f.is_file())
-    })
+/// The sqld binary: the local settings' (the CLI: `$AZLIN_SQLD`), else the first found in PATH,
+/// Homebrew or azctl's download (`ctl build fetch`).
+///
+/// # Errors
+/// None chosen and none found, or the chosen one gone (`not_configured`).
+pub fn sqld_binary() -> anyhow::Result<PathBuf> {
+    super::localrun::path(crate::localcfg::Tool::Sqld)
 }
 
 fn pid_path(dir: &Path, what: &str) -> PathBuf {
@@ -450,28 +455,14 @@ fn dev_release_pubkeys() -> Vec<String> {
     v
 }
 
-/// The node binary for process mode: `$AZLIN_AZINIT`, else `azinit` next to the program that is
-/// azctl (the same `cargo build` produces both), else the repository's own build
-/// (`iso/target/{debug,release}/azinit`: AzCtl lives in another target folder than azinit).
+/// The node binary for process mode: the local settings' (the CLI: `$AZLIN_AZINIT`), else the
+/// first found beside the running program, in its app bundle, in the checkout's builds, PATH or
+/// Homebrew (`localcfg::discover`).
+///
+/// # Errors
+/// None chosen and none found, or the chosen one gone (`not_configured`).
 pub fn azinit_exe() -> anyhow::Result<PathBuf> {
-    if let Ok(p) = crate::ctx::var("AZLIN_AZINIT") {
-        return Ok(PathBuf::from(p));
-    }
-    let beside = crate::ctx::self_program().program.with_file_name("azinit");
-    let mut tried = vec![beside];
-    if let Some(ws) = workspace_root() {
-        for profile in ["debug", "release"] {
-            tried.push(ws.join("iso").join("target").join(profile).join("azinit"));
-        }
-    }
-    if let Some(p) = tried.iter().find(|p| p.exists()) {
-        return Ok(p.clone());
-    }
-    let shown: Vec<String> = tried.iter().map(|p| p.display().to_string()).collect();
-    anyhow::bail!(
-        "azinit not found ({}): `cargo build -p azinit --features dev` (or set AZLIN_AZINIT)",
-        shown.join(", ")
-    )
+    super::localrun::path(crate::localcfg::Tool::Azinit)
 }
 
 /// Waits until `url` answers at all, whatever its status: the process is up, ready or not.
@@ -528,6 +519,44 @@ pub struct UpOpts {
     pub canary_release: Option<String>,
     /// VM mode: the kernel target (`cloud-x86` on x86 hosts, `qemu-arm64` on Apple silicon).
     pub target: Option<String>,
+    /// The store the environment runs; none: told by its shape (one node with a larger layout
+    /// is the v1 store's stage 0, anything else the block store).
+    pub store: Option<super::devsim::StoreKind>,
+}
+
+/// Which of the local services a start runs: the settings' switches, and the start's own flags
+/// (`--no-token` turns the token server off, `--fault-proxy` the fault proxy on).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Starts {
+    pub token: bool,
+    pub lb: bool,
+    pub proxy: bool,
+    pub ca: bool,
+    pub sandbox: bool,
+    pub relay: bool,
+}
+
+/// What a start of `opts` runs under the settings' `services`.
+pub fn starts(services: &crate::localcfg::LocalServices, opts: &UpOpts) -> Starts {
+    use crate::localcfg::Role;
+    Starts {
+        token: services.on(Role::TokenServer) && !opts.no_token,
+        lb: services.on(Role::LoadBalancer),
+        proxy: services.on(Role::FaultProxy) || opts.fault_proxy,
+        ca: services.on(Role::LocalCa),
+        sandbox: services.on(Role::PaymentSandbox),
+        relay: services.on(Role::Relay),
+    }
+}
+
+/// The environment's S3 endpoint: the load balancer, or without it the first server.
+pub fn endpoint_url(lb: bool) -> String {
+    let p = if lb {
+        port(LB_PORT)
+    } else {
+        port(crate::localcfg::NODE_S3_PORT)
+    };
+    format!("http://127.0.0.1:{p}")
 }
 
 /// The dev provider's webhook secret in the state dir (the keychain's `<env>/token-webhook-secret`
@@ -736,11 +765,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
             None => super::vm::Target::native(),
         };
         t.kernel()?;
-        anyhow::ensure!(
-            super::vm::qemu_available(&t),
-            "{} not found: install QEMU (brew install qemu / apt install qemu-system)",
-            t.qemu()
-        );
+        super::vm::qemu_ready(&t)?;
         Some(t)
     };
     let dir = state_dir();
@@ -774,16 +799,17 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
         }
     }
     dev_secret_env(&dir);
-    let (k, m, n, stage0) = block_layout(&opts)?;
+    let (k, m, n, v1) = block_layout(&opts)?;
+    let local = super::localrun::settings();
+    let run = starts(&local.services, &opts);
+    // the services' own ports, so later commands on this state find them
+    record_own_ports(&dir, &local.services)?;
+    let relay = iroh_relay_url(run.relay);
 
     // 1. sqld with JWT auth
     let seed = control::jwt_seed(DEV_ENV).ok_or_else(|| anyhow::anyhow!("dev jwt seed"))?;
     std::fs::write(dir.join("jwt.pub.pem"), control::jwt_public_pem(&seed))?;
-    let sqld = sqld_binary().ok_or_else(|| {
-        anyhow::anyhow!(
-            "sqld not found: set AZLIN_SQLD, run `azctl build fetch`, or install `turso`"
-        )
-    })?;
+    let sqld = sqld_binary()?;
     stop(&dir, "sqld");
     spawn_sqld_at(&dir, &sqld)?;
     say!("sqld: starting on 127.0.0.1:{}", port(SQLD_PORT));
@@ -808,7 +834,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
     say!("schema: {n_stmts} statements applied");
     // the checked-in hardware profiles, so the dev nodes' rows and the test images name them
     super::profiles::register(&ctl, &[], false).await?;
-    let endpoint = format!("http://127.0.0.1:{}", port(LB_PORT));
+    let endpoint = endpoint_url(run.lb);
     let (block, box_key) = ctl.block_create("b1", &endpoint, k, m, "local").await?;
     let master = ctl.token_master()?;
     let epochs = ctl.block_secrets_rotate(&block, &master).await?;
@@ -839,15 +865,15 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
             slot,
             name: format!("n{}", slot + 1),
             idx: slot as u16,
-            proxy_port: opts
-                .fault_proxy
+            proxy_port: run
+                .proxy
                 .then_some(port(PROXY_BASE_PORT) + slot as u16),
             release_override: (slot + 1 == n)
                 .then(|| opts.canary_release.clone())
                 .flatten(),
             disks: opts.disks_per_node,
             vm: vm_target.is_some(),
-            iroh_relay: dev_iroh_relay(),
+            iroh_relay: relay.clone(),
         };
         nodes.push(register_node(&ctl, &block, &box_key, spec).await?);
     }
@@ -887,17 +913,17 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
         created_at: azinit::util::now(),
         fast_raft: opts.fast_raft,
         extra_node_args: opts.extra_node_args.clone(),
-        proxy_admin: opts
-            .fault_proxy
+        proxy_admin: run
+            .proxy
             .then(|| format!("127.0.0.1:{}", port(PROXY_ADMIN_PORT))),
         canary_release: opts.canary_release.clone(),
         disks_per_node: opts.disks_per_node.max(1),
-        vm_memory_mb: env_u32("AZLIN_VM_MEMORY_MB").or(sizing.vm_memory_mb),
-        vm_cpus: env_u32("AZLIN_VM_CPUS"),
-        iroh_relay: dev_iroh_relay(),
-        pay_sandbox: Some(sandbox_url()),
+        vm_memory_mb: local.vms.memory_mb.or(sizing.vm_memory_mb),
+        vm_cpus: local.vms.cpus,
+        iroh_relay: relay.clone(),
+        pay_sandbox: run.sandbox.then(sandbox_url),
         preset: sizing.preset.map(|p| p.name().to_string()),
-        store: if stage0 {
+        store: if v1 {
             super::devsim::StoreKind::V1
         } else {
             super::devsim::StoreKind::Block
@@ -910,14 +936,21 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
         } else {
             sizing.disk_bytes
         },
+        load_balancer: run.lb,
     };
 
-    // 3. the fault proxy, then the nodes
-    if opts.fault_proxy {
+    // 3. the fault proxy and the relay, then the nodes
+    if run.proxy {
         spawn_proxy(&dir, &dev)?;
         say!("fault proxy: admin 127.0.0.1:{}", port(PROXY_ADMIN_PORT));
     }
-    if stage0 {
+    if run.relay {
+        spawn_relay(&dir)?;
+        if let Some(url) = &relay {
+            say!("relay: {url}");
+        }
+    }
+    if v1 {
         if let Some(nd) = nodes.first() {
             offsite_for_dev(nd, vm_target.is_some())?;
         }
@@ -927,49 +960,65 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
         spawn_node(&dev, nd)?;
     }
     say!("nodes: {} started", nodes.len());
-    if stage0 {
-        if let Some(nd) = nodes.first() {
-            stage0_map(&ctl, nd, opts.disks_per_node as usize).await?;
-        }
+    if v1 {
+        let shape = crate::localcfg::Shape {
+            servers: n,
+            disks_per_server: opts.disks_per_node,
+            k: crate::localcfg::v1_layout().0,
+            m: crate::localcfg::v1_layout().1,
+        };
+        first_map(&ctl, &nodes, opts.disks_per_node as usize, shape.rule()).await?;
     }
 
     // 4. the load balancer
-    let mut cmd = crate::ctx::self_command();
-    cmd.arg("lb")
-        .arg("--listen")
-        .arg(format!("127.0.0.1:{}", port(LB_PORT)))
-        .arg("--admin")
-        .arg(format!("127.0.0.1:{}", port(LB_ADMIN_PORT)));
-    for nd in &nodes {
-        cmd.arg("--backend").arg(format!("127.0.0.1:{}", nd.s3));
-    }
-    spawn(&dir, "lb", cmd)?;
-    say!("load balancer: starting on 127.0.0.1:{}", port(LB_PORT));
-
-    // 5. the mock ACME CA, then the token server that renews against it
-    spawn_acme(&dir)?;
-    let directory = acme_directory();
-    if wait_http(&directory, Duration::from_secs(15)).await {
-        say!("mock ACME CA: {directory}");
+    if run.lb {
+        let mut cmd = crate::ctx::self_command();
+        cmd.arg("lb")
+            .arg("--listen")
+            .arg(format!("127.0.0.1:{}", port(LB_PORT)))
+            .arg("--admin")
+            .arg(format!("127.0.0.1:{}", port(LB_ADMIN_PORT)));
+        for nd in &nodes {
+            cmd.arg("--backend").arg(format!("127.0.0.1:{}", nd.s3));
+        }
+        spawn(&dir, "lb", cmd)?;
+        say!("load balancer: starting on 127.0.0.1:{}", port(LB_PORT));
     } else {
-        say!(
-            "mock ACME CA did not come up (the nodes keep plain HTTP); see {}",
-            dir.join("acme.log").display()
-        );
+        say!("load balancer: off; the endpoint is the first server, {endpoint}");
+    }
+
+    // 5. the local CA, then the token server that renews against it
+    if run.ca {
+        spawn_acme(&dir)?;
+        let directory = acme_directory();
+        if wait_http(&directory, Duration::from_secs(15)).await {
+            say!("local CA: {directory}");
+        } else {
+            say!(
+                "local CA did not come up (the nodes keep plain HTTP); see {}",
+                dir.join("acme.log").display()
+            );
+        }
+    } else {
+        say!("local CA: off; the nodes keep plain HTTP");
     }
     // the payment sandbox the token server sells through (fake-stripe, fake-gocardless,
     // fake-dlocal, fake-ebanx)
-    spawn_sandbox(&dir, &dev)?;
-    let sandbox = sandbox_url();
-    if wait_http(&format!("{sandbox}/health"), Duration::from_secs(15)).await {
-        say!("payment sandbox: {sandbox} (test cards and test IBANs only)");
+    if run.sandbox {
+        spawn_sandbox(&dir, &dev)?;
+        let sandbox = sandbox_url();
+        if wait_http(&format!("{sandbox}/health"), Duration::from_secs(15)).await {
+            say!("payment sandbox: {sandbox} (test cards and test IBANs only)");
+        } else {
+            say!(
+                "payment sandbox did not come up (provider checkouts fail); see {}",
+                dir.join("sandbox.log").display()
+            );
+        }
     } else {
-        say!(
-            "payment sandbox did not come up (provider checkouts fail); see {}",
-            dir.join("sandbox.log").display()
-        );
+        say!("payment sandbox: off; the token server sells through its own checkout only");
     }
-    if !opts.no_token {
+    if run.token {
         spawn_token(&dir, &dev)?;
         say!("token server: starting on {token_url}");
     }
@@ -990,7 +1039,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
             ok = false;
         }
     }
-    if !opts.no_token && !wait_http(&format!("{token_url}/v1/tiers"), Duration::from_secs(30)).await
+    if run.token && !wait_http(&format!("{token_url}/v1/tiers"), Duration::from_secs(30)).await
     {
         say!(
             "token server: NOT healthy; see {}",
@@ -999,8 +1048,8 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
     }
     // the load balancer must see every node healthy before anyone uses the endpoint
     let lb_client = super::http::client(Duration::from_secs(2))?;
-    let mut lb_healthy = false;
-    for _ in 0..60 {
+    let mut lb_healthy = !run.lb;
+    for _ in 0..if run.lb { 60 } else { 0 } {
         if let Ok(r) = lb_client
             .get(format!("http://127.0.0.1:{}/status", port(LB_ADMIN_PORT)))
             .send()
@@ -1035,24 +1084,37 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
     Ok(())
 }
 
-/// The disks a placement needs at least: one per shard of a chunk.
-const STAGE0_MIN_DISKS: u32 = 6;
 /// The cluster the dev nodes read their maps from (node.toml `[map] cluster`'s default).
 pub const DEV_CLUSTER: &str = "eu1";
 
-/// The block a `dev up` makes, its node count, and whether the environment is the storage
-/// design's stage 0: one node (`--nodes 1` with a larger layout) whose directories are the disks a
-/// one-server cluster map places 4+2 over. The block then has one slot (1+0): the map, not the
-/// block, decides where shards go, and the node is the metadata group's only voter.
+/// The block a `dev up` makes (k, m), its node count, and whether the environment runs the v1
+/// store: the servers of a cluster map (`store`, else stage 0's shape: `--nodes 1` with a larger
+/// layout), whose disks the map places every chunk's pieces over. Their block then has a slot per
+/// server and no parity (N+0): the map, not the block, decides where pieces go, and the block's
+/// rows make the servers one metadata group from their start, before the first map lists them.
 pub fn block_layout(opts: &UpOpts) -> anyhow::Result<(u32, u32, u32, bool)> {
     let (k, m) = control::parse_layout(&opts.layout)?;
-    if opts.nodes == 1 && k + m > 1 {
-        anyhow::ensure!(
-            opts.disks_per_node >= STAGE0_MIN_DISKS,
-            "stage 0 places 6 shards per chunk on 6 different disks: --disks-per-node {} is too few (12 like the server)",
-            opts.disks_per_node
-        );
-        return Ok((1, 0, 1, true));
+    let v1 = match opts.store {
+        Some(store) => store == super::devsim::StoreKind::V1,
+        None => opts.nodes == 1 && k + m > 1,
+    };
+    if v1 {
+        let servers = opts.nodes.max(1);
+        let shape = crate::localcfg::Shape {
+            servers,
+            disks_per_server: opts.disks_per_node,
+            k: crate::localcfg::v1_layout().0,
+            m: crate::localcfg::v1_layout().1,
+        };
+        shape
+            .check(super::devsim::StoreKind::V1)
+            .map_err(|e| {
+                super::out::err(
+                    super::out::USAGE,
+                    format!("{e} (--nodes {servers}, --disks-per-node {})", opts.disks_per_node),
+                )
+            })?;
+        return Ok((servers, 0, servers, true));
     }
     let n = if opts.nodes == 0 { k + m } else { opts.nodes };
     anyhow::ensure!(
@@ -1184,54 +1246,61 @@ async fn burn_in_all(nd: &DevNode, disks: usize) -> anyhow::Result<Vec<(String, 
     Ok(rows)
 }
 
-/// The stage 0 map of `nd`, the operator's flow in a few seconds: its disks burned in
-/// ([`burn_in_all`]), then a one-server map with all of them `In`, signed with the dev map key and
-/// published. The node takes it on its next poll, opens the disks, and its Raft group forms with
-/// itself as the voter.
-async fn stage0_map(ctl: &Ctl, nd: &DevNode, disks: usize) -> anyhow::Result<()> {
-    use azlin_proto::placement::map::{ClusterMap, Disk, DiskState, Rule};
-    let rows = burn_in_all(nd, disks).await?;
+/// The first map of the v1 store's `nodes`, the operator's flow in a few seconds: every
+/// server's disks burned in at once ([`burn_in_all`]), then one map with all of them `In` under
+/// `rule` ([`super::devsim::first_map_of`]), signed with the dev map key and published. The
+/// servers take it on their next poll and open their disks; their metadata group formed from the
+/// block's rows already, with the same members the map names.
+async fn first_map(
+    ctl: &Ctl,
+    nodes: &[DevNode],
+    disks: usize,
+    rule: azlin_proto::placement::map::Rule,
+) -> anyhow::Result<()> {
+    let burned = futures::future::try_join_all(nodes.iter().map(|nd| burn_in_all(nd, disks))).await?;
     let (key, _) = super::map::key_init(ctl, DEV_ENV).await?;
-    let row = ctl.node_by_name(&nd.name).await?;
-    let mut m = ClusterMap::first(DEV_CLUSTER, Rule::ONE_SERVER, azinit::util::now());
-    let dc = super::map::ensure_dc(&mut m, "dev1", "dev");
-    let server = super::map::server_from_node(&row, dc);
-    let id = server.id;
-    m.servers.push(server);
-    for (_, tag) in &rows {
-        let disk = m.next_disk_id();
-        m.disks.push(Disk {
-            id: disk,
-            server: id,
-            tag: tag.clone(),
-            capacity_gb: STAGE0_DISK_GB,
-            state: DiskState::In,
-            weight_milli: 1000,
-        });
+    let mut servers = Vec::new();
+    for (nd, rows) in nodes.iter().zip(burned) {
+        let row = ctl.node_by_name(&nd.name).await?;
+        let tags = rows.into_iter().map(|(_, tag)| tag).collect();
+        // the datacenter's id is the map's to give; first_map_of sets it
+        servers.push((super::map::server_from_node(&row, 0), tags));
     }
-    // no named voters: every server of the map votes, so the servers `dev add-server` adds later
-    // join this one's metadata group when a map lists them
+    let m = super::devsim::first_map_of(
+        DEV_CLUSTER,
+        super::devsim::DEV_DC,
+        rule,
+        azinit::util::now(),
+        STAGE0_DISK_GB,
+        servers,
+    )?;
+    // no named voters: every server of the map votes, so the servers `dev node add` adds later
+    // join the metadata group when a map lists them
     let signed = key
         .sign(&m)
-        .map_err(|e| anyhow::anyhow!("signing the stage-0 map: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("signing the first map: {e}"))?;
     super::map::publish(ctl, &signed).await?;
     say!(
-        "cluster map {DEV_CLUSTER} epoch {}: one server, {} disks, rule one-server",
+        "cluster map {DEV_CLUSTER} epoch {}: {} servers, {} disks, at most {} pieces of a chunk per server",
         m.epoch,
-        m.disks.len()
+        m.servers.len(),
+        m.disks.len(),
+        m.rule.max_per_server
     );
-    // the node opens placed storage on its next look at the map; until then it has no store
-    // to serve S3 from, so `up` is done once it has
+    // a server opens placed storage on its next look at the map; until then it has no store to
+    // serve S3 from, so `up` is done once every one has
     let deadline = std::time::Instant::now() + Duration::from_secs(180);
-    while !super::testing::dev_helpers::placed(nd).await {
-        anyhow::ensure!(
-            std::time::Instant::now() < deadline,
-            "{}: no placed storage 180 s after the map",
-            nd.name
-        );
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    for nd in nodes {
+        while !super::testing::dev_helpers::placed(nd).await {
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "{}: no placed storage 180 s after the map",
+                nd.name
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        say!("{}: placed storage on", nd.name);
     }
-    say!("{}: placed storage on", nd.name);
     Ok(())
 }
 
@@ -1576,6 +1645,9 @@ pub async fn retire_node(old_name: &str) -> anyhow::Result<()> {
 /// never sends to its successor. A balancer that does not take it is said, not fatal: the nodes
 /// changed already.
 pub async fn lb_follow(dev: &DevJson) {
+    if !dev.load_balancer {
+        return;
+    }
     let pool: Vec<String> = dev
         .nodes
         .iter()
@@ -1615,7 +1687,7 @@ fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {
 
 /// (Re)starts sqld for a dev environment that `up` created.
 pub fn spawn_sqld(dir: &Path) -> anyhow::Result<()> {
-    let sqld = sqld_binary().ok_or_else(|| anyhow::anyhow!("sqld not found"))?;
+    let sqld = sqld_binary()?;
     spawn_sqld_at(dir, &sqld)
 }
 
@@ -1708,11 +1780,6 @@ pub fn vm_memory_mb(asked: Option<u32>, disks: u32) -> u32 {
     asked.unwrap_or(if disks >= SERVER_DISKS { 2560 } else { 1024 })
 }
 
-/// A whole number from the run's variable `name`.
-pub fn env_u32(name: &str) -> Option<u32> {
-    crate::ctx::var(name).ok()?.trim().parse().ok()
-}
-
 /// The mock ACME CA's directory (`azctl acme-mock` on [`super::testing::acme_mock::ACME_PORT`] on the
 /// environment's port base).
 pub fn acme_directory() -> String {
@@ -1743,13 +1810,10 @@ pub fn spawn_acme(dir: &Path) -> anyhow::Result<()> {
 /// The dev token server's issuer keys, made the way `azctl token keys --file` makes them for a
 /// Worker: the server itself never makes one.
 pub const ISSUER_KEYS_FILE: &str = "token-issuer-keys.json";
-/// The payment sandbox's port: `AZLIN_PAY_SANDBOX_PORT`, else the sandbox's default (8784) on the
-/// environment's port base.
+/// The payment sandbox's port: its own in the local settings (the CLI: `AZLIN_PAY_SANDBOX_PORT`),
+/// else its default on the environment's port base.
 pub fn sandbox_port() -> u16 {
-    crate::ctx::var("AZLIN_PAY_SANDBOX_PORT")
-        .ok()
-        .and_then(|p| p.trim().parse().ok())
-        .unwrap_or_else(|| port(azul_pay_sandbox::DEFAULT_PORT))
+    port(SANDBOX_PORT)
 }
 
 /// Where the payment sandbox answers.
@@ -2103,7 +2167,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
             stop(&e.path(), "s3d");
         }
     }
-    for what in ["lb", "token", "acme", "sandbox", "proxy", "sqld", "dav"] {
+    for what in ["lb", "token", "acme", "sandbox", "proxy", "relay", "sqld", "dav"] {
         if read_pid(&dir, what).is_some() {
             say!("{what}: stopping");
         }
@@ -2128,7 +2192,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
 }
 
 /// The services of an environment besides its nodes, in the order the documents list them.
-pub const SERVICES: [&str; 6] = ["sqld", "lb", "token", "acme", "sandbox", "proxy"];
+pub const SERVICES: [&str; 7] = ["sqld", "lb", "token", "acme", "sandbox", "proxy", "relay"];
 
 /// Where a service of `dev` answers (`proxy`: its admin address).
 fn service_url(dev: &DevJson, what: &str) -> Option<String> {
@@ -2139,6 +2203,7 @@ fn service_url(dev: &DevJson, what: &str) -> Option<String> {
         "acme" => Some(acme_directory()),
         "sandbox" => dev.pay_sandbox.clone(),
         "proxy" => dev.proxy_admin.as_ref().map(|a| format!("http://{a}")),
+        "relay" => dev.iroh_relay.clone(),
         _ => None,
     }
 }
@@ -2542,10 +2607,32 @@ pub fn node(action: &str, name: &str) -> anyhow::Result<()> {
 
 /// The iroh relay `up` homes the nodes on: `AZLIN_DEV_IROH_RELAY` (local/up.sh sets it); none:
 /// n0's public relays.
-fn dev_iroh_relay() -> Option<String> {
+/// The iroh relay the nodes home on: `AZLIN_DEV_IROH_RELAY` (a relay of the CLI's choosing), else
+/// the local relay when it is on (`on`), else none: n0's public relays.
+fn iroh_relay_url(on: bool) -> Option<String> {
     crate::ctx::var("AZLIN_DEV_IROH_RELAY")
         .ok()
         .filter(|s| !s.is_empty())
+        .or_else(|| on.then(|| format!("http://127.0.0.1:{}", port(RELAY_PORT))))
+}
+
+/// Starts the local iroh relay (`iroh-relay --dev`, plain HTTP) as local/relay.sh does: its
+/// metrics on the next port (their default would be the load balancer's admin port).
+fn spawn_relay(dir: &Path) -> anyhow::Result<()> {
+    let bin = super::localrun::path(crate::localcfg::Tool::IrohRelay)?;
+    let rdir = dir.join("relay");
+    std::fs::create_dir_all(&rdir)?;
+    let p = port(RELAY_PORT);
+    let toml = format!(
+        "http_bind_addr = \"127.0.0.1:{p}\"\nenable_quic_addr_discovery = false\nenable_metrics = true\nmetrics_bind_addr = \"127.0.0.1:{}\"\n",
+        p.saturating_add(1)
+    );
+    std::fs::write(rdir.join("relay.toml"), toml)?;
+    stop(dir, "relay");
+    let mut cmd = crate::ctx::command(bin);
+    cmd.arg("--dev").arg("--config-path").arg(rdir.join("relay.toml"));
+    cmd.env("RUST_LOG", "info");
+    spawn(dir, "relay", cmd).map(|_| ())
 }
 
 pub fn dev_secret_env_public() {

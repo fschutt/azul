@@ -206,13 +206,15 @@ pub fn up_plan(
     already_up: bool,
     leftovers: Option<&Path>,
 ) -> anyhow::Result<Action> {
-    let (k, m, n, stage0) = dev::block_layout(opts)?;
+    let (k, m, n, v1) = dev::block_layout(opts)?;
+    let run = dev::starts(&super::localrun::settings().services, opts);
     let mode = if opts.processes { "processes" } else { "vms" };
-    let mut a = Action::new(
-        "dev up",
-        true,
-        format!("Start a local environment: block b1 ({k}+{m}) on {n} nodes as {mode}"),
-    );
+    let summary = if v1 && n > 1 {
+        format!("Start a local environment: {n} servers on the cluster map as {mode}")
+    } else {
+        format!("Start a local environment: block b1 ({k}+{m}) on {n} nodes as {mode}")
+    };
+    let mut a = Action::new("dev up", true, summary);
     a.steps.push(format!(
         "sqld on 127.0.0.1:{} (the control plane, standing in for Turso)",
         dev::port(dev::SQLD_PORT)
@@ -224,26 +226,61 @@ pub fn up_plan(
         dev::port(9101),
         u32::from(dev::port(9100)) + n
     ));
-    if stage0 {
-        a.steps.push(format!(
-            "stage 0: burn in the {} directory disks of n1, then publish a one-server cluster map that places 4+2 over them",
-            opts.disks_per_node
-        ));
+    if v1 {
+        let (dk, dm) = crate::localcfg::v1_layout();
+        let shape = crate::localcfg::Shape {
+            servers: n,
+            disks_per_server: opts.disks_per_node,
+            k: dk,
+            m: dm,
+        };
+        a.steps.push(if n == 1 {
+            format!(
+                "stage 0: burn in the {} directory disks of n1, then publish a one-server cluster map that places {dk}+{dm} over them",
+                opts.disks_per_node
+            )
+        } else {
+            format!(
+                "burn in the {} disks of each server, then publish a cluster map of the {n} servers that places {dk}+{dm} over them, at most {} pieces of a chunk on one server",
+                opts.disks_per_node,
+                shape.rule().max_per_server
+            )
+        });
     }
     a.steps
         .push("the test buckets d-devtest and d-devcanary, the ops and release buckets".into());
-    a.steps.push(format!(
-        "the load balancer on 127.0.0.1:{} (the S3 endpoint)",
-        dev::port(dev::LB_PORT)
-    ));
-    if !opts.no_token {
+    a.steps.push(if run.lb {
+        format!(
+            "the load balancer on 127.0.0.1:{} (the S3 endpoint)",
+            dev::port(dev::LB_PORT)
+        )
+    } else {
+        format!(
+            "no load balancer: the first server is the S3 endpoint ({})",
+            dev::endpoint_url(false)
+        )
+    });
+    if run.token {
         a.steps.push(format!(
             "the token server on 127.0.0.1:{} (development sign-ups, no payment)",
             dev::port(dev::TOKEN_PORT)
         ));
     }
-    a.steps
-        .push("wait until every node is healthy behind the load balancer".into());
+    for (on, what) in [
+        (run.ca, "the local CA (the servers' certificates)"),
+        (run.sandbox, "the payment sandbox (test cards and accounts only)"),
+        (run.proxy, "the fault proxy between the servers"),
+        (run.relay, "the local relay"),
+    ] {
+        if on {
+            a.steps.push(what.to_string());
+        }
+    }
+    a.steps.push(if run.lb {
+        "wait until every node is healthy behind the load balancer".to_string()
+    } else {
+        "wait until every node is healthy".to_string()
+    });
     if already_up {
         a.warnings
             .push("the local environment is already up: nothing starts".into());
@@ -258,7 +295,9 @@ pub fn up_plan(
         "mode": mode,
         "nodes": n,
         "layout": opts.layout,
-        "token_server": !opts.no_token,
+        "token_server": run.token,
+        "load_balancer": run.lb,
+        "store": if v1 { "v1" } else { "block" },
         "state_dir": dev::state_dir().display().to_string(),
     });
     Ok(a)

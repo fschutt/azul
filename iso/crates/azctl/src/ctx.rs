@@ -68,6 +68,10 @@ pub struct Io {
     pub self_command: SelfCommand,
     /// Variables the run sees on top of the process's environment (a test's config dir).
     pub vars: Vec<(OsString, OsString)>,
+    /// The local environment's settings a GUI keeps: the whole truth for the dev commands of
+    /// the run (the process's variables do not reach them). None: the CLI, whose variables are
+    /// its settings.
+    pub local: Option<crate::localcfg::LocalConfig>,
 }
 
 impl Io {
@@ -84,6 +88,7 @@ impl Io {
             owns_process: true,
             self_command: SelfCommand::current_exe(),
             vars: Vec::new(),
+            local: None,
         }
     }
 
@@ -100,6 +105,7 @@ impl Io {
             owns_process: false,
             self_command: SelfCommand::current_exe(),
             vars: Vec::new(),
+            local: None,
         }
     }
 
@@ -128,6 +134,13 @@ impl Io {
     #[must_use]
     pub fn with_var(mut self, name: impl Into<OsString>, value: impl Into<OsString>) -> Io {
         self.vars.push((name.into(), value.into()));
+        self
+    }
+
+    /// The local environment's settings the run works with ([`Io::local`]).
+    #[must_use]
+    pub fn with_local(mut self, settings: crate::localcfg::LocalConfig) -> Io {
+        self.local = Some(settings);
         self
     }
 }
@@ -178,6 +191,8 @@ pub(crate) struct Run {
     self_command: SelfCommand,
     /// The variables this run set or was handed, on top of the process's environment.
     vars: Mutex<BTreeMap<OsString, OsString>>,
+    /// [`Io::local`]: the settings the dev commands take (`ctl::localrun`).
+    local: Option<Arc<crate::localcfg::LocalConfig>>,
     /// The process's default context: variables go to the process environment, as they did
     /// before runs had their own (unit tests read them back with `std::env`).
     process_default: bool,
@@ -203,6 +218,7 @@ impl Run {
             owns_process: io.owns_process,
             self_command: io.self_command,
             vars: Mutex::new(io.vars.into_iter().collect()),
+            local: io.local.map(Arc::new),
             process_default: false,
             json: AtomicBool::new(false),
             emitted: AtomicBool::new(false),
@@ -368,6 +384,11 @@ pub fn with_stdin<T>(f: impl FnOnce(&mut dyn BufRead) -> T) -> T {
         Some(r) => f(r.as_mut()),
         None => f(&mut std::io::empty()),
     }
+}
+
+/// The local settings this run was handed, if any (a GUI's run).
+pub fn local() -> Option<Arc<crate::localcfg::LocalConfig>> {
+    current().local.clone()
 }
 
 /// Whether a person at a terminal answers this run's questions.

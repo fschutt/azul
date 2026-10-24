@@ -19,7 +19,7 @@ use {
 };
 
 /// Where `azctl dev up` serves the mock.
-pub const ACME_PORT: u16 = 8785;
+pub const ACME_PORT: u16 = crate::localcfg::ACME_PORT;
 /// The challenge zone of the local stack (the mock plays every `_acme-challenge` CNAME into it).
 pub const ZONE: &str = "acme.azlin.test";
 /// Its zone id, as the token server names it to the DNS API.

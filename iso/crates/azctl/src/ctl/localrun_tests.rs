@@ -42,7 +42,7 @@ fn a_service_with_a_port_of_its_own_listens_there_and_the_rest_on_the_base() {
     let mut based = in_dir(dir.path());
     based.services.port_base = Some(28_080);
     let (_run, entered) = begin(io().with_local(based));
-    assert_eq!(dev::port(dev::LB_PORT), 28_920);
+    assert_eq!(dev::port(dev::LB_PORT), 29_000);
     assert_eq!(dev::port(dev::TOKEN_PORT), 28_081);
     drop(entered);
 }

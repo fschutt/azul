@@ -243,14 +243,16 @@ fn a_cancelled_run_comes_back_with_the_cancelled_code_and_no_document() {
 /// others do not, from the machine's memory alone (nothing starts).
 #[test]
 fn the_presets_say_which_fit_a_machine_and_why_the_others_do_not() {
-    let fits = azctl::api::preset_fits(true, Some(8192));
+    let settings = azctl::localcfg::LocalConfig::default();
+    let fits = azctl::api::preset_fits(&settings, true, Some(8192));
     let names: Vec<&str> = fits.iter().map(|p| p.plan.preset.name()).collect();
     assert_eq!(names, ["single", "stage0", "cluster"]);
     assert!(fits[0].fit.fits && fits[1].fit.fits, "{fits:?}");
     assert!(!fits[2].fit.fits, "six VMs do not fit 8 GB");
     let why = fits[2].fit.reason.clone().unwrap_or_default();
-    assert!(why.contains("8 GB in total") && why.contains("Linux PC"), "{why}");
-    assert!(azctl::api::preset_fits(false, Some(8192)).iter().all(|p| p.fit.fits));
+    assert!(why.starts_with("too little RAM") && why.contains("this machine has 8 GB"), "{why}");
+    assert!(!why.contains("Linux PC"), "no advice for one machine: {why}");
+    assert!(azctl::api::preset_fits(&settings, false, Some(8192)).iter().all(|p| p.fit.fits));
 }
 
 /// A start asked typed with a preset and other flags beside it is refused as the CLI refuses it,

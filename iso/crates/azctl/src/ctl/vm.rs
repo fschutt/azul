@@ -8,7 +8,7 @@ use std::process::Command;
 
 use azlin_proto::profile::{image_line, Arch};
 
-use super::build::out_dir;
+use crate::localcfg::{self, Missing, OnDisk, Tool};
 
 pub const SLIRP_HOST: &str = "10.0.2.2";
 
@@ -111,16 +111,24 @@ impl Target {
         image_line(self.arch, self.arch.baseline())
     }
 
-    /// The kernel the build wrote for this VM's image line.
+    /// The kernel this VM boots: the local settings' image (a built image's folder or its kernel
+    /// file), else the built image of this VM's line in the checkout (`localcfg::discover`).
+    ///
+    /// # Errors
+    /// The chosen image is gone, or none is chosen and none of this line is built
+    /// (`not_configured`).
     pub fn kernel(&self) -> anyhow::Result<PathBuf> {
-        let p = out_dir()?.join("images").join(self.image_slug()).join("kernel");
-        anyhow::ensure!(
-            p.exists(),
-            "missing {}: build it with `azctl build --kernels --image {}` or download the CI artifact",
-            p.display(),
-            self.image_slug()
-        );
-        Ok(p)
+        if let Some(chosen) = super::localrun::settings().paths.vm_image {
+            return localcfg::kernel_of(&chosen, &OnDisk).ok_or_else(|| {
+                super::localrun::missing(&Missing::SettingGone(Tool::VmImage, chosen.clone()))
+            });
+        }
+        let line = self.image_slug();
+        localcfg::discover(Tool::VmImage, &super::localrun::places(), &OnDisk)
+            .into_iter()
+            .find(|c| c.found && c.path.file_name().is_some_and(|n| n == line.as_str()))
+            .map(|c| c.path.join("kernel"))
+            .ok_or_else(|| super::localrun::missing(&Missing::NotFound(Tool::VmImage)))
     }
 
     /// The command line QEMU hands the kernel: the profile's console, then what the boot loader
@@ -130,10 +138,23 @@ impl Target {
     }
 
     pub fn qemu(&self) -> &'static str {
+        self.qemu_tool().program().unwrap_or("qemu")
+    }
+
+    /// The setting that names QEMU for this VM's arch.
+    pub fn qemu_tool(&self) -> Tool {
         match self.arch {
-            Arch::Arm64 => "qemu-system-aarch64",
-            Arch::X86 => "qemu-system-x86_64",
+            Arch::Arm64 => Tool::QemuArm,
+            Arch::X86 => Tool::QemuX86,
         }
+    }
+
+    /// QEMU for this VM's arch: the local settings', else the first found (`localcfg::discover`).
+    ///
+    /// # Errors
+    /// None chosen and none found, or the chosen one gone (`not_configured`).
+    pub fn qemu_path(&self) -> anyhow::Result<PathBuf> {
+        super::localrun::path(self.qemu_tool())
     }
 }
 
@@ -154,7 +175,7 @@ pub fn prepare_disk(index: u32, dest: &Path) -> anyhow::Result<()> {
     if dest.exists() {
         return Ok(());
     }
-    let out = out_dir()?;
+    let out = super::localrun::path(Tool::VmDisks)?;
     let src = out.join(if index == 0 {
         "data-blank.img.zst".to_string()
     } else {
@@ -253,7 +274,7 @@ fn console_args(target: &Target, dir: &Path) -> Vec<String> {
 /// The QEMU command for a node VM. Serial output goes to `<dir>/console.log`.
 pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
     let kernel = spec.target.kernel()?;
-    let mut c = crate::ctx::command(spec.target.qemu());
+    let mut c = crate::ctx::command(spec.target.qemu_path()?);
     match spec.target.arch {
         Arch::Arm64 => {
             c.args(["-M", "virt,gic-version=3"]);
@@ -429,11 +450,22 @@ fn strip_escapes(s: &str) -> String {
 }
 
 pub fn qemu_available(t: &Target) -> bool {
-    crate::ctx::command(t.qemu())
+    qemu_ready(t).is_ok()
+}
+
+/// QEMU for `t` is there and runs (`--version`).
+///
+/// # Errors
+/// It is not there (`not_configured`), or it does not run.
+pub fn qemu_ready(t: &Target) -> anyhow::Result<()> {
+    let q = t.qemu_path()?;
+    let runs = crate::ctx::command(&q)
         .arg("--version")
         .output()
         .map(|o| o.status.success())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    anyhow::ensure!(runs, "{} does not run", q.display());
+    Ok(())
 }
 
 #[cfg(test)]
