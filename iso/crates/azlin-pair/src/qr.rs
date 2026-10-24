@@ -51,15 +51,66 @@ impl QrPayload {
         s
     }
 
-    /// Reads a scanned code.
+    /// Reads a scanned code. Only the exact text [`QrPayload::text`] writes reads: a code with
+    /// any one character changed reads as another code or not at all, never as this one.
     pub fn parse(text: &str) -> Result<QrPayload, PairError> {
-        let _ = (text, MAX_LEN);
-        Err(PairError::BadQr("not read yet".into()))
+        let bad = |why: &str| PairError::BadQr(why.to_string());
+        if text.len() > MAX_LEN {
+            return Err(bad("too long"));
+        }
+        let rest = text
+            .strip_prefix(PREFIX)
+            .ok_or_else(|| bad("not an azkv-pair:1 code"))?;
+        let mut parts = rest.splitn(4, ':');
+        let (Some(id), Some(secret), Some(expires), Some(tail)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(bad("a part is missing"));
+        };
+        let endpoint_id = crate::transport::id_from_hex(id).ok_or_else(|| bad("the endpoint id"))?;
+        let secret = Secret32::from_b64url(secret).ok_or_else(|| bad("the secret"))?;
+        let expires: i64 = expires
+            .parse()
+            .ok()
+            .filter(|e| *e > 0)
+            .ok_or_else(|| bad("the expiry"))?;
+        let (addrs, relay) = match tail.split_once('|') {
+            Some((a, r)) => (a, Some(r)),
+            None => (tail, None),
+        };
+        let addrs = if addrs.is_empty() {
+            Vec::new()
+        } else {
+            addrs
+                .split(',')
+                .map(|a| a.parse::<SocketAddr>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| bad("an address"))?
+        };
+        if let Some(r) = relay {
+            let scheme_ok = r.starts_with("https://") || r.starts_with("http://");
+            if !scheme_ok || r.len() <= "https://".len() || r.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(bad("the relay"));
+            }
+        }
+        let qr = QrPayload {
+            endpoint_id,
+            secret,
+            expires,
+            addrs,
+            relay: relay.map(str::to_string),
+        };
+        if qr.text() != text {
+            return Err(bad("not in the form a computer writes"));
+        }
+        Ok(qr)
     }
 
     /// Refuses a code past its expiry at `now`.
     pub fn check_fresh(&self, now: i64) -> Result<(), PairError> {
-        let _ = now;
+        if now >= self.expires {
+            return Err(PairError::Expired);
+        }
         Ok(())
     }
 

@@ -330,7 +330,8 @@ impl crate::transport::Listener for OneChannel {
 fn a_device_name_on_two_lines_or_without_a_key_is_refused() {
     let key = face_key(7);
     assert!(phone_info("Anna's iPhone", &key).check(true).is_ok());
-    for name in ["", "two\nlines", " padded", &"x".repeat(65)] {
+    let long = "x".repeat(65);
+    for name in ["", "two\nlines", " padded", long.as_str()] {
         assert!(phone_info(name, &key).check(true).is_err(), "{name:?}");
     }
     assert!(mac_info().check(false).is_ok());

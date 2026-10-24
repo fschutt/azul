@@ -195,12 +195,11 @@ async fn an_answer_is_taken_once() {
     let _ep = serve(&net, &d);
     d.post(activation(crate::now() + 86_400), vec![p.record.device_id.clone()], 120)
         .unwrap();
-    let a = asked(&net, 7, &c).await;
-    let id = a.request.id.clone();
+    let mut a = asked(&net, 7, &c).await;
+    let request_id = a.request.id.clone();
     let signed = approval::complete(&a.request.text, "face", "strong", crate::now());
     let der = key.sign(signed.as_bytes(), "").await.unwrap();
     let text = approval::activation_file(&signed, &der);
-    let mut a = a;
     assert!(a.answer("approve", text.clone()).await.unwrap().accepted);
     d.wait().await.unwrap();
     // the same answer again, on a connection of its own
@@ -208,7 +207,7 @@ async fn an_answer_is_taken_once() {
     let Fetched::Nothing(_) = fetch(&ep, &c, crate::now()).await.unwrap() else {
         panic!("the request was answered")
     };
-    let mut again = replay_session(&net, &c, &id).await;
+    let mut again = replay_session(&net, &c, &request_id).await;
     let o = again.answer("approve", text).await.unwrap();
     assert!(!o.accepted);
     assert!(o.reason.contains("answered already"), "{}", o.reason);

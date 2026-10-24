@@ -110,8 +110,35 @@ impl Ask {
     /// Refuses what no phone could sign as asked: image fields other than [`IMAGE_KEYS`] in
     /// order or with a line break, an approver list that does not read.
     fn check(&self) -> Result<(), PairError> {
-        let _ = self;
-        Ok(())
+        match self {
+            Ask::Activate { image, .. } => {
+                let keys: Vec<&str> = image.iter().map(|(k, _)| k.as_str()).collect();
+                if keys != IMAGE_KEYS {
+                    return Err(PairError::Invalid(format!(
+                        "an activation names {} in this order",
+                        IMAGE_KEYS.join(", ")
+                    )));
+                }
+                if image.iter().any(|(_, v)| v.contains(['\n', '\r'])) {
+                    return Err(PairError::Invalid(
+                        "a statement's value is one line".into(),
+                    ));
+                }
+                Ok(())
+            }
+            Ask::Approvers { doc, previous } => {
+                use azlin_proto::approval::ApproverSet;
+                let next = ApproverSet::parse(doc).map_err(PairError::Invalid)?;
+                let prev = ApproverSet::parse(previous).map_err(PairError::Invalid)?;
+                if next.seq != prev.seq + 1 || next.prev_sha256.as_deref() != Some(prev.sha256().as_str()) {
+                    return Err(PairError::Invalid(format!(
+                        "list {} is not the one after list {}",
+                        next.seq, prev.seq
+                    )));
+                }
+                Ok(())
+            }
+        }
     }
 }
 
@@ -194,7 +221,11 @@ pub struct NonceBook {
 impl NonceBook {
     /// Takes `nonce`: false when it was taken before and is still remembered.
     pub fn take(&mut self, nonce: &str, expires: i64, now: i64) -> bool {
-        let _ = (nonce, expires, now);
+        self.seen.retain(|_, until| *until >= now);
+        if self.seen.contains_key(nonce) {
+            return false;
+        }
+        self.seen.insert(nonce.to_string(), expires + SKEW_SECS);
         true
     }
 
@@ -471,14 +502,17 @@ impl Desk {
                     verdict,
                     text,
                 } => {
-                    let r = self.take_answer(&phone, &request_id, &verdict, &text);
-                    let (accepted, reason) = match &r {
+                    let (accepted, reason) = match self.take_answer(&phone, &request_id, &verdict, &text) {
                         Ok(()) => (true, String::new()),
-                        Err(e) => (false, e.to_string()),
+                        Err(e) => {
+                            let who = phone.record.info.name.clone();
+                            self.lock().problem(format!("the answer from {who} was not taken: {e}"));
+                            (false, e.to_string())
+                        }
                     };
                     s.send(&ApproveFrame::Outcome { accepted, reason }).await?;
                     s.ch.close().await;
-                    return r;
+                    return Ok(());
                 }
                 _ => return Err(PairError::Protocol("fetch or answer was expected".into())),
             }
@@ -571,10 +605,6 @@ impl Desk {
             (true, Ok(v)) => Ok(v),
             (true, Err(e)) => Err(e),
         };
-        if let Err(e) = &r {
-            let who = phone.record.info.name.clone();
-            s.problem(format!("the answer from {who} could not be verified: {e}"));
-        }
         let answer = r.clone().map(|_| ());
         s.outcome = Some(r);
         drop(s);
@@ -594,21 +624,98 @@ fn verify_answer(
     text: &str,
     now: i64,
 ) -> Result<Verdict, PairError> {
-    let _ = (sent, ask, now);
+    use azlin_proto::approval;
     let rec = &phone.record;
-    match verdict {
-        "approve" => Ok(Verdict::Approved {
-            device_id: rec.device_id.clone(),
-            name: rec.info.name.clone(),
-            text: text.to_string(),
-            method: rec.info.method,
-            approved_at: now,
-        }),
-        _ => Ok(Verdict::Refused {
-            device_id: rec.device_id.clone(),
-            name: rec.info.name.clone(),
-            text: text.to_string(),
-        }),
+    let key = &rec.info.approval_public;
+    let mismatch = |why: &str| PairError::Mismatch(why.to_string());
+    match (verdict, ask) {
+        ("approve", Ask::Activate { .. }) => {
+            let a = approval::Activation::parse(text).map_err(PairError::Mismatch)?;
+            // every line the computer asked for, unchanged; the parse already holds the rest to
+            // exactly method, tier and approved_at
+            if !a.signed.starts_with(sent.text.as_bytes()) {
+                return Err(mismatch("the statement is not the one asked for"));
+            }
+            let method = Method::parse(a.get("method"))
+                .filter(|m| m.is_biometric())
+                .ok_or_else(|| mismatch("an image goes live only with a biometric"))?;
+            if a.get("tier") != Tier::Strong.as_str() {
+                return Err(mismatch("an image goes live only at the strong tier"));
+            }
+            let approved_at: i64 = a
+                .get("approved_at")
+                .parse()
+                .map_err(|_| mismatch("approved_at is not a time"))?;
+            if approved_at < sent.created - SKEW_SECS || approved_at > sent.expires + SKEW_SECS {
+                return Err(mismatch("approved outside the request's life"));
+            }
+            if !approval::p256_verify(key, &a.signed, &a.sig) {
+                return Err(PairError::BadSignature);
+            }
+            Ok(Verdict::Approved {
+                device_id: rec.device_id.clone(),
+                name: rec.info.name.clone(),
+                text: text.to_string(),
+                method,
+                approved_at,
+            })
+        }
+        ("approve", Ask::Approvers { doc, .. }) => {
+            let line = text.strip_suffix('\n').unwrap_or(text);
+            let mut p = line.split(' ');
+            let (Some("approver"), Some(id), Some(sig), None) = (p.next(), p.next(), p.next(), p.next())
+            else {
+                return Err(mismatch("an approver's signature line was expected"));
+            };
+            if id != rec.device_id {
+                return Err(mismatch("signed in another device's name"));
+            }
+            let der = azlin_proto::b64_decode(sig).ok_or_else(|| mismatch("the signature is not base64"))?;
+            if !approval::p256_verify(key, &approval::approvers_message(doc), &der) {
+                return Err(PairError::BadSignature);
+            }
+            Ok(Verdict::Approved {
+                device_id: rec.device_id.clone(),
+                name: rec.info.name.clone(),
+                text: approval::approver_sig_line(&rec.device_id, &der),
+                method: rec.info.method,
+                approved_at: now,
+            })
+        }
+        ("refuse", _) => {
+            let at = text
+                .rfind("sig=")
+                .filter(|i| *i == 0 || text.as_bytes().get(i - 1) == Some(&b'\n'))
+                .ok_or_else(|| mismatch("a refusal ends with its sig= line"))?;
+            let (signed, sig_line) = text.split_at(at);
+            let sig = sig_line
+                .strip_prefix("sig=")
+                .and_then(|s| s.strip_suffix('\n'))
+                .and_then(azlin_proto::b64_decode)
+                .ok_or_else(|| mismatch("the refusal's signature"))?;
+            let head = format!(
+                "{REFUSE_FORMAT}\nrequest={}\ndigest={}\napprover={}\nrefused_at=",
+                sent.id,
+                azlin_proto::hex(&azlin_proto::sha256(sent.text.as_bytes())),
+                rec.device_id
+            );
+            let tail_ok = signed
+                .strip_prefix(head.as_str())
+                .and_then(|t| t.strip_suffix('\n'))
+                .is_some_and(|t| t.parse::<i64>().is_ok());
+            if !tail_ok {
+                return Err(mismatch("the refusal is not of this request by this device"));
+            }
+            if !approval::p256_verify(key, signed.as_bytes(), &sig) {
+                return Err(PairError::BadSignature);
+            }
+            Ok(Verdict::Refused {
+                device_id: rec.device_id.clone(),
+                name: rec.info.name.clone(),
+                text: text.to_string(),
+            })
+        }
+        _ => Err(PairError::Protocol(format!("an answer of kind {verdict}"))),
     }
 }
 
@@ -773,10 +880,75 @@ impl Asked {
         self.answer("refuse", text).await
     }
 
-    /// The phone's own checks before it signs anything.
+    /// The phone's own checks before it signs anything: the request is alive by the phone's
+    /// clock (with the tolerated difference), comes from the computer this connection reached,
+    /// and names this phone; an activation has exactly the requester's lines, an approver list
+    /// is the one after a list this phone is in.
     fn check(&self, now: i64) -> Result<(), PairError> {
-        let _ = now;
-        Ok(())
+        use azlin_proto::approval::{ApproverSet, ACTIVATE_FORMAT, KEYS, PHONE_KEYS};
+        let r = &self.request;
+        let mismatch = |why: &str| PairError::Mismatch(why.to_string());
+        if now > r.expires + SKEW_SECS {
+            return Err(PairError::Expired);
+        }
+        if r.created > now + SKEW_SECS {
+            return Err(PairError::Invalid(
+                "a request from the future: the clocks differ".into(),
+            ));
+        }
+        if r.requester != self.computer.device_id {
+            return Err(mismatch("the request names another computer"));
+        }
+        match r.kind.as_str() {
+            KIND_ACTIVATE => {
+                let mut lines = r.text.lines();
+                if lines.next() != Some(ACTIVATE_FORMAT) || !r.text.ends_with('\n') {
+                    return Err(mismatch("not an activation statement"));
+                }
+                let fields: Vec<(&str, &str)> = lines.map(|l| l.split_once('=').unwrap_or((l, ""))).collect();
+                let want = &KEYS[..KEYS.len() - PHONE_KEYS.len()];
+                if fields.len() != want.len() || fields.iter().zip(want).any(|((k, _), w)| k != w) {
+                    return Err(mismatch("the statement's lines are not the requester's"));
+                }
+                let get = |key: &str| {
+                    fields
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, v)| *v)
+                        .unwrap_or("")
+                };
+                if get("nonce") != r.id
+                    || get("created") != r.created.to_string()
+                    || get("expires") != r.expires.to_string()
+                    || get("requester") != r.requester
+                {
+                    return Err(mismatch("the statement differs from its request"));
+                }
+                if get("approver") != self.computer.my_device_id {
+                    return Err(PairError::NotEligible);
+                }
+                Ok(())
+            }
+            KIND_APPROVERS => {
+                let next = ApproverSet::parse(&r.text).map_err(PairError::Mismatch)?;
+                let prev = ApproverSet::parse(r.previous.as_deref().unwrap_or(""))
+                    .map_err(PairError::Mismatch)?;
+                if next.seq != prev.seq + 1 || next.prev_sha256.as_deref() != Some(prev.sha256().as_str()) {
+                    return Err(mismatch("the list is not the one after the current list"));
+                }
+                if !prev
+                    .approvers
+                    .iter()
+                    .any(|a| a.device_id == self.computer.my_device_id)
+                {
+                    return Err(PairError::NotEligible);
+                }
+                Ok(())
+            }
+            other => Err(PairError::Invalid(format!(
+                "this app cannot approve a request of kind {other}"
+            ))),
+        }
     }
 
     /// Sends `text` as the answer and reads the computer's outcome (the tests also send
