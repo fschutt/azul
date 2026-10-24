@@ -637,7 +637,7 @@ pub fn review_row(
     let read_only_at = period_until + azlin_proto::control::WRITABLE_GRACE_SECS;
     let locks_at = archive
         .as_ref()
-        .map_or(period_until + azlin_proto::control::ARCHIVE_DEBT_SECS, |a| a.locked_at);
+        .map_or(period_until + azlin_proto::control::LOCK_AFTER_SECS, |a| a.locked_at);
     let day = |t: i64| azlin_proto::time::rfc3339(t).chars().take(10).collect::<String>();
     let (stage, next, task) = match (status, archive.as_ref()) {
         ("restore_pending", Some(a)) => (
@@ -1427,6 +1427,7 @@ pub async fn import(
         drive,
         bucket: &f.bucket,
         period_until: f.period_until.unwrap_or(0),
+        pay_through: azlin_proto::control::pay_through(a.locked_at),
         locked_at: a.locked_at,
     };
     let opened = azlin_token::archive::reopen(&ctl.client, &master, &it, &by, t).await?;

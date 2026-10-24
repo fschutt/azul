@@ -5,7 +5,7 @@
 //! before the proof are refused and spend nothing.
 
 use super::*;
-use azlin_contract::{archive_proof_message, device_key_message, ARCHIVE_DEBT_SECS};
+use azlin_contract::{archive_proof_message, device_key_message, LOCK_AFTER_SECS};
 use azlin_proto::master::MasterKey;
 use azlin_proto::{keys, rowsig};
 use ed25519_dalek::SigningKey;
@@ -157,7 +157,11 @@ fn a_locked_drive_refuses_its_refresh_says_where_it_stands_and_keeps_the_token()
     };
     assert_eq!(wire.state, azlin_contract::ArchiveState::Locked);
     assert_eq!(wire.locked_at.unix(), LOCKED);
-    assert_eq!(wire.pay_through.unix(), LOCKED, "paid through the day it was locked");
+    assert_eq!(
+        wire.pay_through.unix(),
+        PERIOD + 90 * DAY,
+        "three months after its old period end"
+    );
     assert!(!wire.proven);
     assert!(body.get("credentials").is_none() && body.get("drive_token").is_none());
     let written = writes(&seen);
@@ -368,8 +372,26 @@ fn a_month_on_a_locked_drive_counts_from_its_old_period_end_and_keeps_it_locked(
 }
 
 #[test]
+fn proven_with_two_of_its_three_months_paid_a_drive_stays_locked() {
+    let paid = PERIOD + 60 * DAY;
+    let a = answers("archived", paid, Some(&kit()), archive_row(true, true), vec![]);
+    let (svc, _, sent) = scripted_sent(a);
+    let wire = ready(restore_due(&svc, "d_x", T))
+        .expect("answered")
+        .expect("still locked");
+    assert_eq!(wire.state, azlin_contract::ArchiveState::Locked);
+    assert!(wire.proven);
+    let sent = sent.lock().unwrap().clone();
+    assert!(
+        !sent.iter().any(|s| sql_of(s).starts_with("update drives")),
+        "nothing moves before the three months are paid"
+    );
+}
+
+#[test]
 fn proven_and_paid_a_drive_whose_files_left_the_servers_waits_for_the_operator() {
-    let paid = LOCKED + 16 * DAY;
+    // three months paid since its old period end
+    let paid = PERIOD + 90 * DAY;
     let a = answers("archived", paid, Some(&kit()), archive_row(true, true), vec![]);
     let (svc, _, sent) = scripted_sent(a);
     let wire = ready(restore_due(&svc, "d_x", T)).expect("answered");
@@ -395,7 +417,8 @@ fn proven_and_paid_a_drive_whose_files_left_the_servers_waits_for_the_operator()
 
 #[test]
 fn proven_and_paid_a_drive_whose_files_never_left_opens_at_once_and_owes_nothing_for_the_wait() {
-    let paid = LOCKED + 16 * DAY;
+    // four months paid: three for the time it was kept, one that starts now
+    let paid = PERIOD + 120 * DAY;
     let a = answers("archived", paid, Some(&kit()), archive_row(true, false), vec![]);
     let (svc, _, sent) = scripted_sent(a);
     let wire = ready(restore_due(&svc, "d_x", T)).expect("answered");
@@ -409,8 +432,8 @@ fn proven_and_paid_a_drive_whose_files_never_left_opens_at_once_and_owes_nothing
     let tomorrow = azlin_proto::time::day_start(T) + DAY;
     assert_eq!(
         open["args"][0]["value"],
-        json!((tomorrow + 16 * DAY).to_string()),
-        "the 16 days paid beyond the lock start now: {open}"
+        json!((tomorrow + 30 * DAY).to_string()),
+        "the month paid beyond the three starts now: {open}"
     );
     let bucket = sent
         .iter()
@@ -419,7 +442,7 @@ fn proven_and_paid_a_drive_whose_files_never_left_opens_at_once_and_owes_nothing
     assert_eq!(bucket["args"][2]["value"], json!("0"), "{bucket}");
     assert_eq!(bucket["args"][8]["value"], json!("unpaid"), "no reason left: {bucket}");
     assert!(actions.contains(&"archive_restored".to_string()), "{actions:?}");
-    assert!(ARCHIVE_DEBT_SECS == 104 * DAY);
+    assert_eq!(LOCK_AFTER_SECS, 104 * DAY);
 }
 
 #[test]

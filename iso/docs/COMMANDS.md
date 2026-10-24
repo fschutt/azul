@@ -3867,7 +3867,7 @@ nothing is read or written, the drive is listed in `drive_archives` and on this 
 exports it to an offline disk, verifies the export, then releases the live copy (the cluster's space comes back;
 the disk, the folder and the day are in the index and the drive's log). An archive is kept ten years at the least
 and never deleted by age. When the owner proves the drive is theirs (a signature of its recovery key or of one of
-its devices over a challenge of the token server) and pays its grace and read-only time, the token server opens it
+its devices over a challenge of the token server) and pays three months for the time it was kept, the token server opens it
 at once if its files never left the servers, else it is `restore_pending` and this list names the disk to import
 from. The list's contact column is honest: Azlin keeps no name, email or address with a drive and never links a
 payment to one; the app's notices are the only channel.

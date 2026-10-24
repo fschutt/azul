@@ -11,17 +11,17 @@
 //! devices registered while the drive was open ([`register_device_key`]). The owner signs a
 //! challenge of this server ([`challenge`], [`proof`]); a challenge is answered once. A payment
 //! on a locked drive waits for that proof ([`may_pay`]) and counts from the drive's old period
-//! end, so the time the drive was kept unpaid is paid first ([`add_period`]). When both are done
+//! end ([`add_period`]), so the three months it was kept for its owner are paid first. When both are done
 //! ([`restore_due`]) the drive opens at once if its files never left the servers ([`reopen`]),
 //! else it waits for the operator who brings them back from the disk.
 //!
 //! Nothing here deletes anything.
 
 use azlin_contract::{
-    archive_proof_message, device_key_message, paid_through_lock, period_after_restore,
+    archive_proof_message, device_key_message, paid_through, pay_through, period_after_restore,
     ArchiveChallenge, ArchiveProof, ArchiveRefusal, ArchiveState, ArchiveWire, DeviceKeyAnswer,
     DeviceKeyRegistration, ProofKey, RedeemRefusal, RefreshRefusal, Rfc3339,
-    ARCHIVE_CHALLENGE_SECS, ARCHIVE_DEBT_SECS, ARCHIVE_KEEP_SECS,
+    ARCHIVE_CHALLENGE_SECS, ARCHIVE_KEEP_SECS, LOCK_AFTER_SECS,
 };
 use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Stmt};
 use azlin_proto::master::MasterKey;
@@ -99,7 +99,7 @@ pub async fn current<H: HttpPost>(
 /// day it was locked from its archive row (or, before the row is there, from its period).
 pub fn wire(drive: &Drive, archive: Option<&Archive>) -> ArchiveWire {
     let locked_at = archive.map_or_else(
-        || drive.period_until.unwrap_or(0) + ARCHIVE_DEBT_SECS,
+        || drive.period_until.unwrap_or(0) + LOCK_AFTER_SECS,
         |a| a.locked_at,
     );
     let state = if drive.status == RESTORE_PENDING {
@@ -110,7 +110,7 @@ pub fn wire(drive: &Drive, archive: Option<&Archive>) -> ArchiveWire {
     ArchiveWire {
         state,
         locked_at: Rfc3339::from_unix(locked_at),
-        pay_through: Rfc3339::from_unix(locked_at),
+        pay_through: Rfc3339::from_unix(pay_through(locked_at)),
         proven: archive.is_some_and(|a| a.proof_at.is_some()),
     }
 }
@@ -153,7 +153,7 @@ fn refused(refusal: ArchiveRefusal, why: &str) -> Response {
 /// failure in between) is found again and its bucket locked. Nothing is deleted. Run by the
 /// tick, a hundred at a time.
 pub async fn lock_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
-    let cutoff = now - ARCHIVE_DEBT_SECS;
+    let cutoff = now - LOCK_AFTER_SECS;
     let sql = "select d.id, d.bucket, d.status, d.period_until from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
     for r in due.iter() {
@@ -181,7 +181,7 @@ async fn lock_rows<H: HttpPost>(
     period_until: i64,
     now: i64,
 ) -> Result<bool, HranaError> {
-    let locked_at = period_until + ARCHIVE_DEBT_SECS;
+    let locked_at = period_until + LOCK_AFTER_SECS;
     let detail = format!(
         "unpaid since {}: locked on {}, its files go to offline storage and are kept until {} at the least; nothing is deleted, its owner who proves it and pays gets it back",
         azlin_proto::time::rfc3339(period_until),
@@ -246,7 +246,7 @@ pub async fn may_pay<H: HttpPost>(svc: &Service<H>, drive: &Drive) -> Result<(),
 }
 
 /// After a payment or a proof: brings a locked drive back when its owner proved it and its
-/// period reaches the day it was locked. At once when its files never left the servers (no
+/// period reaches its `pay_through` (three months after its old period end). At once when its files never left the servers (no
 /// verified export dropped the live copy), else as the operator's task: the drive is
 /// `restore_pending`, its archive row too, and its log names the disk the files are on, once.
 /// What the drive is then: its archive while it stays locked, none once it is open.
@@ -266,7 +266,7 @@ pub async fn restore_due<H: HttpPost>(
     let period_until = drive.period_until.unwrap_or(0);
     let due = drive.status == ARCHIVED
         && a.proof_at.is_some()
-        && paid_through_lock(period_until, a.locked_at);
+        && paid_through(period_until, pay_through(a.locked_at));
     if !due {
         return Ok(Some(wire(&drive, Some(&a))));
     }
@@ -279,6 +279,7 @@ pub async fn restore_due<H: HttpPost>(
                 drive: &drive.id,
                 bucket: &drive.bucket,
                 period_until,
+                pay_through: pay_through(a.locked_at),
                 locked_at: a.locked_at,
             },
             "policy",
@@ -292,7 +293,7 @@ pub async fn restore_due<H: HttpPost>(
         return Ok(Some(wire(&drive, Some(&a))));
     }
     let detail = format!(
-        "proven and paid through the day it was locked: bring its files back from disk {} ({}) with `azctl archive import {id} --from <the folder>`",
+        "proven and its three months paid: bring its files back from disk {} ({}) with `azctl archive import {id} --from <the folder>`",
         a.disk_label.as_deref().unwrap_or("?"),
         a.disk_path.as_deref().unwrap_or("?"),
     );
@@ -316,18 +317,20 @@ pub async fn restore_due<H: HttpPost>(
 }
 
 /// The locked drive [`reopen`] opens: its id and bucket, its period as it stands (counted from
-/// its old period end) and the day it was locked.
+/// its old period end), the day that period had to reach ([`pay_through`]) and the day it was
+/// locked (its archive row's key).
 #[derive(Debug, Clone, Copy)]
 pub struct Reopen<'a> {
     pub drive: &'a str,
     pub bucket: &'a str,
     pub period_until: i64,
+    pub pay_through: i64,
     pub locked_at: i64,
 }
 
 /// Opens a locked drive again, its files on the servers (they never left, or the operator
-/// brought them back and checked them, `azctl archive import`): the days paid beyond the day it
-/// was locked start tomorrow ([`period_after_restore`]), the drive is active, its archive row
+/// brought them back and checked them, `azctl archive import`): the days paid beyond its
+/// `pay_through` start tomorrow ([`period_after_restore`]), the drive is active, its archive row
 /// restored with who did it (`by`), its log says so, and its bucket is unlocked last (signed) -
 /// a failure before that leaves the drive locked, and the step runs again. Whether it opened
 /// (not when its period moved meanwhile: asked again, it does).
@@ -339,7 +342,7 @@ pub async fn reopen<H: HttpPost>(
     now: i64,
 ) -> Result<bool, HranaError> {
     let tomorrow = azlin_proto::time::day_start(now) + 86_400;
-    let until = period_after_restore(it.period_until, it.locked_at, tomorrow);
+    let until = period_after_restore(it.period_until, it.pay_through, tomorrow);
     let changed = db
         .execute(
             "update drives set status = 'active', period_until = ? where id = ? and status in ('archived', 'restore_pending') and period_until = ?",
