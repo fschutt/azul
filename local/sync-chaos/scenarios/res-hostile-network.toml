@@ -1,0 +1,13 @@
+id = "res-hostile-network"
+class = "resilience"
+title = "A TLS-intercepting proxy, a DNS filter blocking every non-essential host, an IPv6 address that changes at wake-up"
+rules = ["E6", "O1"]
+sources = ["FILEN-025", "KDRIVE-021", "JOTTA-017", "INFOMANIAK-001"]
+platforms = ["linux"]
+mode = "vm"
+status = "pending"
+pending = "needs the v1 engine's transport (pinned roots, DNS fallback) and a MITM proxy in the guest"
+linux_round = "local/sync-chaos/run.sh --vm linux --adapter engine --scenario res-hostile-network"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "An untrusted certificate is a visible error, never 'up to date'; blocked telemetry hosts change nothing; a changed local address reconnects within one pass."

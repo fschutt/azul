@@ -1,0 +1,27 @@
+id = "delete-newer-format-readonly"
+class = "delete"
+title = "A device meets an index written with format features it does not know (a newer or beta client): it changes nothing and asks to be updated"
+rules = ["A7", "D6", "O1"]
+sources = ["ICLOUD-010"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "one.txt", text = "one" },
+  { do = "write", device = "a", path = "two.txt", text = "two" },
+  { do = "write", device = "a", path = "three.txt", text = "three" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "tamper", op = "features", features = ["chunk-index-v2"] },
+  { do = "write", device = "b", path = "new.txt", text = "written on the older client" },
+  { do = "rm", device = "b", path = "two.txt" },
+  { do = "sync", device = "b", expect_exit = 2 },
+]
+expect = [
+  { check = "problem", device = "b", code = "update-needed" },
+  { check = "remote_count", count = 3 },
+  { check = "remote_file", key = "two.txt", text = "two" },
+  { check = "file", device = "b", path = "new.txt", text = "written on the older client" },
+]

@@ -1,0 +1,12 @@
+id = "mobile-camera-upload"
+class = "resilience"
+title = "Camera upload on iOS and Android: bursts with equal names, slow writers, edits after upload, app updates and reinstalls, background limits, new photo formats"
+rules = ["E8", "O1"]
+sources = ["FILEN-026", "SYNCCOM-020", "PCLOUD-013", "KDRIVE-017", "KDRIVE-018", "KOOFR-015", "KOOFR-016", "KOOFR-017", "KOOFR-018", "KOOFR-019", "KOOFR-025", "MAGENTA-006", "MAGENTA-008", "MBOX-008", "TERABOX-010", "TERABOX-017", "ICEDRIVE-004", "DEGOO-003"]
+platforms = ["linux"]
+mode = "host"
+status = "pending"
+pending = "AzDrive has no mobile app yet (planning/mobile); this is its upload queue's acceptance test"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "A persistent queue keyed by asset id and content hash: every asset uploaded exactly once across kills, reinstalls and app rewrites; an edit uploads a new version; bursts with the same name never overwrite each other; a file still being written (0 bytes at first) waits; 'done' is never shown for a skipped asset; original bytes stored unchanged (HEIC, ProRAW, HDR video); 'free up space' only after a hash-verified server copy."

@@ -1,0 +1,30 @@
+id = "delete-root-unmounted"
+class = "delete"
+title = "The root's disk is unplugged and the mount point holds a stale copy of two files: nothing is deleted anywhere"
+rules = ["D3", "D1"]
+sources = ["JOTTA-006", "ICEDRIVE-019"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+catches = ["no-root-check"]
+# The mass-delete breaker alone does not save this one: 10 of 12 files "deleted" is under its
+# threshold. Only the root's identity marker shows the folder is not the one that was paired.
+devices = [{ name = "a", fs = "apfs:16m" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "docs", count = 12, text_prefix = "doc" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "detach", device = "a" },
+  { do = "write", device = "a", path = "docs/d000/f000000.txt", text = "stale shadow copy" },
+  { do = "write", device = "a", path = "docs/d000/f000001.txt", text = "stale shadow copy 2" },
+  { do = "sync", device = "a", expect_exit = "any" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "a", code = "root-replaced" },
+  { check = "remote_count", glob = "docs/*", count = 12 },
+  { check = "remote_file", key = "docs/d000/f000000.txt", text = "doc 0" },
+  { check = "files_count", device = "b", count = 12 },
+  { check = "trash_empty", device = "b" },
+  { check = "outside_untouched" },
+]

@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# server.sh: the server side of the sync harness's dc scenarios (run.sh --dc). It reuses the local
+# stack (local/up.sh), the v1 store's chaos catalogue (azctl test chaos --store), the VM drills
+# (local/drills/) and the off-site stand-in (local/mockdav.py); the client side is the azcloud
+# adapter (`azcloud sync`, the sync AzDrive ships), driven by the scenario's steps.
+#
+#   server.sh up [stage0|block]        the stack in process mode: stage0 = one node, 12 disks, 4+2,
+#                                      the off-site copy to mockdav; block = three nodes (2+1)
+#   server.sh down                     local/down.sh
+#   server.sh chaos <scenario> [--block]   one store chaos scenario against the running stack
+#   server.sh azctl <args>             the stack's azctl
+#   server.sh kill-node <n> | start-node <n>
+#   server.sh offsite '<json>'         mockdav's fault (latency_ms, status, drop_puts, full_after_bytes)
+#   server.sh damage '<json>'          mockdav's damage (a copied object lost or rotted)
+#   server.sh offsite-wait-caught-up [secs]   until the copier's lag is under a minute
+#   server.sh verify <state-dir> <root> <prefix>
+#                                      a fresh device joins, syncs the prefix into an empty folder,
+#                                      and its tree must equal <root> byte for byte
+#   server.sh netem <port> <tc netem args...> | netem-clear
+#                                      Linux: delay/loss/rate on the loopback traffic to one port
+#   server.sh churn <state-dir> <key> <times>   put and delete one small object over and over
+#
+# Needs: a built azctl (iso/target, `cargo build -p azctl -p azinit --features azctl/dev,azinit/dev`),
+# sqld, the azcloud binary (AZCLOUD_BIN; azul's examples/azcloud-api, `cargo build --release`).
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+LOCAL="$(cd "$HERE/../.." && pwd)"
+# shellcheck source=../../lib.sh
+. "$LOCAL/lib.sh"
+AZCLOUD="${AZCLOUD_BIN:-azcloud}"
+DAV_ADMIN="${DAV_ADMIN:-http://127.0.0.1:8798}"
+
+stack_env() {
+  # shellcheck disable=SC1091
+  [ -f "$STATE/env" ] && . "$STATE/env"
+  return 0
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  up)
+    case "${1:-stage0}" in
+      stage0) "$LOCAL/up.sh" --processes --stage0 --native-token ;;
+      block) "$LOCAL/up.sh" --processes --native-token ;;
+      *) die "server.sh up [stage0|block]" ;;
+    esac
+    ;;
+  down) "$LOCAL/down.sh" ;;
+  chaos)
+    name="$1"; shift
+    if [ "${1:-}" = --block ]; then
+      "$AZCTL" test chaos --processes --no-up --scenario "$name"
+    else
+      "$AZCTL" test chaos --store --processes --no-up --scenario "$name"
+    fi
+    ;;
+  azctl) "$AZCTL" "$@" ;;
+  kill-node) "$AZCTL" --env dev dev node kill "$1" ;;
+  start-node) "$AZCTL" --env dev dev node start "$1" ;;
+  offsite) curl -fsS -X POST "$DAV_ADMIN/_fault" -H 'content-type: application/json' -d "$1" >/dev/null ;;
+  damage) curl -fsS -X POST "$DAV_ADMIN/_damage" -H 'content-type: application/json' -d "$1" ;;
+  offsite-wait-caught-up)
+    secs="${1:-600}"
+    for _ in $(seq 1 "$secs"); do
+      lag="$("$AZCTL" --env dev --json offsite status --node n1 2>/dev/null | json "d.get('lag_secs', 99999)" || echo 99999)"
+      [ "${lag%.*}" -lt 60 ] 2>/dev/null && { log "off-site lag ${lag}s"; exit 0; }
+      sleep 1
+    done
+    die "the off-site copy did not catch up within ${secs}s"
+    ;;
+  verify)
+    state="$1" root="$2" prefix="$3"
+    stack_env
+    fresh="$(mktemp -d "$STATE/sync-chaos-verify.XXXXXX")"
+    trap 'rm -rf "$fresh"' EXIT
+    "$AZCLOUD" --state-dir "$state" invite --out "$fresh/code" >/dev/null
+    "$AZCLOUD" --state-dir "$fresh/state" --device-name verifier join --code-file "$fresh/code" >/dev/null
+    "$AZCLOUD" --state-dir "$fresh/state" --device-name verifier sync "$fresh/root" --prefix "$prefix" >/dev/null
+    # The harness's and the engines' own bookkeeping is not part of the tree.
+    diff -r -x .azsync -x .azlin "$root" "$fresh/root"
+    ;;
+  netem)
+    port="$1"; shift
+    [ "$(uname)" = Linux ] || die "netem needs Linux tc"
+    sudo -n tc qdisc del dev lo root 2>/dev/null || true
+    sudo -n tc qdisc add dev lo root handle 1: prio bands 4
+    sudo -n tc qdisc add dev lo parent 1:4 handle 40: netem "$@"
+    sudo -n tc filter add dev lo parent 1: protocol ip u32 match ip dport "$port" 0xffff flowid 1:4
+    ;;
+  netem-clear) sudo -n tc qdisc del dev lo root 2>/dev/null || true ;;
+  churn)
+    state="$1" key="$2" times="$3"
+    stack_env
+    tmp="$(mktemp "$STATE/sync-chaos-churn.XXXXXX")"
+    trap 'rm -f "$tmp"' EXIT
+    for i in $(seq 1 "$times"); do
+      echo "lock $i" >"$tmp"
+      "$AZCLOUD" --state-dir "$state" up "$tmp" --key "$key" >/dev/null
+      "$AZCLOUD" --state-dir "$state" rm "$key" >/dev/null
+    done
+    ;;
+  *) sed -n '2,27p' "$0" >&2; exit 2 ;;
+esac

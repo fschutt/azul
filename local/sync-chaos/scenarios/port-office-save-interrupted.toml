@@ -1,0 +1,34 @@
+id = "port-office-save-interrupted"
+class = "portability"
+title = "A pass runs in the middle of Word's save, while the document exists only under a temp name: it is no delete, the other device keeps it, then gets the new version"
+rules = ["P10", "D6"]
+sources = ["JOTTA-013", "ICLOUD-026", "FILEN-021", "KDRIVE-024", "ICEDRIVE-017", "PCLOUD-021", "INFOMANIAK-004", "ICLOUD-008"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["no-save-detect"]
+# Word's save step by step (the name is NFD, as Office on macOS reports it): the new version
+# into ~WRD0001.tmp, the document renamed to ~WRL0002.tmp, the new one renamed in, the old
+# one deleted. Jottacloud: "saving an office document could lead to the file being deleted".
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "Pra\u0308sentation.docx", text = "draft" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "~WRD0001.tmp", text = "final" },
+  { do = "rename", device = "a", from = "Pra\u0308sentation.docx", to = "~WRL0002.tmp" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "check", check = "file", device = "b", path = "Pra\u0308sentation.docx", text = "draft" },
+  { do = "rename", device = "a", from = "~WRD0001.tmp", to = "Pra\u0308sentation.docx" },
+  { do = "rm", device = "a", path = "~WRL0002.tmp" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "a", code = "save-in-progress" },
+  { check = "file", device = "b", path = "Pra\u0308sentation.docx", text = "final" },
+  { check = "trash_empty", device = "b" },
+  { check = "conflict_copies", device = "b", path = "Pra\u0308sentation.docx", count = 0 },
+  { check = "remote_count", count = 1 },
+]

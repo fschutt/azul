@@ -1,0 +1,25 @@
+id = "sec-ignore-file-hijack"
+class = "security"
+title = "A share participant changes the shared ignore file to '*': the folder does not quietly stop syncing, the user is told which files left"
+rules = ["S16", "O1"]
+sources = ["JOTTA-019"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["silent-skip"]
+devices = [{ name = "b" }]
+steps = [
+  { do = "write", device = "b", path = "notes/a.txt", text = "a" },
+  { do = "write", device = "b", path = "notes/b.txt", text = "b" },
+  { do = "sync", device = "b" },
+  { do = "tamper", op = "put", key = ".azsyncignore", text = "*\n", writer = "mallory" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "b", path = "notes/a.txt", text = "an edit that no longer goes up" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "b", code = "ignore-change" },
+  { check = "file", device = "b", path = "notes/a.txt", text = "an edit that no longer goes up" },
+  { check = "remote_file", key = "notes/b.txt", text = "b" },
+]

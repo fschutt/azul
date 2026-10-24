@@ -1,0 +1,44 @@
+id = "port-selective-sync"
+class = "portability"
+title = "Excluding a folder, a remote file under an excluded folder, and including it again: nothing is deleted on either side at any step"
+rules = ["P11", "S16", "D6"]
+sources = ["FILEN-022", "JOTTA-019", "SYNCCOM-003", "ICLOUD-015", "ICLOUD-016", "KDRIVE-022"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["no-ignore-rules"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = ".azsyncignore", text = "build/\n" },
+  { do = "write", device = "a", path = "keep/a.txt", text = "kept" },
+  { do = "write", device = "a", path = "build/out.bin", text = "artifact" },
+  { do = "sync", device = "a" },
+  { do = "check", check = "remote_count", glob = "build/*", count = 0 },
+  { do = "sync", device = "b" },
+  # A device without the rule puts a file under build/, then removes it again.
+  { do = "tamper", op = "put", key = "build/remote.bin", text = "from a device without the rule" },
+  { do = "sync", device = "a" },
+  { do = "check", check = "file", device = "a", path = "build/remote.bin", absent = true },
+  { do = "tamper", op = "delete", key = "build/remote.bin" },
+  { do = "sync", device = "a" },
+  { do = "check", check = "file", device = "a", path = "build/out.bin", text = "artifact" },
+  # Included again: the local folder goes up, nothing anywhere is deleted.
+  { do = "write", device = "a", path = ".azsyncignore", text = "# nothing excluded\n" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  # A synced folder excluded later stays on the drive and on the other device.
+  { do = "write", device = "a", path = ".azsyncignore", text = "keep/\n" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_file", key = "build/out.bin", text = "artifact" },
+  { check = "file", device = "b", path = "build/out.bin", text = "artifact" },
+  { check = "remote_file", key = "keep/a.txt", text = "kept" },
+  { check = "file", device = "b", path = "keep/a.txt", text = "kept" },
+  { check = "file", device = "a", path = "keep/a.txt", text = "kept" },
+  { check = "problem", device = "a", code = "ignore-change" },
+  { check = "trash_empty", device = "a" },
+  { check = "trash_empty", device = "b" },
+]
