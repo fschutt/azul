@@ -131,7 +131,7 @@ pub fn newest_verified(
     masters: &[MasterKey],
 ) -> Option<(Announcement, u32, String)> {
     let mut sorted: Vec<&(Announcement, Option<String>)> = rows.iter().collect();
-    sorted.sort_by(|a, b| b.0.epoch.cmp(&a.0.epoch));
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.0.epoch));
     sorted.into_iter().find_map(|(a, sig)| {
         let sig = sig.as_deref()?;
         let msg = a.msg();
