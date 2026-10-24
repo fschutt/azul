@@ -1,6 +1,6 @@
 """The sync clients the scenarios drive (SyncClient), so the same scenario file runs against the
-reference engine today, the existing azcloud-kit sync through the azcloud command line, and the
-v1 engine once it exists.
+reference engine, the existing azcloud-kit sync through the azcloud command line, and the v1
+engine through its command line `azsync`.
 
 Problem codes are the harness's vocabulary (refsync uses them as they are); an adapter for
 another engine maps its own messages onto them, and a scenario whose code an engine cannot
@@ -235,12 +235,85 @@ class AzcloudClient(SyncClient):
 
 
 class EngineV1Client(SyncClient):
-    """The v1 engine (watcher, journal, the rules of the plan): not built yet."""
+    """The v1 engine: azcloud-kit's sync with its engine around it (journal, loop detector,
+    operations log, problem list, bounded retries, quarantine marks, the base database),
+    through its command line `azsync`, against the harness's own drive folder. It speaks the
+    folder's format and answers its faults, so it takes every fault and tampering the
+    reference takes. Build: `cargo build -p azcloud-kit --features state-db --bin azsync`
+    in azul; `AZSYNC_BIN` names the binary."""
 
     name = "engine"
+    caps = frozenset({"tamper", "faults", "pause", "crash", "clock", "links-policy", "reserve"})
 
     def __init__(self):
-        raise Pending("the v1 sync engine is not built yet (azul work); this adapter drives it once it has a command line")
+        self.bin = os.environ.get("AZSYNC_BIN") or shutil.which("azsync")
+        if not self.bin:
+            raise Pending("the engine needs AZSYNC_BIN (azul: cargo build -p azcloud-kit --features state-db --bin azsync)")
+
+    def _env(self, world, dev, extra=None):
+        env = dict(os.environ)
+        for k in ("AZSYNC_CRASH_AT", "AZSYNC_PAUSE_AT", "AZSYNC_CLOCK_OFFSET"):
+            env.pop(k, None)
+        if dev.clock:
+            env["AZSYNC_CLOCK_OFFSET"] = str(dev.clock)
+        # The harness names its faults after the reference; the engine reads its own names.
+        for k, v in (extra or {}).items():
+            env[k.replace("REFSYNC_", "AZSYNC_", 1)] = v
+        return env
+
+    def pair(self, world, dev):
+        argv = [self.bin, "pair", "--root", dev.root, "--state", dev.state, "--remote", world.remote_dir,
+                "--device", dev.name, "--links", dev.links, "--reserve", str(dev.reserve),
+                "--max-file", str(dev.max_file),
+                # Every device of a scenario is the user's own; a tamper writer is someone else.
+                "--own-devices", ",".join(d.name for d in world.devices)]
+        if dev.here:
+            argv += ["--here", dev.here]
+        if dev.settle_ms:
+            argv += ["--settle-ms", str(dev.settle_ms)]
+        subprocess.run(argv, env=self._env(world, dev), check=True, capture_output=True)
+
+    def command(self, world, dev, confirm=False, env=None):
+        argv = [self.bin, "sync", "--state", dev.state]
+        if confirm:
+            argv.append("--confirm-deletes")
+        return argv, self._env(world, dev, env)
+
+    def unpair(self, world, dev):
+        subprocess.run([self.bin, "unpair", "--state", dev.state], env=self._env(world, dev),
+                       check=True, capture_output=True)
+
+    def _json(self, dev, name, default):
+        try:
+            with open(os.path.join(dev.state, name), encoding="utf-8") as f:
+                return json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            return default
+
+    def problems(self, world, dev):
+        return self._json(dev, "problems-harness.json", [])
+
+    def remote_files(self, world):
+        return Remote(world.remote_dir).snapshot()[1]
+
+    def remote_blob(self, world, entry):
+        return Remote(world.remote_dir).blob_bytes(entry.get("blob") or entry.get("hash") or "")
+
+    def remote_blobs(self, world):
+        return [data for _, data in Remote(world.remote_dir).all_blobs()]
+
+    def last_report(self, world, dev):
+        return self._json(dev, "report.json", {})
+
+    def ops(self, world, dev):
+        try:
+            with open(os.path.join(dev.state, "ops.jsonl"), encoding="utf-8") as f:
+                return [json.loads(line) for line in f if line.strip()]
+        except FileNotFoundError:
+            return []
+
+    def trash_dirs(self, world, dev):
+        return [os.path.join(dev.root, ".azlin", "sync", "trash")]
 
 
 def make(name):
