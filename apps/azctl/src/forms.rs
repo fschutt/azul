@@ -199,6 +199,12 @@ pub enum Field {
     LocateBucket,
     LocateKey,
     LocateChunk,
+    /// Images: the CI run id or the folder to import, the approval file, the passphrase of the
+    /// sealed dev key (cleared as soon as it is handed over).
+    ImageRun,
+    ImageDir,
+    ImageApproval,
+    SignPassphrase,
 }
 
 /// Every on / off choice of the pages.
@@ -271,7 +277,6 @@ impl Default for Forms {
             node_log_follow: false,
         };
         for (field, value) in [
-            (Field::OrderType, "sx65-2"),
             (Field::OrderCount, "3"),
             (Field::OrderLocations, "fsn1"),
             (Field::ProvSlot, "0"),
@@ -537,7 +542,7 @@ mod tests {
     #[test]
     fn the_fields_start_with_the_usual_answers() {
         let f = Forms::default();
-        assert_eq!(f.get(Field::OrderType), "sx65-2");
+        assert_eq!(f.get(Field::OrderType), "", "no product by default: the provider's choice");
         assert_eq!(f.get(Field::OrderCount), "3");
         assert_eq!(f.get(Field::ProvServer), "");
         assert!(f.net_ping && f.decide_block && !f.speed_nodes);

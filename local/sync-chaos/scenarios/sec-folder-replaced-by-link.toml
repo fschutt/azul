@@ -1,0 +1,31 @@
+id = "sec-folder-replaced-by-link"
+class = "security"
+title = "A synced folder is replaced by a link (to outside the root) and a link loop appears: the drive keeps the folder, the scan ends, nothing outside is read"
+rules = ["S1", "D6"]
+sources = ["FILEN-017", "PCLOUD-026"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+# Filen deleted the folder's cloud copy when it became a link. Two layers stop it here: what a
+# link hides is unknown (never a delete), and the breaker (the whole folder would go).
+catches = ["follow-symlinks+no-mass-delete"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "docs", count = 4, text_prefix = "doc" },
+  { do = "write", device = "a", path = "other.txt", text = "other" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "rmtree", device = "a", path = "docs" },
+  { do = "symlink", device = "a", path = "docs", target = "{outside}/victim" },
+  { do = "symlink", device = "a", path = "loop", target = "." },
+  { do = "sync", device = "a", timeout = 20 },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_count", glob = "docs/*", count = 4 },
+  { check = "files_count", device = "b", glob = "docs/*", count = 4 },
+  { check = "problem", device = "a", code = "symlink-skipped", key = "docs" },
+  { check = "problem", device = "a", code = "symlink-skipped", key = "loop" },
+  { check = "trash_empty", device = "b" },
+  { check = "outside_untouched" },
+]

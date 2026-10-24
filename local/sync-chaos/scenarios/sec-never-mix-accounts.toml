@@ -1,0 +1,14 @@
+id = "sec-never-mix-accounts"
+class = "security"
+title = "Two accounts on one client and one server, a token refresh racing a listing: no response, cache or derived object of one account ever reaches the other"
+rules = ["M2", "S15"]
+sources = ["PCLOUD-001", "ICLOUD-011", "MAGENTA-007", "TERABOX-011", "KDRIVE-012"]
+platforms = ["linux", "macos"]
+mode = "dc"
+status = "pending"
+pending = "the azcloud adapter pairs every device into one account; two accounts need a per-device account option"
+linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario sec-never-mix-accounts"
+adapters = ["azcloud", "engine"]
+needs = ["stack"]
+# The safe outcome, for the client that will run it:
+outcome = "Each account's listing holds only its own keys; a response for another account is dropped and reported; every file's bytes match its own entry's hash."

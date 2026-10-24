@@ -1,7 +1,7 @@
 # AzCtl, page by page
 
 The pictures come from the headless E2E (`apps/azctl/e2e/azctl_gui_e2e.py`) against the fake
-`azctl` and its fixtures: every number, name and amount is made up (the SX65 order under
+`azctl` and its fixtures: every number, name and amount is made up (the provider order under
 Capacity is the fake's suggestion, nothing was ordered). Light mode, English; the last picture is
 dark mode. Beneath each picture: what the page shows, what you do there, and what to look at.
 
@@ -158,6 +158,26 @@ A payment event never names a drive.
 
 The releases, the rollout's state per node, Roll out (canary first, then one node at a time),
 Halt, Resume and Roll back to the version typed.
+
+## Images
+
+![Images](screenshots/14j-images.png)
+
+The release images in Turso, signed on this computer: every image line and version with its
+state (uploaded, verified, active, retired), size, signing key and time, and on each row the
+button of its next step - Verify reads the image back like a node, Activate plans the activation
+with the paired phone's approval file and needs Confirm, Roll out opens Releases with the version
+filled in. Above the list, the image being prepared: Import a CI run or folder, Reproduce (this
+computer builds the tag again and compares every byte), read what changes against the active
+image, Sign (the sealed dev key's passphrase until the Developer ID, then Touch ID; the key never
+reaches AzCtl), Upload. Nothing activates on its own.
+
+![Images / Key & approvers](screenshots/14k-images-keys.png)
+
+Profiles lists the hardware profiles (slug, arch, CPU level, drivers, the servers that matched,
+draft or confirmed). Key & approvers shows what this computer holds about the release key - the
+current key's id and whether it is in the Keychain, the next key's id, which of the three shares
+exist - and the approver list with its sequence number.
 
 ## Alerts
 

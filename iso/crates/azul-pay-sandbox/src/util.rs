@@ -22,7 +22,10 @@ pub fn b64(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
         for i in 0..4 {
             if i <= chunk.len() {
                 out.push(char::from(ABC[((n >> (18 - 6 * i)) & 63) as usize]));
@@ -50,7 +53,9 @@ pub fn rsa_sha1_sign(der: &[u8], msg: &[u8]) -> Option<String> {
     use rsa::pkcs8::DecodePrivateKey;
     use rsa::signature::{SignatureEncoding, Signer};
     let key = rsa::RsaPrivateKey::from_pkcs8_der(der).ok()?;
-    let sig = rsa::pkcs1v15::SigningKey::<sha1::Sha1>::new(key).try_sign(msg).ok()?;
+    let sig = rsa::pkcs1v15::SigningKey::<sha1::Sha1>::new(key)
+        .try_sign(msg)
+        .ok()?;
     Some(b64(&sig.to_vec()))
 }
 
@@ -58,10 +63,15 @@ pub fn rsa_sha1_sign(der: &[u8], msg: &[u8]) -> Option<String> {
 pub fn rsa_sha256_ok(der: &[u8], msg: &[u8], sig: &[u8]) -> bool {
     use rsa::pkcs8::DecodePublicKey;
     use rsa::signature::Verifier;
-    let (Ok(key), Ok(sig)) = (rsa::RsaPublicKey::from_public_key_der(der), rsa::pkcs1v15::Signature::try_from(sig)) else {
+    let (Ok(key), Ok(sig)) = (
+        rsa::RsaPublicKey::from_public_key_der(der),
+        rsa::pkcs1v15::Signature::try_from(sig),
+    ) else {
         return false;
     };
-    rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(key).verify(msg, &sig).is_ok()
+    rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(key)
+        .verify(msg, &sig)
+        .is_ok()
 }
 
 /// Base64url without padding, decoded.
@@ -173,7 +183,9 @@ pub fn form_encode<K: AsRef<str>, V: AsRef<str>>(pairs: &[(K, V)]) -> String {
     fn enc(s: &str, out: &mut String) {
         for b in s.bytes() {
             match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(char::from(b)),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    out.push(char::from(b))
+                }
                 b' ' => out.push('+'),
                 _ => out.push_str(&format!("%{b:02X}")),
             }
@@ -245,7 +257,12 @@ pub fn civil_now(unix: i64) -> (i64, i64, i64) {
 pub fn rfc3339(unix: i64) -> String {
     let (y, m, d) = civil(unix.div_euclid(86_400));
     let s = unix.rem_euclid(86_400);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", s / 3600, s % 3600 / 60, s % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
 }
 
 /// `2026-10-17`.
@@ -286,14 +303,25 @@ pub fn iban_checksum_ok(iban: &str) -> bool {
         let Some(v) = c.to_digit(36) else {
             return false;
         };
-        rem = if v >= 10 { (rem * 100 + v) % 97 } else { (rem * 10 + v) % 97 };
+        rem = if v >= 10 {
+            (rem * 100 + v) % 97
+        } else {
+            (rem * 10 + v) % 97
+        };
     }
     rem == 1
 }
 
 /// `**** 3201`: what a page may show of an IBAN.
 pub fn masked(iban: &str) -> String {
-    let tail: String = iban.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+    let tail: String = iban
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     format!("{} **** {tail}", iban.get(..2).unwrap_or(""))
 }
 

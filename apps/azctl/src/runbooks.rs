@@ -129,6 +129,16 @@ pub const ALL: &[Runbook] = &[
         step("azctl-rb-authority-2", Some((Page::Customers, 4))),
         step("azctl-rb-authority-3", Some((Page::Customers, 4))),
     ]),
+    book("release-image", "azctl-rb-release-image", "azctl-rb-release-image-when", &[
+        step("azctl-rb-release-image-1", None),
+        step("azctl-rb-release-image-2", Some((Page::Images, 0))),
+        step("azctl-rb-release-image-3", Some((Page::Images, 0))),
+        step("azctl-rb-release-image-4", Some((Page::Images, 0))),
+        step("azctl-rb-release-image-5", Some((Page::Images, 0))),
+        step("azctl-rb-release-image-6", Some((Page::Images, 0))),
+        step("azctl-rb-release-image-7", Some((Page::Releases, 0))),
+        step("azctl-rb-release-image-8", Some((Page::Images, 0))),
+    ]),
     book("prove", "azctl-rb-prove", "azctl-rb-prove-when", &[
         step("azctl-rb-prove-1", Some((Page::SelfTest, 0))),
         step("azctl-rb-prove-2", Some((Page::Disks, 1))),

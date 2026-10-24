@@ -38,6 +38,9 @@ pub struct Recovered {
     pub dirty: Vec<u32>,
     /// Bytes past the newest volume's last whole needle were cleared: a crash tore its tail.
     pub torn_tail: bool,
+    /// Shards the index named that their volume no longer held (a sync the disk lied about, then
+    /// a power cut): forgotten, so the PG engine finds them missing here and rebuilds them.
+    pub forgotten: u64,
 }
 
 /// Brings `index` in line with the volumes in `dir` (a disk's shard directory). `rebuild` empties
@@ -61,7 +64,7 @@ pub fn recover(
         if numbers.binary_search(id).is_err() {
             crate::event!(
                 log::Level::Error,
-                "shard_index",
+                "shard_missing",
                 "{label}: the index names volume v{id:08x}, which is not on the disk: its shards \
                  read as missing"
             );
@@ -99,9 +102,12 @@ pub fn recover(
             // the index would hand out offsets with nothing behind them and appends would
             // start past the real end: this volume is indexed again from its start
             let forgotten = index.forget_volumes(n, n)?;
+            out.forgotten = out.forgotten.saturating_add(forgotten);
+            // shards a placement group's member should hold are not there: the event of a
+            // missing shard, which the light scrub raises too when a member lacks one
             crate::event!(
                 log::Level::Error,
-                "shard_index",
+                "shard_missing",
                 "{label}: v{n:08x}: the index names needles the volume does not hold (a sync \
                  the disk lied about, then a power cut); indexed again from its start \
                  ({forgotten} shards were indexed there)"

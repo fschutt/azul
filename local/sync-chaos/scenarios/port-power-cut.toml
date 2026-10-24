@@ -1,0 +1,12 @@
+id = "port-power-cut"
+class = "portability"
+title = "The guest loses power in the middle of 200 downloads: after the reboot every file is the old or the new version, never empty or partial, and the next pass finishes"
+rules = ["A5", "E8"]
+sources = ["MAGENTA-011"]
+platforms = ["linux"]
+mode = "vm"
+status = "runnable"
+linux_round = "local/sync-chaos/vm/power-cut.sh"
+drill = "vm/power-cut.sh"
+# A drill run from the host: it starts the guest, runs a download pass, kills QEMU (no
+# flush, no shutdown), boots again and checks the folder in the guest.

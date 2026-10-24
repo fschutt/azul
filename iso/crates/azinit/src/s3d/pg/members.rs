@@ -213,8 +213,9 @@ impl Members {
         }
     }
 
-    /// Takes a bad shard on this server's `disk` out (its needle void, its row gone), so it reads
-    /// as absent and is rebuilt; not a deletion. With `blake3`, only a shard with those bytes.
+    /// Takes a shard on this server's `disk` out (its needle void, its row gone): a bad one, so
+    /// it reads as absent and is rebuilt, or a stray copy its home holds. Not a deletion: no
+    /// tombstone says the chunk is gone. With `blake3`, only a shard with those bytes.
     pub async fn forget_local(
         &self,
         disk: DiskId,
@@ -225,19 +226,6 @@ impl Members {
             At::Here => self
                 .store
                 .forget(disk, key, blake3)
-                .await
-                .map_err(|e| format!("disk {disk}: {e}")),
-            At::There(_) => Err(format!("disk {disk} is not this server's")),
-        }
-    }
-
-    /// Deletes this server's copy of a shard (a tombstone, synced). Only local copies are ever
-    /// deleted by the engine: another server deletes its own after it saw the home hold the shard.
-    pub async fn delete_local(&self, disk: DiskId, key: &ShardKey) -> Result<bool, String> {
-        match self.at(disk)? {
-            At::Here => self
-                .store
-                .delete(disk, key)
                 .await
                 .map_err(|e| format!("disk {disk}: {e}")),
             At::There(_) => Err(format!("disk {disk} is not this server's")),

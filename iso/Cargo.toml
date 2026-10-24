@@ -107,6 +107,44 @@ panic = "abort"
 strip = true
 opt-level = 3
 
+# The image binary (`azctl build` builds azinit with it): release, optimised for size, because the
+# boot file every upgrade transfers is mostly azinit. The crates whose loops set the node's
+# throughput stay at full speed: s3d itself, hashing, erasure coding, the TLS/AEAD provider, the
+# allocator, SQLite and the HTTP server stack. The C crates take their -O level from these too
+# (through the cc crate). azctl and the host tools keep `release`.
+[profile.image]
+inherits = "release"
+opt-level = "s"
+
+[profile.image.package.azinit]
+opt-level = 3
+[profile.image.package.blake3]
+opt-level = 3
+[profile.image.package.sha2]
+opt-level = 3
+[profile.image.package.md-5]
+opt-level = 3
+[profile.image.package.crc-fast]
+opt-level = 3
+[profile.image.package.reed-solomon-simd]
+opt-level = 3
+[profile.image.package.aws-lc-sys]
+opt-level = 3
+[profile.image.package.aws-lc-rs]
+opt-level = 3
+[profile.image.package.rustls]
+opt-level = 3
+[profile.image.package.libmimalloc-sys]
+opt-level = 3
+[profile.image.package.libsqlite3-sys]
+opt-level = 3
+[profile.image.package.hyper]
+opt-level = 3
+[profile.image.package.h2]
+opt-level = 3
+[profile.image.package.tokio]
+opt-level = 3
+
 [profile.dev]
 panic = "abort"
 

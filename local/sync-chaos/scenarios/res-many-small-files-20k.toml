@@ -1,0 +1,24 @@
+id = "res-many-small-files-20k"
+class = "resilience"
+title = "20,000 small files (the go-live measurement): up, down, a second pass that does nothing; the time of each pass is in the --json results"
+rules = ["E7", "I1"]
+sources = ["PCLOUD-016", "ICEDRIVE-010", "MBOX-005", "SYNCCOM-017"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+slow = true
+# The reference engine sends one blob per file, so this measures the harness and the file
+# system. The v1 engine packs small files (azul-storage packing.rs, put_many); its target is
+# in the plan (E7) and runs through --adapter engine.
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "bulk", count = 20000, size = 200, seed = 3 },
+  { do = "sync", device = "a", timeout = 3600 },
+  { do = "sync", device = "b", timeout = 3600 },
+  { do = "sync", device = "a", timeout = 600 },
+]
+expect = [
+  { check = "remote_count", glob = "bulk/*", count = 20000 },
+  { check = "files_count", device = "b", glob = "bulk/*", count = 20000 },
+  { check = "last_pass_quiet", device = "a" },
+]

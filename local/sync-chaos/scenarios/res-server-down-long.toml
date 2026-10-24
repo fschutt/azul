@@ -1,0 +1,36 @@
+id = "res-server-down-long"
+class = "resilience"
+title = "Uploads refused for many passes (a provider freezing uploads), then the server unreachable (DNS, DDoS): nothing local is lost or deleted, everything catches up after"
+rules = ["E6", "E1", "D6"]
+sources = ["INFOMANIAK-001", "INFOMANIAK-002", "KOOFR-024", "ICLOUD-028", "DEGOO-009"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["faults"]
+catches = ["global-stall"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "x.txt", text = "x v1" },
+  { do = "write", device = "a", path = "y.txt", text = "y" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "fault", refuse_ops = ["put", "commit"] },
+  { do = "write", device = "a", path = "new.txt", text = "written during the outage" },
+  { do = "write", device = "a", path = "x.txt", text = "x v2" },
+  { do = "repeat", times = 5, steps = [{ do = "sync", device = "a" }] },
+  { do = "check", check = "remote_file", key = "new.txt", absent = true },
+  { do = "fault", clear = true, partition = true },
+  { do = "repeat", times = 3, steps = [{ do = "sync", device = "a" }, { do = "sync", device = "b" }] },
+  { do = "fault", clear = true },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_file", key = "new.txt", text = "written during the outage" },
+  { check = "remote_file", key = "x.txt", text = "x v2" },
+  { check = "file", device = "b", path = "x.txt", text = "x v2" },
+  { check = "trash_empty", device = "a" },
+  { check = "trash_empty", device = "b" },
+  { check = "conflict_copies", device = "a", path = "x.txt", count = 0 },
+  { check = "problem", device = "a", code = "remote-offline" },
+]

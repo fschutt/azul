@@ -1,0 +1,24 @@
+id = "sec-decompression-bomb"
+class = "security"
+title = "A compressed file that declares 1 KiB and unpacks to 32 MiB is stopped at its declared size; nothing is written, the rest of the pass goes on"
+rules = ["S13", "I2", "O1"]
+sources = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["no-bomb-cap"]
+# zlib stands for azlin-compress here; the v1 engine passes the file's declared (sealed) size
+# as max_decoded_len.
+devices = [{ name = "b" }]
+steps = [
+  { do = "tamper", op = "put", key = "bomb.bin", codec = "zlib", inflate_to = 33554432, declared_size = 1024 },
+  { do = "tamper", op = "put", key = "fine.txt", text = "fine" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "file", device = "b", path = "bomb.bin", absent = true },
+  { check = "problem", device = "b", code = "decompression-bomb", key = "bomb.bin" },
+  { check = "file", device = "b", path = "fine.txt", text = "fine" },
+  { check = "no_temp_files", device = "b" },
+]

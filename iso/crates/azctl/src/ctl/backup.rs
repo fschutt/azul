@@ -426,6 +426,227 @@ pub fn file_name(env: &str, now: i64) -> String {
     format!("turso-{env}-{}.azlb", azlin_proto::time::ymd(now))
 }
 
+/// The day (its first second, UTC) an export of `env` named `name` was made; none for any
+/// other file.
+pub fn export_day(env: &str, name: &str) -> Option<i64> {
+    let date = name
+        .strip_prefix("turso-")?
+        .strip_prefix(env)?
+        .strip_prefix('-')?
+        .strip_suffix(".azlb")?;
+    let mut parts = date.splitn(3, '-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: u32 = parts.next()?.parse().ok()?;
+    let d: u32 = parts.next()?.parse().ok()?;
+    // within the calendar's range before the arithmetic, which assumes it
+    if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let day = azlin_proto::time::days_from_civil(y, m, d).checked_mul(86_400)?;
+    // a date that does not exist (month 13) does not come back as itself
+    (azlin_proto::time::ymd(day) == date).then_some(day)
+}
+
+/// The exports of `env` among `names` older than `keep_days` at `now`: what `backup export`
+/// deletes after it put a new one there. The newest export stays whatever its age, so a copy is
+/// never left without one; another environment's exports and any other file are not touched.
+pub fn expired(env: &str, names: &[String], now: i64, keep_days: u32) -> Vec<String> {
+    let today = azlin_proto::time::day_start(now);
+    let oldest_kept = today.saturating_sub(i64::from(keep_days).saturating_mul(86_400));
+    let dated: Vec<(i64, &String)> = names
+        .iter()
+        .filter_map(|n| export_day(env, n).map(|d| (d, n)))
+        .collect();
+    let newest = dated.iter().map(|(d, _)| *d).max();
+    dated
+        .into_iter()
+        .filter(|(d, _)| *d < oldest_kept && Some(*d) != newest)
+        .map(|(_, n)| n.clone())
+        .collect()
+}
+
+/// The launchd label of `env`'s daily export (its plist is `<label>.plist`).
+fn schedule_label(env: &str) -> String {
+    format!("io.azlin.backup-export.{env}")
+}
+
+/// The systemd timer of `env`'s daily export.
+fn schedule_unit(env: &str) -> String {
+    format!("azlin-backup-export-{env}")
+}
+
+/// The daily `backup export --offsite --dir <dir>` of `env` at `at` (hour, minute) on this
+/// computer's clock, running the azctl at `azctl`, its output in `log_dir`: a launchd agent's
+/// plist and a systemd user service with its timer.
+pub fn schedule_files(
+    azctl: &str,
+    env: &str,
+    at: (u8, u8),
+    dir: &str,
+    log_dir: &str,
+) -> anyhow::Result<super::cert::ScheduleFiles> {
+    anyhow::ensure!(
+        !env.is_empty()
+            && env
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "{env:?}: an environment is a plain name"
+    );
+    let (hour, minute) = at;
+    anyhow::ensure!(
+        hour < 24 && minute < 60,
+        "{hour:02}:{minute:02} is not a time of day"
+    );
+    let sh = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let xml = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let cmd = format!(
+        "{} backup export --offsite --dir {} --env {env} --yes",
+        sh(azctl),
+        sh(dir)
+    );
+    let label = schedule_label(env);
+    let unit = schedule_unit(env);
+    let log = format!("{}/{unit}.log", log_dir.trim_end_matches('/'));
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>{label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>{cmd}</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>{hour}</integer>
+    <key>Minute</key>
+    <integer>{minute}</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>{log}</string>
+  <key>StandardErrorPath</key>
+  <string>{log}</string>
+</dict>
+</plist>
+"#,
+        cmd = xml(&cmd),
+        log = xml(&log),
+    );
+    let service = format!(
+        "[Unit]\nDescription=Azlin: the daily {env} export of Turso, off site (azctl backup export)\n\
+         Wants=network-online.target\nAfter=network-online.target\n\n\
+         [Service]\nType=oneshot\nExecStart={cmd}\n"
+    );
+    // a day the computer was off runs at its next start (Persistent)
+    let timer = format!(
+        "[Unit]\nDescription=Azlin: the {env} export every day at {hour:02}:{minute:02}\n\n\
+         [Timer]\nOnCalendar=*-*-* {hour:02}:{minute:02}:00\nPersistent=true\n\n\
+         [Install]\nWantedBy=timers.target\n"
+    );
+    Ok(super::cert::ScheduleFiles {
+        launchd: (format!("{label}.plist"), plist),
+        systemd_service: (format!("{unit}.service"), service),
+        systemd_timer: (format!("{unit}.timer"), timer),
+    })
+}
+
+/// Where the scheduled export keeps its files on this computer.
+pub fn schedule_dir(env: &str) -> std::path::PathBuf {
+    super::config::config_dir().join("backups").join(env)
+}
+
+/// `backup schedule`: [`schedule_files`] for this machine at the environment's hour, written to
+/// the user's agent directory; the plan names the files and the one command that loads them.
+pub fn schedule(
+    cfg: &super::config::CtlConfig,
+    env: &str,
+    dry_run: bool,
+) -> anyhow::Result<super::out::Action> {
+    let azctl = std::env::current_exe()?.display().to_string();
+    let home = std::env::var("HOME").map_err(|_| anyhow::anyhow!("no HOME"))?;
+    let mac = cfg!(target_os = "macos");
+    let log_dir = if mac {
+        format!("{home}/Library/Logs")
+    } else {
+        format!("{home}/.local/state/azlin")
+    };
+    let at = cfg.backup_at(env);
+    let dir = schedule_dir(env).display().to_string();
+    let files = schedule_files(&azctl, env, at, &dir, &log_dir)?;
+    let (agents, written, load) = if mac {
+        let agents = format!("{home}/Library/LaunchAgents");
+        let load = format!(
+            "launchctl bootstrap gui/$(id -u) {agents}/{}",
+            files.launchd.0
+        );
+        (agents, vec![files.launchd.clone()], load)
+    } else {
+        let agents = format!("{home}/.config/systemd/user");
+        let load = format!(
+            "systemctl --user daemon-reload && systemctl --user enable --now {}",
+            files.systemd_timer.0
+        );
+        let units = vec![files.systemd_service.clone(), files.systemd_timer.clone()];
+        (agents, units, load)
+    };
+    let mut a = super::out::Action::new(
+        "backup schedule",
+        dry_run,
+        format!(
+            "Export the {env} control plane every day at {:02}:{:02}, into {dir} and off site",
+            at.0, at.1
+        ),
+    );
+    for (name, _) in &written {
+        a.steps.push(format!("write {agents}/{name}"));
+    }
+    a.steps.push(format!("load it: {load}"));
+    a.details = serde_json::json!({
+        "files": files, "dir": agents, "exports": dir, "load": load, "log_dir": log_dir,
+        "at": format!("{:02}:{:02}", at.0, at.1), "keep_days": cfg.backup_keep_days(env),
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    std::fs::create_dir_all(&agents)?;
+    std::fs::create_dir_all(&log_dir)?;
+    std::fs::create_dir_all(&dir)?;
+    let mut paths = Vec::new();
+    for (name, body) in &written {
+        let path = format!("{agents}/{name}");
+        std::fs::write(&path, body)?;
+        paths.push(path);
+    }
+    a.finish(serde_json::json!({ "written": paths, "load": load }));
+    Ok(a)
+}
+
+/// Deletes the exports of `env` in the local folder `dir` that [`expired`] names; their names.
+pub fn prune_dir(
+    dir: &std::path::Path,
+    env: &str,
+    now: i64,
+    keep_days: u32,
+) -> anyhow::Result<Vec<String>> {
+    let names: Vec<String> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect();
+    let gone = expired(env, &names, now, keep_days);
+    for n in &gone {
+        std::fs::remove_file(dir.join(n))?;
+    }
+    Ok(gone)
+}
+
 #[cfg(test)]
 #[path = "backup_tests.rs"]
 mod tests;

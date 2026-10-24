@@ -1,7 +1,7 @@
 # jurisdictions.toml: where Azlin's consumer cloud storage is taxed outside its own books, and how.
 #
 # Research: TAXWORLD23, read 2026-10-15 (each entry has its own `read_on` and `sources`). The prose,
-# with the reasoning and every quote, is iso/docs/TAX-COUNTRIES.md; this file is its machine-readable
+# with the reasoning and the sources, is iso/docs/TAX-COUNTRIES.md; this file is its machine-readable
 # table. Not legal or tax advice: entries with a non-empty `verify` list must be checked before money
 # depends on them.
 #

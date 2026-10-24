@@ -36,7 +36,10 @@ use std::time::Duration;
 use azlin_proto::args;
 use azlin_proto::disklife::burnin::{may_start, Progress, StartFacts};
 use azlin_proto::disklife::health::{admit_on_node, DiskHealth};
-use azlin_proto::disklife::monitor::{self, assess, Faults, Level, Limits, Sample};
+use azlin_proto::disklife::monitor::{
+    self, bound_server, findings, verdict, Faults, Finding, Level, Limits, Sample, ServerDisk,
+    Symptom,
+};
 use azlin_proto::disklife::{lifecycle, DiskRow, LifeFacts, Lifecycle, SignedRow};
 use azlin_proto::hrana::Stmt;
 use azlin_proto::inventory::{BurnInResult, InvDisk};
@@ -46,6 +49,7 @@ use serde_json::json;
 
 use super::burnin::{self, BurnInDisk, RunRecord};
 use super::health::HealthFiles;
+use super::store::shard::reader::ReadStats;
 use super::Node;
 use crate::util::{now, safe_fs};
 
@@ -274,6 +278,47 @@ impl BlockStat {
         let _sectors = f.next()?;
         let read_ms = f.next()?.parse().ok()?;
         Some(BlockStat { reads, read_ms })
+    }
+}
+
+/// Reads that timed out within the hour before `now` on one disk, from the store's running count
+/// as each look saw it (`seen`: `(at, count)`, oldest first). The count of the last look before
+/// the hour is the baseline; without a look that old, the first one's (what timed out before the
+/// node's first look is left out rather than guessed). A count that went down started again.
+pub fn timeouts_within_hour(seen: &[(i64, u64)], now: i64) -> u64 {
+    let start = now.saturating_sub(HOUR_SECS);
+    let from = seen.iter().rposition(|(at, _)| *at <= start).unwrap_or(0);
+    let Some((_, base)) = seen.get(from) else {
+        return 0;
+    };
+    // a count that went down started again (a disk taken back opens a new reader)
+    let (total, _) = seen
+        .iter()
+        .skip(from + 1)
+        .fold((0u64, *base), |(total, last), (_, n)| {
+            (monitor::advance(total, last, *n), *n)
+        });
+    total
+}
+
+/// The read timeouts' window.
+const HOUR_SECS: i64 = 3600;
+
+/// Keeps the looks of the last hour, and the last one before it as its baseline.
+fn keep_hour(seen: &mut Vec<(i64, u64)>, now: i64) {
+    let start = now.saturating_sub(HOUR_SECS);
+    let before = seen.iter().filter(|(at, _)| *at <= start).count();
+    if before > 1 {
+        seen.drain(..before - 1);
+    }
+}
+
+/// A process-mode disk's statistics: no `/sys/block` stands behind a directory, so the store's
+/// own count of its reads and the milliseconds they took stand in for the kernel's.
+pub fn store_stat(r: &ReadStats) -> BlockStat {
+    BlockStat {
+        reads: r.preads,
+        read_ms: r.read_ms,
     }
 }
 
@@ -546,6 +591,8 @@ struct Watch {
     gate: Option<String>,
     /// The history was read from the disk.
     loaded: bool,
+    /// The store's count of timed-out reads as each look of the last hour saw it.
+    timeouts: Vec<(i64, u64)>,
 }
 
 /// What a disk keeps about itself in [`HISTORY_FILE`].
@@ -561,6 +608,9 @@ struct HistoryFile {
 pub struct DiskLife {
     /// By label.
     watch: Mutex<BTreeMap<String, Watch>>,
+    /// The symptoms last paged as the server's own (most disks at once), and when: a change is
+    /// paged at once, the same ones again a day later while they last.
+    server_wide: Mutex<(Vec<Symptom>, i64)>,
 }
 
 impl DiskLife {
@@ -667,7 +717,7 @@ fn in_map(node: &Node, tag: &str) -> Option<(u32, DiskState)> {
 
 /// Bytes of live data on the disk: v1 pieces, plus the shards the shard store holds there when it
 /// has the disk open. A disk the map does not place (out, or not listed) holds no shard the
-/// cluster counts on. An index that cannot be read counts as not empty.
+/// cluster counts on. An index that cannot be read, and a failed disk's, count as not empty.
 async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) -> u64 {
     let dir = d.dir.clone();
     let v1 = blocking(move || {
@@ -677,6 +727,8 @@ async fn live_bytes(node: &Node, d: &DataDisk, map: Option<(u32, DiskState)>) ->
     .await
     .unwrap_or(1);
     let v2 = match (node.shards.get(), map) {
+        // a failed disk's index is not read; what it holds is rebuilt from the other disks
+        (Some(svc), Some((id, _))) if svc.store.is_failed(id) => 1,
         (Some(svc), Some((id, _))) if svc.store.has_disk(id) => {
             svc.store.live_bytes(id).await.unwrap_or_else(|e| {
                 log::warn!(target: "azlin::disk", "{}: the live shards cannot be counted ({e})", d.label);
@@ -720,9 +772,19 @@ async fn burnin_data_disk(
         live: live_bytes(node, &d, map).await,
         confirmed: confirmed(req, &d),
         running: node.burnins.running(&d.label),
-        admission: admit_on_node(&d.inv, health.as_ref(), node.burnins.process_mode()),
+        admission: admit_on_node(&d.inv, health.as_ref(), super::health::virtual_disks()),
     };
-    may_start(&facts).map_err(|r| (409, r.to_string()))?;
+    if let Err(why) = may_start(&facts) {
+        // a burn-in asked for a disk that holds data, or one not confirmed, is the operator's
+        // near miss: it is reported, not only answered
+        crate::event!(
+            log::Level::Warn,
+            "burnin",
+            "{}: burn-in refused: {why}",
+            d.label
+        );
+        return Err((409, why.to_string()));
+    }
     let n = node.clone();
     let d2 = d.clone();
     blocking(move || wipe(&n, &d2, map))
@@ -819,12 +881,14 @@ pub async fn run(node: Arc<Node>) {
             look(&node, &disks).await;
             upload_records(&node, &disks).await;
         }
-        // a test that changed a disk's readings asks for the next look now (`/admin/fault`
-        // smart_report_now); otherwise the beat holds
+        // a burn-in that ended sends its record now; a test that changed a disk's readings asks
+        // for the next look now (`/admin/fault` smart_report_now); otherwise the beat holds
         let mut waited = 0;
         while waited < every && !node.store.faults.take_disk_sample() {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            waited += 1;
+            tokio::select! {
+                _ = node.burnins.ended.notified() => break,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => waited += 1,
+            }
         }
     }
 }
@@ -833,6 +897,8 @@ pub async fn run(node: Arc<Node>) {
 struct Raw {
     health: Option<DiskHealth>,
     io_raw: Option<u64>,
+    /// The store's running count of the disk's reads that timed out.
+    timeouts_raw: Option<u64>,
     stat: Option<BlockStat>,
     vanished: bool,
     marker: Option<String>,
@@ -843,7 +909,7 @@ fn read_raw(
     sign_pubkey: &str,
     d: &DataDisk,
     process: bool,
-    store_io: Option<u64>,
+    store_reads: Option<ReadStats>,
 ) -> Raw {
     let health = match HealthFiles::detect().read(&d.dir) {
         Ok(h) => h,
@@ -854,7 +920,7 @@ fn read_raw(
     };
     let sysfs = |f: &str| std::fs::read_to_string(format!("/sys/block/{}/{f}", d.dev)).ok();
     let (stat, vanished) = if process {
-        (None, !d.dir.is_dir())
+        (store_reads.as_ref().map(store_stat), !d.dir.is_dir())
     } else {
         (
             sysfs("stat").and_then(|t| BlockStat::parse(&t)),
@@ -865,7 +931,8 @@ fn read_raw(
         health,
         // the reads the store asked of the disk that failed; the kernel's ioerr_cnt also counts
         // every command the disk refused, the health reader's own pass-through among them
-        io_raw: store_io,
+        io_raw: store_reads.map(|r| r.io_errors),
+        timeouts_raw: store_reads.map(|r| r.timeouts),
         stat,
         vanished,
         marker: burnin::marker_refusal(&d.dir, node_id, &d.tag, sign_pubkey),
@@ -893,6 +960,91 @@ fn save_history(dir: &Path, f: &HistoryFile) {
     }
 }
 
+/// One disk at a look, between its own findings and the verdict the bound across the server's
+/// disks leaves it.
+struct Looked {
+    raw: Raw,
+    map: Option<(u32, DiskState)>,
+    live: u64,
+    /// The live shards on it, when the shard store has it open and serving.
+    shards: Option<u64>,
+    running: bool,
+    last_run: Option<Progress>,
+    /// The shard store's refusal of the disk (its burn-in marker), None when it takes shards.
+    gate: Option<String>,
+    /// What the rules found about the disk alone; the bound changes them.
+    found: Vec<Finding>,
+    /// The newest sample, for the verdict's weight and heat.
+    newest: Option<Sample>,
+    /// The last look advised it to drain: it keeps its place under the cap.
+    advised_before: bool,
+}
+
+/// How often a server-wide symptom that lasts is paged again: the alert is an event a day long.
+const SERVER_WIDE_AGAIN_SECS: i64 = 86_400;
+
+/// Bounds the drain advice across this server's disks of the map (in or draining): no more
+/// disks drain or are out at once than a group can lose, and a symptom most of them show at
+/// once is the server's, which drains no disk and is paged (`disks_server_wide`).
+fn bound_advice(node: &Node, looked: &mut [Looked], now: i64) {
+    let placed: Vec<usize> = (0..looked.len())
+        .filter(|i| {
+            looked
+                .get(*i)
+                .is_some_and(|l| matches!(l.map, Some((_, DiskState::In | DiskState::Draining))))
+        })
+        .collect();
+    let mut server: Vec<ServerDisk> = placed
+        .iter()
+        .filter_map(|i| looked.get(*i))
+        .map(|l| ServerDisk {
+            findings: l.found.clone(),
+            advised_before: l.advised_before,
+            draining: matches!(l.map, Some((_, DiskState::Draining))),
+        })
+        .collect();
+    let parity = azlin_proto::placement::SHARDS - azlin_proto::placement::DATA_SHARDS;
+    let bounded = bound_server(&mut server, parity);
+    for (i, sd) in placed.iter().zip(server) {
+        if let Some(l) = looked.get_mut(*i) {
+            l.found = sd.findings;
+        }
+    }
+    for h in &bounded.held {
+        if let Some(l) = placed.get(*h).and_then(|i| looked.get(*i)) {
+            log::info!(target: "azlin::disk", "map disk {:?}: its drain advice waits for room under the cap of {parity} disks at once", l.map.map(|m| m.0));
+        }
+    }
+    let symptoms: Vec<Symptom> = bounded.server_wide.iter().map(|w| w.symptom).collect();
+    let mut said = node
+        .disklife
+        .server_wide
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let again = now.saturating_sub(said.1) >= SERVER_WIDE_AGAIN_SECS;
+    if !symptoms.is_empty() && (symptoms != said.0 || again) {
+        let what: Vec<String> = bounded
+            .server_wide
+            .iter()
+            .map(|w| format!("{} on {} of {} disks", w.symptom.describe(), w.disks, w.of))
+            .collect();
+        crate::event!(
+            log::Level::Error,
+            "disks_server_wide",
+            "{} at once: a controller, a cable or the kernel, not the disks; no disk is advised to \
+             drain for it",
+            what.join("; ")
+        );
+        *said = (symptoms, now);
+    } else if symptoms.is_empty() && !said.0.is_empty() {
+        super::status::status_event(
+            "disk",
+            "the symptom most disks showed at once is gone".to_string(),
+        );
+        *said = (Vec::new(), 0);
+    }
+}
+
 /// One look at every disk: samples, verdicts, events, rows, the gate, the unmount of a disk to
 /// pull.
 async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
@@ -910,15 +1062,16 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             .map(|d| !w.get(&d.label).is_some_and(|x| x.loaded))
             .collect()
     };
-    // each shard disk's failed reads, by label: process mode's I/O error counter
-    let store_io: std::collections::HashMap<String, u64> = node
+    // each shard disk's reads, by label: its failed reads are process mode's I/O error counter,
+    // its reads and their time process mode's block statistics
+    let store_reads: std::collections::HashMap<String, ReadStats> = node
         .shards
         .get()
         .map(|svc| {
             svc.store
                 .stats()
                 .into_iter()
-                .map(|s| (s.label, s.read.io_errors))
+                .map(|s| (s.label, s.read))
                 .collect()
         })
         .unwrap_or_default();
@@ -932,8 +1085,8 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 } else {
                     HistoryFile::default()
                 };
-                let io = store_io.get(&d.label).copied();
-                (read_raw(node_id, &pk, d, process, io), file)
+                let reads = store_reads.get(&d.label).copied();
+                (read_raw(node_id, &pk, d, process, reads), file)
             })
             .collect::<Vec<_>>()
     })
@@ -966,6 +1119,8 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
         .unwrap_or_default();
     let mut stmts = Vec::new();
     let t = now();
+    // each disk on its own first, then the drain advice bounded across the server's disks
+    let mut looked: Vec<Looked> = Vec::with_capacity(disks.len());
     for (i, (d, (raw, file))) in disks.iter().zip(raws).enumerate() {
         let own = times.get(i).copied().flatten();
         let others: Vec<u32> = times
@@ -977,6 +1132,13 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
         let siblings = azlin_proto::disklife::burnin::median(&others);
         let map = in_map(node, &d.tag);
         let live = live_bytes(node, d, map).await;
+        // the live shards themselves, for the row (a drain's progress, the Health page)
+        let shards = match (node.shards.get(), map) {
+            (Some(svc), Some((id, _))) if svc.store.has_disk(id) && !svc.store.is_failed(id) => {
+                svc.store.live_shards(id).await.ok()
+            }
+            _ => None,
+        };
         let running = node.burnins.running(&d.label);
         let last_run = node.burnins.progress(&d.label);
         let write_failed = node
@@ -989,8 +1151,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             (Some(svc), Some((id, _))) if svc.store.has_disk(id) => svc.store.recheck_burnin(id),
             _ => raw.marker.clone(),
         };
-        let mut events: Vec<(log::Level, String)> = Vec::new();
-        let row = {
+        let (found, newest, advised_before) = {
             let mut w = node
                 .disklife
                 .watch
@@ -1017,15 +1178,62 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             if raw.stat.is_some() {
                 e.stat = raw.stat;
             }
-            let a = assess(
+            if let Some(n) = raw.timeouts_raw {
+                e.timeouts.push((t, n));
+                keep_hour(&mut e.timeouts, t);
+            }
+            let found = findings(
                 &e.history,
                 &Faults {
                     write_failed,
                     vanished: raw.vanished,
-                    read_timeouts: 0,
+                    read_timeouts: timeouts_within_hour(&e.timeouts, t),
                 },
                 &Limits::default(),
             );
+            let advised_before = e
+                .row
+                .as_ref()
+                .and_then(|r| r.assessment.as_ref())
+                .is_some_and(|a| a.level >= Level::Drain);
+            (found, e.history.last().cloned(), advised_before)
+        };
+        looked.push(Looked {
+            raw,
+            map,
+            live,
+            shards,
+            running,
+            last_run,
+            gate,
+            found,
+            newest,
+            advised_before,
+        });
+    }
+    bound_advice(node, &mut looked, t);
+    for (d, l) in disks.iter().zip(looked) {
+        let Looked {
+            raw,
+            map,
+            live,
+            shards,
+            running,
+            last_run,
+            gate,
+            found,
+            newest,
+            ..
+        } = l;
+        let mut events: Vec<(log::Level, String)> = Vec::new();
+        let row = {
+            let mut w = node
+                .disklife
+                .watch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let e = w.entry(d.label.clone()).or_default();
+            let a = verdict(found, newest.as_ref(), &Limits::default());
             let facts = LifeFacts {
                 map_state: map.map(|m| m.1),
                 burnin_running: running,
@@ -1085,7 +1293,7 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 burnin: last_run.clone(),
                 health: raw.health.clone(),
                 assessment: Some(a),
-                live: None,
+                live: shards,
                 live_bytes: Some(live),
                 updated_at: t,
             };

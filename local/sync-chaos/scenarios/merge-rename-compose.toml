@@ -1,0 +1,34 @@
+id = "merge-rename-compose"
+class = "merge"
+title = "Renames that compose: a parent renamed on one side and a child on the other, a move into a folder the other side renamed, a rename shift (f012..f150 to f015..f153) and a swap"
+rules = ["A3", "C1"]
+sources = ["FILEN-019", "FILEN-020", "SYNCCOM-004", "SYNCCOM-022", "KDRIVE-014", "JOTTA-014"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "pending"
+pending = "the v1 sync engine is not built yet (azul work); the reference engine has no folder identity (it sees a rename as a delete plus a new file, so two renamed sides end with both names)"
+adapters = ["engine"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "dir/child.txt", text = "child" },
+  { do = "write", device = "a", path = "x.txt", text = "x" },
+  { do = "write", device = "a", path = "y.txt", text = "y" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "rename", device = "a", from = "dir", to = "dir2" },
+  { do = "rename", device = "b", from = "dir/child.txt", to = "dir/child2.txt" },
+  { do = "rename", device = "a", from = "x.txt", to = "tmp.txt" },
+  { do = "rename", device = "a", from = "y.txt", to = "x.txt" },
+  { do = "rename", device = "a", from = "tmp.txt", to = "y.txt" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "file", device = "a", path = "dir2/child2.txt", text = "child" },
+  { check = "file", device = "b", path = "dir2/child2.txt", text = "child" },
+  { check = "file", device = "b", path = "dir", absent = true },
+  { check = "file", device = "b", path = "x.txt", text = "y" },
+  { check = "file", device = "b", path = "y.txt", text = "x" },
+  { check = "converged" },
+]

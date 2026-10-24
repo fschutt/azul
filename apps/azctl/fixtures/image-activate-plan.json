@@ -1,0 +1,41 @@
+{
+ "contract": 1,
+ "command": "image activate",
+ "env": "dev",
+ "at": 1759900000,
+ "action": "image activate",
+ "dry_run": true,
+ "summary": "Activate generic-x86-v1 v0.4.0 for 3 profiles (n1 installs it at its next poll)",
+ "steps": [
+  "check the approval: nonce fresh, every image field equal to the local manifest, signed by ap-phone-01 (approver set seq 1)",
+  "write image_approvals, then activated_at: generic-x86-v1 v0.4.0 becomes active",
+  "gc: v0.2.0's 43 chunks (45.1 MB) are deleted"
+ ],
+ "warnings": [
+  "n1 (qemu-x86-v1-virtio) installs v0.4.0 only when its desired_release names it: azctl rollout start"
+ ],
+ "costs_money": false,
+ "destructive": false,
+ "done": false,
+ "details": {
+  "slug": "generic-x86-v1",
+  "version": "v0.4.0",
+  "profiles": [
+   "qemu-x86-v1-virtio",
+   "hcloud-x86-v3-virtio",
+   "t640-x86-v4-xfs12disk"
+  ],
+  "servers": [
+   "n1"
+  ],
+  "approval": "ap-phone-01",
+  "gc": {
+   "versions": [
+    "v0.2.0"
+   ],
+   "chunks": 43,
+   "bytes": 45088768
+  }
+ },
+ "result": null
+}

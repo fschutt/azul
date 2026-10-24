@@ -73,6 +73,8 @@ pub struct PriceView {
     pub refused: Vec<RowRefusal>,
     /// The usable capacity of the newest signed map this server took; none without one.
     pub capacity: Option<Capacity>,
+    /// That map's cluster, epoch and hash: what a client's requests name (`x-azlin-map`).
+    pub map: Option<MapMemory>,
     /// Why map rows did not count.
     pub map_refused: Vec<String>,
     /// Whether any operator key is trusted at all.
@@ -112,7 +114,8 @@ impl PriceView {
     /// Whether a checkout may charge `currency`: the euro and the ECB's currencies, and one
     /// without an official rate once the tax office allowed it (§ 16 (6) S. 3 UStG).
     pub fn sells_in(&self, currency: &str) -> bool {
-        crate::tax::officially_quoted(currency) || self.s3_permitted.contains(&currency.to_ascii_uppercase())
+        crate::tax::officially_quoted(currency)
+            || self.s3_permitted.contains(&currency.to_ascii_uppercase())
     }
 
     /// The ladder new checkouts buy from: the active signed one; on a dev server without one, the
@@ -279,10 +282,19 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let maps = rows_or_empty(svc, &maps_sql, args![body_max, cluster.clone()]).await?;
     let (sold, slots) = sold_now(svc).await?;
     let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
-    let permits = rows_or_empty(svc, "select key from tax_settings where key like ?", args![like]).await?;
+    let permits = rows_or_empty(
+        svc,
+        "select key from tax_settings where key like ?",
+        args![like],
+    )
+    .await?;
     let s3_permitted: BTreeSet<String> = permits
         .iter()
-        .filter_map(|r| r.str("key").strip_prefix(crate::tax::S3_PERMISSION_PREFIX).map(|c| c.to_ascii_uppercase()))
+        .filter_map(|r| {
+            r.str("key")
+                .strip_prefix(crate::tax::S3_PERMISSION_PREFIX)
+                .map(|c| c.to_ascii_uppercase())
+        })
         .collect();
 
     let mut problems = Vec::new();
@@ -364,6 +376,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         book,
         refused,
         capacity: st.capacity.clone(),
+        map: st.map_memory.clone(),
         map_refused,
         trusted: !trust.trusted.is_empty(),
         sold,
@@ -559,7 +572,11 @@ pub fn legal() -> serde_json::Value {
 /// tier is priced in the payer's currency (the asked one, else the declared country's own) where
 /// the signed ladder has a frozen row in it, else in the ladder's own; a country Azlin does not
 /// sell to is 403 `blocked_country`.
-pub async fn answer<H: HttpPost>(svc: &Service<H>, req: &crate::Request, now: i64) -> Result<Response, Response> {
+pub async fn answer<H: HttpPost>(
+    svc: &Service<H>,
+    req: &crate::Request,
+    now: i64,
+) -> Result<Response, Response> {
     let country = req
         .query_param("country")
         .and_then(|c| azlin_tax::Country::parse(c.trim()));

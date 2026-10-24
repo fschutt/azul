@@ -1,0 +1,98 @@
+# The sync chaos harness
+
+Scenarios that prove a folder sync is safe: one TOML file per scenario under `scenarios/`, run
+against a pluggable client. The rules they prove (ids like `D3`, `S2`) are in
+[planning/sync-engine-v1.md](../../planning/sync-engine-v1.md); the competitors' bugs they stand
+for (`sources`) are in SYNCRESEARCH25's `planning/research/sync-bugs/catalogue.toml`.
+
+```sh
+local/sync-chaos/run.sh --list                 # every scenario: class, mode, rules, title
+local/sync-chaos/run.sh --host                 # what runs on this machine, against the reference engine
+local/sync-chaos/run.sh --selftest             # each scenario on the reference AND on the mutants it names
+local/sync-chaos/run.sh --coverage             # every catalogue id named by some scenario's sources
+local/sync-chaos/run.sh --host --adapter azcloud   # against `azcloud sync` (a running stack)
+local/sync-chaos/run.sh --vm linux             # in a Debian guest, on ext4, xfs and btrfs (Linux, KVM)
+local/sync-chaos/run.sh --dc --scenario ID     # the server scenarios against a running stack
+local/sync-chaos/vm/power-cut.sh               # the power-cut drill (Linux, KVM)
+python3 local/sync-chaos/test_synchaos.py      # the harness's own tests
+```
+
+`--full` adds the slow scenarios (a 6 GiB file, 20,000 files); `--json FILE` writes the results
+with the time of every run; `SYNCCHAOS_WORK` sets the sandbox folder (default
+`local/state/sync-chaos`, deleted after each scenario unless `--keep`).
+
+## The clients
+
+| adapter | what it drives | runs |
+|---|---|---|
+| `reference` | `synchaos/refsync.py`: the smallest sync that keeps every rule; a test oracle, not a product | everything that needs no stack |
+| `mutant:<name>` | the reference with one protection off (`refsync.MUTANTS`; `a+b` switches two off) | `--selftest` |
+| `azcloud` | `azcloud sync`, the sync AzDrive ships today (azcloud-kit), on a plain drive of the local stack (`AZCLOUD_BIN`, `. local/state/env`) | scenarios without harness faults or tampering, and the server scenarios |
+| `engine` | the v1 engine | pending: it is not built yet |
+
+The selftest is what makes a scenario trustworthy: it must pass on the reference and fail on each
+mutant in its `catches`. A scenario that passes with its protection off tests nothing.
+
+## A scenario
+
+```toml
+id = "sec-write-through-local-link"        # = the file name
+class = "security"                         # merge | delete | portability | security | resilience | server
+title = "..."
+rules = ["S2", "S1"]                       # the plan's rules it proves
+sources = ["SYNCCOM-026"]                  # catalogue ids
+platforms = ["macos", "linux"]
+mode = "host"                              # host | vm | dc
+status = "runnable"                        # runnable | pending (then pending = "why")
+linux_round = "..."                        # vm and dc: the exact command
+needs = ["tamper"]                         # tamper faults pause crash clock links-policy reserve stack
+catches = ["follow-symlinks"]              # mutants it must fail on
+adapters = ["reference", "azcloud", "engine"]
+slow = false
+devices = [{ name = "a" }, { name = "b", fs = "apfs:16m", links = "in-root", reserve = 0,
+            clock = 0, settle_ms = 0, pair = true }]
+steps = [ { do = "write", device = "a", path = "x.txt", text = "x" }, { do = "sync", device = "a" } ]
+expect = [ { check = "outside_untouched" } ]
+```
+
+A device's `fs` makes its root a volume of its own: `apfs`, `apfs-cs`, `fat32`, `exfat` (hdiutil on
+macOS), `ext4`, `ext4cf` (case folding), `xfs`, `btrfs`, `fat32`, `exfat` (loop devices with sudo on
+Linux), with a size (`fat32:40m`). Strings may use `{outside}`, `{run}`, `{secret}`,
+`{root:<device>}`, `{state:<device>}`, `{harness}` and `{prefix}` (the azcloud prefix).
+
+Every run gets a sandbox with a fake home outside every root (`outside/.ssh/authorized_keys`,
+`outside/Library/LaunchAgents/`, a secret file): `outside_untouched` compares it byte for byte,
+`remote_never_has` searches every blob for the secret. Unsafe mutants touch files through a jail
+that refuses any path outside the sandbox.
+
+**Steps.** Files: `write` (text, hex, size+seed, fill+size; mtime; exec), `overwrite_in_place`,
+`append`, `mkdir`, `rm` (path or glob), `rmtree`, `rename`, `symlink`, `hardlink`, `mkfifo`,
+`mksock`, `mknod`, `chmod`, `chflags`, `xattr`, `alias_file`, `utime`, `sparse`, `many`,
+`office_save`, `editor_save`, `grow` / `wait_growers`, `move_root`, `remove_root`, `replace_root`.
+Passes: `sync` (confirm, expect_exit, timeout, crash_at, pause_at), `sync_bg` / `cont` / `wait`
+(SIGSTOP at a named step and SIGCONT: a sleep), `kill`, `kill_loop`, `soak`. Faults: `fault`
+(error_rate+seed, rate_limit_every+retry_after, partition (true or device names), cut_after_ops,
+quota_bytes, fail_keys, refuse_ops, auth_failed, latency_ms, clear), `clock`, `detach` / `attach`,
+`mount_inside` / `unmount_inside`, `bind_inside`, `racer` / `racer_stop`. Others: `tamper` (put with
+any field a hostile writer sets, delete, delete_all, rollback, restore, corrupt_index,
+corrupt_blob, truncate_blob, raw_key, raw_entry, features), `pair`, `unpair`, `wipe_state`,
+`corrupt_state`, `repeat`, `sleep`, `run`, `check` (any check, between steps).
+
+**Checks.** `file`, `link`, `files_count`, `conflict_copies`, `trash_has`, `trash_empty`,
+`no_temp_files`, `converged`, `kept_live`, `kept`, `kept_soak`, `outside_untouched`,
+`remote_never_has`, `remote_file`, `remote_count`, `remote_consistent`, `remote_puts`, `problem`
+(code or code_any, key, absent, when = "last"), `max_ops`, `retry_after_respected`,
+`free_at_least`, `last_pass_quiet`, `state_private`, `mtime`, `run_ok`.
+
+## Where each mode runs
+
+- **host**: this Mac (APFS, plus FAT32, exFAT and case-sensitive APFS volumes from hdiutil) and any
+  Linux machine. Nothing here needs root.
+- **vm**: `vm/run-vm.sh linux` boots a Debian 12 cloud image under KVM with three test disks and
+  runs every host and vm scenario on ext4, xfs and btrfs as an unprivileged user with sudo (loop
+  volumes, bind mounts, a device file). The Windows guest is described by `vm/run-vm.sh windows`:
+  an evaluation image needs a person to accept its licence, so it is not automated.
+- **dc**: `dc/server.sh up stage0|block`, then `run.sh --dc`: the process-mode stack, the v1 store's
+  chaos scenarios, the off-site stand-in (`local/mockdav.py`, its `drop_puts` and `/_damage` faults)
+  and HARDEN25's replacement drill, with `azcloud` as the client. Multi-datacenter partitions use
+  `local/drills/net.sh` and wait for stage 1'.

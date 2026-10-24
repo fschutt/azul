@@ -40,7 +40,11 @@ pub fn trusted_pubkeys() -> Vec<String> {
 /// The release keys of `compiled` (`AZLIN_RELEASE_PUBKEY`, comma-separated), and in a dev build
 /// the local `dev` key: only there may a key from the state directory sign a release azctl
 /// verifies and publishes.
-pub fn trusted_keys_from(compiled: Option<&str>, dev: Option<String>, dev_build: bool) -> Vec<String> {
+pub fn trusted_keys_from(
+    compiled: Option<&str>,
+    dev: Option<String>,
+    dev_build: bool,
+) -> Vec<String> {
     let mut v: Vec<String> = compiled
         .map(|s| {
             s.split(',')
@@ -407,8 +411,8 @@ pub async fn publish(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: PublishOpts) -> a
             }
         }
         for (target, file) in files {
-            let bytes = std::fs::read(out.join(&file))
-                .map_err(|e| anyhow::anyhow!("{file}: {e}"))?;
+            let bytes =
+                std::fs::read(out.join(&file)).map_err(|e| anyhow::anyhow!("{file}: {e}"))?;
             for stmt in release::blob_stmts(&o.tag, &target, &bytes) {
                 ctl.client.execute_many(std::slice::from_ref(&stmt)).await?;
             }

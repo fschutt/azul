@@ -348,6 +348,16 @@ impl MetaDb {
             .optional()?)
     }
 
+    /// The metadata group's id from its founding entry ([`RaftRequest::FoundGroup`]); none for a
+    /// group formed before the ids, whose off-site copy is the copy's root.
+    pub fn group_id(&self) -> Option<String> {
+        self.meta_get("group")
+            .ok()
+            .flatten()
+            .and_then(|b| String::from_utf8(b).ok())
+            .filter(|s| !s.is_empty())
+    }
+
     pub fn meta_set(&self, key: &str, value: &[u8]) -> Result<()> {
         self.conn.execute(
             "insert or replace into sm_meta(key, value) values(?1, ?2)",
@@ -727,6 +737,14 @@ impl MetaDb {
                     RaftResponse::Ok
                 }
             },
+            RaftRequest::FoundGroup { id } => {
+                // the first founding entry names the group for good: a second founder's loses
+                tx.execute(
+                    "insert or ignore into sm_meta(key, value) values('group', ?1)",
+                    params![id.as_bytes()],
+                )?;
+                RaftResponse::Ok
+            }
             RaftRequest::Liveness {
                 reporter,
                 at,

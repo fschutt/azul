@@ -80,13 +80,13 @@ pub fn entry_fits(req: &RaftRequest) -> bool {
 /// What a node whose Raft log is empty does at start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bootstrap {
-    /// Every peer that answered has no log either and a majority of the block answered: this is a
-    /// new block, form it (every founding node writes the same membership at log id 0).
+    /// Every other member answered and none has a log: this is a new block, form it (every
+    /// founding node writes the same membership at log id 0).
     Initialize,
     /// A peer already runs the block: wait until its leader adds this node (`membership_loop`).
     /// Initializing here would write a second history at log id 0 and start an election.
     Join,
-    /// Too few answers to tell.
+    /// A member did not answer: it may hold the block's history, so wait for it.
     Wait,
 }
 
@@ -112,8 +112,11 @@ impl PeerRaft {
 /// and `me_in_members` says whether this node is among them. `answers` has one entry per other
 /// member, None when it did not answer.
 ///
-/// A new block forms only when a majority of the block answered and none of them has a log. One
-/// peer with a log means the block already runs, and this node must wait to be added.
+/// A new block forms only when every member answered and none has a log. One peer with a log
+/// means the block already runs, and this node must wait to be added. A member that does not
+/// answer may be the one that runs it (a block that grows from one server: its founder busy with
+/// the membership change), so a majority of pristine answers is not enough: two newcomers would
+/// form a second history with the founder as a voter.
 pub fn bootstrap_decision(
     members: usize,
     me_in_members: bool,
@@ -126,7 +129,7 @@ pub fn bootstrap_decision(
         return Bootstrap::Join;
     }
     let answered = 1 + answers.iter().flatten().count();
-    if answered.saturating_mul(2) > members {
+    if answered >= members {
         Bootstrap::Initialize
     } else {
         Bootstrap::Wait
@@ -156,7 +159,14 @@ impl RaftNode {
             replication_lag_threshold: 100_000,
             max_in_snapshot_log_to_keep: 1000,
             purge_batch_size: 256,
-            ..Default::default()
+            // openraft's own defaults, written out: its `Default` runs clap's parser, which
+            // links clap into the image for nothing
+            snapshot_max_chunk_size: 3 * 1024 * 1024,
+            #[allow(deprecated)]
+            send_snapshot_timeout: 0,
+            enable_tick: true,
+            enable_heartbeat: true,
+            enable_elect: true,
         }
     }
 
@@ -287,6 +297,25 @@ mod tests {
         })
     }
 
+    /// openraft 0.9's `Config::default()` runs clap's argument parser, which links clap, byte-unit
+    /// and rust_decimal into the image for nothing. The config names every field instead, with
+    /// openraft's documented defaults where the node has no opinion; a field a new openraft adds
+    /// becomes a compile error here rather than a silent default.
+    #[test]
+    fn the_raft_config_names_every_field_and_never_runs_clap() {
+        let src = include_str!("mod.rs");
+        let body = &src[src.find("pub fn config(fast: bool)").unwrap()..];
+        let body = &body[..body.find("\n    }\n").unwrap()];
+        assert!(!body.contains("Default::default()"), "{body}");
+        let c = RaftNode::config(false);
+        assert_eq!(c.snapshot_max_chunk_size, 3 * 1024 * 1024);
+        assert!(c.enable_tick && c.enable_heartbeat && c.enable_elect);
+        #[allow(deprecated)]
+        let send = c.send_snapshot_timeout;
+        assert_eq!(send, 0);
+        assert!(c.clone().validate().is_ok());
+    }
+
     #[test]
     fn raft_messages_stay_small_enough_for_a_768_mb_node() {
         // At most 64 entries per append, each of at most 2048 chunk refs (8 GiB of object).
@@ -323,25 +352,48 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_node_forms_a_new_block_only_with_a_pristine_majority() {
+    fn a_fresh_node_forms_a_new_block_only_when_every_member_answers_pristine() {
         // a new 2+1 block: both peers answer and have no log yet
         assert_eq!(
             bootstrap_decision(3, true, &[pristine(), pristine()]),
             Bootstrap::Initialize
         );
-        // one peer still boots: two of three is a majority
+        // one peer still boots: the block waits for it (it might run the block already)
         assert_eq!(
             bootstrap_decision(3, true, &[pristine(), None]),
-            Bootstrap::Initialize
+            Bootstrap::Wait
         );
         // alone it waits: a single node of three never forms a block
         assert_eq!(bootstrap_decision(3, true, &[None, None]), Bootstrap::Wait);
         // a one-node block (1+0) forms at once
         assert_eq!(bootstrap_decision(1, true, &[]), Bootstrap::Initialize);
-        // two of four is no majority
+        // nor with two of four
         assert_eq!(
             bootstrap_decision(4, true, &[pristine(), None, None]),
             Bootstrap::Wait
+        );
+    }
+
+    /// A block that grows: its first server runs the group alone, the map makes two new servers
+    /// voters, and the founder misses one ping (busy changing the membership) while the other
+    /// newcomer answers without a log. Two of three answered, both pristine, and the newcomer
+    /// formed a second group with the founder as a voter; its leader's appends then crashed the
+    /// founder's Raft (chaos leader-loss-mid-commit, stage 1'). A member that did not answer may
+    /// hold the block's history: nobody forms a block without hearing from every member.
+    #[test]
+    fn a_member_that_did_not_answer_may_hold_the_history_so_nobody_forms_a_block() {
+        assert_eq!(
+            bootstrap_decision(3, true, &[None, pristine()]),
+            Bootstrap::Wait
+        );
+        assert_eq!(
+            bootstrap_decision(5, true, &[pristine(), pristine(), pristine(), None]),
+            Bootstrap::Wait
+        );
+        // every member answered without a log: a new block
+        assert_eq!(
+            bootstrap_decision(3, true, &[pristine(), pristine()]),
+            Bootstrap::Initialize
         );
     }
 

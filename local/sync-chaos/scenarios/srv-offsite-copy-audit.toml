@@ -1,0 +1,14 @@
+id = "srv-offsite-copy-audit"
+class = "server"
+title = "The off-site target loses or damages copied objects (a lying provider, rot at the provider): the copier's audit finds the gap and pages before anyone needs a restore"
+rules = ["V6", "O1"]
+sources = []
+platforms = ["linux", "macos"]
+mode = "dc"
+status = "pending"
+pending = "the copier has no audit of the copy yet (s3d offsite.rs: it copies, repairs and restores, but never reads back what it copied); until then a gap shows only at restore time, in the drill's failed list"
+linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-offsite-copy-audit"
+adapters = ["azcloud"]
+needs = ["stack"]
+# The safe outcome, for the client that will run it:
+outcome = "With mockdav's drop_puts and /_damage, an offsite_gap event and alert open within one audit period naming the objects; the copier writes them again; a restore drill afterwards has an empty failed list."

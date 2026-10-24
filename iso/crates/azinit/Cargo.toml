@@ -37,7 +37,7 @@ http-body-util = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 reqwest = { workspace = true }
-iroh = { version = "=1.3.0", default-features = false, features = ["tls-ring"], optional = true }
+iroh = { version = "=1.3.0", default-features = false, features = ["tls-aws-lc-rs"], optional = true }
 # The node's resolver (util/dns.rs): the stub resolver iroh resolves with (already in
 # the lock through iroh-dns); DoT and DoH, the crypto provider is ours (aws-lc-rs, passed in)
 n0-dns-resolver = { version = "=0.1.0", default-features = false, features = ["transport-tls", "transport-https"] }

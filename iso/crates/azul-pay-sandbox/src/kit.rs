@@ -68,7 +68,12 @@ pub fn esc(s: &str) -> String {
 
 /// `EUR 59.99` (an amount in cents).
 pub fn money(cents: i64, currency: &str) -> String {
-    format!("{} {}.{:02}", currency.to_ascii_uppercase(), cents / 100, (cents % 100).abs())
+    format!(
+        "{} {}.{:02}",
+        currency.to_ascii_uppercase(),
+        cents / 100,
+        (cents % 100).abs()
+    )
 }
 
 fn head(title: &str) -> String {
@@ -156,7 +161,11 @@ gb.disabled=true;gb.textContent='Processing...'}}";
 pub fn index(providers: &[(&str, &str)]) -> String {
     let mut list = String::new();
     for (id, prefix) in providers {
-        list.push_str(&format!("<li><b>{}</b>: API at <code>{}</code></li>", esc(id), esc(prefix)));
+        list.push_str(&format!(
+            "<li><b>{}</b>: API at <code>{}</code></li>",
+            esc(id),
+            esc(prefix)
+        ));
     }
     let body = format!(
         "<h1>Payment sandbox</h1><p>A local test tool: payment-provider-shaped test APIs, pages and signed webhooks \

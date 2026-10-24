@@ -133,7 +133,7 @@ use crate::{
 // ==== The app's facts ====
 
 /// The screens `--screen` opens: the pages' names.
-pub const SCREENS: [&str; 19] = [
+pub const SCREENS: [&str; 20] = [
     "overview",
     "connections",
     "capacity",
@@ -146,6 +146,7 @@ pub const SCREENS: [&str; 19] = [
     "keys",
     "customers",
     "releases",
+    "images",
     "alerts",
     "local",
     "finance",
@@ -691,6 +692,24 @@ pub enum Act {
     SetSecretsRepo,
     /// Keys & secrets: a local secrets repo, planned.
     PlanSecretsInit,
+    /// Images: import a CI build (the run id or folder typed).
+    ImageImport,
+    /// Images: reproduce the prepared image locally.
+    ImageReproduce { slug: String, version: String },
+    /// Images: sign the prepared image (the passphrase typed goes to azctl's stdin).
+    ImageSign { slug: String, version: String },
+    /// Images: upload the signed image.
+    ImageUpload { slug: String, version: String },
+    /// Images: verify an uploaded image.
+    ImageVerify { slug: String, version: String },
+    /// Images: activate a verified image with the approval file typed (planned).
+    PlanImageActivate { slug: String, version: String },
+    /// Images: retire an image (planned).
+    PlanImageRetire { slug: String, version: String },
+    /// Images: collect what retired images left (planned).
+    PlanImageGc,
+    /// Images: roll the version out (the Releases page with the version filled in).
+    ImageRollout(String),
     /// Runbooks: start working down the runbook (its index in `runbooks::ALL`).
     RunbookStart(usize),
     /// Runbooks: tick or untick a step of the runbook being worked down.
@@ -863,6 +882,8 @@ struct JobSpec {
     long: bool,
     /// `--env <env>` before the arguments (not for the first `config show`).
     with_env: bool,
+    /// Text for the child's stdin (a passphrase): never printed, never kept.
+    stdin: Option<String>,
 }
 
 /// Starts azctl with `spec` on a Thread; the job's id, `None` when there is no azctl.
@@ -888,6 +909,7 @@ fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec
                 program,
                 args,
                 stream: matches!(spec.purpose, Purpose::Follow),
+                stdin: spec.stdin.clone(),
                 cancel: cancel.clone(),
                 on_event: on_job as WriteBackCallbackType,
             }),
@@ -920,6 +942,7 @@ fn fetch(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, f: Fetch, page: P
         label: f.args.join(" "),
         long,
         with_env: true,
+        stdin: None,
     };
     if let Some(id) = start_job(app, s, info, spec) {
         s.slots.entry(f.key).or_default().begin(id, f.args);
@@ -1059,6 +1082,7 @@ fn plan(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, request: Result<Ac
         label: format!("plan: {}", request.label()),
         long: false,
         with_env: true,
+        stdin: None,
     };
     let _ = start_job(app, s, info, spec);
 }
@@ -1076,6 +1100,7 @@ fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         label: c.request.label().to_string(),
         long: c.request.long_running(),
         with_env: true,
+        stdin: None,
     };
     let _ = start_job(app, s, info, spec);
 }
@@ -1115,6 +1140,7 @@ fn start_follow(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         label: "logs --follow".to_string(),
         long: true,
         with_env: true,
+        stdin: None,
     };
     let id = start_job(app, s, info, spec);
     s.follow = Follow {
@@ -1382,6 +1408,7 @@ fn submit(
         label: label.to_string(),
         long,
         with_env: true,
+        stdin: None,
     };
     let _ = start_job(app, s, info, spec);
 }
@@ -1405,6 +1432,32 @@ fn submit_on(
         label: label.to_string(),
         long: false,
         with_env: true,
+        stdin: None,
+    };
+    let _ = start_job(app, s, info, spec);
+}
+
+/// [`submit_on`] with text on the child's stdin: the passphrase an image signature needs while
+/// the dev key is sealed by one (never printed, never kept past the spawn).
+fn submit_stdin(
+    app: &RefAny,
+    s: &mut AzCtl,
+    info: &mut CallbackInfo,
+    args: Vec<String>,
+    label: &str,
+    page: Page,
+    stdin: String,
+) {
+    let spec = JobSpec {
+        purpose: Purpose::Submit {
+            label: label.to_string(),
+        },
+        args,
+        page,
+        label: label.to_string(),
+        long: true,
+        with_env: true,
+        stdin: Some(stdin),
     };
     let _ = start_job(app, s, info, spec);
 }
@@ -1825,6 +1878,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                     label: "reports add".to_string(),
                     long: false,
                     with_env: true,
+                    stdin: None,
                 };
                 if start_job(app, s, info, spec).is_some() {
                     for f in [Field::AddUrl, Field::AddReason, Field::AddEmail] {
@@ -2086,6 +2140,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                     label: "authority add".to_string(),
                     long: false,
                     with_env: true,
+                    stdin: None,
                 };
                 if start_job(app, s, info, spec).is_some() {
                     for f in [
@@ -2326,6 +2381,59 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanDeleteDrive(id) => plan(app, s, info, actions::dev_drive_delete(&id)),
         Act::Copy { what, value } => copy(s, info, &what, &value),
         Act::LogsOf(node) => node_log(app, s, info, &node),
+        Act::ImageImport => {
+            let run = s.forms.get(Field::ImageRun).trim().to_string();
+            let dir = s.forms.get(Field::ImageDir).trim().to_string();
+            match actions::image_import(&run, &dir) {
+                Ok(args) => submit_on(app, s, info, args, "image import-ci", Page::Images),
+                Err(why) => form_error(s, Page::Images, &why),
+            }
+        }
+        Act::ImageReproduce { slug, version } => submit_on(
+            app,
+            s,
+            info,
+            vec!["image".into(), "reproduce".into(), slug, version],
+            "image reproduce",
+            Page::Images,
+        ),
+        Act::ImageSign { slug, version } => {
+            let passphrase = s.forms.get(Field::SignPassphrase).to_string();
+            let mut args = vec!["image".to_string(), "sign".to_string(), slug, version];
+            if passphrase.is_empty() {
+                submit_on(app, s, info, args, "image sign", Page::Images);
+            } else {
+                args.push("--passphrase-stdin".to_string());
+                s.forms.clear(Field::SignPassphrase);
+                submit_stdin(app, s, info, args, "image sign", Page::Images, passphrase);
+            }
+        }
+        Act::ImageUpload { slug, version } => submit_on(
+            app,
+            s,
+            info,
+            vec!["image".into(), "upload".into(), slug, version],
+            "image upload",
+            Page::Images,
+        ),
+        Act::ImageVerify { slug, version } => submit_on(
+            app,
+            s,
+            info,
+            vec!["image".into(), "verify".into(), slug, version],
+            "image verify",
+            Page::Images,
+        ),
+        Act::PlanImageActivate { slug, version } => {
+            let approval = s.forms.get(Field::ImageApproval).trim().to_string();
+            plan(app, s, info, actions::image_activate(&slug, &version, &approval));
+        }
+        Act::PlanImageRetire { slug, version } => plan(app, s, info, Ok(actions::image_retire(&slug, &version))),
+        Act::PlanImageGc => plan(app, s, info, Ok(actions::image_gc())),
+        Act::ImageRollout(version) => {
+            s.forms.set(Field::RolloutVersion, &version);
+            show_page(app, s, info, Page::Releases);
+        }
         Act::RunbookStart(i) => {
             if let Some(r) = runbooks::ALL.get(i) {
                 s.runbook = Some(RunbookRun {
@@ -2701,6 +2809,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         label: "config show".to_string(),
         long: false,
         with_env: s.env.is_some(),
+        stdin: None,
     };
     let args = config.args.clone();
     if let Some(id) = start_job(&handle, s, &mut info, config) {

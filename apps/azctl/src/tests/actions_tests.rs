@@ -8,11 +8,11 @@ fn v(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn a_plan_is_the_arguments_with_dry_run_and_the_run_the_same_with_yes() {
-    let r = block_order("sx65-2", "3", "fsn1", false).expect("valid");
+    let r = block_order("ax102", "3", "fsn1", false).expect("valid");
     assert_eq!(r.kind, ActionKind::BlockOrder);
     assert_eq!(
         r.args,
-        v(&["block", "order", "--type", "sx65-2", "--count", "3", "--locations", "fsn1"])
+        v(&["block", "order", "--type", "ax102", "--count", "3", "--locations", "fsn1"])
     );
     assert_eq!(r.plan_args().last().map(String::as_str), Some("--dry-run"));
     assert_eq!(r.run_args().last().map(String::as_str), Some("--yes"));
@@ -29,18 +29,19 @@ fn every_command_runs_with_json_and_its_environment_first() {
 
 #[test]
 fn the_server_order_checks_its_fields() {
-    assert!(block_order("", "3", "", false).is_err(), "a server type");
-    assert!(block_order("sx65-2", "three", "", false).is_err());
-    assert!(block_order("sx65-2", "0", "", false).is_err());
-    assert!(block_order("sx65-2", "21", "", false).is_err());
-    let r = block_order(" SX65-2 ", "6", " fsn1, hel1 ", true).expect("valid");
+    let untyped = block_order("", "3", "", false).expect("the product is the provider's choice");
+    assert_eq!(untyped.args, v(&["block", "order", "--count", "3"]), "no --type without a product");
+    assert!(block_order("ax102", "three", "", false).is_err());
+    assert!(block_order("ax102", "0", "", false).is_err());
+    assert!(block_order("ax102", "21", "", false).is_err());
+    let r = block_order(" AX102 ", "6", " fsn1, hel1 ", true).expect("valid");
     assert_eq!(
         r.args,
         v(&[
             "block",
             "order",
             "--type",
-            "SX65-2",
+            "AX102",
             "--count",
             "6",
             "--locations",
@@ -48,7 +49,7 @@ fn the_server_order_checks_its_fields() {
             "--uplink-10g"
         ])
     );
-    let r = block_order("sx65-2", "3", "", false).expect("valid");
+    let r = block_order("ax102", "3", "", false).expect("valid");
     assert!(!r.args.iter().any(|a| a == "--locations"), "no locations: azctl's choice");
 }
 
@@ -187,9 +188,9 @@ fn releases_disks_secrets_and_customers_build_their_arguments() {
 
 #[test]
 fn a_capacity_suggestion_becomes_the_action_it_names() {
-    let order = from_suggestion(&v(&["block", "order", "--type", "sx65-2", "--count", "3"])).expect("known");
+    let order = from_suggestion(&v(&["block", "order", "--count", "3"])).expect("known");
     assert_eq!(order.kind, ActionKind::BlockOrder);
-    assert_eq!(order.args, v(&["block", "order", "--type", "sx65-2", "--count", "3"]));
+    assert_eq!(order.args, v(&["block", "order", "--count", "3"]), "the suggestion names no product");
     assert_eq!(from_suggestion(&v(&["overflow", "up"])).expect("known").kind, ActionKind::OverflowUp);
     assert!(from_suggestion(&v(&["dev", "down", "--wipe"])).is_none(), "only the actions AzCtl knows");
     assert!(from_suggestion(&v(&["block", "order", "--yes"])).is_none(), "never a suggested --yes");
@@ -219,6 +220,9 @@ fn every_action_has_its_command_path() {
         (ActionKind::NodeAdminRotate, "secrets rotate"),
         (ActionKind::SecretsAnchor, "secrets anchor"),
         (ActionKind::SecretsInit, "secrets init"),
+        (ActionKind::ImageActivate, "image activate"),
+        (ActionKind::ImageRetire, "image retire"),
+        (ActionKind::ImageGc, "image gc"),
         (ActionKind::FinanceFiled, "finance filed"),
         (ActionKind::FinancePost, "finance post"),
         (ActionKind::FinanceYearend, "finance yearend"),
@@ -419,4 +423,20 @@ fn drive_actions_ban_with_a_reason_and_hours_unban_and_delete_by_link_or_keys() 
     for r in [&b, &u, &d] {
         assert!(!r.long_running());
     }
+}
+
+#[test]
+fn an_image_is_imported_from_a_run_or_a_folder_and_activated_with_its_approval() {
+    assert_eq!(image_import("1234", "").unwrap(), v(&["image", "import-ci", "--run", "1234"]));
+    assert_eq!(image_import("", "/tmp/ci").unwrap(), v(&["image", "import-ci", "--dir", "/tmp/ci"]));
+    assert!(image_import("", "").is_err() && image_import("1", "/x").is_err(), "one of the two");
+    let a = image_activate("generic-x86-v1", "v0.5.0", "/tmp/approval.json").expect("valid");
+    assert_eq!(a.kind, ActionKind::ImageActivate);
+    assert_eq!(
+        a.args,
+        v(&["image", "activate", "generic-x86-v1", "v0.5.0", "--approval", "/tmp/approval.json", "--confirm", "v0.5.0"])
+    );
+    assert!(image_activate("generic-x86-v1", "v0.5.0", " ").is_err(), "no approval, no activation");
+    assert_eq!(image_retire("generic-x86-v1", "v0.3.0").args, v(&["image", "retire", "generic-x86-v1", "v0.3.0"]));
+    assert_eq!(image_gc().plan_args(), v(&["image", "gc", "--dry-run"]));
 }

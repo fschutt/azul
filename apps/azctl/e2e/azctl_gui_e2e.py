@@ -962,6 +962,20 @@ def fake_body(args, logs, out):
         if not any("--grace" in c and "48" in c for c in banned):
             raise Failure("drives ban: the grace is not in %s" % banned)
         app.log("a drive's ban: planned with its reason and 48 h, Cancel ran nothing")
+        # Images: the lines and versions with their state, Verify on the uploaded one, the
+        # profiles, the key and the approvers (the GUI never holds the key)
+        page(app, "images", "LOADED images", "LOADED profiles", "LOADED release-key", "LOADED approvers")
+        must_show(app, "generic-x86-v1", "verified", "t640-x86-v4-xfs12disk", "run 1234")
+        app.screenshot(os.path.join(out, "14j-images.png"))
+        app.click(selector=P + "image-verify-2")
+        app.until("the verification", lambda: app.last("AZCTL_ACTION") == "image verify done")
+        if not called(fake_log, "image", "verify", "generic-x86-v1", "v0.5.0"):
+            raise Failure("Verify did not run `image verify generic-x86-v1 v0.5.0`")
+        sub(app, "images", "profiles", "Profiles")
+        must_show(app, "qemu-arm64-v80-virtio", "draft")
+        sub(app, "images", "keys", "Key & approvers")
+        must_show(app, "k-dev-2026", "paired phone")
+        app.screenshot(os.path.join(out, "14k-images-keys.png"))
         page(app, "releases", "LOADED rollout")
         must_show(app, "v0.2.0", "pending")
         app.screenshot(os.path.join(out, "14-releases.png"))

@@ -113,6 +113,84 @@ pub struct AddSpec {
     pub boot: String,
     /// Where node.toml and boot.txt go.
     pub out_dir: PathBuf,
+    /// The one-server stage's off-site target as `--offsite` names it (as `backup export
+    /// --offsite` takes it: `AZLIN_OFFSITE_*` over the secrets repo's). None: the secrets repo's
+    /// `<env>/offsite.url`, `.user`, `.password`, required unless `no_offsite`.
+    #[serde(skip)]
+    pub offsite: Option<azlin_proto::node_toml::OffsiteToml>,
+    /// `--no-offsite`: node.toml gets no `[offsite]`; without it the secrets repo's target is
+    /// required ([`super::offsite::for_new_node`]).
+    pub no_offsite: bool,
+    /// `--replace <node>`: the server takes over that lost node's block and slot (any provider);
+    /// see [`replace_plan`].
+    pub replace: Option<String>,
+}
+
+/// What `server add --replace <old>` changes, decided before anything does.
+#[derive(Debug, Clone)]
+pub struct ReplacePlan {
+    /// The lost node's block: the replacement joins it, so the buckets that point at it are
+    /// served again (by the same endpoint when it keeps the name).
+    pub block_id: i64,
+    /// The lost node's slot.
+    pub slot: u32,
+    /// The lost node's id: its rows go, and in the map its disks go out.
+    pub old_id: i64,
+    /// The fence: the lost node's `block_keys` and `nodes` rows, deleted in one transaction
+    /// before the replacement is registered. Without its row the lost node refuses S3, stops
+    /// copying, and its peers stop trusting its key.
+    pub fence: Vec<azlin_proto::hrana::Stmt>,
+    /// The plan's steps, for the action document.
+    pub steps: Vec<String>,
+}
+
+/// The plan of `server add --replace`: the replacement takes `old`'s block and slot, the lost node
+/// is fenced first, and its data comes back from the off-site copy (one server) or from the peers.
+/// Refused: a `--block` or `--slot` of its own, and a keychain without the token master
+/// (`signer`), because the replacement's row must carry the operator's signature for any node
+/// to take it.
+pub fn replace_plan(
+    old: &azlin_proto::control::Node,
+    spec: &AddSpec,
+    signer: bool,
+) -> Result<ReplacePlan, String> {
+    if spec.block.is_some() || spec.slot.is_some() {
+        return Err(format!(
+            "--replace takes {}'s block and slot; drop --block and --slot",
+            old.name
+        ));
+    }
+    if !signer {
+        return Err(format!(
+            "no token master in this keychain: the replacement's nodes row must be signed by it, or no node takes it; nothing of {} was changed",
+            old.name
+        ));
+    }
+    let slot = old.slot;
+    Ok(ReplacePlan {
+        block_id: old.block_id,
+        slot,
+        old_id: old.id,
+        fence: super::fleet::remove_node_stmts(old.id),
+        steps: vec![
+            format!(
+                "fence {}: delete its block_keys and nodes rows in one transaction (it refuses S3 and stops copying; its peers stop trusting its key)",
+                old.name
+            ),
+            format!(
+                "register {} in block {} slot {slot}, its row signed with the token master",
+                spec.name, old.block_id
+            ),
+            format!(
+                "the map draft: {}'s disks out (retired), {} waiting for its report",
+                old.name, spec.name
+            ),
+            format!(
+                "after boot, `server confirm` and `map apply`: `azctl offsite restore --node {} --wait` (one server), or the peers rebuild the slot (more servers)",
+                spec.name
+            ),
+        ],
+    })
 }
 
 /// Where the operator finds the ISO to boot from, as boot.txt names it: the release the fleet
@@ -150,7 +228,7 @@ pub fn boot_instructions(spec: &AddSpec, server: u32, node_toml: &Path, iso_url:
 }
 
 /// The steps `server add` takes, as its plan shows them.
-fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
+pub fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
     let mut s = Vec::new();
     match &spec.block {
         Some(b) => s.push(format!("register node {} in block {b}", spec.name)),
@@ -164,6 +242,12 @@ fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
         spec.out_dir.display(),
         spec.cluster
     ));
+    if let Some(url) = spec.offsite.as_ref().and_then(|o| o.url.as_deref()) {
+        s.push(format!(
+            "write [offsite] into node.toml: the one-server stage copies to {} ({env}/offsite.* of the secrets repo)",
+            azinit::s3d::offsite::shown_url(url)
+        ));
+    }
     if spec.ipmi_user.is_some() || spec.ipmi_password.is_some() {
         s.push(format!(
             "store the IPMI login in the secrets repo ({env}/ipmi.{}_user, _password)",
@@ -208,6 +292,49 @@ pub async fn add(
     );
     a.steps = add_steps(&spec, env);
     a.details = json!({ "spec": spec });
+    let replacing = match &spec.replace {
+        Some(old) => {
+            let old = ctl.node_by_name(old).await?;
+            let p = replace_plan(&old, &spec, ctl.token_master().is_ok())
+                .map_err(|e| out::err(out::REFUSED, e))?;
+            a.steps.splice(0..1, p.steps.clone()).for_each(drop);
+            a.warnings.push(format!(
+                "{} is fenced at once: power it off first if it still runs",
+                old.name
+            ));
+            Some((old, p))
+        }
+        None => None,
+    };
+    // N-22: the node's only backup at the one-server stage, from the secrets repo or refused
+    let no_offsite = spec.no_offsite
+        || replacing
+            .as_ref()
+            .is_some_and(|(old, _)| super::fleet::keeps_no_offsite(&old.name));
+    // `--offsite` names the target as `backup export --offsite` takes it; without it the secrets
+    // repo's, which is then required
+    let found = spec
+        .offsite
+        .clone()
+        .or_else(|| super::offsite::repo_target(cfg, env));
+    let offsite = super::offsite::for_new_node(found, no_offsite);
+    match &offsite {
+        Ok(t) => match &t.url {
+            // an explicit `--offsite` has its step from add_steps already
+            Some(_) if spec.offsite.is_some() => {}
+            Some(u) => a.steps.insert(
+                2,
+                format!(
+                    "node.toml [offsite]: the off-site copy to {}",
+                    azinit::s3d::offsite::shown_url(u)
+                ),
+            ),
+            None => a.warnings.push(
+                "--no-offsite: this node keeps no off-site copy and pages offsite-missing while it leads its metadata group".into(),
+            ),
+        },
+        Err(e) => a.warnings.push(format!("{e}: the run refuses")),
+    }
     if spec.info.link_gbit != 0 && spec.info.link_gbit < 10 {
         a.warnings.push(format!(
             "the contract says {} Gbit/s; the design requires 10 Gbit/s",
@@ -217,6 +344,7 @@ pub async fn add(
     if dry_run {
         return Ok(a);
     }
+    let offsite = offsite.map_err(|e| out::err(out::REFUSED, e))?;
     if !super::config::confirm(&format!("register server {}?", spec.name), yes)? {
         return Err(out::err(out::REFUSED, "cancelled"));
     }
@@ -232,7 +360,24 @@ pub async fn add(
             ))
         }
     };
-    let (block, box_key, slot) = progress.check(block_for(ctl, &spec).await)?;
+    let (block, box_key, slot) = match &replacing {
+        Some((old, p)) => {
+            let block = ctl
+                .blocks()
+                .await?
+                .into_iter()
+                .find(|b| b.id == p.block_id)
+                .ok_or_else(|| anyhow::anyhow!("block {} of {}", p.block_id, old.name))?;
+            let key = ctl.block_key(&block.name)?;
+            ctl.client.transaction(&p.fence).await?;
+            progress.did(format!(
+                "fenced {}: its rows are gone (it refuses S3 and stops copying)",
+                old.name
+            ));
+            (block, key, p.slot)
+        }
+        None => progress.check(block_for(ctl, &spec).await)?,
+    };
     let public = spec
         .info
         .public_addrs
@@ -279,6 +424,7 @@ pub async fn add(
     progress.next(format!("azctl server add --name {} ... again is refused; finish by hand: node.toml, secrets, draft", spec.name));
     toml.map.keys = vec![map_key.anchor()];
     toml.map.cluster = spec.cluster.clone();
+    toml.offsite = offsite;
     std::fs::create_dir_all(&spec.out_dir)?;
     let toml_path = spec.out_dir.join("node.toml");
     write_private(&toml_path, toml.to_toml().as_bytes())?;
@@ -327,7 +473,16 @@ pub async fn add(
         .await,
     )?;
     progress.did("sealed the provider details and the costs");
-    let (mut d, _) = map::draft(ctl, env, &spec.cluster).await?;
+    let (mut d, published) = map::draft(ctl, env, &spec.cluster).await?;
+    if let Some((old, p)) = &replacing {
+        // the lost server is retired: its disks go out, and with them the trust in its key
+        let id = ServerId::try_from(p.old_id).unwrap_or(ServerId::MAX);
+        if d.map.server(id).is_some() {
+            map::remove_server(published.as_ref(), &mut d.map, id, true)?;
+            d.pending.retain(|s| s.id != id);
+            progress.did(format!("retired {} in the map draft", old.name));
+        }
+    }
     let dc = map::ensure_dc(&mut d.map, &spec.dc, &spec.metro);
     map::put_server(&mut d.map, map::server_from_node(&node, dc))?;
     let id = u32::try_from(sid).unwrap_or(u32::MAX);

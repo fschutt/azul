@@ -13,7 +13,9 @@
 
 use std::collections::BTreeMap;
 
-use azul_pay_methods::{Amount, Family, Method, PayerData, ProviderKind, Registry, Route, Settles, Status};
+use azul_pay_methods::{
+    Amount, Family, Method, PayerData, ProviderKind, Registry, Route, Settles, Status,
+};
 
 use super::{MethodOffer, OfferCtx, Provider, ProviderOffer, Providers, SurfaceKind};
 
@@ -107,7 +109,8 @@ fn method_offer(
         return None;
     }
     let ladder = ladder_method(registry, &method.id)?;
-    let tier_takes = ctx.ladder_methods.is_empty() || ctx.ladder_methods.iter().any(|m| m == ladder);
+    let tier_takes =
+        ctx.ladder_methods.is_empty() || ctx.ladder_methods.iter().any(|m| m == ladder);
     // a monthly plan needs a route that recurs and an adapter that charges the later months
     let recurs = route.recurs() && p.adapter.recurs();
     if !tier_takes || !months_allowed(ladder, ctx.months) || (ctx.recurring && !recurs) {
@@ -123,7 +126,11 @@ fn method_offer(
     }
     // the providers' list prices are in euros: a fee is read on the ladder's own price, which
     // stands for the same money as the payer's
-    let basis = ctx.prices.iter().find(|a| a.currency == ctx.base).or(charge.as_ref());
+    let basis = ctx
+        .prices
+        .iter()
+        .find(|a| a.currency == ctx.base)
+        .or(charge.as_ref());
     let fee = basis.and_then(|b| route.fee(b));
     if let (Some(f), Some(b)) = (fee, basis) {
         if f.saturating_mul(10_000) > b.minor.saturating_mul(FEE_CEILING_BPS) {
@@ -163,7 +170,11 @@ fn method_offer(
         expires_minutes: route.expires_minutes,
         fee_level: level,
         preferred: false,
-        needs_identity: route.needs_identity().into_iter().map(PayerData::name).collect(),
+        needs_identity: route
+            .needs_identity()
+            .into_iter()
+            .map(PayerData::name)
+            .collect(),
         identity_in_app: route.request_data.iter().map(|d| d.name()).collect(),
     };
     Some((offer, fee))
@@ -178,7 +189,11 @@ fn charge_in<'c>(route: &Route, ctx: &'c OfferCtx<'_>) -> Option<(&'c str, bool)
         return Some((c.as_str(), false));
     }
     let base = ctx.currencies.iter().find(|c| *c == ctx.base)?;
-    let converts = if ctx.recurring { route.adaptive_recurring } else { route.adaptive };
+    let converts = if ctx.recurring {
+        route.adaptive_recurring
+    } else {
+        route.adaptive
+    };
     converts.then_some((base.as_str(), true))
 }
 
@@ -213,7 +228,12 @@ fn fee_level(fee: Option<i64>, price: Option<&Amount>) -> &'static str {
 pub fn ordered(offers: &[ProviderOffer]) -> Vec<(&MethodOffer, &'static str)> {
     let mut out: Vec<(&MethodOffer, &'static str)> = offers
         .iter()
-        .flat_map(|p| p.methods.iter().filter(|m| m.preferred).map(move |m| (m, p.provider)))
+        .flat_map(|p| {
+            p.methods
+                .iter()
+                .filter(|m| m.preferred)
+                .map(move |m| (m, p.provider))
+        })
         .collect();
     out.sort_by_key(|(m, _)| m.rank);
     out
@@ -250,7 +270,11 @@ fn cheaper(a: Option<i64>, b: Option<i64>) -> bool {
 
 /// `processor` (Azlin sells) or `merchant_of_record` (the provider sells), as the apps know them.
 fn kind_of(registry: &Registry, p: &Provider) -> &'static str {
-    let kind = p.adapter.routes_of().and_then(|id| registry.provider(id)).map(|x| x.kind);
+    let kind = p
+        .adapter
+        .routes_of()
+        .and_then(|id| registry.provider(id))
+        .map(|x| x.kind);
     match kind {
         Some(ProviderKind::MerchantOfRecord) => "merchant_of_record",
         _ => "processor",

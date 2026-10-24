@@ -35,9 +35,10 @@ pub async fn run(ctl: &Ctl) -> Suite {
         "block order: lists EX-HDD12 products, orders 3 transactions, waits for them",
         || async {
             let api = api();
-            let ids = providers::block_order(&api, "ex-hdd12", &["FSN1".into()], 3, true, None, true)
-                .await
-                .map_err(|e| e.to_string())?;
+            let ids =
+                providers::block_order(&api, "ex-hdd12", &["FSN1".into()], 3, true, None, true)
+                    .await
+                    .map_err(|e| e.to_string())?;
             expect(ids.len() == 3, format!("{} transactions", ids.len()))?;
             let calls = api.calls();
             let orders = calls
@@ -191,6 +192,7 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     no_boot_disk_data: false,
                     image_sha256: None,
                     plain_http: true,
+                    no_offsite: false,
                     dry_run: true,
                     yes: false,
                     replacing: None,

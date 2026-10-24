@@ -1,6 +1,6 @@
 # azctl command reference
 
-Generated from `azctl --help`, one section per subcommand (last from the build of 2026-10-17). The sections of the payment code merged the same day (`test purchase`, `payments unsettled` / `settle`, `prices rates`, the `--currencies` flags) were written from the code before it was ever built: regenerate them from `--help` once it compiles. Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
+Generated from `azctl --help`, one section per subcommand (last from the build of 2026-10-17). The sections of the payment code merged the same day (`test purchase`, `payments unsettled` / `settle`, `prices rates`, the `--currencies` flags) were written from the code before it was ever built: regenerate them from `--help` once it compiles. So were `backup export --dir`, `backup schedule` and `server add --offsite` (2026-10-19, the generic off-site copy). Every command also takes `--env trial|live` (the default comes from `azctl config`; the local environment is `dev`), `--yes` (answer confirmations; scripted tests only) and `--json` (one JSON document on stdout instead of text: the machine mode the AzCtl GUI drives, specified in [AZCTL-JSON.md](AZCTL-JSON.md)). Every paid or destructive command takes `--dry-run`: it shows the plan and changes nothing. `azctl <command>` and `azctl ctl <command>` are the same.
 
 The node binary has two roles: `azinit` (PID 1 of the image) and `azinit s3d --node-toml <path> [--data-dir <dir>]... [--max-volume-bytes N] [--fast-raft]`; `azctl dev up` starts it for you.
 
@@ -145,7 +145,10 @@ Keys: `env`, `secrets.repo`, `secrets.clone_dir`, `build.<field>`, `hetzner.dns_
 `cloud`: which Hetzner DNS API holds the failover zone, `legacy` until `azctl dns check` says
 otherwise), `envs.<env>.<field>` (`turso_url`, `domain`, `failover_domain`, `hetzner_project`,
 `cloudflare_zone`, `token_server`, `healthchecks_ping`, `admin_port`, `admin_from`, `dns`, `ntp`,
-`node_firewall` (`true` | `false`: whether `node provision` turns the node firewall on; on when unset, and then `admin_from` is required)).
+`node_firewall` (`true` | `false`: whether `node provision` turns the node firewall on; on when unset, and then
+`admin_from` is required), `backup_keep_days` (days the older Turso exports stay off site and in `backup export
+--dir`, 1 or more; 30 by default), `backup_at` (`HH:MM`: when `backup schedule`'s daily export runs; 03:30 by
+default)).
 
 ### `azctl schema`
 
@@ -408,6 +411,7 @@ Options:
       --no-boot-disk-data            The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
       --image-sha256 <IMAGE_SHA256>  The SHA-256 of --image-url's file (a published release brings its own)
       --plain-http                   Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`)
+      --no-offsite                   Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
       --dry-run                      
   -h, --help                         Print help
 ```
@@ -2256,8 +2260,14 @@ Options:
           
       --boot <BOOT>
           virtual-media or rescue [default: virtual-media]
+      --no-offsite
+          Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
+      --replace <NODE>
+          Take over this lost node's block and slot (any provider): it is fenced first, the new node is registered in its place, and its data comes back from the off-site copy or the peers. Keep its --name to keep its endpoint
       --out <OUT>
           Where node.toml and boot.txt go (default: <config>/<env>/servers/<name>)
+      --offsite
+          Write the one-server stage's off-site target into node.toml's [offsite]: the secrets repo's `<env>/offsite.url`, `.user`, `.password`
       --price <PRICE>
           Purchase price, e.g. 2499.00 (in --currency)
       --currency <CURRENCY>
@@ -4192,7 +4202,10 @@ Commands:
   test    A test alert: the watcher sends it on its next run through every channel it has
   mute    Mute a class: its pages open and show in AzCtl, nobody is told until the mute ends
   unmute  Lift a mute; an open page of the class is told on the watcher's next run
-  rules   Every alert class: its severity, when it opens, its notice and what to do
+  rules    Every alert class: its severity, when it opens, its notice and what to do
+  silence  Silences: alerts matching labels open and show as silenced, but page nobody until the silence ends (at most 90 days)
+
+`azctl alert ...` is the same command.
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -4282,6 +4295,42 @@ Options:
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
+```
+
+#### `azctl alerts silence`
+
+Silences: alerts matching labels open and show as silenced, but page nobody until the silence ends (at most 90 days). Written from the code (2026-10-22); regenerate from `--help` after the next build.
+
+```
+azctl alerts silence <COMMAND>
+
+Commands:
+  add     A silence: --match alert=offsite-missing [--match node=7] [--match site=ams1] --for 14d --reason "..."
+  list    The silences in force
+  expire  End a silence now: what it held back pages on the watcher's next run
+```
+
+#### `azctl alerts silence add`
+
+```
+azctl alerts silence add [OPTIONS] --match <LABEL=VALUE> --for <DURATION> --reason <REASON>
+
+Options:
+      --match <LABEL=VALUE>  `label=value`, repeated; all must hold (labels: alert, node, block, site, severity)
+      --for <DURATION>       How long: 2h, 14d (at most 90 days; a silence always ends)
+      --reason <REASON>      Why: shown next to the silenced alerts
+      --author <AUTHOR>      Who (default: AZLIN_OPERATOR, else the login name)
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl alerts silence list` / `azctl alerts silence expire <ID>`
+
+```
+azctl alerts silence list [OPTIONS]
+azctl alerts silence expire [OPTIONS] <ID>
 ```
 
 ### `azctl secrets`
@@ -4955,7 +5004,10 @@ Options:
 ```
 
 Exits 1 when a block's certificate is due (or missing), the failover domain's included when its
-zone is configured.
+zone is configured. A block whose nodes all serve their own certificate for the domain (each valid
+for two more weeks, its renewal not failing) needs no shared one: it is not due, and `cert renew`
+neither orders nor copies one for it, so the shared certificate stays gone after
+`cert retire-shared`.
 
 #### `azctl cert schedule`
 
@@ -5530,9 +5582,10 @@ Our own encrypted export of Turso (the control plane): make it, drill it, restor
 azctl backup [OPTIONS] <COMMAND>
 
 Commands:
-  export   Exports every table of Turso, compressed and encrypted to the secrets repo's recipients
-  drill    Opens an export, loads it into an in-memory SQLite and checks every table's rows
-  restore  Loads an export into the Turso database of another environment (a fresh one)
+  export    Exports every table of Turso, compressed and encrypted to the secrets repo's recipients
+  schedule  `export --offsite` every day on this machine at the environment's `backup_at` (03:30 by default), into <config>/backups/<env>: a launchd agent (macOS) or a systemd user timer, written; the plan names the command that loads it
+  drill     Opens an export, loads it into an in-memory SQLite and checks every table's rows
+  restore   Loads an export into the Turso database of another environment (a fresh one)
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -5551,10 +5604,29 @@ azctl backup export [OPTIONS]
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --out <OUT>  The file (default `turso-<env>-<date>.azlb` here)
-      --offsite    Also upload it to the off-site target (`backups/`)
+      --dir <DIR>  A folder for it under its default name, where exports older than the environment's `backup_keep_days` are deleted (the newest always stays)
+      --offsite    Also upload it to the off-site target (`backups/`), where exports older than the environment's `backup_keep_days` are deleted (the newest always stays)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --to <TO>    The off-site target's URL (default: the secrets repo's `<env>/offsite.url`)
+  -h, --help       Print help
+```
+
+The target is any WebDAV server ([OFFSITE.md](OFFSITE.md)): the export probes it first and refuses one
+that is not a WebDAV server the copy can use, with the reason.
+
+#### `azctl backup schedule`
+
+`export --offsite` every day on this machine at the environment's `backup_at` (03:30 by default), into <config>/backups/<env>: a launchd agent (macOS) or a systemd user timer, written; the plan names the command that loads it
+
+```
+azctl backup schedule [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --dry-run    
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
 ```
 

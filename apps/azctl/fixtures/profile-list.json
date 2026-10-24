@@ -1,0 +1,70 @@
+{
+ "contract": 1,
+ "command": "profile list",
+ "env": "dev",
+ "at": 1759900000,
+ "profiles": [
+  {
+   "slug": "qemu-x86-v1-virtio",
+   "arch": "x86",
+   "cpu_level": "v1",
+   "drivers": [
+    "virtio_blk",
+    "virtio_net",
+    "virtio_scsi"
+   ],
+   "servers": [
+    "n1",
+    "n2",
+    "n3"
+   ],
+   "draft": false,
+   "confirmed_at": 1757900000,
+   "retired_at": null
+  },
+  {
+   "slug": "qemu-arm64-v80-virtio",
+   "arch": "arm64",
+   "cpu_level": "v8.0",
+   "drivers": [
+    "virtio_blk",
+    "virtio_net"
+   ],
+   "servers": [],
+   "draft": false,
+   "confirmed_at": 1757900000,
+   "retired_at": null
+  },
+  {
+   "slug": "hcloud-x86-v3-virtio",
+   "arch": "x86",
+   "cpu_level": "v3",
+   "drivers": [
+    "virtio_blk",
+    "virtio_net",
+    "virtio_scsi"
+   ],
+   "servers": [],
+   "draft": true,
+   "confirmed_at": null,
+   "retired_at": null
+  },
+  {
+   "slug": "t640-x86-v4-xfs12disk",
+   "arch": "x86",
+   "cpu_level": "v4",
+   "drivers": [
+    "ahci",
+    "megaraid_sas",
+    "i40e",
+    "ixgbe",
+    "ipmi_si",
+    "iTCO_wdt"
+   ],
+   "servers": [],
+   "draft": true,
+   "confirmed_at": null,
+   "retired_at": null
+  }
+ ]
+}

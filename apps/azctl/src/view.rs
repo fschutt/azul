@@ -17,8 +17,8 @@ use crate::{
     model::{
         self, AuthorityDoc, AuthorityRequest, AuthorityShowDoc, BlockStatus, Body, CapacityDoc,
         CashShowDoc,
-        DevKeysDoc, DiskStatusDoc, DisksDoc, Document, HetznerDoc, IncidentDriveDoc, LocateDiskDoc,
-        LocateDoc,
+        DevKeysDoc, DiskStatusDoc, DisksDoc, Document, HetznerDoc, ImageRow, ImagesDoc,
+        IncidentDriveDoc, LocateDiskDoc, LocateDoc,
         IncidentListDoc, LinkListDoc, LogEvent, NetDoc, PaymentShowDoc, PaymentsDoc, Probe,
         ReportShowDoc, ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
         TestDrive,
@@ -157,6 +157,430 @@ fn runbook_steps(app: &RefAny, run: &crate::RunbookRun, prefix: &str) -> Dom {
     col
 }
 
+/// An image's state in a tone: active green, verified amber (one step from active), the rest
+/// grey.
+fn image_tone(state: &str) -> Tone {
+    match state {
+        "active" => Tone::Ok,
+        "verified" => Tone::Warn,
+        _ => Tone::Muted,
+    }
+}
+
+/// The Images page: the images per line and version, the one being prepared, the profiles, the
+/// release key and the approvers (`image list`, `profile list`, `release key status`,
+/// `approvers list`). The GUI starts every step and shows the prompt's outcome; it never holds
+/// key material and never activates on its own.
+fn images(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::IMAGES));
+    match s.filters.section(Page::Images) {
+        1 => profiles_page(&mut col, s, app),
+        2 => keys_page(&mut col, s, app),
+        _ => images_page(&mut col, s, app),
+    }
+    col
+}
+
+fn when_or_dash(at: Option<i64>) -> String {
+    at.map_or_else(|| "-".to_string(), format::utc)
+}
+
+/// The images and the one being prepared.
+fn images_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let doc = slot(s, "images", "azctl-images-slot", col);
+    let Some(Body::Images(d)) = doc.map(|d| &d.body) else {
+        col.add_child(pending(s, "images", "azctl-images-slot"));
+        return;
+    };
+    if let Some(a) = &d.activation {
+        let (key, tone) = match a.status.as_str() {
+            "approved" => ("azctl-images-wait-approved", Tone::Ok),
+            "connected" => ("azctl-images-wait-connected", Tone::Warn),
+            "refused" => ("azctl-images-wait-refused", Tone::Bad),
+            "timed_out" => ("azctl-images-wait-timed-out", Tone::Bad),
+            _ => ("azctl-images-wait-waiting", Tone::Warn),
+        };
+        col.add_child(ui::card_help(
+            "azctl-images-activation",
+            "azctl-images-activation-tip",
+            vec![badge(format!("{} {}", a.slug, a.version), Tone::Muted)],
+            ui::note(tr(key), tone),
+        ));
+    }
+    prepared_card(col, s, app, d);
+    let rows = d
+        .images
+        .iter()
+        .enumerate()
+        .map(|(i, img)| image_row(s, app, i, img))
+        .collect();
+    let active = d.images.iter().filter(|i| i.state == "active").count();
+    col.add_child(ui::card_help(
+        "azctl-images-list",
+        "azctl-images-list-tip",
+        vec![
+            badge(t_args("azctl-images-active-count", &[("n", Arg::from(active))]), Tone::Ok),
+            ui::tip(
+                button("azctl-images-gc", ids::IMAGE_GC, app, Act::PlanImageGc),
+                "azctl-images-gc-tip",
+            ),
+        ],
+        table(
+            "images-table",
+            &[
+                ("azctl-images-col-line", 16.0),
+                ("azctl-images-col-version", 8.0),
+                ("azctl-images-col-arch", 6.0),
+                ("azctl-images-col-profiles", 18.0),
+                ("azctl-overview-col-state", 9.0),
+                ("azctl-images-col-size", 8.0),
+                ("azctl-images-col-key", 9.0),
+                ("azctl-images-col-when", 14.0),
+                ("", 12.0),
+            ],
+            rows,
+            app,
+        ),
+    ));
+    col.add_child(form_row(vec![
+        field(
+            "azctl-images-approval",
+            Field::ImageApproval,
+            s,
+            app,
+            ids::IMAGE_APPROVAL,
+            "~/Downloads/approval-v0.5.0.json",
+            320.0,
+        ),
+        ui::info("azctl-images-approval-tip"),
+    ]));
+}
+
+/// One image's row: its facts, and the button of its next step (Verify, Activate, Roll out,
+/// Retire), also in its menu.
+fn image_row(_s: &AzCtl, app: &RefAny, i: usize, img: &ImageRow) -> Row {
+    let (slug, version) = (img.slug.clone(), img.version.clone());
+    // the next step: its words, the id's word, the act
+    let next: Option<(&str, &str, Act)> = match img.state.as_str() {
+        "uploaded" => Some((
+            "azctl-images-verify",
+            "verify",
+            Act::ImageVerify {
+                slug: slug.clone(),
+                version: version.clone(),
+            },
+        )),
+        "verified" => Some((
+            "azctl-images-activate",
+            "activate",
+            Act::PlanImageActivate {
+                slug: slug.clone(),
+                version: version.clone(),
+            },
+        )),
+        "active" => Some(("azctl-images-roll-out", "roll-out", Act::ImageRollout(version.clone()))),
+        _ => None,
+    };
+    let when = match img.state.as_str() {
+        "active" => img.activated_at,
+        "verified" => img.verified_at,
+        "retired" => img.retired_at,
+        _ => img.uploaded_at,
+    };
+    let mut menu: Vec<(String, Act)> = Vec::new();
+    if let Some((label, _, act)) = &next {
+        menu.push((t(label), act.clone()));
+    }
+    if img.state == "active" || img.state == "verified" {
+        menu.push((
+            t("azctl-images-retire"),
+            Act::PlanImageRetire {
+                slug: slug.clone(),
+                version: version.clone(),
+            },
+        ));
+    }
+    let action = match next {
+        Some((label, word, act)) => {
+            let stem = format!("image-{word}-{i}");
+            if word == "activate" {
+                primary(label, &stem, app, act)
+            } else {
+                button(label, &stem, app, act)
+            }
+        }
+        None => text(String::new()),
+    };
+    Row {
+        label: format!("{} {} {}", img.slug, img.version, img.state),
+        cells: vec![
+            text(img.slug.clone()),
+            text(img.version.clone()),
+            text(format!("{} {}", img.arch, img.cpu_level)),
+            text(img.profiles.join(", ")),
+            badge(img.state.clone(), image_tone(&img.state)),
+            text(format::bytes(img.size_bytes)),
+            text(img.key_id.clone()),
+            text(when_or_dash(when)),
+            action,
+        ],
+        pick: None,
+        picked: false,
+        values: vec![
+            img.slug.clone(),
+            img.version.clone(),
+            format!("{} {}", img.arch, img.cpu_level),
+            img.profiles.join(", "),
+            img.state.clone(),
+            format::bytes(img.size_bytes),
+            img.key_id.clone(),
+            when_or_dash(when),
+        ],
+        menu,
+    }
+}
+
+/// The image being prepared on this computer: import from CI, reproduce, sign, upload - each
+/// step a button once the one before it is done.
+fn prepared_card(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &ImagesDoc) {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    body.add_child(form_row(vec![
+        field("azctl-images-run", Field::ImageRun, s, app, ids::IMAGE_RUN, "1234", 100.0),
+        field("azctl-images-dir", Field::ImageDir, s, app, ids::IMAGE_DIR, "~/Downloads/image-generic-x86-v1-v0.5.0", 300.0),
+        ui::tip(
+            button("azctl-images-import", ids::IMAGE_IMPORT, app, Act::ImageImport),
+            "azctl-images-import-tip",
+        ),
+    ]));
+    if let Some(p) = &d.prepared {
+        let step = |done: bool| {
+            if done {
+                badge(tr("azctl-images-step-done"), Tone::Ok)
+            } else {
+                badge(tr("azctl-images-step-open"), Tone::Muted)
+            }
+        };
+        body.add_child(ui::facts_dom(vec![
+            ("azctl-images-prepared-image", text(format!("{} {}", p.slug, p.version))),
+            (
+                "azctl-images-imported",
+                text(t_args(
+                    "azctl-images-imported-value",
+                    &[("from", Arg::from(&p.imported_from)), ("when", Arg::from(when_or_dash(p.imported_at)))],
+                )),
+            ),
+            ("azctl-images-reproduced", step(p.reproduced)),
+            ("azctl-images-signed", step(p.signed)),
+            ("azctl-images-uploaded", step(p.uploaded)),
+        ]));
+        if !p.differences.is_empty() {
+            body.add_child(para(tr("azctl-images-differences"), look::FIELD_LABEL));
+            for line in &p.differences {
+                body.add_child(ui::note(line.clone(), Tone::Muted));
+            }
+        }
+        for e in &p.errors {
+            body.add_child(ui::note(e.clone(), Tone::Bad));
+        }
+        let (slug, version) = (p.slug.clone(), p.version.clone());
+        let mut actions = Vec::new();
+        if !p.reproduced {
+            actions.push(ui::tip(
+                primary(
+                    "azctl-images-reproduce",
+                    ids::IMAGE_REPRODUCE,
+                    app,
+                    Act::ImageReproduce {
+                        slug: slug.clone(),
+                        version: version.clone(),
+                    },
+                ),
+                "azctl-images-reproduce-tip",
+            ));
+        } else if !p.signed {
+            let passphrase_phase = matches!(
+                s.doc("release-key").map(|d| &d.body),
+                Some(Body::ReleaseKey(k)) if k.phase == "dev-passphrase"
+            );
+            if passphrase_phase {
+                actions.push(field(
+                    "azctl-images-passphrase",
+                    Field::SignPassphrase,
+                    s,
+                    app,
+                    ids::IMAGE_PASSPHRASE,
+                    "",
+                    200.0,
+                ));
+            }
+            actions.push(ui::tip(
+                primary(
+                    "azctl-images-sign",
+                    ids::IMAGE_SIGN,
+                    app,
+                    Act::ImageSign {
+                        slug: slug.clone(),
+                        version: version.clone(),
+                    },
+                ),
+                if passphrase_phase {
+                    "azctl-images-sign-passphrase-tip"
+                } else {
+                    "azctl-images-sign-tip"
+                },
+            ));
+        } else if !p.uploaded {
+            actions.push(ui::tip(
+                primary(
+                    "azctl-images-upload",
+                    ids::IMAGE_UPLOAD,
+                    app,
+                    Act::ImageUpload {
+                        slug: slug.clone(),
+                        version: version.clone(),
+                    },
+                ),
+                "azctl-images-upload-tip",
+            ));
+        } else {
+            actions.push(quiet(tr("azctl-images-prepared-uploaded")));
+        }
+        body.add_child(form_row(actions));
+    } else {
+        body.add_child(quiet(tr("azctl-images-nothing-prepared")));
+    }
+    col.add_child(ui::card_help("azctl-images-prepare", "azctl-images-prepare-tip", Vec::new(), body));
+}
+
+/// The hardware profiles: what each image line is built for, and which servers run each.
+fn profiles_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let doc = slot(s, "profiles", "azctl-images-profiles-slot", col);
+    let Some(Body::Profiles(d)) = doc.map(|d| &d.body) else {
+        col.add_child(pending(s, "profiles", "azctl-images-profiles-slot"));
+        return;
+    };
+    let rows = d
+        .profiles
+        .iter()
+        .map(|p| {
+            let state = if p.retired_at.is_some() {
+                badge(tr("azctl-images-profile-retired"), Tone::Muted)
+            } else if p.draft {
+                badge(tr("azctl-images-profile-draft"), Tone::Warn)
+            } else {
+                badge(tr("azctl-images-profile-confirmed"), Tone::Ok)
+            };
+            Row {
+                label: format!("{} {}", p.slug, p.arch),
+                cells: vec![
+                    text(p.slug.clone()),
+                    text(format!("{} {}", p.arch, p.cpu_level)),
+                    text(p.drivers.join(", ")),
+                    text(if p.servers.is_empty() { "-".to_string() } else { p.servers.join(", ") }),
+                    state,
+                    text(when_or_dash(p.confirmed_at)),
+                ],
+                pick: None,
+                picked: false,
+                values: vec![
+                    p.slug.clone(),
+                    format!("{} {}", p.arch, p.cpu_level),
+                    p.drivers.join(", "),
+                    p.servers.join(", "),
+                ],
+                menu: Vec::new(),
+            }
+        })
+        .collect();
+    let drafts = d.profiles.iter().filter(|p| p.draft && p.retired_at.is_none()).count();
+    col.add_child(ui::card_help(
+        "azctl-images-profiles",
+        "azctl-images-profiles-tip",
+        vec![if drafts == 0 {
+            badge(tr("azctl-images-profiles-all-confirmed"), Tone::Ok)
+        } else {
+            badge(t_args("azctl-images-profiles-drafts", &[("n", Arg::from(drafts))]), Tone::Warn)
+        }],
+        table(
+            "profiles-table",
+            &[
+                ("azctl-images-col-profile", 24.0),
+                ("azctl-images-col-arch", 10.0),
+                ("azctl-images-col-drivers", 28.0),
+                ("azctl-images-col-servers", 14.0),
+                ("azctl-overview-col-state", 12.0),
+                ("azctl-images-col-confirmed", 12.0),
+            ],
+            rows,
+            app,
+        ),
+    ));
+}
+
+/// The release key (what this computer holds, never the key itself) and the approvers.
+fn keys_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let mut key = vcol("min-width: 0px;", Vec::new());
+    if let Some(Body::ReleaseKey(k)) = slot(s, "release-key", "azctl-images-key-slot", &mut key).map(|d| &d.body) {
+        let yes_no = |b: bool| if b { badge(tr("azctl-word-yes"), Tone::Ok) } else { badge(tr("azctl-word-no"), Tone::Bad) };
+        let mut rows: Vec<(&str, Dom)> = vec![(
+            "azctl-images-key-phase",
+            text(t(if k.phase == "touch-id" {
+                "azctl-images-phase-touch-id"
+            } else {
+                "azctl-images-phase-passphrase"
+            })),
+        )];
+        match &k.current {
+            Some(c) => {
+                rows.push(("azctl-images-key-current", text(c.id.clone())));
+                rows.push(("azctl-images-key-in-keychain", yes_no(c.in_keychain)));
+            }
+            None => rows.push(("azctl-images-key-current", badge(tr("azctl-images-key-none"), Tone::Warn))),
+        }
+        rows.push((
+            "azctl-images-key-next",
+            text(k.next.as_ref().map_or_else(|| "-".to_string(), |n| n.id.clone())),
+        ));
+        rows.push((
+            "azctl-images-key-shares",
+            hrow(
+                "gap: 6px;",
+                vec![
+                    badge("A", if k.shares.a { Tone::Ok } else { Tone::Muted }),
+                    badge("B", if k.shares.b { Tone::Ok } else { Tone::Muted }),
+                    badge("C", if k.shares.c { Tone::Ok } else { Tone::Muted }),
+                ],
+            ),
+        ));
+        key.add_child(ui::facts_dom(rows));
+    }
+    col.add_child(ui::card_help("azctl-images-key", "azctl-images-key-tip", Vec::new(), key));
+    let mut approvers = vcol("min-width: 0px;", Vec::new());
+    let mut head = Vec::new();
+    if let Some(Body::Approvers(a)) = slot(s, "approvers", "azctl-images-approvers-slot", &mut approvers).map(|d| &d.body) {
+        head.push(badge(
+            t_args("azctl-images-approvers-seq", &[("seq", Arg::from(a.seq)), ("min", Arg::from(a.min))]),
+            Tone::Muted,
+        ));
+        let rows = a
+            .members
+            .iter()
+            .map(|m| Row::texts(vec![m.name.clone(), m.kind.clone(), m.id.clone()]))
+            .collect();
+        approvers.add_child(table(
+            "approvers-table",
+            &[
+                ("azctl-images-col-approver", 40.0),
+                ("azctl-images-col-kind", 20.0),
+                ("azctl-images-col-id", 40.0),
+            ],
+            rows,
+            app,
+        ));
+    }
+    col.add_child(ui::card_help("azctl-images-approvers", "azctl-images-approvers-tip", head, approvers));
+}
+
 /// The Runbooks page: the one being worked down in full, then the list to pick from.
 fn runbooks_page(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
@@ -265,6 +689,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Finance => crate::finance::view(s, app),
         Page::Prices => crate::prices::view(s, app),
         Page::Settings => settings(s, app),
+        Page::Images => images(s, app),
         Page::Runbooks => runbooks_page(s, app),
         Page::Help => crate::help::view(s, app),
     };
@@ -861,7 +1286,7 @@ fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         vcol(
             "",
             vec![form_row(vec![
-                field("azctl-capacity-server-type", Field::OrderType, s, app, ids::ORDER_TYPE, "sx65-2", 120.0),
+                field("azctl-capacity-server-type", Field::OrderType, s, app, ids::ORDER_TYPE, "azctl-capacity-server-type-hint", 140.0),
                 field("azctl-capacity-count", Field::OrderCount, s, app, ids::ORDER_COUNT, "3", 60.0),
                 field(
                     "azctl-capacity-locations",

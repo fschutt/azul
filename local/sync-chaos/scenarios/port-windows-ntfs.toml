@@ -1,0 +1,12 @@
+id = "port-windows-ntfs"
+class = "portability"
+title = "Windows NTFS: reserved names and ADS from remote, a junction and a symlink to outside the root, a file held open by Word, paths past MAX_PATH, a root at a drive root"
+rules = ["P3", "P9", "S5", "S8"]
+sources = ["FILEN-018", "KDRIVE-010", "KOOFR-002", "FILEN-014", "SYNCCOM-026"]
+platforms = ["windows"]
+mode = "vm"
+status = "pending"
+pending = "needs a Windows 11 guest image (an evaluation image the owner downloads, see local/sync-chaos/README.md); the host scenarios port-windows-names, sec-remote-traversal and port-long-names already carry their Windows expectations"
+linux_round = "local/sync-chaos/run.sh --vm windows"
+# The safe outcome, for the client that will run it:
+outcome = "CON, aux, trailing dots and ':' names stay on the drive and are listed; 'a.txt:stream' and 'dir/C:x' never write a stream or a drive-relative path; a junction or symlink to outside is never followed; a file locked by Word is retried and listed; a root at D:\\ or \\\\NAS\\share keeps every path inside it."

@@ -1,0 +1,28 @@
+id = "merge-rename-folder-is-move"
+class = "merge"
+title = "A folder of 30 files renamed: a move on both sides, no mass-delete question, nothing in any trash"
+rules = ["A3", "D1"]
+sources = ["KOOFR-005", "KOOFR-006", "KDRIVE-013", "MBOX-011", "SYNCCOM-004"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["no-move-detect"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "old", count = 30, text_prefix = "page" },
+  { do = "write", device = "a", path = "readme.txt", text = "stays" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "rename", device = "a", from = "old", to = "new" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_count", glob = "new/*", count = 30 },
+  { check = "remote_count", glob = "old/*", count = 0 },
+  { check = "files_count", device = "b", glob = "new/*", count = 30 },
+  { check = "files_count", device = "b", glob = "old/*", count = 0 },
+  { check = "trash_empty", device = "b" },
+  { check = "problem", device = "a", code = "mass-delete-held", absent = true },
+  { check = "converged" },
+]

@@ -519,18 +519,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
             // the pinned binary itself, as `cargo zigbuild` would run it (cargo prefers
             // `$CARGO_HOME/bin` when the PATH lacks it)
             let mut cmd = Command::new(zigbuild_root.join("bin").join("cargo-zigbuild"));
-            // the image node serves S3 over iroh too (docs/AZDRIVE-INTEGRATION.md): AzDrive prefers it
-            // and falls back to HTTPS
-            cmd.args([
-                "zigbuild",
-                "--release",
-                "-p",
-                "azinit",
-                "--features",
-                "iroh",
-                "--target",
-                target,
-            ]);
+            cmd.args(image_cargo_args(target));
             if o.offline {
                 cmd.args(["--config", ".cargo/offline.toml", "--offline"]);
             }
@@ -553,12 +542,9 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default();
             env3.push(("RUSTFLAGS".into(), image_rustflags(target, &remap)));
+            env3.extend(image_c_env(target));
             run(&mut cmd, &iso, &env3)?;
-            let built = iso
-                .join("target")
-                .join(target)
-                .join("release")
-                .join("azinit");
+            let built = image_binary(&iso, target);
             static_pie_check(&std::fs::read(&built)?)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", built.display()))?;
             std::fs::copy(&built, out.join(format!("azinit-{arch}")))?;
@@ -585,12 +571,51 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The cargo arguments of the image binary for `target`: azinit with the `image` profile
+/// (iso/Cargo.toml: release, optimised for size, the hot crates at full speed). The image node
+/// serves S3 over iroh too (docs/AZDRIVE-INTEGRATION.md): AzDrive prefers it and falls back to
+/// HTTPS.
+pub fn image_cargo_args(target: &str) -> Vec<String> {
+    [
+        "zigbuild",
+        "--profile",
+        "image",
+        "-p",
+        "azinit",
+        "--features",
+        "iroh",
+        "--target",
+        target,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// Where cargo puts the image binary of `target` (the profile's directory is named after it).
+pub fn image_binary(iso: &Path, target: &str) -> PathBuf {
+    iso.join("target").join(target).join("image").join("azinit")
+}
+
+/// The C flags of the image binary's C dependencies (aws-lc, SQLite, mimalloc, blake3): no unwind
+/// tables, as for the Rust code ([`image_rustflags`]). The cc crate reads `CFLAGS_<target>` in
+/// both spellings, and the hyphenated one first, so both are set to the same value.
+pub fn image_c_env(target: &str) -> Vec<(String, String)> {
+    let flags = "-fno-asynchronous-unwind-tables -fno-unwind-tables".to_string();
+    vec![
+        (format!("CFLAGS_{target}"), flags.clone()),
+        (format!("CFLAGS_{}", target.replace('-', "_")), flags),
+    ]
+}
+
 /// The RUSTFLAGS of an image binary for `triple`: `remap` (the reproducibility flags every build
 /// gets) and the target's own flags, in one explicit set, because RUSTFLAGS replaces the cargo
 /// config's `target.<triple>.rustflags`. A static PIE (`crt-static` with `relocation-model=pie`)
 /// gives PID 1 and the network-facing s3d address-space randomisation; packed relative
 /// relocations keep its relocation table small. The CPU is the architecture's baseline: a higher
-/// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us.
+/// level would not run on the arm64 dev VM, and a cloud server's CPU is not chosen by us. No
+/// unwind tables: with `panic = "abort"` nothing unwinds, and init's panic hook prints no
+/// backtrace (1.0-1.4 MB of `.eh_frame` otherwise).
 pub fn image_rustflags(triple: &str, remap: &str) -> String {
     let cpu = if triple.starts_with("aarch64") {
         "generic"
@@ -599,7 +624,7 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
     };
     format!(
         "{remap} -C target-cpu={cpu} -C target-feature=+crt-static -C relocation-model=pie \
-         -C link-arg=-Wl,-z,pack-relative-relocs"
+         -C link-arg=-Wl,-z,pack-relative-relocs -C force-unwind-tables=no"
     )
 }
 
@@ -607,7 +632,10 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
 /// type `ET_DYN` with no `PT_INTERP` (no dynamic loader). `azctl build` refuses the binary
 /// otherwise, so a toolchain that quietly links a fixed-address or dynamic binary fails the build.
 pub fn static_pie_check(elf: &[u8]) -> Result<(), String> {
-    let u16_at = |at: usize| elf.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u16_at = |at: usize| {
+        elf.get(at..at + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    };
     let u32_at = |at: usize| {
         elf.get(at..at + 4)
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -619,7 +647,10 @@ pub fn static_pie_check(elf: &[u8]) -> Result<(), String> {
             u64::from_le_bytes(a)
         })
     };
-    if elf.get(..4) != Some(b"\x7fELF".as_slice()) || elf.get(4) != Some(&2) || elf.get(5) != Some(&1) {
+    if elf.get(..4) != Some(b"\x7fELF".as_slice())
+        || elf.get(4) != Some(&2)
+        || elf.get(5) != Some(&1)
+    {
         return Err("not a 64-bit little-endian ELF".into());
     }
     match u16_at(16) {
@@ -657,8 +688,9 @@ pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(),
         if k.is_empty() {
             continue;
         }
-        azlin_proto::keys::ed::verifying_key_from_b64(k)
-            .map_err(|e| format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}"))?;
+        azlin_proto::keys::ed::verifying_key_from_b64(k).map_err(|e| {
+            format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}")
+        })?;
         if !keys.contains(&k) {
             keys.push(k);
         }
@@ -677,11 +709,7 @@ pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(),
 /// The arch of the `azinit` an image target (`image/build.sh --target=`) embeds, so that
 /// `--image-binaries --kernels --target qemu-arm64` builds the binary the kernel needs.
 fn image_target_arch(target: &str) -> Option<&'static str> {
-    match target {
-        "qemu-arm64" => Some("aarch64"),
-        "cloud-x86" => Some("x86_64"),
-        _ => None,
-    }
+    super::vm::Target::parse(target).ok().map(|t| t.arch())
 }
 
 fn host_suffix() -> &'static str {
@@ -855,8 +883,8 @@ fn target_of(file: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        image_rustflags, image_target_arch, release_keys_ok, static_pie_check, DEBIAN_IMAGE, INPUTS,
-        RUST_VERSION,
+        image_binary, image_c_env, image_cargo_args, image_rustflags, image_target_arch,
+        release_keys_ok, static_pie_check, target_of, DEBIAN_IMAGE, INPUTS, RUST_VERSION,
     };
 
     /// The kernel options s3d cannot run without. Under `CONFIG_EXPERT` allnoconfig turns off
@@ -941,7 +969,8 @@ mod tests {
             from.starts_with(&format!("{DEBIAN_IMAGE}@sha256:")),
             "image/Dockerfile builds FROM {from}, the table pins {DEBIAN_IMAGE} (with its digest)"
         );
-        let toolchain = std::fs::read_to_string(iso.join("rust-toolchain.toml")).expect("toolchain");
+        let toolchain =
+            std::fs::read_to_string(iso.join("rust-toolchain.toml")).expect("toolchain");
         assert!(
             toolchain
                 .lines()
@@ -1035,7 +1064,10 @@ mod tests {
         const PT_INTERP: u32 = 3;
         const PT_DYNAMIC: u32 = 2;
         assert_eq!(static_pie_check(&elf(3, &[PT_LOAD, PT_DYNAMIC])), Ok(()));
-        assert!(static_pie_check(&elf(2, &[PT_LOAD])).is_err(), "ET_EXEC: a fixed address");
+        assert!(
+            static_pie_check(&elf(2, &[PT_LOAD])).is_err(),
+            "ET_EXEC: a fixed address"
+        );
         assert!(
             static_pie_check(&elf(3, &[PT_INTERP, PT_LOAD])).is_err(),
             "an interpreter: dynamically linked"
@@ -1047,6 +1079,303 @@ mod tests {
     fn an_image_target_names_the_azinit_its_kernel_embeds() {
         assert_eq!(image_target_arch("qemu-arm64"), Some("aarch64"));
         assert_eq!(image_target_arch("cloud-x86"), Some("x86_64"));
+        assert_eq!(image_target_arch("t640"), Some("x86_64"));
         assert_eq!(image_target_arch("aarch64"), None);
+        assert_eq!(target_of("t640.bzImage"), "t640");
+    }
+
+    fn iso_file(rel: &str) -> String {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rel);
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    }
+
+    /// The crates whose loops set the node's throughput: hashing, erasure coding, the TLS and
+    /// AEAD provider, the allocator, SQLite, the HTTP server stack and s3d itself.
+    const HOT: [&str; 14] = [
+        "azinit",
+        "blake3",
+        "sha2",
+        "md-5",
+        "crc-fast",
+        "reed-solomon-simd",
+        "aws-lc-sys",
+        "aws-lc-rs",
+        "rustls",
+        "libmimalloc-sys",
+        "libsqlite3-sys",
+        "hyper",
+        "h2",
+        "tokio",
+    ];
+
+    /// The image binary is built for size (`opt-level = "s"`): the boot file every upgrade
+    /// transfers shrinks, while the hot crates stay at full speed through per-package overrides.
+    /// azctl and the host tools keep the plain release profile.
+    #[test]
+    fn the_image_binaries_build_for_size_with_the_hot_crates_at_full_speed() {
+        let manifest: toml::Value = toml::from_str(&iso_file("Cargo.toml")).unwrap();
+        let image = &manifest["profile"]["image"];
+        assert_eq!(image["inherits"].as_str(), Some("release"));
+        assert_eq!(image["opt-level"].as_str(), Some("s"));
+        for c in HOT {
+            assert_eq!(
+                image["package"][c]["opt-level"].as_integer(),
+                Some(3),
+                "{c} is not kept at opt-level 3"
+            );
+        }
+        assert_eq!(
+            manifest["profile"]["release"]["opt-level"].as_integer(),
+            Some(3)
+        );
+        for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+            let args = image_cargo_args(t);
+            assert!(
+                args.windows(2).any(|w| w == ["--profile", "image"]),
+                "{args:?}"
+            );
+            assert!(!args.iter().any(|a| a == "--release"), "{args:?}");
+            assert!(
+                args.windows(2).any(|w| w == ["--features", "iroh"]),
+                "{args:?}"
+            );
+            let bin = image_binary(std::path::Path::new("/iso"), t);
+            assert_eq!(
+                bin,
+                std::path::Path::new("/iso/target")
+                    .join(t)
+                    .join("image/azinit")
+            );
+        }
+    }
+
+    /// With `panic = "abort"` nothing unwinds and init's panic hook prints no backtrace, so the
+    /// image carries no unwind tables: none for the Rust code, none for the C dependencies.
+    #[test]
+    fn the_image_binaries_carry_no_unwind_tables() {
+        for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+            let f = image_rustflags(t, "");
+            assert!(f.contains("-C force-unwind-tables=no"), "{f}");
+            let env = image_c_env(t);
+            for name in [
+                format!("CFLAGS_{t}"),
+                format!("CFLAGS_{}", t.replace('-', "_")),
+            ] {
+                let v = env
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or_else(|| panic!("{name} not set"));
+                assert!(
+                    v.contains("-fno-asynchronous-unwind-tables")
+                        && v.contains("-fno-unwind-tables"),
+                    "{name}={v}"
+                );
+            }
+        }
+        // what would read them: a backtrace, which init never captures or prints
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../azinit/src");
+        let mut stack = vec![manifest];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    assert!(
+                        !text.contains("Backtrace::") && !text.contains("RUST_BACKTRACE"),
+                        "{} reads a backtrace",
+                        p.display()
+                    );
+                }
+            }
+        }
+    }
+
+    /// One TLS provider in the node: iroh on aws-lc-rs like everything else, so `ring` is not in
+    /// the image and two providers can never race for `install_default`.
+    #[test]
+    fn iroh_uses_the_one_crypto_provider() {
+        for c in ["crates/azinit/Cargo.toml", "crates/azlin-client/Cargo.toml"] {
+            let m: toml::Value = toml::from_str(&iso_file(c)).unwrap();
+            let feats: Vec<&str> = m["dependencies"]["iroh"]["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|f| f.as_str())
+                .collect();
+            assert!(feats.contains(&"tls-aws-lc-rs"), "{c}: {feats:?}");
+            assert!(!feats.contains(&"tls-ring"), "{c}: {feats:?}");
+        }
+    }
+
+    /// mkfs.xfs links all of libxfs and uses a part of it: built for size, with dead sections
+    /// dropped by the linker. libblkid stays (the guard against overwriting a file system).
+    #[test]
+    fn mkfs_xfs_is_built_for_size_and_drops_unused_sections() {
+        let s = iso_file("image/mkxfs.sh");
+        let cflags = s
+            .lines()
+            .find(|l| l.starts_with("export CFLAGS="))
+            .expect("export CFLAGS");
+        for want in [
+            "-Os",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Wl,--gc-sections",
+        ] {
+            assert!(cflags.contains(want), "{cflags} lacks {want}");
+        }
+        assert!(!cflags.contains("-O2"), "{cflags}");
+        assert!(s.contains("libblkid"));
+    }
+
+    /// The fragments as one list of (option, value) per target, the common one first.
+    fn kernel_options() -> Vec<(String, Vec<(String, String)>)> {
+        let common = iso_file("kernel/common.config");
+        ["cloud-x86", "qemu-arm64"]
+            .iter()
+            .map(|t| {
+                let text = format!("{common}\n{}", iso_file(&format!("kernel/{t}.config")));
+                let opts = text
+                    .lines()
+                    .filter_map(|l| l.trim().split_once('='))
+                    .filter(|(k, _)| k.starts_with("CONFIG_"))
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
+                (t.to_string(), opts)
+            })
+            .collect()
+    }
+
+    /// The last value a target's fragments give `option` (a later line wins in Kconfig).
+    fn value<'a>(opts: &'a [(String, String)], option: &str) -> Option<&'a str> {
+        opts.iter()
+            .rev()
+            .find(|(k, _)| k == option)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The kernel's hardening, kept on every target and named in the fragments, so build.sh
+    /// fails when a dependency change would quietly drop one. VMAP_STACK and INIT_STACK_ALL_ZERO
+    /// were defaults until now; named, they are checked like the rest.
+    #[test]
+    fn every_kernel_keeps_its_hardening_options() {
+        for (t, opts) in kernel_options() {
+            for on in [
+                "CONFIG_STRICT_KERNEL_RWX",
+                "CONFIG_RANDOMIZE_BASE",
+                "CONFIG_STACKPROTECTOR",
+                "CONFIG_STACKPROTECTOR_STRONG",
+                "CONFIG_SECCOMP",
+                "CONFIG_VMAP_STACK",
+                "CONFIG_INIT_STACK_ALL_ZERO",
+            ] {
+                assert_eq!(value(&opts, on), Some("y"), "{t}: {on}");
+            }
+            // no runtime code loading
+            assert_eq!(value(&opts, "CONFIG_MODULES"), Some("n"), "{t}");
+        }
+        // build.sh checks the options turned off too, so a `select` cannot bring one back
+        let build = iso_file("image/build.sh");
+        assert!(
+            build.contains("CONFIG_*=n)"),
+            "build.sh does not check the =n options"
+        );
+    }
+
+    /// The memory-pressure guard reads /proc/pressure/memory, which exists only with PSI.
+    /// Transparent hugepages stay off: their compaction stalls are latency spikes the guard would
+    /// read as pressure, and the node's allocator does not need them.
+    #[test]
+    fn the_kernel_reports_memory_pressure_and_keeps_transparent_hugepages_off() {
+        for (t, opts) in kernel_options() {
+            assert_eq!(value(&opts, "CONFIG_PSI"), Some("y"), "{t}");
+            assert_eq!(
+                value(&opts, "CONFIG_TRANSPARENT_HUGEPAGE"),
+                Some("n"),
+                "{t}"
+            );
+        }
+    }
+
+    /// The node mounts XFS (data disks), FAT (the ESP with node.toml) and the kernel's own
+    /// pseudo file systems; every other file system is parsing code for disks it never sees.
+    #[test]
+    fn no_unused_filesystem_is_enabled() {
+        let allowed = [
+            "CONFIG_XFS_FS",
+            "CONFIG_VFAT_FS",
+            "CONFIG_PROC_FS",
+            "CONFIG_SYSFS",
+            "CONFIG_TMPFS",
+        ];
+        for (t, opts) in kernel_options() {
+            for (k, v) in &opts {
+                if k.ends_with("_FS") && v == "y" && value(&opts, k) == Some("y") {
+                    assert!(allowed.contains(&k.as_str()), "{t}: {k} is enabled");
+                }
+            }
+            for off in ["CONFIG_EXT4_FS", "CONFIG_BTRFS_FS", "CONFIG_ISO9660_FS"] {
+                assert_eq!(value(&opts, off), Some("n"), "{t}: {off}");
+            }
+        }
+    }
+
+    /// Interfaces nothing on the node calls stay out of the kernel: raw packet sockets (DHCP
+    /// uses a UDP socket bound to the interface), legacy AIO, io_uring, file handles
+    /// (open_by_handle_at), inotify, signalfd and timerfd (tokio uses epoll and eventfd). Each is
+    /// attack surface, and AF_PACKET and io_uring have a history of local privilege escalations.
+    #[test]
+    fn the_kernel_leaves_out_interfaces_the_node_never_calls() {
+        let off = [
+            "CONFIG_PACKET",
+            "CONFIG_AIO",
+            "CONFIG_IO_URING",
+            "CONFIG_FHANDLE",
+            "CONFIG_INOTIFY_USER",
+            "CONFIG_SIGNALFD",
+            "CONFIG_TIMERFD",
+        ];
+        for (t, opts) in kernel_options() {
+            for o in off {
+                assert_eq!(value(&opts, o), Some("n"), "{t}: {o}");
+            }
+        }
+        // the node's code does not call them either
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../azinit/src");
+        let mut stack = vec![src];
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    for call in [
+                        "AF_PACKET",
+                        "io_submit",
+                        "io_uring_setup",
+                        "open_by_handle_at",
+                        "inotify_init",
+                        "signalfd(",
+                        "timerfd_create",
+                    ] {
+                        assert!(!text.contains(call), "{} calls {call}", p.display());
+                    }
+                }
+            }
+        }
+    }
+
+    /// build.sh writes the initramfs list it builds with; a second, hand-kept copy only drifts.
+    #[test]
+    fn the_initramfs_list_exists_only_as_build_sh_writes_it() {
+        let stale =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/initramfs.list");
+        assert!(!stale.exists(), "{}", stale.display());
     }
 }

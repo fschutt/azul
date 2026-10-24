@@ -27,19 +27,37 @@ use super::providers::{Api, Provider};
 pub struct NativeRsa;
 
 impl azlin_token::providers::Rsa for NativeRsa {
-    fn sign_sha256<'a>(&'a self, pkcs8_der: &'a [u8], msg: &'a [u8]) -> BoxFut<'a, Result<Vec<u8>, String>> {
+    fn sign_sha256<'a>(
+        &'a self,
+        pkcs8_der: &'a [u8],
+        msg: &'a [u8],
+    ) -> BoxFut<'a, Result<Vec<u8>, String>> {
         Box::pin(async move {
-            let key = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(pkcs8_der).map_err(|e| format!("not an RSA PKCS#8 key: {e}"))?;
+            let key = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(pkcs8_der)
+                .map_err(|e| format!("not an RSA PKCS#8 key: {e}"))?;
             let mut sig = vec![0u8; key.public_modulus_len()];
-            key.sign(&aws_lc_rs::signature::RSA_PKCS1_SHA256, &SystemRandom::new(), msg, &mut sig)
-                .map_err(|_| "RSA signing failed".to_string())?;
+            key.sign(
+                &aws_lc_rs::signature::RSA_PKCS1_SHA256,
+                &SystemRandom::new(),
+                msg,
+                &mut sig,
+            )
+            .map_err(|_| "RSA signing failed".to_string())?;
             Ok(sig)
         })
     }
 
-    fn verify_sha1<'a>(&'a self, spki_der: &'a [u8], msg: &'a [u8], sig: &'a [u8]) -> BoxFut<'a, Result<bool, String>> {
+    fn verify_sha1<'a>(
+        &'a self,
+        spki_der: &'a [u8],
+        msg: &'a [u8],
+        sig: &'a [u8],
+    ) -> BoxFut<'a, Result<bool, String>> {
         Box::pin(async move {
-            let key = aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY, spki_der);
+            let key = aws_lc_rs::signature::UnparsedPublicKey::new(
+                &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA1_FOR_LEGACY_USE_ONLY,
+                spki_der,
+            );
             Ok(key.verify(msg, sig).is_ok())
         })
     }
@@ -474,20 +492,55 @@ mod tests {
     #[tokio::test]
     async fn the_native_rsa_gives_the_vectors_openssl_made() {
         use azlin_token::providers::Rsa;
-        let fixture = |name: &str| std::fs::read(format!("{}/../../fixtures/rsa/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let fixture = |name: &str| {
+            std::fs::read(format!(
+                "{}/../../fixtures/rsa/{name}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap()
+        };
         let text = |name: &str| String::from_utf8(fixture(name)).unwrap().trim().to_string();
-        let sig = NativeRsa.sign_sha256(&fixture("jws-test-key.der"), text("jws-signing-input.txt").as_bytes()).await.unwrap();
-        assert_eq!(azlin_proto::b64(&sig), text("jws-signature-sha256.b64"), "PKCS#1 v1.5 is deterministic");
+        let sig = NativeRsa
+            .sign_sha256(
+                &fixture("jws-test-key.der"),
+                text("jws-signing-input.txt").as_bytes(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            azlin_proto::b64(&sig),
+            text("jws-signature-sha256.b64"),
+            "PKCS#1 v1.5 is deterministic"
+        );
         let given = azlin_proto::b64_decode(&text("notify-signature-sha1.b64")).unwrap();
         let msg = fixture("notify-message.txt");
-        assert_eq!(NativeRsa.verify_sha1(&fixture("notify-test-pub.der"), &msg, &given).await, Ok(true));
-        assert_eq!(NativeRsa.verify_sha1(&fixture("notify-test-pub.der"), b"another body", &given).await, Ok(false));
-        assert_eq!(NativeRsa.verify_sha1(&fixture("jws-test-pub.der"), &msg, &given).await, Ok(false), "another key");
+        assert_eq!(
+            NativeRsa
+                .verify_sha1(&fixture("notify-test-pub.der"), &msg, &given)
+                .await,
+            Ok(true)
+        );
+        assert_eq!(
+            NativeRsa
+                .verify_sha1(&fixture("notify-test-pub.der"), b"another body", &given)
+                .await,
+            Ok(false)
+        );
+        assert_eq!(
+            NativeRsa
+                .verify_sha1(&fixture("jws-test-pub.der"), &msg, &given)
+                .await,
+            Ok(false),
+            "another key"
+        );
     }
 
     #[tokio::test]
     async fn a_payment_provider_that_never_answers_is_given_up_after_its_own_timeout() {
-        use azlin_token::providers::{stripe::Stripe, AdapterError, Mode, ProviderAdapter, Secrets, SessionRequest, SurfaceKind};
+        use azlin_token::providers::{
+            stripe::Stripe, AdapterError, Mode, ProviderAdapter, Secrets, SessionRequest,
+            SurfaceKind,
+        };
         // a provider that takes the connection and never says a word
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let api = format!("http://{}", listener.local_addr().unwrap());
@@ -538,11 +591,19 @@ mod tests {
         };
         let http = LiveHttp(crate::ctl::testing::http_client());
         let started = std::time::Instant::now();
-        let r = Stripe::new("stripe", &api, None).create_session(&http, &keys, &req).await;
+        let r = Stripe::new("stripe", &api, None)
+            .create_session(&http, &keys, &req)
+            .await;
         let took = started.elapsed();
         assert!(matches!(r, Err(AdapterError::Transport(_))), "{r:?}");
-        assert!(took < std::time::Duration::from_secs(5), "given up after {took:?}, not its 1 s");
-        assert!(took >= std::time::Duration::from_millis(900), "not before its 1 s: {took:?}");
+        assert!(
+            took < std::time::Duration::from_secs(5),
+            "given up after {took:?}, not its 1 s"
+        );
+        assert!(
+            took >= std::time::Duration::from_millis(900),
+            "not before its 1 s: {took:?}"
+        );
     }
 
     #[tokio::test]

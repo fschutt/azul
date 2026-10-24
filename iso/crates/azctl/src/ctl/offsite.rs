@@ -1,6 +1,7 @@
 //! `azctl offsite`: the one-server stage's off-site copy, through the leader's admin endpoint
 //! (`status`, `repair` of an object's lost chunks from the copy, `restore` of a new server from
-//! the copy), and the operator's own way to the copy for `backup export --offsite`.
+//! the copy), and the operator's own way to the copy for `backup export --offsite`. The copy is
+//! any WebDAV server; the client probes it before it writes.
 
 use std::time::Duration;
 
@@ -12,7 +13,8 @@ use super::ops::Ops;
 use super::secrets;
 
 /// The off-site target for the operator's uploads: `--to` (with `AZLIN_OFFSITE_USER` and
-/// `AZLIN_OFFSITE_PASSWORD`), else the secrets repo's `<env>/offsite.url`, `.user`, `.password`.
+/// `AZLIN_OFFSITE_PASSWORD`), else the secrets repo's `<env>/offsite.url`, `.user`, `.password`,
+/// and `.roots` when the target is not under DigiCert's roots.
 pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<OffsiteToml> {
     let from_repo = |k: &str| secrets::get(cfg, &format!("{env}/offsite.{k}")).ok();
     let url = to.or_else(|| from_repo("url")).ok_or_else(|| {
@@ -24,11 +26,97 @@ pub fn target(cfg: &CtlConfig, env: &str, to: Option<String>) -> anyhow::Result<
     let password = std::env::var("AZLIN_OFFSITE_PASSWORD")
         .ok()
         .or_else(|| from_repo("password"));
+    // a target under another CA than the Storage Box's DigiCert names its roots here (PEM)
+    let roots = from_repo("roots").map(|pem| vec![pem]).unwrap_or_default();
     Ok(OffsiteToml {
         url: Some(url),
         user,
         password,
+        roots,
+        restore_from: None,
     })
+}
+
+/// The environment's off-site target as the secrets repo names it (`<env>/offsite.url`, `.user`,
+/// `.password`, `.roots`): what a new node's node.toml gets. None when the repo names no URL.
+/// Unlike [`target`] the operator's environment variables do not count: node.toml outlives the
+/// shell it was made in.
+pub fn repo_target(cfg: &CtlConfig, env: &str) -> Option<OffsiteToml> {
+    let from_repo = |k: &str| {
+        secrets::get(cfg, &format!("{env}/offsite.{k}"))
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+    };
+    Some(OffsiteToml {
+        url: Some(from_repo("url")?),
+        user: from_repo("user"),
+        password: from_repo("password"),
+        roots: from_repo("roots").map(|pem| vec![pem]).unwrap_or_default(),
+        restore_from: None,
+    })
+}
+
+/// The `[offsite]` a new node gets (`node provision`, `server add`): `found` (the repo's target),
+/// or none when the operator passed `--no-offsite`. Without either the command refuses: at the
+/// one-server stage the copy is the only backup, so a node must not start without it by
+/// accident. A target without its WebDAV login is refused too, since its copier would fail every
+/// round.
+pub fn for_new_node(found: Option<OffsiteToml>, no_offsite: bool) -> Result<OffsiteToml, String> {
+    if no_offsite {
+        return Ok(OffsiteToml::default());
+    }
+    let t = found.ok_or(
+        "no off-site target for the new node: set <env>/offsite.url, offsite.user and offsite.password in the secrets repo (`azctl secrets set`), or pass --no-offsite for a node that keeps no off-site copy",
+    )?;
+    for (k, v) in [("user", &t.user), ("password", &t.password)] {
+        if v.as_deref().map_or(true, |s| s.trim().is_empty()) {
+            return Err(format!(
+                "the off-site target {} has no offsite.{k} in the secrets repo",
+                t.url.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    Ok(t)
+}
+
+/// Where the Turso exports go in the copy.
+const BACKUPS: &str = "backups/";
+
+/// `backup export --offsite`: the export into the copy's `backups/` (after the probe: the target
+/// is a WebDAV server, its base made), then the environment's exports older than its days out of
+/// it, the newest always kept. The export's URL and the names deleted.
+pub async fn upload_export(
+    cfg: &CtlConfig,
+    env: &str,
+    to: Option<String>,
+    name: &str,
+    export: Vec<u8>,
+    now: i64,
+) -> anyhow::Result<(String, Vec<String>)> {
+    use azinit::s3d::offsite::{shown_url, DavClient};
+    let target = target(cfg, env, to)?;
+    // the copy's password travels on it: only the target's pinned roots are trusted
+    let http = azinit::s3d::offsite::http_client(&target, None).map_err(|e| anyhow::anyhow!(e))?;
+    let dav = DavClient::new(&target, http).map_err(|e| anyhow::anyhow!(e))?;
+    let shown = shown_url(dav.target());
+    dav.ready()
+        .await
+        .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let at = format!("{BACKUPS}{name}");
+    dav.put_bytes(&at, bytes::Bytes::from(export))
+        .await
+        .map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
+    let names = dav
+        .list(BACKUPS)
+        .await
+        .map_err(|e| anyhow::anyhow!("{BACKUPS}: {e}"))?;
+    let gone = super::backup::expired(env, &names, now, cfg.backup_keep_days(env));
+    for n in &gone {
+        dav.delete(&format!("{BACKUPS}{n}"))
+            .await
+            .map_err(|e| anyhow::anyhow!("{BACKUPS}{n}: {e}"))?;
+    }
+    Ok((format!("{shown}{at}"), gone))
 }
 
 /// `offsite status --node N`: the copier's state on that node.
@@ -124,5 +212,61 @@ mod tests {
         );
         let two = vec![json!({ "lag_secs": 30 }), json!({ "lag_secs": 7200 })];
         assert_eq!(lag_of(&two), Some(7200), "the worst lag counts");
+    }
+
+    fn storage_box() -> OffsiteToml {
+        OffsiteToml {
+            url: Some("https://u123.your-storagebox.de/azlin/".into()),
+            user: Some("u123".into()),
+            password: Some("pw".into()),
+            roots: Vec::new(),
+            restore_from: None,
+        }
+    }
+
+    /// `node provision` and `server add` write the environment's target into the new node's
+    /// node.toml, exactly as the secrets repo names it.
+    #[test]
+    fn a_new_node_gets_the_environment_s_off_site_target() {
+        assert_eq!(for_new_node(Some(storage_box()), false), Ok(storage_box()));
+    }
+
+    /// With no target in the secrets repo the command refuses, naming the secrets to set and the
+    /// flag that opts out; `--no-offsite` writes no section on purpose (the node then pages
+    /// offsite-missing while it leads its metadata group).
+    #[test]
+    fn a_new_node_without_a_target_is_refused_unless_the_operator_opts_out() {
+        let e = for_new_node(None, false).unwrap_err();
+        assert!(
+            e.contains("offsite.url") && e.contains("--no-offsite"),
+            "{e}"
+        );
+        assert_eq!(for_new_node(None, true), Ok(OffsiteToml::default()));
+        assert_eq!(
+            for_new_node(Some(storage_box()), true),
+            Ok(OffsiteToml::default())
+        );
+    }
+
+    /// A target without its WebDAV login would boot a node whose copier fails on every round:
+    /// refused before anything is registered.
+    #[test]
+    fn a_target_without_its_login_is_refused() {
+        for t in [
+            OffsiteToml {
+                user: None,
+                ..storage_box()
+            },
+            OffsiteToml {
+                password: None,
+                ..storage_box()
+            },
+        ] {
+            let e = for_new_node(Some(t), false).unwrap_err();
+            assert!(
+                e.contains("offsite.user") || e.contains("offsite.password"),
+                "{e}"
+            );
+        }
     }
 }

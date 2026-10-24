@@ -266,7 +266,10 @@ mod tests {
         );
         drop(a1);
         assert_eq!(l.open(), 2);
-        assert!(l.try_open_peer(a).is_some(), "a closed connection frees its slot");
+        assert!(
+            l.try_open_peer(a).is_some(),
+            "a closed connection frees its slot"
+        );
     }
 
     /// The warning goes to `node_events` in Turso, which keeps no client address: a count of

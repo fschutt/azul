@@ -229,6 +229,80 @@ pub fn placed_gate(h: &azlin_proto::pghealth::PgHealth, map_epoch: u64) -> Resul
     Ok(())
 }
 
+/// How long the maintenance flag the upgrade gate sets holds: a reboot takes minutes. It ends on
+/// its own, so a server that never comes back from its upgrade is rebuilt after all.
+pub const MAINTENANCE_SECS: i64 = 30 * 60;
+
+/// Whether the upgrade of a server of `map` goes down behind a maintenance flag: from two servers
+/// on, where the others would otherwise count it down (at one server nothing else could count it
+/// or rebuild for it).
+pub fn needs_maintenance(map: &azlin_proto::placement::ClusterMap) -> bool {
+    map.servers.len() > 1
+}
+
+/// Sets this server's maintenance flag before it goes down for its upgrade, where the map needs
+/// one ([`needs_maintenance`]), and waits until the metadata group committed it: its own report
+/// (its disks and its flag) goes out now instead of at the liveness loop's next beat. The other
+/// servers then count it in maintenance (writes use substitutes, nothing is rebuilt) until it is
+/// back, whose first report clears the flag, or the flag ends. True when a flag was set.
+async fn enter_maintenance(node: &Node) -> Result<bool, String> {
+    use azlin_proto::placement::liveness::{Liveness, Subject};
+    use azlin_proto::raft::{LiveFact, RaftRequest};
+    let (Some(svc), Some(cur)) = (
+        node.shards.get(),
+        node.control.map().and_then(|m| m.current()),
+    ) else {
+        return Ok(false);
+    };
+    if !needs_maintenance(&cur.map) {
+        return Ok(false);
+    }
+    let me = u32::try_from(node.node_id).map_err(|_| "a node id above u32".to_string())?;
+    let t = now();
+    let until = t + MAINTENANCE_SECS;
+    node.maintenance_until
+        .store(until, std::sync::atomic::Ordering::Relaxed);
+    let mut entries = node.pg.overlay.entries(&cur.map, me, &svc.store, t);
+    entries.push((Subject::Server(me), Liveness::Maintenance { until }));
+    let req = RaftRequest::Liveness {
+        reporter: me,
+        at: 0,
+        entries: entries.into_iter().map(LiveFact::from).collect(),
+    };
+    match node.propose(req).await {
+        Ok(_) => Ok(true),
+        Err(e) => {
+            node.maintenance_until
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+            Err(format!("its maintenance flag was not committed: {e}"))
+        }
+    }
+}
+
+/// Clears the flag of an upgrade that failed before its reboot: the report without it goes out
+/// now, and the group's table drops the flag with it.
+async fn leave_maintenance(node: &Node) {
+    use azlin_proto::raft::{LiveFact, RaftRequest};
+    node.maintenance_until
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    let (Some(svc), Some(cur), Ok(me)) = (
+        node.shards.get(),
+        node.control.map().and_then(|m| m.current()),
+        u32::try_from(node.node_id),
+    ) else {
+        return;
+    };
+    let entries = node.pg.overlay.entries(&cur.map, me, &svc.store, now());
+    let req = RaftRequest::Liveness {
+        reporter: me,
+        at: 0,
+        entries: entries.into_iter().map(LiveFact::from).collect(),
+    };
+    if let Err(e) = node.propose(req).await {
+        log::warn!(target: "azlin::upgrade", "the maintenance flag stays until its end or the next report: {e}");
+    }
+}
+
 /// `SHA256SUMS` and the kernel are read up to these sizes, because their URLs come from Turso.
 pub const SUMS_MAX: usize = 1024 * 1024;
 /// The largest kernel a node downloads and init stages: one limit for both halves. The download
@@ -320,7 +394,10 @@ pub fn release_origins(
 }
 
 /// The bytes of the first of `origins` that `get` serves, or every error in order.
-pub async fn first_that_serves<F, Fut>(origins: Vec<Origin>, mut get: F) -> Result<(Vec<u8>, Origin), String>
+pub async fn first_that_serves<F, Fut>(
+    origins: Vec<Origin>,
+    mut get: F,
+) -> Result<(Vec<u8>, Origin), String>
 where
     F: FnMut(Origin) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
@@ -489,8 +566,9 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
         .map(String::from);
     let downgrade = PathBuf::from(NEXT_DIR).join(DOWNGRADE_FILE);
     match permission {
-        Some(p) => std::fs::write(&downgrade, p)
-            .map_err(|e| format!("{}: {e}", downgrade.display()))?,
+        Some(p) => {
+            std::fs::write(&downgrade, p).map_err(|e| format!("{}: {e}", downgrade.display()))?
+        }
         None => match std::fs::remove_file(&downgrade) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -641,14 +719,36 @@ pub async fn run(node: Arc<Node>) {
                 azlin_proto::random_bytes(&mut r);
                 tokio::time::sleep(jitter(r)).await;
                 match gate(&node).await {
-                    Ok(()) => {
-                        super::status::status_event(
-                            "upgrade",
-                            format!("upgrade to {want}: verified, draining and handing over"),
-                        );
-                        drain(&node).await;
-                        apply(&node, plan).await
-                    }
+                    Ok(()) => match enter_maintenance(&node).await {
+                        Ok(flagged) => {
+                            super::status::status_event(
+                                "upgrade",
+                                format!(
+                                    "upgrade to {want}: verified, {}draining and handing over",
+                                    if flagged {
+                                        "in maintenance for the reboot, "
+                                    } else {
+                                        ""
+                                    }
+                                ),
+                            );
+                            drain(&node).await;
+                            let applied = apply(&node, plan).await;
+                            if applied.is_err() && flagged {
+                                leave_maintenance(&node).await;
+                            }
+                            applied
+                        }
+                        Err(why) => {
+                            super::status::status_event(
+                                "upgrade",
+                                format!("upgrade to {want}: {why}; later"),
+                            );
+                            node.preparing
+                                .store(false, std::sync::atomic::Ordering::Relaxed);
+                            continue;
+                        }
+                    },
                     Err(why) => {
                         super::status::status_event(
                             "upgrade",
@@ -709,6 +809,27 @@ mod tests {
         let mut none = h.clone();
         none.epoch = None;
         assert!(placed_gate(&none, 2).is_err(), "no report yet");
+    }
+
+    /// From two servers on the gate puts a server into maintenance for its reboot; a single
+    /// server is the whole cluster, with nobody to count it down or rebuild for it.
+    #[test]
+    fn the_gate_puts_a_server_into_maintenance_from_two_servers_on() {
+        use azlin_proto::placement::map::{ClusterMap, Rule, Server};
+        let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 0);
+        let server = |id: u32| Server {
+            id,
+            dc: 1,
+            name: format!("s{id}"),
+            sign_pubkey: String::new(),
+            cluster_addr: String::new(),
+            public_url: String::new(),
+        };
+        m.servers.push(server(1));
+        assert!(!needs_maintenance(&m));
+        m.servers.push(server(2));
+        assert!(needs_maintenance(&m));
+        const { assert!(MAINTENANCE_SECS >= 600, "longer than a reboot") };
     }
 
     #[test]
@@ -772,17 +893,17 @@ mod tests {
         assert_eq!(KERNEL_MAX, 64 * 1024 * 1024, "one cap, init's");
         let http = crate::util::http::build_client(Duration::from_secs(30));
         let url = serve_once(64 * 1024 * 1024 + 1, 0).await;
-        let refused = tokio::time::timeout(
-            Duration::from_secs(10),
-            get_capped(&http, &url, KERNEL_MAX),
-        )
-        .await
-        .expect("refused on the announced length, not after waiting for the body");
+        let refused =
+            tokio::time::timeout(Duration::from_secs(10), get_capped(&http, &url, KERNEL_MAX))
+                .await
+                .expect("refused on the announced length, not after waiting for the body");
         let why = refused.expect_err("over the cap");
         assert!(why.contains("over"), "{why}");
 
         let url = serve_once(64 * 1024 * 1024, 64 * 1024 * 1024).await;
-        let bytes = get_capped(&http, &url, KERNEL_MAX).await.expect("at the cap");
+        let bytes = get_capped(&http, &url, KERNEL_MAX)
+            .await
+            .expect("at the cap");
         assert_eq!(bytes.len(), 64 * 1024 * 1024);
     }
 
@@ -813,7 +934,10 @@ mod tests {
             lengths.windows(2).all(|w| w[0] == w[1]),
             "the handed line does not grow: {lengths:?}"
         );
-        assert_eq!(cmdline_value_in(&handed, "azlin.slot").as_deref(), Some("a"));
+        assert_eq!(
+            cmdline_value_in(&handed, "azlin.slot").as_deref(),
+            Some("a")
+        );
     }
 
     fn cmdline_value_in(line: &str, key: &str) -> Option<String> {
@@ -863,14 +987,13 @@ mod tests {
     /// is not also an outage of fixes.
     #[tokio::test]
     async fn a_release_file_comes_from_the_control_database_first_and_falls_back_to_the_peers() {
-        let origins = release_origins(
-            URL,
-            Some("b1.s3.example"),
-            &[ip("203.0.113.10")],
-            None,
-        );
+        let origins = release_origins(URL, Some("b1.s3.example"), &[ip("203.0.113.10")], None);
         assert_eq!(origins.first(), Some(&Origin::Control), "{origins:?}");
-        assert_eq!(origins.len(), 3, "the control database, the URL, one node: {origins:?}");
+        assert_eq!(
+            origins.len(),
+            3,
+            "the control database, the URL, one node: {origins:?}"
+        );
         // the control plane serves
         let (bytes, from) = first_that_serves(origins.clone(), |o| async move {
             match o {
@@ -880,7 +1003,10 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!((bytes.as_slice(), from), (&b"from turso"[..], Origin::Control));
+        assert_eq!(
+            (bytes.as_slice(), from),
+            (&b"from turso"[..], Origin::Control)
+        );
         // it does not: the URL is down too, the block's node serves
         let (bytes, from) = first_that_serves(origins, |o| async move {
             match o {

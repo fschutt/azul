@@ -31,7 +31,8 @@ extract() { # archive dir
 }
 
 # the inputs it was built from, beside it: a build with the same pins keeps it
-pins="xfsprogs $XFSPROGS_SHA256 urcu $URCU_SHA256 inih $INIH_SHA256 util-linux $UTIL_LINUX_SHA256"
+# (and the compiler flags' revision, so a change of flags rebuilds it)
+pins="xfsprogs $XFSPROGS_SHA256 urcu $URCU_SHA256 inih $INIH_SHA256 util-linux $UTIL_LINUX_SHA256 flags size-gc"
 if [ -x "$OUT/mkfs.xfs-$ARCH" ] && [ "$(cat "$OUT/mkfs.xfs-$ARCH.pins" 2>/dev/null)" = "$pins" ]; then
   log "mkfs.xfs-$ARCH is built from the pinned inputs already"
   exit 0
@@ -65,8 +66,10 @@ for tool in "cc:cc -target $TARGET" "c++:c++ -target $TARGET" "ar:ar" "ranlib:ra
 done
 export PATH="$WORK/bin:$PATH"
 export CC="$TARGET-cc" CXX="$TARGET-c++" AR="$TARGET-ar" RANLIB="$TARGET-ranlib"
-# no build path in the binary (D59): source paths as seen from the work tree
-export CFLAGS="-O2 -I$PREFIX/include -ffile-prefix-map=$WORK=/build" LDFLAGS="-static -L$PREFIX/lib"
+# no build path in the binary (D59): source paths as seen from the work tree. Built for size: mkfs
+# runs once per disk, and it links all of libxfs while using a part of it, so every function and
+# datum gets its own section and the linker drops the ones nothing reaches.
+export CFLAGS="-Os -ffunction-sections -fdata-sections -I$PREFIX/include -ffile-prefix-map=$WORK=/build" LDFLAGS="-static -L$PREFIX/lib -Wl,--gc-sections"
 export CXXFLAGS="$CFLAGS"
 export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig" PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
 host="--host=$ARCH-linux-musl"

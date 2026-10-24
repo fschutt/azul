@@ -92,7 +92,10 @@ impl Shape {
         let phone = format!("{base}{}/phone/{}", self.prefix, p.id);
         let status = format!("{base}{}/status/{}", self.prefix, p.id);
         let right = l.form(&format!("Pay {amount}"), &phone, &status, &p.back, "");
-        Response::html(200, kit::split("Checkout", self.name, &left, &right, local::POLL_SCRIPT))
+        Response::html(
+            200,
+            kit::split("Checkout", self.name, &left, &right, local::POLL_SCRIPT),
+        )
     }
 
     /// The fake phone of `p`: the method's app, standing in for the payer paying it.
@@ -110,11 +113,24 @@ impl Shape {
         } else {
             "Only this sandbox listens to these buttons."
         };
-        Response::html(200, l.phone(self.name, &local::money(p.amount, &p.currency), &actions, note))
+        Response::html(
+            200,
+            l.phone(
+                self.name,
+                &local::money(p.amount, &p.currency),
+                &actions,
+                note,
+            ),
+        )
     }
 
     /// The documented test input an answer on the phone names; none for anything else.
-    pub fn decide(&self, registry: &Registry, p: &Pay, form: &BTreeMap<String, String>) -> Option<TestInput> {
+    pub fn decide(
+        &self,
+        registry: &Registry,
+        p: &Pay,
+        form: &BTreeMap<String, String>,
+    ) -> Option<TestInput> {
         match self.local(registry, &p.provider_type)?.answer(form) {
             Answer::Matched(t) => Some(t),
             Answer::Refused(_) => None,
@@ -124,7 +140,11 @@ impl Shape {
 
 /// What the page polls: complete once the payment is decided.
 pub(crate) fn status(p: &Pay) -> Response {
-    let s = if p.state == State::Open { "open" } else { "complete" };
+    let s = if p.state == State::Open {
+        "open"
+    } else {
+        "complete"
+    };
     Response::json(200, json!({ "status": s }))
 }
 

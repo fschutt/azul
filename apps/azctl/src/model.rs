@@ -117,6 +117,14 @@ pub enum Body {
     DnsCheck(crate::netops::DnsCheckDoc),
     /// `firewall status`: what stands in front of every node.
     Firewall(crate::netops::FirewallDoc),
+    /// `image list`.
+    Images(ImagesDoc),
+    /// `profile list`.
+    Profiles(ProfilesDoc),
+    /// `release key status`.
+    ReleaseKey(ReleaseKeyDoc),
+    /// `approvers list`.
+    Approvers(ApproversDoc),
     /// `locate object` and `locate chunk`.
     Locate(LocateDoc),
     /// `locate disk`.
@@ -1914,6 +1922,10 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "authority list" => Body::Authority(read(v)?),
         "authority show" => Body::AuthorityShow(read(v)?),
         "rollout status" => Body::RolloutStatus(read(v)?),
+        "image list" => Body::Images(read(v)?),
+        "profile list" => Body::Profiles(read(v)?),
+        "release key status" => Body::ReleaseKey(read(v)?),
+        "approvers list" => Body::Approvers(read(v)?),
         "locate object" | "locate chunk" => Body::Locate(read(v)?),
         "locate disk" => Body::LocateDisk(read(v)?),
         "secrets status" => Body::SecretsStatus(read(v)?),
@@ -2047,6 +2059,137 @@ pub fn hint(kind: &str) -> &'static str {
         "denied" => "azctl-hint-denied",
         _ => "azctl-hint-failed",
     }
+}
+
+// ==== images (release images in Turso, signed in AzCtl) ====
+
+/// One image: a line and version, its state on the way to active.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ImageRow {
+    pub slug: String,
+    pub version: String,
+    pub arch: String,
+    pub line: String,
+    pub cpu_level: String,
+    /// `uploaded`, `verified`, `active`, `retired`.
+    pub state: String,
+    pub size_bytes: i64,
+    pub kernel_size: i64,
+    pub key_id: String,
+    /// The hardware profiles it covers.
+    pub profiles: Vec<String>,
+    /// The servers whose profile it covers.
+    pub servers: Vec<String>,
+    pub uploaded_at: Option<i64>,
+    pub verified_at: Option<i64>,
+    pub activated_at: Option<i64>,
+    pub retired_at: Option<i64>,
+}
+
+/// The image being prepared on this computer: imported, reproduced, signed; what it changes.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct PreparedImage {
+    pub slug: String,
+    pub version: String,
+    pub imported_from: String,
+    pub imported_at: Option<i64>,
+    pub reproduced: bool,
+    pub signed: bool,
+    pub uploaded: bool,
+    /// The manifest's differences from the active image.
+    pub differences: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// An activation waiting for the paired phone.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ActivationWait {
+    pub slug: String,
+    pub version: String,
+    /// `waiting`, `connected`, `approved`, `refused`, `timed_out`.
+    pub status: String,
+    pub since: Option<i64>,
+}
+
+/// `image list`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ImagesDoc {
+    pub images: Vec<ImageRow>,
+    pub prepared: Option<PreparedImage>,
+    pub activation: Option<ActivationWait>,
+}
+
+/// A hardware profile: the slug, what it is built for, which servers run it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ProfileRow {
+    pub slug: String,
+    pub arch: String,
+    pub cpu_level: String,
+    pub drivers: Vec<String>,
+    pub servers: Vec<String>,
+    /// Drafted from a specification, not captured on the machine yet.
+    pub draft: bool,
+    pub confirmed_at: Option<i64>,
+    pub retired_at: Option<i64>,
+}
+
+/// `profile list`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ProfilesDoc {
+    pub profiles: Vec<ProfileRow>,
+}
+
+/// A release key as the status names it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct KeyRow {
+    pub id: String,
+    pub in_keychain: bool,
+    pub made_at: Option<i64>,
+}
+
+/// Which of the current key's shares exist (A on the phone, B a sealed file, C on paper).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct KeyShares {
+    pub a: bool,
+    pub b: bool,
+    pub c: bool,
+}
+
+/// `release key status`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ReleaseKeyDoc {
+    pub current: Option<KeyRow>,
+    pub next: Option<KeyRow>,
+    pub shares: KeyShares,
+    /// `dev-passphrase` until the Developer ID, `touch-id` after.
+    pub phase: String,
+}
+
+/// One approver (a paired phone, a key).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ApproverRow {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+/// `approvers list`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct ApproversDoc {
+    pub seq: i64,
+    pub min: i64,
+    pub members: Vec<ApproverRow>,
 }
 
 /// The map's rule, as `locate` states it.

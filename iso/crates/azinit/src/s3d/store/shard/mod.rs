@@ -22,7 +22,7 @@ mod writer;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::thread::JoinHandle;
@@ -205,6 +205,11 @@ pub struct DiskStats {
     pub read: ReadStats,
     /// Why the disk takes no shards (no valid burn-in marker of this node); None when it may.
     pub burnin: Option<String>,
+    /// Live shards on the disk as last counted ([`ShardStore::count_shards`]: each status
+    /// request, each look of the disk monitor); left out before the first count. A failed disk
+    /// keeps its last count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shards: Option<u64>,
 }
 
 /// One open shard disk.
@@ -248,6 +253,9 @@ pub struct ShardDisk {
     /// A liveness probe's read is still running on the blocking pool. A read that hangs on a
     /// dead disk outlives its probe; this keeps the next probes from piling more threads on it.
     probing: Arc<AtomicBool>,
+    /// The live shards at the last count, plus one; 0 before the first count. Read by the
+    /// status without touching the index.
+    shards: AtomicU64,
 }
 
 impl ShardDisk {
@@ -344,6 +352,7 @@ impl ShardDisk {
             burnin: RwLock::new(Some("the burn-in marker was not checked yet".into())),
             spec: spec.clone(),
             probing: Arc::new(AtomicBool::new(false)),
+            shards: AtomicU64::new(0),
         })
     }
 
@@ -442,10 +451,19 @@ impl ShardDisk {
             .map_err(io::Error::other)?
     }
 
+    /// Runs `f` on the disk's index, off the async runtime. A failed disk's index is not read:
+    /// on a pulled disk its file system is gone and every read of it fails, and what a failed
+    /// disk holds is rebuilt from the others anyway.
     async fn on_index<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Index) -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
+        if self.status.failed.load(Ordering::Relaxed) {
+            return Err(io::Error::other(format!(
+                "{} (map disk {}) failed: its index is not read",
+                self.label, self.id
+            )));
+        }
         let ix = self.lookup.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || f(&ix))
             .await
@@ -469,6 +487,7 @@ impl ShardDisk {
             opened: self.opened,
             read: self.reader.stats(),
             burnin: self.burnin_refusal(),
+            shards: self.shards.load(Ordering::Relaxed).checked_sub(1),
         }
     }
 }
@@ -598,6 +617,9 @@ pub struct ShardStore {
     detached: Mutex<BTreeMap<u32, Weak<ShardDisk>>>,
     /// One [`ShardStore::attach`] at a time, so two never open the same disk at once.
     attaching: Mutex<()>,
+    /// Failed disks a rejoin took out of service and could not open again, with their spec, so
+    /// the next rejoin can try; the overlay counts them failed.
+    lost: Mutex<BTreeMap<u32, DiskSpec>>,
     /// Notified when a read took out a shard it found bad: the PG engine's run waits on it, so
     /// the group is rebuilt (or its chunk fetched from the off-site copy) at once instead of at
     /// the next pass.
@@ -650,6 +672,7 @@ impl ShardStore {
             cfg,
             detached: Mutex::new(BTreeMap::new()),
             attaching: Mutex::new(()),
+            lost: Mutex::new(BTreeMap::new()),
             damaged: tokio::sync::Notify::new(),
         })
     }
@@ -666,6 +689,41 @@ impl ShardStore {
             .keys()
             .copied()
             .collect()
+    }
+
+    /// The map ids of the open disks that have not failed: the ones the repair, the scrub and
+    /// the index copies work on.
+    pub fn serving_ids(&self) -> Vec<u32> {
+        self.disks
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .filter(|d| !d.status.failed.load(Ordering::Relaxed))
+            .map(|d| d.id)
+            .collect()
+    }
+
+    /// Whether map disk `id` is open and failed.
+    pub fn is_failed(&self, id: u32) -> bool {
+        self.disk(id)
+            .is_some_and(|d| d.status.failed.load(Ordering::Relaxed))
+    }
+
+    /// Whether the store has map disk `id`: open, or taken out of service on purpose until it
+    /// is opened again (a compaction's disk, a returning disk being opened, one whose rejoin
+    /// failed). A disk closed for good (out of the map, wiped for a burn-in) is not.
+    pub fn known(&self, id: u32) -> bool {
+        self.has_disk(id)
+            || self
+                .detached
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(&id)
+            || self
+                .lost
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(&id)
     }
 
     /// Whether map disk `id` is one of the open disks.
@@ -999,7 +1057,7 @@ impl ShardStore {
     /// [`ShardStore::copy_index`] for every disk, one after the other; a failure is an event and
     /// the next disk goes on.
     pub async fn copy_indexes(&self) {
-        for id in self.disk_ids() {
+        for id in self.serving_ids() {
             if let Err(e) = self.copy_index(id).await {
                 crate::event!(
                     log::Level::Error,
@@ -1079,6 +1137,27 @@ impl ShardStore {
         d.check_burnin(self.cfg.burnin, &sign_pubkey)
     }
 
+    /// Counts the live shards of every disk that serves, for the status (`disks[].shards`). A
+    /// disk whose index cannot be read keeps its last count.
+    pub async fn count_shards(&self) {
+        for d in self.disks_for(None) {
+            match d.on_index(|ix| ix.live_shards()).await {
+                Ok(n) => d.shards.store(n.saturating_add(1), Ordering::Relaxed),
+                Err(e) => log::debug!(target: "azlin::shard_disk", "{}: not counted: {e}", d.label),
+            }
+        }
+    }
+
+    /// Disk `id`'s live shards, counted now (and kept for the status).
+    pub async fn live_shards(&self, id: u32) -> io::Result<u64> {
+        let d = self
+            .disk(id)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+        let n = d.on_index(|ix| ix.live_shards()).await?;
+        d.shards.store(n.saturating_add(1), Ordering::Relaxed);
+        Ok(n)
+    }
+
     /// Bytes of live shards on disk `id`: what a drain must still move before the disk is empty.
     pub async fn live_bytes(&self, id: u32) -> io::Result<u64> {
         let d = self
@@ -1119,6 +1198,21 @@ impl ShardStore {
             .disk(disk)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
         d.on_index(|ix| ix.dump()).await
+    }
+
+    /// Disk `disk`'s index in short: the rows of its dump ([`Index::dump`]) and the BLAKE3
+    /// (hex) of it. An index rebuilt from the needles has the same; it reads the whole index,
+    /// so it is asked for on demand (`POST /admin/pg/index`), never by the status.
+    pub async fn index_digest(&self, disk: u32) -> io::Result<(u64, String)> {
+        let dump = self.index_dump(disk).await?;
+        let rows = dump
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .count();
+        Ok((
+            u64::try_from(rows).unwrap_or(u64::MAX),
+            azlin_proto::hex(blake3::hash(&dump).as_bytes()),
+        ))
     }
 
     /// The digests of many placement groups on disk `disk`, in the order asked (at most
@@ -1256,6 +1350,141 @@ impl ShardStore {
         Ok(())
     }
 
+    /// Takes back failed disk `id` once it answers again: the same disk, re-seated or its cable
+    /// fixed. Its id file must read (through the fault layer, as the probe's read) and name this
+    /// map disk, so a mount point left empty is never adopted and no id is written into it.
+    /// Then the failed instance is taken out of service and the disk opened again from the same
+    /// spec, as at start: its burn-in marker judged, its index kept, taken from its copy or
+    /// rebuilt from the needles, a torn tail cut. `wait` bounds the check and the wait for the
+    /// failed instance's last request; the open itself runs to its end on the blocking pool (a
+    /// rebuilt index takes a while on a full disk). A disk whose open failed is not open and is
+    /// tried again by the next call.
+    pub async fn rejoin(self: &Arc<Self>, id: u32, wait: Duration) -> Result<(), String> {
+        let spec = match self.disk(id) {
+            Some(d) if d.status.failed.load(Ordering::Relaxed) => d.spec.clone(),
+            Some(_) => return Err(format!("map disk {id} has not failed")),
+            None => self
+                .lost
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| format!("map disk {id} is not a disk of this store"))?,
+        };
+        let label = spec
+            .dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("disk{id}"));
+        let id_file = volume::shard_dir(&spec.dir).join(DISK_ID_FILE);
+        let faults = self.faults.clone();
+        let check = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let at = id_file.display().to_string();
+            probe_read(&faults, &label, &id_file).map_err(|e| format!("{at}: {e}"))?;
+            let text = crate::util::safe_fs::read_regular_string(&id_file, 64)
+                .map_err(|e| format!("{at}: {e}"))?;
+            match text.trim().parse::<u32>() {
+                Ok(held) if held == id => Ok(()),
+                Ok(held) => Err(format!(
+                    "{at} names map disk {held}: this is another disk, not disk {id}"
+                )),
+                Err(_) => Err(format!("{at}: {text:?} is not a disk id")),
+            }
+        });
+        match tokio::time::timeout(wait, check).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(why))) => return Err(why),
+            Ok(Err(e)) => return Err(format!("map disk {id}: the check's thread: {e}")),
+            Err(_) => {
+                return Err(format!(
+                    "map disk {id} did not answer within {} ms",
+                    wait.as_millis()
+                ))
+            }
+        }
+        // dropping the disk joins its writer thread: off the async threads
+        let held = self.detach(id);
+        if let Err(e) = tokio::task::spawn_blocking(move || drop(held)).await {
+            log::warn!(target: "azlin::shard_disk", "map disk {id}: closing: {e}");
+        }
+        let until = tokio::time::Instant::now() + wait;
+        while self.closing(id) {
+            if tokio::time::Instant::now() >= until {
+                self.lost
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(id, spec);
+                return Err(format!(
+                    "map disk {id}: its failed instance is still in use after {} ms; the next \
+                     rescan opens it",
+                    wait.as_millis()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let store = self.clone();
+        let again = spec.clone();
+        let opened = tokio::task::spawn_blocking(move || store.attach(&again))
+            .await
+            .map_err(|e| format!("map disk {id}: the open's thread: {e}"))
+            .and_then(|r| r.map_err(|e| format!("map disk {id}: {e}")));
+        let mut lost = self.lost.lock().unwrap_or_else(|p| p.into_inner());
+        match opened {
+            Ok(()) => {
+                lost.remove(&id);
+                Ok(())
+            }
+            Err(why) => {
+                lost.insert(id, spec);
+                Err(why)
+            }
+        }
+    }
+
+    /// Lets go of failed disk `id`: takes it out of service and waits (at most `wait`) until its
+    /// last request and its writer have dropped every file they held on it, so the file system
+    /// under a pulled disk can go and the returning disk be mounted in its place. It stays as
+    /// good as failed for the overlay, and [`ShardStore::rejoin`] opens it again. A disk that has
+    /// not failed is refused.
+    pub async fn release(&self, id: u32, wait: Duration) -> Result<(), String> {
+        let spec = match self.disk(id) {
+            Some(d) if d.status.failed.load(Ordering::Relaxed) => d.spec.clone(),
+            Some(_) => return Err(format!("map disk {id} has not failed")),
+            None => return Ok(()),
+        };
+        self.lost
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id, spec);
+        // dropping the disk joins its writer thread: off the async threads
+        let held = self.detach(id);
+        if let Err(e) = tokio::task::spawn_blocking(move || drop(held)).await {
+            log::warn!(target: "azlin::shard_disk", "map disk {id}: closing: {e}");
+        }
+        let until = tokio::time::Instant::now() + wait;
+        while self.closing(id) {
+            if tokio::time::Instant::now() >= until {
+                return Err(format!(
+                    "map disk {id}: requests still hold it after {} ms",
+                    wait.as_millis()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    }
+
+    /// Failed disks out of service ([`ShardStore::release`], or a [`ShardStore::rejoin`] whose
+    /// open failed): as good as failed for the overlay until a rejoin opens them.
+    pub fn lost_ids(&self) -> Vec<u32> {
+        self.lost
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .keys()
+            .copied()
+            .collect()
+    }
+
     /// Where the shard under `key` is on disk `disk`: its volume file, offset and length.
     #[cfg(test)]
     pub async fn locate(&self, disk: u32, key: &ShardKey) -> io::Result<(PathBuf, u64, u32)> {
@@ -1284,6 +1513,7 @@ fn info(disk: u32, e: &Entry, header: Option<&ShardHeader>) -> ShardInfo {
         chunk_len: header.map(|h| h.chunk_len),
         chunk_blake3: header.map(|h| h.chunk_blake3),
         written_at: e.written_at,
+        header_epoch: header.map(|h| h.epoch),
     }
 }
 
@@ -1294,7 +1524,12 @@ mod pg_tests;
 /// index's end, torn ones marked void, volumes closed at a break; none after a clean stop or for
 /// a new, empty disk.
 fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
-    if found.needles == 0 && found.voided == 0 && found.dirty.is_empty() && !found.torn_tail {
+    if found.needles == 0
+        && found.voided == 0
+        && found.dirty.is_empty()
+        && !found.torn_tail
+        && found.forgotten == 0
+    {
         return None;
     }
     let what = if rebuild {
@@ -1303,7 +1538,7 @@ fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
         "the index caught up with the volumes after an unclean stop"
     };
     Some(format!(
-        "{what}: {} needles indexed, {} torn ones marked void, {} volumes closed at a break{}",
+        "{what}: {} needles indexed, {} torn ones marked void, {} volumes closed at a break{}{}",
         found.needles,
         found.voided,
         found.dirty.len(),
@@ -1311,6 +1546,15 @@ fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
             ", a torn tail cleared"
         } else {
             ""
+        },
+        if found.forgotten > 0 {
+            format!(
+                ", {} shards the index named were gone from their volumes (forgotten; the \
+                 placement groups rebuild them)",
+                found.forgotten
+            )
+        } else {
+            String::new()
         }
     ))
 }

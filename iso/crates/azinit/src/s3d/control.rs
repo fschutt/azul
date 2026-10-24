@@ -1313,6 +1313,50 @@ mod tests {
         );
     }
 
+    /// `server add --replace`: the replacement's row takes the lost node's block and slot, and the
+    /// node joins that block (and so serves its buckets) only when a trusted generation signed
+    /// the row. An unsigned or forged row never moves a fresh node into a block.
+    #[test]
+    fn a_replacement_takes_the_lost_node_s_block_only_when_the_operator_signed_its_row() {
+        let f = fx();
+        let (m0, evil) = (master(0, 1), master(0, 66));
+        let c = control(&f, vec![anchor(&m0)], None, master::DEFAULT_OVERLAP_SECS);
+        let gens = vec![GenerationRow::root(&m0, f.now - 7200)];
+        let (sign, boxk) = f.seed.public_keys();
+        let replacement = azlin_proto::control::Node {
+            id: 1,
+            block_id: 7,
+            slot: 0,
+            name: "s1".into(),
+            sign_pubkey: sign,
+            box_pubkey: boxk,
+            cluster_addr: "10.0.0.2:7000".into(),
+            public_url: "http://10.0.0.2:9000".into(),
+            desired_release: None,
+            created_at: f.now,
+            ipv4: None,
+            ipv6: None,
+            site: None,
+            target: None,
+            datacenter: None,
+        };
+        let signed = |by: &MasterKey| rowsig::RowSig {
+            sig: Some(by.sign_row(&rowsig::node_msg(&replacement, 1))),
+            version: 1,
+        };
+        assert_eq!(
+            c.own_block(&gens, replacement.clone(), signed(&m0)).ok(),
+            Some(7)
+        );
+        let unsigned = rowsig::RowSig {
+            sig: None,
+            version: 1,
+        };
+        assert!(c.own_block(&gens, replacement.clone(), unsigned).is_err());
+        let forged = signed(&evil);
+        assert!(c.own_block(&gens, replacement, forged).is_err(), "forged");
+    }
+
     #[test]
     fn a_node_whose_row_is_gone_says_it_left_the_block_and_serves_nothing() {
         let f = fx();

@@ -98,12 +98,13 @@ pub struct MemoryToml {
 }
 
 /// node.toml's `[offsite]`: where the one-server stage copies its committed objects and its
-/// metadata snapshots (a Hetzner Storage Box over WebDAV). node.toml is the node's private,
-/// provisioned file, so the target's password lives here and never in Turso.
+/// metadata snapshots, any WebDAV server (RFC 4918 class 1) at another provider. node.toml is the
+/// node's private, provisioned file, so the target's password lives here and never in Turso.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct OffsiteToml {
-    /// The target's base URL, ending in `/` (`https://u123.your-storagebox.de/azlin/`); none:
-    /// no off-site copy (from stage 1' on, or in tests).
+    /// The target's base URL, ending in `/` (`https://dav.example.net/azlin/`), without the user
+    /// and the password (they have fields of their own); https unless the target is this
+    /// machine. None: no off-site copy (from stage 1' on, or in tests).
     #[serde(default)]
     pub url: Option<String>,
     /// The WebDAV user.
@@ -112,6 +113,14 @@ pub struct OffsiteToml {
     /// The WebDAV password.
     #[serde(default)]
     pub password: Option<String>,
+    /// The roots (PEM) the target's certificate must chain to, replacing the compiled-in DigiCert
+    /// roots a Storage Box is served under: a WebDAV target under another CA. Empty: DigiCert's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<String>,
+    /// The group directory a restore starts at (`groups/000001-<id>/`, or "" for the copy's root):
+    /// that group and every newer one. None: every group of the copy, oldest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_from: Option<String>,
 }
 
 /// Shown without the password, so a logged node.toml never carries it.
@@ -121,6 +130,7 @@ impl std::fmt::Debug for OffsiteToml {
             .field("url", &self.url)
             .field("user", &self.user)
             .field("password", &self.password.as_ref().map(|_| "(set)"))
+            .field("roots", &self.roots.len())
             .finish()
     }
 }

@@ -74,14 +74,15 @@ pub struct Ledger {
 
 /// The operation a worker's dice `roll` (0..100) turns into, by the bands of `worker`: below 40
 /// a PUT, 40..60 a GET of its own keys, 60..70 a LIST, 70..80 a DELETE, then CAS and multipart.
-/// Past the write budget a PUT turns into a read of its own keys, or into a LIST once its deletes
-/// left it none; within the budget a worker without keys puts one, so its reads have something
-/// to read.
+/// Past the write budget a PUT or a DELETE turns into a read of its own keys, or into a LIST once
+/// it has none: the objects acknowledged by then stay for the end check to read back. Within the
+/// budget a worker without keys puts one, so its reads have something to read.
 fn op_roll(roll: u64, budget_left: bool, have_keys: bool) -> u64 {
     match (budget_left, have_keys) {
         (true, false) => roll % 40,
         (false, false) => 60 + roll % 10,
-        (false, true) if roll < 40 => 40 + roll,
+        (false, true) if roll < 40 => 40 + roll % 20,
+        (false, true) if (70..80).contains(&roll) => 40 + roll % 20,
         _ => roll,
     }
 }
@@ -184,10 +185,26 @@ async fn with_retries(
     t: &Target,
     ledger: &Ledger,
     opts: &LoadOpts,
-    mut build: impl FnMut() -> s3req::SignedRequest,
+    build: impl FnMut() -> s3req::SignedRequest,
 ) -> Option<super::Reply> {
+    retried(t, ledger, opts, build).await.0
+}
+
+/// [`with_retries`], and whether an attempt before the last one went unanswered or failed on the
+/// server: its effect is unknown, so a conditional write's later refusal may be its own doing.
+async fn retried(
+    t: &Target,
+    ledger: &Ledger,
+    opts: &LoadOpts,
+    mut build: impl FnMut() -> s3req::SignedRequest,
+) -> (Option<super::Reply>, bool) {
     let mut last: Option<super::Reply> = None;
+    let mut unsure = false;
     for i in 0..=opts.retries {
+        if i > 0 {
+            // the attempt before this one had no definite answer
+            unsure = true;
+        }
         if i > 0 {
             ledger.retries.fetch_add(1, Ordering::Relaxed);
             tokio::time::sleep(Duration::from_millis((100 * (1 << i.min(6))).min(3000))).await;
@@ -195,7 +212,7 @@ async fn with_retries(
         match attempt(t, build(), opts.op_timeout).await {
             Attempt::Reply(r) => {
                 if r.0 < 500 && r.0 != 429 {
-                    return Some(r);
+                    return (Some(r), unsure);
                 }
                 let code = header(&r.1, "x-azlin-error").unwrap_or("").to_string();
                 ledger.count_error(&format!(
@@ -219,7 +236,33 @@ async fn with_retries(
             }
         }
     }
-    last
+    (last, unsure)
+}
+
+/// What a compare-and-swap PUT did, from its last answer (`last`; none when it went unanswered)
+/// and whether an earlier attempt of it went unanswered or failed on the server (`unsure`).
+fn cas_outcome(
+    last: Option<&super::Reply>,
+    unsure: bool,
+    value: &str,
+) -> (Outcome, Option<String>) {
+    match last {
+        Some(r) if r.0 == 200 => {
+            let e = header(&r.1, "etag")
+                .unwrap_or("")
+                .trim_matches('"')
+                .to_string();
+            (Outcome::Ok(Some(e.clone())), Some(e))
+        }
+        // refused at its first answer; after an attempt of unknown effect the refusal may be
+        // that attempt's own new ETag, so it says nothing
+        Some(r) if r.0 == 412 && !unsure => (Outcome::Failed, None),
+        // the ETag is the body's MD5: an unanswered CAS that applied carries a known ETag
+        _ => (
+            Outcome::Unknown,
+            Some(azinit::util::md5_hex(value.as_bytes())),
+        ),
+    }
 }
 
 impl LoadGen {
@@ -414,7 +457,7 @@ async fn worker(
                 None => vec![("if-none-match".to_string(), "*".to_string())],
             };
             let cas_start = Instant::now();
-            let r = with_retries(&t, &ledger, &opts, || {
+            let (r, unsure) = retried(&t, &ledger, &opts, || {
                 t.client.put_object(
                     (t.now)(),
                     &hot,
@@ -424,21 +467,9 @@ async fn worker(
                 )
             })
             .await;
-            let (outcome, etag) = match &r {
-                Some(r) if r.0 == 200 => {
-                    let e = header(&r.1, "etag")
-                        .unwrap_or("")
-                        .trim_matches('"')
-                        .to_string();
-                    (Outcome::Ok(Some(e.clone())), Some(e))
-                }
-                Some(r) if r.0 == 412 => (Outcome::Failed, None),
-                // the ETag is the body's MD5: an unanswered CAS that applied carries a known ETag
-                _ => (
-                    Outcome::Unknown,
-                    Some(azinit::util::md5_hex(value.as_bytes())),
-                ),
-            };
+            let (outcome, etag) = cas_outcome(r.as_ref(), unsure, &value);
+            // the service answered it (applied or refused), whatever the checker can tell
+            let answered = matches!(r.as_ref().map(|r| r.0), Some(200 | 412));
             let s = (cas_start - t0).as_nanos();
             let e = (Instant::now() - t0).as_nanos();
             ledger
@@ -452,10 +483,10 @@ async fn worker(
                     op: Op::Cas { expect, value },
                     start: s,
                     end: e,
-                    outcome: outcome.clone(),
+                    outcome,
                     etag,
                 });
-            !matches!(outcome, Outcome::Unknown)
+            answered
         } else if !ledger.budget_left(&opts) {
             continue;
         } else {
@@ -543,6 +574,40 @@ async fn worker(
 #[cfg(test)]
 mod op_tests {
     use super::op_roll;
+    use super::{cas_outcome, Outcome};
+
+    /// A compare-and-swap retried after an attempt that went unanswered (or failed on the
+    /// server) and then refused with 412 says nothing definite: the first attempt may have
+    /// applied the write, and the retry then failed on the write's own new ETag. Recorded as a
+    /// refusal, the checker of I3 found no linear order for a history that had one (chaos
+    /// datacenter-loss). A 412 at the first answer is a refusal; a 200 is the write.
+    #[test]
+    fn a_refusal_after_an_unanswered_attempt_is_unknown() {
+        let refused = (412u16, vec![], vec![]);
+        let value = "{\"w\":1}";
+        let md5 = azinit::util::md5_hex(value.as_bytes());
+        assert_eq!(
+            cas_outcome(Some(&refused), true, value),
+            (Outcome::Unknown, Some(md5.clone()))
+        );
+        assert_eq!(
+            cas_outcome(Some(&refused), false, value),
+            (Outcome::Failed, None)
+        );
+        let applied = (
+            200u16,
+            vec![("etag".to_string(), "\"e1\"".to_string())],
+            vec![],
+        );
+        assert_eq!(
+            cas_outcome(Some(&applied), true, value),
+            (Outcome::Ok(Some("e1".into())), Some("e1".into()))
+        );
+        assert_eq!(
+            cas_outcome(None, false, value),
+            (Outcome::Unknown, Some(md5))
+        );
+    }
 
     /// The write budget bounds what the load writes: past it a worker writes nothing, also once
     /// its deletes left it without keys of its own (then it lists instead). Within the budget a
@@ -558,5 +623,18 @@ mod op_tests {
                 "roll {roll}: within the budget it puts"
             );
         }
+    }
+
+    /// Past the budget the deletes stop too: a soak that kept deleting its keys after it stopped
+    /// writing had none left at its end, and its check read nothing back ("0 acknowledged").
+    /// A delete roll turns into a read of its own keys; within the budget it deletes.
+    #[test]
+    fn past_the_budget_no_roll_is_a_delete_either() {
+        for roll in 0..100 {
+            let r = op_roll(roll, false, true);
+            assert!(!(70..80).contains(&r), "roll {roll} with keys: {r}");
+            assert!(!(70..80).contains(&op_roll(roll, false, false)));
+        }
+        assert_eq!(op_roll(75, true, true), 75, "within the budget it deletes");
     }
 }

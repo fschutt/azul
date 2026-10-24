@@ -162,7 +162,9 @@ fn a_provision_plan_lists_what_would_make_the_run_refuse() {
     refusing.details = json!({"refuses": ["no published cloud-x86.img: `azctl release publish <tag>`, or --image-url"]});
     assert_eq!(
         refusals(&refusing),
-        vec!["no published cloud-x86.img: `azctl release publish <tag>`, or --image-url".to_string()]
+        vec![
+            "no published cloud-x86.img: `azctl release publish <tag>`, or --image-url".to_string()
+        ]
     );
     let mut fine = out::Action::new("node provision", true, "...");
     fine.details = json!({"refuses": []});
@@ -563,6 +565,51 @@ fn azctl_builds_its_http_clients_in_one_place() {
             "{name} builds its own client: use ctl::http"
         );
     }
+}
+
+/// The clients whose far end is known trust only that far end's CA: the off-site upload goes
+/// through the Storage Box's pinned client, and the Turso Platform API through the control plane's
+/// Amazon roots, never through a client with the whole public set.
+#[test]
+fn the_offsite_upload_and_the_turso_platform_api_use_pinned_clients() {
+    // the export upload lives in offsite.rs (upload_export); mod.rs only calls it
+    for (name, src) in [
+        ("mod.rs", include_str!("mod.rs")),
+        ("offsite.rs", include_str!("offsite.rs")),
+    ] {
+        assert!(
+            !src.contains("DavClient::new(&target, reqwest::Client::new())"),
+            "{name}: the off-site upload builds a client with the public roots"
+        );
+    }
+    assert!(include_str!("offsite.rs").contains("azinit::s3d::offsite::http_client(&target, None)"));
+    let fleet = include_str!("fleet.rs");
+    assert!(
+        !fleet.contains("Reqwest::new("),
+        "fleet.rs calls the Turso Platform API with the public roots"
+    );
+    assert!(fleet.contains("Reqwest::turso_platform("));
+}
+
+/// N-22: the two commands that make a node.toml for real hardware write its `[offsite]` from the
+/// secrets repo (or refuse), and both take `--no-offsite` as the only way to skip it.
+#[test]
+fn node_provision_and_server_add_write_the_off_site_section() {
+    for (name, src) in [
+        ("fleet.rs", include_str!("fleet.rs")),
+        ("servers.rs", include_str!("servers.rs")),
+    ] {
+        assert!(
+            src.contains("super::offsite::for_new_node("),
+            "{name} makes a node.toml without deciding its [offsite]"
+        );
+        assert!(
+            src.contains("toml.offsite = "),
+            "{name} never writes [offsite]"
+        );
+    }
+    let main = include_str!("mod.rs");
+    assert!(main.contains("no_offsite"), "no --no-offsite flag");
 }
 
 #[test]

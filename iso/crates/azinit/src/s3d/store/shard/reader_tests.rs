@@ -59,6 +59,7 @@ fn reader(dir: &Path, threads: usize, queue: usize) -> Arc<Reader> {
         threads,
         queue,
         direct: false,
+        ..ReadConfig::default()
     };
     let faults = Arc::new(Faults::default());
     Arc::new(Reader::spawn(dir.to_path_buf(), "azlin-data0".into(), cfg, faults).unwrap())
@@ -269,6 +270,7 @@ async fn a_disk_fault_fails_the_read_and_a_bit_flip_is_caught() {
         threads: 1,
         queue: 8,
         direct: false,
+        ..ReadConfig::default()
     };
     let r = Reader::spawn(
         dir.path().to_path_buf(),
@@ -309,6 +311,7 @@ async fn direct_reads_return_the_same_bytes() {
         threads: 2,
         queue: 8,
         direct: true,
+        ..ReadConfig::default()
     };
     let faults = Arc::new(Faults::default());
     let r = Reader::spawn(dir.path().to_path_buf(), "azlin-data0".into(), cfg, faults).unwrap();
@@ -343,4 +346,39 @@ async fn a_read_of_a_volume_that_is_not_there_is_an_error() {
         },
     );
     assert!(matches!(missing.await, Err(ReadError::Io(_))));
+}
+
+/// A read that takes longer than the reader's timeout counts as timed out, though it brought its
+/// bytes back in the end; a quick one does not. The disk monitor takes a disk out after a few
+/// within an hour, and nothing counted them.
+#[tokio::test]
+async fn a_read_past_the_timeout_counts_as_timed_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = data(1000, 7);
+    let at = volume(dir.path(), std::slice::from_ref(&p))[0];
+    let faults = Arc::new(Faults::default());
+    let cfg = ReadConfig {
+        threads: 1,
+        queue: 8,
+        direct: false,
+        timeout: std::time::Duration::from_millis(50),
+    };
+    let r = Reader::spawn(
+        dir.path().to_path_buf(),
+        "azlin-data0".into(),
+        cfg,
+        faults.clone(),
+    )
+    .unwrap();
+    let len = shard_payload_at(1000) + 1000;
+    r.read(1, at, len, whole(0, &p)).await.unwrap();
+    assert_eq!(r.stats().timeouts, 0, "a quick read");
+    let slow = DiskFault {
+        slow_io_ms: Some(120),
+        ..Default::default()
+    };
+    faults.set("azlin-data0", slow);
+    let got = r.read(1, at, len, whole(0, &p)).await.unwrap();
+    assert_eq!(&got[..], &p[..], "it answers in the end");
+    assert_eq!(r.stats().timeouts, 1);
 }

@@ -60,6 +60,7 @@ use self::members::Members;
 use self::overlay::LocalOverlay;
 use self::plan::{survey, GroupState, View};
 use self::stray::{push_strays, Pushed};
+use super::store::shard::ShardStore;
 use super::Node;
 use crate::util::now;
 
@@ -97,6 +98,17 @@ struct StateFile {
     v: u32,
     /// Repair is paused until then (unix seconds); 0 when it runs.
     paused_until: i64,
+}
+
+/// This server's disks the passes and the scrub work on, and the changes since the last look.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Serving {
+    /// The open disks that have not failed, in id order.
+    pub disks: Vec<DiskId>,
+    /// Disks left out from now on (they failed), to be said once.
+    pub left_out: Vec<DiskId>,
+    /// Disks that serve again after they were left out (a returning disk), to be said once.
+    pub back: Vec<DiskId>,
 }
 
 /// What one pass did, for the loop's pacing and the tests.
@@ -156,6 +168,8 @@ pub struct PgEngine {
     health: Mutex<PgHealth>,
     /// Shards rebuilt or copied since start.
     repaired: AtomicU64,
+    /// Bytes of those shards.
+    moved: AtomicU64,
     /// Chunks found below 4 shards by the last pass.
     lost: AtomicU64,
     /// The rate: (window start, bytes in this window, bytes per second of the last window).
@@ -167,6 +181,12 @@ pub struct PgEngine {
     /// This server's disks the disk monitor advises draining (bad counters): the passes treat
     /// them as draining, so their shards move away without waiting for the operator.
     drain_advised: Mutex<BTreeSet<DiskId>>,
+    /// The failed disks the passes and the scrub leave out, as last said
+    /// ([`PgEngine::serving_disks`]), so each change is said once.
+    left_out: Mutex<BTreeSet<DiskId>>,
+    /// The newest map epoch under which a pass found every group whole and in place; none
+    /// before. The report carries it: `azctl map apply` counts the epochs above it as unsettled.
+    settled_epoch: Mutex<Option<u64>>,
 }
 
 impl PgEngine {
@@ -196,11 +216,14 @@ impl PgEngine {
             full_scans: Mutex::new(HashMap::new()),
             health: Mutex::new(PgHealth::default()),
             repaired: AtomicU64::new(0),
+            moved: AtomicU64::new(0),
             lost: AtomicU64::new(0),
             rate: Mutex::new((0, 0, 0)),
             stop: AtomicBool::new(false),
             state_file,
             drain_advised: Mutex::new(BTreeSet::new()),
+            left_out: Mutex::new(BTreeSet::new()),
+            settled_epoch: Mutex::new(None),
         }
     }
 
@@ -218,6 +241,35 @@ impl PgEngine {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// The disks the passes and the scrub work on: the open ones that have not failed. A disk
+    /// that failed is left out (its groups heal from the others); that is said once when it
+    /// starts, and once more when the disk serves again.
+    pub fn serving_disks(&self, store: &ShardStore) -> Serving {
+        let disks = store.serving_ids();
+        let failed: BTreeSet<DiskId> = store
+            .stats()
+            .into_iter()
+            .filter(|s| s.failed)
+            .map(|s| s.disk)
+            .collect();
+        let mut out = self.left_out.lock().unwrap_or_else(|p| p.into_inner());
+        let left_out: Vec<DiskId> = failed.difference(&out).copied().collect();
+        let back: Vec<DiskId> = out.iter().filter(|d| disks.contains(d)).copied().collect();
+        for d in &left_out {
+            log::info!(target: "azlin::pg_repair", "disk {d} failed: the repair passes and the scrub leave it out; its groups heal from the other disks");
+        }
+        for d in &back {
+            log::info!(target: "azlin::pg_repair", "disk {d} serves again: the repair passes and the scrub take it in");
+        }
+        // a disk closed meanwhile (taken out of the map) is neither left out nor back
+        *out = failed;
+        Serving {
+            disks,
+            left_out,
+            back,
+        }
     }
 
     /// An engine for tests: no file, no budgets.
@@ -322,6 +374,7 @@ impl PgEngine {
     }
 
     fn count_bytes(&self, now: i64, bytes: u64) {
+        self.moved.fetch_add(bytes, Ordering::Relaxed);
         let mut r = self.rate.lock().unwrap_or_else(|p| p.into_inner());
         if now.saturating_sub(r.0) >= 60 {
             let secs = u64::try_from(now.saturating_sub(r.0).max(1)).unwrap_or(1);
@@ -443,7 +496,7 @@ impl PgEngine {
         let me = members.me;
         let entries: Vec<(Subject, Liveness)> = self.overlay.entries(&map, me, &members.store, now);
         let earlier = self.maps_for(map.clone());
-        let view = View::build(map, me, &entries, now, &earlier, &self.drain_advised());
+        let view = view_of(map, me, entries.clone(), now, earlier, self.drain_advised()).await;
         let acting = view.acting_pgs();
         let (mut groups, survey_errors) = survey(members, &view, &acting).await;
         let counted = self.count_short(members, &view, now, &mut groups).await;
@@ -539,7 +592,7 @@ impl PgEngine {
                     report.healed.push((pg, h));
                 }
             }
-            for disk in members.store.disk_ids() {
+            for disk in self.serving_disks(&members.store).disks {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
                 }
@@ -606,6 +659,7 @@ impl PgEngine {
         let settled = tasks.is_empty();
         if settled {
             self.settled();
+            *self.settled_epoch.lock().unwrap_or_else(|p| p.into_inner()) = Some(view.epoch());
         }
         report.busy =
             !settled && (rebuilt_now > 0 || pushed_now > 0) || self.stop.load(Ordering::Relaxed);
@@ -624,11 +678,13 @@ impl PgEngine {
             rate,
             eta_secs: eta_secs(bytes_left, rate),
             repaired: self.repaired.load(Ordering::Relaxed),
+            bytes_moved: self.moved.load(Ordering::Relaxed),
             paused,
             survey_at: Some(now),
             settled,
             disks,
             in_flight: counted.in_flight,
+            settled_epoch: *self.settled_epoch.lock().unwrap_or_else(|p| p.into_inner()),
         };
         report.groups = groups;
         report
@@ -651,14 +707,7 @@ impl PgEngine {
             .unwrap_or_else(|p| p.into_inner())
             .1
             .clone();
-        let view = View::build(
-            map,
-            members.me,
-            &entries,
-            now,
-            &earlier,
-            &self.drain_advised(),
-        );
+        let view = view_of(map, members.me, entries, now, earlier, self.drain_advised()).await;
         check::check(members, &view, catalog, req).await
     }
 
@@ -717,11 +766,15 @@ impl PgEngine {
                 }
                 match members.peek(d, vec![key]).await {
                     Ok(held) => {
-                        if let Some(Held::Live { len, written_at, .. }) = held.first() {
+                        if let Some(Held::Live {
+                            len, written_at, ..
+                        }) = held.first()
+                        {
                             found.at = Some(d);
                             found.len = Some(*len);
                             found.written_at = Some(*written_at);
-                            found.state = if Some(d) == home { "ok" } else { "substitute" }.to_string();
+                            found.state =
+                                if Some(d) == home { "ok" } else { "substitute" }.to_string();
                             break;
                         }
                     }
@@ -818,6 +871,25 @@ pub fn by_priority(tasks: &[Task]) -> Vec<Vec<u32>> {
 /// This server's id in the map: its node id.
 pub fn my_server(node: &Node) -> Option<ServerId> {
     u32::try_from(node.node_id).ok()
+}
+
+/// [`View::build`] for the async code, on the blocking pool. Placing every group of a map, and
+/// of the epochs before it, is CPU work of up to seconds (a big map, a debug build); on a runtime
+/// worker it would hold up every request that worker serves, the node's `/health` included.
+pub(crate) async fn view_of(
+    map: Arc<ClusterMap>,
+    me: ServerId,
+    entries: Vec<(Subject, Liveness)>,
+    now: i64,
+    earlier: Vec<Arc<ClusterMap>>,
+    draining: BTreeSet<DiskId>,
+) -> View {
+    let build = move || View::build(map, me, &entries, now, &earlier, &draining);
+    match tokio::task::spawn_blocking(build).await {
+        Ok(view) => view,
+        // a panic in the placement code stays the caller's panic
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
 }
 
 /// The engine's loop on a node: a pass every 30 seconds, every 5 while work is left, at once
@@ -1009,14 +1081,20 @@ pub async fn scrub_loop(node: Arc<Node>) {
             audited_at = t;
             audit(&node, svc).await;
         }
-        let steps = svc.store.disk_ids().into_iter().map(|disk| {
-            let store = svc.store.clone();
-            let engine = node.pg.clone();
-            async move {
-                let r = scrub::step(&store, &engine.scrub, engine.budgets.clone(), disk, t).await;
-                (disk, r)
-            }
-        });
+        let steps = node
+            .pg
+            .serving_disks(&svc.store)
+            .disks
+            .into_iter()
+            .map(|disk| {
+                let store = svc.store.clone();
+                let engine = node.pg.clone();
+                async move {
+                    let r =
+                        scrub::step(&store, &engine.scrub, engine.budgets.clone(), disk, t).await;
+                    (disk, r)
+                }
+            });
         for (disk, r) in futures::future::join_all(steps).await {
             match r {
                 Ok(s) => {
