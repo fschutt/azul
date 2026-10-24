@@ -1060,3 +1060,38 @@ async fn a_group_only_mid_write_does_not_keep_the_engine_from_settling() {
     assert!(s.engine.health().settled, "nothing to move: settled");
     assert_eq!(s.engine.health().settled_epoch, Some(s.map.epoch));
 }
+
+/// A stray whose copy cannot be read (a bad sector under it on a disk being drained) never goes
+/// home by a push, and the group's repair waited for that push: the drain never ended. The pass
+/// that could not read it hands the position to the next pass's repair, which rebuilds it at
+/// home from the other shards; the pass after drops the unreadable copy without reading it.
+#[tokio::test]
+async fn a_stray_that_cannot_be_read_is_rebuilt_at_home_and_then_dropped() {
+    let s = Stage0::new();
+    let c = chunk(14);
+    write(&s, &c, &[5]).await;
+    let p = s.placement(c.pg);
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 5, 2)[1];
+    put_on(&s, &c, 5, sub, &c.shards[5]).await;
+    let bad = crate::s3d::store::faults::DiskFault {
+        read_eio: Some(crate::s3d::store::faults::EioRule {
+            ranges: vec![(0, 1 << 40)],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    s.store.faults().set(&format!("azlin-data{sub}"), bad);
+    let r = s.pass(NOW).await;
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!((pushed.copied, pushed.left), (0, 1), "unreadable: not pushed");
+    let r = s.pass(NOW + 30).await;
+    assert_eq!(healed(&r, c.pg).rebuilt, 1, "rebuilt at home from the others");
+    assert_eq!(
+        read(&s, p.disks[5], &c, 5).await.as_deref(),
+        Some(&c.shards[5][..])
+    );
+    let r = s.pass(NOW + 60).await;
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!(pushed.deleted, 1, "the unreadable copy goes once its home holds the shard");
+    assert!(s.pass(NOW + 90).await.tasks.is_empty());
+}
