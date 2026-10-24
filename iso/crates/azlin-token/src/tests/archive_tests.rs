@@ -1,19 +1,20 @@
 //! A locked drive on the token server: its refresh is refused with where it stands, its device
 //! keeps its token, nothing new is granted on it; it comes back only to an owner who proves it -
-//! one of the drive's recovery keys signs the statement of a challenge of this server (its
-//! purpose, the drive, the nonce, the expiry, the payment it unlocks), counted once - and who
-//! paid three months. A wrong key, a challenge sent again or out of time, any line that differs,
+//! one of the drive's recovery keys or one of its device keys signs the statement of a challenge
+//! of this server (its purpose, the drive, the nonce, the expiry, the payment it unlocks),
+//! counted once - and who paid three months. A device key is good for that and nothing else: a
+//! recovery lockdown signed by one is refused, while a recovery key does both. A wrong key, a challenge sent again or out of time, any line that differs,
 //! a payment before the proof and a checkout that is not paid are refused and spend nothing.
 
 use super::*;
-use azlin_contract::{archive_statement, LOCK_AFTER_SECS};
+use azlin_contract::{archive_statement, device_key_statement, LOCK_AFTER_SECS};
 use azlin_proto::master::MasterKey;
 use azlin_proto::{keys, rowsig};
 use ed25519_dalek::SigningKey;
 use serde_json::{json, Value as J};
 
 use crate::drives::pending_tests::{body_of, call, logged_actions, rows, writes, T};
-use crate::tests::{ready, scripted, scripted_sent, Row};
+use crate::tests::{post, ready, scripted, scripted_sent, Row};
 
 const DAY: i64 = 86_400;
 /// The drive's old period end: locked 104 days after it, a while ago.
@@ -118,6 +119,28 @@ fn answers(
     a.insert(0, ("from buckets where name", vec![locked_bucket()]));
     a.push(("from drive_archives where drive", vec![archive]));
     a.push(("from recovery_keys where drive", more));
+    a
+}
+
+/// A device key of `d_x` registered by family `f_p` (the caller's), MAC'd as the server does.
+fn device_row(id: &str, k: &SigningKey) -> Row {
+    let pk = public(k);
+    let mac = rowsig::row_mac(&master(), &device_key_msg(id, "d_x", "f_p", &pk));
+    vec![
+        ("id", json!(id)),
+        ("drive", json!("d_x")),
+        ("family", json!("f_p")),
+        ("pubkey", json!(pk)),
+        ("mac", json!(mac)),
+    ]
+}
+
+/// `a` with `devices` as the drive's device keys.
+fn with_devices(
+    mut a: Vec<(&'static str, Vec<Row>)>,
+    devices: Vec<Row>,
+) -> Vec<(&'static str, Vec<Row>)> {
+    a.push(("from device_keys k", devices));
     a
 }
 
@@ -228,9 +251,16 @@ fn the_status_of_a_locked_drive_names_its_archive_and_the_lock() {
 
 #[test]
 fn nothing_new_is_granted_on_a_locked_drive() {
+    let k = key(5);
+    let pk = public(&k);
+    let sig = keys::ed::sign_b64(&k, device_key_statement("d_x", &pk).as_bytes());
     let routes: Vec<(&str, String)> = vec![
         ("/v1/drives/d_x/members", json!({"member": "m_late"}).to_string()),
         ("/v1/drives/d_x/keys", json!({"perms": "rw"}).to_string()),
+        (
+            "/v1/drives/d_x/device_keys",
+            json!({"public_key": pk, "signature": sig}).to_string(),
+        ),
     ];
     for (path, body) in routes {
         let (svc, _) = scripted(locked_answers(archive_row(false, true)));
@@ -268,20 +298,140 @@ fn a_proof_signed_with_the_recovery_code_is_taken_once_and_logged() {
 }
 
 #[test]
-fn a_device_s_own_key_among_the_recovery_keys_proves_the_owner() {
+fn a_device_key_proves_the_owner_for_a_restore() {
     let laptop = key(6);
-    let more = vec![key_row("rk_device", &laptop, "this device")];
-    let a = answers("archived", PERIOD, Some(&kit()), archive_row(false, true), more);
+    let a = with_devices(
+        locked_answers(archive_row(false, true)),
+        vec![device_row("dk_laptop", &laptop)],
+    );
     let (svc, _, sent) = scripted_sent(a);
-    let c = challenge_of(&svc, T);
-    let r = prove(&svc, &proof_body(&laptop, &c, None), T + 10);
-    assert_eq!(r.status, 200, "{}", body_of(&r));
+    for named in [None, Some("dk_laptop")] {
+        let c = challenge_of(&svc, T);
+        let nonce = c["nonce"].as_str().unwrap();
+        let statement = archive_statement("d_x", nonce, expires_of(&c), None);
+        let mut body: J = serde_json::from_str(&signed_body(&laptop, &c, None, &statement)).unwrap();
+        if let Some(id) = named {
+            body["key_id"] = json!(id);
+        }
+        let r = prove(&svc, &body.to_string(), T + 10);
+        assert_eq!(r.status, 200, "{named:?}: {}", body_of(&r));
+    }
     let sent = sent.lock().unwrap().clone();
     let proof = sent
         .iter()
         .find(|s| sql_of(s).starts_with("update drive_archives set proof_at"))
         .expect("proven");
-    assert_eq!(proof["args"][1]["value"], json!("recovery_key:rk_device"), "{proof}");
+    assert_eq!(proof["args"][1]["value"], json!("device_key:dk_laptop"), "{proof}");
+}
+
+#[test]
+fn a_device_key_that_names_a_recovery_key_or_whose_device_was_removed_proves_nothing() {
+    let laptop = key(6);
+    // it names the code's key but the device key signed
+    let a = with_devices(
+        locked_answers(archive_row(false, true)),
+        vec![device_row("dk_laptop", &laptop)],
+    );
+    let (svc, _, sent) = scripted_sent(a);
+    let c = challenge_of(&svc, T);
+    let mut body: J = serde_json::from_str(&proof_body(&laptop, &c, None)).unwrap();
+    body["key_id"] = json!("rk_legacy");
+    let r = prove(&svc, &body.to_string(), T + 10);
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert!(spent_nothing(&sent.lock().unwrap()));
+    // a device whose family was revoked has no key any more: the query leaves it out
+    let (svc, _, sent) = scripted_sent(with_devices(locked_answers(archive_row(false, true)), vec![]));
+    let c = challenge_of(&svc, T);
+    let r = prove(&svc, &proof_body(&laptop, &c, None), T + 10);
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    let sent = sent.lock().unwrap().clone();
+    let asked = sent
+        .iter()
+        .find(|s| sql_of(s).contains("from device_keys k"))
+        .expect("the device keys are asked for");
+    assert!(sql_of(asked).contains("t.revoked_at is null"), "{asked}");
+}
+
+/// An open `d_x` (the code's key from before as its recovery key) with `devices` as its device
+/// keys: what a recovery lockdown meets.
+fn open_answers(devices: Vec<Row>) -> Vec<(&'static str, Vec<Row>)> {
+    let mut a = rows("owner", false);
+    a.insert(0, ("from drives d", vec![drive("active", T + 30 * DAY, Some(&kit()))]));
+    a.push(("from recovery_keys where drive", vec![]));
+    with_devices(a, devices)
+}
+
+/// A recovery-key lockdown request (no drive token) signed by `k`.
+fn lockdown_request(k: &SigningKey) -> crate::Request {
+    let nonce = "nonce-0123456789abcdef";
+    let sig = keys::ed::sign_b64(k, format!("lockdown:d_x:{nonce}").as_bytes());
+    post(
+        "/v1/drives/d_x/lockdown",
+        &json!({"nonce": nonce, "signature": sig}).to_string(),
+    )
+}
+
+#[test]
+fn a_device_key_never_starts_a_recovery_lockdown() {
+    let laptop = key(6);
+    let (svc, seen) = scripted(open_answers(vec![device_row("dk_laptop", &laptop)]));
+    let r = ready(svc.handle(lockdown_request(&laptop), T));
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    let written = writes(&seen);
+    assert!(
+        !written.iter().any(|w| w.contains("insert into drive_tokens")),
+        "no pending family: {written:#?}"
+    );
+}
+
+#[test]
+fn a_recovery_key_both_restores_and_starts_a_lockdown() {
+    // the lockdown, on the open drive
+    let (svc, seen) = scripted(open_answers(vec![]));
+    let r = ready(svc.handle(lockdown_request(&kit()), T));
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+    assert!(writes(&seen).iter().any(|w| w.contains("insert into drive_tokens")));
+    // the restore's proof, on the locked drive
+    let (svc, _) = scripted(locked_answers(archive_row(false, true)));
+    let c = challenge_of(&svc, T);
+    let r = prove(&svc, &proof_body(&kit(), &c, None), T + 10);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+}
+
+#[test]
+fn a_device_registers_its_key_while_the_drive_is_open_with_its_own_statement() {
+    let k = key(5);
+    let pk = public(&k);
+    let (svc, _, sent) = scripted_sent(rows("owner", false));
+    // a signature by another key, or over a lockdown's words: the device does not hold this one
+    for wrong in [
+        keys::ed::sign_b64(&key(9), device_key_statement("d_x", &pk).as_bytes()),
+        keys::ed::sign_b64(&k, b"lockdown:d_x:nonce-0123456789abcdef"),
+    ] {
+        let body = json!({"public_key": pk, "signature": wrong}).to_string();
+        let r = ready(svc.handle(call("POST", "/v1/drives/d_x/device_keys", &body), T));
+        assert_eq!(r.status, 401, "{}", body_of(&r));
+    }
+    let sig = keys::ed::sign_b64(&k, device_key_statement("d_x", &pk).as_bytes());
+    let body = json!({"public_key": pk, "signature": sig}).to_string();
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/device_keys", &body), T));
+    let answer = body_of(&r);
+    assert_eq!(r.status, 201, "{answer}");
+    let id = answer["key_id"].as_str().expect("its id").to_string();
+    assert!(id.starts_with("dk_"), "{id}");
+    let sent = sent.lock().unwrap().clone();
+    let insert = sent
+        .iter()
+        .find(|s| sql_of(s).starts_with("insert into device_keys"))
+        .expect("stored apart from the recovery keys");
+    assert_eq!(insert["args"][2]["value"], json!("f_p"), "the device's family: {insert}");
+    let mac = insert["args"][5]["value"].as_str().map(String::from);
+    let msg = device_key_msg(&id, "d_x", "f_p", &pk);
+    assert!(rowsig::mac_ok(&[master()], &msg, mac.as_deref()), "MAC'd: {insert}");
+    assert!(
+        !sent.iter().any(|s| sql_of(s).starts_with("insert into recovery_keys")),
+        "never a recovery key"
+    );
 }
 
 #[test]

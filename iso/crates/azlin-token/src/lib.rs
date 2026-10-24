@@ -1125,6 +1125,9 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "drives", id, "archive", "proof"]) => {
                 archive::proof(self, id, &req, now).await
             }
+            ("POST", ["v1", "drives", id, "device_keys"]) => {
+                archive::register_device_key(self, id, &req, now).await
+            }
             ("POST", ["v1", "drives", id, "recovery"]) => {
                 recovery::set_only(self, id, &req, now).await
             }

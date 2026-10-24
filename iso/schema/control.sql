@@ -476,11 +476,20 @@ create table if not exists drive_archives (    -- the cold archive's index: a dr
   verified_at integer,                           -- azctl archive verify read every object back against the manifest
   released_at integer,                           -- the live copy dropped after the verified export: a move, the archive holds every object
   mac text,                                      -- a token master's MAC of the export's facts (azctl archive::export_msg): release-live trusts no other
-  proof_at integer, proof_key text,              -- the owner's proof: when, and which of its recovery keys (recovery_key:<id>)
+  proof_at integer, proof_key text,              -- the owner's proof: when, and which key (recovery_key:<id> | device_key:<id>)
   restore_requested_at integer,                  -- proven and paid through the day it was locked: the operator's task
   restored_at integer, restored_by text,
   primary key (drive, locked_at));
 create index if not exists drive_archives_state on drive_archives(state);
+create table if not exists device_keys (       -- a device's Ed25519 key for a drive, for a restore of the locked drive ONLY: never a recovery key, never a lockdown
+  id text primary key,                           -- dk_<random>
+  drive text not null references drives(id),
+  family text not null,                          -- the token family (device) that registered it: a revoked family's key proves nothing
+  pubkey text not null,                          -- Ed25519, standard base64 with padding
+  created_at integer not null,                   -- a day start (D37)
+  mac text);                                     -- a token master's MAC of (id, drive, family, pubkey): azlin_token::archive::device_key_msg
+create index if not exists device_keys_drive on device_keys(drive);
+create unique index if not exists device_keys_drive_pubkey on device_keys(drive, pubkey);
 create table if not exists restore_requests (  -- "restore the drive as of ..." (D38); the nodes work the queue
   id text primary key, bucket text not null, prefix text not null, as_of integer not null,
   requested_at integer not null, status text not null default 'queued',   -- queued | running | done | failed

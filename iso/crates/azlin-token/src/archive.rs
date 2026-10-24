@@ -7,9 +7,11 @@
 //! granted on it ([`not_locked`]).
 //!
 //! The drive comes back only to its owner. Azlin keeps no name or address of anyone, so the
-//! only proof is a key the owner holds: one of the drive's recovery keys - the recovery code's,
-//! a passkey, or a device's own key registered as one while the code was at hand - checked the
-//! one way every such signature is (recovery.rs). The owner signs the statement of a challenge
+//! only proof is a key the owner holds: one of the drive's recovery keys (the recovery code's, a
+//! passkey), checked the one way every recovery key's signature is (recovery.rs), or a device
+//! key - registered by a device of the drive while it held the drive ([`register_device_key`]),
+//! kept apart from the recovery keys and good for a restore only: a recovery lockdown never
+//! takes one. The owner signs the statement of a challenge
 //! of this server ([`challenge`], [`proof`]): its purpose, the drive, the nonce, the expiry and
 //! the paid checkout it unlocks, counted once. The checkout's months not issued yet pay the
 //! three months the drive owes at once; period tokens on a locked drive wait for the proof
@@ -20,14 +22,14 @@
 //! Nothing here deletes anything.
 
 use azlin_contract::{
-    archive_statement, months_owed, paid_through, pay_through, period_after_restore,
-    ArchiveChallenge, ArchiveProof, ArchiveRefusal, ArchiveState, ArchiveWire, RedeemRefusal,
-    RefreshRefusal, Rfc3339, ARCHIVE_CHALLENGE_SECS, ARCHIVE_KEEP_SECS, INSTALMENT_SECS,
-    LOCK_AFTER_SECS,
+    archive_statement, device_key_statement, months_owed, paid_through, pay_through,
+    period_after_restore, ArchiveChallenge, ArchiveProof, ArchiveRefusal, ArchiveState,
+    ArchiveWire, DeviceKeyAnswer, DeviceKeyRegistration, RedeemRefusal, RefreshRefusal, Rfc3339,
+    ARCHIVE_CHALLENGE_SECS, ARCHIVE_KEEP_SECS, INSTALMENT_SECS, LOCK_AFTER_SECS,
 };
 use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Stmt};
 use azlin_proto::master::MasterKey;
-use azlin_proto::{args, rowsig};
+use azlin_proto::{args, keys, rowsig};
 use serde_json::json;
 
 use crate::drives::{self, Drive};
@@ -59,8 +61,8 @@ pub struct Archive {
     /// When the live copy was dropped after a verified export: from then on the files are only
     /// on the disk, and bringing the drive back needs the operator.
     pub released_at: Option<i64>,
-    /// When its owner proved it is theirs, and with which of its recovery keys
-    /// (`recovery_key:<id>`).
+    /// When its owner proved it is theirs, and with which key (`recovery_key:<id>`,
+    /// `device_key:<id>`).
     pub proof_at: Option<i64>,
     pub proof_key: Option<String>,
 }
@@ -436,6 +438,92 @@ pub async fn challenge<H: HttpPost>(
     Ok(Response::answer(200, &answer))
 }
 
+/// What a device key's MAC covers.
+pub fn device_key_msg(id: &str, drive: &str, family: &str, pubkey: &str) -> Vec<u8> {
+    rowsig::Msg::new("device_keys")
+        .text(id)
+        .text(drive)
+        .text(family)
+        .text(pubkey)
+        .bytes()
+}
+
+/// A device key of a drive as a proof needs it.
+struct DeviceKey {
+    id: String,
+    pubkey: String,
+    /// A token master MAC'd it (a key a database writer planted proves nothing).
+    verified: bool,
+}
+
+/// The device keys of `drive` whose devices are still its devices (their token family not
+/// revoked); none before the table exists.
+async fn device_keys<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    now: i64,
+) -> Result<Vec<DeviceKey>, Response> {
+    let sql = "select k.id, k.drive, k.family, k.pubkey, k.mac from device_keys k join drive_tokens t on t.family = k.family and t.drive = k.drive where k.drive = ? and t.revoked_at is null order by k.id";
+    let rows = match svc.db.query(sql, args![drive]).await {
+        Ok(rows) => rows,
+        Err(e) if no_table(&e) => return Ok(Vec::new()),
+        Err(e) => return Err(db_err(e)),
+    };
+    let held = svc.verifying_masters(now).await?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let (id, family, pubkey) = (r.str("id"), r.str("family"), r.str("pubkey"));
+            let msg = device_key_msg(&id, drive, &family, &pubkey);
+            DeviceKey {
+                verified: rowsig::mac_ok(&held, &msg, r.opt_str("mac").as_deref()),
+                id,
+                pubkey,
+            }
+        })
+        .collect())
+}
+
+/// The key of the drive's owner that signed `msg`: one of its recovery keys (checked as every
+/// recovery key's signature is, [`recovery::verify_signer`]), else one of its device keys. A
+/// `wanted` id names which (`rk_...` a recovery key, `dk_...` a device key). The key's name as
+/// the archive row keeps it (`recovery_key:<id>`, `device_key:<id>`).
+async fn owner_signer<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    msg: &[u8],
+    sig: &str,
+    wanted: Option<&str>,
+    now: i64,
+) -> Result<String, Response> {
+    let wants_device = wanted.is_some_and(|id| id.starts_with("dk_"));
+    let mut has_recovery = true;
+    if !wants_device {
+        match recovery::verify_signer(svc, drive, msg, sig, wanted, now).await {
+            Ok(key) => return Ok(format!("recovery_key:{}", key.id)),
+            Err(r) if r.status == 400 => has_recovery = false,
+            // no recovery key signed it: one of its device keys may have, unless one was named
+            Err(r) if r.status == 401 && wanted.is_none() => {}
+            Err(r) => return Err(signer_refused(r)),
+        }
+    }
+    let devices = device_keys(svc, &drive.id, now).await?;
+    if devices.is_empty() && !has_recovery {
+        let why = "the drive has no recovery key and no device key: nothing can prove whose it is";
+        return Err(refused(ArchiveRefusal::NoKey, why));
+    }
+    let signer = devices
+        .into_iter()
+        .filter(|k| wanted.is_none_or(|w| w == k.id))
+        .find(|k| keys::ed::verify_b64(&k.pubkey, msg, sig).is_ok())
+        .ok_or_else(|| refused(ArchiveRefusal::BadSignature, "no key of the drive signed this statement"))?;
+    if !signer.verified {
+        let why = "the key is not verified yet; ask again later";
+        return Err(refused(ArchiveRefusal::NotVerified, why));
+    }
+    Ok(format!("device_key:{}", signer.id))
+}
+
 /// A refusal of the one signature check (recovery.rs) in the contract's words for a proof.
 fn signer_refused(r: Response) -> Response {
     match r.status {
@@ -533,9 +621,9 @@ async fn pay_in<H: HttpPost>(
 }
 
 /// `POST /v1/drives/{id}/archive/proof` (the drive token, an [`ArchiveProof`]): one of the
-/// drive's recovery keys signed the [`archive_statement`] of a [`challenge`] - its purpose, this
-/// drive, the challenge's nonce and expiry, and the paid checkout it unlocks - as every
-/// signature of a drive's own key is checked ([`recovery::verify_signer`]). Refused: a drive
+/// drive's recovery keys or device keys signed the [`archive_statement`] of a [`challenge`] -
+/// its purpose, this drive, the challenge's nonce and expiry, and the paid checkout it unlocks
+/// ([`owner_signer`]). Refused: a drive
 /// that is not locked (409), a challenge that is not this server's for this drive or ran out
 /// (401), a statement no key of the drive signed - a wrong key, or any line that differs (401),
 /// a drive without any key (403: it cannot be brought back), a key no token master MAC'd (503),
@@ -560,7 +648,7 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         return Err(refused(ArchiveRefusal::BadChallenge, why));
     };
     let statement = archive_statement(id, &nonce, expires, given.checkout_id.as_deref());
-    let signer = recovery::verify_signer(
+    let key_name = owner_signer(
         svc,
         &drive,
         statement.as_bytes(),
@@ -568,8 +656,7 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         given.key_id.as_deref(),
         now,
     )
-    .await
-    .map_err(signer_refused)?;
+    .await?;
     let Some(a) = current(&svc.db, id).await.map_err(db_err)? else {
         let why = "the drive's archive is not recorded yet; try again";
         return Err(Response::error(503, "try_again", why));
@@ -589,7 +676,6 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
             }
         })?;
     let day = azlin_proto::time::day_start(now);
-    let key_name = format!("recovery_key:{}", signer.id);
     let detail = format!("proved by {key_name}");
     svc.db
         .execute_many(&[
@@ -612,6 +698,75 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         // its files never left the servers: open again at once
         None => Ok(Response::json(200, json!({"state": "restored"}))),
     }
+}
+
+// ---- device keys -----------------------------------------------------------------------------
+
+/// `POST /v1/drives/{id}/device_keys` (the drive token, a [`DeviceKeyRegistration`]): this
+/// device's Ed25519 key for the drive, with its signature over [`device_key_statement`] (the
+/// device holds the private half). AzDrive sends it once the device holds the drive - it joined
+/// it, set up its encryption or unlocked it. The key proves ownership for a restore of the
+/// locked drive ([`proof`]) as long as the device's token family is not revoked - and for
+/// nothing else: device keys are no recovery keys, so a recovery lockdown or a change of the
+/// recovery keys never takes one. Taken only while the drive is open, so no key can be added
+/// once the drive is locked; at most [`drives::DEVICES_MAX`] per drive. The same key again
+/// answers its id; 201 a new one.
+pub async fn register_device_key<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = drives::load_drive(svc, id).await?;
+    let (family, member) = drives::authenticate(svc, id, req, now).await?;
+    drives::not_pending(&drive, &member)?;
+    crate::ban::not_banned(&drive)?;
+    not_locked(&drive)?;
+    let bad = |why: &str| Response::error(400, "bad_request", why.to_string());
+    let given = serde_json::from_value::<DeviceKeyRegistration>(req.json())
+        .map_err(|_| bad("{\"public_key\", \"signature\"}"))?;
+    let vk = keys::ed::verifying_key_from_b64(&given.public_key)
+        .map_err(|_| bad("public_key: an Ed25519 key, 32 bytes in base64"))?;
+    let statement = device_key_statement(id, &given.public_key);
+    keys::ed::verify_b64(&given.public_key, statement.as_bytes(), &given.signature).map_err(
+        |_| Response::error(401, "bad_signature", "the key did not sign its registration"),
+    )?;
+    let pubkey = azlin_proto::b64(vk.as_bytes());
+    let found = svc
+        .db
+        .query(
+            "select id from device_keys where drive = ? and pubkey = ?",
+            args![id, pubkey.clone()],
+        )
+        .await
+        .map_err(db_err)?;
+    if let Some(r) = found.first() {
+        return Ok(Response::answer(200, &DeviceKeyAnswer { key_id: r.str("id") }));
+    }
+    let count = svc
+        .db
+        .query("select count(*) as n from device_keys where drive = ?", args![id])
+        .await
+        .map_err(db_err)?;
+    if count.first().map_or(0, |r| r.i64("n")) >= drives::DEVICES_MAX {
+        let why = "this drive holds as many device keys as it may";
+        return Err(Response::error(409, "too_many_keys", why));
+    }
+    let key_id = format!(
+        "dk_{}",
+        azlin_proto::b32(&azlin_proto::random_vec(10)).to_ascii_lowercase()
+    );
+    let master = svc.current_master().await?;
+    let mac = rowsig::row_mac(&master, &device_key_msg(&key_id, id, &family, &pubkey));
+    let day = azlin_proto::time::day_start(now);
+    svc.db
+        .execute(
+            "insert into device_keys(id, drive, family, pubkey, created_at, mac) values(?, ?, ?, ?, ?, ?)",
+            args![key_id.clone(), id, family, pubkey, day, mac],
+        )
+        .await
+        .map_err(db_err)?;
+    Ok(Response::answer(201, &DeviceKeyAnswer { key_id }))
 }
 
 #[cfg(test)]
