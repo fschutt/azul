@@ -8,8 +8,8 @@
 //!
 //! Every dictionary is named by its id in each segment that uses it (codec byte 4). An id is
 //! never reused and a shipped file is never changed: a better dictionary gets a new id, and the
-//! old one stays here so that every segment ever written still decodes. The tests pin each
-//! file's BLAKE3.
+//! old one stays here so that every segment ever written still decodes. `tests/dicts.rs` pins
+//! each file's SHA-256.
 
 use crate::detect::Kind;
 
