@@ -232,12 +232,16 @@ fn drain_remove_replace_and_apply_are_planned_before_they_run() {
         remove_request(4).run_args(),
         ["server", "remove", "4", "--yes"]
     );
+    // a dead disk is a switch beside Replace, not a word typed after the serial
     let mut f = Forms::default();
-    f.set(Field::DiskSerial, "ZL2ABC05 dead");
+    f.set(Field::DiskSerial, "ZL2ABC05");
+    f.flip(crate::forms::Toggle::ReplaceDead);
     assert_eq!(
         replace_request(&f).unwrap().args,
         ["disk", "replace", "ZL2ABC05", "--dead"]
     );
+    f.flip(crate::forms::Toggle::ReplaceDead);
+    assert_eq!(replace_request(&f).unwrap().args, ["disk", "replace", "ZL2ABC05"]);
     f.set(Field::DiskSerial, "");
     assert!(replace_request(&f).is_err());
     assert_eq!(apply_request().plan_args(), ["map", "apply", "--dry-run"]);
