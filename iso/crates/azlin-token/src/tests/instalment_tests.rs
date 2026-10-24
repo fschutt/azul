@@ -186,11 +186,17 @@ fn an_issue_answer_is_kept_for_as_long_as_its_tokens_can_be_redeemed() {
         .as_str()
         .and_then(|v| v.parse().ok())
         .expect("a day");
-    let kept_from = T.div_euclid(DAY) - TOKEN_VALID_YEARS * 366;
+    // the purge runs 31 days after the answer: that answer stays, and every answer stays for
+    // the years its tokens are valid, counted from the purge's day
+    let today = (T + 31 * DAY).div_euclid(DAY);
     assert!(
-        cutoff <= kept_from,
+        cutoff <= T.div_euclid(DAY),
+        "the answer of 31 days ago is purged"
+    );
+    assert!(
+        cutoff <= today - TOKEN_VALID_YEARS * 365,
         "kept {} days, not as long as its tokens",
-        T.div_euclid(DAY) + 31 - cutoff
+        today - cutoff
     );
 }
 

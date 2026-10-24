@@ -71,6 +71,11 @@ pub(crate) fn rows_of(member: &str, pending: bool, status: &str) -> Vec<(&'stati
         ("created_at", json!(T - 86_400)),
         ("retention_days", json!(14)),
         ("ban_until", json!(null)),
+        // the schema's column: a pending lockdown froze the bucket and said so
+        (
+            "read_only_reason",
+            json!(pending.then_some("lockdown_pending")),
+        ),
         ("version", json!(1)),
     ];
     vec![

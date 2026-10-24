@@ -297,9 +297,7 @@ fn a_voucher_asked_again_with_its_key_gets_its_first_answer() {
 /// spent or taken twice. Without it the voucher was spent on a drive nobody could open.
 #[test]
 fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
-    use crate::grant_tests::{
-        after_first, family_in, generation_in, kept_row, sent_any, wrote, KEY,
-    };
+    use crate::grant_tests::{after_first, family_in, generation_in, kept_row, wrote, KEY};
     use crate::price_tests::{decided, priced_answers, prices_cfg, sold, with_price};
     use crate::tests::{service_on, Scripted};
     const FIRST: &str = "dt_f_first.0.the-first-token-of-the-pool-drive";
@@ -397,7 +395,16 @@ fn a_new_drive_s_voucher_asked_again_with_its_key_gets_the_same_drive() {
         "the new ticket counts"
     );
     assert!(!wrote(&again, "update vouchers"), "nothing spent twice");
-    assert!(!sent_any(&again, "drive_pool"), "no second drive");
+    // no pool slot taken (looked up by tier, then deleted); the sign-up's price view still
+    // counts the pool's slots
+    let taken: Vec<String> = again
+        .seen()
+        .into_iter()
+        .filter(|s| {
+            s.contains("from drive_pool where tier") || s.contains("delete from drive_pool")
+        })
+        .collect();
+    assert!(taken.is_empty(), "no second drive: {taken:#?}");
 }
 
 /// A banned drive spends no voucher either: it cannot use the days.

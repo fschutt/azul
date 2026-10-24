@@ -802,12 +802,8 @@ fn a_cancelled_recovery_lockdown_writes_why_the_bucket_is_still_read_only() {
     let kit = key(1);
     let path = "/v1/drives/d_x/lockdown/cancel";
     for (status, why) in [("read_only", Some("unpaid")), ("active", None)] {
+        // rows_of's pending bucket names the lockdown as why it is read-only
         let mut a = rows_of("owner", true, status);
-        for (prefix, rows) in a.iter_mut() {
-            if *prefix == "from buckets where name" {
-                rows[0].push(("read_only_reason", json!("lockdown_pending")));
-            }
-        }
         a.insert(
             0,
             ("from drives d", vec![drive_of(Some(&kit), true, status)]),

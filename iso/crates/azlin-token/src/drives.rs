@@ -2590,7 +2590,9 @@ mod tests {
 
     fn revoked(seen: &std::sync::Mutex<Vec<String>>) -> bool {
         let seen = seen.lock().unwrap();
-        seen.iter().any(|s| s.contains("revoked_reason"))
+        // the revoking update; the drive's info reads each member's revoked_reason too
+        seen.iter()
+            .any(|s| s.contains("update drive_tokens set revoked_at"))
     }
 
     #[test]
