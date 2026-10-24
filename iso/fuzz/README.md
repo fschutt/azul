@@ -27,3 +27,13 @@ The S3 front's targets link `azinit` with its `fuzzing` feature (`s3d::s3::stub`
 The shard store's formats: `needle` decodes both needle headers (block pieces and map shards) and the
 block table; `shard_rpc` the framed shard RPC bodies between servers, receipts, and the mapping of a
 chunk range to its data shards.
+
+AzDrive's client-side compression (`crates/azlin-compress`, `crates/azlin-preflate`):
+
+| target | what |
+|---|---|
+| `compress_decode` | any bytes as an AZC1 container: an error or the file, never a panic or more than the cap |
+| `compress_roundtrip` | decode(encode(x)) == x under any options, with x as it is, behind a JPEG marker, or inside a real gzip file, PNG, ZIP member or PDF stream (so the deflate analysis, the JPEG scan and Lepton parse what the fuzzer chose) |
+| `compress_records` | the record stream of both transforms (literal, Lepton, deflate, PNG IDAT, nested) decoded directly |
+| `preflate_recreate` | the deflate rebuild from a real stream's plain text with damaged corrections: an error or at most the stated length |
+| `preflate_analyze` | the deflate analysis of untrusted data: an error, or corrections that rebuild exactly the bytes it consumed |
