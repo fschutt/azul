@@ -139,3 +139,21 @@ fn a_program_that_does_not_start_is_named_with_how_to_get_it() {
     let denied = super::super::localrun::spawn_error("x", OsStr::new("/bin/thing"), &Error::from(ErrorKind::PermissionDenied)).to_string();
     assert!(denied.contains("/bin/thing") && denied.to_lowercase().contains("permission"), "{denied}");
 }
+
+/// No keychain prompt from a debug build (every rebuild is a new code signature, and macOS asks
+/// again for each entry it reads): unless AZLIN_KEYCHAIN says otherwise, a debug azctl or AzCtl
+/// keeps its secrets in the encrypted test file.
+#[test]
+fn a_debug_build_never_asks_the_os_keychain() {
+    let (_run, entered) = begin(io());
+    let chosen = super::super::keychain::backend();
+    let asked = crate::ctx::var("AZLIN_KEYCHAIN").ok();
+    drop(entered);
+    if cfg!(debug_assertions) && asked.is_none() {
+        assert_eq!(chosen, super::super::keychain::Backend::File);
+    }
+    let (_run, entered) = begin(io().with_var("AZLIN_KEYCHAIN", "macos"));
+    let named = super::super::keychain::backend();
+    drop(entered);
+    assert_eq!(named, super::super::keychain::Backend::MacOs, "a choice still wins");
+}

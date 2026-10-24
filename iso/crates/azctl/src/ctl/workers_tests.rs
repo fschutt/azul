@@ -148,22 +148,32 @@ fn each_worker_lives_in_its_folder_of_the_checkout_and_answers_on_its_own_path()
     assert_eq!(Worker::Meet.process(), "worker-meet");
 }
 
-/// The runner: wrangler where the settings or discovery find it, else Node.js's npx beside the
-/// node program, which fetches the pinned wrangler.
+/// The runner: a wrangler on the PATH or in Homebrew's folders, else Node.js's npx there, which
+/// fetches the pinned wrangler (no setting names them: Node.js is a program like git).
 #[test]
-fn the_runner_is_wrangler_else_npx_beside_node() {
-    let dir = tempfile::tempdir().unwrap();
-    let node = dir.path().join("node");
-    let npx = dir.path().join("npx");
-    std::fs::write(&node, b"").unwrap();
-    std::fs::write(&npx, b"").unwrap();
-    assert_eq!(Runner::of(None, Some(node.as_path())), Some(Runner::Npx(npx.clone())));
-    let wrangler = dir.path().join("wrangler");
+fn the_runner_is_wrangler_else_npx_on_the_path_or_in_homebrew() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let dirs = vec![first.path().to_path_buf(), second.path().to_path_buf()];
+    let is_file = |p: &std::path::Path| p.is_file();
+    assert_eq!(Runner::find_in(&dirs, &is_file), None, "neither");
+    std::fs::write(second.path().join("npx"), b"").unwrap();
     assert_eq!(
-        Runner::of(Some(wrangler.as_path()), Some(node.as_path())),
-        Some(Runner::Wrangler(wrangler))
+        Runner::find_in(&dirs, &is_file),
+        Some(Runner::Npx(second.path().join("npx")))
     );
-    assert_eq!(Runner::of(None, None), None);
-    std::fs::remove_file(&npx).unwrap();
-    assert_eq!(Runner::of(None, Some(node.as_path())), None, "node without npx");
+    std::fs::write(second.path().join("wrangler"), b"").unwrap();
+    assert_eq!(
+        Runner::find_in(&dirs, &is_file),
+        Some(Runner::Wrangler(second.path().join("wrangler"))),
+        "wrangler before npx"
+    );
+    std::fs::write(first.path().join("npx"), b"").unwrap();
+    assert_eq!(
+        Runner::find_in(&dirs, &is_file),
+        Some(Runner::Wrangler(second.path().join("wrangler"))),
+        "a wrangler anywhere wins over an npx"
+    );
+    let r = Runner::Npx(second.path().join("npx"));
+    assert_eq!(r.dir(), Some(second.path()), "node beside it goes on the Worker's PATH");
 }
