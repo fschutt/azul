@@ -1504,7 +1504,10 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                      status = 'active' where id = ?",
                     args![tomorrow, days * 86_400, id.clone()],
                 ),
-                Stmt::new("select period_until from drives where id = ?", args![id.clone()]),
+                Stmt::new(
+                    "select period_until from drives where id = ?",
+                    args![id.clone()],
+                ),
             ];
             let until = match svc.db.transaction(&stmts).await {
                 Ok(rows) => rows

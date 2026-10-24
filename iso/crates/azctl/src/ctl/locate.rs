@@ -216,7 +216,13 @@ fn node_of(nodes: &[Node], server: u32) -> Option<&Node> {
 }
 
 /// The map's placement and the node's answer, joined per position.
-fn merge(place: ChunkPlace, found: Option<&ChunkWhere>, len: Option<u32>, asked: Option<String>, mut errors: Vec<String>) -> ChunkDoc {
+fn merge(
+    place: ChunkPlace,
+    found: Option<&ChunkWhere>,
+    len: Option<u32>,
+    asked: Option<String>,
+    mut errors: Vec<String>,
+) -> ChunkDoc {
     if let Some(w) = found {
         errors.extend(w.errors.iter().cloned());
     }
@@ -264,7 +270,8 @@ async fn where_chunk(
     chunk: [u8; 16],
     len: Option<u32>,
 ) -> anyhow::Result<ChunkDoc> {
-    let place = place_chunk(m, placer, &chunk).map_err(|e| out::err(out::NOT_FOUND, e.to_string()))?;
+    let place =
+        place_chunk(m, placer, &chunk).map_err(|e| out::err(out::NOT_FOUND, e.to_string()))?;
     let acting = health::acting_server(m, place.pg);
     let node = acting.and_then(|a| node_of(nodes, a));
     let mut errors = Vec::new();
@@ -275,14 +282,22 @@ async fn where_chunk(
             match sites::admin_post_with(ops, n, "/admin/pg/locate", body, LOCATE_TIMEOUT).await {
                 Ok(text) => match serde_json::from_str::<ChunkWhere>(&text) {
                     Ok(w) => found = Some(w),
-                    Err(e) => errors.push(format!("{}: an answer that does not parse: {e}", n.name)),
+                    Err(e) => {
+                        errors.push(format!("{}: an answer that does not parse: {e}", n.name))
+                    }
                 },
                 Err(e) => errors.push(format!("{}: {e}", n.name)),
             }
         }
         None => errors.push(format!("group {}: no node acts for it", place.pg)),
     }
-    Ok(merge(place, found.as_ref(), len, node.map(|n| n.name.clone()), errors))
+    Ok(merge(
+        place,
+        found.as_ref(),
+        len,
+        node.map(|n| n.name.clone()),
+        errors,
+    ))
 }
 
 /// The numbers over every chunk.
@@ -321,7 +336,12 @@ fn chunk_bytes(hex: &str) -> anyhow::Result<[u8; 16]> {
 }
 
 /// `azctl locate object <bucket> <key>`.
-pub async fn object(ops: &Ops, cluster: &str, bucket: &str, key: &str) -> anyhow::Result<ObjectDoc> {
+pub async fn object(
+    ops: &Ops,
+    cluster: &str,
+    bucket: &str,
+    key: &str,
+) -> anyhow::Result<ObjectDoc> {
     let (m, nodes) = fleet(ops, cluster).await?;
     let placer = Placer::new(&m);
     // any server of the block holds the metadata; the first that knows the object answers
@@ -338,7 +358,9 @@ pub async fn object(ops: &Ops, cluster: &str, bucket: &str, key: &str) -> anyhow
                 Ok(v) => errors.push(format!(
                     "{}: {}",
                     n.name,
-                    v.get("error").and_then(Value::as_str).unwrap_or("no such object")
+                    v.get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("no such object")
                 )),
                 Err(e) => errors.push(format!("{}: an answer that does not parse: {e}", n.name)),
             },
@@ -352,11 +374,21 @@ pub async fn object(ops: &Ops, cluster: &str, bucket: &str, key: &str) -> anyhow
         ));
     };
     let mut chunks = Vec::new();
-    for c in meta.get("chunks").and_then(Value::as_array).into_iter().flatten() {
+    for c in meta
+        .get("chunks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let id = c.get("chunk").and_then(Value::as_str).unwrap_or_default();
-        let len = c.get("len").and_then(Value::as_u64).and_then(|l| u32::try_from(l).ok());
+        let len = c
+            .get("len")
+            .and_then(Value::as_u64)
+            .and_then(|l| u32::try_from(l).ok());
         if c.get("placed").and_then(Value::as_bool) == Some(false) {
-            errors.push(format!("chunk {id}: a block chunk (its pieces are not placed by the map)"));
+            errors.push(format!(
+                "chunk {id}: a block chunk (its pieces are not placed by the map)"
+            ));
             continue;
         }
         match chunk_bytes(id) {
@@ -364,7 +396,14 @@ pub async fn object(ops: &Ops, cluster: &str, bucket: &str, key: &str) -> anyhow
             Err(e) => errors.push(e.to_string()),
         }
     }
-    let offsite = match sites::admin_post(ops, node, "/admin/offsite/locate", json!({ "bucket": bucket, "key": key })).await {
+    let offsite = match sites::admin_post(
+        ops,
+        node,
+        "/admin/offsite/locate",
+        json!({ "bucket": bucket, "key": key }),
+    )
+    .await
+    {
         Ok(text) => {
             let v: Value = serde_json::from_str(&text).unwrap_or_default();
             Some(OffsiteDoc {
@@ -372,11 +411,18 @@ pub async fn object(ops: &Ops, cluster: &str, bucket: &str, key: &str) -> anyhow
                 target: v.get("target").and_then(Value::as_str).map(str::to_string),
                 version: v.get("version").and_then(Value::as_u64),
                 present: v.get("present").and_then(Value::as_bool),
-                detail: v.get("detail").and_then(Value::as_str).unwrap_or_default().to_string(),
+                detail: v
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
             })
         }
         Err(e) => {
-            errors.push(format!("{}: the off-site copy was not asked: {e}", node.name));
+            errors.push(format!(
+                "{}: the off-site copy was not asked: {e}",
+                node.name
+            ));
             None
         }
     };
@@ -430,7 +476,12 @@ pub async fn disk(
         .disks
         .iter()
         .find(|d| i64::from(d.server) == n.id && (d.tag == disk || d.id.to_string() == disk))
-        .ok_or_else(|| out::err(out::NOT_FOUND, format!("{node} has no disk {disk} in the map")))?;
+        .ok_or_else(|| {
+            out::err(
+                out::NOT_FOUND,
+                format!("{node} has no disk {disk} in the map"),
+            )
+        })?;
     let body = json!({ "disk": d.id, "limit": limit, "after_pg": after_pg });
     let text = sites::admin_post_with(ops, n, "/admin/pg/disk", body, LOCATE_TIMEOUT).await?;
     let v: Value = serde_json::from_str(&text)?;
@@ -443,10 +494,26 @@ pub async fn disk(
         .into_iter()
         .flatten()
         .map(|e| DiskShardDoc {
-            pg: e.get("pg").and_then(Value::as_u64).and_then(|x| u32::try_from(x).ok()).unwrap_or(0),
-            chunk: e.get("chunk").and_then(Value::as_str).unwrap_or_default().to_string(),
-            pos: e.get("pos").and_then(Value::as_u64).and_then(|x| u8::try_from(x).ok()).unwrap_or(0),
-            len: e.get("len").and_then(Value::as_u64).and_then(|x| u32::try_from(x).ok()).unwrap_or(0),
+            pg: e
+                .get("pg")
+                .and_then(Value::as_u64)
+                .and_then(|x| u32::try_from(x).ok())
+                .unwrap_or(0),
+            chunk: e
+                .get("chunk")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            pos: e
+                .get("pos")
+                .and_then(Value::as_u64)
+                .and_then(|x| u8::try_from(x).ok())
+                .unwrap_or(0),
+            len: e
+                .get("len")
+                .and_then(Value::as_u64)
+                .and_then(|x| u32::try_from(x).ok())
+                .unwrap_or(0),
             epoch: e.get("epoch").and_then(Value::as_u64).unwrap_or(0),
         })
         .collect::<Vec<_>>();
@@ -460,7 +527,10 @@ pub async fn disk(
         groups: v.get("groups").and_then(Value::as_u64).unwrap_or(0),
         shown: entries.len(),
         more: v.get("more").and_then(Value::as_bool).unwrap_or(false),
-        next_pg: v.get("next_pg").and_then(Value::as_u64).and_then(|x| u32::try_from(x).ok()),
+        next_pg: v
+            .get("next_pg")
+            .and_then(Value::as_u64)
+            .and_then(|x| u32::try_from(x).ok()),
         entries,
         errors: v
             .get("errors")
@@ -489,7 +559,11 @@ fn chunk_lines(c: &ChunkDoc, t: &mut String) {
         s.disks,
         s.servers,
         s.datacenters,
-        if s.rule_kept { "the rule holds" } else { "the rule is NOT kept" }
+        if s.rule_kept {
+            "the rule holds"
+        } else {
+            "the rule is NOT kept"
+        }
     ));
     for sh in &c.shards {
         t.push_str(&format!(
@@ -529,7 +603,11 @@ pub fn object_text(d: &ObjectDoc) -> String {
                 Some(false) => "MISSING",
                 None => "not known",
             },
-            if o.detail.is_empty() { String::new() } else { format!(" - {}", o.detail) }
+            if o.detail.is_empty() {
+                String::new()
+            } else {
+                format!(" - {}", o.detail)
+            }
         )),
         None => t.push_str("off-site copy: not asked\n"),
     }
@@ -641,27 +719,58 @@ mod tests {
     #[test]
     fn the_map_s_placement_and_the_node_s_answer_join_per_position() {
         let w = found(["ok", "ok", "missing", "ok", "ok", "ok"]);
-        let c = merge(place([1, 2, 3, 4, 5, 6]), Some(&w), Some(4096), Some("ams1-s1".into()), Vec::new());
+        let c = merge(
+            place([1, 2, 3, 4, 5, 6]),
+            Some(&w),
+            Some(4096),
+            Some("ams1-s1".into()),
+            Vec::new(),
+        );
         assert_eq!(c.shards.len(), 6);
         assert_eq!(c.shards[2].state, "missing");
         assert_eq!(c.shards[2].at, None);
         assert_eq!(c.shards[0].at, Some(1));
         assert!(!c.whole && c.readable, "five held: readable, not whole");
         assert_eq!(c.asked.as_deref(), Some("ams1-s1"));
-        let none = merge(place([1, 2, 3, 4, 5, 6]), None, None, None, vec!["no node".into()]);
+        let none = merge(
+            place([1, 2, 3, 4, 5, 6]),
+            None,
+            None,
+            None,
+            vec!["no node".into()],
+        );
         assert!(none.shards.iter().all(|s| s.state == "unknown"));
         assert!(!none.whole && !none.readable);
     }
 
     #[test]
     fn the_summary_counts_distinct_disks_servers_and_datacenters_over_every_chunk() {
-        let a = merge(place([1, 2, 3, 4, 5, 6]), Some(&found(["ok"; 6])), None, None, Vec::new());
-        let b = merge(place([4, 5, 6, 13, 14, 15]), Some(&found(["ok", "ok", "ok", "ok", "missing", "ok"])), None, None, Vec::new());
+        let a = merge(
+            place([1, 2, 3, 4, 5, 6]),
+            Some(&found(["ok"; 6])),
+            None,
+            None,
+            Vec::new(),
+        );
+        let b = merge(
+            place([4, 5, 6, 13, 14, 15]),
+            Some(&found(["ok", "ok", "ok", "ok", "missing", "ok"])),
+            None,
+            None,
+            Vec::new(),
+        );
         let s = summary(&[a, b]);
         assert_eq!((s.chunks, s.whole, s.readable, s.rule_kept), (2, 1, 2, 2));
         assert_eq!((s.disks, s.servers, s.datacenters), (9, 2, 1));
         assert!(!s.ok(), "one chunk is not whole");
-        assert!(Summary { chunks: 1, whole: 1, readable: 1, rule_kept: 1, ..Summary::default() }.ok());
+        assert!(Summary {
+            chunks: 1,
+            whole: 1,
+            readable: 1,
+            rule_kept: 1,
+            ..Summary::default()
+        }
+        .ok());
         assert!(!Summary::default().ok(), "no chunks is no proof");
     }
 

@@ -109,7 +109,11 @@ struct ObjectBody {
 
 /// The live shards `disk` holds, a page at a time over its non-empty groups, with the totals
 /// from the disk's digests.
-async fn disk_shards(members: &Members, map: &ClusterMap, b: &DiskListBody) -> (StatusCode, String) {
+async fn disk_shards(
+    members: &Members,
+    map: &ClusterMap,
+    b: &DiskListBody,
+) -> (StatusCode, String) {
     let limit = b.limit.unwrap_or(200).clamp(1, 2000) as usize;
     let digests = match members.digests(b.disk, (0..PG_COUNT).collect()).await {
         Ok(d) => d,
@@ -241,8 +245,8 @@ pub async fn handle(
                 Ok(b) => b,
                 Err(e) => return refuse(StatusCode::BAD_REQUEST, e.to_string()),
             };
-            let Some(chunk) = azlin_proto::hex_decode(b.chunk.trim())
-                .and_then(|v| <[u8; 16]>::try_from(v).ok())
+            let Some(chunk) =
+                azlin_proto::hex_decode(b.chunk.trim()).and_then(|v| <[u8; 16]>::try_from(v).ok())
             else {
                 return refuse(StatusCode::BAD_REQUEST, "chunk: 32 hex digits");
             };

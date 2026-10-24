@@ -394,7 +394,10 @@ pub fn release_origins(
 }
 
 /// The bytes of the first of `origins` that `get` serves, or every error in order.
-pub async fn first_that_serves<F, Fut>(origins: Vec<Origin>, mut get: F) -> Result<(Vec<u8>, Origin), String>
+pub async fn first_that_serves<F, Fut>(
+    origins: Vec<Origin>,
+    mut get: F,
+) -> Result<(Vec<u8>, Origin), String>
 where
     F: FnMut(Origin) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<u8>, String>>,
@@ -563,8 +566,9 @@ pub async fn prepare(node: &Node, version: &str) -> Result<Plan, String> {
         .map(String::from);
     let downgrade = PathBuf::from(NEXT_DIR).join(DOWNGRADE_FILE);
     match permission {
-        Some(p) => std::fs::write(&downgrade, p)
-            .map_err(|e| format!("{}: {e}", downgrade.display()))?,
+        Some(p) => {
+            std::fs::write(&downgrade, p).map_err(|e| format!("{}: {e}", downgrade.display()))?
+        }
         None => match std::fs::remove_file(&downgrade) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -889,17 +893,17 @@ mod tests {
         assert_eq!(KERNEL_MAX, 64 * 1024 * 1024, "one cap, init's");
         let http = crate::util::http::build_client(Duration::from_secs(30));
         let url = serve_once(64 * 1024 * 1024 + 1, 0).await;
-        let refused = tokio::time::timeout(
-            Duration::from_secs(10),
-            get_capped(&http, &url, KERNEL_MAX),
-        )
-        .await
-        .expect("refused on the announced length, not after waiting for the body");
+        let refused =
+            tokio::time::timeout(Duration::from_secs(10), get_capped(&http, &url, KERNEL_MAX))
+                .await
+                .expect("refused on the announced length, not after waiting for the body");
         let why = refused.expect_err("over the cap");
         assert!(why.contains("over"), "{why}");
 
         let url = serve_once(64 * 1024 * 1024, 64 * 1024 * 1024).await;
-        let bytes = get_capped(&http, &url, KERNEL_MAX).await.expect("at the cap");
+        let bytes = get_capped(&http, &url, KERNEL_MAX)
+            .await
+            .expect("at the cap");
         assert_eq!(bytes.len(), 64 * 1024 * 1024);
     }
 
@@ -930,7 +934,10 @@ mod tests {
             lengths.windows(2).all(|w| w[0] == w[1]),
             "the handed line does not grow: {lengths:?}"
         );
-        assert_eq!(cmdline_value_in(&handed, "azlin.slot").as_deref(), Some("a"));
+        assert_eq!(
+            cmdline_value_in(&handed, "azlin.slot").as_deref(),
+            Some("a")
+        );
     }
 
     fn cmdline_value_in(line: &str, key: &str) -> Option<String> {
@@ -980,14 +987,13 @@ mod tests {
     /// is not also an outage of fixes.
     #[tokio::test]
     async fn a_release_file_comes_from_the_control_database_first_and_falls_back_to_the_peers() {
-        let origins = release_origins(
-            URL,
-            Some("b1.s3.example"),
-            &[ip("203.0.113.10")],
-            None,
-        );
+        let origins = release_origins(URL, Some("b1.s3.example"), &[ip("203.0.113.10")], None);
         assert_eq!(origins.first(), Some(&Origin::Control), "{origins:?}");
-        assert_eq!(origins.len(), 3, "the control database, the URL, one node: {origins:?}");
+        assert_eq!(
+            origins.len(),
+            3,
+            "the control database, the URL, one node: {origins:?}"
+        );
         // the control plane serves
         let (bytes, from) = first_that_serves(origins.clone(), |o| async move {
             match o {
@@ -997,7 +1003,10 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!((bytes.as_slice(), from), (&b"from turso"[..], Origin::Control));
+        assert_eq!(
+            (bytes.as_slice(), from),
+            (&b"from turso"[..], Origin::Control)
+        );
         // it does not: the URL is down too, the block's node serves
         let (bytes, from) = first_that_serves(origins, |o| async move {
             match o {

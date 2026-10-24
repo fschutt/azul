@@ -41,9 +41,7 @@ impl Target {
         Target::ALL
             .into_iter()
             .find(|t| t.name() == s)
-            .ok_or_else(|| {
-                anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", "))
-            })
+            .ok_or_else(|| anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", ")))
     }
     pub fn name(&self) -> &'static str {
         match self {
@@ -396,9 +394,8 @@ mod tests {
                 .chain(["--target".to_string(), t.to_string()])
                 .collect()
         };
-        let refs = |v: &Vec<String>| -> bool {
-            parse(&v.iter().map(String::as_str).collect::<Vec<_>>())
-        };
+        let refs =
+            |v: &Vec<String>| -> bool { parse(&v.iter().map(String::as_str).collect::<Vec<_>>()) };
         assert!(!refs(&with("generic-x86")), "refused at parse time");
         assert!(!parse(&create), "site create needs --target");
         assert!(refs(&with("cloud-x86")));

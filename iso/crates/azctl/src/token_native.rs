@@ -400,11 +400,11 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         config.year = year;
     }
     if let Some(file) = &o.issuer_keys {
-        let keys: std::collections::BTreeMap<String, String> =
-            serde_json::from_slice(&std::fs::read(file).map_err(|e| {
-                anyhow::anyhow!("--issuer-keys {}: {e}", file.display())
-            })?)
-            .map_err(|e| anyhow::anyhow!("--issuer-keys {}: {e}", file.display()))?;
+        let keys: std::collections::BTreeMap<String, String> = serde_json::from_slice(
+            &std::fs::read(file)
+                .map_err(|e| anyhow::anyhow!("--issuer-keys {}: {e}", file.display()))?,
+        )
+        .map_err(|e| anyhow::anyhow!("--issuer-keys {}: {e}", file.display()))?;
         config.issuer_keys.extend(keys);
     }
     config.webhook_secret = o.webhook_secret.clone();

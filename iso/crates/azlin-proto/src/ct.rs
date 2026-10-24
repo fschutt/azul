@@ -38,7 +38,11 @@ fn normal_serial(hex: &str) -> Option<String> {
         return None;
     }
     let t = h.trim_start_matches('0');
-    Some(if t.is_empty() { "0".into() } else { t.to_string() })
+    Some(if t.is_empty() {
+        "0".into()
+    } else {
+        t.to_string()
+    })
 }
 
 /// The entries of a crt.sh JSON answer (`?q=%.<domain>&output=json`); malformed ones are skipped.
@@ -145,7 +149,10 @@ pub async fn due<H: crate::hrana::HttpPost>(
     now: i64,
 ) -> Result<Option<i64>, crate::hrana::HranaError> {
     let rows = db
-        .query("select baseline, last_run from ct_state where id = 1", vec![])
+        .query(
+            "select baseline, last_run from ct_state where id = 1",
+            vec![],
+        )
         .await?;
     Ok(match rows.first() {
         None => Some(now),
@@ -181,7 +188,12 @@ pub async fn our_serials<H: crate::hrana::HttpPost>(
         "select cert_pem from tls_certs",
         "select cert_pem from tls_node_certs",
     ] {
-        pems.extend(db.query(sql, vec![]).await?.iter().map(|r| r.str("cert_pem")));
+        pems.extend(
+            db.query(sql, vec![])
+                .await?
+                .iter()
+                .map(|r| r.str("cert_pem")),
+        );
     }
     Ok(serials_of(&pems))
 }
@@ -228,7 +240,9 @@ AKv4lQ8zTQwbcRMaWg==
 
     #[test]
     fn our_serials_come_out_of_the_certificates_we_hold() {
-        let der = crate::der::pem_blocks(PEM, "CERTIFICATE").unwrap().remove(0);
+        let der = crate::der::pem_blocks(PEM, "CERTIFICATE")
+            .unwrap()
+            .remove(0);
         assert_eq!(
             cert_serial(&der).as_deref(),
             Some("a1b2c3d4e5f60718293a4b5c6d7e8f9")
@@ -284,7 +298,7 @@ AKv4lQ8zTQwbcRMaWg==
                 .iter()
                 .find(|s| s.args.first() == Some(&crate::hrana::Value::from(serial)))
                 .expect(serial);
-            s.args.iter().any(|a| *a == crate::hrana::Value::Integer(1))
+            s.args.contains(&crate::hrana::Value::Integer(1))
         };
         assert!(known("aa"), "ours");
         assert!(known("bb"), "valid before the first look");

@@ -566,7 +566,10 @@ mod tests {
             cfg,
         );
         let r = issuer_for(&svc, "100GB", 2026).expect_err("no key made");
-        assert_eq!((r.status, error_of(&r).as_str()), (503, "issuer_key_missing"));
+        assert_eq!(
+            (r.status, error_of(&r).as_str()),
+            (503, "issuer_key_missing")
+        );
         assert!(svc.config().issuer_keys.is_empty());
         let written = std::fs::read_dir(&dir).unwrap().count();
         let _ = std::fs::remove_dir_all(&dir);

@@ -389,10 +389,7 @@ fn a_block_at_the_order_threshold_suggests_ordering_servers_for_its_layout() {
     let s = ops::capacity_suggestions(&[full]);
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].level, "order");
-    assert_eq!(
-        s[0].command,
-        vec!["block", "order", "--count", "3"]
-    );
+    assert_eq!(s[0].command, vec!["block", "order", "--count", "3"]);
     let stop = ops::capacity_block(&b, 3, total * 9 / 10, total, 0, 0.0, now);
     let s = ops::capacity_suggestions(&[stop]);
     assert!(
