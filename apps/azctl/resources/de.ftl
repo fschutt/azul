@@ -2812,3 +2812,41 @@ azctl-golive-job-drill-restore = Server aus der externen Kopie wiederherstellen
 azctl-golive-job-drill-cleanup = Testdaten der Wiederherstellungsprobe löschen
 azctl-golive-job-vouchers = Einen Gutscheinbogen erstellen
 azctl-golive-job-cash-key = Den Schlüssel für Bargeld per Post erstellen
+
+## setup-b-boot: Inbetriebnahme > Startmedien (golive_boot.rs)
+azctl-golive-boot-intro = Der Server startet vom System-Image und liest seine Einstellungen von der kleinen Konfigurationsplatte. Hängen Sie beide über die Verwaltungsplatine des Servers (virtuelle Medien) ein oder schreiben Sie sie auf USB-Sticks.
+azctl-golive-boot-iso = Das System-Image
+azctl-golive-boot-iso-tip = Das Image, das jeder Server ausführt, als startfähige ISO. Nur eine geprüfte oder aktive Version lässt sich speichern, und jedes Stück davon wird beim Speichern gegen seine Signatur geprüft.
+azctl-golive-boot-line = Image-Reihe
+azctl-golive-boot-version = Version
+azctl-golive-boot-version-tip = Die Version, die Ihre Server gerade ausführen, ist als aktiv markiert; wählen Sie sie, außer Sie testen eine neuere.
+azctl-golive-boot-version-active = { $version } (aktiv)
+azctl-golive-boot-save-iso = ISO speichern…
+azctl-golive-boot-save-iso-tip = Speichert die ISO des System-Images an einem Ort Ihrer Wahl, gegen ihre Signatur geprüft.
+azctl-golive-boot-no-image = Es gibt noch kein geprüftes System-Image. Bereiten Sie zuerst eines auf der Seite Images vor und prüfen Sie es.
+azctl-golive-boot-err-no-image = Es gibt noch kein geprüftes System-Image zum Speichern.
+azctl-golive-boot-disk = Die Konfigurationsplatte
+azctl-golive-boot-disk-help = Eine kleine Platte mit den Einstellungen eines Servers: sein Name, der Schlüssel des Clusters und seine externe Kopie. Erstellen Sie sie für den Server, den Sie starten.
+azctl-golive-boot-disk-tip = Der Server liest beim ersten Start seine Einstellungen von dieser Platte; nur Sie können die Datei öffnen, denn die Einstellungen enthalten das Passwort der externen Kopie.
+azctl-golive-boot-server = Server
+azctl-golive-boot-server-waiting = { $server } (wartet auf den ersten Start)
+azctl-golive-boot-save-disk = Konfigurationsplatte speichern…
+azctl-golive-boot-save-disk-tip = Speichert die Konfigurationsplatte des Servers an einem Ort Ihrer Wahl.
+azctl-golive-boot-no-server = Auf diesem Computer wurde noch kein Server registriert. Registrieren Sie einen unter Server, Server hinzufügen.
+azctl-golive-boot-err-no-server = Wählen Sie den Server, dessen Konfigurationsplatte Sie möchten.
+azctl-golive-boot-no-offsite = Die Einstellungen dieses Servers nennen keine externe Kopie: Er bewahrt keine Kopie seiner Daten anderswo auf.
+azctl-golive-boot-saved-at = Gespeichert unter
+azctl-golive-boot-saved-size = Größe
+azctl-golive-boot-sha256 = den Fingerabdruck der Datei (SHA-256)
+azctl-golive-boot-attach-title = Den Server starten
+azctl-golive-boot-attach-tip = Über die Verwaltungsplatine (iDRAC, iLO, IPMI) lassen sich Dateien wie eine CD und eine USB-Platte einhängen und der Server davon starten.
+azctl-golive-boot-attach = Dann in der Verwaltungsplatine des Servers:
+azctl-golive-boot-attach-1 = 1. Virtuelle Medien öffnen und die ISO als CD sowie die Konfigurationsplatte als Wechseldatenträger einhängen.
+azctl-golive-boot-attach-2 = 2. Den Server einmal von der virtuellen CD starten.
+azctl-golive-boot-attach-3 = 3. Nach wenigen Minuten meldet er seine Hardware: Der letzte Schritt von Server hinzufügen zeigt sie.
+azctl-golive-boot-status-waiting = { $n ->
+    [one] { $server } wartet auf den ersten Start: Erstellen Sie die Startmedien und starten Sie ihn.
+   *[other] { $server } und insgesamt { $n } Server warten auf den ersten Start: Erstellen Sie die Startmedien und starten Sie sie.
+    }
+azctl-golive-boot-status-none = Kein Server wartet auf seinen ersten Start.
+azctl-golive-boot-status-started = Jeder hier registrierte Server ist gestartet.

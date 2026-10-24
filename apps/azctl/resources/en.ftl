@@ -2814,3 +2814,41 @@ azctl-golive-job-drill-restore = Restore the server from the off-site copy
 azctl-golive-job-drill-cleanup = Delete the restore drill's test data
 azctl-golive-job-vouchers = Make a voucher sheet
 azctl-golive-job-cash-key = Make the key for cash by post
+
+## setup-b-boot: Go-live > Boot media (golive_boot.rs)
+azctl-golive-boot-intro = The server starts from the system image and reads its settings from the small config disk. Attach both through the server's management board (virtual media) or write them to USB sticks.
+azctl-golive-boot-iso = The system image
+azctl-golive-boot-iso-tip = The image every server runs, as a bootable ISO. Only a checked or active version can be saved, and every piece of it is checked against its signature while it is saved.
+azctl-golive-boot-line = Image line
+azctl-golive-boot-version = Version
+azctl-golive-boot-version-tip = The version your servers run now is marked active; pick it unless you test a newer one.
+azctl-golive-boot-version-active = { $version } (active)
+azctl-golive-boot-save-iso = Save the ISO…
+azctl-golive-boot-save-iso-tip = Saves the system image's ISO where you pick, checked against its signature.
+azctl-golive-boot-no-image = There is no checked system image yet. Prepare and check one on the Images page first.
+azctl-golive-boot-err-no-image = There is no checked system image to save yet.
+azctl-golive-boot-disk = The config disk
+azctl-golive-boot-disk-help = A small disk that holds one server's settings: its name, the cluster's key and its off-site copy. Make it for the server you start.
+azctl-golive-boot-disk-tip = The server reads its settings from this disk at its first start; the file can only be opened by you, because the settings hold the off-site copy's password.
+azctl-golive-boot-server = Server
+azctl-golive-boot-server-waiting = { $server } (waits for its first start)
+azctl-golive-boot-save-disk = Save the config disk…
+azctl-golive-boot-save-disk-tip = Saves the server's config disk where you pick.
+azctl-golive-boot-no-server = No server was registered on this computer yet. Register one under Servers, Add a server.
+azctl-golive-boot-err-no-server = Pick the server whose config disk you want.
+azctl-golive-boot-no-offsite = This server's settings name no off-site copy: it keeps no copy of its data elsewhere.
+azctl-golive-boot-saved-at = Saved to
+azctl-golive-boot-saved-size = Size
+azctl-golive-boot-sha256 = the file's fingerprint (SHA-256)
+azctl-golive-boot-attach-title = Starting the server
+azctl-golive-boot-attach-tip = The management board (iDRAC, iLO, IPMI) lets you attach files as if they were a CD and a USB disk, and start the server from them.
+azctl-golive-boot-attach = Then, in the server's management board:
+azctl-golive-boot-attach-1 = 1. Open Virtual Media and attach the ISO as the CD and the config disk as a removable disk.
+azctl-golive-boot-attach-2 = 2. Start the server once from the virtual CD.
+azctl-golive-boot-attach-3 = 3. Within a few minutes it reports its hardware: the last step of Add a server shows it.
+azctl-golive-boot-status-waiting = { $n ->
+    [one] { $server } waits for its first start: make its boot media and start it.
+   *[other] { $server } and { $n } servers in all wait for their first start: make their boot media and start them.
+    }
+azctl-golive-boot-status-none = No server waits for its first start.
+azctl-golive-boot-status-started = Every server registered here has started.
