@@ -1,9 +1,9 @@
 //! The hardware and releases screen: the hardware types (each kind of server, which decides the
 //! system image it starts) with their registration in the control database; a new type's file
 //! made from a server's capture; a new release prepared in the system's source folder (the
-//! oldest version servers may go back to, the oldest that updates to it directly, how many
-//! approvers); and, once a GitHub token is stored on this computer (the owner's choice), the
-//! button that has CI build the release's images.
+//! oldest version servers may go back to, the oldest that updates to it directly, the oldest
+//! approver list they accept); and, once a GitHub token is stored on this computer (the owner's
+//! choice), the button that has CI build the release's images.
 
 use azul::{dialog::FileDialog, prelude::*};
 
