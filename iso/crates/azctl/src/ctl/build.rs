@@ -1666,4 +1666,34 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/initramfs.list");
         assert!(!stale.exists(), "{}", stale.display());
     }
+
+    #[test]
+    fn a_build_date_from_the_variable_needs_no_git() {
+        let io = crate::Io::new(std::io::sink(), std::io::sink()).with_var("SOURCE_DATE_EPOCH", "1759000000");
+        let (_run, _entered) = crate::ctx::begin(io);
+        let nowhere = tempfile::tempdir().unwrap();
+        assert_eq!(super::source_date_epoch(nowhere.path()), 1_759_000_000);
+    }
+
+    #[test]
+    fn a_build_whose_date_falls_back_to_1970_says_so_and_why() {
+        let err = super::super::test_io::Captured::default();
+        let io = crate::Io::new(std::io::sink(), err.clone());
+        let (_run, _entered) = crate::ctx::begin(io);
+        // a folder that is no git checkout: git has no commit to date the build by
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(super::source_date_epoch(plain.path()), 0);
+        let said = err.text();
+        assert!(said.contains("SOURCE_DATE_EPOCH is 0"), "{said}");
+        assert!(said.contains("git"), "the reason: {said}");
+    }
+
+    #[test]
+    fn an_image_manifest_is_not_written_without_the_commit_it_is_built_from() {
+        let io = crate::Io::new(std::io::sink(), std::io::sink());
+        let (_run, _entered) = crate::ctx::begin(io);
+        let plain = tempfile::tempdir().unwrap();
+        let e = super::head_commit(plain.path()).err().expect("no commit outside a checkout");
+        assert!(format!("{e:#}").contains("git"), "{e:#}");
+    }
 }
