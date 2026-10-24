@@ -207,3 +207,83 @@ fn the_local_test_environment_needs_no_setup() {
     assert!(!no_setup("live"));
     assert!(!no_setup("staging"));
 }
+
+/// A key store in memory that counts how often its owner is asked to unlock the signing keys.
+#[derive(Default)]
+struct CountingKeys {
+    items: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    confirms: std::sync::atomic::AtomicUsize,
+}
+
+impl azctl::api::KeyStore for CountingKeys {
+    fn get(&self, name: &str) -> Option<String> {
+        self.items.lock().unwrap().get(name).cloned()
+    }
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        self.items.lock().unwrap().insert(name.to_string(), value.to_string());
+        Ok(())
+    }
+    fn delete(&self, name: &str) -> Result<(), String> {
+        self.items.lock().unwrap().remove(name);
+        Ok(())
+    }
+    fn confirm(&self, _reason: &str) -> Result<(), String> {
+        self.confirms.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// The owner: Touch ID only when an action needs it. What the Setup page and every one of its
+/// screens read (the setup status, the encryption checks, the release keys, the hardware types,
+/// the silences, the images, the map, the prices) never unlocks a signing key.
+#[test]
+fn the_setup_pages_reads_never_unlock_a_signing_key() {
+    use std::sync::Arc;
+    let dir = std::env::temp_dir().join(format!("azctl-setup-reads-{}", std::process::id()));
+    let at = |p: &str| dir.join(p).display().to_string();
+    let vars = [
+        ("HOME", at("home")),
+        ("AZLIN_CONFIG_DIR", at("config")),
+        ("AZLIN_DEV_STATE", at("dev")),
+        ("AZLIN_TURSO_URL", "http://127.0.0.1:9".to_string()),
+    ];
+    let store = Arc::new(CountingKeys::default());
+    let keys = Arc::new(azctl::api::Keyring::new(store.clone()));
+    keys.set("trial/turso-token", "a token").unwrap();
+    keys.set("trial/token-master", "g1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=").unwrap();
+    keys.set("trial/map-key", "g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=").unwrap();
+    keys.set("trial/jwt-seed", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    keys.lock();
+    let mut reads: Vec<Vec<String>> = Vec::new();
+    for i in 0..SECTIONS.len() {
+        let f = Filters { setup_tab: i, ..Filters::default() };
+        for x in fetches(&f) {
+            if !reads.contains(&x.args) {
+                reads.push(x.args);
+            }
+        }
+    }
+    assert!(reads.iter().any(|a| a == &["setup", "status"]), "{reads:?}");
+    for args in &reads {
+        let mut io = azctl::Io::new(std::io::sink(), std::io::sink()).with_keyring(keys.clone());
+        for (k, v) in &vars {
+            io = io.with_var(*k, v);
+        }
+        match crate::runner::Call::of_args(args) {
+            Some(crate::runner::Call::Setup(call)) => {
+                let _ = call.run(io, Some("trial"));
+            }
+            _ => {
+                let mut cli: Vec<String> = ["--json", "--env", "trial"].iter().map(|s| (*s).to_string()).collect();
+                cli.extend(args.iter().cloned());
+                azctl::run(cli, io);
+            }
+        }
+        assert_eq!(
+            store.confirms.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "{args:?} unlocked a signing key"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
