@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use azlin_proto::pghealth::{NodeCheck, PgHealth};
 use azlin_proto::placement::{ClusterMap, DiskId, PG_COUNT};
+use azlin_proto::shard::MAX_DIGESTS;
 use http::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
@@ -115,10 +116,15 @@ async fn disk_shards(
     b: &DiskListBody,
 ) -> (StatusCode, String) {
     let limit = b.limit.unwrap_or(200).clamp(1, 2000) as usize;
-    let digests = match members.digests(b.disk, (0..PG_COUNT).collect()).await {
-        Ok(d) => d,
-        Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
-    };
+    // the store answers at most MAX_DIGESTS groups a request
+    let all: Vec<u32> = (0..PG_COUNT).collect();
+    let mut digests = Vec::with_capacity(all.len());
+    for part in all.chunks(MAX_DIGESTS) {
+        match members.digests(b.disk, part.to_vec()).await {
+            Ok(d) => digests.extend(d),
+            Err(e) => return refuse(StatusCode::BAD_GATEWAY, e),
+        }
+    }
     let total: u64 = digests.iter().map(|d| d.shards).sum();
     let groups = digests.iter().filter(|d| d.shards > 0).count();
     let mut entries = Vec::new();
@@ -385,5 +391,30 @@ pub async fn handle(
             }
         }
         _ => refuse(StatusCode::NOT_FOUND, "no such pg endpoint"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::s3d::pg::tests::{chunk, put_on, Stage0};
+
+    /// `azctl locate --disk` lists a disk over every placement group: the digests go to the
+    /// store in parts it takes, not all 16,384 groups in one request it refuses.
+    #[tokio::test]
+    async fn a_disk_s_shards_are_listed_over_every_group() {
+        let s = Stage0::new();
+        let c = chunk(3);
+        put_on(&s, &c, 0, 4, &c.shards[0]).await;
+        let b = DiskListBody {
+            disk: 4,
+            limit: None,
+            after_pg: None,
+        };
+        let (status, body) = disk_shards(&s.members(), &s.map, &b).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["total_shards"], 1);
+        assert_eq!(v["entries"][0]["chunk"], azlin_proto::hex(&c.id));
     }
 }

@@ -1012,3 +1012,89 @@ async fn building_the_view_leaves_the_runtime_free_for_other_requests() {
         "the runtime ran nothing else while the view was built"
     );
 }
+
+/// A shard that lands on the home of another position of its group after the disk's full stray
+/// scan (a writer still on the earlier map: a server's own disks take its shards without asking).
+/// The group's repair waits for that copy to go home, so the next pass looks inside the groups
+/// the survey found unsettled too, not only the ones the disk has no position in; else the
+/// group stays "to work on, 0 bytes left" until the weekly full scan.
+#[tokio::test]
+async fn a_stray_on_another_positions_home_after_the_full_scan_goes_home_on_the_next_pass() {
+    let s = Stage0::new();
+    let first = chunk(10);
+    write(&s, &first, &[]).await;
+    let r = s.pass(NOW).await;
+    assert!(r.histogram.complete());
+    let c = chunks(40).into_iter().find(|c| c.pg != first.pg).unwrap();
+    write(&s, &c, &[2]).await;
+    let p = s.placement(c.pg);
+    let member = p.disks[0];
+    put_on(&s, &c, 2, member, &c.shards[2]).await;
+    let r = s.pass(NOW + 30).await;
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == member).unwrap();
+    assert_eq!(
+        (pushed.copied, pushed.deleted),
+        (1, 1),
+        "the stray on a home of the group goes home without a full scan"
+    );
+    assert_eq!(
+        read(&s, p.disks[2], &c, 2).await.as_deref(),
+        Some(&c.shards[2][..])
+    );
+    assert!(s.pass(NOW + 60).await.tasks.is_empty(), "settled");
+}
+
+/// A group the survey finds uneven only because a chunk's writer is still sending its shards
+/// (or one landed between two disks' digests) has nothing to move: the pass counts it settled.
+/// Under a steady load some group was always mid-write, the engine never said settled, and
+/// fill-then-add-bays waited 900 s on "16 groups to work on, 0 bytes left".
+#[tokio::test]
+async fn a_group_only_mid_write_does_not_keep_the_engine_from_settling() {
+    let s = Stage0::new();
+    let c = chunk(12);
+    write(&s, &c, &[5]).await;
+    let t = crate::util::now();
+    let r = s.pass(t).await;
+    let h = healed(&r, c.pg);
+    assert_eq!((h.rebuilt, h.in_flight), (0, 1), "left to its writer");
+    assert!(s.engine.health().settled, "nothing to move: settled");
+    assert_eq!(s.engine.health().settled_epoch, Some(s.map.epoch));
+}
+
+/// A stray whose copy cannot be read (a bad sector under it on a disk being drained) never goes
+/// home by a push, and the group's repair waited for that push: the drain never ended. The pass
+/// that could not read it hands the position to the next pass's repair, which rebuilds it at
+/// home from the other shards; that pass's push then drops the unreadable copy unread.
+#[tokio::test]
+async fn a_stray_that_cannot_be_read_is_rebuilt_at_home_and_then_dropped() {
+    let s = Stage0::new();
+    let c = chunk(14);
+    write(&s, &c, &[5]).await;
+    let p = s.placement(c.pg);
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 5, 2)[1];
+    put_on(&s, &c, 5, sub, &c.shards[5]).await;
+    let bad = crate::s3d::store::faults::DiskFault {
+        read_eio: Some(crate::s3d::store::faults::EioRule {
+            ranges: vec![(0, 1 << 40)],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    s.store.faults().set(&format!("azlin-data{sub}"), bad);
+    let r = s.pass(NOW).await;
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!((pushed.copied, pushed.left), (0, 1), "unreadable: not pushed");
+    let r = s.pass(NOW + 30).await;
+    assert_eq!(healed(&r, c.pg).rebuilt, 1, "rebuilt at home from the others");
+    assert_eq!(
+        read(&s, p.disks[5], &c, 5).await.as_deref(),
+        Some(&c.shards[5][..])
+    );
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!(
+        (pushed.copied, pushed.deleted),
+        (0, 1),
+        "the unreadable copy goes once its home holds the shard"
+    );
+    assert!(s.pass(NOW + 60).await.tasks.is_empty());
+}

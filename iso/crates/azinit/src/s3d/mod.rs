@@ -1129,9 +1129,21 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     log::info!("shutting down: draining");
     node.draining.store(true, Ordering::Relaxed);
     tokio::time::sleep(Duration::from_millis(500)).await;
+    // the requests already taken get their answers before Raft stops: a proposal after it would
+    // answer 500 "raft stopped" (new writes are refused while draining)
+    if !node.stats.settle(SHUTDOWN_SETTLE).await {
+        log::warn!(
+            "shutting down with {} S3 requests still being answered after {} s",
+            node.stats.in_flight(),
+            SHUTDOWN_SETTLE.as_secs()
+        );
+    }
     node.raft.shutdown().await;
     Ok(0)
 }
+
+/// How long a node that shuts down waits for the S3 requests it is answering.
+const SHUTDOWN_SETTLE: Duration = Duration::from_secs(10);
 
 async fn wait_for_shutdown() {
     #[cfg(unix)]

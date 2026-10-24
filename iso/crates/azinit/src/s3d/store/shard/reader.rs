@@ -482,7 +482,10 @@ fn serve_loop(shared: &Shared) {
 }
 
 /// Takes the next read in elevator order and the reads close behind it in the same volume.
+/// Reads whose caller stopped waiting leave the queue unread: a slow disk's time goes to the
+/// reads someone still needs.
 fn next_run(q: &mut Queue) -> Option<(u32, Vec<Pending>)> {
+    q.waiting.retain(|_, p| !p.reply.is_closed());
     let (h_vol, h_off) = q.head;
     let key = q
         .waiting

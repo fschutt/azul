@@ -228,7 +228,9 @@ pub fn get_reply(res: Result<(ShardInfo, Bytes), GetError>) -> Result<(GetReply,
         Ok((info, bytes)) => (GetReply::Found(info), bytes),
         Err(GetError::Missing) => (GetReply::Missing, Bytes::new()),
         Err(GetError::Corrupt) => (GetReply::Corrupt, Bytes::new()),
-        Err(GetError::Busy(why)) => (GetReply::Busy(why), Bytes::new()),
+        Err(GetError::Busy(why)) | Err(GetError::Unreadable(why)) => {
+            (GetReply::Busy(why), Bytes::new())
+        }
         Err(GetError::Bad(why)) => return Err(why),
     })
 }
