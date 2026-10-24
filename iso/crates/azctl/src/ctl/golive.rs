@@ -243,8 +243,16 @@ pub async fn cert_check(
     if let Some(z) = zone.filter(|z| !z.trim().is_empty()) {
         cert_zone_set(cfg, env, z).await?;
     }
+    // the zone kept as the token server's setting (no checkout of its source is read)
+    let kept = super::workers::config_of(cfg, env, super::workers::Worker::TokenServer)
+        .ok()
+        .and_then(|c| c.vars.get("CHALLENGE_ZONE").cloned())
+        .filter(|z| !z.trim().is_empty());
     let o = super::cert_setup::SetupOpts {
-        zone: zone.map(|z| z.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|z| !z.is_empty()),
+        zone: zone
+            .map(|z| z.trim().trim_end_matches('.').to_ascii_lowercase())
+            .filter(|z| !z.is_empty())
+            .or(kept),
         ..Default::default()
     };
     super::cert_setup::setup(cfg, env, ctl, o).await
@@ -253,7 +261,12 @@ pub async fn cert_check(
 /// Switches the servers' own certificates on (`cert setup --enable`) once every record and
 /// secret is in place; the plan (`dry_run`) checks them and names the domains.
 pub async fn cert_enable(cfg: &CtlConfig, env: &str, ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
+    let zone = super::workers::config_of(cfg, env, super::workers::Worker::TokenServer)
+        .ok()
+        .and_then(|c| c.vars.get("CHALLENGE_ZONE").cloned())
+        .filter(|z| !z.trim().is_empty());
     let o = super::cert_setup::SetupOpts {
+        zone,
         enable: true,
         dry_run,
         ..Default::default()

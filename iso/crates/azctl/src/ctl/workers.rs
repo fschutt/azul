@@ -4,8 +4,9 @@
 //! secrets from the secrets store, and uploads its build with its settings, its schedule and its
 //! address, so nobody needs a terminal or Cloudflare's own tool.
 //!
-//! A Worker's settings start from its `wrangler.toml` (the environment's section), and the
-//! environment's own Worker settings in azctl's configuration override them
+//! A Worker's settings start from its `wrangler.toml` (the environment's section, built into azctl
+//! so no checkout is needed), and the environment's own Worker settings in azctl's configuration
+//! override them
 //! (`envs.<env>.worker_vars`): the challenge zone of the certificates, the payment providers, a
 //! domain of the operator's own. The token server's `MAP_KEYS`, when nothing sets it, is the
 //! cluster-map key of this computer: without it a production token server sells nothing.
@@ -188,26 +189,32 @@ fn config_for_change(cfg: &CtlConfig, env: &str, worker: Worker) -> anyhow::Resu
     Ok(c)
 }
 
+/// A Worker's `wrangler.toml` as this azctl was built with it.
+#[must_use]
+pub fn wrangler_text(worker: Worker) -> &'static str {
+    match worker {
+        Worker::TokenServer => include_str!("../../../../azworker/token/wrangler.toml"),
+        Worker::Watcher => include_str!("../../../../azworker/watcher/wrangler.toml"),
+    }
+}
+
 /// The settings of `worker` in `env`: its `wrangler.toml`, the environment's own settings over
 /// them.
 ///
 /// # Errors
-/// No checkout with the Worker's folder, a file that does not read.
+/// A file that does not read as TOML (a build of azctl with a broken one).
 pub fn config_of(cfg: &CtlConfig, env: &str, worker: Worker) -> anyhow::Result<WorkerConfig> {
-    let path = worker_dir(worker)?.join("wrangler.toml");
-    let text = std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-    let base = wrangler_config(&text, env)?;
+    let base = wrangler_config(wrangler_text(worker), env)?;
     Ok(with_overrides(base, &cfg.env_config(env).worker_settings(worker.name())))
 }
 
-/// The Worker's folder in this checkout.
-fn worker_dir(worker: Worker) -> anyhow::Result<PathBuf> {
-    Ok(super::build::iso_dir()?.join("azworker").join(worker.folder()))
-}
-
-/// Where its build lands (`worker-build`'s output folder).
+/// Where its build lands in a checkout of the source (`worker-build`'s output folder), when
+/// AzCtl runs from one; elsewhere the operator picks the folder of a build.
 pub fn default_bundle(worker: Worker) -> Option<PathBuf> {
-    worker_dir(worker).ok().map(|d| d.join("build")).filter(|d| d.is_dir())
+    super::build::iso_dir()
+        .ok()
+        .map(|d| d.join("azworker").join(worker.folder()).join("build"))
+        .filter(|d| d.is_dir())
 }
 
 // ---- the build -----------------------------------------------------------------------------------------

@@ -149,14 +149,13 @@ fn the_workers_go_by_their_secrets_store_names() {
     }
 }
 
-/// The checkout's own Workers read: each names a script per environment and a main module.
+/// The Workers' settings built into azctl read: each names a script per environment and a main
+/// module, with no checkout of the source.
 #[test]
-fn every_worker_of_the_checkout_reads_for_trial_and_live() {
-    let iso = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+fn every_workers_built_in_settings_read_for_trial_and_live() {
     for w in Worker::ALL {
-        let text = std::fs::read_to_string(iso.join("azworker").join(w.folder()).join("wrangler.toml")).unwrap();
         for env in ["trial", "live"] {
-            let c = wrangler_config(&text, env).unwrap();
+            let c = wrangler_config(wrangler_text(w), env).unwrap();
             assert!(!c.script.is_empty(), "{w:?} {env}");
             assert_eq!(c.main_module, "worker/shim.mjs", "{w:?} {env}");
             assert!(!c.crons.is_empty(), "{w:?} {env}");
