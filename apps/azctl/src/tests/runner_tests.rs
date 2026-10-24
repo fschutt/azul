@@ -333,3 +333,87 @@ fn the_local_environments_starts_adds_evacuations_and_moves_are_typed_calls() {
     assert_eq!(Call::DevUp(UpRequest::default()).command(), "dev up");
     assert_eq!(Call::DevNodeAdd.args(), a(&["dev", "node", "add"]));
 }
+
+/// A key store in memory that counts how often its owner is asked to unlock the signing keys.
+#[derive(Default)]
+struct CountingKeys {
+    items: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    confirms: std::sync::atomic::AtomicUsize,
+}
+
+impl azctl::api::KeyStore for CountingKeys {
+    fn get(&self, name: &str) -> Option<String> {
+        self.items.lock().unwrap().get(name).cloned()
+    }
+    fn set(&self, name: &str, value: &str) -> Result<(), String> {
+        self.items.lock().unwrap().insert(name.to_string(), value.to_string());
+        Ok(())
+    }
+    fn delete(&self, name: &str) -> Result<(), String> {
+        self.items.lock().unwrap().remove(name);
+        Ok(())
+    }
+    fn confirm(&self, _reason: &str) -> Result<(), String> {
+        self.confirms.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// What AzCtl runs when it starts (the configuration, the status light, the first page) and
+/// what the read-only pages fetch (Overview, Health, Customers' payments, Finance) never unlock
+/// a signing key; one signing operation unlocks once, and a second one right after asks nobody.
+#[test]
+fn startup_and_the_read_only_pages_never_unlock_and_a_signature_unlocks_once() {
+    use crate::pages::{Filters, Page, QUICK};
+    let dir = std::env::temp_dir().join(format!("azctl-runner-keys-{}", std::process::id()));
+    let at = |p: &str| dir.join(p).display().to_string();
+    let vars = [
+        ("HOME", at("home")),
+        ("AZLIN_CONFIG_DIR", at("config")),
+        ("AZLIN_DEV_STATE", at("dev")),
+        ("AZLIN_TURSO_URL", "http://127.0.0.1:9".to_string()),
+    ];
+    let store = Arc::new(CountingKeys::default());
+    let keys = Arc::new(azctl::api::Keyring::new(store.clone()));
+    keys.set("trial/turso-token", "a token").unwrap();
+    keys.set("trial/token-master", "g1:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=").unwrap();
+    keys.set("trial/map-key", "g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=").unwrap();
+    keys.set("trial/jwt-seed", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    keys.lock();
+    let run = |args: Vec<String>| {
+        let mut io = azctl::Io::new(std::io::sink(), std::io::sink()).with_keyring(keys.clone());
+        for (k, v) in &vars {
+            io = io.with_var(*k, v);
+        }
+        azctl::run(args, io)
+    };
+    let job = |words: &[String]| {
+        let mut args: Vec<String> = ["--json", "--env", "trial"].iter().map(|s| s.to_string()).collect();
+        args.extend(words.iter().cloned());
+        args
+    };
+    let mut reads: Vec<Vec<String>> = vec![
+        vec!["config".into(), "show".into()],
+        QUICK.iter().map(|s| s.to_string()).collect(),
+    ];
+    let mut pages = vec![(Page::default(), Filters::default()), (Page::Overview, Filters::default())];
+    pages.push((Page::Health, Filters::default()));
+    pages.push((Page::Customers, Filters { customers_tab: 3, ..Filters::default() }));
+    for tab in 0..=6 {
+        pages.push((Page::Finance, Filters { finance_tab: tab, ..Filters::default() }));
+    }
+    for (page, filters) in &pages {
+        // the inputs' check asks kernel.org and the CVE feeds, and reads no secret
+        reads.extend(page.fetches(filters).into_iter().map(|f| f.args).filter(|a| a.first().map(String::as_str) != Some("build")));
+    }
+    for words in &reads {
+        run(job(words));
+        assert_eq!(store.confirms.load(std::sync::atomic::Ordering::SeqCst), 0, "{words:?} unlocked a signing key");
+    }
+    let sign: Vec<String> = ["--env", "trial", "jwt"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(run(sign.clone()), 0, "the signature");
+    assert_eq!(store.confirms.load(std::sync::atomic::Ordering::SeqCst), 1, "one signature, one unlock");
+    assert_eq!(run(sign), 0);
+    assert_eq!(store.confirms.load(std::sync::atomic::Ordering::SeqCst), 1, "a burst asks once");
+    let _ = std::fs::remove_dir_all(&dir);
+}

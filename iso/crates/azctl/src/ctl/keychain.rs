@@ -282,3 +282,7 @@ mod file {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "keychain_tests.rs"]
+pub(crate) mod tests;
