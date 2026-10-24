@@ -145,7 +145,8 @@ class ReferenceClient(SyncClient):
 class AzcloudClient(SyncClient):
     """The sync AzDrive ships today (azcloud-kit's sync, through `azcloud sync`), on a plain
     drive of a running local stack. It takes no harness faults or tampering: those scenarios
-    are skipped for it with that reason. Problems come from the pass's --json report."""
+    are skipped for it with that reason. Problems come from the pass's --json report: each
+    report's structured `problems` (the harness's codes), and the sentences of older builds."""
 
     name = "azcloud"
     caps = frozenset({"stack"})
@@ -171,12 +172,16 @@ class AzcloudClient(SyncClient):
 
     def pair(self, world, dev):
         os.makedirs(dev.root, exist_ok=True)
-        first = world.devices[0]
-        if dev is first:
+        # The account is made once; a device paired again (after an unpair wiped its state)
+        # joins it through a device that is still signed in.
+        signed_in = [d for d in world.devices if d is not dev and os.path.isdir(d.state) and os.listdir(d.state)]
+        if not signed_in and not getattr(world, "azcloud_signed_up", False):
             self._run(dev, "signup", "--plaintext")
+            world.azcloud_signed_up = True
         else:
+            inviter = signed_in[0] if signed_in else world.devices[0]
             code = os.path.join(world.run, f"join-{dev.name}")
-            self._run(first, "invite", "--out", code)
+            self._run(inviter, "invite", "--out", code)
             self._run(dev, "join", "--code-file", code)
 
     def prefix(self, world):
@@ -184,7 +189,12 @@ class AzcloudClient(SyncClient):
 
     def command(self, world, dev, confirm=False, env=None):
         argv = [self.bin, "--state-dir", dev.state, "--device-name", dev.name, "--json", "sync", dev.root,
-                "--prefix", self.prefix(world)]
+                "--prefix", self.prefix(world), "--disk-reserve", str(dev.reserve)]
+        if dev.settle_ms:
+            argv += ["--file-settle-ms", str(dev.settle_ms)]
+        if dev.max_file < 1 << 40:
+            # The largest file this device takes, in whole MiB (FAT32's 4 GiB - 1 is 4095).
+            argv += ["--max-file-mb", str(dev.max_file // (1024 * 1024))]
         if confirm:
             argv.append("--allow-mass-delete")
         return argv, dict(os.environ, **(env or {}))
@@ -192,18 +202,45 @@ class AzcloudClient(SyncClient):
     def unpair(self, world, dev):
         shutil.rmtree(dev.state, ignore_errors=True)
 
-    def problems(self, world, dev):
+    def _reports(self, dev):
         doc = self.reports.get(dev.name) or {}
+        return doc.get("reports") or ([doc] if doc else [])
+
+    def problems(self, world, dev):
         out = []
-        for key, why in doc.get("skipped", []):
-            out.append({"code": self.code_of(why), "key": key, "detail": why})
-        for key, why in doc.get("file_errors", []):
-            out.append({"code": self.code_of(why), "key": key, "detail": why})
-        for line in doc.get("changed_during_sync", []):
-            out.append({"code": "changed-during-sync", "key": line.split(":")[0], "detail": line})
-        if doc.get("mass_delete"):
-            out.append({"code": "mass-delete-held", "key": "", "detail": json.dumps(doc["mass_delete"])})
+        for report in self._reports(dev):
+            listed = report.get("problems") or []
+            for p in listed:
+                out.append({"code": p.get("code"), "key": p.get("key", ""), "detail": p.get("detail", ""),
+                            "severity": p.get("severity", "error")})
+            if listed:
+                continue
+            # A build without structured problems: its sentences.
+            for key, why in report.get("skipped", []):
+                out.append({"code": self.code_of(why), "key": key, "detail": why})
+            for line in report.get("changed_during_sync", []):
+                out.append({"code": "changed-during-sync", "key": line.split(":")[0], "detail": line})
+            if report.get("mass_delete"):
+                out.append({"code": "mass-delete-held", "key": "", "detail": json.dumps(report["mass_delete"])})
         return out
+
+    def last_report(self, world, dev):
+        out = {}
+        for report in self._reports(dev):
+            if report.get("files_up"):
+                out["uploaded"] = report["files_up"]
+            if report.get("files_down"):
+                out["downloaded"] = report["files_down"]
+            if report.get("trashed"):
+                out["trashed"] = report["trashed"]
+            if report.get("deleted_there"):
+                out["deleted_remote"] = report["deleted_there"]
+            if report.get("conflicts"):
+                out["conflicts"] = report["conflicts"]
+        return out
+
+    def trash_dirs(self, world, dev):
+        return [os.path.join(dev.root, ".azlin", "sync", "trash")]
 
     def code_of(self, why):
         for pattern, code in self.MAP:

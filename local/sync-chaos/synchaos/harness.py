@@ -831,10 +831,13 @@ def _read(p):
 
 
 def _all_files(top, skip_meta=True):
-    """The regular files under `top`; without the engine's bookkeeping folder unless asked."""
+    """The regular files under `top`; without the engines' bookkeeping folders unless asked
+    (the reference's .azsync, azcloud-kit's .azlin: the root marker, the trash, the spool)."""
     for dirpath, dirnames, filenames in os.walk(top):
-        if skip_meta and dirpath == top and ".azsync" in dirnames:
-            dirnames.remove(".azsync")
+        if skip_meta and dirpath == top:
+            for meta in (".azsync", ".azlin"):
+                if meta in dirnames:
+                    dirnames.remove(meta)
         for n in filenames:
             p = os.path.join(dirpath, n)
             if os.path.isfile(p) and not os.path.islink(p):
