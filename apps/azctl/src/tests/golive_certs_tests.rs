@@ -38,7 +38,7 @@ fn the_switch_is_offered_once_every_record_is_there_and_until_it_is_on() {
 #[test]
 fn certificates_are_done_when_on_not_needed_without_a_server_else_to_do() {
     crate::l10n::in_english();
-    assert_eq!(status(None).state, StepState::NeedsAction);
+    assert_eq!(status(None).state, StepState::Unknown);
     let on = CertState {
         enabled: Some("s3.example.net".into()),
         servers: 1,
@@ -46,11 +46,11 @@ fn certificates_are_done_when_on_not_needed_without_a_server_else_to_do() {
     };
     let st = status(Some(&on));
     assert_eq!(st.state, StepState::Done);
-    assert!(st.reason.contains("s3.example.net"), "{}", st.reason);
+    assert!(st.detail.contains("s3.example.net"), "{}", st.detail);
     assert_eq!(status(Some(&CertState::default())).state, StepState::NotNeeded);
     let off = CertState {
         servers: 2,
         ..CertState::default()
     };
-    assert_eq!(status(Some(&off)).state, StepState::NeedsAction);
+    assert_eq!(status(Some(&off)).state, StepState::ToDo);
 }

@@ -6,7 +6,7 @@ use crate::golive::StepState;
 #[test]
 fn dns_is_done_when_the_plan_changes_nothing_and_not_needed_locally() {
     crate::l10n::in_english();
-    assert_eq!(status(None, false).state, StepState::NeedsAction);
+    assert_eq!(status(None, false).state, StepState::Unknown);
     assert_eq!(status(None, true).state, StepState::NotNeeded);
     let same = ActionDoc {
         dry_run: true,
@@ -19,6 +19,6 @@ fn dns_is_done_when_the_plan_changes_nothing_and_not_needed_locally() {
         ..ActionDoc::default()
     };
     let st = status(Some(&differ), false);
-    assert_eq!(st.state, StepState::NeedsAction);
-    assert!(st.reason.contains('2'), "{}", st.reason);
+    assert_eq!(st.state, StepState::ToDo);
+    assert!(st.detail.contains('2'), "{}", st.detail);
 }

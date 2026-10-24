@@ -183,6 +183,10 @@ pub fn run_key(state: &Path) -> anyhow::Result<ed25519_dalek::SigningKey> {
 /// back to a file, an environment variable or the `security` tool.
 pub struct KeychainSigner;
 
+/// Whether this version holds the production signer ([`KeychainSigner`]): what a status says
+/// without asking the Keychain anything.
+pub const KEYCHAIN_SIGNER: bool = false;
+
 /// Why there is no production signer yet.
 pub const NO_KEYCHAIN_YET: &str = "the production release key lives in the macOS Keychain behind Touch ID, which needs \
      the Developer ID-signed AzCtl bundle (phase B, from about 2026-11-21): not built yet. Until \
@@ -305,6 +309,9 @@ pub struct NewOpts {
     /// its own passphrase, instead of a split.
     pub offline_export: Option<PathBuf>,
     pub pass: Passphrase,
+    /// The dev key's and share B's passphrases a window handed over (typed twice there); none:
+    /// they are read from `pass`.
+    pub passphrases: Option<(Zeroizing<String>, Zeroizing<String>)>,
     pub dry_run: bool,
 }
 
@@ -360,8 +367,13 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
         o.share_c.is_some() || !out::json(),
         "under --json share C goes to a file: --share-c <file>"
     );
-    let key_pass = read_passphrase(o.pass, "passphrase of the dev release key", o.pass == Passphrase::Terminal)?;
-    let share_pass = read_passphrase(o.pass, "passphrase of share B", o.pass == Passphrase::Terminal)?;
+    let (key_pass, share_pass) = match o.passphrases {
+        Some(given) => given,
+        None => (
+            read_passphrase(o.pass, "passphrase of the dev release key", o.pass == Passphrase::Terminal)?,
+            read_passphrase(o.pass, "passphrase of share B", o.pass == Passphrase::Terminal)?,
+        ),
+    };
     let k = make_key(true, Some(&key_pass), &share_pass, COST).map_err(|e| anyhow::anyhow!(e))?;
     super::config::write_private(&o.share_b, &k.share_b_sealed)?;
     match &o.share_c {

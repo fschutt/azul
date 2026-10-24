@@ -71,17 +71,17 @@ fn the_rows_follow_the_runbook_and_restore_and_cleanup_are_confirmed_first() {
 #[test]
 fn the_drill_is_done_once_passed_under_way_or_never_run_needs_action() {
     crate::l10n::in_english();
-    assert_eq!(status(None, "trial").state, StepState::NeedsAction);
+    assert_eq!(status(None, "trial").state, StepState::Unknown);
     assert_eq!(status(None, "dev").state, StepState::NotNeeded);
     let never = DrillDoc::default();
-    assert_eq!(status(Some(&never), "trial").state, StepState::NeedsAction);
+    assert_eq!(status(Some(&never), "trial").state, StepState::ToDo);
     let under_way = DrillDoc {
         current: Some(state(vec![r(DrillStep::Seed, true, 1)])),
         ..DrillDoc::default()
     };
     let st = status(Some(&under_way), "trial");
-    assert_eq!(st.state, StepState::NeedsAction);
-    assert!(!st.reason.starts_with("azctl-"), "{}", st.reason);
+    assert_eq!(st.state, StepState::ToDo);
+    assert!(!st.detail.starts_with("azctl-"), "{}", st.detail);
     let mut passed = state(vec![
         r(DrillStep::Seed, true, 1),
         r(DrillStep::Copy, true, 1),

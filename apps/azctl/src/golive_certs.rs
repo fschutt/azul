@@ -19,12 +19,12 @@ pub const ZONE_TOKEN_KEY: &str = "token-server.challenge_zone_token";
 #[must_use]
 pub fn status(state: Option<&CertState>) -> StepStatus {
     let Some(c) = state else {
-        return StepStatus::unread();
+        return golive::unread();
     };
     match &c.enabled {
         Some(domains) => StepStatus::done(t_args("azctl-golive-certs-status-on", &[("domains", Arg::from(domains.as_str()))])),
         None if c.servers == 0 => StepStatus::not_needed(t("azctl-golive-certs-status-no-server")),
-        None => StepStatus::needs(t("azctl-golive-certs-status-off")),
+        None => StepStatus::to_do(t("azctl-golive-certs-status-off")),
     }
 }
 

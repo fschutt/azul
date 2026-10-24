@@ -35,17 +35,17 @@ fn doc(installed: bool, newest: Option<i64>, drill: Option<bool>) -> BackupsDoc 
 fn backups_are_done_when_scheduled_recent_and_proven_to_restore() {
     crate::l10n::in_english();
     let now = 100 * DAY;
-    assert_eq!(status(None, now).state, StepState::NeedsAction);
-    assert_eq!(status(Some(&doc(false, Some(now), Some(true))), now).state, StepState::NeedsAction);
-    assert_eq!(status(Some(&doc(true, None, Some(true))), now).state, StepState::NeedsAction);
+    assert_eq!(status(None, now).state, StepState::Unknown);
+    assert_eq!(status(Some(&doc(false, Some(now), Some(true))), now).state, StepState::ToDo);
+    assert_eq!(status(Some(&doc(true, None, Some(true))), now).state, StepState::ToDo);
     let old = status(Some(&doc(true, Some(now - 3 * DAY), Some(true))), now);
-    assert_eq!(old.state, StepState::NeedsAction);
-    assert!(!old.reason.starts_with("azctl-"), "{}", old.reason);
-    assert_eq!(status(Some(&doc(true, Some(now - DAY), None)), now).state, StepState::NeedsAction);
-    assert_eq!(status(Some(&doc(true, Some(now - DAY), Some(false))), now).state, StepState::NeedsAction);
+    assert_eq!(old.state, StepState::ToDo);
+    assert!(!old.detail.starts_with("azctl-"), "{}", old.detail);
+    assert_eq!(status(Some(&doc(true, Some(now - DAY), None)), now).state, StepState::ToDo);
+    assert_eq!(status(Some(&doc(true, Some(now - DAY), Some(false))), now).state, StepState::ToDo);
     let done = status(Some(&doc(true, Some(now - DAY), Some(true))), now);
     assert_eq!(done.state, StepState::Done);
-    assert!(done.reason.contains("03:30"), "{}", done.reason);
+    assert!(done.detail.contains("03:30"), "{}", done.detail);
     let local = BackupsDoc {
         env: "dev".into(),
         ..BackupsDoc::default()

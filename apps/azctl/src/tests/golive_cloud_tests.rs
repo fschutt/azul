@@ -23,14 +23,14 @@ fn worker(w: Worker, deployed: bool, stored_unsent: bool) -> WorkerState {
 #[test]
 fn the_cloud_services_are_done_when_both_run_with_every_secret_sent() {
     crate::l10n::in_english();
-    assert_eq!(status(None).state, StepState::NeedsAction);
+    assert_eq!(status(None).state, StepState::Unknown);
     let local = WorkersDoc {
         local: true,
         ..WorkersDoc::default()
     };
     assert_eq!(status(Some(&local)).state, StepState::NotNeeded);
     let no_cf = WorkersDoc::default();
-    assert_eq!(status(Some(&no_cf)).state, StepState::NeedsAction);
+    assert_eq!(status(Some(&no_cf)).state, StepState::ToDo);
     let mut d = WorkersDoc {
         env: "trial".into(),
         cloudflare: true,
@@ -38,10 +38,10 @@ fn the_cloud_services_are_done_when_both_run_with_every_secret_sent() {
         ..WorkersDoc::default()
     };
     let st = status(Some(&d));
-    assert_eq!(st.state, StepState::NeedsAction);
-    assert!(!st.reason.starts_with("azctl-"), "{}", st.reason);
+    assert_eq!(st.state, StepState::ToDo);
+    assert!(!st.detail.starts_with("azctl-"), "{}", st.detail);
     d.workers[1] = worker(Worker::Watcher, true, true);
-    assert_eq!(status(Some(&d)).state, StepState::NeedsAction, "a stored secret Cloudflare lacks");
+    assert_eq!(status(Some(&d)).state, StepState::ToDo, "a stored secret Cloudflare lacks");
     d.workers[1] = worker(Worker::Watcher, true, false);
     assert_eq!(status(Some(&d)).state, StepState::Done);
 }

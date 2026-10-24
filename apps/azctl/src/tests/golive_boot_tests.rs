@@ -68,15 +68,15 @@ fn the_media_are_proposed_under_names_that_say_what_they_are() {
 #[test]
 fn a_waiting_server_needs_its_boot_media_and_none_registered_needs_none() {
     crate::l10n::in_english();
-    assert_eq!(status(None).state, StepState::NeedsAction);
+    assert_eq!(status(None).state, StepState::Unknown);
     let waiting = BootDoc {
         env: "trial".into(),
         sources: vec![source("s2", true)],
         waiting: vec!["s2".into()],
     };
     let st = status(Some(&waiting));
-    assert_eq!(st.state, StepState::NeedsAction);
-    assert!(st.reason.contains("s2"), "{}", st.reason);
+    assert_eq!(st.state, StepState::ToDo);
+    assert!(st.detail.contains("s2"), "{}", st.detail);
     let none = BootDoc::default();
     assert_eq!(status(Some(&none)).state, StepState::NotNeeded);
     let started = BootDoc {

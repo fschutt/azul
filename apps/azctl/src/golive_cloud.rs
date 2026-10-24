@@ -31,22 +31,22 @@ pub fn worker_title(w: Worker) -> &'static str {
 #[must_use]
 pub fn status(doc: Option<&WorkersDoc>) -> StepStatus {
     let Some(d) = doc else {
-        return StepStatus::unread();
+        return golive::unread();
     };
     if d.local {
         return StepStatus::not_needed(t("azctl-golive-cloud-status-local"));
     }
     if !d.cloudflare {
-        return StepStatus::needs(t("azctl-golive-cloud-status-no-cloudflare"));
+        return StepStatus::to_do(t("azctl-golive-cloud-status-no-cloudflare"));
     }
     for w in &d.workers {
         let name = w.worker.map(|x| t(worker_title(x))).unwrap_or_default();
         if w.deployed != Some(true) {
-            return StepStatus::needs(t_args("azctl-golive-cloud-status-not-deployed", &[("what", Arg::from(name))]));
+            return StepStatus::to_do(t_args("azctl-golive-cloud-status-not-deployed", &[("what", Arg::from(name))]));
         }
         let unsent = w.secrets.iter().filter(|r| r.stored && r.at_cloudflare == Some(false)).count();
         if unsent > 0 {
-            return StepStatus::needs(t_args(
+            return StepStatus::to_do(t_args(
                 "azctl-golive-cloud-status-unsent",
                 &[("what", Arg::from(name)), ("n", Arg::from(unsent))],
             ));

@@ -40,9 +40,9 @@ pub enum Page {
     /// The price ladders: the active one and the capacity it sells against, drafts, the ladder
     /// function with its charts, apply (signed), changes for existing customers.
     Prices,
-    /// Go-live: what a new environment needs around its servers before customers pay (boot
-    /// media, certificates, cloud services, DNS, payments, backups, the restore drill, vouchers).
-    GoLive,
+    /// Setting a new environment up: the checklist of everything it needs, each line read from its
+    /// real state, and the screens that do the steps (crate::setup).
+    Setup,
     Settings,
     /// How to use AzCtl, the runbooks, what can happen: Markdown, read-only.
     Runbooks,
@@ -69,7 +69,7 @@ impl Page {
         Page::Local,
         Page::Finance,
         Page::Prices,
-        Page::GoLive,
+        Page::Setup,
         Page::Settings,
         Page::Runbooks,
         Page::Help,
@@ -96,7 +96,7 @@ impl Page {
             Page::Local => "local",
             Page::Finance => "finance",
             Page::Prices => "prices",
-            Page::GoLive => "golive",
+            Page::Setup => "setup",
             Page::Settings => "settings",
             Page::Runbooks => "runbooks",
             Page::Help => "help",
@@ -125,7 +125,7 @@ impl Page {
             Page::Local => "azctl-page-local",
             Page::Finance => "azctl-page-finance",
             Page::Prices => "azctl-page-prices",
-            Page::GoLive => "azctl-page-golive",
+            Page::Setup => "azctl-page-setup",
             Page::Settings => "azctl-page-settings",
             Page::Runbooks => "azctl-page-runbooks",
             Page::Help => "azctl-page-help",
@@ -153,7 +153,7 @@ impl Page {
             Page::Local => "computer",
             Page::Finance => "account_balance",
             Page::Prices => "sell",
-            Page::GoLive => "flag",
+            Page::Setup => "task_alt",
             Page::Settings => "settings",
             Page::Runbooks => "checklist",
             Page::Help => "help",
@@ -176,7 +176,7 @@ impl Page {
             Page::Prices => &PRICES_SECTIONS,
             Page::Disks => &DISKS_SECTIONS,
             Page::Images => &IMAGES_SECTIONS,
-            Page::GoLive => &crate::golive::SECTIONS,
+            Page::Setup => &crate::setup::SECTIONS,
             _ => &[],
         }
     }
@@ -293,14 +293,21 @@ impl Page {
             ],
             Page::Finance => crate::finance::fetches(f),
             Page::Prices => crate::prices::fetches(f),
-            Page::GoLive => crate::golive::fetches(f),
-            Page::Settings => vec![
-                Fetch::new("config", &["config", "show"]),
-                Fetch::new("dev-status", &["dev", "status"]),
-                Fetch::new("node-config", &["node-config"]),
-                // Local testing: what the local settings find on this machine
-                Fetch::new(crate::localtest::REPORT_KEY, &["dev", "settings"]),
-            ],
+            Page::Settings => {
+                let mut v = vec![
+                    Fetch::new("config", &["config", "show"]),
+                    Fetch::new("dev-status", &["dev", "status"]),
+                    Fetch::new("node-config", &["node-config"]),
+                    // Local testing: what the local settings find on this machine
+                    Fetch::new(crate::localtest::REPORT_KEY, &["dev", "settings"]),
+                ];
+                // Setup: the checklist reads what the Setup page's checklist reads
+                if f.section(Page::Settings) == SETTINGS_SETUP {
+                    v.extend(crate::setup::checklist_fetches(f));
+                }
+                v
+            }
+            Page::Setup => crate::setup::fetches(f),
             Page::Images => vec![
                 Fetch::new("images", &["image", "list"]),
                 Fetch::new("profiles", &["profile", "list"]),
@@ -433,14 +440,18 @@ pub const NETWORK_SECTIONS: [Section; 5] = [
 ];
 
 /// The Settings page's sub-pages (`Filters::settings_tab`).
-pub const SETTINGS_SECTIONS: [Section; 6] = [
+pub const SETTINGS_SECTIONS: [Section; 7] = [
     section("azctl", "azctl-settings-section-azctl"),
     section("environment", "azctl-settings-section-environment"),
     section("dns", "azctl-settings-section-dns"),
     section("knobs", "azctl-settings-section-knobs"),
     section("appearance", "azctl-settings-section-appearance"),
     section("local", "azctl-settings-section-local"),
+    section("setup", "azctl-settings-section-setup"),
 ];
+
+/// Settings > Setup: the setup checklist ([`SETTINGS_SECTIONS`]' index).
+pub const SETTINGS_SETUP: usize = 6;
 
 /// The Keys & secrets page's sub-pages (`Filters::keys_tab`).
 pub const KEYS_SECTIONS: [Section; 4] = [
@@ -536,6 +547,8 @@ pub struct Filters {
     pub finance_code: String,
     /// An index into [`PRICES_SECTIONS`].
     pub prices_tab: usize,
+    /// An index into [`crate::setup::SECTIONS`]: the checklist, or a setup screen.
+    pub setup_tab: usize,
     /// `prices compute`'s flags (the Compute tab's Compute).
     pub prices_compute: Vec<String>,
     /// An index into [`SERVERS_SECTIONS`].
@@ -552,8 +565,6 @@ pub struct Filters {
     /// The environment has a provider with an API set up (`netops::providers_set_up`): its
     /// servers are asked for and its cards show. Without one, asking would only fail.
     pub providers: bool,
-    /// An index into [`crate::golive::SECTIONS`]: the Go-live page's screen.
-    pub golive_tab: usize,
 }
 
 impl Default for Filters {
@@ -588,6 +599,7 @@ impl Default for Filters {
             finance_year: crate::finance::default_year(now),
             finance_code: String::new(),
             prices_tab: 0,
+            setup_tab: 0,
             prices_compute: Vec::new(),
             servers_tab: 0,
             servers_step: 0,
@@ -595,7 +607,6 @@ impl Default for Filters {
             providers: false,
             health_check: false,
             health_deep: false,
-            golive_tab: 0,
         }
     }
 }
@@ -618,7 +629,7 @@ impl Filters {
             Page::Prices => self.prices_tab,
             Page::Disks => self.disks_tab,
             Page::Images => self.images_tab,
-            Page::GoLive => self.golive_tab,
+            Page::Setup => self.setup_tab,
             _ => 0,
         };
         i.min(n.saturating_sub(1))
@@ -644,7 +655,7 @@ impl Filters {
             Page::Prices => self.prices_tab = i,
             Page::Disks => self.disks_tab = i,
             Page::Images => self.images_tab = i,
-            Page::GoLive => self.golive_tab = i,
+            Page::Setup => self.setup_tab = i,
             _ => {}
         }
     }

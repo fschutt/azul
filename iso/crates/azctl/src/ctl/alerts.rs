@@ -9,7 +9,7 @@ use azlin_proto::alerts::{self, Alert, Class, Mute, Notice, PageRow, SecondMode}
 use azlin_proto::args;
 use azlin_proto::hrana::{HranaError, Rows, Value as HValue};
 use azlin_proto::watcher;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::config::{secret_name, CtlConfig};
@@ -448,7 +448,8 @@ pub fn alerts_text(d: &AlertsDoc) -> String {
 }
 
 /// One class of the rule table (`azctl alerts rules`).
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct RuleRow {
     /// The class's name (`node-down`).
     pub class: String,

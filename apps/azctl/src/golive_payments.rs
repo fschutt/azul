@@ -56,21 +56,21 @@ pub fn secret_tip(what: &str) -> &'static str {
 #[must_use]
 pub fn status(doc: Option<&PaymentsDoc>, live: bool) -> StepStatus {
     let Some(d) = doc else {
-        return StepStatus::unread();
+        return golive::unread();
     };
     if d.local {
         return StepStatus::not_needed(t("azctl-golive-pay-status-local"));
     }
     let offered: Vec<&ProviderSetup> = d.offered().collect();
     if offered.is_empty() {
-        return StepStatus::needs(t("azctl-golive-pay-status-none"));
+        return StepStatus::to_do(t("azctl-golive-pay-status-none"));
     }
     if let Some(p) = offered.iter().find(|p| !p.complete()) {
-        return StepStatus::needs(t_args("azctl-golive-pay-status-keys", &[("provider", Arg::from(provider_name(&p.id)))]));
+        return StepStatus::to_do(t_args("azctl-golive-pay-status-keys", &[("provider", Arg::from(provider_name(&p.id)))]));
     }
     if live {
         if let Some(p) = offered.iter().find(|p| p.mode.as_deref() == Some("test")) {
-            return StepStatus::needs(t_args("azctl-golive-pay-status-test", &[("provider", Arg::from(provider_name(&p.id)))]));
+            return StepStatus::to_do(t_args("azctl-golive-pay-status-test", &[("provider", Arg::from(provider_name(&p.id)))]));
         }
     }
     let names: Vec<String> = offered.iter().map(|p| provider_name(&p.id)).collect();

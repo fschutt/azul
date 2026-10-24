@@ -111,6 +111,9 @@ pub enum ActionKind {
     /// A change of the Go-live page's screens (crate::golive): certificates, cloud services, DNS,
     /// the backups' schedule, the restore drill, vouchers.
     GoLive(crate::golive::Plan),
+    /// A change of the Setup page, by its label (`setup <what>`): the screen that runs it names
+    /// it in words and says which secret its run gets ([`crate::setup::SetupAction`]).
+    Setup(&'static str),
 }
 
 impl ActionKind {
@@ -175,6 +178,7 @@ impl ActionKind {
             ActionKind::DiskState => "disk state",
             ActionKind::DevDiskEvacuate => "dev disk evacuate",
             ActionKind::GoLive(p) => p.label(),
+            ActionKind::Setup(label) => label,
         }
     }
 
@@ -192,6 +196,7 @@ impl ActionKind {
                 | ActionKind::SecretsAnchor
                 | ActionKind::DevDownWipe
         ) || matches!(self, ActionKind::GoLive(p) if p.long_running())
+        ) || matches!(self, ActionKind::Setup(label) if crate::setup::long_running(label))
     }
 }
 

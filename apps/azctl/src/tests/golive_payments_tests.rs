@@ -28,7 +28,7 @@ fn provider(id: &str, mode: Option<&str>, complete: bool) -> ProviderSetup {
 #[test]
 fn payments_need_a_provider_with_its_keys_and_live_mode_on_live() {
     crate::l10n::in_english();
-    assert_eq!(status(None, false).state, StepState::NeedsAction);
+    assert_eq!(status(None, false).state, StepState::Unknown);
     let local = PaymentsDoc {
         local: true,
         ..PaymentsDoc::default()
@@ -39,18 +39,18 @@ fn payments_need_a_provider_with_its_keys_and_live_mode_on_live() {
         providers: vec![provider("stripe", None, true), provider("gocardless", None, true)],
         ..PaymentsDoc::default()
     };
-    assert_eq!(status(Some(&d), false).state, StepState::NeedsAction, "none offered");
+    assert_eq!(status(Some(&d), false).state, StepState::ToDo, "none offered");
     d.providers[0] = provider("stripe", Some("test"), false);
     let st = status(Some(&d), false);
-    assert_eq!(st.state, StepState::NeedsAction);
-    assert!(st.reason.contains("Stripe"), "{}", st.reason);
+    assert_eq!(st.state, StepState::ToDo);
+    assert!(st.detail.contains("Stripe"), "{}", st.detail);
     d.providers[0] = provider("stripe", Some("test"), true);
     assert_eq!(status(Some(&d), false).state, StepState::Done);
-    assert_eq!(status(Some(&d), true).state, StepState::NeedsAction, "test mode on live");
+    assert_eq!(status(Some(&d), true).state, StepState::ToDo, "test mode on live");
     d.providers[0] = provider("stripe", Some("live"), true);
     let st = status(Some(&d), true);
     assert_eq!(st.state, StepState::Done);
-    assert!(st.reason.contains("Stripe"), "{}", st.reason);
+    assert!(st.detail.contains("Stripe"), "{}", st.detail);
 }
 
 #[test]

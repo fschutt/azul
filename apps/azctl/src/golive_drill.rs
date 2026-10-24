@@ -79,21 +79,21 @@ pub fn status(doc: Option<&DrillDoc>, env: &str) -> StepStatus {
         return StepStatus::not_needed(t("azctl-golive-drill-status-local"));
     }
     let Some(d) = doc else {
-        return StepStatus::unread();
+        return golive::unread();
     };
     if let Some(c) = &d.current {
         if c.passed() {
             return StepStatus::done(t("azctl-golive-drill-status-passed-now"));
         }
-        return StepStatus::needs(t_args("azctl-golive-drill-status-under-way", &[("step", Arg::from(t(step_title(c.next()))))]));
+        return StepStatus::to_do(t_args("azctl-golive-drill-status-under-way", &[("step", Arg::from(t(step_title(c.next()))))]));
     }
     match &d.last {
         Some(l) if l.passed() => StepStatus::done(t_args(
             "azctl-golive-drill-status-passed",
             &[("date", Arg::from(crate::format::utc_date(l.finished_at.unwrap_or(l.started_at))))],
         )),
-        Some(_) => StepStatus::needs(t("azctl-golive-drill-status-last-failed")),
-        None => StepStatus::needs(t("azctl-golive-drill-status-never")),
+        Some(_) => StepStatus::to_do(t("azctl-golive-drill-status-last-failed")),
+        None => StepStatus::to_do(t("azctl-golive-drill-status-never")),
     }
 }
 

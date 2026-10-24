@@ -105,6 +105,42 @@ pub fn prepare(tag: &str, floor: &str, min_from: &str, approvers_min: u64, yes: 
     Ok(())
 }
 
+/// [`prepare`] from a window: the plan (`dry_run`) names the release file and the tag and
+/// changes nothing; the run writes, commits and tags without a question (the confirm was the
+/// window's). Sending the tag to GitHub is the build's first step (`setup::ci_build`).
+///
+/// # Errors
+/// A tag that is no ordered version, release decisions that do not read, no source folder, git
+/// refusing.
+pub fn prepare_action(tag: &str, floor: &str, min_from: &str, approvers_min: u64, dry_run: bool) -> anyhow::Result<Action> {
+    let tag = tag.trim();
+    ordered_tag(tag)?;
+    let text = release_file(floor.trim(), min_from.trim(), approvers_min);
+    azlin_proto::image::ReleaseFile::parse(&text, tag).map_err(|e| out::err(out::USAGE, e))?;
+    let iso = iso_dir().map_err(|_| out::err(out::NOT_CONFIGURED, "the system's source folder is not on this computer"))?;
+    let mut a = Action::new("setup release-prepare", dry_run, format!("prepare the release {tag}"));
+    a.steps = vec![
+        format!(
+            "write the release decisions of {tag}: servers never go back below {}, a server on {} or newer updates to it directly, servers accept approver lists from number {approvers_min} on",
+            floor.trim(),
+            min_from.trim()
+        ),
+        format!("record them in the source folder and mark that state as {tag}"),
+    ];
+    if dry_run {
+        a.finish(Value::Null);
+        return Ok(a);
+    }
+    let dir = iso.join("releases").join(tag);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("release.toml"), &text)?;
+    git(&iso, &["add", &format!("releases/{tag}")])?;
+    git(&iso, &["commit", "-q", "-m", &format!("release {tag}: the release decisions")])?;
+    git(&iso, &["tag", "-a", tag, "-m", &format!("Azlin Storage {tag}")])?;
+    a.finish(json!({ "tag": tag }));
+    Ok(a)
+}
+
 /// A release tag the nodes can order (F17: their downgrade guard compares versions).
 fn ordered_tag(tag: &str) -> anyhow::Result<()> {
     if release::version_key(tag).is_none() {

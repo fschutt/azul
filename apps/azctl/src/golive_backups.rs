@@ -23,26 +23,26 @@ pub const MAX_KEEP_DAYS: u32 = 3650;
 #[must_use]
 pub fn status(doc: Option<&BackupsDoc>, now: i64) -> StepStatus {
     let Some(d) = doc else {
-        return StepStatus::unread();
+        return golive::unread();
     };
     if d.env == "dev" {
         return StepStatus::not_needed(t("azctl-golive-backups-status-local"));
     }
     if !d.schedule.installed {
-        return StepStatus::needs(t("azctl-golive-backups-status-no-schedule"));
+        return StepStatus::to_do(t("azctl-golive-backups-status-no-schedule"));
     }
     let Some(newest) = d.files.first() else {
-        return StepStatus::needs(t("azctl-golive-backups-status-none"));
+        return StepStatus::to_do(t("azctl-golive-backups-status-none"));
     };
     if now - newest.day > STALE_DAYS * 86_400 {
-        return StepStatus::needs(t_args(
+        return StepStatus::to_do(t_args(
             "azctl-golive-backups-status-old",
             &[("date", Arg::from(crate::format::utc_date(newest.day)))],
         ));
     }
     match &d.last_drill {
-        None => StepStatus::needs(t("azctl-golive-backups-status-no-drill")),
-        Some(r) if !r.ok => StepStatus::needs(t("azctl-golive-backups-status-drill-failed")),
+        None => StepStatus::to_do(t("azctl-golive-backups-status-no-drill")),
+        Some(r) if !r.ok => StepStatus::to_do(t("azctl-golive-backups-status-drill-failed")),
         Some(_) => StepStatus::done(t_args(
             "azctl-golive-backups-status-done",
             &[

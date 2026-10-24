@@ -843,11 +843,11 @@ pub fn own_trust(env: &str, key_rows: &[GenerationRow]) -> Trust {
         .collect();
     let mut t = sign::key_trust(&anchors, &[], key_rows, false);
     // a root row that is not this keychain's key is no anchor of ours
-    if let Some(k) = map_key(env) {
+    if let Some(k) = own_anchor(env) {
         let ours = key_rows
             .iter()
-            .any(|r| r.gen == k.gen && r.pubkey == k.public_b64())
-            || t.trusted.iter().any(|p| p.pubkey == k.public_b64());
+            .any(|r| r.gen == k.gen && r.pubkey == k.pubkey)
+            || t.trusted.iter().any(|p| p.pubkey == k.pubkey);
         if !ours {
             t.trusted.clear();
         }
@@ -960,7 +960,12 @@ fn key_name(env: &str) -> String {
     secret_name(env, "map-key")
 }
 
-/// The operator's current map key from the keychain.
+/// The public half of the operator's map key (`g<N>:<public key>`), read without unlocking it.
+pub fn own_anchor(env: &str) -> Option<azlin_proto::master::Pin> {
+    keychain::public(&key_name(env)).and_then(|a| azlin_proto::master::Pin::parse_anchor(&a).ok())
+}
+
+/// The operator's current map key from the keychain (unlocked to sign).
 pub fn map_key(env: &str) -> Option<MapKey> {
     let s = keychain::get(&key_name(env))?;
     MapKey::from_entry(&s).ok()

@@ -18,9 +18,9 @@ pub fn status(plan: Option<&ActionDoc>, local: bool) -> StepStatus {
         return StepStatus::not_needed(t("azctl-golive-dns-status-local"));
     }
     match plan {
-        None => StepStatus::unread(),
+        None => golive::unread(),
         Some(p) if p.steps.is_empty() => StepStatus::done(t("azctl-golive-dns-status-same")),
-        Some(p) => StepStatus::needs(golive::count("azctl-golive-dns-status-differ", p.steps.len())),
+        Some(p) => StepStatus::to_do(golive::count("azctl-golive-dns-status-differ", p.steps.len())),
     }
 }
 

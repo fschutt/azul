@@ -580,7 +580,7 @@ pub fn check_approval(text: &str, bytes: &[u8], m: &ImageManifest, kid: &str, li
     azlin_proto::approval::check_activation(&[text.to_string()], bytes, m, kid, &set, now)
 }
 
-async fn approver_lists(ctl: &Ctl) -> anyhow::Result<Vec<azlin_proto::approval::ListRow>> {
+pub(super) async fn approver_lists(ctl: &Ctl) -> anyhow::Result<Vec<azlin_proto::approval::ListRow>> {
     Ok(ctl
         .rows("select seq, doc, sigs from approver_sets order by seq", vec![])
         .await?

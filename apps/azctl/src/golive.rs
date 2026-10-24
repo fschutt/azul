@@ -1,10 +1,11 @@
-//! Go-live: the screens around the servers that a new environment needs before customers pay,
-//! each one a sub-page of the page, in the order the setup takes them: boot media (the system
-//! image's ISO and a new server's config disk), certificates, the cloud services (the token server
-//! and the watcher, deployed from here), DNS, payments, backups of the control database, the
-//! restore drill, vouchers. Every screen is a module of its own (`golive_*`); this one holds what
-//! they share: the screens and their fetches, the fields, the acts, the calls on the library and
-//! their answers, and each screen's status for the Setup checklist.
+//! The go-live screens of the Setup page: what a new environment needs around its servers before
+//! customers pay, each a sub-page of Setup ([`crate::setup`]) with its line on the checklist: boot
+//! media (the system image's ISO and a new server's config disk), certificates, the cloud services
+//! (the token server and the watcher, deployed from here), backups of the control database, the
+//! restore drill, DNS, payments, vouchers. Every screen is a module of its own (`golive_*`); this
+//! one holds what they share: the screens as the Setup page takes them ([`setup_screen`],
+//! [`setup_step`]), their reads, the fields, the acts, the calls on the library and their
+//! answers, and each screen's status.
 //!
 //! The calls run as typed calls of the library (`azctl::api::golive_*`) through the runner like
 //! every job: a page's reads fill slots, an answer a screen shows lands in a slot of its own
@@ -31,75 +32,88 @@ use crate::{
     l10n::{t, t_args, t_label, tr, Arg},
     look,
     model::{Body, Document},
-    pages::{Fetch, Filters, Page, Section},
+    pages::{Fetch, Page},
+    setup::{Opens, SetupAct, SetupScreen, SetupStep},
     ui::{div, para},
     Act, AzCtl, JobSpec, Purpose,
 };
 
 // ==== the screens ====
 
-/// A screen of the Go-live page.
+/// A go-live screen of the Setup page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Screen {
     Boot,
     Certs,
     Cloud,
-    Dns,
-    Payments,
     Backups,
     Drill,
+    Dns,
+    Payments,
     Vouchers,
 }
 
 impl Screen {
-    /// Every screen, in the sidebar's order.
+    /// Every screen, in the Setup page's order.
     pub const ALL: [Screen; 8] = [
         Screen::Boot,
         Screen::Certs,
         Screen::Cloud,
-        Screen::Dns,
-        Screen::Payments,
         Screen::Backups,
         Screen::Drill,
+        Screen::Dns,
+        Screen::Payments,
         Screen::Vouchers,
     ];
 
-    /// Its place among the page's sub-pages.
+    /// Its id: its sub-page's name on the Setup page and its checklist line's.
     #[must_use]
-    pub fn index(self) -> usize {
-        Screen::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    pub fn id(self) -> &'static str {
+        match self {
+            Screen::Boot => "boot-media",
+            Screen::Certs => "certificates",
+            Screen::Cloud => "cloud",
+            Screen::Backups => "backups",
+            Screen::Drill => "restore-drill",
+            Screen::Dns => "dns",
+            Screen::Payments => "payments",
+            Screen::Vouchers => "vouchers",
+        }
     }
 
-    /// The screen at sub-page `i`.
+    /// The screen of the id `id`.
     #[must_use]
-    pub fn at(i: usize) -> Screen {
-        Screen::ALL[i.min(Screen::ALL.len() - 1)]
+    pub fn of_id(id: &str) -> Option<Screen> {
+        Screen::ALL.into_iter().find(|sc| sc.id() == id)
     }
 
-    /// Where a button of another page (the Setup checklist) opens it.
+    /// Where a button of another page opens it: its sub-page of Setup.
     #[must_use]
     pub fn act(self) -> Act {
-        Act::Section(Page::GoLive, self.index())
+        Act::Section(Page::Setup, crate::setup::section_of(self.id()).unwrap_or(0))
     }
 
-    /// Its title: a key of the resources.
+    /// Its name (a key of the resources), as its error banners name it.
     #[must_use]
     pub fn title(self) -> &'static str {
-        SECTIONS[self.index()].title
+        match self {
+            Screen::Boot => "azctl-golive-section-boot",
+            Screen::Certs => "azctl-golive-section-certs",
+            Screen::Cloud => "azctl-golive-section-cloud",
+            Screen::Backups => "azctl-golive-section-backups",
+            Screen::Drill => "azctl-golive-section-drill",
+            Screen::Dns => "azctl-golive-section-dns",
+            Screen::Payments => "azctl-golive-section-payments",
+            Screen::Vouchers => "azctl-golive-section-vouchers",
+        }
+    }
+
+    /// Needed before customers come (vouchers are not: cash by post is optional).
+    #[must_use]
+    pub fn required(self) -> bool {
+        self != Screen::Vouchers
     }
 }
-
-/// The Go-live page's sub-pages, in [`Screen::ALL`]'s order.
-pub const SECTIONS: [Section; 8] = [
-    Section { name: "boot", title: "azctl-golive-section-boot" },
-    Section { name: "certs", title: "azctl-golive-section-certs" },
-    Section { name: "cloud", title: "azctl-golive-section-cloud" },
-    Section { name: "dns", title: "azctl-golive-section-dns" },
-    Section { name: "payments", title: "azctl-golive-section-payments" },
-    Section { name: "backups", title: "azctl-golive-section-backups" },
-    Section { name: "drill", title: "azctl-golive-section-drill" },
-    Section { name: "vouchers", title: "azctl-golive-section-vouchers" },
-];
 
 /// The slots the screens read.
 pub const BOOT_KEY: &str = "golive-boot";
@@ -142,14 +156,14 @@ pub fn boot_fetches() -> Vec<Fetch> {
     ]
 }
 
-/// What the page fetches when screen `f.golive_tab` shows.
+/// What screen `sc` reads.
 #[must_use]
-pub fn fetches(f: &Filters) -> Vec<Fetch> {
+pub fn screen_fetches(sc: Screen) -> Vec<Fetch> {
     let w = |key: &str, items: &[&str]| Fetch {
         key: key.to_string(),
         args: words(items),
     };
-    match Screen::at(f.golive_tab) {
+    match sc {
         Screen::Boot => boot_fetches(),
         Screen::Certs => vec![w(CERT_KEY, &["cert-state"])],
         Screen::Cloud => vec![w(WORKERS_KEY, &["workers"])],
@@ -161,61 +175,96 @@ pub fn fetches(f: &Filters) -> Vec<Fetch> {
     }
 }
 
-/// Every screen's reads, each slot once: what the Setup checklist fetches so that every
-/// screen's status ([`statuses`]) is read, not only the shown one's.
-#[must_use]
-pub fn all_fetches() -> Vec<Fetch> {
-    let mut f = Filters::default();
-    let mut out: Vec<Fetch> = Vec::new();
-    for sc in Screen::ALL {
-        f.golive_tab = sc.index();
-        for x in fetches(&f) {
-            if !out.iter().any(|o| o.key == x.key) {
-                out.push(x);
+// ==== on the Setup page ====
+
+/// Each screen's reads, cards and status as plain functions: what the Setup page's lists hold
+/// (function pointers, so one per screen).
+macro_rules! screen_fns {
+    ($($name:ident => $sc:expr),* $(,)?) => {
+        $(
+            mod $name {
+                use super::*;
+
+                pub fn fetches(_f: &crate::pages::Filters) -> Vec<Fetch> {
+                    screen_fetches($sc)
+                }
+
+                pub fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+                    view_screen($sc, col, s, app)
+                }
+
+                pub fn status(s: &AzCtl) -> StepStatus {
+                    status_of(s, $sc)
+                }
             }
-        }
+        )*
+    };
+}
+
+screen_fns!(
+    boot_fns => Screen::Boot,
+    certs_fns => Screen::Certs,
+    cloud_fns => Screen::Cloud,
+    backups_fns => Screen::Backups,
+    drill_fns => Screen::Drill,
+    dns_fns => Screen::Dns,
+    payments_fns => Screen::Payments,
+    vouchers_fns => Screen::Vouchers,
+);
+
+/// The reads, cards and status functions of `sc`.
+#[allow(clippy::type_complexity)] // three function pointers of the Setup page's lists
+fn fns(sc: Screen) -> (fn(&crate::pages::Filters) -> Vec<Fetch>, fn(&mut Dom, &AzCtl, &RefAny), fn(&AzCtl) -> StepStatus) {
+    match sc {
+        Screen::Boot => (boot_fns::fetches, boot_fns::view, boot_fns::status),
+        Screen::Certs => (certs_fns::fetches, certs_fns::view, certs_fns::status),
+        Screen::Cloud => (cloud_fns::fetches, cloud_fns::view, cloud_fns::status),
+        Screen::Backups => (backups_fns::fetches, backups_fns::view, backups_fns::status),
+        Screen::Drill => (drill_fns::fetches, drill_fns::view, drill_fns::status),
+        Screen::Dns => (dns_fns::fetches, dns_fns::view, dns_fns::status),
+        Screen::Payments => (payments_fns::fetches, payments_fns::view, payments_fns::status),
+        Screen::Vouchers => (vouchers_fns::fetches, vouchers_fns::view, vouchers_fns::status),
     }
-    out
+}
+
+/// A go-live screen as the Setup page takes it: listed always, its reads, its cards (its intro and
+/// its status first). Its buttons send [`Act::GoLive`], none of the Setup page's own acts.
+#[must_use]
+pub fn setup_screen(sc: Screen) -> SetupScreen {
+    let (fetches, view, _) = fns(sc);
+    SetupScreen {
+        id: sc.id(),
+        shown: crate::setup::always,
+        fetches,
+        view,
+        act: no_setup_act,
+        actions: &[],
+    }
+}
+
+/// The go-live screens' buttons are [`GAct`]s: the Setup page's own acts never reach them.
+fn no_setup_act(_app: &RefAny, _s: &mut AzCtl, _info: &mut CallbackInfo, _a: &SetupAct) {}
+
+/// A go-live screen's line on the checklist: its name and tooltip the Setup page's for its id,
+/// its reads the screen's, its state [`status_of`].
+#[must_use]
+pub fn setup_step(sc: Screen) -> SetupStep {
+    let mut st = crate::setup::later_step(sc.id(), sc.required());
+    st.opens = Opens::Screen(sc.id());
+    let (fetches, _, status) = fns(sc);
+    st.fetches = fetches;
+    st.status = status;
+    st
 }
 
 // ==== a screen's status, for the Setup checklist ====
 
-/// Where a setup step stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepState {
-    Done,
-    NeedsAction,
-    NotNeeded,
-}
+pub use crate::setup::{StepState, StepStatus};
 
-/// A step's state and why, in one sentence of the window's language.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StepStatus {
-    pub state: StepState,
-    pub reason: String,
-}
-
-impl StepStatus {
-    #[must_use]
-    pub fn done(reason: String) -> Self {
-        Self { state: StepState::Done, reason }
-    }
-
-    #[must_use]
-    pub fn needs(reason: String) -> Self {
-        Self { state: StepState::NeedsAction, reason }
-    }
-
-    #[must_use]
-    pub fn not_needed(reason: String) -> Self {
-        Self { state: StepState::NotNeeded, reason }
-    }
-
-    /// A screen whose state has not been read yet.
-    #[must_use]
-    pub fn unread() -> Self {
-        Self::needs(t("azctl-golive-status-unread"))
-    }
+/// The status of a screen whose state has not been read yet.
+#[must_use]
+pub fn unread() -> StepStatus {
+    StepStatus::unknown(t("azctl-golive-status-unread"))
 }
 
 /// Every screen's status from what the window holds (a screen not shown yet: unread). The Setup
@@ -927,7 +976,7 @@ pub(crate) fn read(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, key: &s
             key: key.to_string(),
             args: call.args(),
         },
-        Page::GoLive,
+        Page::Setup,
         long,
     );
 }
@@ -948,7 +997,7 @@ pub(crate) fn submit(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, call:
         JobSpec {
             purpose: Purpose::Submit { label: label.clone() },
             args: call.args(),
-            page: Page::GoLive,
+            page: Page::Setup,
             label,
             // the drill's steps write test data, back up and read back: they show their progress
             long: matches!(call, Call::DrillStep { .. }),
@@ -964,7 +1013,7 @@ pub(crate) fn submit(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, call:
 pub(crate) fn store_secret(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, key: &str, from: GField) {
     let value = s.golive.get(from).trim().to_string();
     if value.is_empty() {
-        crate::form_error(s, Page::GoLive, &t("azctl-golive-err-secret-empty"));
+        crate::form_error(s, Page::Setup, &t("azctl-golive-err-secret-empty"));
         return;
     }
     s.golive.clear(from);
@@ -974,7 +1023,7 @@ pub(crate) fn store_secret(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo,
 
 /// A form of a screen that does not check out: why, on the page.
 pub(crate) fn refuse(s: &mut AzCtl, why: &str) {
-    crate::form_error(s, Page::GoLive, why);
+    crate::form_error(s, Page::Setup, why);
 }
 
 // ==== saving where the operator picks ====
@@ -1137,12 +1186,10 @@ pub fn primary(label: &str, id_stem: &str, app: &RefAny, a: GAct) -> Dom {
 
 // ==== the page ====
 
-/// The Go-live page: its screen shown now.
-#[must_use]
-pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
-    let mut col = div("display: flex; flex-direction: column; gap: 12px; min-width: 0px;");
-    let screen = Screen::at(s.filters.section(Page::GoLive));
-    col.add_child(crate::ui::quiet(tr(match screen {
+/// A go-live screen's cards on the Setup page: what it is for, where it stands, then its own.
+pub fn view_screen(screen: Screen, col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let mut body = div("display: flex; flex-direction: column; gap: 12px; min-width: 0px;");
+    body.add_child(crate::ui::quiet(tr(match screen {
         Screen::Boot => "azctl-golive-boot-intro",
         Screen::Certs => "azctl-golive-certs-intro",
         Screen::Cloud => "azctl-golive-cloud-intro",
@@ -1152,19 +1199,19 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
         Screen::Drill => "azctl-golive-drill-intro",
         Screen::Vouchers => "azctl-golive-vouchers-intro",
     })));
-    // where this step of the setup stands, as the Setup checklist says it
-    col.add_child(crate::ui::hrow("gap: 6px;", vec![status_badge(&status_of(s, screen))]));
+    // where this step of the setup stands, as the checklist says it
+    body.add_child(crate::ui::hrow("gap: 6px;", vec![status_badge(&status_of(s, screen))]));
     match screen {
-        Screen::Boot => crate::golive_boot::view(&mut col, s, app),
-        Screen::Certs => crate::golive_certs::view(&mut col, s, app),
-        Screen::Cloud => crate::golive_cloud::view(&mut col, s, app),
-        Screen::Dns => crate::golive_dns::view(&mut col, s, app),
-        Screen::Payments => crate::golive_payments::view(&mut col, s, app),
-        Screen::Backups => crate::golive_backups::view(&mut col, s, app),
-        Screen::Drill => crate::golive_drill::view(&mut col, s, app),
-        Screen::Vouchers => crate::golive_vouchers::view(&mut col, s, app),
+        Screen::Boot => crate::golive_boot::view(&mut body, s, app),
+        Screen::Certs => crate::golive_certs::view(&mut body, s, app),
+        Screen::Cloud => crate::golive_cloud::view(&mut body, s, app),
+        Screen::Dns => crate::golive_dns::view(&mut body, s, app),
+        Screen::Payments => crate::golive_payments::view(&mut body, s, app),
+        Screen::Backups => crate::golive_backups::view(&mut body, s, app),
+        Screen::Drill => crate::golive_drill::view(&mut body, s, app),
+        Screen::Vouchers => crate::golive_vouchers::view(&mut body, s, app),
     }
-    col
+    col.add_child(body);
 }
 
 /// A status as a badge.
@@ -1172,10 +1219,10 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
 pub fn status_badge(st: &StepStatus) -> Dom {
     let tone = match st.state {
         StepState::Done => crate::ui::Tone::Ok,
-        StepState::NeedsAction => crate::ui::Tone::Warn,
-        StepState::NotNeeded => crate::ui::Tone::Muted,
+        StepState::ToDo => crate::ui::Tone::Warn,
+        StepState::NotNeeded | StepState::Waits | StepState::Unknown => crate::ui::Tone::Muted,
     };
-    crate::ui::badge(st.reason.clone(), tone)
+    crate::ui::badge(st.detail.clone(), tone)
 }
 
 /// The date and time of `at` (unix seconds) as the window writes it.

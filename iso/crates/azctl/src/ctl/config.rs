@@ -115,6 +115,20 @@ pub struct CtlConfig {
     /// Hetzner settings that are not secrets (`[hetzner]`): which DNS API holds the zones.
     #[serde(default)]
     pub hetzner: HetznerConfig,
+    /// Where the release images are built (`[ci]`): the Setup page's "build in CI".
+    #[serde(default)]
+    pub ci: CiConfig,
+}
+
+/// The image build in CI (`[ci]`); the token that starts it is in the key store, never here.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CiConfig {
+    /// The GitHub repository the build runs in (`owner/name`); none: the source folder's remote.
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// The workflow file that builds the images; none: `iso-image.yml`.
+    #[serde(default)]
+    pub workflow: Option<String>,
 }
 
 /// Which of Hetzner's two DNS APIs holds the zones (`hetzner.dns_api`): the DNS Console's
@@ -352,6 +366,8 @@ impl CtlConfig {
             ["build", "cache_bucket"] => self.build.cache_bucket = some(value),
             ["build", "cache_endpoint"] => self.build.cache_endpoint = some(value),
             ["build", "container_runtime"] => self.build.container_runtime = some(value),
+            ["ci", "repo"] => self.ci.repo = some(value),
+            ["ci", "workflow"] => self.ci.workflow = some(value),
             ["hetzner", "dns_api"] => {
                 self.hetzner.dns_api = HetznerDnsApi::parse(value).map_err(anyhow::Error::msg)?
             }

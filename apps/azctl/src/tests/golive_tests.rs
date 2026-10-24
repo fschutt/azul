@@ -146,33 +146,28 @@ fn every_change_and_every_started_call_has_words_of_its_own() {
 }
 
 #[test]
-fn the_page_has_a_sub_page_per_screen_in_order_and_each_fetches_its_reads() {
-    assert_eq!(SECTIONS.len(), Screen::ALL.len());
-    for (i, sc) in Screen::ALL.iter().enumerate() {
-        assert_eq!(sc.index(), i);
-        assert_eq!(Screen::at(i), *sc);
-        assert_eq!(sc.act(), Act::Section(Page::GoLive, i));
-    }
-    assert_eq!(Page::GoLive.sections().len(), Screen::ALL.len());
-    let mut f = Filters::default();
-    let keys = |f: &Filters| fetches(f).into_iter().map(|x| x.key).collect::<Vec<_>>();
-    f.golive_tab = Screen::Boot.index();
-    assert_eq!(keys(&f), vec![BOOT_KEY, IMAGES_KEY]);
-    f.golive_tab = Screen::Dns.index();
-    assert_eq!(keys(&f), vec![DNS_KEY, RDNS_KEY]);
-    // the DNS reads are plans: they change nothing
-    assert!(fetches(&f).iter().all(|x| x.args.last().map(String::as_str) == Some("--dry-run")));
-    f.golive_tab = Screen::Vouchers.index();
-    assert_eq!(keys(&f), vec![VOUCHERS_KEY, PAYMENTS_KEY]);
-    // every read is a typed call of the library, or a command the runner reads typed
-    for i in 0..Screen::ALL.len() {
-        f.golive_tab = i;
-        for x in fetches(&f) {
+fn every_screen_is_a_sub_page_and_a_line_of_the_setup_page_and_reads_its_own() {
+    for sc in Screen::ALL {
+        let i = crate::setup::section_of(sc.id()).unwrap_or_else(|| panic!("{} is no sub-page", sc.id()));
+        assert_eq!(sc.act(), Act::Section(Page::Setup, i));
+        assert_eq!(Screen::of_id(sc.id()), Some(sc));
+        assert!(crate::setup::screens().iter().any(|x| x.id == sc.id()), "{}", sc.id());
+        let line = crate::setup::steps().into_iter().find(|st| st.id == sc.id()).unwrap();
+        assert_eq!(line.required, sc != Screen::Vouchers, "{}", sc.id());
+        assert_eq!(line.opens, crate::setup::Opens::Screen(sc.id()));
+        // every read is a typed call of the library, or a command the runner reads typed
+        for x in screen_fetches(sc) {
             if x.args[0] == "golive" {
                 assert!(crate::runner::Call::of_args(&x.args).is_some(), "{:?}", x.args);
             }
         }
     }
+    let keys = |sc| screen_fetches(sc).into_iter().map(|x| x.key).collect::<Vec<_>>();
+    assert_eq!(keys(Screen::Boot), vec![BOOT_KEY, IMAGES_KEY]);
+    assert_eq!(keys(Screen::Dns), vec![DNS_KEY, RDNS_KEY]);
+    assert_eq!(keys(Screen::Vouchers), vec![VOUCHERS_KEY, PAYMENTS_KEY]);
+    // the DNS reads are plans: they change nothing
+    assert!(screen_fetches(Screen::Dns).iter().all(|x| x.args.last().map(String::as_str) == Some("--dry-run")));
 }
 
 #[test]
@@ -185,19 +180,4 @@ fn a_fields_text_is_kept_and_a_secret_field_empties() {
     assert_eq!(st.get(GField::CertZoneToken), "");
     assert_eq!(st.get(GField::PaySecret("stripe", "secret_key")), "rk_test_1");
     assert_eq!(st.get(GField::PaySecret("stripe", "webhook_secret")), "");
-}
-
-/// The Setup checklist reads every screen's state with one list: each slot once, every screen's
-/// reads in it.
-#[test]
-fn the_checklist_fetches_every_screens_reads_once() {
-    let all = all_fetches();
-    let mut keys: Vec<&str> = all.iter().map(|x| x.key.as_str()).collect();
-    let n = keys.len();
-    keys.sort_unstable();
-    keys.dedup();
-    assert_eq!(keys.len(), n, "a slot twice");
-    for key in [BOOT_KEY, CERT_KEY, WORKERS_KEY, DNS_KEY, PAYMENTS_KEY, BACKUPS_KEY, DRILL_KEY, VOUCHERS_KEY] {
-        assert!(keys.contains(&key), "{key}");
-    }
 }

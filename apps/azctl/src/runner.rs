@@ -225,6 +225,8 @@ pub enum Call {
     LocalReport,
     /// A call of the Go-live page's screens (`golive ...`, [`crate::golive::Call`]).
     GoLive(crate::golive::Call),
+    /// A call of the Setup page (`setup <what> ...`, crate::setup::calls).
+    Setup(crate::setup::calls::SetupCall),
 }
 
 /// The flags after a command's words: `--name value` for the names it takes a value of, lone
@@ -333,6 +335,7 @@ impl Call {
             ["dev", "rebalance"] => Some(Call::Rebalance),
             ["dev", "settings"] => Some(Call::LocalReport),
             ["golive", rest @ ..] => crate::golive::Call::of_words(rest).map(Call::GoLive),
+            ["setup", rest @ ..] => crate::setup::calls::SetupCall::of_args(rest).map(Call::Setup),
             ["secrets", "init", rest @ ..] => {
                 let f = Flags::of(rest, &[], &["--local", "--yes"])?;
                 f.has("--yes").then_some(Call::SecretsInit {
@@ -392,6 +395,7 @@ impl Call {
             Call::Rebalance => owned(&["dev", "rebalance"]),
             Call::LocalReport => owned(&["dev", "settings"]),
             Call::GoLive(c) => c.args(),
+            Call::Setup(c) => c.args(),
             Call::SecretsInit { local } => {
                 let mut w = owned(&["secrets", "init"]);
                 if *local {
@@ -418,6 +422,7 @@ impl Call {
             Call::SecretsInit { .. } => "secrets init",
             Call::LocalReport => "dev settings",
             Call::GoLive(c) => c.command(),
+            Call::Setup(c) => c.command(),
         }
     }
 
@@ -444,6 +449,7 @@ impl Call {
             }
             Call::LocalReport => Ok(Answer::LocalReport(azctl::api::local_report(io))),
             Call::GoLive(c) => c.run(io, env).map(|r| Answer::GoLive(Box::new(r))),
+            Call::Setup(c) => c.run(io, env),
         }
     }
 }
@@ -468,6 +474,8 @@ pub enum Answer {
     LocalReport(azctl::localcfg::LocalReport),
     /// What a call of the Go-live page's screens answered.
     GoLive(Box<crate::golive::Reply>),
+    /// What a setup call that is no change answered (a change answers [`Answer::Action`]).
+    Setup(Box<crate::setup::calls::SetupBody>),
 }
 
 /// What a job runs.

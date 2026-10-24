@@ -907,6 +907,7 @@ fn nav_badge(s: &AzCtl, page: Page) -> Option<(String, bool)> {
             Some(Body::Alerts(d)) => crate::alerts::nav_count(d),
             _ => None,
         },
+        Page::Setup => crate::setup::nav_count(s),
         Page::Customers => {
             if let Some(Body::Authority(a)) = s.doc("authority").map(|d| &d.body) {
                 if a.summary.overdue > 0 {
@@ -1076,6 +1077,10 @@ fn section_rows(s: &AzCtl, app: &RefAny, page: Page) -> Option<Dom> {
     let shown = s.filters.section(page);
     let mut group = div(look::NAV_SUBLIST).with_id(ids::id(&page.tab_id()));
     for (i, section) in sections.iter().enumerate() {
+        // a setup screen of a provider this environment does not use is not listed
+        if page == Page::Setup && !crate::setup::section_shown(s, i) {
+            continue;
+        }
         let css = if i == shown {
             format!("{} {}", look::NAV_SUBROW, look::NAV_SUBROW_CURRENT)
         } else {
@@ -1188,7 +1193,8 @@ pub fn action_words(label: &str) -> String {
         "server confirm" => "azctl-job-server-confirm",
         "reports add" => "azctl-job-reports-add",
         "authority add" => "azctl-job-authority-add",
-        // the Go-live page's changes have words of their own
+        l if l.starts_with("setup ") => return crate::setup::action_words(l),
+        // the go-live screens' changes have words of their own
         _ => return crate::golive::action_words(label).unwrap_or_else(|| label.to_string()),
     };
     t(key)

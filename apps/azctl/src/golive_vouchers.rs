@@ -38,13 +38,13 @@ pub fn unused(doc: &VouchersDoc) -> i64 {
 #[must_use]
 pub fn status(payments: Option<&PaymentsDoc>, vouchers: Option<&VouchersDoc>) -> StepStatus {
     let (Some(p), Some(v)) = (payments, vouchers) else {
-        return StepStatus::unread();
+        return golive::unread();
     };
     if !(p.cash_key && p.cash_mail_to) {
         return StepStatus::not_needed(t("azctl-golive-vouchers-status-no-cash"));
     }
     match unused(v) {
-        0 => StepStatus::needs(t("azctl-golive-vouchers-status-none-left")),
+        0 => StepStatus::to_do(t("azctl-golive-vouchers-status-none-left")),
         n => StepStatus::done(t_args("azctl-golive-vouchers-status-left", &[("n", Arg::from(n))])),
     }
 }

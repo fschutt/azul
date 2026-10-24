@@ -87,10 +87,10 @@ pub fn disk_name(server: &str) -> String {
 #[must_use]
 pub fn status(boot: Option<&BootDoc>) -> StepStatus {
     let Some(b) = boot else {
-        return StepStatus::unread();
+        return golive::unread();
     };
     if let Some(first) = b.waiting.first() {
-        return StepStatus::needs(t_args(
+        return StepStatus::to_do(t_args(
             "azctl-golive-boot-status-waiting",
             &[("server", Arg::from(first.as_str())), ("n", Arg::from(b.waiting.len()))],
         ));

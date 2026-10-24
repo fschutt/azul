@@ -69,11 +69,11 @@ fn vouchers_are_needed_only_with_cash_by_post_and_then_some_unused_ones() {
         cash_mail_to: true,
         ..PaymentsDoc::default()
     };
-    assert_eq!(status(None, Some(&vouchers(1, 0))).state, StepState::NeedsAction);
+    assert_eq!(status(None, Some(&vouchers(1, 0))).state, StepState::Unknown);
     assert_eq!(status(Some(&PaymentsDoc::default()), Some(&vouchers(0, 0))).state, StepState::NotNeeded);
-    assert_eq!(status(Some(&cash), Some(&vouchers(0, 5))).state, StepState::NeedsAction);
+    assert_eq!(status(Some(&cash), Some(&vouchers(0, 5))).state, StepState::ToDo);
     let st = status(Some(&cash), Some(&vouchers(3, 5)));
     assert_eq!(st.state, StepState::Done);
-    assert!(st.reason.contains('3'), "{}", st.reason);
+    assert!(st.detail.contains('3'), "{}", st.detail);
     assert_eq!(unused(&vouchers(3, 5)), 3);
 }
