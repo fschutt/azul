@@ -1198,7 +1198,7 @@ fn request_vars(s: &AzCtl, request: &ActionRequest) -> Vec<(String, String)> {
 fn decline(s: &mut AzCtl) {
     if let Some(c) = s.confirm.take() {
         println!("AZCTL_DECLINED {}", c.request.label());
-        s.say(t_args("azctl-notice-not-done", &[("label", Arg::from(c.request.label()))]));
+        s.say(t_args("azctl-notice-not-done", &[("label", Arg::from(ui::action_words(c.request.label())))]));
     }
 }
 
@@ -1329,7 +1329,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             Purpose::Follow => s.follow.job = None,
             _ => {}
         }
-        s.say(t_args("azctl-notice-cancelled", &[("label", Arg::from(&job.label))]));
+        s.say(t_args("azctl-notice-cancelled", &[("label", Arg::from(ui::job_name(&job)))]));
         return;
     }
     let mut parsed = match &done.spawn_error {
@@ -1768,7 +1768,7 @@ fn finish_change(s: &mut AzCtl, page: Page, label: &str, parsed: Parsed) -> bool
         Parsed::Error(f) => {
             println!("AZCTL_ACTION {label} failed");
             println!("AZCTL_ERROR {} {}", page.name(), f.kind);
-            s.outcome = Some(Outcome::failed(page, &t_args("azctl-outcome-failed", &[("label", Arg::from(label))]), &f));
+            s.outcome = Some(Outcome::failed(page, &t_args("azctl-outcome-failed", &[("label", Arg::from(ui::action_words(label)))]), &f));
             false
         }
         Parsed::Doc(_) => {
@@ -1782,7 +1782,7 @@ fn finish_change(s: &mut AzCtl, page: Page, label: &str, parsed: Parsed) -> bool
         }
         Parsed::Bad(why) => {
             println!("AZCTL_ACTION {label} failed");
-            s.outcome = Some(Outcome::failed(page, &t_args("azctl-outcome-failed", &[("label", Arg::from(label))]), &bad(why)));
+            s.outcome = Some(Outcome::failed(page, &t_args("azctl-outcome-failed", &[("label", Arg::from(ui::action_words(label)))]), &bad(why)));
             false
         }
     }

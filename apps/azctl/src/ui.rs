@@ -29,7 +29,7 @@ use crate::{
     on_table,
     pages::Page,
     recovery::RecoveryStep,
-    table_cell, Act, AzCtl, Confirm, FieldRef, Job, Outcome, PickRef, RowAct, Seg, SegRef, TableRef,
+    table_cell, Act, AzCtl, Confirm, FieldRef, Job, Outcome, PickRef, Purpose, RowAct, Seg, SegRef, TableRef,
     TableRows, CONFIRM_BUTTON, CONFIRM_BUTTONS,
     forms::{Field, Toggle},
 };
@@ -851,7 +851,7 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
                     t_args(
                         "azctl-frame-running",
                         &[
-                            ("label", Arg::from(&job.label)),
+                            ("label", Arg::from(job_name(job))),
                             ("duration", Arg::from(format::duration(secs))),
                         ],
                     ),
@@ -870,7 +870,7 @@ pub fn progress_panel(job: &Job, app: &RefAny) -> Dom {
     .with_id(ids::id(ids::PROGRESS))
     .with_accessibility_name(t_args(
         "azctl-frame-running-name",
-        &[("label", Arg::from(&job.label))],
+        &[("label", Arg::from(job_name(job)))],
     ));
     let lines = job.progress.lines();
     let skip = lines.len().saturating_sub(12);
@@ -1105,6 +1105,121 @@ fn section_rows(s: &AzCtl, app: &RefAny, page: Page) -> Option<Dom> {
     Some(group)
 }
 
+// ==== What a job is called ====
+
+/// An action's name in words (`disk evacuate` is "Move data off a disk"): its label is azctl's
+/// command path, which the window never shows. A label without words stays as it is.
+#[must_use]
+pub fn action_words(label: &str) -> String {
+    let key = match label {
+        "block order" => "azctl-job-block-order",
+        "node provision" => "azctl-job-node-provision",
+        "overflow up" => "azctl-job-overflow-up",
+        "rollout start" => "azctl-job-rollout-start",
+        "rollout halt" => "azctl-job-rollout-halt",
+        "rollout resume" => "azctl-job-rollout-resume",
+        "rollback" => "azctl-job-rollback",
+        "disk evacuate" => "azctl-job-disk-evacuate",
+        "disk rebalance" => "azctl-job-disk-rebalance",
+        "secrets rotate" => "azctl-job-secrets-rotate",
+        "secrets issuer-keys" => "azctl-job-secrets-issuer-keys",
+        "revoke" => "azctl-job-revoke",
+        "link unblock" => "azctl-job-link-unblock",
+        "reports decide" => "azctl-job-reports-decide",
+        "payments accept" => "azctl-job-payments-accept",
+        "payments stop-mandate" => "azctl-job-payments-stop-mandate",
+        "authority respond" => "azctl-job-authority-respond",
+        "secrets anchor" => "azctl-job-secrets-anchor",
+        "dev down" => "azctl-job-dev-down",
+        "dev drive delete" => "azctl-job-dev-drive-delete",
+        "dev use-local" => "azctl-job-dev-use-local",
+        "dev use-default" => "azctl-job-dev-use-default",
+        "finance filed" => "azctl-job-finance-filed",
+        "finance post" => "azctl-job-finance-post",
+        "finance yearend" => "azctl-job-finance-yearend",
+        "payments cash activate" => "azctl-job-payments-cash-activate",
+        "payments cash reject" => "azctl-job-payments-cash-reject",
+        "drives ban" => "azctl-job-drives-ban",
+        "drives unban" => "azctl-job-drives-unban",
+        "drives delete-objects" => "azctl-job-drives-delete-objects",
+        "dns failover enable" => "azctl-job-dns-failover-enable",
+        "dns failover disable" => "azctl-job-dns-failover-disable",
+        "cert schedule" => "azctl-job-cert-schedule",
+        "vswitch set" => "azctl-job-vswitch-set",
+        "dns forget" => "azctl-job-dns-forget",
+        "prices apply" => "azctl-job-prices-apply",
+        "prices schedule" => "azctl-job-prices-schedule",
+        "prices draft seed" => "azctl-job-prices-draft-seed",
+        "prices draft compute" => "azctl-job-prices-draft-compute",
+        "server add" => "azctl-job-server-add",
+        "server drain" => "azctl-job-server-drain",
+        "server remove" => "azctl-job-server-remove",
+        "disk replace" => "azctl-job-disk-replace",
+        "map apply" => "azctl-job-map-apply",
+        "disk burnin" => "azctl-job-disk-burnin",
+        "disk burnin-abort" => "azctl-job-disk-burnin-abort",
+        "disk compact" => "azctl-job-disk-compact",
+        "secrets init" => "azctl-job-secrets-init",
+        "image activate" => "azctl-job-image-activate",
+        "image retire" => "azctl-job-image-retire",
+        "image gc" => "azctl-job-image-gc",
+        "offsite repair" => "azctl-job-offsite-repair",
+        "disk weight" => "azctl-job-disk-weight",
+        "disk state" => "azctl-job-disk-state",
+        "dev disk evacuate" => "azctl-job-dev-disk-evacuate",
+        "dev disk add" => "azctl-job-dev-disk-add",
+        "dev node add" => "azctl-job-dev-node-add",
+        "dev drive create" => "azctl-job-dev-drive-create",
+        "dev open-azdrive" => "azctl-job-dev-open-azdrive",
+        "dev up" => "azctl-job-dev-up",
+        "alerts mute" => "azctl-job-alerts-mute",
+        "alerts silence expire" => "azctl-job-alerts-silence-expire",
+        "alerts test" => "azctl-job-alerts-test",
+        "alerts unmute" => "azctl-job-alerts-unmute",
+        "config set" => "azctl-job-config-set",
+        "disk compact --abort" => "azctl-job-disk-compact-abort",
+        "image import-ci" => "azctl-job-image-import-ci",
+        "image reproduce" => "azctl-job-image-reproduce",
+        "image sign" => "azctl-job-image-sign",
+        "image upload" => "azctl-job-image-upload",
+        "image verify" => "azctl-job-image-verify",
+        "repair now" => "azctl-job-repair-now",
+        "repair pause" => "azctl-job-repair-pause",
+        "repair resume" => "azctl-job-repair-resume",
+        "scrub start" => "azctl-job-scrub-start",
+        "server confirm" => "azctl-job-server-confirm",
+        "reports add" => "azctl-job-reports-add",
+        "authority add" => "azctl-job-authority-add",
+        _ => return label.to_string(),
+    };
+    t(key)
+}
+
+/// The title of an action's confirm: its words and "check the plan".
+#[must_use]
+pub fn confirm_title(label: &str) -> String {
+    t_args("azctl-confirm-title", &[("what", Arg::from(action_words(label)))])
+}
+
+/// What a running job is called on screen: a fetch by its page, the follow of the events, an
+/// action by its words (its plan marked as one).
+#[must_use]
+pub fn job_name(job: &Job) -> String {
+    match &job.purpose {
+        Purpose::Fetch { .. } => t_args(
+            "azctl-job-fetching",
+            &[("page", Arg::from(t(job.page.title())))],
+        ),
+        Purpose::Follow => t("azctl-job-follow"),
+        Purpose::Plan(r) => t_args(
+            "azctl-job-planning",
+            &[("what", Arg::from(action_words(r.label())))],
+        ),
+        Purpose::Run(r) => action_words(r.label()),
+        Purpose::Submit { label } => action_words(label),
+    }
+}
+
 // ==== The status bar ====
 
 /// The status bar: the environment, the azctl binary, what runs, the last word.
@@ -1116,7 +1231,7 @@ pub fn status_bar(s: &AzCtl) -> Dom {
         .jobs
         .iter()
         .filter(|j| j.label != poll)
-        .map(|j| j.label.clone())
+        .map(job_name)
         .collect();
     let running = if names.is_empty() {
         t("azctl-status-idle")
@@ -1225,7 +1340,7 @@ pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
         message = message.with_destructive_button(CONFIRM_BUTTON, w);
     }
     Modal::create(message.dom().with_id(ids::id(ids::CONFIRM)))
-        .with_title(t_args("azctl-confirm-title", &[("label", Arg::from(c.request.label()))]))
+        .with_title(confirm_title(c.request.label()))
         .with_open(true)
         .with_on_close(app.clone(), on_confirm_closed as ModalOnCloseCallbackType)
         .dom()
