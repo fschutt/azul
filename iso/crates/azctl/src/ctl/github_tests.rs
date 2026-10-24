@@ -154,6 +154,43 @@ fn the_github_repository_of_a_remote_is_read_in_every_form_git_writes() {
     assert_eq!(repo_of_remote("git@github.com:acme"), None);
 }
 
+fn manifest(channel: azlin_proto::image::Channel) -> azlin_proto::image::ImageManifest {
+    azlin_proto::image::ImageManifest {
+        format: azlin_proto::image::FORMAT.into(),
+        image_slug: "generic-x86-v1".into(),
+        version: "v1.2".into(),
+        arch: "x86".into(),
+        cpu_baseline: "x86-64-v3".into(),
+        commit: SHA.into(),
+        source_date_epoch: 0,
+        inputs: Default::default(),
+        channel,
+        approvers_min: 0,
+        floor: None,
+        min_from: None,
+        drivers: vec![],
+        firmware: vec![],
+        profiles: vec![],
+        artifacts: vec![],
+    }
+}
+
+#[test]
+fn a_release_images_tag_that_could_not_be_looked_up_fails_its_check_with_the_reason_not_as_no_tag() {
+    use azlin_proto::image::Channel;
+    let release = manifest(Channel::Release);
+    assert_eq!(super::super::image::tag_check(&release, Ok(Some(SHA.into()))), Ok(SHA.to_string()));
+    let other = super::super::image::tag_check(&release, Ok(Some("f".repeat(40))));
+    assert!(other.unwrap_err().contains("the manifest says"));
+    let none = super::super::image::tag_check(&release, Ok(None)).unwrap_err();
+    assert!(none.contains("no tag v1.2"), "{none}");
+    let failed = super::super::image::tag_check(&release, Err(anyhow::anyhow!("GitHub did not answer"))).unwrap_err();
+    assert!(failed.contains("could not be looked up") && failed.contains("GitHub did not answer"), "{failed}");
+    // a dev image is built from a commit: no tag is needed
+    let dev = manifest(Channel::Dev);
+    assert!(super::super::image::tag_check(&dev, Ok(None)).is_ok());
+}
+
 #[test]
 fn without_a_repository_or_a_token_the_error_says_what_to_set() {
     let dir = tempfile::tempdir().unwrap();
