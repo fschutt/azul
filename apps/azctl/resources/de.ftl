@@ -2850,3 +2850,37 @@ azctl-golive-boot-status-waiting = { $n ->
     }
 azctl-golive-boot-status-none = Kein Server wartet auf seinen ersten Start.
 azctl-golive-boot-status-started = Jeder hier registrierte Server ist gestartet.
+
+## setup-b-certs: Inbetriebnahme > Zertifikate (golive_certs.rs)
+azctl-golive-certs-intro = Jeder Server erhält ein eigenes Zertifikat, das der Token-Server bestellt und erneuert. Nennen Sie eine Challenge-Zone, legen Sie die hier aufgeführten Einträge bei Ihrem DNS-Anbieter an und schalten Sie es dann ein.
+azctl-golive-certs-zone-title = Challenge-Zone
+azctl-golive-certs-zone-help = Eine eigene kleine DNS-Zone, in die nur der Token-Server die Nachweise schreibt, die eine Zertifizierungsstelle verlangt, mit einem Token, das sonst nichts ändern kann.
+azctl-golive-certs-zone = Challenge-Zone
+azctl-golive-certs-zone-placeholder = zum Beispiel acme.example.net
+azctl-golive-certs-zone-tip = Der Name der DNS-Zone, in die die Nachweise kommen. Lassen Sie das Feld leer, um die zuvor genannte Zone zu behalten.
+azctl-golive-certs-zone-token = Token für die Challenge-Zone
+azctl-golive-certs-zone-token-tip = Ein Token Ihres DNS-Anbieters, das nur die Challenge-Zone bearbeiten darf; es wird verschlüsselt gespeichert und an den Token-Server gesendet.
+azctl-golive-certs-check = Einträge prüfen
+azctl-golive-certs-check-tip = Fragt jeden Eintrag ab, den die Zertifikate brauchen, und sagt, welche vorhanden sind.
+azctl-golive-certs-enable = Einschalten
+azctl-golive-certs-enable-tip = Schaltet die eigenen Zertifikate der Server ein, nachdem es zeigt, was sich ändert.
+azctl-golive-certs-enable-why = Möglich, sobald eine Prüfung jeden Eintrag und Schlüssel vorgefunden hat.
+azctl-golive-certs-records = Anzulegende Einträge
+azctl-golive-certs-records-tip = Legen Sie jeden fehlenden Eintrag genau wie gezeigt bei Ihrem DNS-Anbieter an; die Kopier-Schaltfläche kopiert die ganze Zeile. Bis ein Eintrag sichtbar ist, können einige Minuten vergehen.
+azctl-golive-certs-not-checked = Noch nicht geprüft: Einträge prüfen listet sie auf.
+azctl-golive-certs-record = den DNS-Eintrag
+azctl-golive-certs-record-ok = vorhanden
+azctl-golive-certs-record-missing = fehlt
+azctl-golive-certs-record-seen = DNS antwortet stattdessen: { $seen }
+azctl-golive-certs-secret-account = Der Schlüssel des Zertifikatskontos
+azctl-golive-certs-secret-zone-token = Das Token der Challenge-Zone
+azctl-golive-certs-secret-other = Ein Schlüssel der Zertifikate
+azctl-golive-certs-all-there = Jeder Eintrag und Schlüssel ist vorhanden.
+azctl-golive-certs-missing = { $n ->
+    [one] 1 Eintrag fehlt noch.
+   *[other] { $n } Einträge fehlen noch.
+    }
+azctl-golive-certs-err-zone = „{ $zone }“ ist kein Name einer DNS-Zone.
+azctl-golive-certs-status-on = Eingeschaltet für { $domains }.
+azctl-golive-certs-status-no-server = Kommt nach dem ersten Server.
+azctl-golive-certs-status-off = Die Server haben noch keine eigenen Zertifikate.

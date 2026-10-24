@@ -2852,3 +2852,37 @@ azctl-golive-boot-status-waiting = { $n ->
     }
 azctl-golive-boot-status-none = No server waits for its first start.
 azctl-golive-boot-status-started = Every server registered here has started.
+
+## setup-b-certs: Go-live > Certificates (golive_certs.rs)
+azctl-golive-certs-intro = Every server gets a certificate of its own, which the token server orders and renews. Name a challenge zone, create the records listed here at your DNS provider, then switch it on.
+azctl-golive-certs-zone-title = Challenge zone
+azctl-golive-certs-zone-help = A small DNS zone of its own where only the token server writes the proofs a certificate authority asks for, with a token that can change nothing else.
+azctl-golive-certs-zone = Challenge zone
+azctl-golive-certs-zone-placeholder = for example acme.example.net
+azctl-golive-certs-zone-tip = The name of the DNS zone the proofs go into. Leave it empty to keep the zone you named before.
+azctl-golive-certs-zone-token = Token for the challenge zone
+azctl-golive-certs-zone-token-tip = A token from your DNS provider that may edit only the challenge zone; it is stored encrypted and sent to the token server.
+azctl-golive-certs-check = Check the records
+azctl-golive-certs-check-tip = Looks up every record the certificates need and says which ones are there.
+azctl-golive-certs-enable = Switch on
+azctl-golive-certs-enable-tip = Switches the servers' own certificates on, after showing what changes.
+azctl-golive-certs-enable-why = Possible once a check found every record and key in place.
+azctl-golive-certs-records = Records to create
+azctl-golive-certs-records-tip = Create each missing record at your DNS provider exactly as shown; the copy button copies the whole line. A record can take some minutes to be seen.
+azctl-golive-certs-not-checked = Not checked yet: Check the records lists them.
+azctl-golive-certs-record = the DNS record
+azctl-golive-certs-record-ok = in place
+azctl-golive-certs-record-missing = missing
+azctl-golive-certs-record-seen = DNS answers instead: { $seen }
+azctl-golive-certs-secret-account = The certificate account's key
+azctl-golive-certs-secret-zone-token = The challenge zone's token
+azctl-golive-certs-secret-other = A key of the certificates
+azctl-golive-certs-all-there = Every record and key is in place.
+azctl-golive-certs-missing = { $n ->
+    [one] 1 record is still missing.
+   *[other] { $n } records are still missing.
+    }
+azctl-golive-certs-err-zone = "{ $zone }" is not the name of a DNS zone.
+azctl-golive-certs-status-on = Switched on for { $domains }.
+azctl-golive-certs-status-no-server = Comes after the first server.
+azctl-golive-certs-status-off = The servers have no certificates of their own yet.
