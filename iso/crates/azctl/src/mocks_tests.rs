@@ -42,3 +42,41 @@ fn the_ticks_arguments_read_and_a_tick_needs_an_address_and_a_pause() {
     assert!(tick_args(&words(&["--url", "http://x", "--every", "soon"])).is_err());
     assert!(tick_args(&words(&["--url", "http://x", "--now"])).is_err());
 }
+
+/// The stack's test stand-ins that nothing stops or restarts on its own run in one process, each
+/// on its own thread: the off-site WebDAV stand-in, the watcher's test webhook, its tick.
+#[test]
+fn the_mock_host_runs_the_stand_ins_it_is_given() {
+    let words = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect::<Vec<String>>();
+    let plan = host_args(&words(&[
+        "--dav-listen", "127.0.0.1:8797", "--dav-admin", "127.0.0.1:8798", "--dav-root", "/s/offsite",
+        "--hook-listen", "127.0.0.1:8799", "--hook-log", "/s/hooks.jsonl",
+        "--tick-url", "http://127.0.0.1:8783/__scheduled", "--tick-every", "300",
+    ]))
+    .unwrap();
+    let dav = plan.dav.expect("the WebDAV stand-in");
+    assert_eq!((dav.listen.as_str(), dav.admin.as_str()), ("127.0.0.1:8797", "127.0.0.1:8798"));
+    assert_eq!(dav.root, std::path::PathBuf::from("/s/offsite"));
+    let hook = plan.hook.expect("the test webhook");
+    assert_eq!(hook.1, std::path::PathBuf::from("/s/hooks.jsonl"));
+    let tick = plan.tick.expect("the tick");
+    assert_eq!(tick.1, std::time::Duration::from_secs(300));
+    let only_dav = host_args(&words(&[
+        "--dav-listen", "127.0.0.1:8797", "--dav-admin", "127.0.0.1:8798", "--dav-root", "/r",
+    ]))
+    .unwrap();
+    assert!(only_dav.hook.is_none() && only_dav.tick.is_none());
+    assert!(host_args(&[]).is_err(), "nothing to run");
+    assert!(host_args(&words(&["--dav-listen", "127.0.0.1:1"])).is_err(), "a WebDAV stand-in needs its admin and root");
+    assert!(host_args(&words(&["--hook-listen", "127.0.0.1:1"])).is_err(), "a webhook needs its log");
+}
+
+/// The tick asks every few seconds until the watcher answers (a Worker builds for minutes), then
+/// at its pace.
+#[test]
+fn the_tick_waits_for_the_watcher_then_keeps_its_pace() {
+    let every = std::time::Duration::from_secs(300);
+    assert_eq!(tick_pause(false, every), FIRST_TICK_RETRY);
+    assert_eq!(tick_pause(true, every), every);
+    assert!(FIRST_TICK_RETRY < every);
+}
