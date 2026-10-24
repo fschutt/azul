@@ -3094,7 +3094,7 @@ pub enum TestCmd {
         /// Keep the environment running afterwards.
         #[arg(long)]
         keep: bool,
-        /// Only these suites (azdrive, metadata, multipart, token, aws, rclone, images).
+        /// Only these suites (azdrive, metadata, multipart, token, shares, aws, rclone, images).
         #[arg(long)]
         only: Vec<String>,
     },
@@ -8098,6 +8098,11 @@ async fn test_e2e(
     if want("token") {
         if let Some(u) = &t.token_url {
             suites.push(testing::e2e::token_flow(&t, u).await);
+        }
+    }
+    if want("shares") {
+        if let Some(u) = &t.token_url {
+            suites.push(testing::e2e::share_flow(&t, u).await);
         }
     }
     if want("aws") {

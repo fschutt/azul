@@ -1171,7 +1171,7 @@ Options:
       --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --no-up        Run against an already running environment (no up/down)
       --keep         Keep the environment running afterwards
-      --only <ONLY>  Only these suites (azdrive, metadata, multipart, token, aws, rclone)
+      --only <ONLY>  Only these suites (azdrive, metadata, multipart, token, shares, aws, rclone, images)
   -h, --help         Print help
 ```
 
