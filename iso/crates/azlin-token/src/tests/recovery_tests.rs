@@ -239,6 +239,22 @@ fn a_second_recovery_lockdown_while_one_is_pending_is_refused_and_keeps_the_cloc
     assert!(writes(&seen).is_empty(), "{:#?}", writes(&seen));
 }
 
+/// The very request that started a pending lockdown, sent again (captured and replayed), is
+/// told its nonce was used, as at any other time: the replay learns nothing about the drive.
+#[test]
+fn the_same_lockdown_request_again_while_it_is_pending_is_nonce_used() {
+    let (kit, passkey) = (key(1), key(2));
+    let table = vec![key_row("rk_passkey", &passkey, "passkey")];
+    let mut a = answers("owner", true, Some(&kit), table);
+    a.push(("from recovery_nonces", vec![vec![("used", json!(1))]]));
+    let (svc, seen) = scripted(a);
+    let body = lockdown_body(&passkey, None);
+    let r = ready(svc.handle(post("/v1/drives/d_x/lockdown", &body), T));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "nonce_used");
+    assert!(writes(&seen).is_empty(), "{:#?}", writes(&seen));
+}
+
 #[test]
 fn a_lockdown_signed_by_any_of_the_drive_s_recovery_keys_is_pending() {
     let (kit, passkey, stranger) = (key(1), key(2), key(3));
