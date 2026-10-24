@@ -93,6 +93,7 @@ pub mod model;
 pub mod moves;
 pub mod netops;
 pub mod pages;
+pub mod recovery;
 pub mod runner;
 pub mod servers;
 pub mod ui;
