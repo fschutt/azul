@@ -1,0 +1,379 @@
+//! Shared folders (S14): a drive shares a prefix of its bucket with another drive, read only or
+//! read-write with a cap. The grantee accepts it, which takes the cap from its own quota (its
+//! bucket's quota row shrinks by it), so what its devices write into the folder is paid for by
+//! the grantee and never fills the owner's quota: the nodes charge every write through the share
+//! to it and refuse one past the cap. Revoking (the owner) or leaving (the grantee) ends the
+//! share's credentials at once and gives the cap back; what the grantee wrote stays in the
+//! owner's folder and counts as the owner's from then on.
+//!
+//! ```text
+//!   POST   /v1/drives/{owner}/shares {"prefix", "grantee", "perms", "cap_bytes"}   201 {"share"}
+//!   GET    /v1/drives/{id}/shares                            {"given": [...], "received": [...]}
+//!   POST   /v1/drives/{grantee}/shares/{sid}/accept                                 {"share"}
+//!   DELETE /v1/drives/{id}/shares/{sid}         the owner revokes, the grantee leaves  {"share"}
+//!   POST   /v1/drives/{grantee}/shares/{sid}/credentials            {"location", "credentials"}
+//! ```
+//!
+//! A share's credentials are the owner's drive and bucket, the folder's prefix and the member
+//! `share:<sid>`, so the owner's block finds their revocation; the grant row is signed, so a
+//! database writer can neither make one nor undo a revocation.
+
+use azlin_proto::control::{ShareGrant, SHARE_MEMBER_PREFIX};
+use azlin_proto::creds::{self, Perms};
+use azlin_proto::{args, rowsig};
+use serde_json::{json, Value as J};
+
+use crate::drives::{self, Drive};
+use crate::{db_err, ApiResult, Request, Response, Service};
+use azlin_proto::hrana::HttpPost;
+
+/// Shares one drive gives or receives at most.
+pub const SHARES_MAX: i64 = 64;
+/// The longest shared prefix (an S3 key is at most 1024 bytes).
+pub const PREFIX_MAX: usize = 1024;
+/// The largest cap one share takes (100 TB): a guard against a typo, not a plan's size.
+pub const CAP_MAX: i64 = 100_000_000_000_000;
+
+/// A prefix a share may name: a folder (ends in `/`), not the engine's own bookkeeping, one line.
+pub fn prefix_ok(prefix: &str) -> Result<(), String> {
+    if prefix.is_empty() || !prefix.ends_with('/') {
+        return Err("a shared prefix is a folder: it ends in /".into());
+    }
+    if prefix.len() > PREFIX_MAX {
+        return Err(format!("a shared prefix is at most {PREFIX_MAX} bytes"));
+    }
+    if prefix.starts_with('/') || prefix.split('/').any(|s| s == "..") {
+        return Err("a shared prefix is relative and never climbs".into());
+    }
+    if prefix.starts_with(".azlin/") {
+        return Err("the drive's own .azlin folder is never shared".into());
+    }
+    if prefix.chars().any(char::is_control) {
+        return Err("a shared prefix has no control characters".into());
+    }
+    Ok(())
+}
+
+/// The cap an accepted share leaves on the grantee's quota: its own quota less every live
+/// read-write share it took; at least 1 byte, since 0 means no quota at all.
+pub fn quota_left(quota: i64, caps: i64) -> i64 {
+    quota.saturating_sub(caps.max(0)).max(1)
+}
+
+/// A share as a drive's devices see it.
+pub fn share_json(g: &ShareGrant) -> J {
+    let at = |t: Option<i64>| t.map(azlin_proto::time::rfc3339);
+    json!({
+        "id": g.id,
+        "owner": g.owner_drive,
+        "grantee": g.grantee_drive,
+        "bucket": g.bucket,
+        "prefix": g.prefix,
+        "perms": g.perms,
+        "cap_bytes": g.cap_bytes,
+        "created_at": azlin_proto::time::rfc3339(g.created_at),
+        "accepted_at": at(g.accepted_at),
+        "revoked_at": at(g.revoked_at),
+    })
+}
+
+fn bad(why: impl Into<String>) -> Response {
+    Response::error(400, "bad_request", why.into())
+}
+
+/// The drive may give or take shares now: not pending a recovery hand-over, not banned.
+fn may_share(drive: &Drive, member: &str) -> Result<(), Response> {
+    drives::not_pending(drive, member)?;
+    crate::ban::not_banned(drive)
+}
+
+/// The other drive of a share (its owner or its grantee), read for what a share needs of it:
+/// its bucket and block, its quota, whether it writes. Its bucket is its own by name, as for
+/// every drive the token server serves.
+async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Response> {
+    let sql = "select d.id, d.bucket, d.tier, d.quota_bytes, d.status, d.period_until, d.ban_reason, d.ban_until, d.ban_mac, b.block_id as bucket_block_id from drives d left join buckets b on b.name = d.bucket where d.id = ? and d.deleted_at is null";
+    let rows = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+    let row = rows
+        .first()
+        .ok_or_else(|| Response::error(404, "no_such_drive", "unknown drive"))?;
+    let bucket = row.str("bucket");
+    if azlin_proto::control::drive_bucket(id).as_deref() != Some(bucket.as_str()) {
+        crate::log_err(&format!("drive {id}: its row names bucket {bucket:?}, not its own; refused"));
+        return Err(Response::error(500, "internal", "the drive's record is inconsistent"));
+    }
+    Ok(Drive {
+        id: row.str("id"),
+        bucket,
+        block_id: row.i64("bucket_block_id"),
+        tier: row.str("tier"),
+        quota_bytes: row.i64("quota_bytes"),
+        status: row.str("status"),
+        recovery_pubkey: None,
+        recovery_mac: None,
+        period_until: row.opt_i64("period_until"),
+        lockdown_pending_until: None,
+        ban: crate::ban::ban_of(&row, id, &svc.config().masters()),
+    })
+}
+
+/// Grant `sid` as the database has it.
+async fn load_grant<H: HttpPost>(svc: &Service<H>, sid: &str) -> Result<ShareGrant, Response> {
+    let rows = svc
+        .db
+        .query("select * from share_grants where id = ?", args![sid])
+        .await
+        .map_err(db_err)?;
+    rows.first()
+        .map(azlin_proto::control::rows::row_share_grant)
+        .ok_or_else(|| Response::error(404, "no_such_share", "unknown share"))
+}
+
+/// Sets the grantee's bucket quota to its own quota less the caps of the read-write shares it
+/// holds now (a nodes' row, signed).
+async fn reserve<H: HttpPost>(svc: &Service<H>, grantee: &Drive) -> Result<(), Response> {
+    let sql = "select coalesce(sum(cap_bytes), 0) as caps from share_grants where grantee_drive = ? and perms = 'rw' and accepted_at is not null and revoked_at is null";
+    let rows = svc
+        .db
+        .query(sql, args![grantee.id.clone()])
+        .await
+        .map_err(db_err)?;
+    let caps = rows.first().map_or(0, |r| r.i64("caps"));
+    let left = quota_left(grantee.quota_bytes, caps);
+    drives::change_bucket(svc, &grantee.bucket, |b| b.quota_bytes = left).await
+}
+
+/// `POST /v1/drives/{owner}/shares`: the owner shares a folder of its bucket with another drive.
+pub async fn create<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    let owner = drives::load_drive(svc, id).await?;
+    let (_, member) = drives::authenticate(svc, id, req, now).await?;
+    may_share(&owner, &member)?;
+    if owner.status == "read_only" {
+        let why = "a read-only drive gives no new shares";
+        return Err(Response::error(403, "drive_read_only", why));
+    }
+    let body = req.json();
+    let prefix = body.get("prefix").and_then(|p| p.as_str()).unwrap_or("").to_string();
+    prefix_ok(&prefix).map_err(bad)?;
+    let grantee_id = body.get("grantee").and_then(|g| g.as_str()).unwrap_or("").trim().to_string();
+    if grantee_id == id {
+        return Err(bad("a drive does not share with itself"));
+    }
+    let grantee = peer_drive(svc, &grantee_id).await?;
+    let perms = body.get("perms").and_then(|p| p.as_str()).unwrap_or("ro");
+    let perms = Perms::parse(perms).ok_or_else(|| bad("perms: ro or rw"))?;
+    let cap = body.get("cap_bytes").and_then(|c| c.as_i64()).unwrap_or(0);
+    if perms.can_write() && !(1..=CAP_MAX).contains(&cap) {
+        return Err(bad(format!("a read-write share needs cap_bytes from 1 to {CAP_MAX}")));
+    }
+    svc.db
+        .execute(&crate::schema_table("share_grants"), vec![])
+        .await
+        .map_err(db_err)?;
+    let count = "select count(*) as n from share_grants where owner_drive = ? and revoked_at is null";
+    let n = svc.db.query(count, args![id]).await.map_err(db_err)?;
+    if n.first().map_or(0, |r| r.i64("n")) >= SHARES_MAX {
+        let why = format!("a drive gives at most {SHARES_MAX} shares: revoke one first");
+        return Err(Response::error(409, "too_many_shares", why));
+    }
+    let g = ShareGrant {
+        id: azlin_proto::random_id("s_"),
+        bucket: owner.bucket.clone(),
+        prefix,
+        owner_drive: owner.id.clone(),
+        grantee_drive: grantee.id.clone(),
+        perms: perms.as_str().to_string(),
+        cap_bytes: if perms.can_write() { cap } else { 0 },
+        created_at: now,
+        accepted_at: None,
+        revoked_at: None,
+    };
+    let master = svc.current_master().await?;
+    let detail = format!("{} {} to {}", g.perms, g.prefix, g.grantee_drive);
+    svc.db
+        .execute_many(&[
+            rowsig::share_grant_insert(&master, &g),
+            azlin_proto::stmts::lockdown_log(id, now, "share_created", &member, Some(&*detail)),
+        ])
+        .await
+        .map_err(db_err)?;
+    Ok(Response::json(201, json!({ "share": share_json(&g) })))
+}
+
+/// `GET /v1/drives/{id}/shares`: the shares the drive gave and the ones it received.
+pub async fn list<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    let drive = drives::load_drive(svc, id).await?;
+    let (_, member) = drives::authenticate_read(svc, id, req, now).await?;
+    drives::not_pending(&drive, &member)?;
+    let sql = "select * from share_grants where owner_drive = ? or grantee_drive = ? order by created_at limit 256";
+    let rows = match svc.db.query(sql, args![id, id]).await {
+        Ok(r) => r,
+        // a database before the table: no shares
+        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
+            azlin_proto::hrana::Rows::default()
+        }
+        Err(e) => return Err(db_err(e)),
+    };
+    let all: Vec<ShareGrant> = rows.iter().map(azlin_proto::control::rows::row_share_grant).collect();
+    let given: Vec<J> = all.iter().filter(|g| g.owner_drive == id).map(share_json).collect();
+    let received: Vec<J> = all.iter().filter(|g| g.grantee_drive == id).map(share_json).collect();
+    Ok(Response::json(200, json!({ "given": given, "received": received })))
+}
+
+/// `POST /v1/drives/{grantee}/shares/{sid}/accept`: the grantee takes the share; a read-write
+/// one's cap comes off its own quota.
+pub async fn accept<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    sid: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let grantee = drives::load_drive(svc, id).await?;
+    let (_, member) = drives::authenticate(svc, id, req, now).await?;
+    may_share(&grantee, &member)?;
+    let g = load_grant(svc, sid).await?;
+    if g.grantee_drive != id {
+        return Err(Response::error(404, "no_such_share", "unknown share"));
+    }
+    if g.revoked_at.is_some() {
+        return Err(Response::error(409, "share_revoked", "this share was revoked"));
+    }
+    if g.accepted_at.is_some() {
+        return Ok(Response::json(200, json!({ "share": share_json(&g) })));
+    }
+    if g.perms == "rw" {
+        let sql = "select coalesce(sum(cap_bytes), 0) as caps from share_grants where grantee_drive = ? and perms = 'rw' and accepted_at is not null and revoked_at is null";
+        let rows = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+        let caps = rows.first().map_or(0, |r| r.i64("caps"));
+        if caps.saturating_add(g.cap_bytes) >= grantee.quota_bytes {
+            let why = format!(
+                "the share's {} bytes do not fit what is left of this drive's quota",
+                g.cap_bytes
+            );
+            return Err(Response::error(409, "quota_too_small", why));
+        }
+    }
+    let master = svc.current_master().await?;
+    let taken = rowsig::update_share_grant(&svc.db, &master, sid, |x| {
+        if x.accepted_at.is_none() && x.revoked_at.is_none() {
+            x.accepted_at = Some(now);
+        }
+    })
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| Response::error(404, "no_such_share", "unknown share"))?;
+    reserve(svc, &grantee).await?;
+    let detail = format!("{} {} from {}", taken.perms, taken.prefix, taken.owner_drive);
+    let log = azlin_proto::stmts::lockdown_log(id, now, "share_accepted", &member, Some(&*detail));
+    svc.db.execute_many(&[log]).await.map_err(db_err)?;
+    Ok(Response::json(200, json!({ "share": share_json(&taken) })))
+}
+
+/// `DELETE /v1/drives/{id}/shares/{sid}`: the owner revokes the share, or the grantee leaves it.
+/// Its credentials end at once (a signed revocation of member `share:<sid>` on the owner's
+/// drive), and the grantee's cap is given back.
+pub async fn end<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    sid: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let drive = drives::load_drive(svc, id).await?;
+    let (_, member) = drives::authenticate(svc, id, req, now).await?;
+    drives::not_pending(&drive, &member)?;
+    let g = load_grant(svc, sid).await?;
+    let action = if g.owner_drive == id {
+        "share_revoked"
+    } else if g.grantee_drive == id {
+        "share_left"
+    } else {
+        return Err(Response::error(404, "no_such_share", "unknown share"));
+    };
+    if g.revoked_at.is_some() {
+        return Ok(Response::json(200, json!({ "share": share_json(&g) })));
+    }
+    let master = svc.current_master().await?;
+    let ended = rowsig::update_share_grant(&svc.db, &master, sid, |x| {
+        if x.revoked_at.is_none() {
+            x.revoked_at = Some(now);
+        }
+    })
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| Response::error(404, "no_such_share", "unknown share"))?;
+    let detail = format!("{} {}", ended.prefix, ended.id);
+    let share_member = format!("{SHARE_MEMBER_PREFIX}{sid}");
+    svc.db
+        .execute_many(&[
+            drives::revocation(&master, &ended.owner_drive, Some(share_member), now),
+            azlin_proto::stmts::lockdown_log(&ended.owner_drive, now, action, &member, Some(&*detail)),
+            azlin_proto::stmts::lockdown_log(&ended.grantee_drive, now, action, &member, Some(&*detail)),
+        ])
+        .await
+        .map_err(db_err)?;
+    if ended.accepted_at.is_some() {
+        // the grantee's cap comes back to it, whichever side ended the share
+        let grantee = if ended.grantee_drive == id {
+            drive.clone()
+        } else {
+            peer_drive(svc, &ended.grantee_drive).await?
+        };
+        reserve(svc, &grantee).await?;
+    }
+    Ok(Response::json(200, json!({ "share": share_json(&ended) })))
+}
+
+/// `POST /v1/drives/{grantee}/shares/{sid}/credentials`: credentials for the shared folder,
+/// read-only when the share is, or while the grantee's own drive is read-only or banned.
+pub async fn credentials<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    sid: &str,
+    req: &Request,
+    now: i64,
+) -> ApiResult {
+    let grantee = drives::load_drive(svc, id).await?;
+    let (_, member) = drives::authenticate_read(svc, id, req, now).await?;
+    drives::not_pending(&grantee, &member)?;
+    let g = load_grant(svc, sid).await?;
+    if g.grantee_drive != id || !g.live() {
+        let why = "no such share, not accepted yet, or revoked";
+        return Err(Response::error(403, "share_not_live", why));
+    }
+    let owner = peer_drive(svc, &g.owner_drive).await?;
+    // the owner's drive banned past its grace: nothing of it is served any more
+    if let Some(b) = owner.ban.as_ref().filter(|b| b.locked(now)) {
+        return Err(crate::ban::drive_banned(b));
+    }
+    let block = drives::verified_block(svc, owner.block_id, now).await?;
+    let grantee_writes = grantee.status != "read_only" && grantee.ban.is_none();
+    let perms = if g.perms == "rw" && grantee_writes {
+        Perms::Rw
+    } else {
+        Perms::Ro
+    };
+    let principal = creds::new_principal(
+        owner.block_id as u32,
+        now,
+        &owner.id,
+        &g.bucket,
+        perms,
+        Some(g.prefix.clone()),
+        Some(format!("{SHARE_MEMBER_PREFIX}{sid}")),
+    );
+    let master = svc.current_master().await?;
+    let c = master.issue(principal);
+    Ok(Response::json(
+        200,
+        json!({
+            "share": share_json(&g),
+            "location": {"kind": "s3", "endpoint": block.endpoint, "region": "us-east-1", "bucket": g.bucket, "prefix": g.prefix, "path_style": true},
+            "credentials": {"access_key_id": c.access_key_id, "secret_access_key": c.secret_access_key, "session_token": c.session_token, "expires_at": azlin_proto::time::rfc3339(c.expires_at)},
+        }),
+    ))
+}
+
+#[cfg(test)]
+#[path = "tests/share_tests.rs"]
+mod share_tests;

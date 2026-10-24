@@ -165,8 +165,8 @@ fn inactivity_forgets_devices_never_drives() {
 }
 
 /// Every place in the token server that can mark data deleted, lower a quota or turn a drive
-/// read-only. Today: an operator's ban at the end of its grace, a pool drive nobody took, and the
-/// unpaid refresh above. A new one fails here until it is shown to keep V7 and listed.
+/// read-only. Today: an operator's ban at the end of its grace, a pool drive nobody took, the
+/// unpaid refresh above, and a share's cap taken from the grantee's quota. A new one fails here until it is shown to keep V7 and listed.
 #[test]
 fn no_policy_path_deletes_an_active_drive_s_data() {
     const SOURCES: &[(&str, &str)] = &[
@@ -189,6 +189,7 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         ("providers/stripe.rs", include_str!("../providers/stripe.rs")),
         ("recovery.rs", include_str!("../recovery.rs")),
         ("renew.rs", include_str!("../renew.rs")),
+        ("shares.rs", include_str!("../shares.rs")),
         ("tax.rs", include_str!("../tax.rs")),
         ("tiers.rs", include_str!("../tiers.rs")),
         ("upkeep.rs", include_str!("../upkeep.rs")),
@@ -214,6 +215,9 @@ fn no_policy_path_deletes_an_active_drive_s_data() {
         ("pool.rs", "b.deleted_at = Some(at)"),
         // unpaid past the grace: read-only, never deleted (the tests above)
         ("drives.rs", "set status = 'read_only' where id = ? and status = 'active'"),
+        // a share the grantee accepted takes its cap from the grantee's own quota, and gives it
+        // back when it ends: the grantee's choice, never a deletion (share_tests)
+        ("shares.rs", "b.quota_bytes = left"),
     ];
     let mut found: Vec<(String, String)> = Vec::new();
     for (file, text) in SOURCES {

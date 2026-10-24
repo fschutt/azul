@@ -301,6 +301,29 @@ impl Node {
         self.sm.lock().usage(bucket).unwrap_or((0, 0))
     }
 
+    /// The bytes of `bucket` its owner's quota counts (S14): all but what live shares store
+    /// there. A revoked or left share's bytes stay in the owner's folder and are the owner's.
+    pub fn owner_usage(&self, bucket: &str) -> u64 {
+        let own = self.sm.lock().owner_usage(bucket).unwrap_or(0);
+        own.saturating_add(self.orphaned_share_bytes(bucket))
+    }
+
+    /// What shares that are no longer live (revoked, left, unknown) store in `bucket`.
+    pub fn orphaned_share_bytes(&self, bucket: &str) -> u64 {
+        let shares = self.sm.lock().shares_of(bucket).unwrap_or_default();
+        let st = self.control.get();
+        shares
+            .iter()
+            .filter(|(id, _)| !st.share_grant(id).is_some_and(|g| g.live()))
+            .map(|(_, bytes)| *bytes)
+            .fold(0u64, u64::saturating_add)
+    }
+
+    /// The bytes `share` stores in `bucket`, which its cap counts (S14).
+    pub fn share_usage(&self, bucket: &str, share: &str) -> u64 {
+        self.sm.lock().share_usage(bucket, share).map_or(0, |(b, _)| b)
+    }
+
     pub fn uploads_list(
         &self,
         bucket: &str,
@@ -405,7 +428,25 @@ impl Node {
             }
         }
         let st = self.control.get();
-        match &mut req {
+        // a write through a share fits the cap its signed grant names; a share revoked or
+        // read-only meanwhile writes nothing (S14)
+        if let RaftRequest::Charged {
+            share, cap_bytes, ..
+        } = &mut req
+        {
+            let grant = st.share_grant(share).filter(|g| g.writable());
+            let Some(g) = grant else {
+                return Err(ProposeError::Throttled(format!(
+                    "share {share}: revoked or read-only"
+                )));
+            };
+            *cap_bytes = g.cap_bytes.max(0) as u64;
+        }
+        let target = match &mut req {
+            RaftRequest::Charged { inner, .. } => inner.as_mut(),
+            other => other,
+        };
+        match target {
             RaftRequest::Put {
                 bucket,
                 quota_bytes,
@@ -426,10 +467,20 @@ impl Node {
                 quota_bytes,
                 ..
             } => {
-                *quota_bytes = st
+                let quota = st
                     .bucket(bucket)
                     .map(|b| b.quota_bytes.max(0) as u64)
                     .unwrap_or(0);
+                // the state machine leaves out every share's bytes; those of a share that is no
+                // longer live are the owner's, so they come off the quota here (never to 0,
+                // which means no quota)
+                *quota_bytes = if quota > 0 {
+                    quota
+                        .saturating_sub(self.orphaned_share_bytes(bucket))
+                        .max(1)
+                } else {
+                    0
+                };
             }
             _ => {}
         }

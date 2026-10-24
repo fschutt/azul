@@ -458,6 +458,13 @@ create table if not exists restore_requests (  -- "restore the drive as of ..." 
   requested_at integer not null, status text not null default 'queued',   -- queued | running | done | failed
   done_at integer, objects integer, error text,
   sig text);                            -- AZLINSEC17: the leader applies only signed requests
+create table if not exists share_grants (     -- S14: a prefix of an owner's bucket shared with another drive
+  id text primary key, bucket text not null, prefix text not null,
+  owner_drive text not null, grantee_drive text not null,
+  perms text not null,                          -- ro | rw
+  cap_bytes integer not null default 0,         -- what the grantee may store there; taken from its own quota
+  created_at integer not null, accepted_at integer, revoked_at integer,
+  version integer not null default 1, sig text);   -- signed: nodes take a share only signed (rowsig)
 create table if not exists restore_announcements (  -- a restore the clients take as one, not as a rollback (V3)
   bucket text not null, epoch integer not null,       -- one above the bucket's newest
   kind text not null, as_of integer, prefix text not null default '',   -- offsite | point_in_time
@@ -552,6 +559,8 @@ create index if not exists revocations_created on revocations(created_at);     -
 create index if not exists access_keys_bucket on access_keys(bucket);          -- every node's poll
 create index if not exists link_blocks_bucket on link_blocks(bucket);          -- every node's poll
 create index if not exists restore_requests_queue on restore_requests(status, requested_at);  -- leaders, every 3 s
+create index if not exists share_grants_bucket on share_grants(bucket);              -- every node's poll
+create index if not exists share_grants_grantee on share_grants(grantee_drive);      -- a drive's shares
 create index if not exists disk_health_at on disk_health(at);                  -- the watcher
 create index if not exists node_events_kind_at on node_events(kind, at);       -- the watcher's alert rules
 create index if not exists drives_lockdown_due on drives(lockdown_pending_until) where lockdown_pending_until is not null;  -- the tick

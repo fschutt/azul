@@ -33,6 +33,7 @@ pub mod pool;
 pub mod providers;
 pub mod recovery;
 pub mod renew;
+pub mod shares;
 pub mod tax;
 pub mod tiers;
 pub mod upkeep;
@@ -1021,6 +1022,17 @@ impl<H: HttpPost> Service<H> {
             }
             ("POST", ["v1", "drives", id, "lockdown", "cancel"]) => {
                 drives::lockdown_cancel(self, id, &req, now).await
+            }
+            ("POST", ["v1", "drives", id, "shares"]) => shares::create(self, id, &req, now).await,
+            ("GET", ["v1", "drives", id, "shares"]) => shares::list(self, id, &req, now).await,
+            ("POST", ["v1", "drives", id, "shares", sid, "accept"]) => {
+                shares::accept(self, id, sid, &req, now).await
+            }
+            ("POST", ["v1", "drives", id, "shares", sid, "credentials"]) => {
+                shares::credentials(self, id, sid, &req, now).await
+            }
+            ("DELETE", ["v1", "drives", id, "shares", sid]) => {
+                shares::end(self, id, sid, &req, now).await
             }
             ("POST", ["v1", "drives", id, "restore"]) => drives::restore(self, id, &req, now).await,
             ("GET", ["v1", "drives", id, "restore", rid]) => {

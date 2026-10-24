@@ -585,9 +585,13 @@ device token), and the opt-in client error counts.
  "revoked_token_families":[{"family":"f1","member":"m1","revoked_at":1759800000,"reason":"reuse"}],
  "restores":[{"id":2,"prefix":"","as_of":1759700000,"requested_at":1759800000,"status":"done","done_at":1759800100,"objects":12,"error":null}],
  "restore_announcements":[{"epoch":1,"kind":"point_in_time","as_of":1759700000,"prefix":"","announced_at":1759800000,"announced_by":"device","verified":true}],
+ "shares":[{"id":"s_1","owner":"d_x","grantee":"d_y","prefix":"shared/","perms":"rw","cap_bytes":5000000000,"created_at":1759800000,"accepted_at":1759800100,"revoked_at":null,"verified":true}],
  "events":[{"node_id":1,"at":1759800000,"level":"warn","kind":"lockdown_refused","message":"...","count":1}]}
 ```
 
+- `shares`: the folders the drive shares and the shares it took (S14), newest first; a read-write
+  share's `cap_bytes` comes off the grantee's quota while it is taken; `verified` when a generation
+  the keychain holds signed the row (only those count at the nodes).
 - `restore_announcements`: the restores announced to the bucket's devices, newest first (`offsite
   restore --wait`, `offsite announce`, a drive's own point-in-time restore); `verified` when a
   generation the keychain holds signed it, since only those reach the devices.

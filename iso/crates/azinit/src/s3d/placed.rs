@@ -479,14 +479,16 @@ async fn abort_session(node: &Node, session: [u8; 16]) {
 }
 
 /// Writes a request body: placed when this server runs placed storage, else through the block
-/// path. A placed write opens its session first (holding `declared` bytes against the quota),
-/// and aborts it when the body or too many shards fail.
+/// path. A placed write opens its session first (holding `declared` bytes against the quota, or
+/// against `share`'s cap for a share's write, S14), and aborts it when the body or too many
+/// shards fail.
 pub async fn write_body<S>(
     node: &Node,
     bucket: &str,
     declared: u64,
     body: S,
     max_size: u64,
+    share: Option<&str>,
 ) -> Result<BodyWritten, NodeError>
 where
     S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
@@ -522,7 +524,7 @@ where
         at: 0,
         quota_bytes: 0,
     };
-    match node.propose(open).await? {
+    match node.propose(super::s3::charged(share, open)).await? {
         RaftResponse::Ok => {}
         RaftResponse::QuotaExceeded => return Err(NodeError::QuotaExceeded),
         other => {

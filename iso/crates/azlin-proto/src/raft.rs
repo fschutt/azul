@@ -276,6 +276,15 @@ pub enum RaftRequest {
     FoundGroup {
         id: String,
     },
+    /// A write through a share (S14): `inner` is a `Put`, `Commit` or `MultipartComplete` whose
+    /// bytes count against share `share` (what its grantee pays for), never against the bucket
+    /// owner's quota, and must fit in `cap_bytes`: the grant's cap, filled in by the leader from
+    /// its control state. Appended last, so the entries before it keep their encoding.
+    Charged {
+        share: String,
+        cap_bytes: u64,
+        inner: Box<RaftRequest>,
+    },
 }
 
 /// One liveness fact as the Raft log carries it. The placement's own types are tagged for JSON,
@@ -348,7 +357,16 @@ impl RaftRequest {
             | RaftRequest::SessionOpen { bucket, .. }
             | RaftRequest::Commit { bucket, .. }
             | RaftRequest::PartCommit { bucket, .. } => Some(bucket),
+            RaftRequest::Charged { inner, .. } => inner.bucket(),
             _ => None,
+        }
+    }
+
+    /// The write inside a [`RaftRequest::Charged`], or the entry itself.
+    pub fn uncharged(&self) -> &RaftRequest {
+        match self {
+            RaftRequest::Charged { inner, .. } => inner.uncharged(),
+            other => other,
         }
     }
 
@@ -370,6 +388,7 @@ impl RaftRequest {
             RaftRequest::PartPut { part, .. } | RaftRequest::PartCommit { part, .. } => {
                 part.at = now
             }
+            RaftRequest::Charged { inner, .. } => inner.stamp(now),
             _ => {}
         }
     }
@@ -387,7 +406,7 @@ impl RaftRequest {
                 | RaftRequest::SessionOpen { .. }
                 | RaftRequest::Commit { .. }
                 | RaftRequest::PartCommit { .. }
-        )
+        ) || matches!(self, RaftRequest::Charged { inner, .. } if inner.is_user_write())
     }
 
     /// The proof of a placed write, for the leader's check.
@@ -405,6 +424,7 @@ impl RaftRequest {
                 proof,
                 ..
             } => Some((bucket.as_str(), part.chunks.as_slice(), proof)),
+            RaftRequest::Charged { inner, .. } => inner.proof_mut(),
             _ => None,
         }
     }

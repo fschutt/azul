@@ -7,7 +7,8 @@
 //!   in every refresh and in the drive's info, and the step to read-only is in the drive's log.
 //! - **Over quota, or a smaller plan:** the nodes refuse the writes that do not fit; reads and
 //!   deletes go on. No tier change lowers a drive's quota here, and no usage counter changes a
-//!   drive's status, so a counter that lags can never push an active drive anywhere.
+//!   drive's status, so a counter that lags can never push an active drive anywhere. Only a
+//!   share the drive itself accepts takes its cap from its quota (shares.rs), until it ends.
 //! - **Idle:** an idle device's token family is forgotten (the device signs in again with the
 //!   recovery code); the drive and its data stay.
 //! - **Abuse:** only a ban an operator wrote (MAC'd by a token master: a human decision with a

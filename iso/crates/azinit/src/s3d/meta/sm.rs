@@ -810,6 +810,7 @@ fn short(req: &RaftRequest) -> String {
     match req {
         RaftRequest::Put { bucket, key, .. } => format!("Put {bucket}/{key}"),
         RaftRequest::Delete { bucket, key, .. } => format!("Delete {bucket}/{key}"),
+        RaftRequest::Charged { share, inner, .. } => format!("{} (share {share})", short(inner)),
         other => format!("{:?}", std::mem::discriminant(other)),
     }
 }

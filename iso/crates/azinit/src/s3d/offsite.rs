@@ -2109,7 +2109,7 @@ async fn restore_one(node: &Node, dav: &DavClient, s: &Sidecar) -> Result<(), St
         .await
         .map_err(dav_err)?
         .ok_or_else(|| format!("{path} is not in the copy"))?;
-    let written = super::placed::write_body(node, &s.bucket, s.size, body, MAX_OBJECT_SIZE)
+    let written = super::placed::write_body(node, &s.bucket, s.size, body, MAX_OBJECT_SIZE, None)
         .await
         .map_err(|e| e.to_string())?;
     if written.size != s.size || (written.md5 != s.etag && !s.etag.contains('-')) {

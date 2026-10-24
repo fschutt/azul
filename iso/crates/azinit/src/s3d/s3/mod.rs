@@ -168,7 +168,7 @@ impl AzlinS3 {
 
     async fn propose(&self, cx: &Ctx, req: RaftRequest) -> S3Result<RaftResponse> {
         self.node
-            .propose(req)
+            .propose(charged(cx.caller.share(), req))
             .await
             .map_err(|e| self.node_err(cx, e))
     }
@@ -197,13 +197,25 @@ impl AzlinS3 {
 
     fn quota_precheck(&self, cx: &Ctx, bucket: &str, incoming: u64) -> S3Result<()> {
         let st = self.node.control.get();
+        // a share's writes fit its cap (S14); the owner's quota never counts them
+        if let Some(share) = cx.caller.share() {
+            let cap = st
+                .share_grant(share)
+                .filter(|g| g.writable())
+                .map_or(0, |g| g.cap_bytes.max(0) as u64);
+            let used = self.node.share_usage(bucket, share);
+            if used.saturating_add(incoming) > cap {
+                return Err(self.azlin(cx, AzlinError::QuotaExceeded, "the share is full"));
+            }
+            return Ok(());
+        }
         let Some(b) = st.bucket(bucket) else {
             return Ok(());
         };
         if b.quota_bytes <= 0 {
             return Ok(());
         }
-        let (used, _) = self.node.usage(bucket);
+        let used = self.node.owner_usage(bucket);
         if over_quota(used, incoming, b.quota_bytes) {
             return Err(self.azlin(cx, AzlinError::QuotaExceeded, "drive is full"));
         }
@@ -514,6 +526,26 @@ pub fn digest_mismatch(
     None
 }
 
+/// A write through a share's credential, charged to the share (S14): its Put, Commit,
+/// CompleteMultipartUpload or upload session goes in a `Charged` entry, whose cap the leader
+/// fills from the grant. Everything else is proposed as it is.
+pub fn charged(share: Option<&str>, req: RaftRequest) -> RaftRequest {
+    match (share, &req) {
+        (
+            Some(s),
+            RaftRequest::Put { .. }
+            | RaftRequest::Commit { .. }
+            | RaftRequest::MultipartComplete { .. }
+            | RaftRequest::SessionOpen { .. },
+        ) => RaftRequest::Charged {
+            share: s.to_string(),
+            cap_bytes: 0,
+            inner: Box::new(req),
+        },
+        _ => req,
+    }
+}
+
 /// Whether `incoming` more bytes take a drive that stores `used` past its `quota` (0 or less: none).
 pub fn over_quota(used: u64, incoming: u64, quota: i64) -> bool {
     quota > 0 && used.saturating_add(incoming) > quota.unsigned_abs()
@@ -741,7 +773,14 @@ impl S3 for AzlinS3 {
             };
             let body = Self::body_stream(input.body);
             let written =
-                placed::write_body(&self.node, &input.bucket, declared, body, MAX_OBJECT_SIZE)
+                placed::write_body(
+                    &self.node,
+                    &input.bucket,
+                    declared,
+                    body,
+                    MAX_OBJECT_SIZE,
+                    cx.caller.share(),
+                )
                     .await
                     .map_err(|e| self.node_err(&cx, e))?;
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)
@@ -1293,11 +1332,20 @@ impl S3 for AzlinS3 {
             bucket_region: Some("us-east-1".into()),
             ..Default::default()
         });
-        // What the quota counts: the stored bytes that arrived, and the quota.
+        // What the quota counts: the stored bytes that arrived, and the quota. A share's
+        // credential sees its share's bytes and cap (S14), the owner's the rest.
         let bucket = req.input.bucket.to_string();
-        let (used, _) = self.node.usage(&bucket);
         let st = self.node.control.get();
-        let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
+        let (used, quota) = match cx.caller.share() {
+            Some(share) => (
+                self.node.share_usage(&bucket, share),
+                st.share_grant(share).map_or(0, |g| g.cap_bytes),
+            ),
+            None => (
+                self.node.owner_usage(&bucket),
+                st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0),
+            ),
+        };
         for (name, value) in usage_headers(used, quota) {
             if let Ok(v) = http::HeaderValue::from_str(&value) {
                 resp.headers.insert(name, v);
@@ -1381,7 +1429,14 @@ impl S3 for AzlinS3 {
             };
             let body = Self::body_stream(input.body);
             let written =
-                placed::write_body(&self.node, &input.bucket, declared, body, MAX_OBJECT_SIZE)
+                placed::write_body(
+                    &self.node,
+                    &input.bucket,
+                    declared,
+                    body,
+                    MAX_OBJECT_SIZE,
+                    cx.caller.share(),
+                )
                     .await
                     .map_err(|e| self.node_err(&cx, e))?;
             self.check_digests(&cx, &req.headers, input.content_md5.as_deref(), &written)

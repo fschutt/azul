@@ -295,6 +295,28 @@ pub fn key_revocation_key(id: &str) -> String {
 pub fn link_block_key(id: i64) -> String {
     format!("link_blocks:{id}")
 }
+pub fn share_grant_key(id: &str) -> String {
+    format!("share_grants:{id}")
+}
+
+/// A `share_grants` row at `version` (S14): every field a node acts on. A revocation is a newer
+/// version, so a writer who puts back the row from before it brings an older version, which a
+/// node refuses.
+pub fn share_grant_msg(g: &crate::control::ShareGrant, version: i64) -> Vec<u8> {
+    Msg::new("share_grants")
+        .text(&g.id)
+        .text(&g.bucket)
+        .text(&g.prefix)
+        .text(&g.owner_drive)
+        .text(&g.grantee_drive)
+        .text(&g.perms)
+        .int(g.cap_bytes)
+        .int(g.created_at)
+        .opt_int(g.accepted_at)
+        .opt_int(g.revoked_at)
+        .int(version)
+        .bytes()
+}
 pub fn tls_cert_key(block_id: i64) -> String {
     format!("tls_certs:{block_id}")
 }
@@ -455,6 +477,14 @@ pub fn verify_snapshot(
         );
         if j.grant(&key, &msg, true, &format!("tls_domain_certs {}", d.domain)) {
             snap.tls_domain_certs.push(d);
+        }
+    }
+    // a share grants writes and a cap: signed, and never an older version (a revocation undone)
+    for g in std::mem::take(&mut snap.share_grants) {
+        let key = share_grant_key(&g.id);
+        let msg = share_grant_msg(&g, j.version(&key));
+        if j.grant(&key, &msg, true, &format!("share_grants {}", g.id)) {
+            snap.share_grants.push(g);
         }
     }
     j.revocations(&mut snap.revocations);
@@ -628,6 +658,64 @@ pub fn bucket_insert(master: &MasterKey, b: &Bucket) -> Stmt {
             sig
         ],
     )
+}
+
+/// A new `share_grants` row, signed at version 1.
+pub fn share_grant_insert(master: &MasterKey, g: &crate::control::ShareGrant) -> Stmt {
+    let sig = master.sign_row(&share_grant_msg(g, 1));
+    Stmt::new(
+        "insert into share_grants(id, bucket, prefix, owner_drive, grantee_drive, perms, cap_bytes, created_at, accepted_at, revoked_at, version, sig) values(?,?,?,?,?,?,?,?,?,?,1,?)",
+        args![
+            g.id.clone(),
+            g.bucket.clone(),
+            g.prefix.clone(),
+            g.owner_drive.clone(),
+            g.grantee_drive.clone(),
+            g.perms.clone(),
+            g.cap_bytes,
+            g.created_at,
+            g.accepted_at,
+            g.revoked_at,
+            sig
+        ],
+    )
+}
+
+/// Changes a `share_grants` row and signs it at the next version (compare-and-swap, as
+/// [`update_bucket`]); the row after the change, none when there is no such grant.
+pub async fn update_share_grant<H: HttpPost>(
+    db: &Client<H>,
+    master: &MasterKey,
+    id: &str,
+    change: impl Fn(&mut crate::control::ShareGrant),
+) -> Result<Option<crate::control::ShareGrant>, HranaError> {
+    let sql = "update share_grants set perms = ?, cap_bytes = ?, accepted_at = ?, revoked_at = ?, version = ?, sig = ? where id = ? and version = ?";
+    for _ in 0..CAS_TRIES {
+        let rows = db
+            .query("select * from share_grants where id = ?", args![id])
+            .await?;
+        let Some(r) = rows.first() else {
+            return Ok(None);
+        };
+        let (mut g, version) = (crate::control::rows::row_share_grant(r), r.i64("version"));
+        change(&mut g);
+        let next = version + 1;
+        let sig = master.sign_row(&share_grant_msg(&g, next));
+        let values = args![
+            g.perms.clone(),
+            g.cap_bytes,
+            g.accepted_at,
+            g.revoked_at,
+            next,
+            sig,
+            id,
+            version
+        ];
+        if db.execute(sql, values).await? == 1 {
+            return Ok(Some(g));
+        }
+    }
+    Err(conflict(&format!("share grant {id}")))
 }
 
 /// Changes a bucket row and signs it at the next version: compare-and-swap on the version, so a
@@ -897,6 +985,9 @@ pub struct Resigned {
     pub revoked_keys: usize,
     pub link_blocks: usize,
     pub restores: usize,
+    /// Share grants (S14) and restore announcements (V3).
+    pub shares: usize,
+    pub announcements: usize,
     /// Long-lived keys (`access_keys.sig`, AZLINSEC17 F35; signed by `azctl`, not by
     /// [`resign_all`]).
     pub access_keys: usize,
@@ -917,6 +1008,8 @@ impl Resigned {
             + self.revoked_keys
             + self.link_blocks
             + self.restores
+            + self.shares
+            + self.announcements
             + self.access_keys
     }
 }
@@ -1081,6 +1174,45 @@ pub async fn resign_all<H: HttpPost>(
                 let update = "update restore_requests set sig = ? where id = ?";
                 stmts.push(Stmt::new(update, args![sig, id]));
                 out.restores += 1;
+            }
+        }
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        Err(e) => return Err(e),
+    }
+    // shares (S14): a grant a node takes only signed; made by the token server on its first share
+    match db.query("select * from share_grants", vec![]).await {
+        Ok(rows) => {
+            for r in rows.iter() {
+                let g = crate::control::rows::row_share_grant(r);
+                let v = r.i64("version");
+                let msg = share_grant_msg(&g, v);
+                if !take(&msg, r.opt_str("sig")) {
+                    out.left += 1;
+                    continue;
+                }
+                let sig = master.sign_row(&msg);
+                let update = "update share_grants set sig = ? where id = ? and version = ?";
+                stmts.push(Stmt::new(update, args![sig, g.id, v]));
+                out.shares += 1;
+            }
+        }
+        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        Err(e) => return Err(e),
+    }
+    // restore announcements (V3): the token server answers only signed ones
+    match db.query("select * from restore_announcements", vec![]).await {
+        Ok(rows) => {
+            for r in rows.iter() {
+                let (a, old) = crate::announce::Announcement::of_row(&r);
+                let msg = a.msg();
+                if !take(&msg, old) {
+                    out.left += 1;
+                    continue;
+                }
+                let sig = master.sign_row(&msg);
+                let update = "update restore_announcements set sig = ? where bucket = ? and epoch = ?";
+                stmts.push(Stmt::new(update, args![sig, a.bucket, a.epoch]));
+                out.announcements += 1;
             }
         }
         Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
@@ -1833,6 +1965,64 @@ mod tests {
             "a move to another block, or an unsigned knob: no row"
         );
         assert_eq!(v.snap.moving_in, vec!["d-in".to_string()]);
+    }
+
+    /// A share grants writes into another drive's bucket (S14): a node keeps a signed grant only,
+    /// and a revoked one stays revoked when a writer puts back the row from before.
+    #[test]
+    fn a_share_grant_counts_signed_and_its_revocation_cannot_be_undone() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let grant = crate::control::ShareGrant {
+            id: "s1".into(),
+            bucket: "d-x".into(),
+            prefix: "shared/".into(),
+            owner_drive: "d_x".into(),
+            grantee_drive: "d_y".into(),
+            perms: "rw".into(),
+            cap_bytes: 1 << 30,
+            created_at: T0 - 60,
+            accepted_at: Some(T0 - 30),
+            revoked_at: None,
+        };
+        let snap_of = |g: &crate::control::ShareGrant, version: i64, signed: bool| {
+            let mut snap = ControlSnapshot {
+                share_grants: vec![g.clone()],
+                ..Default::default()
+            };
+            if signed {
+                let msg = share_grant_msg(g, version);
+                snap.sigs.insert(share_grant_key(&g.id), sig(&m0, msg, version));
+            }
+            snap
+        };
+        let v = verify_snapshot(snap_of(&grant, 2, true), &t, &Sticky::default(), &policy(T0));
+        assert_eq!(v.snap.share_grants.len(), 1);
+        assert!(v.snap.share_grant("s1").is_some_and(|g| g.writable()));
+        let planted = verify_snapshot(snap_of(&grant, 2, false), &t, &Sticky::default(), &policy(T0));
+        assert!(planted.snap.share_grants.is_empty(), "unsigned: no share");
+        let bigger = crate::control::ShareGrant {
+            cap_bytes: 1 << 40,
+            ..grant.clone()
+        };
+        let mut changed = snap_of(&grant, 2, true);
+        changed.share_grants = vec![bigger];
+        let changed = verify_snapshot(changed, &t, &Sticky::default(), &policy(T0));
+        assert!(changed.snap.share_grants.is_empty(), "a cap changed under the signature");
+        let revoked = crate::control::ShareGrant {
+            revoked_at: Some(T0),
+            ..grant.clone()
+        };
+        let r = verify_snapshot(snap_of(&revoked, 3, true), &t, &v.sticky, &policy(T0));
+        assert!(r.snap.share_grant("s1").is_some_and(|g| !g.live()));
+        let replay = verify_snapshot(snap_of(&grant, 2, true), &t, &r.sticky, &policy(T0));
+        assert!(replay.snap.share_grants.is_empty(), "the row from before the revocation");
+        assert_eq!(
+            crate::control::share_of_member(Some("share:s1")),
+            Some("s1")
+        );
+        assert_eq!(crate::control::share_of_member(Some("share:")), None);
+        assert_eq!(crate::control::share_of_member(Some("m_phone")), None);
     }
 
     #[test]
