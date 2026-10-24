@@ -2884,3 +2884,53 @@ azctl-golive-certs-err-zone = „{ $zone }“ ist kein Name einer DNS-Zone.
 azctl-golive-certs-status-on = Eingeschaltet für { $domains }.
 azctl-golive-certs-status-no-server = Kommt nach dem ersten Server.
 azctl-golive-certs-status-off = Die Server haben noch keine eigenen Zertifikate.
+
+## setup-b-cloud: Inbetriebnahme > Cloud-Dienste (golive_cloud.rs)
+azctl-golive-cloud-intro = Der Token-Server (Zugang, Zahlungen, die Zertifikate der Server) und der Wächter (die Alarme) laufen bei Cloudflare. AzCtl stellt sie selbst bereit und sendet ihnen ihre Geheimnisse.
+azctl-golive-cloud-cloudflare = Cloudflare
+azctl-golive-cloud-cloudflare-tip = AzCtl erreicht Cloudflare mit einem Token Ihres Kontos; es wird verschlüsselt gespeichert und nur für diese Dienste und Ihr DNS verwendet.
+azctl-golive-cloud-cloudflare-set = Token und Konto gespeichert
+azctl-golive-cloud-cloudflare-missing = Token oder Konto fehlt
+azctl-golive-cloud-cf-token = Cloudflare-Token
+azctl-golive-cloud-cf-token-tip = Legen Sie es in der Cloudflare-Oberfläche mit dem Recht an, Workers und das DNS Ihrer Zone zu bearbeiten.
+azctl-golive-cloud-cf-account = Konto-ID
+azctl-golive-cloud-cf-account-tip = Die Konto-ID, die Cloudflare auf der Übersichtsseite Ihres Kontos zeigt.
+azctl-golive-cloud-cf-zone = Zonen-ID
+azctl-golive-cloud-cf-zone-tip = Die ID der Zone Ihrer Domain, angezeigt auf der Übersichtsseite der Zone bei Cloudflare.
+azctl-golive-cloud-token-server = Token-Server
+azctl-golive-cloud-token-server-tip = Verkauft Speicher, vergibt Zugänge, nimmt die Nachrichten der Zahlungsanbieter an und erneuert die Zertifikate der Server.
+azctl-golive-cloud-watcher = Wächter
+azctl-golive-cloud-watcher-tip = Prüft die Server alle paar Minuten und sendet die Alarme.
+azctl-golive-cloud-script = Name bei Cloudflare
+azctl-golive-cloud-deployed = Bereitgestellt
+azctl-golive-cloud-changed = Zuletzt geändert
+azctl-golive-cloud-build = Build
+azctl-golive-cloud-build-from = Bereitgestellt aus
+azctl-golive-cloud-domains = Adresse
+azctl-golive-cloud-build-none-here = kein Build auf diesem Computer
+azctl-golive-cloud-build-same = { $build }, derselbe wie auf diesem Computer
+azctl-golive-cloud-build-other = { $deployed } läuft; { $here } liegt auf diesem Computer
+azctl-golive-cloud-build-here = { $build } auf diesem Computer, noch nicht bereitgestellt
+azctl-golive-cloud-secret = Geheimnis
+azctl-golive-cloud-stored-here = Hier gespeichert
+azctl-golive-cloud-at-cloudflare = Bei Cloudflare
+azctl-golive-cloud-domain = Eigene Adresse
+azctl-golive-cloud-domain-tip = Die Adresse, unter der der Dienst antwortet, falls nicht die vorgegebene; lassen Sie das Feld für die vorgegebene leer.
+azctl-golive-cloud-domain-save = Adresse behalten
+azctl-golive-cloud-domain-save-tip = Behält die Adresse; sie gilt ab der nächsten Bereitstellung.
+azctl-golive-cloud-err-domain = „{ $domain }“ ist keine Adresse: Geben Sie einen Namen wie token.example.org ein.
+azctl-golive-cloud-push = Geheimnisse senden
+azctl-golive-cloud-push-tip = Sendet dem Dienst jedes für ihn gespeicherte Geheimnis, nachdem es zeigt, welche.
+azctl-golive-cloud-pick-build = Build wählen…
+azctl-golive-cloud-pick-build-tip = Wählt den Ordner eines Builds dieses Dienstes, der statt des eigenen dieses Computers bereitgestellt wird.
+azctl-golive-cloud-pick-build-title = Der Ordner des Builds
+azctl-golive-cloud-deploy = Bereitstellen
+azctl-golive-cloud-deploy-tip = Lädt den Build mit seinen Einstellungen, seinem Zeitplan und seiner Adresse hoch, nachdem es zeigt, was hochgeladen wird.
+azctl-golive-cloud-status-local = Die lokale Testumgebung betreibt ihren eigenen Token-Server und Wächter: nichts bereitzustellen.
+azctl-golive-cloud-status-no-cloudflare = Token und Konto-ID von Cloudflare fehlen.
+azctl-golive-cloud-status-not-deployed = Der Dienst { $what } ist noch nicht bereitgestellt.
+azctl-golive-cloud-status-unsent = { $n ->
+    [one] Dem Dienst { $what } fehlt 1 hier gespeichertes Geheimnis: Senden Sie die Geheimnisse.
+   *[other] Dem Dienst { $what } fehlen { $n } hier gespeicherte Geheimnisse: Senden Sie die Geheimnisse.
+    }
+azctl-golive-cloud-status-done = Beide Dienste laufen mit jedem gespeicherten Geheimnis.

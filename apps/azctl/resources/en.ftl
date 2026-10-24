@@ -2886,3 +2886,53 @@ azctl-golive-certs-err-zone = "{ $zone }" is not the name of a DNS zone.
 azctl-golive-certs-status-on = Switched on for { $domains }.
 azctl-golive-certs-status-no-server = Comes after the first server.
 azctl-golive-certs-status-off = The servers have no certificates of their own yet.
+
+## setup-b-cloud: Go-live > Cloud services (golive_cloud.rs)
+azctl-golive-cloud-intro = The token server (access, payments, the servers' certificates) and the watcher (the alerts) run at Cloudflare. AzCtl deploys them and sends them their secrets itself.
+azctl-golive-cloud-cloudflare = Cloudflare
+azctl-golive-cloud-cloudflare-tip = AzCtl reaches Cloudflare with a token of your account; it is stored encrypted and used only for these services and your DNS.
+azctl-golive-cloud-cloudflare-set = token and account stored
+azctl-golive-cloud-cloudflare-missing = token or account missing
+azctl-golive-cloud-cf-token = Cloudflare token
+azctl-golive-cloud-cf-token-tip = Create it in Cloudflare's dashboard with the rights to edit Workers and DNS of your zone.
+azctl-golive-cloud-cf-account = Account id
+azctl-golive-cloud-cf-account-tip = The account id Cloudflare shows on your account's overview page.
+azctl-golive-cloud-cf-zone = Zone id
+azctl-golive-cloud-cf-zone-tip = The id of your domain's zone, shown on the zone's overview page at Cloudflare.
+azctl-golive-cloud-token-server = Token server
+azctl-golive-cloud-token-server-tip = Sells storage, hands out access, takes the payment providers' messages and renews the servers' certificates.
+azctl-golive-cloud-watcher = Watcher
+azctl-golive-cloud-watcher-tip = Checks the servers every few minutes and sends the alerts.
+azctl-golive-cloud-script = Name at Cloudflare
+azctl-golive-cloud-deployed = Deployed
+azctl-golive-cloud-changed = Last changed
+azctl-golive-cloud-build = Build
+azctl-golive-cloud-build-from = Deployed from
+azctl-golive-cloud-domains = Address
+azctl-golive-cloud-build-none-here = no build on this computer
+azctl-golive-cloud-build-same = { $build }, the same as on this computer
+azctl-golive-cloud-build-other = { $deployed } runs; { $here } is on this computer
+azctl-golive-cloud-build-here = { $build } on this computer, not deployed yet
+azctl-golive-cloud-secret = Secret
+azctl-golive-cloud-stored-here = Stored here
+azctl-golive-cloud-at-cloudflare = At Cloudflare
+azctl-golive-cloud-domain = Own address
+azctl-golive-cloud-domain-tip = The address the service answers at, if not its default; leave it empty for the default.
+azctl-golive-cloud-domain-save = Keep the address
+azctl-golive-cloud-domain-save-tip = Keeps the address; it takes effect at the next deploy.
+azctl-golive-cloud-err-domain = "{ $domain }" is not an address: type a name like token.example.org.
+azctl-golive-cloud-push = Send the secrets
+azctl-golive-cloud-push-tip = Sends the service every secret stored for it, after showing which.
+azctl-golive-cloud-pick-build = Choose a build…
+azctl-golive-cloud-pick-build-tip = Picks the folder of a build of this service to deploy instead of this computer's own.
+azctl-golive-cloud-pick-build-title = The folder of the build
+azctl-golive-cloud-deploy = Deploy
+azctl-golive-cloud-deploy-tip = Uploads the build with its settings, schedule and address, after showing what goes up.
+azctl-golive-cloud-status-local = The local test environment runs its own token server and watcher: nothing to deploy.
+azctl-golive-cloud-status-no-cloudflare = Cloudflare's token and account id are missing.
+azctl-golive-cloud-status-not-deployed = The { $what } is not deployed yet.
+azctl-golive-cloud-status-unsent = { $n ->
+    [one] The { $what } lacks 1 secret stored here: send the secrets.
+   *[other] The { $what } lacks { $n } secrets stored here: send the secrets.
+    }
+azctl-golive-cloud-status-done = Both services run with every stored secret.
