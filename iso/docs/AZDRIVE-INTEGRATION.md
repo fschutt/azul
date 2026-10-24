@@ -222,8 +222,9 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    ```
    Every computer that opens it (the one that paid, or another one the claim code was taken to)
    calls `POST /v1/drives/{id}/claim {"ticket"}` without a drive token and gets `201 {"member":
-   "owner", "drive_token", "claims_left"}`: a token family of its own, so two pick-ups never
-   share (and revoke) one family. Use that token, not the sealed `drive_token`. At most 3
+   "pickup-<n>", "drive_token", "claims_left"}`: a token family and a member of its own, so two
+   pick-ups never share (and revoke) one family, and one computer can be removed from another
+   (`DELETE .../members/pickup-<n>`) without the others. Use that token, not the sealed `drive_token`. At most 3
    pick-ups, within 30 days of the first: then `409 claims_used` / `410 claim_expired`; `401` for a
    ticket the drive does not know (a drive provisioned before tickets: fall back to the sealed
    `drive_token`, the old way); `403 drive_banned`; `429` past 20 tries in 10 minutes. Each

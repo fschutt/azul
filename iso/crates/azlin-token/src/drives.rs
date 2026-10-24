@@ -1684,8 +1684,11 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     let until = azlin_proto::time::day_start(now) + pool::CLAIM_WINDOW_SECS;
     // MAC'd by the current master (AZLINSEC17 F25)
     let master = svc.current_master().await?;
-    let planned = plan_family(&master, id, "owner", now);
     let n = taken + 1;
+    // each pick-up a member of its own: one computer can be removed from another, and the
+    // removal of one leaves the others (the count makes the name unique on the drive)
+    let member = format!("pickup-{n}");
+    let planned = plan_family(&master, id, &member, now);
     let detail = format!("pick-up {n} of {}", pool::CLAIMS_MAX);
     // counted with its family and its log in one transaction, from the count it saw: two at once
     // cannot both be the third, and a family that is not made counts no pick-up
@@ -1701,7 +1704,7 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         "ticket",
         Some(&*detail),
     ));
-    let body = json!({"member": "owner", "claims_left": pool::CLAIMS_MAX - n});
+    let body = json!({"member": member, "claims_left": pool::CLAIMS_MAX - n});
     let kept = Kept::Family {
         family: planned.family.clone(),
         generation: 0,
