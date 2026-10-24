@@ -98,6 +98,12 @@ turmoil = "=0.7.2"
 reed-solomon-erasure = "=6.0.0"
 s3s-fs = "=0.17.0"
 s3s-aws = "=0.17.0"
+# azctl's secrets store is a git repository: its local work (init, commit, the history of a file,
+# the remotes) without a git program. SHA-1 repositories, and the index, so that the git program
+# that still talks to a remote (clone, pull, push) finds the work tree clean.
+gix = { version = "=0.89.0", default-features = false, features = ["sha1", "index"] }
+# `image import-ci`: GitHub hands a CI run's artifact over as a ZIP file; deflate only.
+zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2"] }
 
 # The image binary: fat LTO, abort on panic (init must never unwind), stripped.
 [profile.release]
