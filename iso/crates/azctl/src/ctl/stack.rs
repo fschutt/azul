@@ -1139,6 +1139,278 @@ pub fn open_azdrive(profile: TestProfile, dry_run: bool) -> anyhow::Result<Actio
     Ok(a)
 }
 
+// ---- the command line -----------------------------------------------------------------------------
+
+/// `azctl dev stack ...`.
+#[derive(clap::Subcommand, Debug)]
+pub enum StackCmd {
+    /// Starts the whole local stack in order (the databases, the relay, the storage servers and
+    /// their services, the Workers), then the operator's first steps (the map key, the price
+    /// ladder, the secrets repo, a backup drill); `--check` buys storage through the payment
+    /// sandbox once everything runs. The parts are what Local testing turns on (the CLI: its
+    /// variables), with `--with` and `--without` on top.
+    Up {
+        #[command(flatten)]
+        args: UpArgs,
+    },
+    /// Stops every part of the stack; its data stays until the next start.
+    Down {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Stops every part of the stack and deletes its state: the databases, the servers' data,
+    /// the keys, the drives, the logs (asks first; --yes does not).
+    Wipe {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Each part: running, stopped, starting or failed, its address, its pids, its log.
+    Status {
+        /// Ask each part that runs whether it answers (a Worker that builds runs and does not).
+        #[arg(long)]
+        ask: bool,
+    },
+    /// Starts one part of the running stack again, with what it started with: control-db,
+    /// relay, fault-proxy, storage, load-balancer, local-ca, payment-sandbox, token-server,
+    /// apps-db, watcher, meet.
+    Restart { part: String },
+    /// "Check it works": a purchase through the payment sandbox on the running stack (a card on
+    /// the sandbox's page, the webhook, the period tokens, a file in and out of the new drive).
+    Check,
+    /// Starts AzDrive (the Local testing setting, else the one found) as test profile a or b on
+    /// the running stack: its own data and its secrets in the profile's keyring file, never the
+    /// login keychain.
+    OpenAzdrive {
+        #[arg(long, default_value = "a")]
+        profile: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+/// `dev stack up`'s flags.
+#[derive(clap::Args, Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpArgs {
+    /// The storage's starting shape: single, stage0 (the default), cluster; Local testing may
+    /// change their numbers.
+    #[arg(long)]
+    pub preset: Option<String>,
+    /// A shape of one's own instead of a preset: the servers.
+    #[arg(long)]
+    pub nodes: Option<u32>,
+    /// A shape of one's own: k+m.
+    #[arg(long)]
+    pub layout: Option<String>,
+    /// A shape of one's own: the data disks per server.
+    #[arg(long)]
+    pub disks_per_node: Option<u32>,
+    #[arg(long)]
+    pub processes: bool,
+    /// The servers as VMs (QEMU) instead of processes.
+    #[arg(long)]
+    pub vms: bool,
+    /// Parts to run whatever the settings say, comma-separated (relay,fault-proxy,...).
+    #[arg(long)]
+    pub with: Option<String>,
+    /// Parts to leave out whatever the settings say, comma-separated.
+    #[arg(long)]
+    pub without: Option<String>,
+    /// Every port keeps its distance to this one (the control plane's database's), so a second
+    /// stack with its own state folder runs beside the first.
+    #[arg(long)]
+    pub port_base: Option<u16>,
+    /// The token server as the Worker build (in workerd, through wrangler).
+    #[arg(long, conflicts_with = "token_native")]
+    pub token_worker: bool,
+    /// The token server as azctl's own, which starts at once.
+    #[arg(long)]
+    pub token_native: bool,
+    /// Buy storage through the payment sandbox once everything runs.
+    #[arg(long)]
+    pub check: bool,
+    /// The plan: each part in order on its port, what is left out and why (nothing starts).
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+/// The request `dev stack up`'s flags make.
+///
+/// # Errors
+/// An unknown preset, a preset with a shape of one's own beside it, a word that names no part
+/// (`usage`).
+pub fn request_of(a: &UpArgs) -> anyhow::Result<StackRequest> {
+    let usage = |m: String| out::err(out::USAGE, m);
+    let custom = (a.nodes.is_some() || a.layout.is_some() || a.disks_per_node.is_some()).then(|| {
+        localstack::CustomStart {
+            nodes: a.nodes,
+            layout: a.layout.clone(),
+            disks_per_node: a.disks_per_node,
+        }
+    });
+    let preset = match a.preset.as_deref() {
+        Some(w) => {
+            let p = Preset::parse(w)
+                .ok_or_else(|| usage(format!("no preset {w:?}: single, stage0, cluster")))?;
+            if custom.is_some() {
+                return Err(usage(format!(
+                    "the preset {} sets the servers, the layout and the disks: leave out --nodes, --layout and --disks-per-node, or the preset",
+                    p.name()
+                )));
+            }
+            p
+        }
+        None => Preset::Stage0,
+    };
+    let parts = |t: &Option<String>| -> anyhow::Result<Vec<Component>> {
+        t.as_deref()
+            .map(Component::parse_list)
+            .transpose()
+            .map_err(usage)
+            .map(Option::unwrap_or_default)
+    };
+    Ok(StackRequest {
+        preset,
+        custom,
+        vms: a.vms && !a.processes,
+        with: parts(&a.with)?,
+        without: parts(&a.without)?,
+        check: a.check,
+        token_worker: if a.token_worker {
+            Some(true)
+        } else if a.token_native {
+            Some(false)
+        } else {
+            None
+        },
+    })
+}
+
+/// The plan of `s` as `--dry-run` shows it: each part in order with its address, the operator's
+/// first steps, the check; what is left out, and why, as warnings.
+pub fn plan_action(s: &LocalStack) -> Action {
+    let how = if s.vms { "VMs" } else { "processes" };
+    let shape = match &s.custom {
+        Some(c) => format!(
+            "{} servers as {how}, layout {}",
+            c.nodes.map_or_else(|| "as many".to_string(), |n| n.to_string()),
+            c.layout.as_deref().unwrap_or("2+1")
+        ),
+        None => format!("the {} preset as {how}", s.preset.name()),
+    };
+    let mut a = Action::new(
+        "dev stack up",
+        true,
+        format!("Start the local stack: {shape}"),
+    );
+    for c in s.running_order() {
+        a.steps.push(match c {
+            Component::Storage => format!("{} ({shape}), the first on {}", c.words(), s.url(c)),
+            Component::TokenServer if s.token_worker => {
+                format!("{} (the Worker build) on {}", c.words(), s.url(c))
+            }
+            _ => format!("{} on {}", c.words(), s.url(c)),
+        });
+    }
+    a.steps.push(
+        "the operator's first steps: the map key, the decided price ladder applied and sold, the secrets repo opened, an encrypted backup drilled"
+            .to_string(),
+    );
+    if s.check {
+        a.steps.push(
+            "check it works: a purchase through the payment sandbox, a file in and out of the new drive"
+                .to_string(),
+        );
+    }
+    for p in s.parts.iter().filter(|p| !p.on) {
+        if let Some(why) = &p.why_not {
+            a.warnings
+                .push(format!("{} is left out: {why}", p.component.words()));
+        }
+    }
+    a.details = serde_json::to_value(s).unwrap_or(Value::Null);
+    a
+}
+
+/// The check as a person at a terminal reads it.
+pub fn check_text(c: &CheckOutcome) -> String {
+    let mut t = match c.first_failure() {
+        None => format!("it works: {} steps passed\n", c.steps.len()),
+        Some(f) => format!("it does not work: {}: {}\n", f.name, f.detail),
+    };
+    for s in &c.steps {
+        t.push_str(&format!(
+            "  {} {}  ({} ms)\n",
+            if s.ok { "ok  " } else { "FAIL" },
+            s.name,
+            s.ms
+        ));
+    }
+    t
+}
+
+/// `azctl dev stack ...` at a terminal: its document (`--json`) or its text, and its exit code (a
+/// check that fails is 1).
+///
+/// # Errors
+/// What the command refuses or what fails.
+pub async fn run(cmd: StackCmd, cfg: &CtlConfig, yes: bool) -> anyhow::Result<i32> {
+    match cmd {
+        StackCmd::Up { args } => {
+            if let Some(b) = args.port_base {
+                localcfg::port_base_ok(b).map_err(|e| out::err(out::USAGE, e))?;
+                crate::ctx::set_var(dev::PORT_BASE_ENV, b.to_string());
+            }
+            let req = request_of(&args)?;
+            if args.dry_run {
+                out::emit(&plan_action(&plan(&req)?), Action::text)?;
+                return Ok(0);
+            }
+            let st = up(cfg, &req).await?;
+            out::emit(&st, localstack::status_text)?;
+            let failed = req.check && st.check.as_ref().is_some_and(|c| !c.ok);
+            Ok(i32::from(failed))
+        }
+        StackCmd::Down { dry_run } => {
+            let a = super::devenv::down(false, dry_run, yes).await?;
+            out::emit(&a, |a| super::devenv::action_text(a, |a| format!("{}\n", a.summary)))?;
+            Ok(0)
+        }
+        StackCmd::Wipe { dry_run } => {
+            let a = super::devenv::down(true, dry_run, yes).await?;
+            out::emit(&a, |a| super::devenv::action_text(a, |a| format!("{}\n", a.summary)))?;
+            Ok(0)
+        }
+        StackCmd::Status { ask } => {
+            out::emit(&status(ask).await, localstack::status_text)?;
+            Ok(0)
+        }
+        StackCmd::Restart { part } => {
+            let c = Component::parse(&part).ok_or_else(|| {
+                let known: Vec<&str> = Component::ALL.iter().map(|c| c.key()).collect();
+                out::err(
+                    out::USAGE,
+                    format!("{part} is no part of the stack: {}", known.join(", ")),
+                )
+            })?;
+            restart(c).await?;
+            out::emit(&status(false).await, localstack::status_text)?;
+            Ok(0)
+        }
+        StackCmd::Check => {
+            let c = check().await?;
+            out::emit(&c, check_text)?;
+            Ok(i32::from(!c.ok))
+        }
+        StackCmd::OpenAzdrive { profile, dry_run } => {
+            let p = TestProfile::parse(&profile)
+                .ok_or_else(|| out::err(out::USAGE, format!("test profile a or b, not {profile}")))?;
+            let a = open_azdrive(p, dry_run)?;
+            out::emit(&a, |a| super::devenv::action_text(a, super::devenv::result_text))?;
+            Ok(0)
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "stack_tests.rs"]
 mod tests;
