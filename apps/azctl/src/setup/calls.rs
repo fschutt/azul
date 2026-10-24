@@ -71,6 +71,8 @@ pub enum SetupCall {
     ReleaseKeys,
     /// The development release key with its shares B and C (the passphrases in the secret).
     ReleaseKeyNew { share_b: String, share_c: String, dry_run: bool },
+    /// The secrets store's files and when each last changed.
+    SecretsList,
 }
 
 /// What a setup call that is no change answered (a change answers an action document).
@@ -80,6 +82,7 @@ pub enum SetupBody {
     Encryption(api::EncryptionDoc),
     Profiles(Vec<api::ProfileView>),
     ReleaseKeys(api::ReleaseKeysDoc),
+    SecretsList(api::SecretsListDoc),
 }
 
 /// The words after `setup <what>` as `--name value` pairs and lone switches; none when a word is
@@ -221,6 +224,7 @@ impl SetupCall {
             "silence-expire" => SetupCall::SilenceExpire { id: f(&["--id"], &[])?.value("--id")?.parse().ok()? },
             "alert-test" if rest.is_empty() => SetupCall::AlertTest,
             "release-keys" if rest.is_empty() => SetupCall::ReleaseKeys,
+            "secrets-list" if rest.is_empty() => SetupCall::SecretsList,
             "release-key-new" => {
                 let f = f(&["--share-b", "--share-c"], &PLANNED)?;
                 SetupCall::ReleaseKeyNew {
@@ -310,7 +314,8 @@ impl SetupCall {
             | SetupCall::CiToken
             | SetupCall::Profiles
             | SetupCall::AlertTest
-            | SetupCall::ReleaseKeys => {}
+            | SetupCall::ReleaseKeys
+            | SetupCall::SecretsList => {}
         }
         w
     }
@@ -339,6 +344,7 @@ impl SetupCall {
             SetupCall::AlertTest => "alert-test",
             SetupCall::ReleaseKeys => "release-keys",
             SetupCall::ReleaseKeyNew { .. } => "release-key-new",
+            SetupCall::SecretsList => "secrets-list",
         }
     }
 
@@ -367,6 +373,7 @@ impl SetupCall {
             SetupCall::AlertTest => "setup alert-test",
             SetupCall::ReleaseKeys => "setup release-keys",
             SetupCall::ReleaseKeyNew { .. } => "setup release-key-new",
+            SetupCall::SecretsList => "setup secrets-list",
         }
     }
 
@@ -420,6 +427,7 @@ impl SetupCall {
             SetupCall::ReleaseKeyNew { share_b, share_c, dry_run } => {
                 api::release_key_new(io, share_b, share_c, *dry_run).map(Answer::Action)
             }
+            SetupCall::SecretsList => api::secrets_list(io, env).map(|d| body(SetupBody::SecretsList(d))),
         }
     }
 }
@@ -427,7 +435,10 @@ impl SetupCall {
 /// Whether `command` is a setup call's document that is no action.
 #[must_use]
 pub fn handles(command: &str) -> bool {
-    matches!(command, "setup status" | "setup encryption" | "setup profiles" | "setup release-keys")
+    matches!(
+        command,
+        "setup status" | "setup encryption" | "setup profiles" | "setup release-keys" | "setup secrets-list"
+    )
 }
 
 /// The document of `command` (the E2E's fake prints them) as the typed call answers it.
@@ -440,6 +451,7 @@ pub fn read_body(command: &str, v: Value) -> Result<SetupBody, String> {
         "setup status" => serde_json::from_value(v).map(SetupBody::Status).map_err(e),
         "setup encryption" => serde_json::from_value(v).map(SetupBody::Encryption).map_err(e),
         "setup release-keys" => serde_json::from_value(v).map(SetupBody::ReleaseKeys).map_err(e),
+        "setup secrets-list" => serde_json::from_value(v).map(SetupBody::SecretsList).map_err(e),
         "setup profiles" => {
             let rows = v.get("profiles").cloned().unwrap_or(Value::Array(Vec::new()));
             serde_json::from_value(rows).map(SetupBody::Profiles).map_err(e)

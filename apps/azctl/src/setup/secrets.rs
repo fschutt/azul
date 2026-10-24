@@ -7,14 +7,42 @@
 
 use azul::prelude::*;
 
+use super::calls::{body, SetupBody, SetupCall};
 use super::{
-    no_fetches, open_screen, screen_button, secret, secret_act, secret_row, secret_set, status_doc, status_only,
+    no_fetches, open_screen, screen_button, secret, secret_act, secret_row, secret_set, status_doc, status_fetch,
     step_help, step_title, Opens, Secret, SetupAct, SetupAction, SetupScreen, SetupStep, Shape, StepStatus,
     SECRET_VALUE,
 };
 use crate::l10n::{t, t_args, tr, Arg};
+use crate::pages::{Fetch, Filters};
 use crate::ui::{card_help, form_row, quiet, table};
 use crate::AzCtl;
+
+/// The slot of the secrets store's files.
+pub const LIST_KEY: &str = "setup-secrets-list";
+
+fn fetches(_f: &Filters) -> Vec<Fetch> {
+    vec![status_fetch(), Fetch { key: LIST_KEY.to_string(), args: SetupCall::SecretsList.args() }]
+}
+
+/// When the file `file` (`cloudflare`) of `env`'s folder in the store last changed; none for a
+/// file no commit holds yet, or one the list does not have.
+#[must_use]
+pub fn changed_at(list: &azctl::api::SecretsListDoc, env: &str, file: &str) -> Option<i64> {
+    let name = format!("{file}.yaml.age");
+    list.files
+        .iter()
+        .find(|f| f.env == env && std::path::Path::new(&f.path).file_name().is_some_and(|n| n.to_string_lossy() == name))
+        .and_then(|f| f.changed_at)
+}
+
+/// The store's files, when they were read.
+fn list(s: &AzCtl) -> Option<&azctl::api::SecretsListDoc> {
+    match body(s, LIST_KEY)? {
+        SetupBody::SecretsList(l) => Some(l),
+        _ => None,
+    }
+}
 
 /// The screen's id.
 pub const ID: &str = "secrets";
@@ -98,7 +126,7 @@ pub fn find(key: &str) -> Option<Secret> {
 /// The secrets screen.
 #[must_use]
 pub fn screen() -> SetupScreen {
-    SetupScreen { id: ID, shown: super::always, fetches: status_only, view, act, actions: &ACTIONS }
+    SetupScreen { id: ID, shown: super::always, fetches, view, act, actions: &ACTIONS }
 }
 
 /// The checklist's line: done when every required secret of every group the environment uses is
@@ -147,12 +175,31 @@ fn view(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     if status_doc(s).is_some_and(|d| d.secrets.repo.is_none()) {
         col.add_child(crate::ui::note(tr("azctl-setup-waits-store"), crate::ui::Tone::Warn));
     }
+    // the store's history: when each file changed, or plainly why that cannot be told
+    let files = list(s);
+    if let Some(why) = files.and_then(|l| l.history_error.as_deref()) {
+        col.add_child(crate::ui::note(
+            t_args("azctl-setup-secrets-history", &[("why", Arg::from(crate::model::without_commands(why)))]),
+            crate::ui::Tone::Muted,
+        ));
+    }
+    let env = s.env_or_dev().to_string();
     for g in groups().iter().filter(|g| (g.shown)(s)) {
         let rows = g.secrets.iter().map(|x| secret_row(s, app, ID, x)).collect();
+        let file = g.secrets.first().and_then(|x| x.key.split_once('.')).map_or("", |(f, _)| f);
+        let head = files
+            .and_then(|l| changed_at(l, &env, file))
+            .map(|at| {
+                vec![quiet(t_args(
+                    "azctl-setup-secrets-changed",
+                    &[("day", Arg::from(crate::format::utc_date(at)))],
+                ))]
+            })
+            .unwrap_or_default();
         col.add_child(card_help(
             g.title,
             g.tip,
-            Vec::new(),
+            head,
             table(
                 &format!("setup-secrets-{}", g.id),
                 &[("azctl-setup-col-secret", 34.0), ("azctl-setup-col-state", 16.0), ("", 50.0)],

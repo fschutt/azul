@@ -20,7 +20,7 @@ pub use super::ops::{
 };
 pub use super::out::Action;
 pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
-pub use super::secrets::{RecoveryKey, SecretsInit};
+pub use super::secrets::{ListDoc as SecretsListDoc, RecoveryKey, RepoFile, SecretsInit};
 /// The shape of every chunk the cluster map places: its pieces in all, the data pieces any of
 /// which read it back, and the spare pieces it may lose.
 pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
@@ -333,6 +333,15 @@ pub fn setup_secret_set(io: Io, env: Option<&str>, key: &str) -> Result<Action, 
         secrets_env(&env);
         let value = crate::ctx::var(SECRET_VAR).unwrap_or_default();
         super::setup::secret_set(&cfg, &env, &key, &value)
+    })
+}
+
+/// `secrets list`: the secrets store's files with when each last changed, and why the history
+/// could not be read when it could not.
+pub fn secrets_list(io: Io, env: Option<&str>) -> Result<SecretsListDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        secrets_env(&env);
+        super::secrets::list_doc(&cfg)
     })
 }
 

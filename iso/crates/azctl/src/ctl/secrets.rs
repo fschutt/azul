@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use age::secrecy::ExposeSecret;
 use azlin_proto::master::{GenerationRow, MasterKey};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config::{self, config_dir, CtlConfig};
@@ -810,7 +810,8 @@ async fn send_secrets(
 }
 
 /// `secrets list`: the files of the secrets repo and when each last changed (its git history).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ListDoc {
     pub repo: String,
     pub files: Vec<RepoFile>,
@@ -819,7 +820,8 @@ pub struct ListDoc {
     pub history_error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RepoFile {
     pub path: String,
     pub env: String,
