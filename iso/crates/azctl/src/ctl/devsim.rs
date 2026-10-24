@@ -734,7 +734,21 @@ fn dir_labels(dir: &Path) -> Vec<String> {
 }
 
 /// [`disk_add_plan`] with the bays and directories as they are on this machine now.
+/// The size of a new disk: the one asked for, else for a VM the local settings' (GiB; none: the
+/// library's default). A directory disk takes none: it reports its node's size.
+pub fn new_disk_size(vm: bool, asked: Option<u64>, setting_gib: Option<u32>) -> Option<u64> {
+    if !vm {
+        return asked;
+    }
+    asked.or_else(|| setting_gib.map(|g| u64::from(g) << 30))
+}
+
 fn plan_now(dev: &DevJson, node: &str, size: Option<u64>) -> anyhow::Result<DiskAddPlan> {
+    let size = new_disk_size(
+        dev.mode == "vms",
+        size,
+        super::localrun::settings().vms.new_disk_gib,
+    );
     let ndir = dev
         .nodes
         .iter()

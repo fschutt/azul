@@ -760,10 +760,10 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
     let vm_target = if opts.processes {
         None
     } else {
-        let t = match &opts.target {
-            Some(t) => super::vm::Target::parse(t)?,
-            None => super::vm::Target::native(),
-        };
+        let t = super::vm::Target::chosen(
+            opts.target.as_deref(),
+            super::localrun::settings().vms.profile.as_deref(),
+        )?;
         t.kernel()?;
         super::vm::qemu_ready(&t)?;
         Some(t)

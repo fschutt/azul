@@ -93,6 +93,18 @@ impl Target {
         self.slug
     }
 
+    /// The VM profile a start takes: the one asked for (`--profile`), else the local settings'
+    /// (`setting`), else this machine's own arch.
+    ///
+    /// # Errors
+    /// A name that is no VM profile.
+    pub fn chosen(asked: Option<&str>, setting: Option<&str>) -> anyhow::Result<Target> {
+        match asked.or(setting) {
+            Some(name) => Target::parse(name),
+            None => Ok(Target::native()),
+        }
+    }
+
     /// The VM profile of this machine's own arch (what `dev up --vms` picks by default).
     pub fn native() -> Target {
         let arch = Arch::of_this_build().unwrap_or(Arch::X86);
