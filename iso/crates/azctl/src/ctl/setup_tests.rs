@@ -190,3 +190,33 @@ fn connecting_is_planned_first_and_says_which_address_it_replaces() {
     assert_eq!(cfg.turso_url("trial").as_deref(), Some("libsql://old-acme.turso.io"), "a plan changes nothing");
     assert!(connect(&mut cfg, "trial", "new-acme", None, true).is_err(), "no address");
 }
+
+#[test]
+fn several_secrets_are_checked_before_any_is_stored() {
+    let cfg = CtlConfig::default();
+    let e = secrets_set(&cfg, "trial", r#"{"token-server.turso_org": "acme", "bad name": "x"}"#).expect_err("a bad name");
+    assert!(e.to_string().contains("bad name"), "{e}");
+    let e = secrets_set(&cfg, "trial", r#"{"token-server.turso_org": " "}"#).expect_err("an empty value");
+    assert!(e.to_string().contains("empty"), "{e}");
+    assert!(secrets_set(&cfg, "trial", "not json").is_err());
+    assert!(secrets_set(&cfg, "trial", "{}").is_err(), "nothing to store");
+}
+
+#[test]
+fn the_dev_keys_passphrases_are_two_and_different() {
+    assert!(dev_passes(r#"{"key": "k", "share": "s"}"#).is_ok());
+    assert!(dev_passes(r#"{"key": "k"}"#).is_err(), "share B's is missing");
+    assert!(dev_passes(r#"{"key": "same", "share": "same"}"#).is_err(), "share B has its own");
+    assert!(dev_passes("k s").is_err());
+    let plan = release_key_new("/media/usb/b.sealed", "/tmp/c.txt", None, false).expect_err("a run needs them");
+    assert!(plan.to_string().contains("passphrases"), "{plan}");
+}
+
+#[test]
+fn no_approver_list_is_no_list() {
+    assert_eq!(approver_list(&[], &[]), None);
+    let broken = azlin_proto::approval::ListRow { seq: 1, doc: "not a list".to_string(), sigs: String::new() };
+    let l = approver_list(&[broken], &[]).expect("a list is there");
+    assert_eq!(l.seq, 1);
+    assert!(!l.valid && l.problem.is_some() && l.approvers.is_empty());
+}
