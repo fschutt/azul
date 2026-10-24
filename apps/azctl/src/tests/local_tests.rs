@@ -223,7 +223,7 @@ fn the_start_offers_three_presets_and_custom_and_greys_out_what_the_machine_cann
     assert!(o[0].fits && o[1].fits && o[3].fits, "{o:?}");
     assert!(!o[2].fits, "six VMs do not fit 8 GB");
     let why = o[2].why.clone().unwrap_or_default();
-    assert!(why.contains("8 GB in total") && why.contains("Linux PC"), "{why}");
+    assert!(why.starts_with("too little RAM") && why.contains("8 GB"), "{why}");
     assert!(!why.contains('`'), "{why}");
     assert!(start_options(false, Some(8192)).iter().all(|x| x.fits), "as processes all fit");
     assert!(start_options(true, None).iter().all(|x| x.fits), "nothing to check against");
@@ -249,7 +249,7 @@ fn a_preset_starts_as_the_typed_call_with_its_preset_and_the_mode() {
     assert_eq!(call.args(), v(&["dev", "up", "--vms", "--preset", "stage0"]));
     let e = start_call(StartChoice::Preset(Preset::Cluster), true, "", "", Some(8192))
         .expect_err("a preset that does not fit does not start");
-    assert!(e.contains("Linux PC"), "{e}");
+    assert!(e.contains("too little RAM"), "{e}");
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn add_node_is_offered_on_the_v1_store_when_one_more_server_fits() {
     let mut vm = running_quick("vms", "v1", true);
     vm.vm_memory_mb = 2560;
     let why = node_add_blocked(&vm, false, Some(8192)).expect("2.5 GB more do not fit 8 GB");
-    assert!(why.starts_with("one more server needs about 2.5 GB"), "{why}");
+    assert!(why.starts_with("too little RAM: one more server needs about 2.5 GB"), "{why}");
     assert_eq!(node_add_blocked(&vm, false, Some(15_872)), None);
     assert!(node_add_blocked(&vm, true, Some(15_872)).is_some(), "one add at a time");
 }

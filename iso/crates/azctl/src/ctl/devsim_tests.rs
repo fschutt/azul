@@ -71,9 +71,9 @@ fn the_cluster_of_vms_is_refused_on_an_8_gb_machine_with_the_reason() {
     let f = preset_fit(Preset::Cluster, true, MAC_8GB);
     assert!(!f.fits);
     let why = f.reason.clone().unwrap_or_default();
-    assert!(why.starts_with("cluster needs about 6 GB for its VMs"), "{why}");
-    assert!(why.contains("this machine has 8 GB in total"), "{why}");
-    assert!(why.contains("use the Linux PC"), "{why}");
+    assert!(why.starts_with("too little RAM: cluster needs about 6 GB for its VMs"), "{why}");
+    assert!(why.contains("this machine has 8 GB"), "{why}");
+    assert!(!why.contains("Linux PC"), "no advice about one setup: {why}");
     assert!(!why.contains('`'), "the reason names no command: {why}");
 }
 
@@ -118,7 +118,7 @@ fn one_more_server_counts_what_runs_already() {
     let f = add_fit("one more server", running, true, 2560, MAC_8GB);
     assert!(!f.fits);
     let why = f.reason.clone().unwrap_or_default();
-    assert!(why.starts_with("one more server needs about 2.5 GB for its VM "), "{why}");
+    assert!(why.starts_with("too little RAM: one more server needs about 2.5 GB for its VM "), "{why}");
     assert_eq!(f.need_mb, running + 2560 + QEMU_OVERHEAD_MB);
     assert!(add_fit("one more server", running, true, 2560, LINUX_16GB).fits);
     // as processes it is a few hundred MB
@@ -219,7 +219,7 @@ fn the_plan_of_a_preset_names_it_and_the_memory_it_needs() {
         a.steps
     );
     assert!(
-        a.warnings.iter().any(|w| w.contains("use the Linux PC")),
+        a.warnings.iter().any(|w| w.contains("too little RAM")),
         "a plan that would not fit says so: {:?}",
         a.warnings
     );
@@ -431,7 +431,7 @@ fn one_more_server_is_refused_when_it_does_not_fit_beside_what_runs() {
     dev.vm_memory_mb = Some(2560);
     let e = node_add_check(&dev, Some(8192)).unwrap_err();
     assert_eq!(kind_of(&e), "refused");
-    assert!(e.to_string().starts_with("one more server needs about 2.5 GB"), "{e}");
+    assert!(e.to_string().starts_with("too little RAM: one more server needs about 2.5 GB"), "{e}");
     assert!(node_add_check(&dev, Some(15_872)).is_ok());
     assert!(node_add_check(&running("processes", "v1", false), Some(8192)).is_ok());
 }

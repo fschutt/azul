@@ -311,17 +311,12 @@ fn judge(what: &str, nodes: u32, vms: bool, nodes_mb: u64, need_mb: u64, with: &
                 (false, 1) => "its process",
                 (false, _) => "its processes",
             };
-            let way = if vms {
-                "use the Linux PC, or start it as processes"
-            } else {
-                "use the Linux PC"
-            };
             Some(format!(
-                "{what} needs about {} GB for {noun} ({} GB {with}); this machine has {} GB in total and keeps {} GB for itself: {way}",
+                "too little RAM: {what} needs about {} GB for {noun} ({} GB {with}); this machine has {} GB, {} GB of it usable",
                 gb(nodes_mb),
                 gb(need_mb),
                 gb(total),
-                gb(SYSTEM_RESERVE_MB)
+                gb(total.saturating_sub(SYSTEM_RESERVE_MB))
             ))
         }
         _ => None,

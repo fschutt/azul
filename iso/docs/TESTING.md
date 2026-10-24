@@ -51,8 +51,8 @@ for this computer; the AzCtl GUI's Local page offers the same and greys out one 
 The memory check: each VM's guest memory and about 150 MB of QEMU beside it (or about 384 MB per
 node process), and 512 MB for the local services, against the machine's total less the 2.5 GB it
 keeps for itself. On the 8 GB Mac `single` and `stage0` fit as VMs and every preset as processes;
-`cluster` as VMs (6 GB of guests, 7.4 GB in all) needs the Linux PC, and `dev up` refuses it with
-that reason before anything starts.
+`cluster` as VMs (6 GB of guests, 7.4 GB in all) does not fit, and `dev up` refuses it ("too little
+RAM", with what it needs and what the machine has) before anything starts.
 
 While it runs, `azctl dev disk add --node n1 [--size 8GiB]` gives a node one more disk (a new
 directory, or a blank disk hot-plugged into its VM through the QEMU monitor): the block store

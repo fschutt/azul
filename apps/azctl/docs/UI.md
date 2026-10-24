@@ -207,7 +207,7 @@ Start as: Single node (one node, three small disks), Stage 0 (4+2) (one server, 
 disks, the cluster map's store), Cluster (6 nodes) (4+2 across six nodes) or Custom (nodes and
 layout as typed), as processes or VMs. Under the row the picked preset says what it starts; a
 preset this computer's memory cannot hold is greyed out, its reason under the row and in its
-tooltip (six VMs on an 8 GB Mac: use the Linux PC). The facts of a running environment name its
+tooltip ("too little RAM", with what it needs and what the machine has). The facts of a running environment name its
 preset and its store.
 
 While it runs, Storage and its moves shows the moves - Idle, Rebalancing or Evacuating, what
