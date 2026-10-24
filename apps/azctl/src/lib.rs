@@ -131,7 +131,6 @@ use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as ki
 use crate::{
     actions::{ActionKind, ActionRequest, OverflowForm, ProvisionForm},
     l10n::{t, t_args, t_label, Arg},
-    args::ENVS,
     forms::{Field, Forms, Toggle},
     model::{ActionDoc, Body, Document, Failure, FollowLine, LogEvent, LogRollup, Parsed},
     pages::{Fetch, Filters, Page, Slot, LOG_LEVELS, LOG_SINCE, QUICK, QUICK_KEY},
@@ -467,6 +466,25 @@ impl AzCtl {
     #[must_use]
     pub fn env_or_dev(&self) -> &str {
         self.env.as_deref().unwrap_or("dev")
+    }
+
+    /// The environments the switch offers: azctl's own, then the configuration's others.
+    #[must_use]
+    pub fn env_choices(&self) -> Vec<String> {
+        let config = match self.doc("config").map(|d| &d.body) {
+            Some(Body::Config(c)) => Some(c),
+            _ => None,
+        };
+        args::env_choices(config)
+    }
+
+    /// The switch's place of the environment AzCtl works with (0, dev, when it is not offered).
+    #[must_use]
+    pub fn env_index(&self, choices: &[String]) -> usize {
+        choices
+            .iter()
+            .position(|e| Some(e.as_str()) == self.env.as_deref())
+            .unwrap_or(0)
     }
 
     /// Whether commands run against the live environment.
@@ -1523,7 +1541,7 @@ fn after_local_change(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, kind
             let before = s
                 .env_before_local
                 .take()
-                .filter(|e| e != "dev" && ENVS.contains(&e.as_str()));
+                .filter(|e| e != "dev" && args::env_name_ok(e));
             if let Some(env) = before {
                 kit::set_value(&kit_ref, info, ENV_KEY, &env);
                 set_env(app, s, info, &env, EnvSource::Setting);
@@ -2869,10 +2887,11 @@ pub extern "C" fn on_seg(mut data: RefAny, mut info: CallbackInfo, state: Segmen
     let index = state.selected_index;
     match seg {
         Seg::Env => {
-            let env = ENVS[index.min(ENVS.len() - 1)];
+            let choices = s.env_choices();
+            let env = choices[index.min(choices.len() - 1)].clone();
             let kit_ref = s.kit.clone();
-            kit::set_value(&kit_ref, &mut info, ENV_KEY, env);
-            set_env(&handle, s, &mut info, env, EnvSource::Setting);
+            kit::set_value(&kit_ref, &mut info, ENV_KEY, &env);
+            set_env(&handle, s, &mut info, &env, EnvSource::Setting);
         }
         Seg::LogsSince => {
             s.filters.logs_since = index.min(LOG_SINCE.len() - 1);
@@ -3207,9 +3226,9 @@ pub fn start() {
         k.downcast_ref::<kit::Kit>()
             .and_then(|k| k.settings.get(key).map(str::to_string))
     };
-    let remembered = setting(ENV_KEY).filter(|e| ENVS.contains(&e.as_str()));
+    let remembered = setting(ENV_KEY).filter(|e| args::env_name_ok(e));
     let local_cfg = localtest::load(setting(localtest::SETTINGS_KEY).as_deref());
-    let env_before_local = setting(ENV_BEFORE_LOCAL_KEY).filter(|e| ENVS.contains(&e.as_str()));
+    let env_before_local = setting(ENV_BEFORE_LOCAL_KEY).filter(|e| args::env_name_ok(e));
     let (env, env_source) = initial_env(parsed.env.clone(), remembered);
     let state = AzCtl {
         kit: kit_ref.clone(),

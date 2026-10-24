@@ -1,7 +1,8 @@
 //! AzCtl's command line - plain Rust, no azul types.
 //!
 //! The switches: azul-appkit's (`--screen`, `--size`, `--theme`, `--mode`, `--shot`,
-//! `--data-dir`, ...) plus AzCtl's own `--env <dev|trial|live>` (the environment for this run),
+//! `--data-dir`, ...) plus AzCtl's own `--env <name>` (the environment for this run: dev, trial,
+//! live or another one azctl's configuration names),
 //! taken out before the kit parses the rest (azul-maps' pattern).
 //!
 //! AzCtl links azctl, so there is no azctl binary to find. `AzCtl --cli <azctl arguments>`
@@ -10,8 +11,32 @@
 
 use azul_appkit::{args::help, AppArgs};
 
-/// The environments azctl knows.
+/// The environments azctl knows by itself; its configuration may name more.
 pub const ENVS: [&str; 3] = ["dev", "trial", "live"];
+
+/// Whether `name` can name an environment: letters, digits, `-` and `_`, at most 32.
+#[must_use]
+pub fn env_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The environments to choose from: azctl's own, then every other one its configuration
+/// (`config`) names, in the order of their names.
+#[must_use]
+pub fn env_choices(config: Option<&crate::model::ConfigDoc>) -> Vec<String> {
+    let mut v: Vec<String> = ENVS.iter().map(|e| (*e).to_string()).collect();
+    if let Some(c) = config {
+        // the map's keys come in the order of their names
+        for name in c.envs.keys() {
+            if env_name_ok(name) && !v.contains(name) {
+                v.push(name.clone());
+            }
+        }
+    }
+    v
+}
 
 /// The first argument that makes AzCtl run one azctl command instead of opening its window.
 pub const CLI_SWITCH: &str = "--cli";
@@ -19,7 +44,7 @@ pub const CLI_SWITCH: &str = "--cli";
 /// What the command line asked for.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Args {
-    /// `--env <dev|trial|live>`.
+    /// `--env <name>`.
     pub env: Option<String>,
     /// `-h` / `--help`.
     pub help: bool,
@@ -32,9 +57,10 @@ pub struct Args {
 pub fn usage() -> String {
     let mut text = help(&crate::SPEC);
     text.push_str(
-        "\nAZCTL:\n    --env <ENV>              dev | trial | live for this run (else the setting, \
-         else\n                             dev)\n    --cli <ARGS>...          One azctl command \
-         without a window (the first switch only)\n",
+        "\nAZCTL:\n    --env <ENV>              dev, trial, live or another environment of \
+         azctl's\n                             configuration, for this run (else the setting, \
+         else dev)\n    --cli <ARGS>...          One azctl command without a window (the first \
+         switch only)\n",
     );
     text
 }
@@ -79,10 +105,9 @@ where
                 None => it.next().unwrap_or_default(),
             };
             let value = value.trim().to_string();
-            if !ENVS.contains(&value.as_str()) {
+            if !env_name_ok(&value) {
                 return Err(format!(
-                    "--env: expected {}, got {value:?}",
-                    ENVS.join(" | ")
+                    "--env: an environment's name (letters, digits, - and _), got {value:?}"
                 ));
             }
             env = Some(value);

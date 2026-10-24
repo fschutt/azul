@@ -1005,13 +1005,11 @@ pub fn local_listed(s: &AzCtl, light: &local::Light) -> bool {
 #[must_use]
 pub fn sidebar(s: &AzCtl, app: &RefAny) -> Dom {
     // the environment every command runs against: the switch itself, LIVE marked
-    let env_index = crate::args::ENVS
-        .iter()
-        .position(|e| Some(*e) == s.env.as_deref())
-        .unwrap_or(0);
+    let choices = s.env_choices();
+    let names: Vec<&str> = choices.iter().map(String::as_str).collect();
     let mut env_line = hrow(
         "gap: 6px; padding: 4px 0px;",
-        vec![segmented(&crate::args::ENVS, env_index, ids::ENV_SIDEBAR, app, Seg::Env)],
+        vec![segmented(&names, s.env_index(&choices), ids::ENV_SIDEBAR, app, Seg::Env)],
     );
     if s.is_live() {
         env_line.add_child(div(look::PILL_ALERT).with_child(text(tr("azctl-sidebar-live"))));

@@ -5369,10 +5369,9 @@ fn settings_azctl(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 
 /// The environment AzCtl works on, and the dev environment's status.
 fn settings_environment(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let env_index = crate::args::ENVS
-        .iter()
-        .position(|e| Some(*e) == s.env.as_deref())
-        .unwrap_or(0);
+    let choices = s.env_choices();
+    let names: Vec<&str> = choices.iter().map(String::as_str).collect();
+    let env_index = s.env_index(&choices);
     col.add_child(ui::card_help(
         "azctl-settings-environment",
         "azctl-settings-environment-tip",
@@ -5380,7 +5379,7 @@ fn settings_environment(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         vcol(
             "",
             vec![
-                segmented(&crate::args::ENVS, env_index, ids::ENV, app, Seg::Env),
+                segmented(&names, env_index, ids::ENV, app, Seg::Env),
                 quiet(t_args(
                     "azctl-settings-runs-against",
                     &[
