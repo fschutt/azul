@@ -144,7 +144,7 @@ pub struct Inputs {
     pub token_master: String,
     /// The blind-RSA issuer keys per tier and year (JSON).
     pub issuer_keys: String,
-    pub issuer_year: i32,
+    pub issuer_year: i64,
     /// The dev provider's webhook secret (x-provider-signature).
     pub webhook_secret: String,
     /// Cash by post: the codes' key and the placeholder address (JSON).
