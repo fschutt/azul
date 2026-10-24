@@ -1507,7 +1507,7 @@ async fn voucher_again<H: HttpPost>(svc: &Service<H>, d: &drives::Drive, kept: K
         .and_then(|r| r.opt_i64("period_until"));
     body["period_until"] = json!(until.map(azlin_proto::time::rfc3339));
     let frozen = d.lockdown_pending_until.is_some();
-    drives::change_bucket(svc, &d.bucket, |{
+    drives::change_bucket(svc, &d.bucket, |b| {
         b.set_read_only(frozen.then_some(azlin_proto::control::ReadOnlyWhy::LockdownPending))
     })
     .await?;
