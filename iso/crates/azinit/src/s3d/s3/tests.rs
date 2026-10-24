@@ -418,6 +418,115 @@ fn a_write_to_a_read_only_bucket_is_refused_with_the_code_of_its_reason() {
     assert_eq!(e.status_code().map(|s| s.as_u16()), Some(403));
 }
 
+/// An unpaid drive takes no new data, but its owner still deletes (rule V7): DeleteObject (a
+/// version too, the same operation), DeleteObjects and a multipart abort pass, every other write
+/// keeps its reason's code. The owner's credential, minted read-only while the drive is unpaid,
+/// may delete there. A lockdown pauses deletes with what is left of the pause, and an operator's
+/// freeze (a bucket move's final pass) holds them too.
+#[test]
+fn an_unpaid_drive_still_takes_its_owners_deletes_but_a_lockdown_pauses_them() {
+    use azlin_proto::control::ReadOnlyWhy;
+    use auth::WriteGate;
+    let now = 1_791_255_600;
+    let deletes = ["DeleteObject", "DeleteObjects", "AbortMultipartUpload"];
+    let writes = [
+        "PutObject",
+        "PostObject",
+        "CopyObject",
+        "CreateMultipartUpload",
+        "UploadPart",
+        "UploadPartCopy",
+        "CompleteMultipartUpload",
+        "PutObjectTagging",
+        "DeleteObjectTagging",
+    ];
+    let unpaid = Some(ReadOnlyWhy::Unpaid);
+    for op in deletes {
+        assert_eq!(auth::write_gate(op, unpaid, None, now), WriteGate::Open, "{op}");
+    }
+    for op in writes {
+        assert_eq!(
+            auth::write_gate(op, unpaid, None, now),
+            WriteGate::ReadOnly(ReadOnlyWhy::Unpaid),
+            "{op}"
+        );
+    }
+    // an operator's freeze and a reason this build does not know hold everything
+    for why in [ReadOnlyWhy::Operator, ReadOnlyWhy::Unknown] {
+        for op in deletes.iter().chain(writes.iter()) {
+            assert_eq!(
+                auth::write_gate(op, Some(why), None, now),
+                WriteGate::ReadOnly(why),
+                "{op} {why:?}"
+            );
+        }
+    }
+    // a lockdown: deletes wait out the pause, writes are frozen with read_only_lockdown
+    let lockdown = Some(ReadOnlyWhy::LockdownPending);
+    let until = Some(now + 3_600);
+    for op in ["DeleteObject", "DeleteObjects"] {
+        assert_eq!(
+            auth::write_gate(op, lockdown, until, now),
+            WriteGate::DeletePaused(3_600),
+            "{op}"
+        );
+    }
+    assert_eq!(
+        auth::write_gate("PutObject", lockdown, until, now),
+        WriteGate::ReadOnly(ReadOnlyWhy::LockdownPending)
+    );
+    // a lockdown's freeze that outlasts its pause still deletes nothing
+    assert_eq!(
+        auth::write_gate("DeleteObject", lockdown, Some(now - 1), now),
+        WriteGate::ReadOnly(ReadOnlyWhy::LockdownPending)
+    );
+    // a writable bucket: open, and a pause holds its deletes alone
+    assert_eq!(auth::write_gate("PutObject", None, None, now), WriteGate::Open);
+    assert_eq!(auth::write_gate("DeleteObject", None, None, now), WriteGate::Open);
+    assert_eq!(
+        auth::write_gate("DeleteObject", None, until, now),
+        WriteGate::DeletePaused(3_600)
+    );
+    assert_eq!(auth::write_gate("PutObject", None, until, now), WriteGate::Open);
+
+    // the owner's read-only credential deletes on the unpaid drive, nowhere else, nothing else
+    let caller = |prefix: Option<&str>, member: Option<&str>| auth::Caller {
+        principal: Some(azlin_proto::creds::new_principal(
+            1,
+            now,
+            "d_x",
+            "d-x",
+            azlin_proto::creds::Perms::Ro,
+            prefix.map(String::from),
+            member.map(String::from),
+        )),
+        bucket: "d-x".into(),
+        perms: azlin_proto::creds::Perms::Ro,
+    };
+    let owner = caller(None, Some("owner"));
+    for op in deletes {
+        assert!(auth::read_only_owner_deletes(op, unpaid, &owner), "{op}");
+    }
+    assert!(!auth::read_only_owner_deletes("PutObject", unpaid, &owner));
+    assert!(!auth::read_only_owner_deletes("DeleteObject", None, &owner));
+    assert!(!auth::read_only_owner_deletes("DeleteObject", lockdown, &owner));
+    assert!(!auth::read_only_owner_deletes(
+        "DeleteObject",
+        Some(ReadOnlyWhy::Operator),
+        &owner
+    ));
+    let link = caller(Some("shared/"), Some("owner"));
+    assert!(!auth::read_only_owner_deletes("DeleteObject", unpaid, &link));
+    let operator = caller(None, Some("ctl:ops"));
+    assert!(!auth::read_only_owner_deletes("DeleteObject", unpaid, &operator));
+    let long_lived = auth::Caller {
+        principal: None,
+        bucket: "d-x".into(),
+        perms: azlin_proto::creds::Perms::Ro,
+    };
+    assert!(!auth::read_only_owner_deletes("DeleteObject", unpaid, &long_lived));
+}
+
 /// A lockdown's delete pause is `delete_paused` with the seconds it still holds in
 /// `Retry-After` (a client waits it out instead of asking every five seconds for a day); before,
 /// it was a plain AccessDenied the client could not tell from any other.
