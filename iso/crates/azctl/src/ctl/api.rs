@@ -8,7 +8,9 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::alerts::{SilenceRow, SilencesDoc};
-pub use super::devsim::{Fit, Preset, PresetFit, PresetPlan, StoreKind, UpRequest};
+pub use super::devsim::{
+    DiskAdded, Fit, NodeAdded, Preset, PresetFit, PresetPlan, StoreKind, UpRequest,
+};
 pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 pub use super::ops::{BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc};
 pub use super::out::Action;
@@ -118,5 +120,32 @@ pub fn dev_up(io: Io, req: &UpRequest) -> Result<Action, Failure> {
         let choice = req.choice()?;
         let opts = super::devsim::up_opts(&choice, !req.vms, None);
         super::devenv::up_sized(opts, &choice.sizing, false).await
+    })
+}
+
+/// `dev disk add --node <node> [--size <size>]`: one more disk for a running node (`size`: a VM
+/// disk's, `4GiB`), picked up and taken in as its store takes a disk. Its steps go to the run's
+/// stderr as they happen.
+pub fn dev_disk_add(io: Io, node: &str, size: Option<&str>) -> Result<DiskAdded, Failure> {
+    let (node, size) = (node.to_string(), size.map(str::to_string));
+    call(io, None, |_, _| async move {
+        let size = super::devsim::parse_disk_size(size.as_deref())?;
+        super::devsim::disk_add(&node, size).await
+    })
+}
+
+/// `dev node add [--dc <dc>]`: one more server joins the v1 store's cluster map.
+pub fn dev_node_add(io: Io, dc: Option<&str>) -> Result<NodeAdded, Failure> {
+    let dc = dc.map(str::to_string);
+    call(io, None, |_, _| async move { super::devsim::node_add(dc.as_deref()).await })
+}
+
+/// `dev disk evacuate --node <node> --disk <label>`: its plan (`dry_run`), or the run the
+/// operator confirmed (the GUI asks before it calls this without `dry_run`).
+pub fn dev_disk_evacuate(io: Io, node: &str, disk: &str, dry_run: bool) -> Result<Action, Failure> {
+    let (node, disk) = (node.to_string(), disk.to_string());
+    call(io, None, |cfg, _| async move {
+        let ops = super::ops::Ops::new(cfg, super::dev::DEV_ENV.to_string())?;
+        super::devsim::disk_evacuate(&ops, &node, &disk, true, dry_run).await
     })
 }

@@ -1038,7 +1038,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
 /// The disks a placement needs at least: one per shard of a chunk.
 const STAGE0_MIN_DISKS: u32 = 6;
 /// The cluster the dev nodes read their maps from (node.toml `[map] cluster`'s default).
-const DEV_CLUSTER: &str = "eu1";
+pub const DEV_CLUSTER: &str = "eu1";
 
 /// The block a `dev up` makes, its node count, and whether the environment is the storage
 /// design's stage 0: one node (`--nodes 1` with a larger layout) whose directories are the disks a
@@ -1110,7 +1110,7 @@ async fn admin_get(nd: &DevNode, path: &str) -> Result<serde_json::Value, String
 /// The size the stage-0 map gives each directory or virtual disk, the one `server confirm`
 /// gives a stand-in disk that joins later. The bytes land on this computer's disk; the number
 /// only feeds placement weights and the capacity gate.
-const STAGE0_DISK_GB: u32 = azlin_proto::inventory::STAND_IN_DISK_GB;
+pub const STAGE0_DISK_GB: u32 = azlin_proto::inventory::STAND_IN_DISK_GB;
 
 /// Burns in the `disks` data disks of `nd` as an operator does, as its disk monitor reports them
 /// (label and tag; directories in process mode, the VM's virtual disks as init mounted them), each
@@ -1472,6 +1472,12 @@ async fn add_block_until(
 /// the map, and out of the metadata group, until the operator takes it in (`server adopt <id>
 /// --dc <dc>`, `server confirm <id>`, `map apply`); the group's leader adds it once a map lists it.
 pub async fn add_server(dc: &str) -> anyhow::Result<DevNode> {
+    add_server_disks(dc).await.map(|(nd, _)| nd)
+}
+
+/// [`add_server`] and the disks it burned in, as (label, tag): what a map epoch that takes the
+/// server in lists (`dev node add`).
+pub async fn add_server_disks(dc: &str) -> anyhow::Result<(DevNode, Vec<(String, String)>)> {
     let dev = load_dev()?;
     let name = format!("server-{dc}-{}", next_port_index(&dev) + 1);
     let added = add_block_until(&name, "1+0", "local", None, Up::Answering).await?;
@@ -1479,8 +1485,8 @@ pub async fn add_server(dc: &str) -> anyhow::Result<DevNode> {
         .into_iter()
         .next()
         .ok_or_else(|| anyhow::anyhow!("block {name}: no node was added"))?;
-    burn_in_all(&nd, dev.disks_per_node.max(1) as usize).await?;
-    Ok(nd)
+    let disks = burn_in_all(&nd, dev.disks_per_node.max(1) as usize).await?;
+    Ok((nd, disks))
 }
 
 /// The next free port index of the environment (after every node it has and had).
@@ -1569,7 +1575,7 @@ pub async fn retire_node(old_name: &str) -> anyhow::Result<()> {
 /// order (what `up` started it with). Without it the balancer keeps a replaced node's address and
 /// never sends to its successor. A balancer that does not take it is said, not fatal: the nodes
 /// changed already.
-async fn lb_follow(dev: &DevJson) {
+pub async fn lb_follow(dev: &DevJson) {
     let pool: Vec<String> = dev
         .nodes
         .iter()
@@ -1654,7 +1660,7 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
 /// The disk images of a node VM, by bay: the `bays` that `up` made (their images made from the
 /// blank ones when missing), then the bays filled after it in a row (a disk hot-plugged by
 /// local/drills/disk.sh), which a server keeps over a restart too.
-fn vm_disk_images(ndir: &Path, bays: u32) -> Vec<PathBuf> {
+pub fn vm_disk_images(ndir: &Path, bays: u32) -> Vec<PathBuf> {
     let image = |i: u32| ndir.join(format!("disk{i}.img"));
     let added = (bays..).map(image).take_while(|p| p.exists());
     (0..bays).map(image).chain(added).collect()

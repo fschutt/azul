@@ -309,45 +309,123 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
 }
 
 /// Sends one monitor command (`system_powerdown`, `stop`, `cont`, `system_reset`).
+pub fn monitor(sock: &Path, cmd: &str) -> std::io::Result<()> {
+    hmp(sock, cmd).map(|_| ())
+}
+
+/// One command on a VM's QEMU monitor (HMP over its unix socket) and its answer: the lines QEMU
+/// printed, without the prompt and the echo ([`hmp_answer`]). An answer QEMU gives in words when
+/// it refuses (`Duplicate ID ...`) is still an `Ok`: [`hmp_error`] tells it apart.
 #[cfg(not(unix))]
-pub fn monitor(_sock: &Path, _cmd: &str) -> std::io::Result<()> {
+pub fn hmp(_sock: &Path, _cmd: &str) -> std::io::Result<String> {
     Err(std::io::Error::other(
         "the QEMU monitor socket needs a Unix host",
     ))
 }
 
 #[cfg(unix)]
-pub fn monitor(sock: &Path, cmd: &str) -> std::io::Result<()> {
-    use std::io::{Read, Write};
+pub fn hmp(sock: &Path, cmd: &str) -> std::io::Result<String> {
+    use std::io::{ErrorKind, Read, Write};
     use std::os::unix::net::UnixStream;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+    const PROMPT: &[u8] = b"(qemu)";
+    let has_prompt = |b: &[u8]| b.windows(PROMPT.len()).any(|w| w == PROMPT);
+    let ends_with_prompt = |b: &[u8]| {
+        let end = b.iter().rposition(|c| !c.is_ascii_whitespace()).map_or(0, |i| i + 1);
+        b[..end].ends_with(PROMPT)
+    };
+    // a read that timed out is the monitor being quiet, not an error
+    let quiet = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+        )
+    };
     let mut s = UnixStream::connect(sock)?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
-    s.set_read_timeout(Some(Duration::from_millis(500)))?;
-    s.write_all(format!("{cmd}\n").as_bytes())?;
-    // QEMU parses the line asynchronously: hanging up at once can lose it. Read the banner and the
-    // prompt that follows the command until the monitor goes quiet (or 3 s), then close.
-    let started = std::time::Instant::now();
-    let mut buf = [0u8; 1024];
-    let mut seen_prompt = 0;
-    while started.elapsed() < Duration::from_secs(3) {
+    s.set_read_timeout(Some(Duration::from_millis(250)))?;
+    let mut buf = [0u8; 4096];
+    // the banner ends with the first prompt: QEMU parses lines as they come, and one sent before
+    // it, or a hang-up right after it, can be lost
+    let mut banner = Vec::new();
+    let started = Instant::now();
+    while !has_prompt(&banner) && started.elapsed() < Duration::from_secs(3) {
         match s.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => {
-                seen_prompt += buf[..n].windows(6).filter(|w| w == b"(qemu)").count();
-                if seen_prompt >= 2 {
-                    break;
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if seen_prompt >= 1 {
-                    break;
-                }
-            }
+            Ok(n) => banner.extend_from_slice(&buf[..n]),
+            Err(e) if quiet(&e) => {}
             Err(e) => return Err(e),
         }
     }
-    Ok(())
+    s.write_all(format!("{cmd}\n").as_bytes())?;
+    // the echo, the answer, then the next prompt
+    let mut answer = Vec::new();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                answer.extend_from_slice(&buf[..n]);
+                if ends_with_prompt(&answer) {
+                    break;
+                }
+            }
+            Err(e) if quiet(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(hmp_answer(&String::from_utf8_lossy(&answer), cmd))
+}
+
+/// What QEMU answered to `cmd`: its lines without the carriage returns, the terminal escapes of
+/// its line editor, the prompts and the echo of the command.
+pub fn hmp_answer(raw: &str, cmd: &str) -> String {
+    let text = strip_escapes(&raw.replace('\r', ""));
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("(qemu)") && !l.contains(cmd))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The refusal in an HMP answer, if it is one: HMP answers its errors in words (as
+/// local/drills/hmp.py reads them).
+pub fn hmp_error(answer: &str) -> Option<String> {
+    let lower = answer.to_ascii_lowercase();
+    const REFUSALS: [&str; 7] = [
+        "error",
+        "not found",
+        "failed",
+        "unknown command",
+        "duplicate",
+        "could not",
+        "invalid",
+    ];
+    REFUSALS
+        .iter()
+        .any(|w| lower.contains(w))
+        .then(|| answer.trim().to_string())
+}
+
+/// `s` without ANSI escape sequences (`ESC [ ... <final byte>`, or ESC and one character).
+fn strip_escapes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.next() == Some('[') {
+            // parameters up to the final byte, which is @ to ~
+            for f in chars.by_ref() {
+                if ('@'..='~').contains(&f) {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn qemu_available(t: &Target) -> bool {

@@ -2928,8 +2928,21 @@ pub enum DevCmd {
         lines: usize,
     },
     /// One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` (SIGKILL),
-    /// `start` (with the arguments `up` gave it), `restart`.
-    Node { action: String, name: String },
+    /// `start` (with the arguments `up` gave it), `restart`; `add` (no name): one more server
+    /// joins the v1 store's cluster map (stage 0) with its disks burned in, and the servers move
+    /// onto it the shards the next map epoch places there (`dev rebalance` shows the moves).
+    Node {
+        action: String,
+        name: Option<String>,
+        /// `add`: the datacenter the server stands in (default: stage 0's first server's, dev1).
+        #[arg(long)]
+        dc: Option<String>,
+    },
+    /// The running environment's disks: `add` one to a node while it runs, `evacuate` one.
+    Disk {
+        #[command(subcommand)]
+        cmd: DevDiskCmd,
+    },
     /// `node replace` here: a fresh node (in VM mode a 4th VM) takes the slot of `name` and refills
     /// it from the peers. `--keep-old`: a planned drain (the old node is drained, keeps running until
     /// the newcomer is ready, then stops); without it the old node is stopped first (a dead node).
@@ -2986,6 +2999,36 @@ pub enum DevCmd {
         /// The azul checkout (else $AZUL_DIR, else ../azul next to this repository).
         #[arg(long)]
         azul: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DevDiskCmd {
+    /// One more disk for a node while it runs: a new directory disk (processes), or a blank disk
+    /// hot-plugged into its VM through the QEMU monitor (the VMs of a preset). The node picks it
+    /// up and takes it in as its store does: the block store spreads the node's pieces over its
+    /// disks; the v1 store burns it in (a VM's blank disk is formatted first) and the next map
+    /// epoch places shards on it.
+    Add {
+        #[arg(long)]
+        node: String,
+        /// A VM's new disk: its size (default 4GiB, sparse).
+        #[arg(long)]
+        size: Option<String>,
+        /// The plan: the bay, the directory or the image, the monitor's commands.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Everything off a disk: the block store's evacuation on its node, or in the v1 store the
+    /// next map epoch with the disk draining (its shards are copied away while it serves reads).
+    Evacuate {
+        #[arg(long)]
+        node: String,
+        /// Its label (`azlin-data3`).
+        #[arg(long)]
+        disk: String,
         #[arg(long)]
         dry_run: bool,
     },
@@ -4254,15 +4297,56 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 );
                 out::emit(&a, |a| format!("{}\n", a.summary))?;
             }
-            DevCmd::Node { action, name } => {
-                dev::node(&action, &name)?;
-                let a = done(
-                    "dev node",
-                    format!("{name}: {action}"),
-                    json!({"node": name, "action": action}),
-                );
-                out::emit(&a, |a| format!("{}\n", a.summary))?;
+            DevCmd::Node { action, name, dc } => {
+                if action == "add" {
+                    if let Some(n) = name {
+                        return Err(out::err(
+                            out::USAGE,
+                            format!("`dev node add` takes no name ({n}): the server is named after its datacenter"),
+                        ));
+                    }
+                    let added = devsim::node_add(dc.as_deref()).await?;
+                    let a = done("dev node add", added.summary(), serde_json::to_value(&added)?);
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                } else {
+                    let name = name.ok_or_else(|| {
+                        out::err(out::USAGE, format!("`dev node {action}` needs the node's name"))
+                    })?;
+                    dev::node(&action, &name)?;
+                    let a = done(
+                        "dev node",
+                        format!("{name}: {action}"),
+                        json!({"node": name, "action": action}),
+                    );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
             }
+            DevCmd::Disk { cmd } => match cmd {
+                DevDiskCmd::Add {
+                    node,
+                    size,
+                    dry_run,
+                } => {
+                    let size = devsim::parse_disk_size(size.as_deref())?;
+                    if dry_run {
+                        let a = devsim::disk_add_preview(&node, size)?;
+                        out::emit(&a, Action::text)?;
+                    } else {
+                        let added = devsim::disk_add(&node, size).await?;
+                        let a = done("dev disk add", added.summary(), serde_json::to_value(&added)?);
+                        out::emit(&a, |a| format!("{}\n", a.summary))?;
+                    }
+                }
+                DevDiskCmd::Evacuate {
+                    node,
+                    disk,
+                    dry_run,
+                } => {
+                    let ops = ops::Ops::new(cfg.clone(), dev::DEV_ENV.into())?;
+                    let a = devsim::disk_evacuate(&ops, &node, &disk, yes, dry_run).await?;
+                    out::emit(&a, |a| devenv::action_text(a, |a| format!("{}\n", a.summary)))?;
+                }
+            },
             DevCmd::Restart { part } => {
                 let parts = dev::Part::parse(&part)?;
                 let done_parts = dev::restart(&parts).await?;

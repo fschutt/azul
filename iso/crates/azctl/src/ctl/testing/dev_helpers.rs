@@ -91,9 +91,19 @@ pub async fn admin_json(n: &DevNode, path: &str) -> Value {
 }
 
 pub async fn admin_post(n: &DevNode, path: &str, body: Value) -> Result<String, String> {
+    admin_post_with(n, path, body, Duration::from_secs(30)).await
+}
+
+/// [`admin_post`] that waits up to `timeout` for the answer (a disk rescan waits for init).
+pub async fn admin_post_with(
+    n: &DevNode,
+    path: &str,
+    body: Value,
+    timeout: Duration,
+) -> Result<String, String> {
     let r = crate::ctl::http::shared()
         .post(format!("http://127.0.0.1:{}{path}", n.admin))
-        .timeout(Duration::from_secs(30))
+        .timeout(timeout)
         .bearer_auth(&n.admin_token)
         .json(&body)
         .send()
