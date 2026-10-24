@@ -992,7 +992,8 @@ A failed drill is a finding (exit 1).
 
 `lag_secs` is the age of the oldest committed version not copied yet (null: this node does not copy; only
 the leader does); `waiting` says whether any version waits at all (a version written this second has a lag
-of 0), so "the copy holds every version" is `waiting: false` with `unreadable: 0`. `offsite repair --node <n> --bucket <b> --key <k>` answers
+of 0), so "the copy holds every version" is `waiting: false` with `unreadable: 0`. `offsite repair --node <n> --bucket <b> --key <k> [--dry-run]` answers
+an action document (`"action":"offsite repair"`, planned first like every other action) whose `result` is
 `{"version":7,"chunks_fine":3,"chunks_repaired":1}`; `offsite restore --node <n> --wait` answers the
 restore's totals (a `failed` entry is a finding, exit 1).
 

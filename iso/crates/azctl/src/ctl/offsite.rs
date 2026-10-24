@@ -129,6 +129,21 @@ pub async fn status(ops: &Ops, node: &str) -> anyhow::Result<Value> {
     Ok(serde_json::from_str(&text)?)
 }
 
+/// The action document of `offsite repair`: its plan under `--dry-run`, which [`repair`]'s
+/// answer (`{"version","chunks_fine","chunks_repaired"}`) finishes as its result. It writes back
+/// only what the object had, so it neither costs money nor destroys anything.
+pub fn repair_action(node: &str, bucket: &str, key: &str, dry_run: bool) -> super::out::Action {
+    let mut a = super::out::Action::new(
+        "offsite repair",
+        dry_run,
+        format!("repair {bucket}/{key} from the off-site copy on {node}"),
+    );
+    a.steps.push(format!("{node} reads the object's chunks and finds those that no longer read"));
+    a.steps.push("it reads them back from their range in the off-site copy and writes them where they belong".into());
+    a.details = json!({ "node": node, "bucket": bucket, "key": key });
+    a
+}
+
 /// `offsite repair --node N --bucket B --key K`: the object's chunks that no longer read come
 /// back from the copy.
 pub async fn repair(ops: &Ops, node: &str, bucket: &str, key: &str) -> anyhow::Result<Value> {
@@ -212,6 +227,22 @@ mod tests {
         );
         let two = vec![json!({ "lag_secs": 30 }), json!({ "lag_secs": 7200 })];
         assert_eq!(lag_of(&two), Some(7200), "the worst lag counts");
+    }
+
+    /// The AzCtl GUI plans a repair like every other action: the plan changes nothing and names
+    /// the object; the run carries the node's answer as its result.
+    #[test]
+    fn a_repair_is_planned_as_an_action_and_its_run_carries_the_nodes_answer() {
+        let plan = repair_action("n1", "photos", "2026/beach.jpg", true);
+        assert!(plan.dry_run && !plan.done);
+        assert_eq!(plan.action, "offsite repair");
+        assert!(plan.summary.contains("photos/2026/beach.jpg") && plan.summary.contains("n1"), "{}", plan.summary);
+        assert_eq!(plan.steps.len(), 2);
+        assert!(!plan.costs_money && !plan.destructive);
+        let mut run = repair_action("n1", "photos", "2026/beach.jpg", false);
+        run.finish(json!({ "version": 7, "chunks_fine": 3, "chunks_repaired": 1 }));
+        assert!(run.done);
+        assert_eq!(run.result["chunks_repaired"], 1);
     }
 
     fn storage_box() -> OffsiteToml {

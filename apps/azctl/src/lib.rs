@@ -694,6 +694,8 @@ pub enum Act {
     PlanSecretsInit,
     /// Images: import a CI build (the run id or folder typed).
     ImageImport,
+    /// Capacity / Buckets: `offsite repair` of the object typed, planned.
+    PlanOffsiteRepair,
     /// Images: reproduce the prepared image locally.
     ImageReproduce { slug: String, version: String },
     /// Images: sign the prepared image (the passphrase typed goes to azctl's stdin).
@@ -2376,6 +2378,14 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 Ok(args) => submit_on(app, s, info, args, "image import-ci", Page::Images),
                 Err(why) => form_error(s, Page::Images, &why),
             }
+        }
+        Act::PlanOffsiteRepair => {
+            let repair = actions::offsite_repair(
+                s.forms.get(Field::OffsiteNode),
+                s.forms.get(Field::OffsiteBucket),
+                s.forms.get(Field::OffsiteKey),
+            );
+            plan(app, s, info, repair);
         }
         Act::ImageReproduce { slug, version } => submit_on(
             app,

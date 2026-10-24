@@ -324,6 +324,8 @@ pub const FAILOVER_ENABLE: &str = "failover-enable";
 pub const FAILOVER_DISABLE: &str = "failover-disable";
 pub const KNOBS: &str = "knobs";
 pub const BUCKETS: &str = "buckets";
+/// Capacity / Buckets: Repair of an object from the off-site copy.
+pub const OFFSITE_REPAIR: &str = "offsite-repair";
 pub const COLD: &str = "cold";
 pub const POOL: &str = "pool";
 pub const HALFWAY: &str = "halfway";

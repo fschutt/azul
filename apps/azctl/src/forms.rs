@@ -206,6 +206,11 @@ pub enum Field {
     ImageDir,
     ImageApproval,
     SignPassphrase,
+    /// Capacity / Buckets: the object to repair from the off-site copy (`offsite repair`): the
+    /// node whose copier holds it, its bucket and its key.
+    OffsiteNode,
+    OffsiteBucket,
+    OffsiteKey,
 }
 
 /// Every on / off choice of the pages.

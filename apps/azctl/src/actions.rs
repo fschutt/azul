@@ -96,6 +96,9 @@ pub enum ActionKind {
     ImageRetire,
     /// `image gc`: the chunks retired images left.
     ImageGc,
+    /// `offsite repair --node <n> --bucket <b> --key <k>`: an object's lost chunks back from
+    /// the off-site copy.
+    OffsiteRepair,
 }
 
 impl ActionKind {
@@ -155,6 +158,7 @@ impl ActionKind {
             ActionKind::ImageActivate => "image activate",
             ActionKind::ImageRetire => "image retire",
             ActionKind::ImageGc => "image gc",
+            ActionKind::OffsiteRepair => "offsite repair",
         }
     }
 
@@ -879,6 +883,22 @@ pub fn image_import(run: &str, dir: &str) -> Result<Vec<String>, String> {
         ("", d) => Ok(words(&["image", "import-ci", "--dir", d])),
         _ => Err("the run id or the folder, not both".to_string()),
     }
+}
+
+/// `offsite repair --node <n> --bucket <b> --key <k>`: an object whose chunks no longer read
+/// gets them back from its range in the off-site copy, planned and then confirmed (on LIVE azctl
+/// asks once more, and the confirm is that answer).
+///
+/// # Errors
+/// A missing node, bucket or key.
+pub fn offsite_repair(node: &str, bucket: &str, key: &str) -> Result<ActionRequest, String> {
+    let node = required(node, "the node")?;
+    let bucket = required(bucket, "the bucket")?;
+    let key = required(key, "the object's key")?;
+    Ok(ActionRequest::new(
+        ActionKind::OffsiteRepair,
+        words(&["offsite", "repair", "--node", node, "--bucket", bucket, "--key", key]),
+    ))
 }
 
 /// `image activate <slug> <version> --approval <file> --confirm <version>` (planned, then

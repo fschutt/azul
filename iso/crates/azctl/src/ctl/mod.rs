@@ -1258,6 +1258,9 @@ pub enum OffsiteCmd {
         bucket: String,
         #[arg(long)]
         key: String,
+        /// The plan only: what it reads and writes back (nothing is changed).
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Writes every live object of the copy into a new server through its normal write path.
     Restore {
@@ -5581,10 +5584,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let v = offsite::status(&ops, &node).await?;
                     out::emit(&v, offsite::status_text)?;
                 }
-                OffsiteCmd::Repair { node, bucket, key } => {
-                    live_guard(&e, yes)?;
-                    let v = offsite::repair(&ops, &node, &bucket, &key).await?;
-                    out::emit(&v, |v| format!("{v}\n"))?;
+                OffsiteCmd::Repair {
+                    node,
+                    bucket,
+                    key,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let mut a = offsite::repair_action(&node, &bucket, &key, dry_run);
+                    if !dry_run {
+                        a.finish(offsite::repair(&ops, &node, &bucket, &key).await?);
+                    }
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: {}\n", a.summary, a.result)))?;
                 }
                 OffsiteCmd::Restore { node, wait } => {
                     live_guard(&e, yes)?;
