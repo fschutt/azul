@@ -2879,14 +2879,18 @@ pub enum KeyCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum DevCmd {
+    /// What the local settings use: every program and folder, where it was found, its version,
+    /// and what the checks refuse (the CLI's settings are its variables: AZLIN_AZINIT, ...).
+    Settings,
     Up {
         #[arg(long)]
         processes: bool,
         #[arg(long)]
         vms: bool,
-        /// A shape sized for this machine: `single` (one node, 1+0, three small disks), `stage0`
-        /// (one server, 4+2 across twelve disks), `cluster` (six nodes, 4+2 across them). It sets
-        /// the nodes, the layout and the disks; one this machine's memory cannot hold is refused.
+        /// A starting shape sized for this machine: `single` (one node on the block store),
+        /// `stage0` (one server whose disks the cluster map places 4+2 over), `cluster` (several
+        /// servers on the cluster map); the local settings may change their numbers. It sets the
+        /// nodes, the layout and the disks; one this machine's memory cannot hold is refused.
         #[arg(long)]
         preset: Option<String>,
         /// Default: as many as the layout has slots.
@@ -4269,6 +4273,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             DevCmd::Down { wipe, dry_run } => {
                 let a = devenv::down(wipe, dry_run, yes).await?;
                 out::emit(&a, |a| devenv::action_text(a, |_| String::new()))?;
+            }
+            DevCmd::Settings => {
+                let r = localrun::report();
+                out::emit(&r, localrun::report_text)?;
             }
             DevCmd::Status { quick } => {
                 let d = if quick {

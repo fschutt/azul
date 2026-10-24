@@ -170,6 +170,24 @@ pub fn report() -> LocalReport {
     }
 }
 
+/// The report as a person at a terminal reads it: a line per program or folder, then the
+/// problems.
+pub fn report_text(r: &LocalReport) -> String {
+    let mut t = String::new();
+    for i in &r.items {
+        let used = i.used.as_ref().map_or_else(
+            || "not found".to_string(),
+            |c| format!("{} ({:?})", c.path.display(), c.source),
+        );
+        let version = i.version.as_deref().map(|v| format!(", {v}")).unwrap_or_default();
+        t.push_str(&format!("{:<11} {used}{version}\n", i.tool.key()));
+    }
+    for p in &r.problems {
+        t.push_str(&format!("problem: {}: {}\n", p.field, p.message));
+    }
+    t
+}
+
 /// What `path`, a `tool`, says of its version: a program's first line of `--version` (it may
 /// take 3 s, then it is stopped), a built image's manifest.
 fn version_of(tool: Tool, path: &Path) -> Option<String> {
