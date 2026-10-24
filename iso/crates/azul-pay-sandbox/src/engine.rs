@@ -48,13 +48,17 @@ impl Request<'_> {
     }
 
     pub fn bearer(&self) -> Option<&str> {
-        self.header("authorization")
-            .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        self.header("authorization").and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
     }
 
     /// The body as a form.
     pub fn form(&self) -> BTreeMap<String, String> {
-        util::form_decode(&String::from_utf8_lossy(self.body)).into_iter().collect()
+        util::form_decode(&String::from_utf8_lossy(self.body))
+            .into_iter()
+            .collect()
     }
 
     /// The body as JSON (`Null` when it is not).
@@ -119,7 +123,10 @@ impl Response {
     }
 
     pub fn not_found() -> Response {
-        Response::json(404, json!({"error": "not_found", "message": "no such page or API"}))
+        Response::json(
+            404,
+            json!({"error": "not_found", "message": "no such page or API"}),
+        )
     }
 
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -310,7 +317,12 @@ impl Core {
     }
 
     /// Runs `f` on provider `i` at `now` and queues what it emitted.
-    fn with<T>(&mut self, i: usize, now: i64, f: impl FnOnce(&mut (dyn FakeProvider + 'static), &mut Cx<'_>) -> T) -> Option<T> {
+    fn with<T>(
+        &mut self,
+        i: usize,
+        now: i64,
+        f: impl FnOnce(&mut (dyn FakeProvider + 'static), &mut Cx<'_>) -> T,
+    ) -> Option<T> {
         let mut outbox = Vec::new();
         let p = self.providers.get_mut(i)?;
         let mut cx = Cx {
@@ -346,9 +358,17 @@ impl Core {
     fn route(&mut self, req: &Request<'_>, now: i64) -> Response {
         // a name that is not this computer's gets nothing (DNS rebinding)
         if !req.header("host").is_some_and(guard::loopback_host) {
-            return Response::json(403, json!({"error": "not_loopback", "message": "this test sandbox answers loopback names only"}));
+            return Response::json(
+                403,
+                json!({"error": "not_loopback", "message": "this test sandbox answers loopback names only"}),
+            );
         }
-        if self.switches.hang_next.as_deref().is_some_and(|p| req.path.starts_with(p)) {
+        if self
+            .switches
+            .hang_next
+            .as_deref()
+            .is_some_and(|p| req.path.starts_with(p))
+        {
             self.switches.hang_next = None;
             let mut r = Response::empty(504);
             r.hang_secs = self.switches.hang_secs.clamp(1, MAX_HANG_SECS);
@@ -361,7 +381,9 @@ impl Core {
         });
         if let Some(i) = owner {
             let path = match self.providers.get(i) {
-                Some(p) if !p.owns(req.path) => req.path.get(p.kind().prefix().len()..).unwrap_or(""),
+                Some(p) if !p.owns(req.path) => {
+                    req.path.get(p.kind().prefix().len()..).unwrap_or("")
+                }
                 _ => req.path,
             };
             let sub = Request {
@@ -371,21 +393,31 @@ impl Core {
                 headers: req.headers,
                 body: req.body,
             };
-            return self.with(i, now, |p, cx| p.handle(cx, &sub)).unwrap_or_else(Response::not_found);
+            return self
+                .with(i, now, |p, cx| p.handle(cx, &sub))
+                .unwrap_or_else(Response::not_found);
         }
         if let Some(message) = req.path.strip_prefix("/_bridge/") {
             // the app cancels these navigations; a browser stays on the page with a 204
             if self.bridge.len() >= MAX_LOG {
                 self.bridge.pop_front();
             }
-            let name: String = message.chars().take(32).filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            let name: String = message
+                .chars()
+                .take(32)
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
             self.bridge.push_back(name);
             return Response::empty(204);
         }
         match (method.as_str(), req.path) {
             ("GET", "/health") => Response::json(200, json!({"ok": true, "test_only": true})),
             ("GET", "/") => {
-                let list: Vec<(&str, &str)> = self.providers.iter().map(|p| (p.kind().id(), p.kind().prefix())).collect();
+                let list: Vec<(&str, &str)> = self
+                    .providers
+                    .iter()
+                    .map(|p| (p.kind().id(), p.kind().prefix()))
+                    .collect();
                 Response::html(200, kit::index(&list))
             }
             ("GET", "/_dev/state") => Response::json(200, self.state()),
@@ -419,15 +451,28 @@ impl Core {
         let digits = |k: &str, max: usize| {
             v.get(k)
                 .and_then(Value::as_str)
-                .filter(|t| !t.is_empty() && t.len() <= max && t.bytes().all(|b| b.is_ascii_digit()))
+                .filter(|t| {
+                    !t.is_empty() && t.len() <= max && t.bytes().all(|b| b.is_ascii_digit())
+                })
                 .map(str::to_string)
         };
-        match (digits("card_number", 19), digits("exp", 4), digits("cvc", 4)) {
+        match (
+            digits("card_number", 19),
+            digits("exp", 4),
+            digits("cvc", 4),
+        ) {
             (Some(card_number), Some(exp), Some(cvc)) if exp.len() == 4 => {
-                self.switches.fill_next = Some(Fill { card_number, exp, cvc });
+                self.switches.fill_next = Some(Fill {
+                    card_number,
+                    exp,
+                    cvc,
+                });
                 Response::json(200, json!({"switches": self.switches_json()}))
             }
-            _ => Response::json(400, json!({"error": "bad_fill", "message": "card_number, exp (MMYY) and cvc: digits only"})),
+            _ => Response::json(
+                400,
+                json!({"error": "bad_fill", "message": "card_number, exp (MMYY) and cvc: digits only"}),
+            ),
         }
     }
 
@@ -455,11 +500,22 @@ impl Core {
     /// for `secs` (60 when not given).
     fn hang(&mut self, body: &[u8]) -> Response {
         let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-        let Some(prefix) = v.get("prefix").and_then(Value::as_str).filter(|p| p.starts_with('/')) else {
-            return Response::json(400, json!({"error": "bad_hang", "message": "prefix: the path the next hanging request starts with"}));
+        let Some(prefix) = v
+            .get("prefix")
+            .and_then(Value::as_str)
+            .filter(|p| p.starts_with('/'))
+        else {
+            return Response::json(
+                400,
+                json!({"error": "bad_hang", "message": "prefix: the path the next hanging request starts with"}),
+            );
         };
         self.switches.hang_next = Some(prefix.to_string());
-        self.switches.hang_secs = v.get("secs").and_then(Value::as_u64).unwrap_or(60).clamp(1, MAX_HANG_SECS);
+        self.switches.hang_secs = v
+            .get("secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(60)
+            .clamp(1, MAX_HANG_SECS);
         Response::json(200, json!({"switches": self.switches_json()}))
     }
 
@@ -482,12 +538,17 @@ impl Core {
             let why = format!("advance 1 to {MAX_ADVANCE_MONTHS} months");
             return Response::json(400, json!({"error": "bad_months", "message": why}));
         }
-        let which = v.get("provider").and_then(Value::as_str).and_then(Kind::parse);
+        let which = v
+            .get("provider")
+            .and_then(Value::as_str)
+            .and_then(Kind::parse);
         let mut charged = 0;
         for i in 0..self.providers.len() {
             let kind = self.providers.get(i).map(|p| p.kind());
             if which.is_none() || kind == which {
-                charged += self.with(i, now, |p, cx| p.advance(cx, months)).unwrap_or(0);
+                charged += self
+                    .with(i, now, |p, cx| p.advance(cx, months))
+                    .unwrap_or(0);
             }
         }
         Response::json(200, json!({"charged": charged}))
@@ -500,7 +561,8 @@ impl Core {
             self.with(i, now, |p, cx| p.steps(cx));
         }
         let queue = std::mem::take(&mut self.queue);
-        let (due, later): (Vec<Queued>, Vec<Queued>) = queue.into_iter().partition(|q| q.due <= now);
+        let (due, later): (Vec<Queued>, Vec<Queued>) =
+            queue.into_iter().partition(|q| q.due <= now);
         self.queue = later;
         let mut out = Vec::new();
         let mut batches: BTreeMap<usize, Vec<Value>> = BTreeMap::new();
@@ -509,7 +571,11 @@ impl Core {
             match q.payload {
                 Payload::Event(e) if batched => batches.entry(q.provider).or_default().push(e),
                 Payload::Event(e) => {
-                    let body = self.providers.get(q.provider).map(|p| p.body_of(&e)).unwrap_or_default();
+                    let body = self
+                        .providers
+                        .get(q.provider)
+                        .map(|p| p.body_of(&e))
+                        .unwrap_or_default();
                     out.extend(self.sign(q.provider, body, q.attempt, now));
                 }
                 Payload::Body(body) => out.extend(self.sign(q.provider, body, q.attempt, now)),
@@ -564,7 +630,11 @@ impl Core {
         if ok || d.attempt + 1 >= MAX_ATTEMPTS {
             return;
         }
-        let Some(provider) = self.providers.iter().position(|p| p.kind().id() == d.provider) else {
+        let Some(provider) = self
+            .providers
+            .iter()
+            .position(|p| p.kind().id() == d.provider)
+        else {
             return;
         };
         if self.queue.len() < MAX_QUEUE {
@@ -582,7 +652,13 @@ impl Core {
         let events: Vec<Value> = match body.get("events").and_then(Value::as_array) {
             Some(list) => list
                 .iter()
-                .map(|e| json!(format!("{}.{}", e["resource_type"].as_str().unwrap_or(""), e["action"].as_str().unwrap_or(""))))
+                .map(|e| {
+                    json!(format!(
+                        "{}.{}",
+                        e["resource_type"].as_str().unwrap_or(""),
+                        e["action"].as_str().unwrap_or("")
+                    ))
+                })
                 .collect(),
             // dLocal's notification is the object with its status; EBANX's a form naming hashes
             None if body.get("status").is_some() => vec![body["status"].clone()],
@@ -624,7 +700,9 @@ impl Core {
 
 /// Takes the steps of a provider's timeline that are due at `now`, oldest first.
 pub fn due_steps<S>(steps: &mut Vec<(i64, S)>, now: i64) -> Vec<S> {
-    let (mut due, later): (Vec<_>, Vec<_>) = std::mem::take(steps).into_iter().partition(|(t, _)| *t <= now);
+    let (mut due, later): (Vec<_>, Vec<_>) = std::mem::take(steps)
+        .into_iter()
+        .partition(|(t, _)| *t <= now);
     *steps = later;
     due.sort_by_key(|(t, _)| *t);
     due.into_iter().map(|(_, s)| s).collect()

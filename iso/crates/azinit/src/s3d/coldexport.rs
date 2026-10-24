@@ -357,8 +357,11 @@ pub async fn export(node: &Node, all: bool) -> Result<Outcome, String> {
                     let data = match fetched {
                         Ok(d) => d,
                         Err(e) => {
-                            out.skipped
-                                .push(format!("chunk {} in {}: slot {slot}: {e}", azlin_proto::hex(&c.id), tomb.bucket));
+                            out.skipped.push(format!(
+                                "chunk {} in {}: slot {slot}: {e}",
+                                azlin_proto::hex(&c.id),
+                                tomb.bucket
+                            ));
                             continue;
                         }
                     };

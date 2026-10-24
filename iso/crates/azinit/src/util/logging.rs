@@ -144,12 +144,7 @@ impl Scrubber {
 
     /// `line` with secrets, object keys, e-mail addresses and customer addresses replaced.
     pub fn scrub(&self, line: &str) -> String {
-        let keep = |ip: IpAddr| {
-            self.keep
-                .read()
-                .map(|k| k.contains(&ip))
-                .unwrap_or(false)
-        };
+        let keep = |ip: IpAddr| self.keep.read().map(|k| k.contains(&ip)).unwrap_or(false);
         let tag = |bytes: &[u8]| {
             let mut h = self.tag_key.get_or_init(RandomState::new).build_hasher();
             h.write(bytes);

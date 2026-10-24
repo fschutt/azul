@@ -62,8 +62,6 @@ pub enum ActionKind {
     VswitchSet,
     /// `dns forget <name> --node <n>`: a stale name forgotten.
     DnsForget,
-    /// `firewall set --node <n> --enabled true|false`: the node firewall on or off.
-    FirewallSet,
     /// `prices apply <draft> [--from ..]`: the draft signed as the next price ladder version.
     PricesApply,
     /// `prices schedule ...`: a version's customers moved to another version's prices.
@@ -89,6 +87,15 @@ pub enum ActionKind {
     DiskBurninAbort,
     /// `disk compact <id>`: the disk out of service while its volumes are rewritten, then back.
     DiskCompact,
+    /// `secrets init --local`: a secrets repo on this computer.
+    SecretsInit,
+    /// `image activate <slug> <version> --approval <file> --confirm <version>`: a verified image
+    /// becomes the one the servers of its profiles install.
+    ImageActivate,
+    /// `image retire <slug> <version>`: an image no desired release names any more.
+    ImageRetire,
+    /// `image gc`: the chunks retired images left.
+    ImageGc,
 }
 
 impl ActionKind {
@@ -132,7 +139,6 @@ impl ActionKind {
             ActionKind::CertSchedule => "cert schedule",
             ActionKind::VswitchSet => "vswitch set",
             ActionKind::DnsForget => "dns forget",
-            ActionKind::FirewallSet => "firewall set",
             ActionKind::PricesApply => "prices apply",
             ActionKind::PricesSchedule => "prices schedule",
             ActionKind::PricesDraftSeed => "prices draft seed",
@@ -145,6 +151,10 @@ impl ActionKind {
             ActionKind::DiskBurnin => "disk burnin",
             ActionKind::DiskBurninAbort => "disk burnin-abort",
             ActionKind::DiskCompact => "disk compact",
+            ActionKind::SecretsInit => "secrets init",
+            ActionKind::ImageActivate => "image activate",
+            ActionKind::ImageRetire => "image retire",
+            ActionKind::ImageGc => "image gc",
         }
     }
 
@@ -272,7 +282,8 @@ pub fn block_order(
     locations: &str,
     uplink_10g: bool,
 ) -> Result<ActionRequest, String> {
-    let server_type = required(server_type, "the server type")?;
+    // the provider's product; empty leaves the choice to azctl
+    let server_type = server_type.trim();
     let n: u32 = count
         .trim()
         .parse()
@@ -280,7 +291,12 @@ pub fn block_order(
     if !(1..=20).contains(&n) {
         return Err(format!("order 1 to 20 servers at a time, not {n}"));
     }
-    let mut args = words(&["block", "order", "--type", server_type, "--count"]);
+    let mut args = words(&["block", "order"]);
+    if !server_type.is_empty() {
+        args.push("--type".to_string());
+        args.push(server_type.to_string());
+    }
+    args.push("--count".to_string());
     args.push(n.to_string());
     let locations: Vec<&str> = locations
         .split(',')
@@ -843,6 +859,60 @@ pub fn secrets_anchor(node: &str) -> Result<ActionRequest, String> {
 #[must_use]
 pub fn secrets_anchor_all() -> ActionRequest {
     ActionRequest::new(ActionKind::SecretsAnchor, words(&["secrets", "anchor", "--all"]))
+}
+
+/// `secrets init --local`: a new, empty secrets repo on this computer (planned, then confirmed).
+#[must_use]
+pub fn secrets_init_local() -> ActionRequest {
+    ActionRequest::new(ActionKind::SecretsInit, words(&["secrets", "init", "--local"]))
+}
+
+/// `image import-ci --run <id>` or `--dir <path>`: a CI build into the local staging (no
+/// confirm: it writes nothing but local files).
+///
+/// # Errors
+/// Neither a run id nor a folder, or both.
+pub fn image_import(run: &str, dir: &str) -> Result<Vec<String>, String> {
+    match (run.trim(), dir.trim()) {
+        ("", "") => Err("the CI run id or the folder".to_string()),
+        (r, "") => Ok(words(&["image", "import-ci", "--run", r])),
+        ("", d) => Ok(words(&["image", "import-ci", "--dir", d])),
+        _ => Err("the run id or the folder, not both".to_string()),
+    }
+}
+
+/// `image activate <slug> <version> --approval <file> --confirm <version>` (planned, then
+/// confirmed; the approval comes from the paired phone).
+///
+/// # Errors
+/// A missing image or approval file.
+pub fn image_activate(slug: &str, version: &str, approval: &str) -> Result<ActionRequest, String> {
+    let slug = required(slug, "the image")?;
+    let version = required(version, "the version")?;
+    let approval = required(approval, "the approval file")?;
+    Ok(ActionRequest::new(
+        ActionKind::ImageActivate,
+        words(&["image", "activate", slug, version, "--approval", approval, "--confirm", version]),
+    ))
+}
+
+/// `image retire <slug> <version>` (planned, then confirmed).
+#[must_use]
+pub fn image_retire(slug: &str, version: &str) -> ActionRequest {
+    ActionRequest::new(ActionKind::ImageRetire, words(&["image", "retire", slug.trim(), version.trim()]))
+}
+
+/// `image gc` (planned, then confirmed).
+#[must_use]
+pub fn image_gc() -> ActionRequest {
+    ActionRequest::new(ActionKind::ImageGc, words(&["image", "gc"]))
+}
+
+/// `config set <key> <value>`: a setting of azctl's own configuration. No confirm: it deletes
+/// nothing, and the setting shows on Settings.
+#[must_use]
+pub fn config_set(key: &str, value: &str) -> Vec<String> {
+    words(&["config", "set", key, value])
 }
 
 /// `dev down --wipe`: Teardown with "wipe data" (planned, then confirmed).

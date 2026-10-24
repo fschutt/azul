@@ -347,7 +347,9 @@ fn a_fenced_node_refuses_every_s3_request_before_looking_at_credentials() {
     // the access check asks first, before the anonymous releases read and every credential
     let src = include_str!("auth.rs");
     let check = &src[src.find("impl S3Access for Auth").unwrap()..];
-    let fence_at = check.find("fence(node.control.removed()").expect("check() fences");
+    let fence_at = check
+        .find("fence(node.control.removed()")
+        .expect("check() fences");
     let creds_at = check.find("cx.credentials()").unwrap();
     assert!(fence_at < creds_at, "the fence comes first");
 }

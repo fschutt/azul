@@ -206,7 +206,10 @@ fn the_open_reversals_of_the_payment_side_reach_the_facts() {
     let mut none = fixture();
     none.reversals = rows(&["n"], vec![]);
     let f = facts_from(&none, NOW, 120, Some(NOW + 3 * DAY));
-    assert_eq!(f.service.open_reversals, 0, "an older database without payments reads as none");
+    assert_eq!(
+        f.service.open_reversals, 0,
+        "an older database without payments reads as none"
+    );
 }
 
 #[test]
@@ -528,7 +531,11 @@ fn silences_round_trip_through_their_rows_and_expire_ends_them_now() {
     )
     .unwrap();
     let insert = silence_insert_stmt(&s, NOW);
-    assert!(insert.sql.starts_with("insert into alert_silences"), "{}", insert.sql);
+    assert!(
+        insert.sql.starts_with("insert into alert_silences"),
+        "{}",
+        insert.sql
+    );
     let r = rows(
         &["id", "matchers", "starts_at", "ends_at", "reason", "author"],
         vec![
@@ -550,7 +557,11 @@ fn silences_round_trip_through_their_rows_and_expire_ends_them_now() {
     assert_eq!(back[0].ends_at, NOW + 14 * DAY);
     assert_eq!(back[0].author, "felix");
     let expire = silence_expire_stmt(5, NOW + 60);
-    assert!(expire.sql.contains("update alert_silences set ends_at"), "{}", expire.sql);
+    assert!(
+        expire.sql.contains("update alert_silences set ends_at"),
+        "{}",
+        expire.sql
+    );
     // the sites the `site` matcher reads
     let n = rows(
         &["id", "site"],

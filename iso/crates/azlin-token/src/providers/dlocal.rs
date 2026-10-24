@@ -24,9 +24,9 @@ use serde_json::Value;
 use azul_pay_methods::currency::{decimal_text, parse_decimal};
 
 use super::{
-    clean_currency, clean_id, clean_ref, ids, AdapterError, BoxFut, Checkout, Http, HttpRequest, JsonObject, Outcome,
-    OutcomeKind, ProviderAdapter, ProviderEvent, Reversal, Secrets, Session, SessionRequest, Surface, SurfaceKind,
-    Verified, WebhookError, USER_AGENT,
+    clean_currency, clean_id, clean_ref, ids, AdapterError, BoxFut, Checkout, Http, HttpRequest,
+    JsonObject, Outcome, OutcomeKind, ProviderAdapter, ProviderEvent, Reversal, Secrets, Session,
+    SessionRequest, Surface, SurfaceKind, Verified, WebhookError, USER_AGENT,
 };
 use crate::Request;
 
@@ -104,11 +104,16 @@ impl Object {
 /// `o` as the adapters' neutral event, at `created_at`: a refund (it names its payment) or a
 /// payment, by its status (`payment.PAID`, `refund.SUCCESS`).
 fn event_of(o: &Object, created_at: i64, prefix: &str) -> Result<ProviderEvent, WebhookError> {
-    let id = clean_id(o.id.as_deref()).ok_or_else(|| WebhookError::Malformed("an object without an id".into()))?;
+    let id = clean_id(o.id.as_deref())
+        .ok_or_else(|| WebhookError::Malformed("an object without an id".into()))?;
     let status = clean_id(o.status.as_deref()).unwrap_or_default();
     let refund = o.payment_id.is_some();
     let kind = if refund { "refund" } else { "payment" };
-    let payment = if refund { clean_id(o.payment_id.as_deref()) } else { Some(id.clone()) };
+    let payment = if refund {
+        clean_id(o.payment_id.as_deref())
+    } else {
+        Some(id.clone())
+    };
     Ok(ProviderEvent {
         id: format!("{prefix}{id}.{status}"),
         created_at,
@@ -144,13 +149,28 @@ impl DLocal {
     }
 
     /// One signed call: `body` is the JSON text exactly as it is signed and sent.
-    async fn send(&self, http: &dyn Http, s: &Secrets, method: &'static str, path: &str, body: Option<String>, now: i64) -> Result<Value, AdapterError> {
+    async fn send(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        method: &'static str,
+        path: &str,
+        body: Option<String>,
+        now: i64,
+    ) -> Result<Value, AdapterError> {
         let (Some(login), Some(trans_key)) = (s.login.as_deref(), s.trans_key.as_deref()) else {
-            return Err(AdapterError::Unsupported("dLocal needs its X-Login and X-Trans-Key"));
+            return Err(AdapterError::Unsupported(
+                "dLocal needs its X-Login and X-Trans-Key",
+            ));
         };
         let date = x_date(now);
         let bytes = body.map(String::into_bytes);
-        let sig = signature(&s.secret_key, login, &date, bytes.as_deref().unwrap_or_default());
+        let sig = signature(
+            &s.secret_key,
+            login,
+            &date,
+            bytes.as_deref().unwrap_or_default(),
+        );
         let headers = vec![
             ("X-Date", date),
             ("X-Login", login.to_string()),
@@ -170,11 +190,16 @@ impl DLocal {
             headers,
             timeout: Some(s.timeout()),
         };
-        let reply = http.send(req).await.map_err(|e| AdapterError::Transport(e.chars().take(200).collect()))?;
+        let reply = http
+            .send(req)
+            .await
+            .map_err(|e| AdapterError::Transport(e.chars().take(200).collect()))?;
         let v: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
         match reply.status {
             200..=299 => Ok(v),
-            429 | 500..=599 => Err(AdapterError::Unavailable { status: reply.status }),
+            429 | 500..=599 => Err(AdapterError::Unavailable {
+                status: reply.status,
+            }),
             status => Err(AdapterError::Refused {
                 status,
                 code: code_of(&v).unwrap_or_else(|| "unknown".into()),
@@ -199,9 +224,13 @@ impl ProviderAdapter for DLocal {
     }
 
     fn local_origin(&self) -> Option<String> {
-        self.id
-            .starts_with("fake-")
-            .then(|| super::host_of(&self.api).split(':').next().unwrap_or("").to_string())
+        self.id.starts_with("fake-").then(|| {
+            super::host_of(&self.api)
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
     }
 
     fn can_show(&self, surface: SurfaceKind) -> bool {
@@ -214,21 +243,44 @@ impl ProviderAdapter for DLocal {
         false
     }
 
-    fn create_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
+    fn create_session<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async move {
             if req.surface != SurfaceKind::Browser {
-                return Err(AdapterError::Unsupported("dLocal's checkout opens in the browser only"));
+                return Err(AdapterError::Unsupported(
+                    "dLocal's checkout opens in the browser only",
+                ));
             }
-            let payer = req.payer.ok_or(AdapterError::Unsupported("dLocal needs the payer's name, email and national id"))?;
-            let (Some(name), Some(email), Some(document)) = (payer.name.as_deref(), payer.email.as_deref(), payer.national_id.as_deref()) else {
-                return Err(AdapterError::Unsupported("dLocal needs the payer's name, email and national id"));
+            let payer = req.payer.ok_or(AdapterError::Unsupported(
+                "dLocal needs the payer's name, email and national id",
+            ))?;
+            let (Some(name), Some(email), Some(document)) = (
+                payer.name.as_deref(),
+                payer.email.as_deref(),
+                payer.national_id.as_deref(),
+            ) else {
+                return Err(AdapterError::Unsupported(
+                    "dLocal needs the payer's name, email and national id",
+                ));
             };
             let method = req.provider_type;
-            if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+            if method.is_empty()
+                || !method
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            {
                 return Err(AdapterError::Unsupported("not a dLocal payment method id"));
             }
             let description: String = req.description.chars().take(MAX_DESCRIPTION).collect();
-            let payer_json = JsonObject::new().str("name", name).str("email", email).str("document", document).end();
+            let payer_json = JsonObject::new()
+                .str("name", name)
+                .str("email", email)
+                .str("document", document)
+                .end();
             // written by hand so the amount is the exact decimal, never a float
             let body = JsonObject::new()
                 .raw("amount", &decimal_text(req.amount_cents, req.currency))
@@ -241,10 +293,16 @@ impl ProviderAdapter for DLocal {
                 .str("description", &description)
                 .str("callback_url", req.success_url)
                 .end();
-            let v = self.send(http, s, "POST", "/payments", Some(body), req.now).await?;
-            let o: Object = serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
-            let id = clean_id(o.id.as_deref()).ok_or_else(|| AdapterError::Answer("a payment without an id".into()))?;
-            let url = o.redirect_url.ok_or_else(|| AdapterError::Answer("no redirect_url".into()))?;
+            let v = self
+                .send(http, s, "POST", "/payments", Some(body), req.now)
+                .await?;
+            let o: Object =
+                serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
+            let id = clean_id(o.id.as_deref())
+                .ok_or_else(|| AdapterError::Answer("a payment without an id".into()))?;
+            let url = o
+                .redirect_url
+                .ok_or_else(|| AdapterError::Answer("no redirect_url".into()))?;
             Ok(Session {
                 session_id: id.clone(),
                 surface: Surface::Browser { url },
@@ -254,14 +312,41 @@ impl ProviderAdapter for DLocal {
         })
     }
 
-    fn switch_surface<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
-        Box::pin(async { Err(AdapterError::Unsupported("dLocal's checkout has one surface, the browser")) })
+    fn switch_surface<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a Checkout,
+        _req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
+        Box::pin(async {
+            Err(AdapterError::Unsupported(
+                "dLocal's checkout has one surface, the browser",
+            ))
+        })
     }
 
-    fn expire_session<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, session_id: &'a str, now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn expire_session<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        session_id: &'a str,
+        now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
-            let id = clean_id(Some(session_id)).ok_or(AdapterError::Unsupported("not a payment id"))?;
-            match self.send(http, s, "POST", &format!("/payments/{id}/cancel"), None, now).await {
+            let id =
+                clean_id(Some(session_id)).ok_or(AdapterError::Unsupported("not a payment id"))?;
+            match self
+                .send(
+                    http,
+                    s,
+                    "POST",
+                    &format!("/payments/{id}/cancel"),
+                    None,
+                    now,
+                )
+                .await
+            {
                 Ok(_) => Ok(()),
                 Err(e) if e.retryable() => Err(e),
                 // a paid payment cannot be cancelled: the notification approves it
@@ -273,7 +358,12 @@ impl ProviderAdapter for DLocal {
         })
     }
 
-    fn verify_webhook(&self, req: &Request, s: &Secrets, _now: i64) -> Result<Verified, WebhookError> {
+    fn verify_webhook(
+        &self,
+        req: &Request,
+        s: &Secrets,
+        _now: i64,
+    ) -> Result<Verified, WebhookError> {
         let login = s.login.as_deref().ok_or(WebhookError::NotConfigured)?;
         if s.webhook_secrets.is_empty() {
             return Err(WebhookError::NotConfigured);
@@ -284,28 +374,44 @@ impl ProviderAdapter for DLocal {
             .and_then(|h| h.split_once("Signature:"))
             .map(|(_, sig)| sig.trim().to_ascii_lowercase())
             .ok_or(WebhookError::BadSignature)?;
-        let ok = s
-            .webhook_secrets
-            .iter()
-            .any(|secret| azlin_proto::ct_eq(signature(secret, login, date, &req.body).as_bytes(), given.as_bytes()));
+        let ok = s.webhook_secrets.iter().any(|secret| {
+            azlin_proto::ct_eq(
+                signature(secret, login, date, &req.body).as_bytes(),
+                given.as_bytes(),
+            )
+        });
         if !ok {
             return Err(WebhookError::BadSignature);
         }
         // the delivery's own time: dLocal retries a notification for days, each delivery signed
-        let created = azlin_proto::time::parse_iso(date).ok_or_else(|| WebhookError::Malformed("X-Date".into()))?;
-        let o: Object = serde_json::from_slice(&req.body).map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let created = azlin_proto::time::parse_iso(date)
+            .ok_or_else(|| WebhookError::Malformed("X-Date".into()))?;
+        let o: Object = serde_json::from_slice(&req.body)
+            .map_err(|e| WebhookError::Malformed(e.to_string()))?;
         Ok(Verified {
             events: vec![event_of(&o, created, "")?],
             hints: Vec::new(),
         })
     }
 
-    fn fetch<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, object_id: &'a str, now: i64) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
+    fn fetch<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        object_id: &'a str,
+        now: i64,
+    ) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
         Box::pin(async move {
-            let id = clean_id(Some(object_id)).ok_or(AdapterError::Unsupported("not an object id"))?;
-            let path = if id.starts_with("REF") { format!("/refunds/{id}") } else { format!("/payments/{id}") };
+            let id =
+                clean_id(Some(object_id)).ok_or(AdapterError::Unsupported("not an object id"))?;
+            let path = if id.starts_with("REF") {
+                format!("/refunds/{id}")
+            } else {
+                format!("/payments/{id}")
+            };
             let v = self.send(http, s, "GET", &path, None, now).await?;
-            let o: Object = serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
+            let o: Object =
+                serde_json::from_value(v).map_err(|e| AdapterError::Answer(e.to_string()))?;
             event_of(&o, now, "fetch:").map_err(|e| AdapterError::Answer(e.to_string()))
         })
     }
@@ -316,10 +422,18 @@ impl ProviderAdapter for DLocal {
             "payment.PAID" => (OutcomeKind::Paid { period: None }, None),
             "payment.AUTHORIZED" | "payment.VERIFIED" => (OutcomeKind::Authorized, None),
             "payment.PENDING" => (OutcomeKind::Pending, None),
-            "payment.REJECTED" | "payment.CANCELLED" => (OutcomeKind::Declined { reason: reason() }, None),
+            "payment.REJECTED" | "payment.CANCELLED" => {
+                (OutcomeKind::Declined { reason: reason() }, None)
+            }
             "payment.EXPIRED" => (OutcomeKind::Expired, None),
-            "payment.CHARGEBACK" => (OutcomeKind::Reversal(Reversal::Chargeback), ev.object_id.as_ref().map(|id| format!("cb.{id}"))),
-            "refund.SUCCESS" => (OutcomeKind::Reversal(Reversal::Refund), ev.object_id.clone()),
+            "payment.CHARGEBACK" => (
+                OutcomeKind::Reversal(Reversal::Chargeback),
+                ev.object_id.as_ref().map(|id| format!("cb.{id}")),
+            ),
+            "refund.SUCCESS" => (
+                OutcomeKind::Reversal(Reversal::Refund),
+                ev.object_id.clone(),
+            ),
             _ => return None,
         };
         let mut o = Outcome::of(ev, kind);
@@ -327,19 +441,43 @@ impl ProviderAdapter for DLocal {
         Some(o)
     }
 
-    fn cancel_recurring<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn cancel_recurring<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a Checkout,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         // nothing recurs at dLocal: there is nothing to end
         Box::pin(async { Ok(()) })
     }
 
     /// The checkout's one payment (its refunds are `REF...`, its chargebacks' keys `cb.`).
-    fn refund_target<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _period: Option<&'a str>, objects: &'a [String], _now: i64) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
-        Box::pin(async move { super::one_payment(objects, |o| !o.starts_with("REF") && !o.starts_with("cb.")) })
+    fn refund_target<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _period: Option<&'a str>,
+        objects: &'a [String],
+        _now: i64,
+    ) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move {
+            super::one_payment(objects, |o| !o.starts_with("REF") && !o.starts_with("cb."))
+        })
     }
 
-    fn refund<'a>(&'a self, http: &'a dyn Http, s: &'a Secrets, c: &'a Checkout, payment: &'a str, cents: i64, now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn refund<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a Checkout,
+        payment: &'a str,
+        cents: i64,
+        now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async move {
-            let id = clean_id(Some(payment)).ok_or(AdapterError::Unsupported("a dLocal refund names a payment"))?;
+            let id = clean_id(Some(payment))
+                .ok_or(AdapterError::Unsupported("a dLocal refund names a payment"))?;
             // our id of the refund: the books find it, and the same request twice is one refund
             let order = format!("{}-r{cents}", c.provider_ref);
             let body = JsonObject::new()
@@ -348,7 +486,9 @@ impl ProviderAdapter for DLocal {
                 .str("currency", &c.currency.to_ascii_uppercase())
                 .str("order_refund_id", &order)
                 .end();
-            self.send(http, s, "POST", "/refunds", Some(body), now).await.map(|_| ())
+            self.send(http, s, "POST", "/refunds", Some(body), now)
+                .await
+                .map(|_| ())
         })
     }
 }

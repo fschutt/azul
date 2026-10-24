@@ -577,7 +577,15 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
 /// HTTPS.
 pub fn image_cargo_args(target: &str) -> Vec<String> {
     [
-        "zigbuild", "--profile", "image", "-p", "azinit", "--features", "iroh", "--target", target,
+        "zigbuild",
+        "--profile",
+        "image",
+        "-p",
+        "azinit",
+        "--features",
+        "iroh",
+        "--target",
+        target,
     ]
     .iter()
     .map(|s| s.to_string())
@@ -624,7 +632,10 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
 /// type `ET_DYN` with no `PT_INTERP` (no dynamic loader). `azctl build` refuses the binary
 /// otherwise, so a toolchain that quietly links a fixed-address or dynamic binary fails the build.
 pub fn static_pie_check(elf: &[u8]) -> Result<(), String> {
-    let u16_at = |at: usize| elf.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u16_at = |at: usize| {
+        elf.get(at..at + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    };
     let u32_at = |at: usize| {
         elf.get(at..at + 4)
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -636,7 +647,10 @@ pub fn static_pie_check(elf: &[u8]) -> Result<(), String> {
             u64::from_le_bytes(a)
         })
     };
-    if elf.get(..4) != Some(b"\x7fELF".as_slice()) || elf.get(4) != Some(&2) || elf.get(5) != Some(&1) {
+    if elf.get(..4) != Some(b"\x7fELF".as_slice())
+        || elf.get(4) != Some(&2)
+        || elf.get(5) != Some(&1)
+    {
         return Err("not a 64-bit little-endian ELF".into());
     }
     match u16_at(16) {
@@ -674,8 +688,9 @@ pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(),
         if k.is_empty() {
             continue;
         }
-        azlin_proto::keys::ed::verifying_key_from_b64(k)
-            .map_err(|e| format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}"))?;
+        azlin_proto::keys::ed::verifying_key_from_b64(k).map_err(|e| {
+            format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}")
+        })?;
         if !keys.contains(&k) {
             keys.push(k);
         }
@@ -694,11 +709,7 @@ pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(),
 /// The arch of the `azinit` an image target (`image/build.sh --target=`) embeds, so that
 /// `--image-binaries --kernels --target qemu-arm64` builds the binary the kernel needs.
 fn image_target_arch(target: &str) -> Option<&'static str> {
-    match target {
-        "qemu-arm64" => Some("aarch64"),
-        "cloud-x86" => Some("x86_64"),
-        _ => None,
-    }
+    super::vm::Target::parse(target).ok().map(|t| t.arch())
 }
 
 fn host_suffix() -> &'static str {
@@ -873,7 +884,7 @@ fn target_of(file: &str) -> String {
 mod tests {
     use super::{
         image_binary, image_c_env, image_cargo_args, image_rustflags, image_target_arch,
-        release_keys_ok, static_pie_check, DEBIAN_IMAGE, INPUTS, RUST_VERSION,
+        release_keys_ok, static_pie_check, target_of, DEBIAN_IMAGE, INPUTS, RUST_VERSION,
     };
 
     /// The kernel options s3d cannot run without. Under `CONFIG_EXPERT` allnoconfig turns off
@@ -958,7 +969,8 @@ mod tests {
             from.starts_with(&format!("{DEBIAN_IMAGE}@sha256:")),
             "image/Dockerfile builds FROM {from}, the table pins {DEBIAN_IMAGE} (with its digest)"
         );
-        let toolchain = std::fs::read_to_string(iso.join("rust-toolchain.toml")).expect("toolchain");
+        let toolchain =
+            std::fs::read_to_string(iso.join("rust-toolchain.toml")).expect("toolchain");
         assert!(
             toolchain
                 .lines()
@@ -1052,7 +1064,10 @@ mod tests {
         const PT_INTERP: u32 = 3;
         const PT_DYNAMIC: u32 = 2;
         assert_eq!(static_pie_check(&elf(3, &[PT_LOAD, PT_DYNAMIC])), Ok(()));
-        assert!(static_pie_check(&elf(2, &[PT_LOAD])).is_err(), "ET_EXEC: a fixed address");
+        assert!(
+            static_pie_check(&elf(2, &[PT_LOAD])).is_err(),
+            "ET_EXEC: a fixed address"
+        );
         assert!(
             static_pie_check(&elf(3, &[PT_INTERP, PT_LOAD])).is_err(),
             "an interpreter: dynamically linked"
@@ -1064,11 +1079,15 @@ mod tests {
     fn an_image_target_names_the_azinit_its_kernel_embeds() {
         assert_eq!(image_target_arch("qemu-arm64"), Some("aarch64"));
         assert_eq!(image_target_arch("cloud-x86"), Some("x86_64"));
+        assert_eq!(image_target_arch("t640"), Some("x86_64"));
         assert_eq!(image_target_arch("aarch64"), None);
+        assert_eq!(target_of("t640.bzImage"), "t640");
     }
 
     fn iso_file(rel: &str) -> String {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel);
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rel);
         std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
     }
 
@@ -1113,11 +1132,22 @@ mod tests {
         );
         for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
             let args = image_cargo_args(t);
-            assert!(args.windows(2).any(|w| w == ["--profile", "image"]), "{args:?}");
+            assert!(
+                args.windows(2).any(|w| w == ["--profile", "image"]),
+                "{args:?}"
+            );
             assert!(!args.iter().any(|a| a == "--release"), "{args:?}");
-            assert!(args.windows(2).any(|w| w == ["--features", "iroh"]), "{args:?}");
+            assert!(
+                args.windows(2).any(|w| w == ["--features", "iroh"]),
+                "{args:?}"
+            );
             let bin = image_binary(std::path::Path::new("/iso"), t);
-            assert_eq!(bin, std::path::Path::new("/iso/target").join(t).join("image/azinit"));
+            assert_eq!(
+                bin,
+                std::path::Path::new("/iso/target")
+                    .join(t)
+                    .join("image/azinit")
+            );
         }
     }
 
@@ -1129,14 +1159,18 @@ mod tests {
             let f = image_rustflags(t, "");
             assert!(f.contains("-C force-unwind-tables=no"), "{f}");
             let env = image_c_env(t);
-            for name in [format!("CFLAGS_{t}"), format!("CFLAGS_{}", t.replace('-', "_"))] {
+            for name in [
+                format!("CFLAGS_{t}"),
+                format!("CFLAGS_{}", t.replace('-', "_")),
+            ] {
                 let v = env
                     .iter()
                     .find(|(k, _)| *k == name)
                     .map(|(_, v)| v.as_str())
                     .unwrap_or_else(|| panic!("{name} not set"));
                 assert!(
-                    v.contains("-fno-asynchronous-unwind-tables") && v.contains("-fno-unwind-tables"),
+                    v.contains("-fno-asynchronous-unwind-tables")
+                        && v.contains("-fno-unwind-tables"),
                     "{name}={v}"
                 );
             }
@@ -1187,7 +1221,12 @@ mod tests {
             .lines()
             .find(|l| l.starts_with("export CFLAGS="))
             .expect("export CFLAGS");
-        for want in ["-Os", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"] {
+        for want in [
+            "-Os",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-Wl,--gc-sections",
+        ] {
             assert!(cflags.contains(want), "{cflags} lacks {want}");
         }
         assert!(!cflags.contains("-O2"), "{cflags}");
@@ -1242,7 +1281,10 @@ mod tests {
         }
         // build.sh checks the options turned off too, so a `select` cannot bring one back
         let build = iso_file("image/build.sh");
-        assert!(build.contains("CONFIG_*=n)"), "build.sh does not check the =n options");
+        assert!(
+            build.contains("CONFIG_*=n)"),
+            "build.sh does not check the =n options"
+        );
     }
 
     /// The memory-pressure guard reads /proc/pressure/memory, which exists only with PSI.
@@ -1252,7 +1294,11 @@ mod tests {
     fn the_kernel_reports_memory_pressure_and_keeps_transparent_hugepages_off() {
         for (t, opts) in kernel_options() {
             assert_eq!(value(&opts, "CONFIG_PSI"), Some("y"), "{t}");
-            assert_eq!(value(&opts, "CONFIG_TRANSPARENT_HUGEPAGE"), Some("n"), "{t}");
+            assert_eq!(
+                value(&opts, "CONFIG_TRANSPARENT_HUGEPAGE"),
+                Some("n"),
+                "{t}"
+            );
         }
     }
 
@@ -1328,7 +1374,8 @@ mod tests {
     /// build.sh writes the initramfs list it builds with; a second, hand-kept copy only drifts.
     #[test]
     fn the_initramfs_list_exists_only_as_build_sh_writes_it() {
-        let stale = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/initramfs.list");
+        let stale =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kernel/initramfs.list");
         assert!(!stale.exists(), "{}", stale.display());
     }
 }

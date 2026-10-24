@@ -8,7 +8,6 @@ order, is [NEXT.md](NEXT.md). The design is [monetization5.md](../planning/monet
 - **built**: the code is on `main` and its unit tests pass.
 - **proven**: it ran end to end; where (process stack, QEMU VM, real hardware) is named.
 - **designed only**: written down, no code.
-- **merged, not compiled**: on `main`, but nobody has built or run it yet.
 
 Nothing runs in production: no Turso database, no Worker, no server has been set up, and nothing has run on
 real hardware yet.
@@ -87,7 +86,9 @@ cluster map. It is still the default of `azctl dev up` (2+1 on three nodes) and 
 |---|---|
 | Price ladders: signed, versioned rows in Turso, price locks on renewal, the capacity gate, `azctl prices`, the AzCtl Prices page, the pricing explorer | built, proven on the process stack. The default seed still sells 1 TB and 2 TB at the same 8.99 a month (the explorer's rules are not in `ladder.rs` yet) |
 | Payments without a provider: the fake provider, vouchers, cash by post, chargebacks and SEPA returns | built, proven on the process stack |
-| Real providers (Stripe, GoCardless, local methods by country, dLocal, EBANX), the payment sandbox `azul-pay-sandbox`, the methods registry `azul-pay-methods`, prices and checkouts in the payer's currency | **merged, not compiled** (merged 2026-10-17; its builders only parse-checked it); no real provider was called. Docs: [PAYMENT-METHODS.md](docs/PAYMENT-METHODS.md), [PAYMENTS-SETUP.md](docs/PAYMENTS-SETUP.md) |
+| Real providers (Stripe, GoCardless, local methods by country, dLocal, EBANX, KOMOJU), the payment sandbox `azul-pay-sandbox`, the methods registry `azul-pay-methods`, prices and checkouts in the payer's currency | built, unit-tested (2026-10-19), the token Worker compiles for wasm32 with them. The local-stack runs of 2026-10-17 (`azctl test purchase`, the sandbox's browser flows, `azctl test contract` against the native token server and the Worker) came before the shared-build-folder fix, so they count again only after the integration round; no real provider was called (no account exists). Docs: [PAYMENT-METHODS.md](docs/PAYMENT-METHODS.md), [PAYMENTS-SETUP.md](docs/PAYMENTS-SETUP.md) |
+| Refunds by the operator (`azctl payments refund`), a declined payment's reason, a timeout per provider, the hosts of live payment pages as a setting, EBANX's RSA-signed notifications and JWS requests, dLocal's and EBANX's settlement reports (`azctl payments import-settlement`), no sale in a currency without an official rate until the tax office allowed it | built, unit-tested (2026-10-19); the money flows on the stack (`azctl test money`) are written and have not run yet; the settlement reports' columns and KOMOJU's API version need test accounts to confirm |
+| The real card page for the app's popover (Stripe's Payment Element on the pay site) | not built: Stripe is offered on its hosted page and in the browser only |
 | Bookkeeping without a tax adviser: SKR04 ledger, year-end, E-Bilanz, UStVA / ZM / OSS, DATEV export, the cost model, the asset register | built, unit-tested; never used for a real filing |
 | Direct submission to ELSTER through ERiC | built behind the `eric` feature; the `eric-sdk` dependency is not added and needs the user's ELSTER developer account |
 | Sales tax abroad: every jurisdiction's thresholds and registrations (`azlin-tax/data/jurisdictions.toml`), only sanctioned destinations blocked | built, unit-tested |

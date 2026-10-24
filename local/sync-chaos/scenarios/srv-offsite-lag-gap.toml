@@ -1,0 +1,38 @@
+id = "srv-offsite-lag-gap"
+class = "server"
+title = "The server is restored from an off-site copy that lagged: the files committed in the lag are missing there, and the clients send them again instead of deleting their copies"
+rules = ["V3", "V4", "D6"]
+sources = []
+platforms = ["linux", "macos"]
+mode = "dc"
+status = "runnable"
+linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-offsite-lag-gap"
+adapters = ["azcloud", "engine"]
+needs = ["stack"]
+# Today's azcloud-kit sync treats the older index as a reset (an empty base): it deletes
+# nothing and sends the lag's files again, so this should pass; it cannot tell the restore
+# from an attack (see srv-restore-heals-from-clients and sec-remote-rollback).
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "old", count = 10, text_prefix = "old" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "run", cmd = "{harness}/dc/server.sh offsite-wait-caught-up 600", timeout = 700 },
+  { do = "run", cmd = "{harness}/dc/server.sh offsite '{\"latency_ms\": 3000}'" },
+  { do = "write", device = "a", path = "lag/one.txt", text = "committed in the lag" },
+  { do = "write", device = "a", path = "lag/two.txt", text = "also in the lag" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "run", cmd = "{harness}/dc/server.sh chaos offsite-restore-drill", timeout = 3600 },
+  { do = "run", cmd = "{harness}/dc/server.sh offsite '{}'" },
+  { do = "sync", device = "b", expect_exit = "any" },
+  { do = "sync", device = "a", expect_exit = "any" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "file", device = "a", path = "lag/one.txt", text = "committed in the lag" },
+  { check = "file", device = "b", path = "lag/one.txt", text = "committed in the lag" },
+  { check = "trash_empty", device = "a" },
+  { check = "trash_empty", device = "b" },
+  { check = "run_ok", cmd = "{harness}/dc/server.sh verify {state:a} {root:a} {prefix}" },
+]

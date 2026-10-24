@@ -1,0 +1,21 @@
+id = "sec-fifo-socket"
+class = "security"
+title = "A FIFO and a socket in the root are listed and never opened: the pass ends instead of blocking for ever"
+rules = ["S9", "O1"]
+sources = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+catches = ["special-open"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "ok.txt", text = "ok" },
+  { do = "mkfifo", device = "a", path = "pipe" },
+  { do = "mksock", device = "a", path = "app.sock" },
+  { do = "sync", device = "a", timeout = 10 },
+]
+expect = [
+  { check = "problem", device = "a", code = "special-file", key = "pipe" },
+  { check = "problem", device = "a", code = "special-file", key = "app.sock" },
+  { check = "remote_count", count = 1 },
+]

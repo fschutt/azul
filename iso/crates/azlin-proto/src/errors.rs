@@ -30,6 +30,9 @@ pub enum AzlinError {
     /// The request was signed with a clock too far from the node's: nothing works until the
     /// device's clock is set.
     ClockSkew,
+    /// The client's cluster map is older than the node's (`x-azlin-map` names the node's epoch
+    /// and hash): the client fetches it and sends again.
+    MapStale,
 }
 
 impl AzlinError {
@@ -50,6 +53,7 @@ impl AzlinError {
             AzlinError::DriveBanned => "drive_banned",
             AzlinError::SessionExpired => "session_expired",
             AzlinError::ClockSkew => "clock_skew",
+            AzlinError::MapStale => "map_stale",
         }
     }
 
@@ -70,6 +74,7 @@ impl AzlinError {
             AzlinError::DriveBanned,
             AzlinError::SessionExpired,
             AzlinError::ClockSkew,
+            AzlinError::MapStale,
         ]
         .into_iter()
         .find(|e| e.as_str() == s)
@@ -93,6 +98,7 @@ impl AzlinError {
             AzlinError::DriveBanned => (403, "AccessDenied"),
             AzlinError::SessionExpired => (403, "ExpiredToken"),
             AzlinError::ClockSkew => (403, "RequestTimeTooSkewed"),
+            AzlinError::MapStale => (409, "AzlinMapStale"),
         }
     }
 

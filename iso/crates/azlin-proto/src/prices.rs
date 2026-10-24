@@ -276,14 +276,22 @@ impl Ladder {
             return Ok(());
         }
         if self.currency != "EUR" {
-            return invalid("frozen rates are rates against the euro: the ladder's currency is EUR");
+            return invalid(
+                "frozen rates are rates against the euro: the ladder's currency is EUR",
+            );
         }
         for (code, r) in &self.rates {
             if !ladder::currency_ok(code) || *code == self.currency {
                 return invalid(format!("a rate for {code:?}"));
             }
-            if r.per_eur_micro <= 0 || r.date.len() != 10 || r.source.is_empty() || r.source.len() > MAX_SOURCE {
-                return invalid(format!("the rate of {code} is not a rate with a day and a source"));
+            if r.per_eur_micro <= 0
+                || r.date.len() != 10
+                || r.source.is_empty()
+                || r.source.len() > MAX_SOURCE
+            {
+                return invalid(format!(
+                    "the rate of {code} is not a rate with a day and a source"
+                ));
             }
             if !self.tiers.iter().any(|t| t.prices.contains_key(code)) {
                 return invalid(format!("a rate for {code}, in which no tier is priced"));
@@ -295,7 +303,11 @@ impl Ladder {
 
 /// The price range of `currency`: the euro range converted at its frozen rate, the fixed range
 /// for the ladder's own currency; none for a currency without a rate.
-fn range_of(currency: &str, base: &str, rates: &BTreeMap<String, FrozenRate>) -> Option<(i64, i64)> {
+fn range_of(
+    currency: &str,
+    base: &str,
+    rates: &BTreeMap<String, FrozenRate>,
+) -> Option<(i64, i64)> {
     if currency == base {
         return Some((MIN_PRICE_CENTS, MAX_PRICE_CENTS));
     }
@@ -304,7 +316,11 @@ fn range_of(currency: &str, base: &str, rates: &BTreeMap<String, FrozenRate>) ->
     Some((at(MIN_PRICE_CENTS)?, at(MAX_PRICE_CENTS)?))
 }
 
-fn tier_ok(t: &LadderTier, currency: &str, rates: &BTreeMap<String, FrozenRate>) -> Result<(), PriceError> {
+fn tier_ok(
+    t: &LadderTier,
+    currency: &str,
+    rates: &BTreeMap<String, FrozenRate>,
+) -> Result<(), PriceError> {
     let id = &t.id;
     let bytes = u64::try_from(t.quota_bytes).unwrap_or(0);
     let gb = u32::try_from(bytes / GB).unwrap_or(0);
@@ -382,7 +398,11 @@ pub fn canonical(l: &Ladder) -> Vec<u8> {
     if !l.rates.is_empty() {
         m = m.int(l.rates.len() as i64);
         for (cur, r) in &l.rates {
-            m = m.text(cur).int(r.per_eur_micro).text(&r.date).text(&r.source);
+            m = m
+                .text(cur)
+                .int(r.per_eur_micro)
+                .text(&r.date)
+                .text(&r.source);
         }
     }
     m.bytes()
@@ -392,7 +412,11 @@ pub fn canonical(l: &Ladder) -> Vec<u8> {
 /// and rounded to the currency's price point, each currency's rate recorded. Every row comes
 /// from the euro row, so freezing again never compounds a rounding; a currency not named loses
 /// its row. A month of a yearly-only tier stays 0.
-pub fn freeze_currencies(l: &Ladder, conv: &CurrencyConverter, currencies: &[String]) -> Result<Ladder, PriceError> {
+pub fn freeze_currencies(
+    l: &Ladder,
+    conv: &CurrencyConverter,
+    currencies: &[String],
+) -> Result<Ladder, PriceError> {
     if l.currency != "EUR" {
         return invalid("only a ladder in euros is frozen into other currencies");
     }

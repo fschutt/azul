@@ -141,9 +141,10 @@ pub struct DiskHealth {
 
 /// Admission on the node: `inventory::admit`'s checks over the node's own SMART reading, then
 /// what only the node reads: a zoned report in IDENTIFY, TRIM in IDENTIFY on a spinning disk, a
-/// failed self-test in the log, a predicted failure. Process-mode directories are admitted.
-pub fn admit_on_node(d: &InvDisk, h: Option<&DiskHealth>, process_mode: bool) -> Verdict {
-    if process_mode || d.transport == "dir" {
+/// failed self-test in the log, a predicted failure. A local VM's virtual disks and process
+/// mode's directories are admitted; a directory a test made stand in for a disk is judged as it.
+pub fn admit_on_node(d: &InvDisk, h: Option<&DiskHealth>, virtual_disks: bool) -> Verdict {
+    if virtual_disks || d.transport == "dir" {
         return inventory::admit(d, true);
     }
     // s3d's own SMART reading fails on the image (it has no CAP_SYS_RAWIO): init's counts

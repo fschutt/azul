@@ -5,20 +5,73 @@ use super::*;
 #[test]
 fn a_stripe_or_gocardless_payment_links_to_the_dashboard_of_the_environment_s_mode() {
     let objects = vec!["cs_test_a".to_string(), "pi_123".to_string()];
-    assert_eq!(dashboard_url("trial", "stripe", None, &objects).as_deref(), Some("https://dashboard.stripe.com/test/payments/pi_123"));
-    assert_eq!(dashboard_url("live", "stripe", None, &objects).as_deref(), Some("https://dashboard.stripe.com/payments/pi_123"));
+    assert_eq!(
+        dashboard_url("trial", "stripe", None, &objects).as_deref(),
+        Some("https://dashboard.stripe.com/test/payments/pi_123")
+    );
+    assert_eq!(
+        dashboard_url("live", "stripe", None, &objects).as_deref(),
+        Some("https://dashboard.stripe.com/payments/pi_123")
+    );
     // a month of a plan names its own payment
     let gc = vec!["BRQ1".to_string(), "PM1".to_string()];
-    assert_eq!(dashboard_url("trial", "gocardless", Some("PM2"), &gc).as_deref(), Some("https://manage-sandbox.gocardless.com/payments/PM2"));
-    assert_eq!(dashboard_url("live", "gocardless", None, &gc).as_deref(), Some("https://manage.gocardless.com/payments/PM1"));
+    assert_eq!(
+        dashboard_url("trial", "gocardless", Some("PM2"), &gc).as_deref(),
+        Some("https://manage-sandbox.gocardless.com/payments/PM2")
+    );
+    assert_eq!(
+        dashboard_url("live", "gocardless", None, &gc).as_deref(),
+        Some("https://manage.gocardless.com/payments/PM1")
+    );
+}
+
+/// `payments refund` asks the provider with the token server's own settings: an EBANX account
+/// moved to signed requests refunds with the JWS key and its id from the secrets repo, not with
+/// the integration key in the body the account no longer takes.
+#[test]
+fn a_refund_signs_with_the_jws_key_the_token_server_has() {
+    let repo = |what: &str| match what {
+        "secret_key" => Some("integration".to_string()),
+        "webhook_secret" => Some("token-of-16-chars".to_string()),
+        "jws_key" => {
+            Some("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----".to_string())
+        }
+        "jws_kid" => Some("kid-1".to_string()),
+        _ => None,
+    };
+    let s = secrets_of("trial", "ebanx", repo).expect("settings");
+    assert_eq!(s.secret_key, "integration");
+    assert_eq!(s.jws_kid.as_deref(), Some("kid-1"));
+    assert!(
+        s.jws_key
+            .as_deref()
+            .is_some_and(|k| k.contains("PRIVATE KEY")),
+        "{:?}",
+        s.jws_key
+    );
+    assert!(matches!(s.mode, azlin_token::providers::Mode::Test));
+    let none = secrets_of("live", "ebanx", |_: &str| None::<String>);
+    assert!(none.is_err(), "no secret key, no refund");
 }
 
 #[test]
 fn a_provider_without_a_documented_link_to_one_payment_gets_none_made_up() {
     let objects = vec!["D-4-abc".to_string()];
     assert_eq!(dashboard_url("live", "dlocal", None, &objects), None);
-    assert_eq!(dashboard_url("live", "ebanx", None, &["5ef6208cc0ae84cee0a3850148e1417a0a2e70495c6b2807".to_string()]), None);
-    assert_eq!(dashboard_url("trial", "stripe", None, &["cs_test_only".to_string()]), None, "no payment yet");
+    assert_eq!(
+        dashboard_url(
+            "live",
+            "ebanx",
+            None,
+            &["5ef6208cc0ae84cee0a3850148e1417a0a2e70495c6b2807".to_string()]
+        ),
+        None
+    );
+    assert_eq!(
+        dashboard_url("trial", "stripe", None, &["cs_test_only".to_string()]),
+        None,
+        "no payment yet"
+    );
 }
 
 // ---- the payment side's retention, run on SQLite with the real schema ----
@@ -45,23 +98,39 @@ fn sql_value(v: &azlin_proto::hrana::Value) -> rusqlite::types::Value {
     }
 }
 
-fn checkout(db: &rusqlite::Connection, id: &str, status: &str, created_days_ago: i64, recurring: bool, ended: bool) {
+fn checkout(
+    db: &rusqlite::Connection,
+    id: &str,
+    status: &str,
+    created_days_ago: i64,
+    recurring: bool,
+    ended: bool,
+) {
     db.execute(
         "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, provider, provider_ref, recurring, recurring_ended) values(?1, '1TB', 'card', 12, 5999, ?2, ?3, 'stripe', ?4, ?5, ?6)",
         rusqlite::params![id, status, NOW - created_days_ago * DAY, format!("pr_{id}"), recurring as i64, ended.then_some(NOW - DAY)],
     )
     .unwrap();
     db.execute("insert into provider_objects(provider, object_id, checkout_id, day) values('stripe', ?1, ?2, 0)", rusqlite::params![format!("obj_{id}"), id]).unwrap();
-    db.execute("insert into tax_evidence(checkout_id, item, country, day) values(?1, 'declared', 'DE', 0)", rusqlite::params![id]).unwrap();
+    db.execute(
+        "insert into tax_evidence(checkout_id, item, country, day) values(?1, 'declared', 'DE', 0)",
+        rusqlite::params![id],
+    )
+    .unwrap();
 }
 
 fn event(db: &rusqlite::Connection, id: &str, kind: &str, days_ago: i64) {
     let cents = if kind == "declined" { 0 } else { 5999 };
-    db.execute("insert into payment_events(at, checkout_id, kind, amount_cents) values(?1, ?2, ?3, ?4)", rusqlite::params![NOW - days_ago * DAY, id, kind, cents]).unwrap();
+    db.execute(
+        "insert into payment_events(at, checkout_id, kind, amount_cents) values(?1, ?2, ?3, ?4)",
+        rusqlite::params![NOW - days_ago * DAY, id, kind, cents],
+    )
+    .unwrap();
 }
 
 fn count(db: &rusqlite::Connection, sql: &str, id: &str) -> i64 {
-    db.query_row(sql, rusqlite::params![id], |r| r.get(0)).unwrap()
+    db.query_row(sql, rusqlite::params![id], |r| r.get(0))
+        .unwrap()
 }
 
 #[test]
@@ -84,26 +153,77 @@ fn checkouts_that_moved_no_money_go_with_their_traces_and_the_books_stay() {
     db.execute("insert into refund_requests(checkout_id, payment, cents, day) values('paid', 'pi_new', 5999, ?1)", rusqlite::params![(NOW - 30 * DAY).div_euclid(DAY)]).unwrap();
     for s in azlin_token::retention(NOW) {
         let args: Vec<rusqlite::types::Value> = s.args.iter().map(sql_value).collect();
-        db.execute(&s.sql, rusqlite::params_from_iter(args)).unwrap_or_else(|e| panic!("{}: {e}", s.sql));
+        db.execute(&s.sql, rusqlite::params_from_iter(args))
+            .unwrap_or_else(|e| panic!("{}: {e}", s.sql));
     }
     let checkouts = |id: &str| count(&db, "select count(*) from checkouts where id = ?1", id);
-    let objects = |id: &str| count(&db, "select count(*) from provider_objects where checkout_id = ?1", id);
-    let events = |id: &str, kind: &str| count(&db, &format!("select count(*) from payment_events where checkout_id = ?1 and kind = '{kind}'"), id);
-    let evidence = |id: &str| count(&db, "select count(*) from tax_evidence where checkout_id = ?1", id);
+    let objects = |id: &str| {
+        count(
+            &db,
+            "select count(*) from provider_objects where checkout_id = ?1",
+            id,
+        )
+    };
+    let events = |id: &str, kind: &str| {
+        count(
+            &db,
+            &format!(
+                "select count(*) from payment_events where checkout_id = ?1 and kind = '{kind}'"
+            ),
+            id,
+        )
+    };
+    let evidence = |id: &str| {
+        count(
+            &db,
+            "select count(*) from tax_evidence where checkout_id = ?1",
+            id,
+        )
+    };
     // the books (a sale's checkout, its money events, its evidence) stay their 10 years
     for id in ["paid", "paid_long_ago", "plan"] {
-        assert_eq!((checkouts(id), events(id, "paid"), evidence(id)), (1, 1, 1), "{id}");
+        assert_eq!(
+            (checkouts(id), events(id, "paid"), evidence(id)),
+            (1, 1, 1),
+            "{id}"
+        );
     }
     // an attempt that failed is no money: it goes after 90 days, from a paid checkout too
     assert_eq!(events("paid", "declined"), 0);
     // the provider's objects stay while a reversal can still come (18 months), and for a running plan
-    assert_eq!((objects("paid"), objects("paid_long_ago"), objects("plan")), (1, 0, 1));
+    assert_eq!(
+        (objects("paid"), objects("paid_long_ago"), objects("plan")),
+        (1, 0, 1)
+    );
     // a checkout that ended without money goes with its evidence, its attempts and its objects
     for id in ["expired", "pending_declined"] {
-        assert_eq!((checkouts(id), events(id, "declined"), objects(id), evidence(id)), (0, 0, 0, 0), "{id}");
+        assert_eq!(
+            (
+                checkouts(id),
+                events(id, "declined"),
+                objects(id),
+                evidence(id)
+            ),
+            (0, 0, 0, 0),
+            "{id}"
+        );
     }
     assert_eq!(checkouts("declined_today"), 1, "not before its 90 days");
     // a refund the operator asked for is in the books by then; its note goes with the objects
-    assert_eq!(count(&db, "select count(*) from refund_requests where checkout_id = ?1", "paid_long_ago"), 0);
-    assert_eq!(count(&db, "select count(*) from refund_requests where checkout_id = ?1", "paid"), 1);
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from refund_requests where checkout_id = ?1",
+            "paid_long_ago"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &db,
+            "select count(*) from refund_requests where checkout_id = ?1",
+            "paid"
+        ),
+        1
+    );
 }

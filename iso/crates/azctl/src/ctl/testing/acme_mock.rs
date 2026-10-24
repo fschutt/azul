@@ -8,15 +8,15 @@
 //! verify. Nothing here is for production: the mock trusts anyone with the zone token.
 
 use std::path::Path;
-use std::sync::Arc;
 
-use azlin_proto::acme::csr::Csr;
-use azlin_proto::acme::mock::MockCa;
-use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
-use hyper::{Request, Response};
-use serde_json::Value;
+// the CA's issuing half and the mock serve in dev builds and the tests; a host build only makes
+// the CA's key and root for `azctl dev up`
+#[cfg(any(test, feature = "dev"))]
+use {
+    azlin_proto::acme::{csr::Csr, mock::MockCa},
+    serde_json::Value,
+    std::sync::Arc,
+};
 
 /// Where `azctl dev up` serves the mock.
 pub const ACME_PORT: u16 = 8785;
@@ -32,9 +32,11 @@ pub const ROOT_FILE: &str = "acme-root.pem";
 /// The test CA's key in the state directory (0600).
 pub const CA_KEY_FILE: &str = "acme-ca.key.pem";
 /// The longest request body the mock reads.
+#[cfg(feature = "dev")]
 const MAX_BODY: usize = 256 * 1024;
 
 /// aws-lc-rs's check of an ES256 JWS signature (raw `r || s`) under a P-256 JWK.
+#[cfg(any(test, feature = "dev"))]
 pub fn verify_es256(jwk: &Value, input: &[u8], sig: &[u8]) -> bool {
     use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_FIXED};
     let coord = |k: &str| jwk[k].as_str().and_then(azlin_proto::b64url_decode);
@@ -51,8 +53,10 @@ pub fn verify_es256(jwk: &Value, input: &[u8], sig: &[u8]) -> bool {
 }
 
 /// A public key rcgen signs for: the P-256 point of a CSR.
+#[cfg(any(test, feature = "dev"))]
 struct Point(Vec<u8>);
 
+#[cfg(any(test, feature = "dev"))]
 impl rcgen::PublicKeyData for Point {
     fn der_bytes(&self) -> &[u8] {
         &self.0
@@ -62,40 +66,56 @@ impl rcgen::PublicKeyData for Point {
     }
 }
 
+/// The test CA's key, kept in `dir` ([`CA_KEY_FILE`], made on the first start), and its
+/// self-signed root, written to [`ROOT_FILE`] each start; without `dir` a fresh key in memory.
+fn key_and_root(
+    dir: Option<&Path>,
+) -> anyhow::Result<(rcgen::KeyPair, rcgen::CertificateParams, String)> {
+    let key_path = dir.map(|d| d.join(CA_KEY_FILE));
+    let key = match key_path.as_ref().filter(|p| p.exists()) {
+        Some(p) => rcgen::KeyPair::from_pem(&std::fs::read_to_string(p)?)?,
+        None => {
+            let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
+            if let Some(p) = &key_path {
+                super::super::config::write_private(p, key.serialize_pem().as_bytes())?;
+            }
+            key
+        }
+    };
+    let mut p = rcgen::CertificateParams::new(Vec::<String>::new())?;
+    p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    p.distinguished_name.push(
+        rcgen::DnType::CommonName,
+        "Azlin local test CA (not trusted anywhere)",
+    );
+    p.not_before = rcgen::date_time_ymd(2025, 1, 1);
+    p.not_after = rcgen::date_time_ymd(2049, 12, 31);
+    let root_pem = p.self_signed(&key)?.pem();
+    if let Some(d) = dir {
+        std::fs::write(d.join(ROOT_FILE), &root_pem)?;
+    }
+    Ok((key, p, root_pem))
+}
+
+/// Makes the test CA's key and root in `dir` before the mock starts, so the nodes that register
+/// meanwhile already trust it. The mock (`azctl acme-mock`, a dev build) loads the same key.
+pub fn make_root(dir: &Path) -> anyhow::Result<()> {
+    key_and_root(Some(dir)).map(drop)
+}
+
 /// The test CA: its signing key and its self-signed root.
+#[cfg(any(test, feature = "dev"))]
 pub struct TestCa {
     issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
     /// The root certificate (PEM): what a node or a test trusts.
     pub root_pem: String,
 }
 
+#[cfg(any(test, feature = "dev"))]
 impl TestCa {
-    /// The CA whose key is kept in `dir` ([`CA_KEY_FILE`], made on the first start; the root is
-    /// written to [`ROOT_FILE`] each start), or a fresh one in memory without `dir`.
+    /// The CA whose key and root [`key_and_root`] keeps in `dir`, or a fresh one in memory.
     pub fn load_or_make(dir: Option<&Path>) -> anyhow::Result<TestCa> {
-        let key_path = dir.map(|d| d.join(CA_KEY_FILE));
-        let key = match key_path.as_ref().filter(|p| p.exists()) {
-            Some(p) => rcgen::KeyPair::from_pem(&std::fs::read_to_string(p)?)?,
-            None => {
-                let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
-                if let Some(p) = &key_path {
-                    super::super::config::write_private(p, key.serialize_pem().as_bytes())?;
-                }
-                key
-            }
-        };
-        let mut p = rcgen::CertificateParams::new(Vec::<String>::new())?;
-        p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        p.distinguished_name.push(
-            rcgen::DnType::CommonName,
-            "Azlin local test CA (not trusted anywhere)",
-        );
-        p.not_before = rcgen::date_time_ymd(2025, 1, 1);
-        p.not_after = rcgen::date_time_ymd(2049, 12, 31);
-        let root_pem = p.self_signed(&key)?.pem();
-        if let Some(d) = dir {
-            std::fs::write(d.join(ROOT_FILE), &root_pem)?;
-        }
+        let (key, p, root_pem) = key_and_root(dir)?;
         Ok(TestCa {
             issuer: rcgen::Issuer::new(p, key),
             root_pem,
@@ -127,6 +147,7 @@ impl TestCa {
 
 /// The mock CA at `base` issuing with `ca` for `lifetime_secs`; with `zone` it plays the
 /// `_acme-challenge` CNAMEs into it, with `token` its DNS API wants that token.
+#[cfg(any(test, feature = "dev"))]
 pub fn mock(
     base: &str,
     ca: Arc<TestCa>,
@@ -146,8 +167,14 @@ pub fn mock(
 
 /// `azctl acme-mock [--listen 127.0.0.1:8785] [--state DIR] [--zone acme.azlin.test]
 /// [--zone-token FILE|VALUE] [--lifetime-secs N]`.
+#[cfg(feature = "dev")]
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
-    let mut listen = format!("127.0.0.1:{ACME_PORT}");
+    use bytes::Bytes;
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::Incoming;
+    use hyper::{Request, Response};
+
+    let mut listen = format!("127.0.0.1:{}", crate::ctl::dev::port(ACME_PORT));
     let mut state: Option<std::path::PathBuf> = None;
     let mut zone = ZONE.to_string();
     let mut token: Option<String> = None;

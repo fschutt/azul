@@ -113,6 +113,11 @@ pub struct AddSpec {
     pub boot: String,
     /// Where node.toml and boot.txt go.
     pub out_dir: PathBuf,
+    /// The one-server stage's off-site target as `--offsite` names it (as `backup export
+    /// --offsite` takes it: `AZLIN_OFFSITE_*` over the secrets repo's). None: the secrets repo's
+    /// `<env>/offsite.url`, `.user`, `.password`, required unless `no_offsite`.
+    #[serde(skip)]
+    pub offsite: Option<azlin_proto::node_toml::OffsiteToml>,
     /// `--no-offsite`: node.toml gets no `[offsite]`; without it the secrets repo's target is
     /// required ([`super::offsite::for_new_node`]).
     pub no_offsite: bool,
@@ -223,7 +228,7 @@ pub fn boot_instructions(spec: &AddSpec, server: u32, node_toml: &Path, iso_url:
 }
 
 /// The steps `server add` takes, as its plan shows them.
-fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
+pub fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
     let mut s = Vec::new();
     match &spec.block {
         Some(b) => s.push(format!("register node {} in block {b}", spec.name)),
@@ -237,6 +242,12 @@ fn add_steps(spec: &AddSpec, env: &str) -> Vec<String> {
         spec.out_dir.display(),
         spec.cluster
     ));
+    if let Some(url) = spec.offsite.as_ref().and_then(|o| o.url.as_deref()) {
+        s.push(format!(
+            "write [offsite] into node.toml: the one-server stage copies to {} ({env}/offsite.* of the secrets repo)",
+            azinit::s3d::offsite::shown_url(url)
+        ));
+    }
     if spec.ipmi_user.is_some() || spec.ipmi_password.is_some() {
         s.push(format!(
             "store the IPMI login in the secrets repo ({env}/ipmi.{}_user, _password)",
@@ -300,10 +311,24 @@ pub async fn add(
         || replacing
             .as_ref()
             .is_some_and(|(old, _)| super::fleet::keeps_no_offsite(&old.name));
-    let offsite = super::offsite::for_new_node(super::offsite::repo_target(cfg, env), no_offsite);
+    // `--offsite` names the target as `backup export --offsite` takes it; without it the secrets
+    // repo's, which is then required
+    let found = spec
+        .offsite
+        .clone()
+        .or_else(|| super::offsite::repo_target(cfg, env));
+    let offsite = super::offsite::for_new_node(found, no_offsite);
     match &offsite {
         Ok(t) => match &t.url {
-            Some(u) => a.steps.insert(2, format!("node.toml [offsite]: the off-site copy to {u}")),
+            // an explicit `--offsite` has its step from add_steps already
+            Some(_) if spec.offsite.is_some() => {}
+            Some(u) => a.steps.insert(
+                2,
+                format!(
+                    "node.toml [offsite]: the off-site copy to {}",
+                    azinit::s3d::offsite::shown_url(u)
+                ),
+            ),
             None => a.warnings.push(
                 "--no-offsite: this node keeps no off-site copy and pages offsite-missing while it leads its metadata group".into(),
             ),

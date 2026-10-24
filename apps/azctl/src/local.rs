@@ -4,6 +4,7 @@
 //! Teardown with its data, deleting a test drive and pointing the apps on this computer at the
 //! local environment (or back) are plans with a confirm ([`crate::actions`]).
 
+use crate::l10n::{t, t_args, Arg};
 use crate::model::{DevStatusDoc, Failure};
 
 /// What the light says.
@@ -98,7 +99,7 @@ pub fn light(
     let (state, detail) = if !azctl {
         (
             LocalState::NoAzctl,
-            Some("AzCtl found no azctl to start it with (Settings)".to_string()),
+            Some(t("azctl-light-no-azctl-detail")),
         )
     } else if stopping {
         (LocalState::Stopping, None)
@@ -122,26 +123,18 @@ pub fn light(
             (None, None) => (LocalState::Unknown, None),
         }
     };
-    let short = match state {
-        LocalState::Unknown => "Checking\u{2026}".to_string(),
-        LocalState::NoAzctl => "No azctl".to_string(),
-        LocalState::Stopped => "Stopped".to_string(),
-        LocalState::Starting => "Starting\u{2026}".to_string(),
-        LocalState::Stopping => "Stopping\u{2026}".to_string(),
-        LocalState::Running => format!("Running, {up} of {total} nodes"),
-        LocalState::Degraded => format!("{up} of {total} nodes up"),
-        LocalState::Failed => "Failed".to_string(),
+    let nodes = [("up", Arg::from(up)), ("total", Arg::from(total))];
+    let (short, text) = match state {
+        LocalState::Unknown => ("azctl-light-checking", "azctl-light-text-checking"),
+        LocalState::NoAzctl => ("azctl-light-none", "azctl-light-text-none"),
+        LocalState::Stopped => ("azctl-light-stopped", "azctl-light-text-stopped"),
+        LocalState::Starting => ("azctl-light-starting", "azctl-light-text-starting"),
+        LocalState::Stopping => ("azctl-light-stopping", "azctl-light-text-stopping"),
+        LocalState::Running => ("azctl-light-running", "azctl-light-text-running"),
+        LocalState::Degraded => ("azctl-light-degraded", "azctl-light-text-degraded"),
+        LocalState::Failed => ("azctl-light-failed", "azctl-light-text-failed"),
     };
-    let text = match state {
-        LocalState::Unknown => "Local environment: checking\u{2026}".to_string(),
-        LocalState::NoAzctl => "Local environment: no azctl".to_string(),
-        LocalState::Stopped => "Local environment: stopped".to_string(),
-        LocalState::Starting => "Local environment: starting\u{2026}".to_string(),
-        LocalState::Stopping => "Local environment: stopping\u{2026}".to_string(),
-        LocalState::Running => format!("Local environment: running ({up} of {total} nodes)"),
-        LocalState::Degraded => format!("Local environment: {up} of {total} nodes up"),
-        LocalState::Failed => "Local environment: failed".to_string(),
-    };
+    let (short, text) = (t_args(short, &nodes), t_args(text, &nodes));
     Light {
         state,
         nodes_up: up,
@@ -176,24 +169,27 @@ fn down_words(d: &DevStatusDoc) -> String {
         d.services
             .iter()
             .filter(|s| s.pid.is_some() && !s.alive)
-            .map(|s| service_title(&s.name).to_string()),
+            .map(|s| service_title(&s.name)),
     );
     match down.as_slice() {
-        [] => "a process is down".to_string(),
-        [one] => format!("{one} is down"),
-        [rest @ .., last] => format!("{} and {last} are down", rest.join(", ")),
+        [] => t("azctl-light-down-some"),
+        [one] => t_args("azctl-light-down-one", &[("name", Arg::from(one))]),
+        [rest @ .., last] => t_args(
+            "azctl-light-down-many",
+            &[("names", Arg::from(rest.join(", "))), ("last", Arg::from(last))],
+        ),
     }
 }
 
 /// A service's name for people.
 #[must_use]
-pub fn service_title(name: &str) -> &str {
+pub fn service_title(name: &str) -> String {
     match name {
-        "sqld" => "the control plane (sqld)",
-        "lb" => "the load balancer",
-        "token" => "the token server",
-        "proxy" => "the fault proxy",
-        other => other,
+        "sqld" => t("azctl-service-sqld"),
+        "lb" => t("azctl-service-lb"),
+        "token" => t("azctl-service-token"),
+        "proxy" => t("azctl-service-proxy"),
+        other => other.to_string(),
     }
 }
 

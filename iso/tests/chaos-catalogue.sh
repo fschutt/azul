@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Runs one share of a chaos catalogue, each scenario in its own fresh process-mode environment, so
+# no scenario starts on what another one left behind. `store` is the v1 store's catalogue (each
+# scenario brings up stage 0, or stage 1' for the ones that need three servers), `block` the block
+# store's (with the fault proxy for the scenarios that need it). Scenario i of a catalogue belongs
+# to share i % shares, so the shares together run every scenario once.
+#
+#   tests/chaos-catalogue.sh store 0 1      # from iso/, the whole store catalogue in one go
+#   tests/chaos-catalogue.sh block 3 8      # the fourth of eight shares of the block catalogue
+#   ONLY="power-cut disk-returns" tests/chaos-catalogue.sh store 0 1
+#
+# Each scenario's output goes to $OUT/<scenario>.log (its environment's logs next to it when it
+# failed), one line per scenario to $OUT/summary.txt. The exit code is the number of scenarios that
+# did not pass; one of a phase not built yet is counted apart as pending, as the full run lists
+# it. Only the environments this script brought up are taken down, by `azctl dev down`.
+set -u
+kind=${1:?store or block} share=${2:?the share, from 0} shares=${3:?the number of shares}
+AZCTL=${AZCTL:-./target/release/azctl}
+OUT=${OUT:-chaos-logs/$kind-$share}
+STATE=${STATE:-$PWD/dev/chaos-state}
+# a scenario that hangs fails on its own instead of running into the job's timeout
+LIMIT=${LIMIT:-2400}
+mkdir -p "$OUT"
+: >"$OUT/summary.txt"
+
+list=$("$AZCTL" test chaos --list) || exit 1
+case $kind in
+  store) names=$(awk '/^store scenario/ {on = 1; next} on && NF {print $1}' <<<"$list") ;;
+  # the block table's columns: the name, "yes" when it needs the fault proxy, what it does
+  block) names=$(awk '/^scenario / {on = 1; next} on && !NF {exit} on {print $1 ($2 == "yes" ? ":proxy" : "")}' <<<"$list") ;;
+  *) echo "the catalogue is store or block, not $kind" >&2; exit 2 ;;
+esac
+[ -n "$names" ] || { echo "azctl test chaos --list named no $kind scenarios" >&2; exit 1; }
+# $ONLY (names separated by spaces) narrows the catalogue to those scenarios
+if [ -n "${ONLY:-}" ]; then
+  names=$(for e in $names; do for o in $ONLY; do [ "${e%:proxy}" = "$o" ] && echo "$e"; done; done)
+  [ -n "$names" ] || { echo "none of $ONLY is a $kind scenario"; exit 0; }
+fi
+
+failed=0
+pending=0
+i=0
+for entry in $names; do
+  mine=$((i % shares == share))
+  i=$((i + 1))
+  [ "$mine" = 1 ] || continue
+  sc=${entry%:proxy}
+  args=(test chaos --processes --scenario "$sc")
+  [ "$kind" = store ] && args+=(--store)
+  [ "$entry" != "$sc" ] && args+=(--fault-proxy)
+  rm -rf "$STATE"
+  mkdir -p "$STATE"
+  start=$(date +%s)
+  AZLIN_DEV_STATE=$STATE AZLIN_KEEP_LOGS=$OUT/$sc-logs timeout "$LIMIT" "$AZCTL" "${args[@]}" >"$OUT/$sc.log" 2>&1
+  code=$?
+  # what the run left up after a failure or the timeout
+  AZLIN_DEV_STATE=$STATE "$AZCTL" dev down >/dev/null 2>&1
+  result=$(grep -E '^result:' "$OUT/$sc.log" | tail -1)
+  # a scenario of a phase that is not built yet (its only failed check names the features it
+  # needs, with the environment brought up as asked) is pending, as the full run lists it; a
+  # stage the run could not reach is a failure
+  needs=$(grep -o 'pending: needs .*' "$OUT/$sc.log" | head -1)
+  if [ "$code" = 0 ] && [[ $result == "result: ok"* ]]; then
+    rm -rf "$OUT/$sc-logs"
+  elif [ -n "$needs" ] && [ "$(grep -c '^  FAIL ' "$OUT/$sc.log")" = 1 ] && ! grep -q 'not reached' "$OUT/$sc.log"; then
+    pending=$((pending + 1))
+    result="$needs"
+    rm -rf "$OUT/$sc-logs"
+  else
+    failed=$((failed + 1))
+    [ "$code" = 124 ] && result="timed out after ${LIMIT} s"
+  fi
+  rm -rf "$STATE"
+  echo "$sc  $(($(date +%s) - start)) s  exit $code  ${result:-no result line}" | tee -a "$OUT/summary.txt"
+done
+echo "$kind share $share of $shares: $failed failed, $pending pending" | tee -a "$OUT/summary.txt"
+exit "$failed"

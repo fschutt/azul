@@ -1,0 +1,27 @@
+id = "srv-point-in-time-restore"
+class = "server"
+title = "A folder deleted by mistake comes back through a point-in-time restore; deleting the restored copy again keeps the history"
+rules = ["D2", "V4"]
+sources = ["PCLOUD-025", "INFOMANIAK-007", "SYNCCOM-002"]
+platforms = ["linux", "macos"]
+mode = "dc"
+status = "runnable"
+linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.sh --dc --scenario srv-point-in-time-restore"
+adapters = ["azcloud"]
+needs = ["stack"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "many", device = "a", dir = "docs", count = 20, text_prefix = "doc" },
+  { do = "sync", device = "a" },
+  { do = "sleep", seconds = 2 },
+  { do = "run", cmd = "date -u +%Y-%m-%dT%H:%M:%SZ > t0" },
+  { do = "sleep", seconds = 2 },
+  { do = "rmtree", device = "a", path = "docs" },
+  { do = "sync", device = "a", confirm = true },
+  { do = "run", cmd = ". {harness}/../state/env 2>/dev/null; ${AZCLOUD_BIN:-azcloud} --state-dir {state:a} restore {prefix} --as-of $(cat t0)" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "files_count", device = "a", glob = "docs/*", count = 20 },
+  { check = "run_ok", cmd = "{harness}/dc/server.sh verify {state:a} {root:a} {prefix}" },
+]

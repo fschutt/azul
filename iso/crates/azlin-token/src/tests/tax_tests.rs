@@ -161,7 +161,14 @@ use crate::tests::{ready, scripted_sent, Row};
 
 /// A payment event as the journal's query reads it, with its currency and euros where it has
 /// them (`payment_fx`).
-fn event(id: i64, kind: &str, checkout: &str, currency: Option<&str>, charged: i64, eur: Option<i64>) -> Row {
+fn event(
+    id: i64,
+    kind: &str,
+    checkout: &str,
+    currency: Option<&str>,
+    charged: i64,
+    eur: Option<i64>,
+) -> Row {
     let day = Day::parse("2026-10-20").expect("a day").unix();
     vec![
         ("id", json!(id)),
@@ -175,24 +182,42 @@ fn event(id: i64, kind: &str, checkout: &str, currency: Option<&str>, charged: i
         ("months", json!(12)),
         ("business_vat_id", serde_json::Value::Null),
         ("checkout_ref", serde_json::Value::Null),
-        ("fx_currency", currency.map_or(serde_json::Value::Null, |c| json!(c))),
-        ("fx_eur_cents", eur.map_or(serde_json::Value::Null, |e| json!(e))),
+        (
+            "fx_currency",
+            currency.map_or(serde_json::Value::Null, |c| json!(c)),
+        ),
+        (
+            "fx_eur_cents",
+            eur.map_or(serde_json::Value::Null, |e| json!(e)),
+        ),
     ]
 }
 
 /// The arguments of every journal insert, as JSON values in [`JOURNAL_COLUMNS`] order.
-fn journal_inserts(sent: &std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>) -> Vec<Vec<serde_json::Value>> {
+fn journal_inserts(
+    sent: &std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+) -> Vec<Vec<serde_json::Value>> {
     sent.lock()
         .unwrap()
         .iter()
-        .filter(|s| s["sql"].as_str().unwrap_or("").starts_with("insert into tax_journal"))
+        .filter(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("insert into tax_journal")
+        })
         .map(|s| s["args"].as_array().cloned().unwrap_or_default())
         .collect()
 }
 
 fn column(args: &[serde_json::Value], name: &str) -> String {
-    let at = JOURNAL_COLUMNS.iter().position(|c| *c == name).expect("a column");
-    args.get(at).map(|a| a["value"].as_str().unwrap_or("").to_string()).unwrap_or_default()
+    let at = JOURNAL_COLUMNS
+        .iter()
+        .position(|c| *c == name)
+        .expect("a column");
+    args.get(at)
+        .map(|a| a["value"].as_str().unwrap_or("").to_string())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -203,17 +228,29 @@ fn a_payment_in_another_currency_is_booked_at_its_settled_euros_and_waits_until_
         event(3, "paid", "ck_de", None, 4_990, None),
     ];
     let (svc, _, sent) = scripted_sent(vec![("from payment_events pe", events)]);
-    let booked = ready(post(&svc.db, Day::parse("2026-10-21").expect("a day").unix())).expect("posted");
+    let booked = ready(post(
+        &svc.db,
+        Day::parse("2026-10-21").expect("a day").unix(),
+    ))
+    .expect("posted");
     assert_eq!(booked, 2, "the zloty payment waits for its euros");
     let rows = journal_inserts(&sent);
     assert_eq!(rows.len(), 2);
     assert_eq!(column(&rows[0], "checkout_id"), "ck_ch");
-    assert_eq!(column(&rows[0], "gross_cents"), "5994", "the euros the provider settled");
+    assert_eq!(
+        column(&rows[0], "gross_cents"),
+        "5994",
+        "the euros the provider settled"
+    );
     assert_eq!(column(&rows[0], "currency"), "CHF");
     assert_eq!(column(&rows[0], "charged_cents"), "5590");
     assert_eq!(column(&rows[1], "checkout_id"), "ck_de");
     assert_eq!(column(&rows[1], "gross_cents"), "4990");
-    assert_eq!(column(&rows[1], "currency"), "", "a euro sale has no other currency");
+    assert_eq!(
+        column(&rows[1], "currency"),
+        "",
+        "a euro sale has no other currency"
+    );
 }
 
 #[test]
@@ -233,11 +270,24 @@ fn a_refund_in_francs_without_its_euros_mirrors_its_sale_in_proportion() {
     );
     sale = seal(sale, 1, GENESIS);
     let (svc, _, sent) = scripted_sent(vec![
-        ("from payment_events pe", vec![event(5, "refund", "ck_ch", Some("CHF"), 2_000, None)]),
-        ("from tax_journal where checkout_id = ? and kind != 'reversal'", vec![journal_row(&sale)]),
-        ("select seq, hash from tax_journal", vec![vec![("seq", json!(1)), ("hash", json!(sale.hash))]]),
+        (
+            "from payment_events pe",
+            vec![event(5, "refund", "ck_ch", Some("CHF"), 2_000, None)],
+        ),
+        (
+            "from tax_journal where checkout_id = ? and kind != 'reversal'",
+            vec![journal_row(&sale)],
+        ),
+        (
+            "select seq, hash from tax_journal",
+            vec![vec![("seq", json!(1)), ("hash", json!(sale.hash))]],
+        ),
     ]);
-    let booked = ready(post(&svc.db, Day::parse("2026-10-21").expect("a day").unix())).expect("posted");
+    let booked = ready(post(
+        &svc.db,
+        Day::parse("2026-10-21").expect("a day").unix(),
+    ))
+    .expect("posted");
     assert_eq!(booked, 1);
     let rows = journal_inserts(&sent);
     // 5994 x 2000 / 5590 = 2144.54 euros of the sale's own
@@ -272,7 +322,10 @@ fn journal_row(e: &Entry) -> Row {
         ("day", json!(e.day.0)),
         ("kind", json!(e.kind.as_str())),
         ("checkout_id", json!(e.checkout_id)),
-        ("event_id", e.event_id.map_or(serde_json::Value::Null, |i| json!(i))),
+        (
+            "event_id",
+            e.event_id.map_or(serde_json::Value::Null, |i| json!(i)),
+        ),
         ("provider", opt(&e.provider)),
         ("method", opt(&e.method)),
         ("provider_ref", opt(&e.provider_ref)),
@@ -290,8 +343,18 @@ fn journal_row(e: &Entry) -> Row {
         ("conflict", json!(if e.conflict { 1 } else { 0 })),
         ("service", json!(e.service)),
         ("vat_id", opt(&e.vat_id)),
-        ("currency", e.charged.as_ref().map_or(serde_json::Value::Null, |c| json!(c.currency))),
-        ("charged_cents", e.charged.as_ref().map_or(serde_json::Value::Null, |c| json!(c.gross))),
+        (
+            "currency",
+            e.charged
+                .as_ref()
+                .map_or(serde_json::Value::Null, |c| json!(c.currency)),
+        ),
+        (
+            "charged_cents",
+            e.charged
+                .as_ref()
+                .map_or(serde_json::Value::Null, |c| json!(c.gross)),
+        ),
         ("prev_hash", json!(e.prev_hash)),
         ("hash", json!(e.hash)),
     ]

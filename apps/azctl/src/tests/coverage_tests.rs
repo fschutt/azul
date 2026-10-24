@@ -24,6 +24,7 @@ fn body(text: &str) -> Body {
 
 #[test]
 fn every_coverage_document_reads_into_its_own_view() {
+    crate::l10n::in_english();
     match body(fixture!("audit.json")) {
         Body::Audit(a) => {
             assert_eq!(a.entries.len(), 3);
@@ -107,6 +108,7 @@ fn every_coverage_document_reads_into_its_own_view() {
 
 #[test]
 fn the_existing_views_carry_their_new_fields() {
+    crate::l10n::in_english();
     match body(fixture!("incident-drive.json")) {
         Body::IncidentDrive(d) => {
             assert_eq!(d.claims.as_ref().map(|c| (c.used, c.max)), Some((2, 3)));
@@ -134,6 +136,7 @@ fn the_existing_views_carry_their_new_fields() {
 
 #[test]
 fn a_run_that_stopped_halfway_shows_what_it_did_and_how_to_finish() {
+    crate::l10n::in_english();
     let text = r#"{"contract":1,"command":"node provision","env":"dev","at":1,"error":{"kind":"unreachable","message":"stopped halfway; ...","completed":["registered node n5"],"next":"azctl node move n5 2345 --yes"}}"#;
     match parse(text, Some(1)) {
         Parsed::Error(f) => {
@@ -177,6 +180,7 @@ fn placed(name: &str, nodes: &[(&str, &str)]) -> BlockPlacement {
 
 #[test]
 fn a_block_that_cannot_lose_a_datacenter_is_warned_about() {
+    crate::l10n::in_english();
     let status = match body(fixture!("status.json")) {
         Body::Status(s) => s,
         other => panic!("{other:?}"),
@@ -247,6 +251,7 @@ fn has(fetches: &[crate::pages::Fetch], key: &str, args: &[&str]) -> bool {
 
 #[test]
 fn the_pages_fetch_the_new_views() {
+    crate::l10n::in_english();
     let f = Filters::default();
     assert!(has(
         &Page::Keys.fetches(&f),
@@ -312,12 +317,13 @@ fn the_pages_fetch_the_new_views() {
         "bans",
         &["drives", "bans"]
     ));
-    assert_eq!(crate::pages::CUSTOMER_TABS[6], "Vouchers");
-    assert_eq!(crate::pages::CUSTOMER_TABS[7], "Bans");
+    assert_eq!(crate::pages::CUSTOMER_SECTIONS[6].name, "vouchers");
+    assert_eq!(crate::pages::CUSTOMER_SECTIONS[7].name, "bans");
 }
 
 #[test]
 fn the_failover_switch_and_the_renewal_job_are_planned_before_they_run() {
+    crate::l10n::in_english();
     let on = actions::failover(true);
     assert_eq!(on.plan_args(), ["dns", "failover", "enable", "--dry-run"]);
     assert_eq!(on.run_args(), ["dns", "failover", "enable", "--yes"]);

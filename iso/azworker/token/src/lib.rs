@@ -43,23 +43,40 @@ use azlin_proto::master::MasterKey;
 use azlin_token::renew::Renewer;
 use azlin_token::{Config, Service};
 use wasm_bindgen::{JsCast, JsValue};
-use worker::{event, AbortController, Context, Delay, Env, Fetch, Headers, Method, Request, RequestInit, Response, Result, ScheduleContext, ScheduledEvent};
+use worker::{
+    event, AbortController, Context, Delay, Env, Fetch, Headers, Method, Request, RequestInit,
+    Response, Result, ScheduleContext, ScheduledEvent,
+};
 
 /// `fetch()` as the Hrana transport.
 struct WorkerHttp;
 
 impl HttpPost for WorkerHttp {
-    fn post_json<'a>(&'a self, url: &'a str, bearer: Option<&'a str>, body: Vec<u8>) -> Pin<Box<dyn Future<Output = std::result::Result<(u16, Vec<u8>), String>> + 'a>> {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        bearer: Option<&'a str>,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = std::result::Result<(u16, Vec<u8>), String>> + 'a>> {
         Box::pin(async move {
             let headers = Headers::new();
-            headers.set("content-type", "application/json").map_err(|e| e.to_string())?;
+            headers
+                .set("content-type", "application/json")
+                .map_err(|e| e.to_string())?;
             if let Some(b) = bearer {
-                headers.set("authorization", &format!("Bearer {b}")).map_err(|e| e.to_string())?;
+                headers
+                    .set("authorization", &format!("Bearer {b}"))
+                    .map_err(|e| e.to_string())?;
             }
             let mut init = RequestInit::new();
-            init.with_method(Method::Post).with_headers(headers).with_body(Some(js_sys::Uint8Array::from(&body[..]).into()));
+            init.with_method(Method::Post)
+                .with_headers(headers)
+                .with_body(Some(js_sys::Uint8Array::from(&body[..]).into()));
             let req = Request::new_with_init(url, &init).map_err(|e| e.to_string())?;
-            let mut resp = Fetch::Request(req).send().await.map_err(|e| e.to_string())?;
+            let mut resp = Fetch::Request(req)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
             let status = resp.status_code();
             let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
             Ok((status, bytes))
@@ -92,7 +109,8 @@ impl AcmeHttp for WorkerFetch {
                 set(k, v)?;
             }
             let mut init = RequestInit::new();
-            init.with_method(Method::from(req.method.to_string())).with_headers(headers);
+            init.with_method(Method::from(req.method.to_string()))
+                .with_headers(headers);
             if let Some(b) = &req.body {
                 init.with_body(Some(js_sys::Uint8Array::from(&b[..]).into()));
             }
@@ -103,18 +121,32 @@ impl AcmeHttp for WorkerFetch {
             let signal = abort.signal();
             let url = req.url;
             let exchange = async move {
-                let mut resp = Fetch::Request(r).send_with_signal(&signal).await.map_err(|e| e.to_string())?;
+                let mut resp = Fetch::Request(r)
+                    .send_with_signal(&signal)
+                    .await
+                    .map_err(|e| e.to_string())?;
                 let status = resp.status_code();
                 let declared = resp.headers().get("content-length").ok().flatten();
-                if declared.and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > MAX_REPLY_BYTES) {
-                    return Err(format!("{url}: an answer longer than {MAX_REPLY_BYTES} bytes"));
+                if declared
+                    .and_then(|n| n.trim().parse::<usize>().ok())
+                    .is_some_and(|n| n > MAX_REPLY_BYTES)
+                {
+                    return Err(format!(
+                        "{url}: an answer longer than {MAX_REPLY_BYTES} bytes"
+                    ));
                 }
                 let headers: Vec<(String, String)> = resp.headers().entries().collect();
                 let body = resp.bytes().await.map_err(|e| e.to_string())?;
                 if body.len() > MAX_REPLY_BYTES {
-                    return Err(format!("{url}: an answer longer than {MAX_REPLY_BYTES} bytes"));
+                    return Err(format!(
+                        "{url}: an answer longer than {MAX_REPLY_BYTES} bytes"
+                    ));
                 }
-                Ok(Reply { status, headers, body })
+                Ok(Reply {
+                    status,
+                    headers,
+                    body,
+                })
             };
             let Some(limit) = req.timeout else {
                 return exchange.await;
@@ -148,7 +180,8 @@ fn js_err(e: JsValue) -> String {
 
 /// `crypto.subtle`.
 fn subtle() -> std::result::Result<JsValue, String> {
-    let crypto = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("crypto")).map_err(js_err)?;
+    let crypto =
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("crypto")).map_err(js_err)?;
     js_sys::Reflect::get(&crypto, &JsValue::from_str("subtle")).map_err(js_err)
 }
 
@@ -164,7 +197,9 @@ async fn subtle_call(method: &str, args: &js_sys::Array) -> std::result::Result<
         .map_err(js_err)?
         .dyn_into()
         .map_err(|_| format!("crypto.subtle.{method} gave no promise"))?;
-    wasm_bindgen_futures::JsFuture::from(promise).await.map_err(js_err)
+    wasm_bindgen_futures::JsFuture::from(promise)
+        .await
+        .map_err(js_err)
 }
 
 /// A WebCrypto algorithm object from its fields.
@@ -189,8 +224,13 @@ impl WebCryptoKey {
     fn new(pkcs8: Vec<u8>) -> std::result::Result<WebCryptoKey, String> {
         let point = azlin_proto::acme::pkcs8_p256_point(&pkcs8)
             .ok_or("ACME_ACCOUNT_KEY is not a P-256 PKCS#8 key that carries its public key")?;
-        let jwk = azlin_proto::acme::jwk_of_point(&point).ok_or("ACME_ACCOUNT_KEY: not a P-256 point")?;
-        Ok(WebCryptoKey { pkcs8, jwk, key: RefCell::new(None) })
+        let jwk =
+            azlin_proto::acme::jwk_of_point(&point).ok_or("ACME_ACCOUNT_KEY: not a P-256 point")?;
+        Ok(WebCryptoKey {
+            pkcs8,
+            jwk,
+            key: RefCell::new(None),
+        })
     }
 
     async fn key(&self) -> std::result::Result<JsValue, String> {
@@ -232,11 +272,19 @@ impl Es256 for WebCryptoKey {
 struct WebCryptoRsa;
 
 impl WebCryptoRsa {
-    async fn import(format: &str, der: &[u8], hash: &str, usage: &str) -> std::result::Result<JsValue, String> {
+    async fn import(
+        format: &str,
+        der: &[u8],
+        hash: &str,
+        usage: &str,
+    ) -> std::result::Result<JsValue, String> {
         let args = js_sys::Array::new();
         args.push(&JsValue::from_str(format));
         args.push(&js_sys::Uint8Array::from(der).into());
-        args.push(&algorithm(&[("name", "RSASSA-PKCS1-v1_5"), ("hash", hash)])?);
+        args.push(&algorithm(&[
+            ("name", "RSASSA-PKCS1-v1_5"),
+            ("hash", hash),
+        ])?);
         args.push(&JsValue::FALSE);
         args.push(&js_sys::Array::of1(&JsValue::from_str(usage)).into());
         subtle_call("importKey", &args).await
@@ -244,7 +292,11 @@ impl WebCryptoRsa {
 }
 
 impl azlin_token::providers::Rsa for WebCryptoRsa {
-    fn sign_sha256<'a>(&'a self, pkcs8_der: &'a [u8], msg: &'a [u8]) -> BoxFut<'a, std::result::Result<Vec<u8>, String>> {
+    fn sign_sha256<'a>(
+        &'a self,
+        pkcs8_der: &'a [u8],
+        msg: &'a [u8],
+    ) -> BoxFut<'a, std::result::Result<Vec<u8>, String>> {
         Box::pin(async move {
             let key = Self::import("pkcs8", pkcs8_der, "SHA-256", "sign").await?;
             let args = js_sys::Array::new();
@@ -256,7 +308,12 @@ impl azlin_token::providers::Rsa for WebCryptoRsa {
         })
     }
 
-    fn verify_sha1<'a>(&'a self, spki_der: &'a [u8], msg: &'a [u8], sig: &'a [u8]) -> BoxFut<'a, std::result::Result<bool, String>> {
+    fn verify_sha1<'a>(
+        &'a self,
+        spki_der: &'a [u8],
+        msg: &'a [u8],
+        sig: &'a [u8],
+    ) -> BoxFut<'a, std::result::Result<bool, String>> {
         Box::pin(async move {
             let key = Self::import("spki", spki_der, "SHA-1", "verify").await?;
             let args = js_sys::Array::new();
@@ -264,7 +321,10 @@ impl azlin_token::providers::Rsa for WebCryptoRsa {
             args.push(&key);
             args.push(&js_sys::Uint8Array::from(sig).into());
             args.push(&js_sys::Uint8Array::from(msg).into());
-            Ok(subtle_call("verify", &args).await?.as_bool().unwrap_or(false))
+            Ok(subtle_call("verify", &args)
+                .await?
+                .as_bool()
+                .unwrap_or(false))
         })
     }
 }
@@ -272,22 +332,46 @@ impl azlin_token::providers::Rsa for WebCryptoRsa {
 /// The renewal of the nodes' certificates from the Worker's secrets and vars (module docs); none
 /// when it is not configured, said once per isolate when only part of it is.
 fn renewer(env: &Env) -> Option<Renewer> {
-    let set = |name: &str| var(env, name).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    let parts = [set("ACME_ACCOUNT_KEY"), set("CHALLENGE_ZONE_TOKEN"), set("CHALLENGE_ZONE"), set("CHALLENGE_ZONE_ID")];
-    let named = ["ACME_ACCOUNT_KEY", "CHALLENGE_ZONE_TOKEN", "CHALLENGE_ZONE", "CHALLENGE_ZONE_ID"];
-    let missing: Vec<&str> = parts.iter().zip(named).filter(|(p, _)| p.is_none()).map(|(_, n)| n).collect();
+    let set = |name: &str| {
+        var(env, name)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let parts = [
+        set("ACME_ACCOUNT_KEY"),
+        set("CHALLENGE_ZONE_TOKEN"),
+        set("CHALLENGE_ZONE"),
+        set("CHALLENGE_ZONE_ID"),
+    ];
+    let named = [
+        "ACME_ACCOUNT_KEY",
+        "CHALLENGE_ZONE_TOKEN",
+        "CHALLENGE_ZONE",
+        "CHALLENGE_ZONE_ID",
+    ];
+    let missing: Vec<&str> = parts
+        .iter()
+        .zip(named)
+        .filter(|(p, _)| p.is_none())
+        .map(|(_, n)| n)
+        .collect();
     if missing.len() == named.len() {
         return None;
     }
     if !missing.is_empty() {
-        azlin_token::log_err(&format!("the nodes' certificates are not renewed: {} not set", missing.join(", ")));
+        azlin_token::log_err(&format!(
+            "the nodes' certificates are not renewed: {} not set",
+            missing.join(", ")
+        ));
         return None;
     }
     let [Some(key), Some(zone_token), Some(zone_name), Some(zone_id)] = parts else {
         return None;
     };
     let Some(pkcs8) = azlin_proto::b64_decode(&key) else {
-        azlin_token::log_err("ACME_ACCOUNT_KEY is not base64: the nodes' certificates are not renewed");
+        azlin_token::log_err(
+            "ACME_ACCOUNT_KEY is not base64: the nodes' certificates are not renewed",
+        );
         return None;
     };
     let key = match WebCryptoKey::new(pkcs8) {
@@ -300,8 +384,10 @@ fn renewer(env: &Env) -> Option<Renewer> {
     Some(Renewer {
         http: Box::new(WorkerFetch),
         key: Box::new(key),
-        directory: set("ACME_DIRECTORY").unwrap_or_else(|| azlin_proto::acme::LETS_ENCRYPT.to_string()),
-        dns_api: set("CHALLENGE_DNS_API").unwrap_or_else(|| azlin_proto::acme::CLOUDFLARE_API.to_string()),
+        directory: set("ACME_DIRECTORY")
+            .unwrap_or_else(|| azlin_proto::acme::LETS_ENCRYPT.to_string()),
+        dns_api: set("CHALLENGE_DNS_API")
+            .unwrap_or_else(|| azlin_proto::acme::CLOUDFLARE_API.to_string()),
         zone_id,
         zone_name,
         zone_token,
@@ -314,29 +400,48 @@ thread_local! {
 }
 
 fn var(env: &Env, name: &str) -> Option<String> {
-    env.secret(name).ok().map(|s| s.to_string()).or_else(|| env.var(name).ok().map(|v| v.to_string()))
+    env.secret(name)
+        .ok()
+        .map(|s| s.to_string())
+        .or_else(|| env.var(name).ok().map(|v| v.to_string()))
 }
 
 fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
     if let Some(s) = SERVICE.with(|s| s.borrow().clone()) {
         return Ok(s);
     }
-    let control_url = var(env, "CONTROL_URL").ok_or_else(|| worker::Error::RustError("CONTROL_URL missing".into()))?;
+    let control_url = var(env, "CONTROL_URL")
+        .ok_or_else(|| worker::Error::RustError("CONTROL_URL missing".into()))?;
     let control_token = var(env, "CONTROL_TOKEN");
-    let masters_text = var(env, "TOKEN_MASTER").ok_or_else(|| worker::Error::RustError("TOKEN_MASTER missing".into()))?;
+    let masters_text = var(env, "TOKEN_MASTER")
+        .ok_or_else(|| worker::Error::RustError("TOKEN_MASTER missing".into()))?;
     // every generation it was given; it mints with the newest one master_generations lists (§4.9)
-    let masters = MasterKey::parse_list(&masters_text).map_err(|e| worker::Error::RustError(format!("TOKEN_MASTER: {e}")))?;
+    let masters = MasterKey::parse_list(&masters_text)
+        .map_err(|e| worker::Error::RustError(format!("TOKEN_MASTER: {e}")))?;
     // parse_list answers at least one master (else an error), newest first
-    let token_master = masters.first().map(|m| m.key).ok_or_else(|| worker::Error::RustError("TOKEN_MASTER: no master".into()))?;
+    let token_master = masters
+        .first()
+        .map(|m| m.key)
+        .ok_or_else(|| worker::Error::RustError("TOKEN_MASTER: no master".into()))?;
     let token_masters: Vec<String> = masters.iter().map(MasterKey::entry).collect();
     // a malformed ISSUER_KEYS says so (RCONTROL17 RC24), not "no key for <tier>"
     let issuer_keys: BTreeMap<String, String> = match var(env, "ISSUER_KEYS") {
-        Some(j) => serde_json::from_str(&j).map_err(|e| worker::Error::RustError(format!("ISSUER_KEYS is not the JSON of `azctl token keys`: {e}")))?,
+        Some(j) => serde_json::from_str(&j).map_err(|e| {
+            worker::Error::RustError(format!(
+                "ISSUER_KEYS is not the JSON of `azctl token keys`: {e}"
+            ))
+        })?,
         None => BTreeMap::new(),
     };
-    let flag = |name: &str| var(env, name).map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
+    let flag = |name: &str| {
+        var(env, name)
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    };
     // 0 or unset: the clock's year (AZLINSEC17 F31); a number pins it
-    let year = var(env, "ISSUER_YEAR").and_then(|y| y.parse().ok()).unwrap_or(0);
+    let year = var(env, "ISSUER_YEAR")
+        .and_then(|y| y.parse().ok())
+        .unwrap_or(0);
     let cfg = Config {
         token_master,
         token_masters,
@@ -346,10 +451,16 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         base_url: var(env, "BASE_URL").unwrap_or_default(),
         state_dir: None,
         year,
-        webhook_secret: var(env, "WEBHOOK_SECRET").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        webhook_secret: var(env, "WEBHOOK_SECRET")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
         // cash by post (CONTRACT cash v1): the codes' key and the operator's postal address; a
         // broken address turns cash off (and says so), not the whole server
-        cash: azlin_token::cash::CashConfig::from_parts(var(env, "CASH_KEY"), var(env, "CASH_MAIL_TO").as_deref()).unwrap_or_else(|e| {
+        cash: azlin_token::cash::CashConfig::from_parts(
+            var(env, "CASH_KEY"),
+            var(env, "CASH_MAIL_TO").as_deref(),
+        )
+        .unwrap_or_else(|e| {
             azlin_token::log_err(&format!("CASH_MAIL_TO: {e}; cash payments are off"));
             None
         }),
@@ -366,12 +477,28 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
     }
     let payment = providers(env, &cfg)?;
     let db = Client::new(WorkerHttp, &control_url, control_token);
-    let platform = match (var(env, "TURSO_API_TOKEN"), var(env, "TURSO_ORG"), var(env, "TURSO_DATABASE")) {
-        (Some(api_token), Some(org), Some(database)) => Some(azlin_token::upkeep::TursoPlatform { api_token, org, database, base: None }),
+    let platform = match (
+        var(env, "TURSO_API_TOKEN"),
+        var(env, "TURSO_ORG"),
+        var(env, "TURSO_DATABASE"),
+    ) {
+        (Some(api_token), Some(org), Some(database)) => Some(azlin_token::upkeep::TursoPlatform {
+            api_token,
+            org,
+            database,
+            base: None,
+        }),
         _ => None,
     };
     let prices = azlin_token::PriceConfig {
-        map_keys: var(env, "MAP_KEYS").map(|v| v.split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect()).unwrap_or_default(),
+        map_keys: var(env, "MAP_KEYS")
+            .map(|v| {
+                v.split(',')
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
         cluster: var(env, "CLUSTER").unwrap_or_default(),
     };
     let svc = Rc::new(
@@ -426,8 +553,12 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     // bounded before it is read (RCONTROL17 RC8): a declared length over the limit is refused
     // unread; `Service::handle` checks what was read
     let declared = req.headers().get("content-length").ok().flatten();
-    if declared.and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > azlin_token::MAX_BODY_BYTES) {
-        let r = azlin_token::Response::error(413, "body_too_large", "the request body is too large");
+    if declared
+        .and_then(|n| n.trim().parse::<usize>().ok())
+        .is_some_and(|n| n > azlin_token::MAX_BODY_BYTES)
+    {
+        let r =
+            azlin_token::Response::error(413, "body_too_large", "the request body is too large");
         return respond(r);
     }
     let body = match req.bytes().await {
@@ -435,7 +566,11 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         // a body that did not arrive is a bad request, not an empty one
         Err(e) => {
             console_sink(&format!("a request body could not be read: {e}"));
-            return respond(azlin_token::Response::error(400, "bad_request", "the request body could not be read"));
+            return respond(azlin_token::Response::error(
+                400,
+                "bad_request",
+                "the request body could not be read",
+            ));
         }
     };
     let r = azlin_token::Request {
@@ -455,7 +590,9 @@ fn respond(out: azlin_token::Response) -> Result<Response> {
     for (k, v) in &out.headers {
         h.set(k, v)?;
     }
-    Ok(Response::from_bytes(out.body)?.with_status(out.status).with_headers(h))
+    Ok(Response::from_bytes(out.body)?
+        .with_status(out.status)
+        .with_headers(h))
 }
 
 #[event(scheduled)]

@@ -5,7 +5,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use super::build::out_dir;
 
@@ -14,29 +13,40 @@ pub const SLIRP_HOST: &str = "10.0.2.2";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     CloudX86,
+    /// A Dell PowerEdge T640 (Rack Rental's stage 0 server), or a generic x86_64 server of its
+    /// kind: Intel Xeon, an LSI HBA or a PERC in HBA mode, Broadcom or Intel 10 Gbit, iDRAC.
+    T640,
     QemuArm64,
 }
 
 impl Target {
     /// Every target's name, in one list: the help of every `--target` and [`Target::parse`] read
-    /// it, so the help never offers what the code refuses. No bare-metal target exists yet: the
-    /// first comes with the hardware profile of the server actually rented.
-    pub const NAMES: [&'static str; 2] = ["cloud-x86", "qemu-arm64"];
+    /// it, so the help never offers what the code refuses. The one bare-metal target is the
+    /// stage-0 server's (`t640`); others come with the hardware profiles of the servers rented.
+    pub const NAMES: [&'static str; 3] = ["cloud-x86", "qemu-arm64", "t640"];
 
-    /// Every target, in [`Target::NAMES`]' order.
-    pub const ALL: [Target; 2] = [Target::CloudX86, Target::QemuArm64];
+    /// Every target, in [`Target::NAMES`]' order: every list of targets (the build, the CVE
+    /// check's compiled files, `test kernel`) is this one.
+    pub const ALL: [Target; 3] = [Target::CloudX86, Target::QemuArm64, Target::T640];
+
+    /// The arch of the `azinit` the target's kernel embeds.
+    pub fn arch(&self) -> &'static str {
+        match self {
+            Target::QemuArm64 => "aarch64",
+            Target::CloudX86 | Target::T640 => "x86_64",
+        }
+    }
 
     pub fn parse(s: &str) -> anyhow::Result<Target> {
         Target::ALL
             .into_iter()
             .find(|t| t.name() == s)
-            .ok_or_else(|| {
-                anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", "))
-            })
+            .ok_or_else(|| anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", ")))
     }
     pub fn name(&self) -> &'static str {
         match self {
             Target::CloudX86 => "cloud-x86",
+            Target::T640 => "t640",
             Target::QemuArm64 => "qemu-arm64",
         }
     }
@@ -51,8 +61,8 @@ impl Target {
     pub fn kernel(&self) -> anyhow::Result<PathBuf> {
         let out = out_dir()?;
         let p = match self {
-            Target::CloudX86 => out.join("cloud-x86.bzImage"),
             Target::QemuArm64 => out.join("qemu-arm64.Image"),
+            other => out.join(format!("{}.bzImage", other.name())),
         };
         anyhow::ensure!(
             p.exists(),
@@ -66,6 +76,9 @@ impl Target {
         match self {
             Target::QemuArm64 => "console=ttyAMA0 panic=10 loglevel=5 init=/init azlin.target=qemu-arm64 azlin.slot=a",
             Target::CloudX86 => "console=ttyS0,115200 panic=10 loglevel=5 init=/init azlin.target=cloud-x86 azlin.slot=a",
+            // iDRAC's virtual console (VGA) and its serial-over-LAN on COM2, which is last: the
+            // last console= is /dev/console, where init writes
+            Target::T640 => "console=tty0 panic=10 loglevel=5 init=/init azlin.target=t640 console=ttyS1,115200 azlin.slot=a",
         }
     }
     pub fn qemu(&self) -> &'static str {
@@ -78,7 +91,7 @@ impl Target {
 
 /// `kvm` on Linux with /dev/kvm, `hvf` on macOS for the native target, else `tcg`.
 pub fn accel(t: &Target) -> &'static str {
-    let native = *t == Target::native();
+    let native = *t == Target::native() || t.arch() == std::env::consts::ARCH;
     if cfg!(target_os = "linux") && native && Path::new("/dev/kvm").exists() {
         "kvm"
     } else if cfg!(target_os = "macos") && native {
@@ -170,17 +183,22 @@ pub fn disk_args(dir: &Path, disks: &[PathBuf], drill: bool) -> Vec<String> {
 }
 
 /// Where a node VM's serial console goes: `<dir>/console.log`, appended to, so a restart (a
-/// crash, a drill's) keeps what came before it.
-fn console_args(dir: &Path) -> Vec<String> {
-    vec![
-        "-chardev".into(),
-        format!(
-            "file,id=console,path={},append=on",
-            dir.join("console.log").display()
-        ),
-        "-serial".into(),
-        "chardev:console".into(),
-    ]
+/// crash, a drill's) keeps what came before it. It is the serial port the target's kernel writes
+/// its console to: COM1, or COM2 on the T640 (iDRAC's serial-over-LAN), whose COM1 stays empty.
+fn console_args(target: &Target, dir: &Path) -> Vec<String> {
+    let mut a: Vec<String> = Vec::new();
+    if *target == Target::T640 {
+        a.push("-serial".to_string());
+        a.push("null".to_string());
+    }
+    a.push("-chardev".to_string());
+    a.push(format!(
+        "file,id=console,path={},append=on",
+        dir.join("console.log").display()
+    ));
+    a.push("-serial".to_string());
+    a.push("chardev:console".to_string());
+    a
 }
 
 /// The QEMU command for a node VM. Serial output goes to `<dir>/console.log`.
@@ -218,7 +236,8 @@ pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
         "-smp",
         &spec.cpus.to_string(),
     ]);
-    c.arg("-nographic").args(console_args(&spec.dir));
+    c.arg("-nographic")
+        .args(console_args(&spec.target, &spec.dir));
     c.args(["-monitor"])
         .arg(format!("unix:{},server,nowait", spec.monitor.display()));
     c.arg("-kernel").arg(&kernel);
@@ -252,6 +271,7 @@ pub fn monitor(_sock: &Path, _cmd: &str) -> std::io::Result<()> {
 pub fn monitor(sock: &Path, cmd: &str) -> std::io::Result<()> {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
+    use std::time::Duration;
     let mut s = UnixStream::connect(sock)?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
     s.set_read_timeout(Some(Duration::from_millis(500)))?;
@@ -292,6 +312,22 @@ pub fn qemu_available(t: &Target) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Dell T640 (stage 0's server) is an image target of its own: an x86_64 kernel
+    /// `t640.bzImage`, its console on iDRAC's serial-over-LAN (COM2) last, and every list of
+    /// targets (build, CVE files, `test kernel`) knows it from this one table.
+    #[test]
+    fn the_t640_is_an_image_target_of_its_own() {
+        let t = Target::parse("t640").expect("a target");
+        assert_eq!(t.name(), "t640");
+        assert_eq!(t.qemu(), "qemu-system-x86_64");
+        assert!(t.cmdline().contains("azlin.target=t640"));
+        assert!(t.cmdline().ends_with("console=ttyS1,115200 azlin.slot=a"));
+        let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
+        assert_eq!(names, Target::NAMES);
+        assert_eq!(Target::parse("t640").unwrap().arch(), "x86_64");
+        assert_eq!(Target::parse("qemu-arm64").unwrap().arch(), "aarch64");
+    }
 
     /// CPU vulnerability mitigations stay on for every target (microcode ships with the image):
     /// no kernel command line, built-in or written by the image scripts, turns them off.
@@ -358,9 +394,8 @@ mod tests {
                 .chain(["--target".to_string(), t.to_string()])
                 .collect()
         };
-        let refs = |v: &Vec<String>| -> bool {
-            parse(&v.iter().map(String::as_str).collect::<Vec<_>>())
-        };
+        let refs =
+            |v: &Vec<String>| -> bool { parse(&v.iter().map(String::as_str).collect::<Vec<_>>()) };
         assert!(!refs(&with("generic-x86")), "refused at parse time");
         assert!(!parse(&create), "site create needs --target");
         assert!(refs(&with("cloud-x86")));
@@ -374,10 +409,29 @@ mod tests {
     /// starting empty, so what led up to it is still there to read.
     #[test]
     fn the_console_log_is_appended_to_over_restarts() {
-        let a = console_args(Path::new("/x"));
+        let a = console_args(&Target::CloudX86, Path::new("/x"));
         assert_eq!(
             a,
             [
+                "-chardev",
+                "file,id=console,path=/x/console.log,append=on",
+                "-serial",
+                "chardev:console"
+            ]
+        );
+    }
+
+    /// The T640's kernel writes its console to COM2 (iDRAC's serial-over-LAN), so its VM has
+    /// COM1 empty and COM2 in the console log, as the server has; with the log on COM1 the boot
+    /// test read nothing init said.
+    #[test]
+    fn the_t640_s_console_log_is_its_second_serial_port() {
+        let a = console_args(&Target::T640, Path::new("/x"));
+        assert_eq!(
+            a,
+            [
+                "-serial",
+                "null",
                 "-chardev",
                 "file,id=console,path=/x/console.log,append=on",
                 "-serial",

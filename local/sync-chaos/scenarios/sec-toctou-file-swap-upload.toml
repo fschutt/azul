@@ -1,0 +1,27 @@
+id = "sec-toctou-file-swap-upload"
+class = "security"
+title = "Between the scan and the upload a file is swapped for a link to a secret outside the root: the secret never reaches the drive"
+rules = ["S3", "A6", "S1"]
+sources = ["ICLOUD-013"]
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+needs = ["pause"]
+# Two layers stop it: the upload opens without following a link, and checks the file is the
+# one it scanned. With both off the secret goes up.
+catches = ["follow-symlinks+no-change-check"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "draft.txt", text = "a draft" },
+  { do = "sync_bg", device = "a", pause_at = "before-upload" },
+  { do = "rm", device = "a", path = "draft.txt" },
+  { do = "symlink", device = "a", path = "draft.txt", target = "{outside}/secret.txt" },
+  { do = "cont", device = "a" },
+  { do = "wait", device = "a" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "remote_never_has" },
+  { check = "problem", device = "a", code = "changed-during-sync", key = "draft.txt" },
+  { check = "outside_untouched" },
+]

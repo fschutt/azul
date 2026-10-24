@@ -148,7 +148,9 @@ pub fn book_reversal_in(
                 let num = i128::from(sale.gross.abs()) * i128::from(reversed);
                 money::div_round(num, i128::from(c.gross.abs()).max(1)) as Cents
             };
-            let euros = eur.map_or_else(in_proportion, Cents::abs).min(sale.gross.abs());
+            let euros = eur
+                .map_or_else(in_proportion, Cents::abs)
+                .min(sale.gross.abs());
             let charged = Charged {
                 currency: c.currency.clone(),
                 gross: -reversed,

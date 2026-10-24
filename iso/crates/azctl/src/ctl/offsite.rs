@@ -1,6 +1,7 @@
 //! `azctl offsite`: the one-server stage's off-site copy, through the leader's admin endpoint
 //! (`status`, `repair` of an object's lost chunks from the copy, `restore` of a new server from
-//! the copy), and the operator's own way to the copy for `backup export --offsite`.
+//! the copy), and the operator's own way to the copy for `backup export --offsite`. The copy is
+//! any WebDAV server; the client probes it before it writes.
 
 use std::time::Duration;
 
@@ -76,6 +77,46 @@ pub fn for_new_node(found: Option<OffsiteToml>, no_offsite: bool) -> Result<Offs
         }
     }
     Ok(t)
+}
+
+/// Where the Turso exports go in the copy.
+const BACKUPS: &str = "backups/";
+
+/// `backup export --offsite`: the export into the copy's `backups/` (after the probe: the target
+/// is a WebDAV server, its base made), then the environment's exports older than its days out of
+/// it, the newest always kept. The export's URL and the names deleted.
+pub async fn upload_export(
+    cfg: &CtlConfig,
+    env: &str,
+    to: Option<String>,
+    name: &str,
+    export: Vec<u8>,
+    now: i64,
+) -> anyhow::Result<(String, Vec<String>)> {
+    use azinit::s3d::offsite::{shown_url, DavClient};
+    let target = target(cfg, env, to)?;
+    // the copy's password travels on it: only the target's pinned roots are trusted
+    let http = azinit::s3d::offsite::http_client(&target, None).map_err(|e| anyhow::anyhow!(e))?;
+    let dav = DavClient::new(&target, http).map_err(|e| anyhow::anyhow!(e))?;
+    let shown = shown_url(dav.target());
+    dav.ready()
+        .await
+        .map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let at = format!("{BACKUPS}{name}");
+    dav.put_bytes(&at, bytes::Bytes::from(export))
+        .await
+        .map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
+    let names = dav
+        .list(BACKUPS)
+        .await
+        .map_err(|e| anyhow::anyhow!("{BACKUPS}: {e}"))?;
+    let gone = super::backup::expired(env, &names, now, cfg.backup_keep_days(env));
+    for n in &gone {
+        dav.delete(&format!("{BACKUPS}{n}"))
+            .await
+            .map_err(|e| anyhow::anyhow!("{BACKUPS}{n}: {e}"))?;
+    }
+    Ok((format!("{shown}{at}"), gone))
 }
 
 /// `offsite status --node N`: the copier's state on that node.
@@ -196,7 +237,10 @@ mod tests {
     #[test]
     fn a_new_node_without_a_target_is_refused_unless_the_operator_opts_out() {
         let e = for_new_node(None, false).unwrap_err();
-        assert!(e.contains("offsite.url") && e.contains("--no-offsite"), "{e}");
+        assert!(
+            e.contains("offsite.url") && e.contains("--no-offsite"),
+            "{e}"
+        );
         assert_eq!(for_new_node(None, true), Ok(OffsiteToml::default()));
         assert_eq!(
             for_new_node(Some(storage_box()), true),
@@ -219,7 +263,10 @@ mod tests {
             },
         ] {
             let e = for_new_node(Some(t), false).unwrap_err();
-            assert!(e.contains("offsite.user") || e.contains("offsite.password"), "{e}");
+            assert!(
+                e.contains("offsite.user") || e.contains("offsite.password"),
+                "{e}"
+            );
         }
     }
 }

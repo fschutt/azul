@@ -1137,7 +1137,11 @@ fn a_sepa_return_or_chargeback_nobody_decided_on_pages_the_operator() {
     assert_eq!(keys(&f), strings(&["payment-reversal"]));
     let rule = Class::PaymentReversal.rule();
     assert_eq!(rule.severity, Severity::Warning);
-    assert!(rule.todo.contains("payments accept") && rule.todo.contains("stop-mandate"), "{}", rule.todo);
+    assert!(
+        rule.todo.contains("payments accept") && rule.todo.contains("stop-mandate"),
+        "{}",
+        rule.todo
+    );
     // decided (accepted, or the mandate stopped): nothing open, nothing to page
     f.service.open_reversals = 0;
     assert!(keys(&f).is_empty(), "{:?}", keys(&f));
@@ -1185,6 +1189,24 @@ fn a_node_with_a_disk_that_needs_the_operator_raises_disk_attention() {
     );
 }
 
+/// One symptom on most of a server's disks at once is a controller, a cable or the kernel: no
+/// disk drains for it, and the operator is paged instead, a day long per report.
+#[test]
+fn a_fault_most_disks_of_a_server_show_at_once_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].disks_server_wide_at = Some(NOW - HOUR);
+    assert_eq!(keys(&f), strings(&["disks-server-wide:n2"]));
+    let r = Class::DisksServerWide.rule();
+    assert_eq!(r.severity, Severity::Critical);
+    assert!(r.todo.contains("controller"), "{}", r.todo);
+    assert!(r.todo.contains("azctl disk life"), "{}", r.todo);
+    f.nodes[1].disks_server_wide_at = Some(NOW - 25 * HOUR);
+    assert!(
+        keys(&f).is_empty(),
+        "the node repeats it daily while it lasts"
+    );
+}
+
 #[test]
 fn a_damaged_metadata_copy_and_a_late_off_site_copy_reach_the_operator() {
     let mut f = healthy(2, 1);
@@ -1227,7 +1249,10 @@ fn a_node_without_an_off_site_copy_pages_the_operator() {
     assert_eq!(rule.severity, Severity::Critical);
     assert!(rule.todo.contains("[offsite]"), "{}", rule.todo);
     f.nodes[0].offsite_missing_at = Some(NOW - 25 * HOUR);
-    assert!(keys(&f).is_empty(), "an event the node repeats hourly: it closes when they stop");
+    assert!(
+        keys(&f).is_empty(),
+        "an event the node repeats hourly: it closes when they stop"
+    );
 }
 
 /// A certificate for our names that we did not issue, in the CT logs, pages at once: it is the
@@ -1249,7 +1274,10 @@ fn a_certificate_for_our_names_that_we_did_not_issue_pages_the_operator() {
 // ---- silences ----------------------------------------------------------------------------------
 
 fn silence(matchers: &[&str], ends_at: i64) -> Silence {
-    let m: Vec<Matcher> = matchers.iter().map(|m| Matcher::parse(m).unwrap()).collect();
+    let m: Vec<Matcher> = matchers
+        .iter()
+        .map(|m| Matcher::parse(m).unwrap())
+        .collect();
     Silence::new(1, m, NOW, ends_at - NOW, "stage 1 keeps no copy", "felix").unwrap()
 }
 
@@ -1258,7 +1286,8 @@ fn a_silence_holds_back_the_pages_its_labels_match_and_no_others() {
     let missing = row(1, &Alert::of_node(Class::OffsiteMissing, 3, 1), NOW);
     let down = row(2, &Alert::of_node(Class::NodeDown, 3, 1), NOW);
     let other = row(3, &Alert::of_node(Class::OffsiteMissing, 4, 2), NOW);
-    let sites = std::collections::BTreeMap::from([(3, "ams1".to_string()), (4, "fsn1".to_string())]);
+    let sites =
+        std::collections::BTreeMap::from([(3, "ams1".to_string()), (4, "fsn1".to_string())]);
     let rows = vec![missing, down, other];
     let due = |s: &[Silence]| {
         due_notices_with(&rows, s, &sites, NOW, None)
@@ -1310,9 +1339,15 @@ fn a_silenced_page_pages_on_the_first_evaluation_after_its_silence_ends() {
     let mut early = s.clone();
     early.ends_at = NOW + 60;
     assert_eq!(
-        due_notices_with(std::slice::from_ref(&open), &[early], &sites, NOW + 60, None)
-            .notices
-            .len(),
+        due_notices_with(
+            std::slice::from_ref(&open),
+            &[early],
+            &sites,
+            NOW + 60,
+            None
+        )
+        .notices
+        .len(),
         1
     );
 }
@@ -1326,10 +1361,19 @@ fn a_silence_needs_a_known_matcher_a_reason_and_an_end_within_ninety_days() {
         Silence::new(1, m(), NOW, 90 * DAY + 1, "why", "who").is_err(),
         "over the cap"
     );
-    assert!(Silence::new(1, m(), NOW, 0, "why", "who").is_err(), "no end");
+    assert!(
+        Silence::new(1, m(), NOW, 0, "why", "who").is_err(),
+        "no end"
+    );
     assert!(Silence::new(1, m(), NOW, -5, "why", "who").is_err());
-    assert!(Silence::new(1, m(), NOW, DAY, "  ", "who").is_err(), "no reason");
-    assert!(Silence::new(1, m(), NOW, DAY, "why", "").is_err(), "no author");
+    assert!(
+        Silence::new(1, m(), NOW, DAY, "  ", "who").is_err(),
+        "no reason"
+    );
+    assert!(
+        Silence::new(1, m(), NOW, DAY, "why", "").is_err(),
+        "no author"
+    );
     assert!(
         Silence::new(1, vec![], NOW, DAY, "why", "who").is_err(),
         "it would silence everything"

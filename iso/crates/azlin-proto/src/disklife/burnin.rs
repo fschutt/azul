@@ -319,8 +319,9 @@ pub struct Facts {
     /// passes; None with fewer than two of them.
     pub siblings_write_mbps: Option<u32>,
     pub siblings_read_mbps: Option<u32>,
-    /// A process-mode directory: the pass covers a bounded part of a shared disk, so coverage is
-    /// not judged (SMART is, from the directory's fake reading when it has one).
+    /// A process-mode directory: the pass covers a bounded part of a shared disk, so coverage
+    /// and the speed against the siblings are not judged (SMART is, from the directory's fake
+    /// reading when it has one).
     pub process_mode: bool,
 }
 
@@ -399,10 +400,17 @@ pub fn judge(f: &Facts) -> Result<(), String> {
     // a process-mode directory without a fake reading has two empty summaries and no growth;
     // one with a fake reading is judged like a disk, so the gate can be shown to refuse
     smart_growth(&f.smart_before, &f.smart_after, &mut why);
-    for (pass, rate, siblings) in [
-        ("writes", f.write_mbps, f.siblings_write_mbps),
-        ("reads", f.read_mbps, f.siblings_read_mbps),
-    ] {
+    // directories of one host disk (or a VM's images on it) differ in speed by the host's
+    // scheduling, not by their media: only real disks are compared with their siblings
+    let compared = if f.process_mode {
+        Vec::new()
+    } else {
+        vec![
+            ("writes", f.write_mbps, f.siblings_write_mbps),
+            ("reads", f.read_mbps, f.siblings_read_mbps),
+        ]
+    };
+    for (pass, rate, siblings) in compared {
         if let (Some(r), Some(m)) = (rate, siblings) {
             if u64::from(r) * 100 < u64::from(m) * MIN_SIBLING_PERCENT {
                 why.push(format!(

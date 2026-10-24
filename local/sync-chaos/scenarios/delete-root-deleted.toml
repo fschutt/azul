@@ -1,0 +1,29 @@
+id = "delete-root-deleted"
+class = "delete"
+title = "The synced folder itself is deleted (or its network share is gone): nothing is deleted on the drive or elsewhere"
+rules = ["D3", "D1"]
+sources = ["ICEDRIVE-019"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+# Two layers stop this: the root's identity and the breaker ("would empty the folder"). Each
+# combination switches one layer off; the other must still hold. With both off the drive loses
+# everything, which is what the existing azcloud-kit sync does for a folder of up to 10 files.
+catches = ["no-root-check+no-mass-delete"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "vm/disk.img", text = "the only copy of a big file" },
+  { do = "write", device = "a", path = "vm/notes.txt", text = "notes" },
+  { do = "write", device = "a", path = "vm/keys.txt", text = "keys" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "remove_root", device = "a" },
+  { do = "sync", device = "a", expect_exit = "any" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "a", code = "root-missing" },
+  { check = "remote_count", count = 3 },
+  { check = "files_count", device = "b", count = 3 },
+  { check = "trash_empty", device = "b" },
+]

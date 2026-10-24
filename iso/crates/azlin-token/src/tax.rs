@@ -44,7 +44,9 @@ pub const S3_PERMISSION_PREFIX: &str = "s3_permission:";
 /// needs the tax office's permission ([`S3_PERMISSION_PREFIX`]).
 pub fn officially_quoted(currency: &str) -> bool {
     currency.eq_ignore_ascii_case(BOOKS_CURRENCY)
-        || azul_pay_methods::currency::ECB_RATES.iter().any(|(c, _)| c.eq_ignore_ascii_case(currency))
+        || azul_pay_methods::currency::ECB_RATES
+            .iter()
+            .any(|(c, _)| c.eq_ignore_ascii_case(currency))
 }
 /// `registered:<CC>` = the rate per mille: a jurisdiction outside the EU we are registered in,
 /// whose VAT the checkout charges inside the price (`azlin_tax::jurisdictions`).
@@ -355,7 +357,9 @@ pub async fn refuse_country<H: HttpPost>(db: &Client<H>, country: Country) -> Re
     let set = if sanctioned {
         None
     } else {
-        setting(db, &format!("{POLICY_PREFIX}{country}")).await.map_err(db_err)?
+        setting(db, &format!("{POLICY_PREFIX}{country}"))
+            .await
+            .map_err(db_err)?
     };
     if policy_from(set.as_deref(), country) != Policy::Block {
         return Ok(());
@@ -469,7 +473,8 @@ fn insert_sql() -> String {
 /// euros its provider settled it for (and its reversals with it), and is booked in a later run.
 pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaError> {
     // the table of payments in other currencies, on a database `schema apply` has not reached
-    db.execute(&crate::schema_table("payment_fx"), vec![]).await?;
+    db.execute(&crate::schema_table("payment_fx"), vec![])
+        .await?;
     let max_sql = "select coalesce(max(event_id), 0) as n from tax_journal";
     let max = query(db, max_sql, vec![]).await?;
     let mut after = max.first().map_or(0, |r| r.i64("n"));
@@ -523,7 +528,11 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
                 Some(sale) => sale,
                 None => {
                     // its sale waits for its euros: the reversal waits with it
-                    if !db.query(UNBOOKED_SALE_SQL, args![checkout.clone()]).await?.is_empty() {
+                    if !db
+                        .query(UNBOOKED_SALE_SQL, args![checkout.clone()])
+                        .await?
+                        .is_empty()
+                    {
                         continue;
                     }
                     // a sale from before the journal existed: reversed as it would have been booked

@@ -10,7 +10,10 @@ fn loopback_name(host: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
-    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
     bare.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
@@ -25,7 +28,9 @@ pub fn loopback_host(header: &str) -> bool {
     let host = if let Some(rest) = h.strip_prefix('[') {
         // [::1] or [::1]:8784
         match rest.split_once(']') {
-            Some((inner, port)) if port.is_empty() || port.strip_prefix(':').is_some_and(valid_port) => {
+            Some((inner, port))
+                if port.is_empty() || port.strip_prefix(':').is_some_and(valid_port) =>
+            {
                 format!("[{inner}]")
             }
             _ => return false,
@@ -41,7 +46,10 @@ pub fn loopback_host(header: &str) -> bool {
 }
 
 fn valid_port(p: &str) -> bool {
-    !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok()
+    !p.is_empty()
+        && p.len() <= 5
+        && p.bytes().all(|b| b.is_ascii_digit())
+        && p.parse::<u16>().is_ok()
 }
 
 /// A webhook URL that stays on this computer, split for the plain HTTP client.
@@ -57,7 +65,11 @@ pub struct LoopbackUrl {
 /// `url` when it is `http://<loopback>[:port]/...` and nothing else: no other scheme (the
 /// sandbox speaks plain HTTP on this computer), no userinfo, no public name.
 pub fn loopback_webhook_url(url: &str) -> Result<LoopbackUrl, Error> {
-    let refuse = || Error::NotLoopback(format!("the webhook URL {url:?} is not http:// on this computer"));
+    let refuse = || {
+        Error::NotLoopback(format!(
+            "the webhook URL {url:?} is not http:// on this computer"
+        ))
+    };
     let rest = url.trim().strip_prefix("http://").ok_or_else(refuse)?;
     let (authority, path) = match rest.find(['/', '?', '#']) {
         Some(i) => (rest.get(..i).unwrap_or(""), rest.get(i..).unwrap_or("/")),
@@ -75,8 +87,16 @@ pub fn loopback_webhook_url(url: &str) -> Result<LoopbackUrl, Error> {
             None => (authority.to_string(), ""),
         }
     };
-    let port = if port.is_empty() { 80 } else { port.parse::<u16>().map_err(|_| refuse())? };
-    let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+    let port = if port.is_empty() {
+        80
+    } else {
+        port.parse::<u16>().map_err(|_| refuse())?
+    };
+    let path = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
     Ok(LoopbackUrl { host, port, path })
 }
 

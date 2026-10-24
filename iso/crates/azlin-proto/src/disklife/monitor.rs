@@ -148,93 +148,156 @@ pub struct Assessment {
     pub hot: bool,
 }
 
+/// What one finding of the rules is about. The bound across a server's disks compares them:
+/// the same symptom on most disks at once is the server's (a controller, a cable, the kernel),
+/// not each disk's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Symptom {
+    WriteFailed,
+    Vanished,
+    ReadTimeouts,
+    Reallocated,
+    Pending,
+    OfflineUncorrectable,
+    IoErrors,
+    ScrubBad,
+    SlowReads,
+    SmartFailed,
+    /// A note the bound across the server added (held advice, a server-wide cause).
+    Server,
+}
+
+/// One finding of the rules about a disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub level: Level,
+    pub symptom: Symptom,
+    /// One sentence, for the assessment's reasons.
+    pub reason: String,
+}
+
+impl Finding {
+    fn new(level: Level, symptom: Symptom, reason: String) -> Finding {
+        Finding {
+            level,
+            symptom,
+            reason,
+        }
+    }
+}
+
 /// The verdict over `history` (oldest first) and the faults seen now.
 pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits) -> Assessment {
-    let mut found: Vec<(Level, String)> = Vec::new();
+    verdict(findings(history, faults, limits), history.last(), limits)
+}
+
+/// What the rules find about one disk: its `history` (oldest first) and the faults seen now.
+pub fn findings(history: &[Sample], faults: &Faults, limits: &Limits) -> Vec<Finding> {
+    let mut found: Vec<Finding> = Vec::new();
     if faults.write_failed {
-        found.push((Level::OutNow, "writes to it failed".to_string()));
+        found.push(Finding::new(
+            Level::OutNow,
+            Symptom::WriteFailed,
+            "writes to it failed".to_string(),
+        ));
     }
     if faults.vanished {
-        found.push((Level::OutNow, "the disk vanished".to_string()));
+        found.push(Finding::new(
+            Level::OutNow,
+            Symptom::Vanished,
+            "the disk vanished".to_string(),
+        ));
     }
     if faults.read_timeouts >= limits.read_timeouts_out {
-        found.push((
+        found.push(Finding::new(
             Level::OutNow,
+            Symptom::ReadTimeouts,
             format!(
                 "{} reads timed out within the last hour",
                 faults.read_timeouts
             ),
         ));
     }
-    let newest = history.last();
-    if let Some(n) = newest {
-        let since = n.at.saturating_sub(WEEK);
-        let week: Vec<&Sample> = history.iter().filter(|s| s.at >= since).collect();
-        let counters: [(&str, fn(&Sample) -> Option<u64>, u64); 5] = [
-            (
-                "SMART 5 (reallocated sectors)",
-                |s| s.reallocated,
-                limits.reallocated_week,
-            ),
-            (
-                "SMART 197 (pending sectors)",
-                |s| s.pending,
-                limits.pending_week,
-            ),
-            (
-                "SMART 198 (offline uncorrectable sectors)",
-                |s| s.offline_uncorrectable,
-                limits.offline_uncorrectable_week,
-            ),
-            ("I/O errors", |s| Some(s.io_errors), limits.io_errors_week),
-            (
-                "bad needles found by the scrub",
-                |s| Some(s.scrub_bad),
-                limits.scrub_bad_week,
-            ),
-        ];
-        for (name, get, limit) in counters {
-            let Some(grew) = growth(&week, get) else {
-                continue;
-            };
-            if grew > limit {
-                found.push((
-                    Level::Drain,
-                    format!("{name} grew by {grew} within a week (the limit is {limit})"),
-                ));
-            } else if grew > 0 {
-                found.push((
-                    Level::Suspect,
-                    format!("{name} grew by {grew} within a week"),
-                ));
-            }
-        }
-        let run = slow_run(history, limits);
-        if run >= limits.latency_drain_run {
-            found.push((
+    let Some(n) = history.last() else {
+        return found;
+    };
+    let since = n.at.saturating_sub(WEEK);
+    let week: Vec<&Sample> = history.iter().filter(|s| s.at >= since).collect();
+    let counters: [(&str, Symptom, fn(&Sample) -> Option<u64>, u64); 5] = [
+        (
+            "SMART 5 (reallocated sectors)",
+            Symptom::Reallocated,
+            |s| s.reallocated,
+            limits.reallocated_week,
+        ),
+        (
+            "SMART 197 (pending sectors)",
+            Symptom::Pending,
+            |s| s.pending,
+            limits.pending_week,
+        ),
+        (
+            "SMART 198 (offline uncorrectable sectors)",
+            Symptom::OfflineUncorrectable,
+            |s| s.offline_uncorrectable,
+            limits.offline_uncorrectable_week,
+        ),
+        (
+            "I/O errors",
+            Symptom::IoErrors,
+            |s| Some(s.io_errors),
+            limits.io_errors_week,
+        ),
+        (
+            "bad needles found by the scrub",
+            Symptom::ScrubBad,
+            |s| Some(s.scrub_bad),
+            limits.scrub_bad_week,
+        ),
+    ];
+    for (name, symptom, get, limit) in counters {
+        let Some(grew) = growth(&week, get) else {
+            continue;
+        };
+        if grew > limit {
+            found.push(Finding::new(
                 Level::Drain,
-                format!(
-                    "its reads have been much slower than its siblings' for {run} samples in a row"
-                ),
+                symptom,
+                format!("{name} grew by {grew} within a week (the limit is {limit})"),
             ));
-        } else if run >= limits.latency_suspect_run {
-            found.push((
+        } else if grew > 0 {
+            found.push(Finding::new(
                 Level::Suspect,
-                format!(
-                    "its reads have been much slower than its siblings' for {run} samples in a row"
-                ),
-            ));
-        }
-        if n.smart_failed {
-            found.push((
-                Level::Drain,
-                "the disk reports its SMART health failed or predicts its own failure".to_string(),
+                symptom,
+                format!("{name} grew by {grew} within a week"),
             ));
         }
     }
+    let run = slow_run(history, limits);
+    let slow =
+        format!("its reads have been much slower than its siblings' for {run} samples in a row");
+    if run >= limits.latency_drain_run {
+        found.push(Finding::new(Level::Drain, Symptom::SlowReads, slow));
+    } else if run >= limits.latency_suspect_run {
+        found.push(Finding::new(Level::Suspect, Symptom::SlowReads, slow));
+    }
+    if n.smart_failed {
+        found.push(Finding::new(
+            Level::Drain,
+            Symptom::SmartFailed,
+            "the disk reports its SMART health failed or predicts its own failure".to_string(),
+        ));
+    }
+    found
+}
+
+/// The assessment from a disk's findings: the worst level, the reasons worst first, the
+/// weight, and the heat from its `newest` sample.
+pub fn verdict(mut found: Vec<Finding>, newest: Option<&Sample>, limits: &Limits) -> Assessment {
     // worst first; the order within a level stays as found
-    found.sort_by_key(|f| std::cmp::Reverse(f.0));
-    let level = found.first().map(|f| f.0).unwrap_or(Level::Ok);
+    found.sort_by_key(|f| std::cmp::Reverse(f.level));
+    let level = found.first().map(|f| f.level).unwrap_or(Level::Ok);
     let age = inventory::age_weight_milli(newest.and_then(|n| n.power_on_hours).unwrap_or(0));
     let weight_milli = if level >= Level::Suspect {
         age.min(limits.suspect_weight_milli)
@@ -243,12 +306,168 @@ pub fn assess(history: &[Sample], faults: &Faults, limits: &Limits) -> Assessmen
     };
     Assessment {
         level,
-        reasons: found.into_iter().map(|f| f.1).collect(),
+        reasons: found.into_iter().map(|f| f.reason).collect(),
         weight_milli,
         hot: newest
             .and_then(|n| n.temp_c)
             .is_some_and(|t| t > limits.hot_c),
     }
+}
+
+/// One data disk of a server, as the bound across the server's disks sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerDisk {
+    /// What the rules found about the disk alone; the bound changes them in place.
+    pub findings: Vec<Finding>,
+    /// The disk was advised to drain at the last look: it keeps its place under the cap.
+    pub advised_before: bool,
+    /// The signed map has it draining already (the operator acted on an advice).
+    pub draining: bool,
+}
+
+/// A symptom most of a server's disks show at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerWide {
+    pub symptom: Symptom,
+    /// The disks that show it, of all the server's data disks.
+    pub disks: usize,
+    pub of: usize,
+}
+
+/// What the bound across a server's disks did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Bounded {
+    /// Symptoms that are the server's, not the disks': no disk drains for them; they page.
+    pub server_wide: Vec<ServerWide>,
+    /// The disks (indexes) whose drain advice waits for room under the cap.
+    pub held: Vec<usize>,
+}
+
+/// How many of a server's disks must show one symptom at once for it to be the server's, not
+/// theirs: more than half of the disks, and at least this many.
+pub const SERVER_WIDE_MIN: usize = 3;
+
+impl Symptom {
+    /// The symptom in words, for the reasons and the page.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Symptom::WriteFailed => "failed writes",
+            Symptom::Vanished => "a vanished disk",
+            Symptom::ReadTimeouts => "read timeouts",
+            Symptom::Reallocated => "growing SMART 5 (reallocated sectors)",
+            Symptom::Pending => "growing SMART 197 (pending sectors)",
+            Symptom::OfflineUncorrectable => "growing SMART 198 (offline uncorrectable sectors)",
+            Symptom::IoErrors => "growing I/O errors",
+            Symptom::ScrubBad => "bad needles found by the scrub",
+            Symptom::SlowReads => "reads much slower than the siblings'",
+            Symptom::SmartFailed => "a failed SMART verdict",
+            Symptom::Server => "the server's own finding",
+        }
+    }
+}
+
+/// Bounds the drain advice across one server's data disks, in two steps.
+///
+/// A symptom that more than half of the disks (and at least [`SERVER_WIDE_MIN`]) show at the
+/// same look is the server's: a controller, a backplane, a cable, the kernel or its driver, not
+/// many disks failing together. Its findings are taken off every disk (with a note saying why)
+/// and it is returned, so the node pages instead of draining.
+///
+/// Then at most `parity` disks (the shards a group can lose at once: 2 for 4+2) may drain or
+/// be out together: disks out already (an out-now finding) and those the map drains count
+/// first. The rest of the disks advised to drain wait, as suspect with the reason, until a
+/// drain is done. A disk advised before keeps its place, then the disk with the most drain
+/// findings goes first, then the lower bay; so the advice is stable from look to look.
+pub fn bound_server(disks: &mut [ServerDisk], parity: usize) -> Bounded {
+    use std::collections::{BTreeMap, BTreeSet};
+    let of = disks.len();
+    let mut out = Bounded::default();
+    let advice = |f: &Finding| matches!(f.level, Level::Suspect | Level::Drain);
+    let mut shown: BTreeMap<Symptom, usize> = BTreeMap::new();
+    for d in disks.iter() {
+        let symptoms: BTreeSet<Symptom> = d
+            .findings
+            .iter()
+            .filter(|f| advice(f) && f.symptom != Symptom::Server)
+            .map(|f| f.symptom)
+            .collect();
+        for s in symptoms {
+            *shown.entry(s).or_default() += 1;
+        }
+    }
+    for (symptom, n) in shown {
+        if n < SERVER_WIDE_MIN || n.saturating_mul(2) <= of {
+            continue;
+        }
+        out.server_wide.push(ServerWide {
+            symptom,
+            disks: n,
+            of,
+        });
+        let note = format!(
+            "{} on {n} of {of} disks of this server at once: the server's cause (a controller, \
+             a cable, the kernel), not this disk's; paged instead of drained",
+            symptom.describe()
+        );
+        for d in disks.iter_mut() {
+            let before = d.findings.len();
+            d.findings.retain(|f| !(f.symptom == symptom && advice(f)));
+            if d.findings.len() != before {
+                d.findings
+                    .push(Finding::new(Level::Ok, Symptom::Server, note.clone()));
+            }
+        }
+    }
+    let worst = |d: &ServerDisk| d.findings.iter().map(|f| f.level).max();
+    let busy = disks
+        .iter()
+        .filter(|d| d.draining || worst(d) == Some(Level::OutNow))
+        .count();
+    let drains = |d: &ServerDisk| {
+        d.findings
+            .iter()
+            .filter(|f| f.level == Level::Drain)
+            .count()
+    };
+    let mut want: Vec<usize> = (0..of)
+        .filter(|i| {
+            disks
+                .get(*i)
+                .is_some_and(|d| !d.draining && worst(d) == Some(Level::Drain))
+        })
+        .collect();
+    want.sort_by_key(|i| {
+        let d = disks.get(*i);
+        (
+            !d.is_some_and(|d| d.advised_before),
+            std::cmp::Reverse(d.map_or(0, drains)),
+            *i,
+        )
+    });
+    let mut room = parity.saturating_sub(busy);
+    for i in want {
+        if room > 0 {
+            room -= 1;
+            continue;
+        }
+        let Some(d) = disks.get_mut(i) else {
+            continue;
+        };
+        for f in d.findings.iter_mut().filter(|f| f.level == Level::Drain) {
+            f.level = Level::Suspect;
+        }
+        d.findings.push(Finding::new(
+            Level::Suspect,
+            Symptom::Server,
+            format!(
+                "its drain waits: at most {parity} disks of this server may drain or be out \
+                 at once, and that many do"
+            ),
+        ));
+        out.held.push(i);
+    }
+    out.held.sort_unstable();
+    out
 }
 
 /// How much a counter grew over `week` (oldest first): the newest value it reported less the

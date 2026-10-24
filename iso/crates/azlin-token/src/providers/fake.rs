@@ -41,30 +41,59 @@ impl ProviderAdapter for Fake {
         "fake"
     }
 
-    fn create_session<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
-        Box::pin(async { Err(AdapterError::Unsupported("the dev provider's page is the checkout's pay_url")) })
+    fn create_session<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
+        Box::pin(async {
+            Err(AdapterError::Unsupported(
+                "the dev provider's page is the checkout's pay_url",
+            ))
+        })
     }
 
-    fn switch_surface<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _req: &'a SessionRequest<'a>) -> BoxFut<'a, Result<Session, AdapterError>> {
+    fn switch_surface<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a Checkout,
+        _req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async { Err(AdapterError::Unsupported("the dev provider has one page")) })
     }
 
-    fn expire_session<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _session_id: &'a str, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn expire_session<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _session_id: &'a str,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn verify_webhook(&self, req: &Request, s: &Secrets, _now: i64) -> Result<Verified, WebhookError> {
+    fn verify_webhook(
+        &self,
+        req: &Request,
+        s: &Secrets,
+        _now: i64,
+    ) -> Result<Verified, WebhookError> {
         if s.webhook_secrets.is_empty() {
             return Err(WebhookError::NotConfigured);
         }
         if !signature_ok(&s.webhook_secrets, &req.body, req.header(SIGNATURE_HEADER)) {
             return Err(WebhookError::BadSignature);
         }
-        let json: serde_json::Value =
-            serde_json::from_slice(&req.body).map_err(|e| WebhookError::Malformed(e.to_string()))?;
-        let created_at = webhook_event_time(&json).ok_or_else(|| WebhookError::Malformed("created_at".into()))?;
-        let b: Body = serde_json::from_value(json).map_err(|e| WebhookError::Malformed(e.to_string()))?;
-        let id = clean_id(Some(&b.event_id)).ok_or_else(|| WebhookError::Malformed("event_id".into()))?;
+        let json: serde_json::Value = serde_json::from_slice(&req.body)
+            .map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let created_at = webhook_event_time(&json)
+            .ok_or_else(|| WebhookError::Malformed("created_at".into()))?;
+        let b: Body =
+            serde_json::from_value(json).map_err(|e| WebhookError::Malformed(e.to_string()))?;
+        let id = clean_id(Some(&b.event_id))
+            .ok_or_else(|| WebhookError::Malformed("event_id".into()))?;
         let checkout = clean_id(b.checkout_id.as_deref());
         Ok(Verified {
             events: vec![ProviderEvent {
@@ -88,8 +117,18 @@ impl ProviderAdapter for Fake {
         })
     }
 
-    fn fetch<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _object_id: &'a str, _now: i64) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
-        Box::pin(async { Err(AdapterError::Unsupported("the dev provider has nothing to read")) })
+    fn fetch<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _object_id: &'a str,
+        _now: i64,
+    ) -> BoxFut<'a, Result<ProviderEvent, AdapterError>> {
+        Box::pin(async {
+            Err(AdapterError::Unsupported(
+                "the dev provider has nothing to read",
+            ))
+        })
     }
 
     fn map(&self, ev: &ProviderEvent) -> Option<Outcome> {
@@ -105,11 +144,29 @@ impl ProviderAdapter for Fake {
         Some(o)
     }
 
-    fn cancel_recurring<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
+    fn cancel_recurring<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a Checkout,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
         Box::pin(async { Ok(()) })
     }
 
-    fn refund<'a>(&'a self, _http: &'a dyn Http, _s: &'a Secrets, _c: &'a Checkout, _payment: &'a str, _cents: i64, _now: i64) -> BoxFut<'a, Result<(), AdapterError>> {
-        Box::pin(async { Err(AdapterError::Unsupported("refund the dev provider's payment with a signed refund event")) })
+    fn refund<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a Checkout,
+        _payment: &'a str,
+        _cents: i64,
+        _now: i64,
+    ) -> BoxFut<'a, Result<(), AdapterError>> {
+        Box::pin(async {
+            Err(AdapterError::Unsupported(
+                "refund the dev provider's payment with a signed refund event",
+            ))
+        })
     }
 }

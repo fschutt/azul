@@ -68,10 +68,16 @@ fn lock(core: &Mutex<Core>) -> MutexGuard<'_, Core> {
 pub fn start(cfg: Config) -> Result<Running, Error> {
     guard::refuse_in_release(cfg!(debug_assertions))?;
     guard::loopback_webhook_url(&cfg.webhook_url)?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, cfg.port)).map_err(|e| Error::Bind(e.to_string()))?;
-    let port = listener.local_addr().map_err(|e| Error::Bind(e.to_string()))?.port();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, cfg.port))
+        .map_err(|e| Error::Bind(e.to_string()))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| Error::Bind(e.to_string()))?
+        .port();
     // polled, so a stop is noticed without a connection
-    listener.set_nonblocking(true).map_err(|e| Error::Bind(e.to_string()))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| Error::Bind(e.to_string()))?;
     let base_url = format!("http://127.0.0.1:{port}");
     let core = Arc::new(Mutex::new(Core::new(&cfg, &base_url)?));
     let stop = Arc::new(AtomicBool::new(false));
@@ -107,7 +113,9 @@ fn accept_loop(listener: &TcpListener, core: &Arc<Mutex<Core>>, stop: &AtomicBoo
                     active.fetch_sub(1, Ordering::SeqCst);
                 });
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
             Err(e) => {
                 eprintln!("azul-pay-sandbox: accept: {e}");
                 std::thread::sleep(Duration::from_millis(200));
@@ -140,7 +148,10 @@ fn serve(mut stream: TcpStream, core: &Mutex<Core>) {
             lock(core).handle(&req, util::now())
         }
         Err(status) => {
-            let mut r = Response::json(status, serde_json::json!({"error": "bad_request", "message": "the request is not one this sandbox reads"}));
+            let mut r = Response::json(
+                status,
+                serde_json::json!({"error": "bad_request", "message": "the request is not one this sandbox reads"}),
+            );
             r.headers.extend(crate::kit::security_headers());
             r
         }
@@ -174,7 +185,8 @@ fn read_request(stream: &mut TcpStream) -> Result<Head, u16> {
     };
     read_line(&mut reader, &mut line)?;
     let mut parts = line.split_whitespace();
-    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next()) else {
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
+    else {
         return Err(400);
     };
     if !version.starts_with("HTTP/1.") || !target.starts_with('/') {
@@ -196,7 +208,12 @@ fn read_request(stream: &mut TcpStream) -> Result<Head, u16> {
         }
         headers.push((k.trim().to_string(), v.trim().to_string()));
     }
-    let header = |name: &str| headers.iter().find(|(k, _): &&(String, String)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone());
+    let header = |name: &str| {
+        headers
+            .iter()
+            .find(|(k, _): &&(String, String)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    };
     if header("transfer-encoding").is_some() {
         return Err(411);
     }
@@ -239,7 +256,10 @@ fn write_response(stream: &mut TcpStream, r: &Response) -> std::io::Result<()> {
             head.push_str(&format!("{k}: {v}\r\n"));
         }
     }
-    head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", r.body.len()));
+    head.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        r.body.len()
+    ));
     stream.write_all(head.as_bytes())?;
     stream.write_all(&r.body)?;
     stream.flush()
@@ -260,18 +280,29 @@ fn webhook_loop(core: &Mutex<Core>, stop: &AtomicBool) {
 fn post(d: &Delivery) -> Option<u16> {
     let url = guard::loopback_webhook_url(&d.url).ok()?;
     let host = url.host.trim_start_matches('[').trim_end_matches(']');
-    let addr: SocketAddr = (host, url.port).to_socket_addrs().ok()?.find(|a| a.ip().is_loopback())?;
+    let addr: SocketAddr = (host, url.port)
+        .to_socket_addrs()
+        .ok()?
+        .find(|a| a.ip().is_loopback())?;
     let mut stream = TcpStream::connect_timeout(&addr, POST_TIMEOUT).ok()?;
     stream.set_read_timeout(Some(POST_TIMEOUT)).ok()?;
     stream.set_write_timeout(Some(POST_TIMEOUT)).ok()?;
-    let mut head = format!("POST {} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: azul-pay-sandbox\r\n", url.path, url.host, url.port);
+    let mut head = format!(
+        "POST {} HTTP/1.1\r\nHost: {}:{}\r\nUser-Agent: azul-pay-sandbox\r\n",
+        url.path, url.host, url.port
+    );
     for (k, v) in &d.headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
-    head.push_str(&format!("Content-Length: {}\r\nConnection: close\r\n\r\n", d.body.len()));
+    head.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        d.body.len()
+    ));
     stream.write_all(head.as_bytes()).ok()?;
     stream.write_all(&d.body).ok()?;
     let mut status_line = String::new();
-    BufReader::new(stream.take(1024)).read_line(&mut status_line).ok()?;
+    BufReader::new(stream.take(1024))
+        .read_line(&mut status_line)
+        .ok()?;
     status_line.split_whitespace().nth(1)?.parse::<u16>().ok()
 }

@@ -387,9 +387,18 @@ fn the_token_worker_gets_the_payment_providers_secrets_kept_apart_from_its_vars(
     // test keys in trial, live keys in live: each environment's own file
     for (key, var) in [
         ("provider_stripe_secret_key", "PROVIDER_STRIPE_SECRET_KEY"),
-        ("provider_stripe_webhook_secret", "PROVIDER_STRIPE_WEBHOOK_SECRET"),
-        ("provider_gocardless_secret_key", "PROVIDER_GOCARDLESS_SECRET_KEY"),
-        ("provider_gocardless_webhook_secret", "PROVIDER_GOCARDLESS_WEBHOOK_SECRET"),
+        (
+            "provider_stripe_webhook_secret",
+            "PROVIDER_STRIPE_WEBHOOK_SECRET",
+        ),
+        (
+            "provider_gocardless_secret_key",
+            "PROVIDER_GOCARDLESS_SECRET_KEY",
+        ),
+        (
+            "provider_gocardless_webhook_secret",
+            "PROVIDER_GOCARDLESS_WEBHOOK_SECRET",
+        ),
     ] {
         assert!(
             secrets::TOKEN_SERVER_SECRETS.contains(&(key, var)),
@@ -400,11 +409,19 @@ fn the_token_worker_gets_the_payment_providers_secrets_kept_apart_from_its_vars(
             .find(|(_, f, _)| *f == "token-server.yaml")
             .map(|(_, _, t)| *t)
             .unwrap_or_default();
-        assert!(template.contains(&format!("{key}:")), "token-server.yaml names {key}");
+        assert!(
+            template.contains(&format!("{key}:")),
+            "token-server.yaml names {key}"
+        );
     }
     // which providers and the publishable key are not secret: the Worker's vars
     let toml = include_str!("../../../../azworker/token/wrangler.toml");
-    for var in ["PROVIDERS", "PAY_BASE_URL", "PROVIDER_STRIPE_PUBLIC", "PROVIDER_STRIPE_FIELDS_PAGE"] {
+    for var in [
+        "PROVIDERS",
+        "PAY_BASE_URL",
+        "PROVIDER_STRIPE_PUBLIC",
+        "PROVIDER_STRIPE_FIELDS_PAGE",
+    ] {
         assert!(toml.contains(&format!("{var} = ")), "{var} in [vars]");
     }
 }

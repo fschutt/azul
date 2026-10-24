@@ -177,45 +177,72 @@ fn the_small_table_is_valid() {
 #[test]
 fn a_bank_login_in_the_webview_is_refused() {
     refused(
-        &tiny_with(r#"surfaces = ["browser"]
-webview = "forbidden""#, r#"surfaces = ["page", "browser"]
-webview = "allowed""#),
+        &tiny_with(
+            r#"surfaces = ["browser"]
+webview = "forbidden""#,
+            r#"surfaces = ["page", "browser"]
+webview = "allowed""#,
+        ),
         "login",
     );
 }
 
 #[test]
 fn a_page_where_the_provider_forbids_webviews_is_refused() {
-    let card_page = tiny_with(r#"surfaces = ["fields", "page", "browser"]
-webview = "allowed""#, r#"surfaces = ["fields", "page", "browser"]
-webview = "forbidden""#);
+    let card_page = tiny_with(
+        r#"surfaces = ["fields", "page", "browser"]
+webview = "allowed""#,
+        r#"surfaces = ["fields", "page", "browser"]
+webview = "forbidden""#,
+    );
     refused(&card_page, "webview");
 }
 
 #[test]
 fn a_provider_without_origins_cannot_show_a_page() {
-    refused(&tiny_with(r#"origins = ["pay.example"]"#, "origins = []"), "origins");
+    refused(
+        &tiny_with(r#"origins = ["pay.example"]"#, "origins = []"),
+        "origins",
+    );
 }
 
 #[test]
 fn a_route_naming_an_unknown_method_is_refused() {
-    refused(&tiny_with(r#"method = "bank"
-provider = "p""#, r#"method = "telepathy"
-provider = "p""#), "unknown method");
+    refused(
+        &tiny_with(
+            r#"method = "bank"
+provider = "p""#,
+            r#"method = "telepathy"
+provider = "p""#,
+        ),
+        "unknown method",
+    );
 }
 
 #[test]
 fn a_route_naming_an_unknown_provider_is_refused() {
-    refused(&tiny_with(r#"method = "bank"
-provider = "p""#, r#"method = "bank"
-provider = "q""#), "unknown provider");
+    refused(
+        &tiny_with(
+            r#"method = "bank"
+provider = "p""#,
+            r#"method = "bank"
+provider = "q""#,
+        ),
+        "unknown provider",
+    );
 }
 
 #[test]
 fn the_same_method_twice_through_one_provider_is_refused() {
-    refused(&tiny_with(r#"method = "bank"
-provider = "p""#, r#"method = "card"
-provider = "p""#), "twice");
+    refused(
+        &tiny_with(
+            r#"method = "bank"
+provider = "p""#,
+            r#"method = "card"
+provider = "p""#,
+        ),
+        "twice",
+    );
 }
 
 #[test]
@@ -230,12 +257,21 @@ fn a_method_nobody_carries_is_refused() {
 
 #[test]
 fn a_country_order_naming_an_unknown_method_is_refused() {
-    refused(&tiny_with(r#"prefer = ["bank", "card"]"#, r#"prefer = ["bank", "cheque"]"#), "unknown method");
+    refused(
+        &tiny_with(
+            r#"prefer = ["bank", "card"]"#,
+            r#"prefer = ["bank", "cheque"]"#,
+        ),
+        "unknown method",
+    );
 }
 
 #[test]
 fn test_data_without_a_success_is_refused() {
-    refused(&tiny_with(r#"outcome = "succeeded""#, r#"outcome = "failed""#), "succeeded");
+    refused(
+        &tiny_with(r#"outcome = "succeeded""#, r#"outcome = "failed""#),
+        "succeeded",
+    );
 }
 
 #[test]
@@ -255,37 +291,77 @@ fn a_missing_key_is_refused() {
 
 #[test]
 fn an_unknown_fee_has_no_price_in_it() {
-    refused(&tiny_with("fee_known = true\nfee_bps = 150", "fee_known = false\nfee_bps = 150"), "fee");
+    refused(
+        &tiny_with(
+            "fee_known = true\nfee_bps = 150",
+            "fee_known = false\nfee_bps = 150",
+        ),
+        "fee",
+    );
 }
 
 #[test]
 fn a_badly_formed_code_is_refused() {
-    refused(&tiny_with(r#"code = "NL""#, r#"code = "Netherlands""#), "country code");
-    refused(&tiny_with(r#"currencies = ["EUR"]
-adaptive = false"#, r#"currencies = ["euro"]
-adaptive = false"#), "currency");
+    refused(
+        &tiny_with(r#"code = "NL""#, r#"code = "Netherlands""#),
+        "country code",
+    );
+    refused(
+        &tiny_with(
+            r#"currencies = ["EUR"]
+adaptive = false"#,
+            r#"currencies = ["euro"]
+adaptive = false"#,
+        ),
+        "currency",
+    );
 }
 
 #[test]
 fn a_recurring_conversion_needs_the_one_off_conversion() {
-    refused(&tiny_with("adaptive = true\nadaptive_recurring = true", "adaptive = false\nadaptive_recurring = true"), "adaptive");
+    refused(
+        &tiny_with(
+            "adaptive = true\nadaptive_recurring = true",
+            "adaptive = false\nadaptive_recurring = true",
+        ),
+        "adaptive",
+    );
 }
 
 #[test]
 fn amounts_are_exact_in_their_currency() {
     assert_eq!(Amount::parse("EUR 0.25"), Ok(eur(25)));
     assert_eq!(Amount::parse("EUR 5000"), Ok(eur(500_000)));
-    assert_eq!(Amount::parse("BRL 49999.99"), Ok(Amount::new("BRL", 4_999_999)));
+    assert_eq!(
+        Amount::parse("BRL 49999.99"),
+        Ok(Amount::new("BRL", 4_999_999))
+    );
     assert_eq!(Amount::parse("JPY 300000"), Ok(Amount::new("JPY", 300_000)));
     assert_eq!(Amount::parse("KWD 1.234"), Ok(Amount::new("KWD", 1_234)));
-    for bad in ["JPY 1.5", "EUR 0.255", "eur 1", "EUR", "EUR -1", "EUR 1,50", "", "EUR 1e3", "EUR 99999999999999999999"] {
-        assert!(Amount::parse(bad).is_err(), "{bad:?} was taken as an amount");
+    for bad in [
+        "JPY 1.5",
+        "EUR 0.255",
+        "eur 1",
+        "EUR",
+        "EUR -1",
+        "EUR 1,50",
+        "",
+        "EUR 1e3",
+        "EUR 99999999999999999999",
+    ] {
+        assert!(
+            Amount::parse(bad).is_err(),
+            "{bad:?} was taken as an amount"
+        );
     }
 }
 
 #[test]
 fn an_amount_with_more_decimals_than_its_currency_has_is_refused_in_the_table() {
-    refused(&tiny_with(r#"min = "EUR 0.50""#, r#"min = "EUR 0.505""#), "amount");
+    refused(
+        &tiny_with(r#"min = "EUR 0.50""#, r#"min = "EUR 0.505""#),
+        "amount",
+    );
 }
 
 #[test]
@@ -298,8 +374,14 @@ fn the_fee_of_blik_on_2_49_eur_is_29_cents() {
 fn a_capped_fee_stops_at_its_cap() {
     let r = builtin();
     assert_eq!(route(&r, "swish", "stripe").fee(&eur(8_649)), Some(70));
-    assert_eq!(route(&r, "sepa_debit", "gocardless").fee(&eur(8_649)), Some(100));
-    assert_eq!(route(&r, "sepa_debit", "gocardless").fee(&eur(99)), Some(21));
+    assert_eq!(
+        route(&r, "sepa_debit", "gocardless").fee(&eur(8_649)),
+        Some(100)
+    );
+    assert_eq!(
+        route(&r, "sepa_debit", "gocardless").fee(&eur(99)),
+        Some(21)
+    );
 }
 
 #[test]
@@ -312,13 +394,19 @@ fn a_percent_only_fee_has_no_fixed_part() {
 #[test]
 fn a_fee_in_another_currency_than_its_fixed_part_is_unknown() {
     let r = builtin();
-    assert_eq!(route(&r, "blik", "stripe").fee(&Amount::new("PLN", 1_000)), None);
+    assert_eq!(
+        route(&r, "blik", "stripe").fee(&Amount::new("PLN", 1_000)),
+        None
+    );
 }
 
 #[test]
 fn a_contract_price_is_unknown() {
     let r = builtin();
-    assert_eq!(route(&r, "konbini", "komoju").fee(&Amount::new("JPY", 1_000)), None);
+    assert_eq!(
+        route(&r, "konbini", "komoju").fee(&Amount::new("JPY", 1_000)),
+        None
+    );
 }
 
 #[test]
@@ -343,7 +431,10 @@ fn people_see_their_own_favourite_first() {
 fn a_country_is_offered_exactly_its_own_list_in_its_order() {
     let r = builtin();
     let ids: Vec<&str> = r.methods_for("PL").iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, ["blik", "p24", "card", "paypal", "apple_pay", "google_pay"]);
+    assert_eq!(
+        ids,
+        ["blik", "p24", "card", "paypal", "apple_pay", "google_pay"]
+    );
     // Revolut Pay serves Poland too, but Polish payers do not use it enough to be offered it
     assert!(r.method("revolut_pay").is_some_and(|m| m.serves("PL")));
     assert!(!ids.contains(&"revolut_pay"));
@@ -360,13 +451,17 @@ fn a_country_without_its_own_entry_gets_the_default_list_and_nothing_more() {
 fn every_euro_area_country_can_pay_by_sepa_direct_debit() {
     let r = builtin();
     let euro = [
-        "AT", "BE", "BG", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "HR", "IE", "IT", "LT", "LU", "LV", "MT", "NL",
-        "PT", "SI", "SK",
+        "AT", "BE", "BG", "CY", "DE", "EE", "ES", "FI", "FR", "GR", "HR", "IE", "IT", "LT", "LU",
+        "LV", "MT", "NL", "PT", "SI", "SK",
     ];
     for c in euro {
         let ids: Vec<&str> = r.methods_for(c).iter().map(|m| m.id.as_str()).collect();
         assert!(ids.contains(&"sepa_debit"), "{c}: {ids:?}");
-        assert_eq!(r.country(c).map(|x| x.currency.as_str()), Some("EUR"), "{c}");
+        assert_eq!(
+            r.country(c).map(|x| x.currency.as_str()),
+            Some("EUR"),
+            "{c}"
+        );
     }
 }
 
@@ -381,12 +476,21 @@ fn a_route_says_which_personal_data_its_provider_needs_and_who_collects_it() {
     let r = builtin();
     // dLocal's API wants the payer's name, email and national id in the merchant's request
     let dlocal = route(&r, "pix", "dlocal");
-    assert_eq!(dlocal.request_data, [PayerData::Name, PayerData::Email, PayerData::NationalId]);
-    assert_eq!(dlocal.needs_identity(), [PayerData::Name, PayerData::Email, PayerData::NationalId]);
+    assert_eq!(
+        dlocal.request_data,
+        [PayerData::Name, PayerData::Email, PayerData::NationalId]
+    );
+    assert_eq!(
+        dlocal.needs_identity(),
+        [PayerData::Name, PayerData::Email, PayerData::NationalId]
+    );
     // EBANX's payment page wants the name and email in the request and asks the rest itself
     let ebanx = route(&r, "pix", "ebanx");
     assert_eq!(ebanx.request_data, [PayerData::Name, PayerData::Email]);
-    assert!(ebanx.payer_data.contains(&PayerData::TaxId), "the page asks the CPF");
+    assert!(
+        ebanx.payer_data.contains(&PayerData::TaxId),
+        "the page asks the CPF"
+    );
     assert!(ebanx.needs_identity().contains(&PayerData::TaxId));
     // GoCardless's own pages ask the account holder: nothing passes through the merchant
     let gc = route(&r, "sepa_debit", "gocardless");
@@ -403,7 +507,10 @@ fn identity_needs_come_out_once_each_in_a_fixed_order() {
     let r = Registry::parse(TINY).expect("tiny");
     let bank = route(&r, "bank", "p");
     assert_eq!(bank.needs_identity(), [PayerData::Name, PayerData::Email]);
-    let twice = tiny_with(r#"request_data = ["name", "email"]"#, r#"request_data = ["email", "name", "email"]"#);
+    let twice = tiny_with(
+        r#"request_data = ["name", "email"]"#,
+        r#"request_data = ["email", "name", "email"]"#,
+    );
     refused(&twice, "request_data");
 }
 
@@ -425,7 +532,10 @@ fn a_route_open_to_some_merchant_countries_only_is_closed_to_others() {
     assert!(!route(&r, "konbini", "stripe").open_to(stripe, "DE"));
     assert!(route(&r, "konbini", "stripe").open_to(stripe, "JP"));
     assert!(route(&r, "blik", "stripe").open_to(stripe, "DE"));
-    assert!(!route(&r, "blik", "stripe").open_to(stripe, "KP"), "a country Stripe takes no business from");
+    assert!(
+        !route(&r, "blik", "stripe").open_to(stripe, "KP"),
+        "a country Stripe takes no business from"
+    );
 }
 
 #[test]
@@ -435,15 +545,29 @@ fn amounts_outside_a_route_s_limits_are_not_taken() {
     assert!(mb_way.amount_ok(&eur(249)));
     assert!(!mb_way.amount_ok(&eur(49)));
     assert!(!mb_way.amount_ok(&eur(500_001)));
-    assert!(mb_way.amount_ok(&Amount::new("USD", 1)), "a limit in another currency is the provider's to check");
+    assert!(
+        mb_way.amount_ok(&Amount::new("USD", 1)),
+        "a limit in another currency is the provider's to check"
+    );
 }
 
 #[test]
 fn the_sandbox_fakes_the_routes_with_documented_test_data_only() {
     let r = builtin();
-    for (m, p) in [("blik", "stripe"), ("ideal", "stripe"), ("twint", "stripe"), ("mb_way", "stripe"),
-                   ("multibanco", "stripe"), ("pix", "stripe"), ("upi", "stripe"), ("bacs_debit", "gocardless")] {
-        assert!(route(&r, m, p).faked(), "{m} via {p} has documented test data");
+    for (m, p) in [
+        ("blik", "stripe"),
+        ("ideal", "stripe"),
+        ("twint", "stripe"),
+        ("mb_way", "stripe"),
+        ("multibanco", "stripe"),
+        ("pix", "stripe"),
+        ("upi", "stripe"),
+        ("bacs_debit", "gocardless"),
+    ] {
+        assert!(
+            route(&r, m, p).faked(),
+            "{m} via {p} has documented test data"
+        );
     }
     // KOMOJU's test mode documents the konbini's capture; nothing for its Korean wallets
     assert!(route(&r, "konbini", "komoju").faked());
@@ -454,9 +578,15 @@ fn the_sandbox_fakes_the_routes_with_documented_test_data_only() {
 fn a_recurring_route_says_how() {
     let r = builtin();
     assert!(route(&r, "blik", "stripe").recurs());
-    assert!(route(&r, "ideal", "stripe").recurs(), "the first payment becomes a SEPA mandate");
+    assert!(
+        route(&r, "ideal", "stripe").recurs(),
+        "the first payment becomes a SEPA mandate"
+    );
     assert!(!route(&r, "eps", "stripe").recurs());
-    assert!(!route(&r, "multibanco", "stripe").recurs(), "an invoice paid again each period is prepaid");
+    assert!(
+        !route(&r, "multibanco", "stripe").recurs(),
+        "an invoice paid again each period is prepaid"
+    );
 }
 
 #[test]
@@ -469,7 +599,10 @@ fn no_login_is_ever_offered_in_the_webview() {
         };
         if matches!(method.handoff, Handoff::BankLogin | Handoff::ProviderLogin) {
             assert!(
-                route.surfaces.iter().all(|s| matches!(s, Surface::Browser | Surface::Sheet)),
+                route
+                    .surfaces
+                    .iter()
+                    .all(|s| matches!(s, Surface::Browser | Surface::Sheet)),
                 "{} via {} frames a login",
                 route.method,
                 route.provider
@@ -488,10 +621,21 @@ fn the_surface_names_are_the_token_server_s() {
 fn a_test_input_says_how_long_the_provider_takes() {
     let r = builtin();
     let mb_way = route(&r, "mb_way", "stripe");
-    let slow = mb_way.test_inputs.iter().find(|t| t.value == "+351911111112").expect("the slow number");
+    let slow = mb_way
+        .test_inputs
+        .iter()
+        .find(|t| t.value == "+351911111112")
+        .expect("the slow number");
     assert!(slow.after_minutes > 0, "about 30 seconds");
     let pix = route(&r, "pix", "stripe");
-    let now = pix.test_inputs.iter().find(|t| t.value.starts_with("succeed_immediately@")).expect("at once");
+    let now = pix
+        .test_inputs
+        .iter()
+        .find(|t| t.value.starts_with("succeed_immediately@"))
+        .expect("at once");
     assert_eq!(now.after_minutes, 0);
-    refused(&tiny_with("after_minutes = 0", "after_minutes = -1"), "after_minutes");
+    refused(
+        &tiny_with("after_minutes = 0", "after_minutes = -1"),
+        "after_minutes",
+    );
 }

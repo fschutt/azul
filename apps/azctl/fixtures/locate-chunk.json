@@ -1,0 +1,106 @@
+{
+ "contract": 1,
+ "command": "locate chunk",
+ "env": "dev",
+ "at": 1759900000,
+ "cluster": "eu1",
+ "epoch": 4,
+ "rule": {
+  "name": "one-server",
+  "max_per_dc": 6,
+  "max_per_server": 6
+ },
+ "chunk": {
+  "chunk": "7f3a9c1e5b2d4a6f8e0c1b3d5f7a9c2e",
+  "pg": 7,
+  "len": null,
+  "shards": [
+   {
+    "pos": 0,
+    "disk": 1,
+    "disk_tag": "azlin-data0",
+    "server": 1,
+    "server_name": "n1",
+    "dc": 1,
+    "dc_name": "ams1",
+    "state": "ok",
+    "at": 1,
+    "len": 1048576
+   },
+   {
+    "pos": 1,
+    "disk": 2,
+    "disk_tag": "azlin-data1",
+    "server": 1,
+    "server_name": "n1",
+    "dc": 1,
+    "dc_name": "ams1",
+    "state": "ok",
+    "at": 2,
+    "len": 1048576
+   },
+   {
+    "pos": 2,
+    "disk": 3,
+    "disk_tag": "azlin-data2",
+    "server": 1,
+    "server_name": "n1",
+    "dc": 1,
+    "dc_name": "ams1",
+    "state": "ok",
+    "at": 3,
+    "len": 1048576
+   },
+   {
+    "pos": 3,
+    "disk": 4,
+    "disk_tag": "azlin-data3",
+    "server": 1,
+    "server_name": "n1",
+    "dc": 1,
+    "dc_name": "ams1",
+    "state": "ok",
+    "at": 4,
+    "len": 1048576
+   },
+   {
+    "pos": 4,
+    "disk": 5,
+    "disk_tag": "azlin-data4",
+    "server": 1,
+    "server_name": "n1",
+    "dc": 1,
+    "dc_name": "ams1",
+    "state": "ok",
+    "at": 5,
+    "len": 1048576
+   },
+   {
+    "pos": 5,
+    "disk": 6,
+    "disk_tag": "azlin-data5",
+    "server": 1,
+    "server_name": "n1",
+    "dc": 1,
+    "dc_name": "ams1",
+    "state": "ok",
+    "at": 6,
+    "len": 1048576
+   }
+  ],
+  "spread": {
+   "disks": 6,
+   "servers": 1,
+   "datacenters": 1,
+   "max_per_disk": 1,
+   "max_per_server": 6,
+   "max_per_dc": 6,
+   "rule_kept": true
+  },
+  "relax": 0,
+  "whole": true,
+  "readable": true,
+  "asked": "n1",
+  "errors": []
+ }
+}

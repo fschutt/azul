@@ -706,8 +706,10 @@ pub async fn list(ctl: &Ctl, cfg: &CtlConfig, env: &str, days: u32) -> anyhow::R
     let pages = watcher::page_rows(&ctl.client.query(sql, args![since]).await?);
     let sql = "select class, node_id, block_id, until from alert_mutes where until > ?";
     let mutes = watcher::mutes_from(&rows_or_none(ctl, sql, args![now]).await?);
-    let silences = watcher::silences_from(&rows_or_none(ctl, watcher::SILENCES_SQL, args![now]).await?);
-    let sites = watcher::sites_from(&rows_or_none(ctl, "select id, site from nodes", vec![]).await?);
+    let silences =
+        watcher::silences_from(&rows_or_none(ctl, watcher::SILENCES_SQL, args![now]).await?);
+    let sites =
+        watcher::sites_from(&rows_or_none(ctl, "select id, site from nodes", vec![]).await?);
     let sql = "select reported_at from service_status where service = ?";
     let ran = rows_or_none(ctl, sql, args![watcher::SERVICE_WATCHER])
         .await?

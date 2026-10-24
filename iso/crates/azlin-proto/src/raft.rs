@@ -273,7 +273,9 @@ pub enum RaftRequest {
     /// The metadata group's founding entry: the random id a new group is known by, which keeps
     /// its off-site copy apart from every other group's (versions are log indexes, and a new
     /// group's restart near 1). The first one applied wins; later ones change nothing.
-    FoundGroup { id: String },
+    FoundGroup {
+        id: String,
+    },
 }
 
 /// One liveness fact as the Raft log carries it. The placement's own types are tagged for JSON,

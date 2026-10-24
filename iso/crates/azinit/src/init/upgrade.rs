@@ -56,7 +56,10 @@ pub fn esp_floor(esp: Option<&Path>) -> HandoverFloor {
             if azlin_proto::release::version_key(v).is_some() {
                 HandoverFloor::At(v.to_string())
             } else {
-                HandoverFloor::Unreadable(format!("{}: {v:?} is not a release version", p.display()))
+                HandoverFloor::Unreadable(format!(
+                    "{}: {v:?} is not a release version",
+                    p.display()
+                ))
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => HandoverFloor::Open,
@@ -628,25 +631,73 @@ mod tests {
         handover(d.path(), "v2.1.0", b"the kernel", &k);
         let keys = vec![public.clone()];
         assert_eq!(
-            verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).as_deref(),
+            verify_handover(
+                d.path(),
+                "v2.1.0",
+                &keys,
+                "v1",
+                &HandoverFloor::Open,
+                Some("cloud-x86")
+            )
+            .as_deref(),
             Ok(&b"the kernel"[..])
         );
         // the kernel s3d leaves is not the one listed
         std::fs::write(d.path().join("kernel"), b"another kernel").unwrap();
-        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &HandoverFloor::Open,
+            Some("cloud-x86")
+        )
+        .is_err());
         // signed for another version
         handover(d.path(), "v2.0.9", b"the kernel", &k);
-        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &HandoverFloor::Open,
+            Some("cloud-x86")
+        )
+        .is_err());
         // a key the image does not trust
         let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
         handover(d.path(), "v2.1.0", b"the kernel", &other);
-        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &HandoverFloor::Open,
+            Some("cloud-x86")
+        )
+        .is_err());
         // no trusted key at all
         handover(d.path(), "v2.1.0", b"the kernel", &k);
-        assert!(verify_handover(d.path(), "v2.1.0", &[], "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v2.1.0",
+            &[],
+            "v1",
+            &HandoverFloor::Open,
+            Some("cloud-x86")
+        )
+        .is_err());
         // a file name SHA256SUMS does not list
         std::fs::write(d.path().join("file"), "azlin-unlisted.kernel").unwrap();
-        assert!(verify_handover(d.path(), "v2.1.0", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v2.1.0",
+            &keys,
+            "v1",
+            &HandoverFloor::Open,
+            Some("cloud-x86")
+        )
+        .is_err());
     }
 
     /// s3d is the half that asks; init has the last word on which version runs. A validly signed
@@ -659,22 +710,54 @@ mod tests {
         let keys = vec![public];
         handover(d.path(), "v2.0.9", b"the old kernel", &k);
         let open = HandoverFloor::Open;
-        let why = verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &open, Some("cloud-x86")).unwrap_err();
+        let why = verify_handover(
+            d.path(),
+            "v2.0.9",
+            &keys,
+            "v2.1.0",
+            &open,
+            Some("cloud-x86"),
+        )
+        .unwrap_err();
         assert!(why.contains("below"), "{why}");
         let floor = HandoverFloor::At("v2.1.0".into());
-        assert!(verify_handover(d.path(), "v2.0.9", &keys, "v2.0.0", &floor, Some("cloud-x86")).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v2.0.9",
+            &keys,
+            "v2.0.0",
+            &floor,
+            Some("cloud-x86")
+        )
+        .is_err());
         std::fs::write(
             d.path().join(DOWNGRADE_FILE),
             azlin_proto::release::sign_downgrade(&k, "v2.0.9"),
         )
         .unwrap();
         assert_eq!(
-            verify_handover(d.path(), "v2.0.9", &keys, "v2.1.0", &floor, Some("cloud-x86")).as_deref(),
+            verify_handover(
+                d.path(),
+                "v2.0.9",
+                &keys,
+                "v2.1.0",
+                &floor,
+                Some("cloud-x86")
+            )
+            .as_deref(),
             Ok(&b"the old kernel"[..])
         );
         // a label the floor cannot order, even signed
         handover(d.path(), "v-chaos-3", b"k", &k);
-        assert!(verify_handover(d.path(), "v-chaos-3", &keys, "v2.1.0", &open, Some("cloud-x86")).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v-chaos-3",
+            &keys,
+            "v2.1.0",
+            &open,
+            Some("cloud-x86")
+        )
+        .is_err());
     }
 
     #[test]
@@ -698,13 +781,40 @@ mod tests {
         let keys = vec![public];
         handover(d.path(), "v3", b"k", &k);
         std::fs::remove_file(d.path().join("SHA256SUMS.sig")).unwrap();
-        assert!(verify_handover(d.path(), "v3", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v3",
+            &keys,
+            "v1",
+            &HandoverFloor::Open,
+            Some("cloud-x86")
+        )
+        .is_err());
         handover(d.path(), "v3", b"k", &k);
         std::fs::remove_file(d.path().join("SHA256SUMS")).unwrap();
-        assert!(verify_handover(d.path(), "v3", &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err());
+        assert!(verify_handover(
+            d.path(),
+            "v3",
+            &keys,
+            "v1",
+            &HandoverFloor::Open,
+            Some("cloud-x86")
+        )
+        .is_err());
         for bad in ["v3\nslot b", "", "../v3", "v3 x"] {
             handover(d.path(), bad, b"k", &k);
-            assert!(verify_handover(d.path(), bad, &keys, "v1", &HandoverFloor::Open, Some("cloud-x86")).is_err(), "{bad:?}");
+            assert!(
+                verify_handover(
+                    d.path(),
+                    bad,
+                    &keys,
+                    "v1",
+                    &HandoverFloor::Open,
+                    Some("cloud-x86")
+                )
+                .is_err(),
+                "{bad:?}"
+            );
         }
     }
 }

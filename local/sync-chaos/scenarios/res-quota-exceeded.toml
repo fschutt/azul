@@ -1,0 +1,26 @@
+id = "res-quota-exceeded"
+class = "resilience"
+title = "The drive's quota runs out half way: the files that fit go up, the others are listed one by one and stay here untouched; more room, and they go up"
+rules = ["E4", "O1"]
+sources = ["ICLOUD-022", "FILEN-001"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["faults"]
+catches = ["silent-skip"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "fault", quota_bytes = 1000000 },
+  { do = "write", device = "a", path = "q1.bin", size = 400000, seed = 1 },
+  { do = "write", device = "a", path = "q2.bin", size = 400000, seed = 2 },
+  { do = "write", device = "a", path = "q3.bin", size = 400000, seed = 3 },
+  { do = "sync", device = "a" },
+  { do = "check", check = "remote_count", count = 2 },
+  { do = "fault", clear = true },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "problem", device = "a", code = "quota-exceeded" },
+  { check = "files_count", device = "a", count = 3 },
+  { check = "remote_count", count = 3 },
+]
