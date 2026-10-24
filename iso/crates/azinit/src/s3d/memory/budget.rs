@@ -218,14 +218,14 @@ impl Budget {
         }
     }
 
-    /// The budget for this machine: its `MemTotal`, `disks` data disks, and process mode (no
-    /// image target) as a shared machine.
+    /// The budget for this machine: its `MemTotal`, `disks` data disks, and process mode (s3d
+    /// not under the image's init) as a shared machine.
     pub fn for_this_machine(disks: usize, cfg: &MemoryToml) -> Budget {
         Budget::compute(
             Machine {
                 mem_total: limits::mem_total(),
                 disks,
-                shared: crate::s3d::upgrade::image_target().is_none(),
+                shared: !crate::s3d::upgrade::under_init(),
             },
             cfg,
         )
