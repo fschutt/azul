@@ -328,12 +328,12 @@ fn spawn(dir: &Path, what: &str, mut cmd: Command) -> anyhow::Result<u32> {
         .create(true)
         .append(true)
         .open(dir.join(format!("{what}.log")))?;
-    let child = cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log))
+        .stderr(Stdio::from(log));
+    let child = cmd
         .spawn()
-        .map_err(|e| anyhow::anyhow!("spawn {what}: {e}"))?;
+        .map_err(|e| super::localrun::spawn_error(what, cmd.get_program(), &e))?;
     std::fs::write(pid_path(dir, what), child.id().to_string())?;
     // The child outlives this process; detach without waiting (the pid file is the handle).
     std::mem::forget(child);

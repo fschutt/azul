@@ -126,11 +126,18 @@ pub fn card(s: &AzCtl, app: &RefAny) -> Dom {
     body.add_child(quiet(t("azctl-stack-parts-note")));
 
     // the buttons
+    // without QEMU the servers run as processes only
+    let vm_why = request
+        .as_ref()
+        .ok()
+        .filter(|r| r.vms)
+        .and_then(|_| azctl::api::vms_unavailable(&s.local_cfg));
     let problems = match (&request, &plan) {
         (Err(why), _) => Some(why.clone()),
         (Ok(_), Some(Err(why))) => Some(why.clone()),
         _ => None,
-    };
+    }
+    .or(vm_why);
     body.add_child(form_row(vec![
         act_or(
             "azctl-stack-start",
@@ -268,7 +275,13 @@ pub fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: StackAct) {
                 s.stack.chosen.insert(c, !now);
             }
         }
-        StackAct::Start => match current_request(s).and_then(|r| s.stack.plan(&s.local_cfg, &r).map(|_| r)) {
+        StackAct::Start => match current_request(s)
+            .and_then(|r| match azctl::api::vms_unavailable(&s.local_cfg).filter(|_| r.vms) {
+                Some(why) => Err(why),
+                None => Ok(r),
+            })
+            .and_then(|r| s.stack.plan(&s.local_cfg, &r).map(|_| r))
+        {
             Ok(r) => crate::submit(app, s, info, stackcard::start_args(&r), "dev stack up", true),
             Err(why) => crate::form_error(s, Page::Local, &why),
         },

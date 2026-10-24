@@ -144,6 +144,18 @@ pub fn local_report(io: Io) -> crate::localcfg::LocalReport {
     super::localrun::report()
 }
 
+/// Why the servers cannot run as VMs on this computer under `cfg`, in plain words with how to get
+/// QEMU; none: they can. Only looks for the program (no `--version`), so a GUI asks it while it
+/// draws the Start.
+pub fn vms_unavailable(cfg: &crate::localcfg::LocalConfig) -> Option<String> {
+    // a profile that is no VM profile is the settings page's problem, said there
+    let target = super::vm::Target::chosen(None, cfg.vms.profile.as_deref()).ok()?;
+    let places = crate::localcfg::Places::of_this_machine(|n| std::env::var(n).ok(), None, None);
+    crate::localcfg::resolve(target.qemu_tool(), cfg, &places, &crate::localcfg::OnDisk)
+        .err()
+        .map(|_| super::localrun::QEMU_MISSING.to_string())
+}
+
 /// This machine's memory, MB (none where it cannot be read).
 pub fn host_memory_mb() -> Option<u64> {
     super::devsim::host_memory_mb()
