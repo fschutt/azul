@@ -233,10 +233,10 @@ impl AzlinS3 {
     }
 
     /// The early answer, before the body is read: `incoming` more bytes against what the bucket
-    /// holds for its owner (the owner's stored bytes and the parts of the unfinished uploads),
-    /// net of the object it replaces (`replaces`: its key), so a full drive still rewrites an
-    /// object of the same size. A share's write is held against the share's cap instead (S14),
-    /// and the owner's quota never counts it. The state machine checks again when the write
+    /// holds for its owner (the owner's stored bytes and parts of unfinished uploads), net of the
+    /// object it replaces (`replaces`: its key), so a full drive still rewrites an object of the
+    /// same size. A share's write is held against the share's cap and the share's bytes instead
+    /// (S14); the owner's quota never counts it. The state machine checks again when the write
     /// applies, with the leader's quota and in log order.
     fn quota_precheck(
         &self,
@@ -245,19 +245,20 @@ impl AzlinS3 {
         replaces: Option<&str>,
         incoming: u64,
     ) -> S3Result<()> {
-        if let Some(share) = cx.caller.share() {
+        let share = cx.caller.share();
+        let freed = replaces.map_or(0, |key| self.node.charged_size(bucket, key, share));
+        if let Some(share) = share {
             let st = self.node.control.get();
             let cap = st
                 .share_grant(share)
                 .filter(|g| g.writable())
                 .map_or(0, |g| g.cap_bytes.max(0) as u64);
-            let used = self.node.share_usage(bucket, share);
-            if QuotaCheck::Enforce(StoredBytes(cap)).refuses(used, incoming, 0) {
+            let held = self.node.share_held(bucket, share);
+            if QuotaCheck::Enforce(StoredBytes(cap)).refuses(held, incoming, freed) {
                 return Err(self.azlin(cx, AzlinError::QuotaExceeded, "the share is full"));
             }
             return Ok(());
         }
-        let freed = replaces.map_or(0, |key| self.node.object_size(bucket, key));
         if self
             .quota_of(bucket)
             .refuses(self.node.held(bucket), incoming, freed)
@@ -579,8 +580,8 @@ pub fn digest_mismatch(
 }
 
 /// A write through a share's credential, charged to the share (S14): its Put, Commit,
-/// CompleteMultipartUpload or upload session goes in a `Charged` entry, whose cap the leader
-/// fills from the grant. Everything else is proposed as it is.
+/// CompleteMultipartUpload, upload session or multipart part goes in a `Charged` entry, whose
+/// cap the leader fills from the grant. Everything else is proposed as it is.
 pub fn charged(share: Option<&str>, req: RaftRequest) -> RaftRequest {
     match (share, &req) {
         (
@@ -588,7 +589,9 @@ pub fn charged(share: Option<&str>, req: RaftRequest) -> RaftRequest {
             RaftRequest::Put { .. }
             | RaftRequest::Commit { .. }
             | RaftRequest::MultipartComplete { .. }
-            | RaftRequest::SessionOpen { .. },
+            | RaftRequest::SessionOpen { .. }
+            | RaftRequest::PartPut { .. }
+            | RaftRequest::PartCommit { .. },
         ) => RaftRequest::Charged {
             share: s.to_string(),
             cap_bytes: 0,
@@ -1390,12 +1393,13 @@ impl S3 for AzlinS3 {
         });
         // What the quota counts and the quota: for the owner the bytes the drive holds (the
         // stored bytes and the unfinished uploads' parts) with the node's signed word on them;
-        // for a share's credential its share's bytes and cap (S14), with no word on the drive.
+        // for a share's credential what its share holds and its cap (S14), with no word on the
+        // drive.
         let bucket = req.input.bucket.to_string();
         let st = self.node.control.get();
         let (used, quota, proof) = match cx.caller.share() {
             Some(share) => (
-                self.node.share_usage(&bucket, share),
+                self.node.share_held(&bucket, share),
                 st.share_grant(share).map_or(0, |g| g.cap_bytes),
                 None,
             ),

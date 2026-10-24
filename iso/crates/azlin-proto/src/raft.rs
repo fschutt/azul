@@ -325,10 +325,11 @@ pub enum RaftRequest {
     FoundGroup {
         id: String,
     },
-    /// A write through a share (S14): `inner` is a `Put`, `Commit` or `MultipartComplete` whose
-    /// bytes count against share `share` (what its grantee pays for), never against the bucket
-    /// owner's quota, and must fit in `cap_bytes`: the grant's cap, filled in by the leader from
-    /// its control state. Appended last, so the entries before it keep their encoding.
+    /// A write through a share (S14): `inner` is a `Put`, `Commit`, `MultipartComplete`,
+    /// `SessionOpen`, `PartPut` or `PartCommit` whose bytes count against share `share` (what its
+    /// grantee pays for), never against the bucket owner's quota, and must fit in `cap_bytes`:
+    /// the grant's cap, filled in by the leader from its control state. Appended last, so the
+    /// entries before it keep their encoding.
     Charged {
         share: String,
         cap_bytes: u64,

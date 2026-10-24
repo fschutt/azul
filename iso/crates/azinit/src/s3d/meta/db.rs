@@ -67,7 +67,7 @@ create table if not exists uploads(bucket text not null, upload_id text not null
   primary key(bucket, upload_id));
 create index if not exists uploads_at on uploads(created_at);
 create table if not exists parts(bucket text not null, upload_id text not null, part integer not null,
-  size integer not null, etag text not null, chunks blob not null, at integer not null,
+  size integer not null, etag text not null, chunks blob not null, at integer not null, writer text,
   primary key(bucket, upload_id, part));
 create table if not exists missing(slot integer not null, chunk_id blob not null, primary key(slot, chunk_id));
 create table if not exists garbage(slot integer not null, disk text not null, volume integer not null,
@@ -75,7 +75,7 @@ create table if not exists garbage(slot integer not null, disk text not null, vo
 create table if not exists bucket_usage(bucket text primary key, bytes integer not null, objects integer not null);
 create table if not exists sessions(id blob primary key, bucket text not null, nonce blob not null,
   reserved integer not null, chunk_limit integer not null, created_at integer not null,
-  expires_at integer not null, state integer not null default 0, result blob);
+  expires_at integer not null, state integer not null default 0, result blob, writer text);
 create index if not exists sessions_open on sessions(bucket, expires_at) where state = 0;
 create index if not exists sessions_exp on sessions(expires_at);
 create table if not exists orphans(session blob primary key, bucket text not null, nonce blob not null,
@@ -192,9 +192,12 @@ fn migrate(conn: &Connection) -> Result<()> {
             conn.execute_batch(add)?;
         }
     }
-    // the share a version's bytes are charged to (S14); null for the bucket's owner
-    if !columns("objects")?.iter().any(|c| c == "writer") {
-        conn.execute_batch("alter table objects add column writer text")?;
+    // the share a version's, a part's or a session's bytes are charged to (S14); null for the
+    // bucket's owner
+    for table in ["objects", "parts", "sessions"] {
+        if !columns(table)?.iter().any(|c| c == "writer") {
+            conn.execute_batch(&format!("alter table {table} add column writer text"))?;
+        }
     }
     Ok(())
 }
@@ -205,6 +208,15 @@ fn migrate(conn: &Connection) -> Result<()> {
 struct Charge<'a> {
     share: &'a str,
     cap: u64,
+}
+
+/// The account a write is charged to (a share, or none for the bucket's owner) and the check
+/// its bytes must pass there: the share's cap, else the owner's quota as the leader stamped it.
+fn account_of(charge: Option<Charge<'_>>, quota: QuotaCheck) -> (Option<&str>, QuotaCheck) {
+    match charge {
+        Some(c) => (Some(c.share), QuotaCheck::Enforce(StoredBytes(c.cap))),
+        None => (None, quota),
+    }
 }
 
 /// One upload session.
@@ -415,6 +427,8 @@ impl MetaDb {
                 | RaftRequest::Commit { .. }
                 | RaftRequest::MultipartComplete { .. }
                 | RaftRequest::SessionOpen { .. }
+                | RaftRequest::PartPut { .. }
+                | RaftRequest::PartCommit { .. }
                     if charge.is_none() =>
                 {
                     let charge = Charge {
@@ -508,7 +522,7 @@ impl MetaDb {
                         )));
                     }
                 }
-                part_put(tx, index, bucket, upload_id, part, *quota)?
+                part_put(tx, index, bucket, upload_id, part, *quota, charge)?
             }
             RaftRequest::MultipartComplete {
                 bucket,
@@ -772,40 +786,25 @@ impl MetaDb {
                 quota,
                 replaces,
             } => {
-                let share = charge.map(|c| c.share);
+                // a share's upload is held against its cap, the owner's against its quota
+                let (account, check) = account_of(charge, *quota);
                 // an overwrite holds only its growth: the version it replaces goes at its
                 // commit, from the account it was charged to
                 let freed = match replaces {
-                    Some(key) => match current(tx, bucket, key)? {
-                        Some(c) if writer_of(tx, bucket, key, c.version)?.as_deref() == share => {
-                            c.size
-                        }
-                        _ => 0,
-                    },
+                    Some(key) => charged_size(tx, bucket, key, account)?,
                     None => 0,
                 };
                 let hold = reserved.saturating_sub(freed);
-                let refused = match charge {
-                    // a share's upload is held against its cap, not the owner's quota
-                    Some(c) => {
-                        let (used, _) = share_usage_tx(tx, bucket, c.share)?;
-                        QuotaCheck::Enforce(StoredBytes(c.cap)).refuses(used, hold, 0)
-                    }
-                    // what the owner's bytes hold, and what the other open sessions hold for
-                    // their writes
-                    None => {
-                        let held = held_tx(tx, bucket, Skip::Nothing)?
-                            .saturating_add(reserved_tx(tx, bucket, *at)?);
-                        quota.refuses(held, hold, 0)
-                    }
-                };
-                if refused {
+                // what the account holds, and what its other open sessions hold for their writes
+                let held = held_tx(tx, bucket, account, Skip::Nothing)?
+                    .saturating_add(reserved_tx(tx, bucket, account, *at)?);
+                if check.refuses(held, hold, 0) {
                     return Ok(RaftResponse::QuotaExceeded);
                 }
                 let expires = at.saturating_add((*ttl_secs).max(0));
                 let n = tx.execute(
-                    "insert or ignore into sessions(id, bucket, nonce, reserved, chunk_limit, created_at, expires_at, state) values(?1,?2,?3,?4,?5,?6,?7,?8)",
-                    params![&session[..], bucket, &nonce[..], sql_u64(hold), i64::from(*chunk_limit), at, expires, SESSION_OPEN],
+                    "insert or ignore into sessions(id, bucket, nonce, reserved, chunk_limit, created_at, expires_at, state, writer) values(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![&session[..], bucket, &nonce[..], sql_u64(hold), i64::from(*chunk_limit), at, expires, SESSION_OPEN, account],
                 )?;
                 if n == 0 {
                     RaftResponse::Error("the session exists already".into())
@@ -891,7 +890,7 @@ impl MetaDb {
                     Ok(s) => s,
                     Err(answer) => return Ok(answer),
                 };
-                let resp = part_put(tx, index, bucket, upload_id, part, *quota)?;
+                let resp = part_put(tx, index, bucket, upload_id, part, *quota, charge)?;
                 close_session(tx, &s, &resp, &proof.missing, &proof.shards, part.at)?;
                 resp
             }
@@ -1090,9 +1089,9 @@ impl MetaDb {
         session_row(&self.conn, id)
     }
 
-    /// Bytes the open sessions of `bucket` hold against its quota.
+    /// Bytes the open sessions of `bucket`'s owner hold against its quota.
     pub fn reserved(&self, bucket: &str) -> Result<u64> {
-        reserved_tx(&self.conn, bucket, i64::MIN)
+        reserved_tx(&self.conn, bucket, None, i64::MIN)
     }
 
     /// The oldest sessions that ended without a commit, for the garbage collection.
@@ -1483,10 +1482,22 @@ impl MetaDb {
             .unwrap_or((0, 0)))
     }
 
-    /// What `bucket` holds against its quota: its stored bytes and the parts of its unfinished
-    /// uploads (the S3 front's early answer; the state machine checks again when it applies).
+    /// What `bucket` holds against its owner's quota: the owner's stored bytes and the parts of
+    /// its unfinished uploads (the S3 front's early answer; the state machine checks again when
+    /// it applies).
     pub fn held(&self, bucket: &str) -> Result<u64> {
-        held_tx(&self.conn, bucket, Skip::Nothing)
+        held_tx(&self.conn, bucket, None, Skip::Nothing)
+    }
+
+    /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
+    pub fn share_held(&self, bucket: &str, share: &str) -> Result<u64> {
+        held_tx(&self.conn, bucket, Some(share), Skip::Nothing)
+    }
+
+    /// What an overwrite of `key` by `account` (a share, or none for the owner) frees: the size
+    /// of the current version when it is charged there, else 0.
+    pub fn charged_size(&self, bucket: &str, key: &str, account: Option<&str>) -> Result<u64> {
+        charged_size(&self.conn, bucket, key, account)
     }
 
     /// The stored bytes of every bucket with data, at most `max` of them: the leader's hourly
@@ -1791,11 +1802,12 @@ fn session_row(conn: &Connection, id: &[u8; 16]) -> Result<Option<SessionRow>> {
     }))
 }
 
-/// Bytes the sessions of `bucket` still open at `at` hold.
-fn reserved_tx(conn: &Connection, bucket: &str, at: i64) -> Result<u64> {
+/// Bytes the sessions of `bucket` still open at `at` hold for `account` (a share, or none for
+/// the owner).
+fn reserved_tx(conn: &Connection, bucket: &str, account: Option<&str>, at: i64) -> Result<u64> {
     let n: i64 = conn.query_row(
-        "select coalesce(sum(reserved), 0) from sessions where bucket=?1 and state=?2 and expires_at >= ?3",
-        params![bucket, SESSION_OPEN, at],
+        "select coalesce(sum(reserved), 0) from sessions where bucket=?1 and state=?2 and expires_at >= ?3 and writer is ?4",
+        params![bucket, SESSION_OPEN, at, account],
         |r| r.get(0),
     )?;
     Ok(n.max(0) as u64)
@@ -1911,7 +1923,8 @@ fn expire_sessions(tx: &Transaction<'_>, at: i64) -> Result<()> {
 }
 
 /// Stores one part of a multipart upload (a part sent again replaces the earlier one). The part
-/// counts against the quota from now on, until its upload completes, is aborted or expires.
+/// counts against the quota, or against the share's cap for a share's part, from now on, until
+/// its upload completes, is aborted or expires.
 fn part_put(
     tx: &Transaction<'_>,
     index: u64,
@@ -1919,6 +1932,7 @@ fn part_put(
     upload_id: &str,
     part: &PartMeta,
     quota: QuotaCheck,
+    charge: Option<Charge<'_>>,
 ) -> Result<RaftResponse> {
     let exists: Option<i64> = tx
         .query_row(
@@ -1930,8 +1944,9 @@ fn part_put(
     if exists.is_none() {
         return Ok(RaftResponse::NoSuchUpload);
     }
-    let held = held_tx(tx, bucket, Skip::Part(upload_id, part.number))?;
-    if quota.refuses(held, part.size, 0) {
+    let (account, check) = account_of(charge, quota);
+    let held = held_tx(tx, bucket, account, Skip::Part(upload_id, part.number))?;
+    if check.refuses(held, part.size, 0) {
         return Ok(RaftResponse::QuotaExceeded);
     }
     let old: Option<Vec<u8>> = tx
@@ -1946,8 +1961,8 @@ fn part_put(
     }
     let ids = insert_chunks(tx, &part.chunks)?;
     tx.execute(
-        "insert or replace into parts(bucket, upload_id, part, size, etag, chunks, at) values(?1,?2,?3,?4,?5,?6,?7)",
-        params![bucket, upload_id, part.number, part.size as i64, part.etag, enc(&ids), part.at],
+        "insert or replace into parts(bucket, upload_id, part, size, etag, chunks, at, writer) values(?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![bucket, upload_id, part.number, part.size as i64, part.etag, enc(&ids), part.at, account],
     )?;
     Ok(RaftResponse::Written {
         version: index,
@@ -2245,21 +2260,13 @@ fn put(
         Some(c) => writer_of(tx, bucket, key, c.version)?,
         None => None,
     };
-    let share = charge.map(|c| c.share);
+    // a share's write fits its cap; the owner's quota never counts a share's bytes
+    let (account, check) = account_of(charge, quota);
     let freed = match &cur {
-        Some(c) if cur_writer.as_deref() == share => c.size,
+        Some(c) if cur_writer.as_deref() == account => c.size,
         _ => 0,
     };
-    let refused = match charge {
-        // a share's write fits its cap
-        Some(c) => {
-            let (used, _) = share_usage_tx(tx, bucket, c.share)?;
-            QuotaCheck::Enforce(StoredBytes(c.cap)).refuses(used, meta.size, freed)
-        }
-        // the owner's quota counts the owner's bytes and parts, never a share's bytes
-        None => quota.refuses(held_tx(tx, bucket, skip)?, meta.size, freed),
-    };
-    if refused {
+    if check.refuses(held_tx(tx, bucket, account, skip)?, meta.size, freed) {
         return Ok(RaftResponse::QuotaExceeded);
     }
     if let Some(c) = &cur {
@@ -2271,9 +2278,9 @@ fn put(
     m.created_at = at;
     m.deleted_at = None;
     insert_object(tx, index, bucket, key, &m)?;
-    set_writer(tx, bucket, key, index, share)?;
+    set_writer(tx, bucket, key, index, account)?;
     adjust_usage(tx, bucket, m.size as i64, 1)?;
-    adjust_share(tx, bucket, share, m.size as i64, 1)?;
+    adjust_share(tx, bucket, account, m.size as i64, 1)?;
     Ok(RaftResponse::Written {
         version: index,
         etag: m.etag,
@@ -2292,29 +2299,48 @@ enum Skip<'a> {
     Part(&'a str, u32),
 }
 
-/// What `bucket` holds against its owner's quota: the owner's stored bytes (not what shares
-/// store there) and the parts of its unfinished uploads (less `skip`). Open sessions are
-/// counted apart, by their opening.
-fn held_tx(conn: &Connection, bucket: &str, skip: Skip<'_>) -> Result<u64> {
-    let stored = owner_used_tx(conn, bucket)?;
+/// What `bucket` holds for `account` against its quota or cap: the account's stored bytes (the
+/// owner's are the bucket's less what shares store there, S14) and the parts of its unfinished
+/// uploads (less `skip`). Open sessions are counted apart, by their opening.
+fn held_tx(conn: &Connection, bucket: &str, account: Option<&str>, skip: Skip<'_>) -> Result<u64> {
+    let stored = match account {
+        None => owner_used_tx(conn, bucket)?,
+        Some(share) => share_usage_tx(conn, bucket, share)?.0,
+    };
     let parts: i64 = match skip {
         Skip::Nothing => conn.query_row(
-            "select coalesce(sum(size), 0) from parts where bucket=?1",
-            params![bucket],
+            "select coalesce(sum(size), 0) from parts where bucket=?1 and writer is ?2",
+            params![bucket, account],
             |r| r.get(0),
         )?,
         Skip::Upload(upload) => conn.query_row(
-            "select coalesce(sum(size), 0) from parts where bucket=?1 and upload_id<>?2",
-            params![bucket, upload],
+            "select coalesce(sum(size), 0) from parts where bucket=?1 and writer is ?2 and upload_id<>?3",
+            params![bucket, account, upload],
             |r| r.get(0),
         )?,
         Skip::Part(upload, number) => conn.query_row(
-            "select coalesce(sum(size), 0) from parts where bucket=?1 and not (upload_id=?2 and part=?3)",
-            params![bucket, upload, number],
+            "select coalesce(sum(size), 0) from parts where bucket=?1 and writer is ?2 and not (upload_id=?3 and part=?4)",
+            params![bucket, account, upload, number],
             |r| r.get(0),
         )?,
     };
     Ok(stored.saturating_add(u64::try_from(parts).unwrap_or(0)))
+}
+
+/// The size of `key`'s current version when it is charged to `account` (a share, or none for the
+/// owner), else 0: what an overwrite by that account frees there.
+fn charged_size(conn: &Connection, bucket: &str, key: &str, account: Option<&str>) -> Result<u64> {
+    let row: Option<(i64, Option<String>)> = conn
+        .query_row(
+            "select size, writer from objects where bucket=?1 and key=?2 and deleted_at is null",
+            params![bucket, key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((size, writer)) if writer.as_deref() == account => u64::try_from(size).unwrap_or(0),
+        _ => 0,
+    })
 }
 
 fn load_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str) -> Result<Option<UploadMeta>> {

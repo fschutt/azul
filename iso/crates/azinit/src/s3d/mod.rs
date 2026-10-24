@@ -311,14 +311,13 @@ impl Node {
         own.saturating_add(self.orphaned_share_bytes(bucket))
     }
 
-    /// The stored size of `key`'s current version in `bucket`; 0 without one.
-    pub fn object_size(&self, bucket: &str, key: &str) -> u64 {
+    /// What an overwrite of `key` in `bucket` by `account` (a share, or none for the owner)
+    /// frees: the stored size of the current version when it is charged there, else 0.
+    pub fn charged_size(&self, bucket: &str, key: &str, account: Option<&str>) -> u64 {
         self.sm
             .lock()
-            .object(bucket, key, false)
-            .ok()
-            .flatten()
-            .map_or(0, |meta| meta.size)
+            .charged_size(bucket, key, account)
+            .unwrap_or(0)
     }
 
     /// What shares that are no longer live (revoked, left, unknown) store in `bucket`.
@@ -332,9 +331,9 @@ impl Node {
             .fold(0u64, u64::saturating_add)
     }
 
-    /// The bytes `share` stores in `bucket`, which its cap counts (S14).
-    pub fn share_usage(&self, bucket: &str, share: &str) -> u64 {
-        self.sm.lock().share_usage(bucket, share).map_or(0, |(b, _)| b)
+    /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
+    pub fn share_held(&self, bucket: &str, share: &str) -> u64 {
+        self.sm.lock().share_held(bucket, share).unwrap_or(0)
     }
 
     pub fn uploads_list(
