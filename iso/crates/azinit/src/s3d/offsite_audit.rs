@@ -275,8 +275,13 @@ pub async fn step<S: Source + ?Sized>(
 ) -> Result<Option<Summary>, String> {
     let started = std::time::Instant::now();
     if st.audit.cursor.is_none() {
-        let last = st.audit.last.as_ref().map_or(0, |l| l.done_at);
-        if now.saturating_sub(last) < plan.every_secs {
+        // the first pass is due at once; a later one a period after the last one ended
+        let due = st
+            .audit
+            .last
+            .as_ref()
+            .is_none_or(|l| now.saturating_sub(l.done_at) >= plan.every_secs);
+        if !due {
             return Ok(None);
         }
         st.audit.cursor = Some(VersionCursor::default());
