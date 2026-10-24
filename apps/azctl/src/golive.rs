@@ -161,6 +161,23 @@ pub fn fetches(f: &Filters) -> Vec<Fetch> {
     }
 }
 
+/// Every screen's reads, each slot once: what the Setup checklist fetches so that every
+/// screen's status ([`statuses`]) is read, not only the shown one's.
+#[must_use]
+pub fn all_fetches() -> Vec<Fetch> {
+    let mut f = Filters::default();
+    let mut out: Vec<Fetch> = Vec::new();
+    for sc in Screen::ALL {
+        f.golive_tab = sc.index();
+        for x in fetches(&f) {
+            if !out.iter().any(|o| o.key == x.key) {
+                out.push(x);
+            }
+        }
+    }
+    out
+}
+
 // ==== a screen's status, for the Setup checklist ====
 
 /// Where a setup step stands.

@@ -186,3 +186,18 @@ fn a_fields_text_is_kept_and_a_secret_field_empties() {
     assert_eq!(st.get(GField::PaySecret("stripe", "secret_key")), "rk_test_1");
     assert_eq!(st.get(GField::PaySecret("stripe", "webhook_secret")), "");
 }
+
+/// The Setup checklist reads every screen's state with one list: each slot once, every screen's
+/// reads in it.
+#[test]
+fn the_checklist_fetches_every_screens_reads_once() {
+    let all = all_fetches();
+    let mut keys: Vec<&str> = all.iter().map(|x| x.key.as_str()).collect();
+    let n = keys.len();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), n, "a slot twice");
+    for key in [BOOT_KEY, CERT_KEY, WORKERS_KEY, DNS_KEY, PAYMENTS_KEY, BACKUPS_KEY, DRILL_KEY, VOUCHERS_KEY] {
+        assert!(keys.contains(&key), "{key}");
+    }
+}
