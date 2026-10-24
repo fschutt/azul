@@ -900,6 +900,15 @@ pub struct FieldRef {
     pub field: Field,
 }
 
+/// The app, a form field and the values its DropDown offers ([`ui::pick`]): a pick writes the
+/// value at its index into the field.
+pub struct PickRef {
+    pub app: RefAny,
+    pub field: Field,
+    /// The choices' values, in the DropDown's order.
+    pub values: Vec<String>,
+}
+
 /// The app and a DataTable.
 pub struct TableRef {
     pub app: RefAny,
@@ -2778,6 +2787,23 @@ pub extern "C" fn on_field(
         s.forms.set(field, &text);
     }
     keep
+}
+
+/// A DropDown of [`ui::pick`] picked its choice `index`: the field takes that choice's value.
+pub extern "C" fn on_pick(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
+    let Some((mut app, field, value)) = data
+        .downcast_ref::<PickRef>()
+        .map(|r| (r.app.clone(), r.field, r.values.get(index).cloned()))
+    else {
+        return Update::DoNothing;
+    };
+    let Some(value) = value else {
+        return Update::DoNothing;
+    };
+    if let Some(mut s) = app.downcast_mut::<AzCtl>() {
+        s.forms.set(field, &value);
+    }
+    Update::RefreshDom
 }
 
 /// A DataTable's event: its next view is kept.

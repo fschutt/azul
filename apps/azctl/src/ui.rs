@@ -5,8 +5,8 @@
 use azul::{
     callbacks::{
         ButtonOnClickCallbackType, DataTableDataSourceCallbackType, DataTableOnEventCallbackType,
-        ModalOnCloseCallbackType, SegmentedOnChangeCallbackType, StandardDialogOnEventCallbackType,
-        TextInputOnTextInputCallbackType,
+        DropDownOnChoiceChangeCallbackType, ModalOnCloseCallbackType, SegmentedOnChangeCallbackType,
+        StandardDialogOnEventCallbackType, TextInputOnTextInputCallbackType,
     },
     dom::TabIndex,
     menu::{Menu, MenuItem, StringMenuItem},
@@ -14,7 +14,7 @@ use azul::{
     str::String as AzString,
     vec::{MenuItemVec, StringVec},
     widgets::{
-        Button, ButtonType, DataTable, DataTableColumn, DataTableSortKind, DataTableView,
+        Button, ButtonType, DataTable, DataTableColumn, DataTableSortKind, DataTableView, DropDown,
         MessageBox, MessageBoxKind, Modal, Segmented, StatusBar, StatusBarSegment, TextInput,
     },
 };
@@ -25,10 +25,11 @@ use crate::{
     local::{self, LocalState},
     look,
     model::{ActionDoc, Body, Failure},
-    on_act, on_confirm_answer, on_confirm_closed, on_field, on_recovery_closed, on_seg, on_table,
+    on_act, on_confirm_answer, on_confirm_closed, on_field, on_pick, on_recovery_closed, on_seg,
+    on_table,
     pages::Page,
     recovery::RecoveryStep,
-    table_cell, Act, AzCtl, Confirm, FieldRef, Job, Outcome, RowAct, Seg, SegRef, TableRef,
+    table_cell, Act, AzCtl, Confirm, FieldRef, Job, Outcome, PickRef, RowAct, Seg, SegRef, TableRef,
     TableRows, CONFIRM_BUTTON, CONFIRM_BUTTONS,
     forms::{Field, Toggle},
 };
@@ -380,6 +381,41 @@ pub fn field(
                         field: f,
                     }),
                     on_field as TextInputOnTextInputCallbackType,
+                )
+                .dom()
+                .with_id(ids::id(id_stem))
+                .with_css(format!("width: {width}px;")),
+        )
+}
+
+/// A field whose value is picked from a list: its label over a DropDown of `choices` (the value,
+/// the words shown), the field's value picked (else the first choice), `width` px wide.
+#[must_use]
+pub fn pick(
+    label: &str,
+    f: Field,
+    choices: &[(String, String)],
+    s: &AzCtl,
+    app: &RefAny,
+    id_stem: &str,
+    width: f32,
+) -> Dom {
+    let current = s.forms.get(f);
+    let selected = choices.iter().position(|(v, _)| v == current).unwrap_or(0);
+    let words: Vec<AzString> = choices.iter().map(|(_, w)| AzString::from(w.as_str())).collect();
+    div(look::FIELD)
+        .with_child(para(tr(label), look::FIELD_LABEL))
+        .with_child(
+            DropDown::create(StringVec::from_vec(words))
+                .with_selected(selected)
+                .with_accessibility_name(t_label(label))
+                .with_on_choice_change(
+                    RefAny::new(PickRef {
+                        app: app.clone(),
+                        field: f,
+                        values: choices.iter().map(|(v, _)| v.clone()).collect(),
+                    }),
+                    on_pick as DropDownOnChoiceChangeCallbackType,
                 )
                 .dom()
                 .with_id(ids::id(id_stem))

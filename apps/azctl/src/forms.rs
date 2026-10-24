@@ -147,6 +147,9 @@ pub enum Field {
     SrvName,
     /// `--dc`: a datacenter of the map, or a new one.
     SrvDc,
+    /// `--profile`: the server's hardware profile (a slug of `profile list`), which decides the
+    /// image it boots; picked from the list, required.
+    SrvProfile,
     /// `--metro`.
     SrvMetro,
     /// `--provider`.

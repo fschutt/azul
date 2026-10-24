@@ -437,6 +437,8 @@ pub fn fetches(f: &Filters) -> Vec<Fetch> {
         Fetch::new(PLAN_KEY, &["map", "plan"]),
         Fetch::new(PROGRESS_KEY, &["map", "progress"]),
         Fetch::new(LIFE_KEY, &["disk", "life"]),
+        // the wizard's hardware profiles (the Images page shows the same list)
+        Fetch::new(PROFILES_KEY, &["profile", "list"]),
     ];
     let id = f.servers_server.trim();
     if !id.is_empty() {
@@ -453,18 +455,44 @@ fn push_opt(args: &mut Vec<String>, flag: &str, value: &str) {
     }
 }
 
+/// Where the answer of `profile list` is kept (the Images page's slot too).
+pub const PROFILES_KEY: &str = "profiles";
+
+/// The hardware profiles the wizard offers as (slug, words): first the prompt with no value,
+/// then every profile not retired, a draft one marked. Before the list came: the prompt only.
+#[must_use]
+pub fn profile_choices(doc: Option<&crate::model::ProfilesDoc>) -> Vec<(String, String)> {
+    let mut v = vec![(String::new(), t("azctl-servers-profile-choose"))];
+    for p in doc.into_iter().flat_map(|d| &d.profiles) {
+        if p.retired_at.is_some() {
+            continue;
+        }
+        let words = if p.draft {
+            t_args("azctl-servers-profile-draft", &[("profile", Arg::from(&p.slug))])
+        } else {
+            p.slug.clone()
+        };
+        v.push((p.slug.clone(), words));
+    }
+    v
+}
+
 /// `server add` from the wizard's fields (details and costs).
 ///
 /// # Errors
-/// A missing name or datacenter, or a public address that is not one.
+/// A missing name, datacenter or hardware profile, or a public address that is not one.
 pub fn add_request(f: &Forms) -> Result<ActionRequest, String> {
     let name = f.get(Field::SrvName).trim();
     let dc = f.get(Field::SrvDc).trim();
+    let profile = f.get(Field::SrvProfile).trim();
     if name.is_empty() {
         return Err(t("azctl-servers-err-name"));
     }
     if dc.is_empty() {
         return Err(t("azctl-servers-err-dc"));
+    }
+    if profile.is_empty() {
+        return Err(t("azctl-servers-err-profile"));
     }
     let mut args = vec![
         "server".to_string(),
@@ -473,6 +501,8 @@ pub fn add_request(f: &Forms) -> Result<ActionRequest, String> {
         name.to_string(),
         "--dc".into(),
         dc.to_string(),
+        "--profile".into(),
+        profile.to_string(),
     ];
     for (flag, field) in [
         ("--metro", Field::SrvMetro),
@@ -1125,6 +1155,22 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 f("azctl-servers-dc", Field::SrvDc, "srv-dc", "ams1"),
                 f("azctl-servers-metro", Field::SrvMetro, "srv-metro", "ams"),
             ]));
+            let profiles = match s.doc(PROFILES_KEY).map(|d| &d.body) {
+                Some(Body::Profiles(p)) => Some(p),
+                _ => None,
+            };
+            body.add_child(form_row(vec![tip(
+                crate::ui::pick(
+                    "azctl-servers-profile",
+                    Field::SrvProfile,
+                    &profile_choices(profiles),
+                    s,
+                    app,
+                    "srv-profile",
+                    280.0,
+                ),
+                "azctl-servers-profile-tip",
+            )]));
             body.add_child(form_row(vec![
                 f("azctl-servers-provider", Field::SrvProvider, "srv-provider", "rackrental"),
                 f("azctl-servers-provider-ref", Field::SrvProviderRef, "srv-provider-ref", "WS-123456"),
