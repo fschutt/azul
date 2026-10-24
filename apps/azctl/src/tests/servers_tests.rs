@@ -121,6 +121,7 @@ fn wizard_forms() -> Forms {
     let mut f = Forms::default();
     f.set(Field::SrvName, "ams1-s2");
     f.set(Field::SrvDc, "ams1");
+    f.set(Field::SrvProfile, "t640-x86-v4-xfs12disk");
     f.set(Field::SrvMetro, "ams");
     f.set(Field::SrvPublicIp, "198.51.100.4, 2001:db8::4");
     f.set(Field::SrvIpmiAddr, "10.1.2.4");
@@ -155,6 +156,51 @@ fn register_plans_server_add_with_the_details_and_the_costs() {
     let mut nameless = wizard_forms();
     nameless.set(Field::SrvName, " ");
     assert!(add_request(&nameless).is_err());
+}
+
+/// `server add` needs the server's hardware profile: it decides which image the server boots.
+#[test]
+fn register_names_the_hardware_profile_picked_and_refuses_without_one() {
+    let mut f = wizard_forms();
+    let a = add_request(&f).expect("the form checks out").plan_args();
+    assert!(
+        a.windows(2).any(|w| w[0] == "--profile" && w[1] == "t640-x86-v4-xfs12disk"),
+        "{a:?}"
+    );
+    f.set(Field::SrvProfile, " ");
+    assert!(add_request(&f).is_err(), "no Register without a hardware profile");
+}
+
+fn profile(slug: &str, draft: bool, retired_at: Option<i64>) -> crate::model::ProfileRow {
+    crate::model::ProfileRow {
+        slug: slug.to_string(),
+        draft,
+        retired_at,
+        ..crate::model::ProfileRow::default()
+    }
+}
+
+#[test]
+fn the_wizard_offers_the_registered_profiles_drafts_marked_retired_ones_left_out() {
+    crate::l10n::in_english();
+    let doc = crate::model::ProfilesDoc {
+        profiles: vec![
+            profile("t640-x86-v4-xfs12disk", false, None),
+            profile("cx-x86-v3-draft", true, None),
+            profile("sx65-x86-v3", false, Some(1)),
+        ],
+    };
+    let choices = profile_choices(Some(&doc));
+    let values: Vec<&str> = choices.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(values, ["", "t640-x86-v4-xfs12disk", "cx-x86-v3-draft"], "first: nothing picked");
+    assert!(choices[2].1.contains("cx-x86-v3-draft") && choices[2].1 != "cx-x86-v3-draft");
+    assert_eq!(profile_choices(None).len(), 1, "before the list came: only the prompt");
+    assert!(
+        fetches(&Filters::default())
+            .iter()
+            .any(|f| f.args == ["profile", "list"]),
+        "the page asks for the profiles the wizard offers"
+    );
 }
 
 /// The IPMI password is typed in the wizard, not in a terminal: it goes to azctl as the run's
