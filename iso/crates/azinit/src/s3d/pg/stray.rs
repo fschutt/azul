@@ -11,9 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use azlin_proto::placement::{DiskId, PG_COUNT};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardKey, MAX_DIGESTS, MAX_LIST};
 
+use futures::StreamExt;
+
 use super::budget::Budgets;
 use super::members::{Members, ReadFail};
 use super::plan::View;
+
+/// Strays of one page settled at once.
+const PUSH_PARALLEL: usize = 4;
 
 /// What one disk's stray pass did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,6 +31,16 @@ pub struct Pushed {
     /// Strays left: their home cannot be written now, or holds other bytes.
     pub left: u64,
     pub errors: Vec<String>,
+}
+
+impl Pushed {
+    fn add(&mut self, o: Pushed) {
+        self.copied = self.copied.saturating_add(o.copied);
+        self.bytes = self.bytes.saturating_add(o.bytes);
+        self.deleted = self.deleted.saturating_add(o.deleted);
+        self.left = self.left.saturating_add(o.left);
+        self.errors.extend(o.errors);
+    }
 }
 
 /// The groups `disk` holds shards of where it is not a home of the group at all: every shard
@@ -148,34 +163,64 @@ async fn push_page(
                 continue;
             }
         };
-        for ((e, k), h) in entries.iter().zip(keys.iter()).zip(held) {
-            let safe = match h {
-                // the home holds these very bytes, or deleted them: the copy is not needed
-                Held::Live { blake3, .. } if blake3 == e.blake3 => true,
-                Held::Dead { .. } => true,
-                Held::Live { .. } => {
-                    out.left = out.left.saturating_add(1);
-                    out.errors.push(format!(
-                        "disk {home} holds other bytes for shard {} of chunk {}; the copy on disk {disk} stays",
-                        e.pos,
-                        azlin_proto::hex(&e.chunk)
-                    ));
-                    false
-                }
-                Held::Absent => copy_home(members, view, budgets, disk, home, k, out).await,
-            };
-            if !safe {
-                continue;
-            }
-            // the copy is dropped, not deleted: a tombstone here would say the chunk itself was
-            // deleted, and when this disk is the position's home again (its disk fails once
-            // more) the engine would never rebuild the shard on it
-            match members.forget_local(disk, k, Some(e.blake3)).await {
-                Ok(_) => out.deleted = out.deleted.saturating_add(1),
-                Err(e) => out.errors.push(e),
-            }
+        // a few at once: a slow disk's reads and writes overlap, and its writer takes the
+        // dropped copies in one batch
+        let items: Vec<(ListEntry, ShardKey, Held)> = entries
+            .into_iter()
+            .cloned()
+            .zip(keys)
+            .zip(held)
+            .map(|((e, k), h)| (e, k, h))
+            .collect();
+        let mut runs = futures::stream::iter(items)
+            .map(|(e, k, h)| settle(members, view, budgets, disk, home, e, k, h))
+            .buffer_unordered(PUSH_PARALLEL);
+        while let Some(p) = runs.next().await {
+            out.add(p);
         }
     }
+}
+
+/// One stray whose home answered `h`: copied home when the home lacks it, then dropped here
+/// once the home holds the same bytes (or deleted them).
+#[allow(clippy::too_many_arguments)]
+async fn settle(
+    members: &Members,
+    view: &View,
+    budgets: &Budgets,
+    disk: DiskId,
+    home: DiskId,
+    e: ListEntry,
+    k: ShardKey,
+    h: Held,
+) -> Pushed {
+    let mut out = Pushed::default();
+    let safe = match h {
+        // the home holds these very bytes, or deleted them: the copy is not needed
+        Held::Live { blake3, .. } if blake3 == e.blake3 => true,
+        Held::Dead { .. } => true,
+        Held::Live { .. } => {
+            out.left = out.left.saturating_add(1);
+            out.errors.push(format!(
+                "disk {home} holds other bytes for shard {} of chunk {}; the copy on disk {disk} stays",
+                e.pos,
+                azlin_proto::hex(&e.chunk)
+            ));
+            false
+        }
+        Held::Absent => copy_home(members, view, budgets, disk, home, &k, &mut out).await,
+    };
+    if !safe {
+        return out;
+    }
+    // the copy is dropped, not deleted: a tombstone here would say the chunk itself was
+    // deleted, and when this disk is the position's home again (its disk fails once more) the
+    // engine would never rebuild the shard on it
+    match members.forget_local(disk, &k, Some(e.blake3)).await {
+        Ok(_) => out.deleted = out.deleted.saturating_add(1),
+        Err(e) => out.errors.push(e),
+    }
+    out
 }
 
 /// Copies one shard from this server's `disk` to its `home`; true once the home holds it.
