@@ -2220,6 +2220,7 @@ pub fn status_doc(
         store: dev.store_kind().name().to_string(),
         hotplug: dev.hotplug,
         disks_per_node: dev.disks_per_node,
+        vm_memory_mb: vm_memory_mb(dev.vm_memory_mb, dev.disks_per_node),
     }
 }
 
@@ -2295,6 +2296,8 @@ pub struct DevStatusDoc {
     pub hotplug: bool,
     /// The data disks each node started with.
     pub disks_per_node: u32,
+    /// VM mode: each VM's guest memory, MB (what one more server would take).
+    pub vm_memory_mb: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

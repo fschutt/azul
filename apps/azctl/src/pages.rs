@@ -275,6 +275,8 @@ impl Page {
                 Fetch::new(QUICK_KEY, &QUICK),
                 keys_fetch(f),
                 Fetch::new("dev-logs", &["dev", "logs", "--lines", LOG_TAIL]),
+                // the storage view: polled while the page shows a running environment
+                Fetch::new(crate::moves::REBALANCE_KEY, &crate::moves::REBALANCE),
             ],
             Page::Finance => crate::finance::fetches(f),
             Page::Prices => crate::prices::fetches(f),

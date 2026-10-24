@@ -18,8 +18,9 @@
 //! azctl in [`FAKE_VAR`], and only then a job spawns that program instead ([`Backend::Fake`]).
 //!
 //! A job is either a command line (its document read from what azctl writes) or a typed call
-//! of the library ([`Call`]: `status`, `image list`, `alerts silence list`), whose answer is the
-//! CLI's own struct ([`Answer`]) with no JSON in between.
+//! of the library ([`Call`]: `status`, `image list`, `alerts silence list`, and the local
+//! environment's start, its disk and server adds, a disk's evacuation and its moves), whose
+//! answer is the CLI's own struct ([`Answer`]) with no JSON in between.
 //!
 //! The pure half (tested without a window): bytes become lines across reads ([`LineBuffer`]),
 //! the last lines of a stream are kept ([`Tail`]), a job from start to end ([`drive`]).
@@ -201,6 +202,89 @@ pub enum Call {
     Images,
     /// `alerts silence list`.
     Silences,
+    /// `dev up`: a preset, or a custom layout.
+    DevUp(azctl::api::UpRequest),
+    /// `dev disk add --node N [--size S]` (the size of a VM's new disk).
+    DevDiskAdd { node: String, size: Option<String> },
+    /// `dev node add`.
+    DevNodeAdd,
+    /// `dev disk evacuate --node N --disk D` with `--dry-run` (the plan) or `--yes` (the run
+    /// after the operator's confirm).
+    DevDiskEvacuate {
+        node: String,
+        disk: String,
+        dry_run: bool,
+    },
+    /// `dev rebalance`: one look at the moves.
+    Rebalance,
+}
+
+/// The flags after a command's words: `--name value` for the names it takes a value of, lone
+/// switches. None when any other word is there: the command stays a command line then.
+struct Flags<'a> {
+    values: Vec<(&'a str, &'a str)>,
+    switches: Vec<&'a str>,
+}
+
+impl<'a> Flags<'a> {
+    fn of(words: &[&'a str], values: &[&str], switches: &[&str]) -> Option<Flags<'a>> {
+        let mut f = Flags {
+            values: Vec::new(),
+            switches: Vec::new(),
+        };
+        let mut rest = words.iter().copied();
+        while let Some(w) = rest.next() {
+            if values.contains(&w) {
+                let v = rest.next().filter(|v| !v.starts_with("--"))?;
+                f.values.push((w, v));
+            } else if switches.contains(&w) {
+                f.switches.push(w);
+            } else {
+                return None;
+            }
+        }
+        Some(f)
+    }
+
+    fn value(&self, name: &str) -> Option<&'a str> {
+        self.values.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.switches.contains(&name)
+    }
+
+    /// The whole number of `name`: none when it is not there, `Err` when it is no number.
+    fn number(&self, name: &str) -> Result<Option<u32>, ()> {
+        self.value(name)
+            .map(|v| v.parse::<u32>().map_err(|_| ()))
+            .transpose()
+    }
+}
+
+/// `dev up`'s flags as the typed start takes them.
+fn up_request(rest: &[&str]) -> Option<azctl::api::UpRequest> {
+    let f = Flags::of(
+        rest,
+        &["--preset", "--nodes", "--layout", "--disks-per-node"],
+        &["--processes", "--vms"],
+    )?;
+    let preset = match f.value("--preset") {
+        Some(p) => Some(azctl::api::Preset::parse(p)?),
+        None => None,
+    };
+    Some(azctl::api::UpRequest {
+        preset,
+        vms: f.has("--vms") && !f.has("--processes"),
+        nodes: f.number("--nodes").ok()?,
+        layout: f.value("--layout").map(String::from),
+        disks_per_node: f.number("--disks-per-node").ok()?,
+    })
+}
+
+/// `items` as owned words.
+fn owned(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
 }
 
 impl Call {
@@ -215,6 +299,30 @@ impl Call {
             }),
             ["image", "list"] => Some(Call::Images),
             ["alerts" | "alert", "silence", "list"] => Some(Call::Silences),
+            ["dev", "up", rest @ ..] => up_request(rest).map(Call::DevUp),
+            ["dev", "disk", "add", rest @ ..] => {
+                let f = Flags::of(rest, &["--node", "--size"], &[])?;
+                Some(Call::DevDiskAdd {
+                    node: f.value("--node")?.to_string(),
+                    size: f.value("--size").map(String::from),
+                })
+            }
+            ["dev", "node", "add"] => Some(Call::DevNodeAdd),
+            ["dev", "disk", "evacuate", rest @ ..] => {
+                let f = Flags::of(rest, &["--node", "--disk"], &["--dry-run", "--yes"])?;
+                // a plan or a confirmed run: without either it would ask on a terminal
+                let dry_run = match (f.has("--dry-run"), f.has("--yes")) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    _ => return None,
+                };
+                Some(Call::DevDiskEvacuate {
+                    node: f.value("--node")?.to_string(),
+                    disk: f.value("--disk")?.to_string(),
+                    dry_run,
+                })
+            }
+            ["dev", "rebalance"] => Some(Call::Rebalance),
             _ => None,
         }
     }
@@ -222,13 +330,51 @@ impl Call {
     /// Its command line: what the E2E's fake runs instead, and what the markers name.
     #[must_use]
     pub fn args(&self) -> Vec<String> {
-        let words: Vec<&str> = match self {
-            Call::Status { block: None } => vec!["status"],
-            Call::Status { block: Some(b) } => vec!["status", b.as_str()],
-            Call::Images => vec!["image", "list"],
-            Call::Silences => vec!["alerts", "silence", "list"],
-        };
-        words.into_iter().map(String::from).collect()
+        match self {
+            Call::Status { block: None } => owned(&["status"]),
+            Call::Status { block: Some(b) } => owned(&["status", b.as_str()]),
+            Call::Images => owned(&["image", "list"]),
+            Call::Silences => owned(&["alerts", "silence", "list"]),
+            Call::DevUp(r) => {
+                let mut w = owned(&["dev", "up", if r.vms { "--vms" } else { "--processes" }]);
+                if let Some(p) = r.preset {
+                    w.extend(owned(&["--preset", p.name()]));
+                }
+                if let Some(n) = r.nodes {
+                    w.extend(["--nodes".to_string(), n.to_string()]);
+                }
+                if let Some(l) = &r.layout {
+                    w.extend(["--layout".to_string(), l.clone()]);
+                }
+                if let Some(d) = r.disks_per_node {
+                    w.extend(["--disks-per-node".to_string(), d.to_string()]);
+                }
+                w
+            }
+            Call::DevDiskAdd { node, size } => {
+                let mut w = owned(&["dev", "disk", "add", "--node", node.as_str()]);
+                if let Some(s) = size {
+                    w.extend(["--size".to_string(), s.clone()]);
+                }
+                w
+            }
+            Call::DevNodeAdd => owned(&["dev", "node", "add"]),
+            Call::DevDiskEvacuate {
+                node,
+                disk,
+                dry_run,
+            } => owned(&[
+                "dev",
+                "disk",
+                "evacuate",
+                "--node",
+                node.as_str(),
+                "--disk",
+                disk.as_str(),
+                if *dry_run { "--dry-run" } else { "--yes" },
+            ]),
+            Call::Rebalance => owned(&["dev", "rebalance"]),
+        }
     }
 
     /// The command path its document's envelope names.
@@ -238,15 +384,32 @@ impl Call {
             Call::Status { .. } => "status",
             Call::Images => "image list",
             Call::Silences => "alerts silence list",
+            Call::DevUp(_) => "dev up",
+            Call::DevDiskAdd { .. } => "dev disk add",
+            Call::DevNodeAdd => "dev node add",
+            Call::DevDiskEvacuate { .. } => "dev disk evacuate",
+            Call::Rebalance => "dev rebalance",
         }
     }
 
-    /// The call on the library, as one run with `io`.
+    /// The call on the library, as one run with `io` (the local environment's calls work on it
+    /// whatever `env` is, as the CLI's `dev` commands do).
     fn run(&self, io: azctl::Io, env: Option<&str>) -> Result<Answer, azctl::api::Failure> {
         match self {
             Call::Status { block } => azctl::api::status(io, env, block.as_deref()).map(Answer::Status),
             Call::Images => azctl::api::images(io, env).map(Answer::Images),
             Call::Silences => azctl::api::silences(io, env).map(Answer::Silences),
+            Call::DevUp(req) => azctl::api::dev_up(io, req).map(Answer::Action),
+            Call::DevDiskAdd { node, size } => {
+                azctl::api::dev_disk_add(io, node, size.as_deref()).map(Answer::DiskAdded)
+            }
+            Call::DevNodeAdd => azctl::api::dev_node_add(io, None).map(Answer::NodeAdded),
+            Call::DevDiskEvacuate {
+                node,
+                disk,
+                dry_run,
+            } => azctl::api::dev_disk_evacuate(io, node, disk, *dry_run).map(Answer::Action),
+            Call::Rebalance => azctl::api::rebalance(io).map(Answer::Rebalance),
         }
     }
 }
@@ -257,6 +420,14 @@ pub enum Answer {
     Status(azctl::api::StatusDoc),
     Images(azctl::api::ImagesDoc),
     Silences(azctl::api::SilencesDoc),
+    /// An action document: a start, an evacuation's plan or its run.
+    Action(azctl::api::Action),
+    /// What `dev disk add` did.
+    DiskAdded(azctl::api::DiskAdded),
+    /// What `dev node add` did.
+    NodeAdded(azctl::api::NodeAdded),
+    /// One look at the moves.
+    Rebalance(azctl::api::RebalanceDoc),
 }
 
 /// What a job runs.

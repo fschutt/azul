@@ -142,6 +142,8 @@ pub enum Body {
     Servers(Box<crate::servers::ServersBody>),
     /// `check`, `repair status` (crate::health).
     Health(Box<crate::health::HealthDoc>),
+    /// `dev rebalance`: how the local environment's data moves (the library's struct).
+    Rebalance(azctl::api::RebalanceDoc),
     /// A command AzCtl shows as it came (a document of a command it has no page for).
     Other(Value),
 }
@@ -1310,6 +1312,16 @@ pub struct DevStatusDoc {
     pub nodes: Vec<DevNodeStatus>,
     pub services: Vec<DevService>,
     pub apps_config: Option<AppsConfig>,
+    /// The preset it was started with (none: a custom layout, or an older azctl).
+    pub preset: Option<String>,
+    /// `block` or `v1` ("" when nothing runs, or from an older azctl): whether a server can
+    /// join (Add node, the v1 store only).
+    pub store: String,
+    /// VM mode: its VMs take a new disk while they run (Add disk).
+    pub hotplug: bool,
+    pub disks_per_node: i64,
+    /// VM mode: each VM's guest memory, MB (what one more server would take).
+    pub vm_memory_mb: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1870,6 +1882,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "dev status" => Body::DevStatus(read(v)?),
         "dev keys" => Body::DevKeys(read(v)?),
         "dev logs" => Body::DevLogs(read(v)?),
+        "dev rebalance" => Body::Rebalance(read(v)?),
         "audit" => Body::Audit(read(v)?),
         "drives bans" => Body::Bans(read(v)?),
         "payments cash list" => Body::CashList(read(v)?),
@@ -1967,6 +1980,18 @@ pub fn of_answer(
                 Answer::Status(d) => Body::Status(shown(d)),
                 Answer::Images(d) => Body::Images(shown(d)),
                 Answer::Silences(d) => Body::Silences(shown(d)),
+                Answer::Action(a) => Body::Action(action_of(a)),
+                Answer::DiskAdded(d) => Body::Action(done_of(
+                    command,
+                    d.summary(),
+                    serde_json::to_value(&d).unwrap_or(Value::Null),
+                )),
+                Answer::NodeAdded(n) => Body::Action(done_of(
+                    command,
+                    n.summary(),
+                    serde_json::to_value(&n).unwrap_or(Value::Null),
+                )),
+                Answer::Rebalance(d) => Body::Rebalance(d),
             },
             findings: false,
         }),
@@ -1977,6 +2002,35 @@ pub fn of_answer(
             completed: f.completed.iter().map(|c| without_commands(c)).collect(),
             next: f.next,
         }),
+    }
+}
+
+/// The library's action document as the page reads one, without the commands its words quote.
+#[must_use]
+pub fn action_of(a: azctl::api::Action) -> ActionDoc {
+    ActionDoc {
+        action: a.action,
+        dry_run: a.dry_run,
+        summary: without_commands(&a.summary),
+        steps: a.steps.iter().map(|s| without_commands(s)).collect(),
+        warnings: a.warnings.iter().map(|w| without_commands(w)).collect(),
+        costs_money: a.costs_money,
+        destructive: a.destructive,
+        done: a.done,
+        details: a.details,
+        result: a.result,
+    }
+}
+
+/// The action document of a change the library answered with what it did (`summary`, `result`):
+/// done, nothing planned.
+fn done_of(command: &str, summary: String, result: Value) -> ActionDoc {
+    ActionDoc {
+        action: command.to_string(),
+        summary: without_commands(&summary),
+        done: true,
+        result,
+        ..ActionDoc::default()
     }
 }
 

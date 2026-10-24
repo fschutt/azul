@@ -112,6 +112,17 @@ pub fn preset_fits(vms: bool, total_mb: Option<u64>) -> Vec<PresetFit> {
     super::devsim::preset_fits(vms, total_mb)
 }
 
+/// Whether one more server fits beside an environment of `nodes` (VMs of `vm_memory_mb` each,
+/// or processes) on a machine of `total_mb`, as `dev node add` checks it.
+pub fn server_fit(nodes: u32, vms: bool, vm_memory_mb: u32, total_mb: Option<u64>) -> Fit {
+    super::devsim::server_fit(nodes, vms, vm_memory_mb, total_mb)
+}
+
+/// Memory in GB with one decimal at most (`2.5`), as the library's reasons write it.
+pub fn gb(mb: u64) -> String {
+    super::devsim::gb(mb)
+}
+
 /// `dev up` as `req` asks: a preset, or a custom layout. Its progress goes to the run's stderr
 /// line by line; the answer is the action document the CLI prints (`result.environment` the
 /// `dev status --quick` body). A start this machine cannot hold is refused before anything starts.

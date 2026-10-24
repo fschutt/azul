@@ -90,6 +90,7 @@ pub mod l10n;
 pub mod local;
 pub mod look;
 pub mod model;
+pub mod moves;
 pub mod netops;
 pub mod pages;
 pub mod runner;
@@ -436,6 +437,15 @@ pub struct AzCtl {
     pub prices_pick: Option<String>,
     /// The Prices page's charts, drawn when `prices compute` answers.
     pub price_charts: prices::ChartImages,
+    /// The Local page's storage view: its successive looks at the moves (`dev rebalance`) become
+    /// a rate, a time to go and a run's progress here ([`moves`]); it starts again when nothing
+    /// moves and when the environment goes down.
+    pub moves: azctl::api::Tracker,
+    /// The tracker's view of the latest look: what the storage view shows.
+    pub moves_view: Option<azctl::api::RebalanceView>,
+    /// This machine's memory, MB, read once at the start (none: unreadable): the Start greys out
+    /// a preset that does not fit it, Add node a server that does not.
+    pub host_mb: Option<u64>,
 }
 
 impl AzCtl {
@@ -672,8 +682,17 @@ pub enum Act {
     DevStatus,
     OpenKitSettings,
     Toggle(Toggle),
-    /// The local environment's Start, with the page's choices (processes or VMs, nodes, layout).
+    /// The local environment's Start, with the page's choices (a preset or Custom with its nodes
+    /// and layout, processes or VMs).
     LocalUp,
+    /// The Start's choice: its index in `local::StartChoice::ALL`.
+    LocalPreset(usize),
+    /// Add disk: one more disk for this node of the running environment.
+    LocalDiskAdd(String),
+    /// Add node: one more server for the running environment (the v1 store).
+    LocalNodeAdd,
+    /// Evacuate: the plan of emptying this disk of the running environment, then its confirm.
+    PlanDevEvacuate { node: String, disk: String },
     /// Stop: `dev down` (the data stays until the next start).
     LocalDown,
     /// Teardown: Stop, or with "wipe data" the plan of `dev down --wipe`.
@@ -1287,6 +1306,15 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
         Purpose::Fetch { key } => {
             let ran = s.light().state.runs();
             mark(page, &key, &parsed);
+            // the storage view's look, once per answer: the old document a failed fetch leaves
+            // in the slot is no new look
+            let fresh_moves = match &parsed {
+                Parsed::Doc(Document {
+                    body: Body::Rebalance(d),
+                    ..
+                }) if key == moves::REBALANCE_KEY => Some(d.clone()),
+                _ => None,
+            };
             let _ = s
                 .slots
                 .entry(key.clone())
@@ -1297,9 +1325,15 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             if key == prices::COMPUTE_KEY {
                 prices::render_charts(s);
             }
+            if let Some(d) = fresh_moves {
+                s.moves_view = Some(s.moves.push(d));
+            }
             // the environment came up or went down: the Local page's keys and logs again
             // (on any page: a keys slot holding only an error would not be fetched again)
             if key == QUICK_KEY && s.light().state.runs() != ran {
+                // a stopped environment's moves are gone with it, a started one's begin anew
+                s.moves = azctl::api::Tracker::default();
+                s.moves_view = None;
                 let rest: Vec<Fetch> = Page::Local
                     .fetches(&s.filters)
                     .into_iter()
@@ -1527,6 +1561,16 @@ fn poll_light(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
     note_light(s);
 }
 
+/// The storage view's moves, on every poll while the Local page shows a running environment
+/// (not while a look runs already).
+fn poll_moves(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
+    if s.page != Page::Local || s.env.is_none() || !s.light().state.runs() {
+        return;
+    }
+    let f = Fetch::new(moves::REBALANCE_KEY, &moves::REBALANCE);
+    fetch(app, s, info, f, Page::Local, false);
+}
+
 /// `AZCTL_LOCAL <state> <up>/<total>` when the light changed.
 fn note_light(s: &mut AzCtl) {
     let marker = s.light().marker();
@@ -1557,6 +1601,7 @@ extern "C" fn on_poll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Tim
         let s = &mut *guard;
         poll_light(&handle, s, &mut info.callback_info);
         follow_node_log(&handle, s, &mut info.callback_info);
+        poll_moves(&handle, s, &mut info.callback_info);
     }
     TimerCallbackReturn::continue_unchanged()
 }
@@ -2359,21 +2404,40 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::Toggle(t) => s.forms.flip(t),
         Act::LocalUp => {
             let f = &s.forms;
-            let args = local::up_args(
+            // a typed call: the runner reads its command line back into the library's call
+            let call = local::start_call(
+                local::StartChoice::of_index(f.local_preset),
                 f.local_vms,
                 f.get(Field::LocalNodes),
                 f.get(Field::LocalLayout),
+                s.host_mb,
             );
-            match args {
-                Ok(args) => {
+            match call {
+                Ok(call) => {
                     show_page(app, s, info, Page::Local);
-                    submit(app, s, info, args, "dev up", true);
+                    submit(app, s, info, call.args(), "dev up", true);
                 }
                 Err(why) => {
                     show_page(app, s, info, Page::Local);
                     form_error(s, Page::Local, &why);
                 }
             }
+        }
+        Act::LocalPreset(index) => {
+            s.forms.local_preset = index.min(local::StartChoice::ALL.len() - 1);
+        }
+        Act::LocalDiskAdd(node) => {
+            let vms = s.quick().is_some_and(|q| q.mode == "vms");
+            match local::disk_add_call(&node, vms, s.forms.get(Field::LocalDiskSize)) {
+                Ok(call) => submit(app, s, info, call.args(), "dev disk add", true),
+                Err(why) => form_error(s, Page::Local, &why),
+            }
+        }
+        Act::LocalNodeAdd => {
+            submit(app, s, info, runner::Call::DevNodeAdd.args(), "dev node add", true);
+        }
+        Act::PlanDevEvacuate { node, disk } => {
+            plan(app, s, info, actions::dev_disk_evacuate(&node, &disk));
         }
         Act::LocalDown => submit(app, s, info, local::down_args(), "dev down", true),
         Act::LocalTeardown => {
@@ -2944,6 +3008,9 @@ pub fn start() {
         env_before_local,
         prices_pick: None,
         price_charts: prices::ChartImages::default(),
+        moves: azctl::api::Tracker::default(),
+        moves_view: None,
+        host_mb: azctl::api::host_memory_mb(),
     };
     let mut config = kit::app_config(&kit_ref);
     l10n::register(&mut config);

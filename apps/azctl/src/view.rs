@@ -4714,12 +4714,16 @@ fn light_badge(state: LocalState) -> Dom {
     badge(tr(words), tone)
 }
 
-/// The Local environment page: its state with Create and Teardown, its processes and their logs,
-/// its access keys and test drives, the apps on this computer pointed at it.
+/// The Local environment page: its state with Start (a preset or Custom) and Teardown, the
+/// storage and its moves while it runs, its processes and their logs, its access keys and test
+/// drives, the apps on this computer pointed at it.
 fn local_page(s: &AzCtl, app: &RefAny) -> Dom {
     let light = s.light();
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL));
     col.add_child(local_state(s, app, &light));
+    if light.state.runs() {
+        col.add_child(local_storage(s, app));
+    }
     if s.quick().is_some_and(|q| !q.nodes.is_empty()) {
         col.add_child(local_processes(s, app));
     }
@@ -4728,7 +4732,24 @@ fn local_page(s: &AzCtl, app: &RefAny) -> Dom {
     col
 }
 
-/// The state, Create (processes or VMs, nodes, layout) and Teardown (wipe data or not).
+/// A preset's word as the facts name it (`stage0`: "Stage 0 (4+2)"); none: Custom.
+fn preset_words(preset: Option<&str>) -> String {
+    let choice = preset
+        .and_then(azctl::api::Preset::parse)
+        .map_or(local::StartChoice::Custom, local::StartChoice::Preset);
+    t(choice.label())
+}
+
+/// The store's words (`block`, `v1`).
+fn store_words(store: &str) -> String {
+    t(if store == "v1" {
+        "azctl-local-store-v1"
+    } else {
+        "azctl-local-store-block"
+    })
+}
+
+/// The state, Start (a preset or Custom, processes or VMs) and Teardown (wipe data or not).
 fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     let mut body = vcol("min-width: 0px;", Vec::new());
     body.add_child(hrow(
@@ -4742,31 +4763,15 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
         body.add_child(facts(vec![
             ("azctl-local-nodes", q.nodes_total.to_string()),
             ("azctl-local-nodes-run-as", q.mode.clone()),
+            ("azctl-local-preset", preset_words(q.preset.as_deref())),
+            ("azctl-local-store", store_words(&q.store)),
             ("azctl-capacity-block", q.block.clone()),
             ("azctl-capacity-layout", q.layout.clone()),
             ("azctl-local-state-folder", q.state_dir.clone()),
             ("azctl-local-since", when(q.started_at)),
         ]));
     }
-    let create = if light.state.startable() {
-        ui::tip(primary("azctl-local-create", ids::LOCAL_CREATE, app, Act::LocalUp), "azctl-local-create-tip")
-    } else {
-        unable("azctl-local-create", "azctl-local-runs-already", ids::LOCAL_CREATE)
-    };
-    body.add_child(form_row(vec![
-        div(look::FIELD)
-            .with_child(para(tr("azctl-local-nodes-run-as"), look::FIELD_LABEL))
-            .with_child(segmented(
-                &LOCAL_MODES,
-                usize::from(s.forms.local_vms),
-                ids::LOCAL_MODE,
-                app,
-                Seg::LocalMode,
-            )),
-        field("azctl-local-nodes", Field::LocalNodes, s, app, ids::LOCAL_NODES, "3", 60.0),
-        field("azctl-local-layout", Field::LocalLayout, s, app, ids::LOCAL_LAYOUT, "2+1", 80.0),
-        create,
-    ]));
+    body.add_child(local_start(s, app, light));
     let teardown = if light.state.runs() || light.state == LocalState::Failed {
         ui::tip(
             button("azctl-local-teardown", ids::LOCAL_TEARDOWN, app, Act::LocalTeardown),
@@ -4781,6 +4786,255 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     ]));
     body.add_child(quiet(tr("azctl-local-wipe-note")));
     ui::card_help("azctl-local-card", "azctl-local-card-tip", Vec::new(), body)
+}
+
+/// Start: the presets and Custom (one this machine cannot hold greyed out, with why), what the
+/// picked one starts, the mode, Custom's nodes and layout, and Create.
+fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
+    let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_PRESETS));
+    let options = local::start_options(s.forms.local_vms, s.host_mb);
+    let picked = local::StartChoice::of_index(s.forms.local_preset);
+    let choices: Vec<Dom> = options
+        .iter()
+        .map(|o| {
+            let c = o.choice;
+            if o.fits {
+                ui::tip(
+                    ui::choice(c.label(), c == picked, c.id(), app, Act::LocalPreset(c.index())),
+                    c.tip(),
+                )
+            } else {
+                unable(c.label(), o.why.as_deref().unwrap_or_default(), c.id())
+            }
+        })
+        .collect();
+    col.add_child(
+        div(look::FIELD)
+            .with_child(para(tr("azctl-local-start-as"), look::FIELD_LABEL))
+            .with_child(hrow("gap: 6px; flex-wrap: wrap;", choices)),
+    );
+    let picked_option = options.iter().find(|o| o.choice == picked);
+    if let Some(o) = picked_option.filter(|o| !o.detail.is_empty()) {
+        col.add_child(quiet(o.detail.clone()));
+    }
+    // why a preset is greyed out, readable without hovering over it
+    for o in options.iter().filter(|o| !o.fits) {
+        col.add_child(ui::note(
+            t_args(
+                "azctl-local-preset-does-not-fit",
+                &[
+                    ("preset", Arg::from(t(o.choice.label()))),
+                    ("why", Arg::from(o.why.clone().unwrap_or_default())),
+                ],
+            ),
+            Tone::Warn,
+        ));
+    }
+    if s.host_mb.is_none() {
+        col.add_child(quiet(tr("azctl-local-memory-unknown")));
+    }
+    let create = match picked_option {
+        _ if !light.state.startable() => {
+            unable("azctl-local-create", "azctl-local-runs-already", ids::LOCAL_CREATE)
+        }
+        Some(o) if !o.fits => unable(
+            "azctl-local-create",
+            o.why.as_deref().unwrap_or_default(),
+            ids::LOCAL_CREATE,
+        ),
+        _ => ui::tip(
+            primary("azctl-local-create", ids::LOCAL_CREATE, app, Act::LocalUp),
+            "azctl-local-create-tip",
+        ),
+    };
+    let mut row = vec![div(look::FIELD)
+        .with_child(para(tr("azctl-local-nodes-run-as"), look::FIELD_LABEL))
+        .with_child(segmented(
+            &LOCAL_MODES,
+            usize::from(s.forms.local_vms),
+            ids::LOCAL_MODE,
+            app,
+            Seg::LocalMode,
+        ))];
+    if picked == local::StartChoice::Custom {
+        row.push(field("azctl-local-nodes", Field::LocalNodes, s, app, ids::LOCAL_NODES, "3", 60.0));
+        row.push(field("azctl-local-layout", Field::LocalLayout, s, app, ids::LOCAL_LAYOUT, "2+1", 80.0));
+    }
+    row.push(create);
+    col.add_child(form_row(row));
+    col
+}
+
+/// The tone of a state of the moves: resting is fine, moving is under way.
+fn move_tone(state: azctl::api::MoveState) -> Tone {
+    match state {
+        azctl::api::MoveState::Idle => Tone::Ok,
+        azctl::api::MoveState::Rebalancing | azctl::api::MoveState::Evacuating => Tone::Warn,
+    }
+}
+
+/// A disk's state as a badge.
+fn disk_word_badge(word: crate::moves::DiskWord) -> Dom {
+    match word {
+        crate::moves::DiskWord::Ok => badge(tr("azctl-word-ok"), Tone::Ok),
+        crate::moves::DiskWord::Failed => badge(tr("azctl-word-failed"), Tone::Bad),
+        crate::moves::DiskWord::Evacuating => badge(tr("azctl-disks-evacuating"), Tone::Warn),
+    }
+}
+
+/// The storage view while the environment runs: the moves (their state, what moved and what is
+/// left, the rate, the time to go, how far the run is), Add node, and each node's disks with
+/// their fill, Add disk and Evacuate. The looks come every poll ([`crate::moves`]).
+fn local_storage(s: &AzCtl, app: &RefAny) -> Dom {
+    let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::LOCAL_STORAGE));
+    let failed = s
+        .slots
+        .get(crate::moves::REBALANCE_KEY)
+        .and_then(|x| x.error.as_ref());
+    if let Some(f) = failed.filter(|f| f.kind != "no_environment") {
+        body.add_child(ui::error_banner("azctl-local-storage-slot", f));
+    }
+    let adding = s.jobs.iter().any(|j| local::is_add(&j.label));
+    if let Some(q) = s.quick() {
+        let node_add = match local::node_add_blocked(q, adding, s.host_mb) {
+            None => ui::tip(
+                button("azctl-local-add-node", ids::LOCAL_ADD_NODE, app, Act::LocalNodeAdd),
+                "azctl-local-add-node-tip",
+            ),
+            Some(why) => unable("azctl-local-add-node", &why, ids::LOCAL_ADD_NODE),
+        };
+        let mut head = Vec::new();
+        if q.mode == "vms" {
+            head.push(field(
+                "azctl-local-disk-size",
+                Field::LocalDiskSize,
+                s,
+                app,
+                ids::LOCAL_DISK_SIZE,
+                "4GiB",
+                80.0,
+            ));
+        }
+        head.push(node_add);
+        body.add_child(form_row(head));
+    }
+    let Some(v) = &s.moves_view else {
+        body.add_child(quiet(tr("azctl-local-no-moves-yet")));
+        return ui::card_help("azctl-local-storage-card", "azctl-local-storage-card-tip", Vec::new(), body);
+    };
+    let mut moves = vcol("min-width: 0px; padding-bottom: 6px;", Vec::new()).with_id(ids::id(ids::LOCAL_MOVES));
+    moves.add_child(hrow(
+        "gap: 8px;",
+        vec![
+            badge(tr(crate::moves::state_word(v.doc.state)), move_tone(v.doc.state)),
+            text(crate::moves::moves_line(v)),
+        ],
+    ));
+    if let Some(done) = crate::moves::done_fraction(v) {
+        moves.add_child(ui::meter(done, &[], Tone::Ok, "azctl-local-moves-progress"));
+    }
+    if let Some(e) = v.doc.map_epoch {
+        moves.add_child(quiet(t_args("azctl-local-map-epoch", &[("epoch", Arg::from(e))])));
+    }
+    body.add_child(moves);
+    let disk_blocked = s.quick().and_then(|q| local::disk_add_blocked(q, adding));
+    for n in &v.doc.nodes {
+        body.add_child(node_storage(n, disk_blocked, app));
+    }
+    ui::card_help("azctl-local-storage-card", "azctl-local-storage-card-tip", Vec::new(), body)
+}
+
+/// One node of the storage view: how full it is, its state, Add disk, and its disks' rows.
+fn node_storage(n: &azctl::api::NodeFill, disk_blocked: Option<&'static str>, app: &RefAny) -> Dom {
+    let mut col = vcol("min-width: 0px; padding-top: 8px;", Vec::new());
+    let add_id = format!("local-add-disk-{}", slug(&n.name));
+    let add = if n.error.is_some() {
+        unable("azctl-local-add-disk", "azctl-local-node-down", &add_id)
+    } else if let Some(why) = disk_blocked {
+        unable("azctl-local-add-disk", why, &add_id)
+    } else {
+        ui::tip_words(
+            button("azctl-local-add-disk", &add_id, app, Act::LocalDiskAdd(n.name.clone())),
+            t_args("azctl-local-add-disk-tip", &[("node", Arg::from(&n.name))]),
+        )
+    };
+    col.add_child(hrow(
+        "gap: 8px;",
+        vec![
+            para(crate::moves::node_line(n), "font-weight: 600;"),
+            badge(tr(crate::moves::state_word(n.state)), move_tone(n.state)),
+            add,
+        ],
+    ));
+    if n.error.is_some() {
+        return col;
+    }
+    col.add_child(ui::meter(
+        crate::moves::node_fraction(n),
+        &[],
+        Tone::Ok,
+        &crate::moves::node_line(n),
+    ));
+    let rows = crate::moves::disk_lines(n)
+        .into_iter()
+        .map(|d| {
+            let evacuate_id = format!("local-evacuate-{}-{}", slug(&d.node), slug(&d.label));
+            let evacuate = if d.can_evacuate {
+                ui::tip(
+                    button(
+                        "azctl-local-evacuate",
+                        &evacuate_id,
+                        app,
+                        Act::PlanDevEvacuate {
+                            node: d.node.clone(),
+                            disk: d.label.clone(),
+                        },
+                    ),
+                    "azctl-local-evacuate-tip",
+                )
+            } else {
+                unable("azctl-local-evacuate", "azctl-local-evacuate-not-now", &evacuate_id)
+            };
+            let tone = match d.state {
+                crate::moves::DiskWord::Ok => Tone::Ok,
+                crate::moves::DiskWord::Failed => Tone::Bad,
+                crate::moves::DiskWord::Evacuating => Tone::Warn,
+            };
+            Row {
+                label: format!("{} {}", d.label, d.used),
+                cells: vec![
+                    text(d.label.clone()),
+                    ui::meter(d.fill, &[], tone, &d.label),
+                    text(d.used.clone()),
+                    disk_word_badge(d.state),
+                    evacuate,
+                ],
+                pick: None,
+                picked: false,
+                values: vec![
+                    d.label.clone(),
+                    format::percent(d.fill),
+                    d.used.clone(),
+                    String::new(),
+                    String::new(),
+                ],
+                menu: Vec::new(),
+            }
+        })
+        .collect();
+    col.add_child(table(
+        &format!("local-disks-{}", slug(&n.name)),
+        &[
+            ("azctl-overview-col-disk", 18.0),
+            ("azctl-local-col-fill", 30.0),
+            ("azctl-disks-col-used", 22.0),
+            ("azctl-overview-col-state", 14.0),
+            ("", 16.0),
+        ],
+        rows,
+        app,
+    ));
+    col
 }
 
 /// One process: its name, pid, state, address, log file.

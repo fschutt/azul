@@ -393,6 +393,19 @@ pub fn add_fit(what: &str, running_mb: u64, vms: bool, vm_memory_mb: u32, total_
     )
 }
 
+/// Whether one more server fits beside an environment of `nodes` (VMs of `vm_memory_mb` each, or
+/// processes) on a machine of `total_mb`: what `dev node add` checks, and the GUI before it
+/// offers Add node.
+pub fn server_fit(nodes: u32, vms: bool, vm_memory_mb: u32, total_mb: Option<u64>) -> Fit {
+    add_fit(
+        "one more server",
+        env_need_mb(nodes, vms, vm_memory_mb),
+        vms,
+        vm_memory_mb,
+        total_mb,
+    )
+}
+
 /// A VM's guest memory: `AZLIN_VM_MEMORY_MB` (`var`), else what the preset sized (`sized`), else
 /// what the layout gives a node of `disks` ([`dev::vm_memory_mb`]).
 pub fn effective_vm_memory_mb(var: Option<u32>, sized: Option<u32>, disks: u32) -> u32 {
@@ -1080,13 +1093,7 @@ pub fn node_add_check(dev: &DevJson, total_mb: Option<u64>) -> anyhow::Result<Fi
     let vm = dev.mode == "vms";
     let memory = dev::vm_memory_mb(dev.vm_memory_mb, dev.disks_per_node);
     let nodes = u32::try_from(dev.nodes.len()).unwrap_or(u32::MAX);
-    let f = add_fit(
-        "one more server",
-        env_need_mb(nodes, vm, memory),
-        vm,
-        memory,
-        total_mb,
-    );
+    let f = server_fit(nodes, vm, memory, total_mb);
     if !f.fits {
         return Err(out::err(out::REFUSED, f.reason.clone().unwrap_or_default()));
     }

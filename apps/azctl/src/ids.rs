@@ -273,6 +273,14 @@ pub const LOCAL: &str = "local";
 pub const LOCAL_MODE: &str = "local-mode";
 pub const LOCAL_NODES: &str = "local-nodes";
 pub const LOCAL_LAYOUT: &str = "local-layout";
+/// The Start's choices (each its own button, `local-preset-<name>`).
+pub const LOCAL_PRESETS: &str = "local-presets";
+/// The storage view: the moves, each node's disks, Add disk / Add node / Evacuate.
+pub const LOCAL_STORAGE: &str = "local-storage";
+/// The moves' line and progress.
+pub const LOCAL_MOVES: &str = "local-moves";
+pub const LOCAL_ADD_NODE: &str = "local-add-node";
+pub const LOCAL_DISK_SIZE: &str = "local-disk-size";
 pub const LOCAL_CREATE: &str = "local-create";
 pub const LOCAL_WIPE: &str = "local-wipe";
 pub const LOCAL_TEARDOWN: &str = "local-teardown";

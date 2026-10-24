@@ -103,6 +103,9 @@ pub enum ActionKind {
     DiskWeight,
     /// `disk state <disk> <state>`: a disk drains or goes out, in the map draft.
     DiskState,
+    /// `dev disk evacuate --node <n> --disk <label>`: everything off a disk of the local
+    /// environment (the block store's evacuation, or the v1 store's next map epoch draining it).
+    DevDiskEvacuate,
 }
 
 impl ActionKind {
@@ -165,6 +168,7 @@ impl ActionKind {
             ActionKind::OffsiteRepair => "offsite repair",
             ActionKind::DiskWeight => "disk weight",
             ActionKind::DiskState => "disk state",
+            ActionKind::DevDiskEvacuate => "dev disk evacuate",
         }
     }
 
@@ -945,6 +949,20 @@ pub fn config_set(key: &str, value: &str) -> Vec<String> {
 #[must_use]
 pub fn dev_down_wipe() -> ActionRequest {
     ActionRequest::new(ActionKind::DevDownWipe, words(&["dev", "down", "--wipe"]))
+}
+
+/// `dev disk evacuate --node <node> --disk <disk>`: the local environment's disk emptied, after
+/// its plan.
+///
+/// # Errors
+/// A missing node or disk.
+pub fn dev_disk_evacuate(node: &str, disk: &str) -> Result<ActionRequest, String> {
+    let node = required(node, "the node")?;
+    let disk = required(disk, "the disk")?;
+    Ok(ActionRequest::new(
+        ActionKind::DevDiskEvacuate,
+        words(&["dev", "disk", "evacuate", "--node", node, "--disk", disk]),
+    ))
 }
 
 /// `dev drive delete <id>`.

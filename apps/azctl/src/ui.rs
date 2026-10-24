@@ -320,6 +320,17 @@ pub fn icon_button(label: &str, icon: &str, id_stem: &str, app: &RefAny, act: Ac
         .with_id(ids::id(id_stem))
 }
 
+/// One of a row of choices doing `act`, shown pressed when it is the `picked` one (the Start's
+/// presets).
+#[must_use]
+pub fn choice(label: &str, picked: bool, id_stem: &str, app: &RefAny, act: Act) -> Dom {
+    Button::create(l10n::label(label))
+        .with_toggled(picked)
+        .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
+        .dom()
+        .with_id(ids::id(id_stem))
+}
+
 /// A button that cannot act now, and why (the button's tooltip and accessible description).
 #[must_use]
 pub fn unable(label: &str, why: &str, id_stem: &str) -> Dom {

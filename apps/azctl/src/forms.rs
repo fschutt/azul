@@ -57,6 +57,8 @@ pub enum Field {
     LocalNodes,
     /// `dev up --layout`.
     LocalLayout,
+    /// `dev disk add --size`: a VM's new disk.
+    LocalDiskSize,
     /// `dev drive create --tier`.
     DriveTier,
     /// `dev drive create --name`.
@@ -256,6 +258,8 @@ pub struct Forms {
     pub gag_order: bool,
     /// The local environment's nodes are VMs (`dev up --vms`), else processes.
     pub local_vms: bool,
+    /// The Start's choice: its index in `local::StartChoice::ALL` (a preset, or Custom).
+    pub local_preset: usize,
     /// Teardown wipes the data (`dev down --wipe`).
     pub local_wipe: bool,
     /// Cash by post: activate although less arrived than the price.
@@ -278,6 +282,7 @@ impl Default for Forms {
             decide_block: true,
             gag_order: false,
             local_vms: false,
+            local_preset: 0,
             local_wipe: false,
             cash_accept_short: false,
             node_log_follow: false,
@@ -294,6 +299,7 @@ impl Default for Forms {
             (Field::HaltReason, "operator halt"),
             (Field::LocalNodes, "3"),
             (Field::LocalLayout, "2+1"),
+            (Field::LocalDiskSize, "4GiB"),
             (Field::DriveTier, "100GB"),
             (Field::DriveName, "Test drive"),
             (Field::ProjMonths, "24"),

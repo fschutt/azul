@@ -1,11 +1,19 @@
 //! The local test environment as AzCtl shows it - plain Rust, no azul types: the status light
 //! (always in the sidebar) from `dev status --quick` and the start or stop running now, and the
-//! arguments of the buttons that need no confirm (Start, Stop, Create test drive, Open AzDrive).
-//! Teardown with its data, deleting a test drive and pointing the apps on this computer at the
-//! local environment (or back) are plans with a confirm ([`crate::actions`]).
+//! arguments of the buttons that need no confirm (Start, Stop, Create test drive, Open AzDrive,
+//! Add disk, Add node). Teardown with its data, deleting a test drive, evacuating a disk and
+//! pointing the apps on this computer at the local environment (or back) are plans with a
+//! confirm ([`crate::actions`]).
+//!
+//! The Start offers the library's presets (single, stage 0, cluster), each greyed out with the
+//! library's reason when this machine cannot hold it, and Custom (nodes and layout as typed);
+//! it runs as a typed call ([`Call::DevUp`]), as do the adds.
 
-use crate::l10n::{t, t_args, Arg};
+use azctl::api::{Preset, UpRequest};
+
+use crate::l10n::{decimal, t, t_args, Arg};
 use crate::model::{DevStatusDoc, Failure};
+use crate::runner::Call;
 
 /// What the light says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,12 +193,12 @@ pub fn service_title(name: &str) -> String {
 /// The most nodes a local environment takes.
 pub const MAX_NODES: u32 = 12;
 
-/// Start: `dev up --processes|--vms --nodes N --layout k+m`.
+/// Custom's start: the nodes as VMs (`vms`) or processes, `nodes` of them, `layout` k+m.
 ///
 /// # Errors
 /// A node count that is not a whole number from 1 to [`MAX_NODES`], a layout that is not `k+m`,
 /// a layout whose `k+m` is not the node count.
-pub fn up_args(vms: bool, nodes: &str, layout: &str) -> Result<Vec<String>, String> {
+pub fn custom_request(vms: bool, nodes: &str, layout: &str) -> Result<UpRequest, String> {
     let n: u32 = nodes
         .trim()
         .parse()
@@ -209,16 +217,228 @@ pub fn up_args(vms: bool, nodes: &str, layout: &str) -> Result<Vec<String>, Stri
     if k + m != n {
         return Err(format!("a {k}+{m} block has {} nodes, not {n}", k + m));
     }
-    let mode = if vms { "--vms" } else { "--processes" };
-    Ok(vec![
-        "dev".to_string(),
-        "up".to_string(),
-        mode.to_string(),
-        "--nodes".to_string(),
-        n.to_string(),
-        "--layout".to_string(),
-        format!("{k}+{m}"),
-    ])
+    Ok(UpRequest {
+        vms,
+        nodes: Some(n),
+        layout: Some(format!("{k}+{m}")),
+        ..UpRequest::default()
+    })
+}
+
+/// Custom's start as its command line: `dev up --processes|--vms --nodes N --layout k+m`.
+///
+/// # Errors
+/// What [`custom_request`] refuses.
+pub fn up_args(vms: bool, nodes: &str, layout: &str) -> Result<Vec<String>, String> {
+    custom_request(vms, nodes, layout).map(|r| Call::DevUp(r).args())
+}
+
+/// What the Start offers: a preset, or a layout of one's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartChoice {
+    Preset(Preset),
+    Custom,
+}
+
+impl StartChoice {
+    /// Every choice in the order the page shows them, the simplest first: the index is the
+    /// form's (`Forms::local_preset`).
+    pub const ALL: [StartChoice; 4] = [
+        StartChoice::Preset(Preset::Single),
+        StartChoice::Preset(Preset::Stage0),
+        StartChoice::Preset(Preset::Cluster),
+        StartChoice::Custom,
+    ];
+
+    /// The choice at `index` (past the end: Custom).
+    #[must_use]
+    pub fn of_index(index: usize) -> StartChoice {
+        StartChoice::ALL
+            .get(index)
+            .copied()
+            .unwrap_or(StartChoice::Custom)
+    }
+
+    #[must_use]
+    pub fn index(self) -> usize {
+        StartChoice::ALL
+            .iter()
+            .position(|c| *c == self)
+            .unwrap_or(StartChoice::ALL.len() - 1)
+    }
+
+    /// Its label (a key of the resources).
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            StartChoice::Preset(Preset::Single) => "azctl-local-preset-single",
+            StartChoice::Preset(Preset::Stage0) => "azctl-local-preset-stage0",
+            StartChoice::Preset(Preset::Cluster) => "azctl-local-preset-cluster",
+            StartChoice::Custom => "azctl-local-preset-custom",
+        }
+    }
+
+    /// What it is for (a key of the resources): its button's tooltip.
+    #[must_use]
+    pub fn tip(self) -> &'static str {
+        match self {
+            StartChoice::Preset(Preset::Single) => "azctl-local-preset-single-tip",
+            StartChoice::Preset(Preset::Stage0) => "azctl-local-preset-stage0-tip",
+            StartChoice::Preset(Preset::Cluster) => "azctl-local-preset-cluster-tip",
+            StartChoice::Custom => "azctl-local-preset-custom-tip",
+        }
+    }
+
+    /// Its button's id stem.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            StartChoice::Preset(Preset::Single) => "local-preset-single",
+            StartChoice::Preset(Preset::Stage0) => "local-preset-stage0",
+            StartChoice::Preset(Preset::Cluster) => "local-preset-cluster",
+            StartChoice::Custom => "local-preset-custom",
+        }
+    }
+}
+
+/// A choice as the Start shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartOption {
+    pub choice: StartChoice,
+    /// This machine holds it (Custom always: its start checks itself).
+    pub fits: bool,
+    /// Why not, in the library's words.
+    pub why: Option<String>,
+    /// What it starts ("Nodes: 1, disks per node: 12, ..."); Custom shows its fields instead.
+    pub detail: String,
+}
+
+/// The Start's choices on a machine of `host_mb` (none: unknown, nothing held back) with the
+/// nodes as VMs (`vms`) or processes.
+#[must_use]
+pub fn start_options(vms: bool, host_mb: Option<u64>) -> Vec<StartOption> {
+    let mut out: Vec<StartOption> = azctl::api::preset_fits(vms, host_mb)
+        .into_iter()
+        .map(|p| {
+            let plan = &p.plan;
+            let common = [
+                ("nodes", Arg::from(i64::from(plan.nodes))),
+                ("disks", Arg::from(i64::from(plan.disks_per_node))),
+                ("layout", Arg::from(plan.layout)),
+            ];
+            let detail = if vms {
+                let memory = decimal(&format!(
+                    "{} GB",
+                    azctl::api::gb(u64::from(plan.vm_memory_mb))
+                ));
+                let mut args = common.to_vec();
+                args.push(("memory", Arg::from(memory)));
+                t_args("azctl-local-preset-detail-vms", &args)
+            } else {
+                let disk = crate::format::bytes(i64::try_from(plan.disk_bytes).unwrap_or(i64::MAX));
+                let mut args = common.to_vec();
+                args.push(("disk", Arg::from(disk)));
+                t_args("azctl-local-preset-detail-processes", &args)
+            };
+            StartOption {
+                choice: StartChoice::Preset(plan.preset),
+                fits: p.fit.fits,
+                why: p.fit.reason.clone().filter(|_| !p.fit.fits),
+                detail,
+            }
+        })
+        .collect();
+    out.push(StartOption {
+        choice: StartChoice::Custom,
+        fits: true,
+        why: None,
+        detail: String::new(),
+    });
+    out
+}
+
+/// The Start's typed call for `choice` (`nodes`, `layout`: Custom's fields) on a machine of
+/// `host_mb`.
+///
+/// # Errors
+/// A preset this machine cannot hold (the library's reason), Custom's fields as
+/// [`custom_request`] checks them.
+pub fn start_call(
+    choice: StartChoice,
+    vms: bool,
+    nodes: &str,
+    layout: &str,
+    host_mb: Option<u64>,
+) -> Result<Call, String> {
+    match choice {
+        StartChoice::Preset(p) => {
+            let fit = azctl::api::preset_fits(vms, host_mb)
+                .into_iter()
+                .find(|x| x.plan.preset == p)
+                .map(|x| x.fit);
+            if let Some(f) = fit.filter(|f| !f.fits) {
+                return Err(f.reason.unwrap_or_default());
+            }
+            Ok(Call::DevUp(UpRequest {
+                preset: Some(p),
+                vms,
+                ..UpRequest::default()
+            }))
+        }
+        StartChoice::Custom => custom_request(vms, nodes, layout).map(Call::DevUp),
+    }
+}
+
+/// Why Add disk cannot act on the running environment `quick` now (a key of the resources): an
+/// add runs (`adding`), or its VMs started without the controller that takes a new disk.
+#[must_use]
+pub fn disk_add_blocked(quick: &DevStatusDoc, adding: bool) -> Option<&'static str> {
+    if adding {
+        Some("azctl-local-adding")
+    } else if quick.mode == "vms" && !quick.hotplug {
+        Some("azctl-local-add-disk-no-hotplug")
+    } else {
+        None
+    }
+}
+
+/// Why Add node cannot act on the running environment `quick` now, in words: an add runs, the
+/// block store keeps its nodes, or one more server does not fit a machine of `host_mb`.
+#[must_use]
+pub fn node_add_blocked(quick: &DevStatusDoc, adding: bool, host_mb: Option<u64>) -> Option<String> {
+    if adding {
+        return Some(t("azctl-local-adding"));
+    }
+    if quick.store != "v1" {
+        return Some(t("azctl-local-add-node-block"));
+    }
+    let nodes = u32::try_from(quick.nodes_total.max(0)).unwrap_or(u32::MAX);
+    let memory = u32::try_from(quick.vm_memory_mb.max(0)).unwrap_or(u32::MAX);
+    let fit = azctl::api::server_fit(nodes, quick.mode == "vms", memory, host_mb);
+    (!fit.fits).then(|| fit.reason.unwrap_or_default())
+}
+
+/// Add disk's typed call: the node, and a VM disk's size (blank: the library's default; a
+/// directory disk has no size of its own).
+///
+/// # Errors
+/// No node.
+pub fn disk_add_call(node: &str, vms: bool, size: &str) -> Result<Call, String> {
+    let node = node.trim();
+    if node.is_empty() {
+        return Err("pick the node the disk goes to".to_string());
+    }
+    let size = size.trim();
+    Ok(Call::DevDiskAdd {
+        node: node.to_string(),
+        size: (vms && !size.is_empty()).then(|| size.to_string()),
+    })
+}
+
+/// Whether a job's label adds storage (`dev disk add`, `dev node add`): one add at a time.
+#[must_use]
+pub fn is_add(label: &str) -> bool {
+    label == "dev disk add" || label == "dev node add"
 }
 
 /// Stop (the data stays until the next start): `dev down`.
