@@ -1,11 +1,12 @@
 //! A locked drive on the token server: its refresh is refused with where it stands, its device
-//! keeps its token, nothing new is granted on it; it comes back only to an owner who proves it
-//! with a signature of one of the drive's keys over a challenge of this server, answered once,
-//! and who paid the time it was kept unpaid. A wrong key, a challenge sent again and a payment
-//! before the proof are refused and spend nothing.
+//! keeps its token, nothing new is granted on it; it comes back only to an owner who proves it -
+//! one of the drive's recovery keys signs the statement of a challenge of this server (its
+//! purpose, the drive, the nonce, the expiry, the payment it unlocks), counted once - and who
+//! paid three months. A wrong key, a challenge sent again or out of time, any line that differs,
+//! a payment before the proof and a checkout that is not paid are refused and spend nothing.
 
 use super::*;
-use azlin_contract::{archive_proof_message, device_key_message, LOCK_AFTER_SECS};
+use azlin_contract::{archive_statement, LOCK_AFTER_SECS};
 use azlin_proto::master::MasterKey;
 use azlin_proto::{keys, rowsig};
 use ed25519_dalek::SigningKey;
@@ -88,35 +89,46 @@ fn locked_bucket() -> Row {
     ]
 }
 
-/// A device key of `d_x` registered by family `f_p` (the caller's), MAC'd as the server does.
-fn device_row(id: &str, k: &SigningKey) -> Row {
+/// A recovery key of `d_x` (`id`, `label`) in the table, MAC'd as the server does: a passkey, a
+/// second kit, or a device's own key ("this device").
+fn key_row(id: &str, k: &SigningKey, label: &str) -> Row {
     let pk = public(k);
-    let mac = rowsig::row_mac(&master(), &device_key_msg(id, "d_x", "f_p", &pk));
+    let mac = rowsig::row_mac(&master(), &rowsig::recovery_key_msg(id, "d_x", &pk, label));
     vec![
         ("id", json!(id)),
         ("drive", json!("d_x")),
-        ("family", json!("f_p")),
         ("pubkey", json!(pk)),
+        ("label", json!(label)),
+        ("created_at", json!(T - 86_400)),
         ("mac", json!(mac)),
     ]
 }
 
 /// The owner's family on a locked `d_x` paid until `period_until`, with `archive` as its row in
-/// the index and `devices` as its devices' keys.
+/// the index and `more` as its recovery keys besides the code's from before (`legacy`).
 fn answers(
     status: &str,
     period_until: i64,
     legacy: Option<&SigningKey>,
     archive: Row,
-    devices: Vec<Row>,
+    more: Vec<Row>,
 ) -> Vec<(&'static str, Vec<Row>)> {
     let mut a = rows("owner", false);
     a.insert(0, ("from drives d", vec![drive(status, period_until, legacy)]));
     a.insert(0, ("from buckets where name", vec![locked_bucket()]));
     a.push(("from drive_archives where drive", vec![archive]));
-    a.push(("from recovery_keys where drive", vec![]));
-    a.push(("from device_keys k", devices));
+    a.push(("from recovery_keys where drive", more));
     a
+}
+
+/// A checkout of `d_x`'s tier in `status`, of `months`, `issued` of them as period tokens.
+fn checkout_row(status: &str, tier: &str, months: i64, issued: i64) -> Row {
+    vec![
+        ("status", json!(status)),
+        ("tier", json!(tier)),
+        ("months", json!(months)),
+        ("tokens_issued", json!(issued)),
+    ]
 }
 
 fn locked_answers(archive: Row) -> Vec<(&'static str, Vec<Row>)> {
@@ -127,22 +139,52 @@ fn sql_of(s: &J) -> &str {
     s["sql"].as_str().unwrap_or("")
 }
 
-/// A challenge of `svc` for `d_x`, asked at `now`.
-fn challenge_of(svc: &crate::Service<crate::tests::Scripted>, now: i64) -> String {
+/// A challenge of `svc` for `d_x`, asked at `now`: its body (`challenge`, `nonce`,
+/// `expires_at`).
+fn challenge_of(svc: &crate::Service<crate::tests::Scripted>, now: i64) -> J {
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/archive/challenge", "{}"), now));
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
-    body["challenge"].as_str().expect("a challenge").to_string()
+    body
 }
 
-/// A proof of `challenge` signed by `k` as the `kind` of key.
-fn proof_body(k: &SigningKey, kind: &str, challenge: &str) -> String {
-    let sig = keys::ed::sign_b64(k, archive_proof_message("d_x", challenge).as_bytes());
-    json!({"challenge": challenge, "key": kind, "signature": sig}).to_string()
+/// The challenge's expiry (seconds since 1970).
+fn expires_of(c: &J) -> i64 {
+    azlin_contract::Rfc3339::parse(c["expires_at"].as_str().unwrap())
+        .unwrap()
+        .unix()
+}
+
+/// A proof of challenge `c` naming `checkout`, `k` signing `statement` (the right one unless a
+/// test makes another).
+fn signed_body(k: &SigningKey, c: &J, checkout: Option<&str>, statement: &str) -> String {
+    let sig = keys::ed::sign_b64(k, statement.as_bytes());
+    let mut body = json!({"challenge": c["challenge"], "signature": sig});
+    if let Some(checkout) = checkout {
+        body["checkout_id"] = json!(checkout);
+    }
+    body.to_string()
+}
+
+/// A proof of challenge `c` naming `checkout`, signed by `k` over its statement.
+fn proof_body(k: &SigningKey, c: &J, checkout: Option<&str>) -> String {
+    let nonce = c["nonce"].as_str().unwrap();
+    let statement = archive_statement("d_x", nonce, expires_of(c), checkout);
+    signed_body(k, c, checkout, &statement)
 }
 
 fn prove(svc: &crate::Service<crate::tests::Scripted>, body: &str, now: i64) -> crate::Response {
     ready(svc.handle(call("POST", "/v1/drives/d_x/archive/proof", body), now))
+}
+
+/// Nothing counted, proven or paid.
+fn spent_nothing(sent: &[J]) -> bool {
+    !sent.iter().any(|s| {
+        let q = sql_of(s);
+        q.starts_with("insert into recovery_nonces")
+            || q.starts_with("update drive_archives")
+            || q.starts_with("update checkouts")
+    })
 }
 
 #[test]
@@ -186,28 +228,16 @@ fn the_status_of_a_locked_drive_names_its_archive_and_the_lock() {
 
 #[test]
 fn nothing_new_is_granted_on_a_locked_drive() {
-    let k = key(5);
-    let pk = public(&k);
-    let sig = keys::ed::sign_b64(&k, device_key_message("d_x", &pk).as_bytes());
     let routes: Vec<(&str, String)> = vec![
         ("/v1/drives/d_x/members", json!({"member": "m_late"}).to_string()),
         ("/v1/drives/d_x/keys", json!({"perms": "rw"}).to_string()),
-        (
-            "/v1/drives/d_x/device_keys",
-            json!({"public_key": pk, "signature": sig}).to_string(),
-        ),
     ];
     for (path, body) in routes {
-        let (svc, _, sent) = scripted_sent(locked_answers(archive_row(false, true)));
+        let (svc, _) = scripted(locked_answers(archive_row(false, true)));
         let r = ready(svc.handle(call("POST", path, &body), T));
         let answer = body_of(&r);
         assert_eq!(r.status, 403, "{path}: {answer}");
         assert_eq!(answer["error"], "drive_archived", "{path}: {answer}");
-        let sent = sent.lock().unwrap().clone();
-        assert!(
-            !sent.iter().any(|s| sql_of(s).starts_with("insert into device_keys")),
-            "{path}: a key cannot be added once the drive is locked"
-        );
     }
 }
 
@@ -215,8 +245,8 @@ fn nothing_new_is_granted_on_a_locked_drive() {
 fn a_proof_signed_with_the_recovery_code_is_taken_once_and_logged() {
     let (svc, _, sent) = scripted_sent(locked_answers(archive_row(false, true)));
     let c = challenge_of(&svc, T);
-    assert!(c.starts_with("ac1.d_x."), "{c}");
-    let r = prove(&svc, &proof_body(&kit(), "recovery_key", &c), T + 10);
+    assert!(c["challenge"].as_str().unwrap().starts_with("ac1.d_x."), "{c}");
+    let r = prove(&svc, &proof_body(&kit(), &c, None), T + 10);
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
     assert_eq!(body["proven"], true, "{body}");
@@ -226,7 +256,7 @@ fn a_proof_signed_with_the_recovery_code_is_taken_once_and_logged() {
     let noted = sent
         .iter()
         .find(|s| sql_of(s).starts_with("insert into recovery_nonces"))
-        .expect("the challenge is counted");
+        .expect("the nonce is counted, as a recovery lockdown's");
     assert!(noted["args"][1]["value"].is_string(), "{noted}");
     let proof = sent
         .iter()
@@ -238,34 +268,69 @@ fn a_proof_signed_with_the_recovery_code_is_taken_once_and_logged() {
 }
 
 #[test]
+fn a_device_s_own_key_among_the_recovery_keys_proves_the_owner() {
+    let laptop = key(6);
+    let more = vec![key_row("rk_device", &laptop, "this device")];
+    let a = answers("archived", PERIOD, Some(&kit()), archive_row(false, true), more);
+    let (svc, _, sent) = scripted_sent(a);
+    let c = challenge_of(&svc, T);
+    let r = prove(&svc, &proof_body(&laptop, &c, None), T + 10);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let sent = sent.lock().unwrap().clone();
+    let proof = sent
+        .iter()
+        .find(|s| sql_of(s).starts_with("update drive_archives set proof_at"))
+        .expect("proven");
+    assert_eq!(proof["args"][1]["value"], json!("recovery_key:rk_device"), "{proof}");
+}
+
+#[test]
 fn a_signature_by_a_key_that_is_not_the_drive_s_is_refused_and_spends_nothing() {
     let (svc, _, sent) = scripted_sent(locked_answers(archive_row(false, true)));
     let c = challenge_of(&svc, T);
-    let r = prove(&svc, &proof_body(&key(9), "recovery_key", &c), T + 10);
+    let r = prove(&svc, &proof_body(&key(9), &c, None), T + 10);
     let body = body_of(&r);
     assert_eq!(r.status, 401, "{body}");
     assert_eq!(body["error"], "bad_signature", "{body}");
-    // a device key the drive does not have is no better
-    let r = prove(&svc, &proof_body(&kit(), "device_key", &c), T + 10);
-    assert_eq!(r.status, 401, "{}", body_of(&r));
-    let sent = sent.lock().unwrap().clone();
-    assert!(
-        !sent.iter().any(|s| {
-            let q = sql_of(s);
-            q.starts_with("insert into recovery_nonces") || q.starts_with("update drive_archives")
-        }),
-        "the challenge is not spent and nothing is proven"
-    );
+    assert!(spent_nothing(&sent.lock().unwrap()), "the challenge is not spent");
+}
+
+#[test]
+fn a_statement_that_differs_in_any_line_proves_nothing() {
+    let (svc, _, sent) = scripted_sent(locked_answers(archive_row(false, true)));
+    let c = challenge_of(&svc, T);
+    let nonce = c["nonce"].as_str().unwrap();
+    let expires = expires_of(&c);
+    let right = archive_statement("d_x", nonce, expires, Some("ck_paid"));
+    let others = [
+        // another purpose
+        right.replacen("azlin-archive-restore-v1", "azlin-archive-restore-v2", 1),
+        // another drive
+        archive_statement("d_y", nonce, expires, Some("ck_paid")),
+        // another nonce
+        archive_statement("d_x", "another-nonce-0123", expires, Some("ck_paid")),
+        // another expiry
+        archive_statement("d_x", nonce, expires + 60, Some("ck_paid")),
+        // another payment than the one the proof names
+        archive_statement("d_x", nonce, expires, Some("ck_other")),
+        archive_statement("d_x", nonce, expires, None),
+    ];
+    for statement in others {
+        let r = prove(&svc, &signed_body(&kit(), &c, Some("ck_paid"), &statement), T + 10);
+        assert_eq!(r.status, 401, "{statement:?}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], "bad_signature");
+    }
+    assert!(spent_nothing(&sent.lock().unwrap()));
 }
 
 #[test]
 fn a_challenge_answered_before_is_refused() {
     let mut a = locked_answers(archive_row(false, true));
-    // the challenge's random part was counted for this drive already
+    // the challenge's nonce was counted for this drive already
     a.insert(0, ("from recovery_nonces", vec![vec![("used", json!(1))]]));
     let (svc, _, sent) = scripted_sent(a);
     let c = challenge_of(&svc, T);
-    let r = prove(&svc, &proof_body(&kit(), "recovery_key", &c), T + 10);
+    let r = prove(&svc, &proof_body(&kit(), &c, None), T + 10);
     let body = body_of(&r);
     assert_eq!(r.status, 409, "{body}");
     assert_eq!(body["error"], "challenge_used", "{body}");
@@ -280,26 +345,32 @@ fn a_challenge_answered_before_is_refused() {
 fn a_challenge_out_of_time_or_not_this_server_s_is_refused() {
     let (svc, _) = scripted(locked_answers(archive_row(false, true)));
     let c = challenge_of(&svc, T);
-    let late = prove(&svc, &proof_body(&kit(), "recovery_key", &c), T + 301);
+    let late = prove(&svc, &proof_body(&kit(), &c, None), T + 301);
     assert_eq!(late.status, 401, "{}", body_of(&late));
     assert_eq!(body_of(&late)["error"], "bad_challenge");
     // one made up, with the same shape and a MAC of another master
     let other = MasterKey::new(0, [8; 32]);
     let expires = T + 200;
+    let nonce = "abcdefghijklmnopqrstuvwx";
     let forged_mac = rowsig::row_mac(
         &other,
         &rowsig::Msg::new("archive_challenge")
             .text("d_x")
             .int(expires)
-            .text("abcdefghijklmnopqrstuvwx")
+            .text(nonce)
             .bytes(),
     );
-    let forged = format!("ac1.d_x.{expires}.abcdefghijklmnopqrstuvwx.{forged_mac}");
-    let r = prove(&svc, &proof_body(&kit(), "recovery_key", &forged), T + 10);
+    let forged = json!({
+        "challenge": format!("ac1.d_x.{expires}.{nonce}.{forged_mac}"),
+        "nonce": nonce,
+        "expires_at": azlin_proto::time::rfc3339(expires),
+    });
+    let r = prove(&svc, &proof_body(&kit(), &forged, None), T + 10);
     assert_eq!(r.status, 401, "{}", body_of(&r));
     // one of this server for another drive
-    let theirs = c.replacen("ac1.d_x.", "ac1.d_y.", 1);
-    let r = prove(&svc, &proof_body(&kit(), "recovery_key", &theirs), T + 10);
+    let mut theirs = c.clone();
+    theirs["challenge"] = json!(c["challenge"].as_str().unwrap().replacen("ac1.d_x.", "ac1.d_y.", 1));
+    let r = prove(&svc, &proof_body(&kit(), &theirs, None), T + 10);
     assert_eq!(r.status, 401, "{}", body_of(&r));
 }
 
@@ -307,27 +378,60 @@ fn a_challenge_out_of_time_or_not_this_server_s_is_refused() {
 fn a_drive_without_any_key_cannot_be_brought_back() {
     let (svc, _) = scripted(answers("archived", PERIOD, None, archive_row(false, true), vec![]));
     let c = challenge_of(&svc, T);
-    let r = prove(&svc, &proof_body(&kit(), "recovery_key", &c), T + 10);
+    let r = prove(&svc, &proof_body(&kit(), &c, None), T + 10);
     let body = body_of(&r);
     assert_eq!(r.status, 403, "{body}");
     assert_eq!(body["error"], "no_key", "{body}");
 }
 
 #[test]
-fn a_device_s_key_proves_the_owner() {
-    let laptop = key(6);
-    let devices = vec![device_row("dk_laptop", &laptop)];
-    let a = answers("archived", PERIOD, Some(&kit()), archive_row(false, true), devices);
+fn a_proof_naming_a_paid_checkout_credits_its_months_at_once_without_naming_it_in_the_log() {
+    let mut a = locked_answers(archive_row(false, true));
+    // six months paid, one issued as a period token so far: three of the other five pay the debt
+    a.push(("from checkouts where id", vec![checkout_row("approved", "100GB", 6, 1)]));
     let (svc, _, sent) = scripted_sent(a);
     let c = challenge_of(&svc, T);
-    let r = prove(&svc, &proof_body(&laptop, "device_key", &c), T + 10);
+    let r = prove(&svc, &proof_body(&kit(), &c, Some("ck_paid")), T + 10);
     assert_eq!(r.status, 200, "{}", body_of(&r));
+    let actions = logged_actions(&sent);
     let sent = sent.lock().unwrap().clone();
-    let proof = sent
+    let issued = sent
         .iter()
-        .find(|s| sql_of(s).starts_with("update drive_archives set proof_at"))
-        .expect("proven");
-    assert_eq!(proof["args"][1]["value"], json!("device_key:dk_laptop"), "{proof}");
+        .find(|s| sql_of(s).starts_with("update checkouts set tokens_issued"))
+        .expect("the checkout's months move on");
+    assert_eq!(issued["args"][0]["value"], json!("3"), "{issued}");
+    assert_eq!(issued["args"][1]["value"], json!("ck_paid"), "{issued}");
+    assert_eq!(issued["args"][2]["value"], json!("1"), "compared: {issued}");
+    let period = sent
+        .iter()
+        .find(|s| sql_of(s).starts_with("update drives set period_until = coalesce(period_until, 0) + ?"))
+        .expect("the period moves on from its old end");
+    assert_eq!(period["args"][0]["value"], json!((90 * DAY).to_string()), "{period}");
+    assert!(sql_of(period).contains("changes() = 1"), "only with the checkout: {period}");
+    assert!(actions.contains(&"archive_paid".to_string()), "{actions:?}");
+    for s in &sent {
+        if sql_of(s).starts_with("insert into lockdown_log") {
+            let detail = s["args"][4]["value"].as_str().unwrap_or("");
+            assert!(!detail.contains("ck_paid"), "the drive's log names no payment: {detail}");
+        }
+    }
+}
+
+#[test]
+fn a_checkout_not_paid_or_of_another_tier_is_refused_and_spends_nothing() {
+    for (row, code) in [
+        (checkout_row("pending", "100GB", 3, 0), "checkout_not_paid"),
+        (checkout_row("approved", "1TB", 3, 0), "checkout_other_tier"),
+    ] {
+        let mut a = locked_answers(archive_row(false, true));
+        a.push(("from checkouts where id", vec![row]));
+        let (svc, _, sent) = scripted_sent(a);
+        let c = challenge_of(&svc, T);
+        let r = prove(&svc, &proof_body(&kit(), &c, Some("ck_x")), T + 10);
+        assert_eq!(r.status, 409, "{}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], code);
+        assert!(spent_nothing(&sent.lock().unwrap()), "{code}");
+    }
 }
 
 #[test]
@@ -443,32 +547,4 @@ fn proven_and_paid_a_drive_whose_files_never_left_opens_at_once_and_owes_nothing
     assert_eq!(bucket["args"][8]["value"], json!("unpaid"), "no reason left: {bucket}");
     assert!(actions.contains(&"archive_restored".to_string()), "{actions:?}");
     assert_eq!(LOCK_AFTER_SECS, 104 * DAY);
-}
-
-#[test]
-fn a_device_registers_its_key_while_the_drive_is_open_with_its_signature() {
-    let k = key(5);
-    let pk = public(&k);
-    let (svc, _, sent) = scripted_sent(rows("owner", false));
-    // a signature by another key: the device does not hold this one
-    let wrong = keys::ed::sign_b64(&key(9), device_key_message("d_x", &pk).as_bytes());
-    let body = json!({"public_key": pk, "signature": wrong}).to_string();
-    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/device_keys", &body), T));
-    assert_eq!(r.status, 401, "{}", body_of(&r));
-    let sig = keys::ed::sign_b64(&k, device_key_message("d_x", &pk).as_bytes());
-    let body = json!({"public_key": pk, "signature": sig}).to_string();
-    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/device_keys", &body), T));
-    let answer = body_of(&r);
-    assert_eq!(r.status, 201, "{answer}");
-    let id = answer["key_id"].as_str().expect("its id").to_string();
-    assert!(id.starts_with("dk_"), "{id}");
-    let sent = sent.lock().unwrap().clone();
-    let insert = sent
-        .iter()
-        .find(|s| sql_of(s).starts_with("insert into device_keys"))
-        .expect("stored");
-    assert_eq!(insert["args"][2]["value"], json!("f_p"), "the device's family: {insert}");
-    let mac = insert["args"][5]["value"].as_str().map(String::from);
-    let msg = device_key_msg(&id, "d_x", "f_p", &pk);
-    assert!(rowsig::mac_ok(&[master()], &msg, mac.as_deref()), "MAC'd: {insert}");
 }

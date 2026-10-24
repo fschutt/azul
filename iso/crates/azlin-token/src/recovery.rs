@@ -477,9 +477,7 @@ pub async fn lockdown_signer<H: HttpPost>(
 }
 
 /// The drive's key that signed `<what>:<nonce>` (`{"nonce", "signature", "key_id"?}` of `body`):
-/// any of its keys, the one `key_id` names when given. 400 `no_recovery_key` without any, 401
-/// when none of them signed it; only a key a token master MAC'd for this drive counts
-/// (AZLINSEC17 F25: 401 a wrong MAC, 503 none yet). The nonce is not counted here.
+/// [`verify_signer`] of that message. The nonce is not counted here.
 pub async fn find_signer<H: HttpPost>(
     svc: &Service<H>,
     drive: &Drive,
@@ -487,16 +485,32 @@ pub async fn find_signer<H: HttpPost>(
     what: &str,
     now: i64,
 ) -> Result<RecoveryKey, Response> {
+    let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
+    let sig = body.get("signature").and_then(|n| n.as_str()).unwrap_or("");
+    let wanted = body.get("key_id").and_then(|k| k.as_str());
+    let msg = format!("{what}:{nonce}");
+    verify_signer(svc, drive, msg.as_bytes(), sig, wanted, now).await
+}
+
+/// The drive's recovery key whose Ed25519 signature `sig` (standard base64) is over `msg`: any
+/// of its keys, the one `wanted` names when given. 400 `no_recovery_key` without any, 401 when
+/// none of them signed it; only a key a token master MAC'd for this drive counts (AZLINSEC17 F25:
+/// 401 a wrong MAC, 503 none yet). Every signature by a drive's own key is checked here: a
+/// lockdown, a change of its keys, a locked drive's proof (archive.rs).
+pub async fn verify_signer<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &Drive,
+    msg: &[u8],
+    sig: &str,
+    wanted: Option<&str>,
+    now: i64,
+) -> Result<RecoveryKey, Response> {
     let have = keys_of(svc, drive).await?;
     if have.is_empty() {
         let why = "no recovery key registered";
         return Err(Response::error(400, "no_recovery_key", why));
     }
-    let nonce = body.get("nonce").and_then(|n| n.as_str()).unwrap_or("");
-    let sig = body.get("signature").and_then(|n| n.as_str()).unwrap_or("");
-    let wanted = body.get("key_id").and_then(|k| k.as_str());
-    let msg = format!("{what}:{nonce}");
-    let signed = |k: &RecoveryKey| keys::ed::verify_b64(&k.pubkey, msg.as_bytes(), sig).is_ok();
+    let signed = |k: &RecoveryKey| keys::ed::verify_b64(&k.pubkey, msg, sig).is_ok();
     let signer = have
         .into_iter()
         .filter(|k| wanted.is_none_or(|w| w == k.id))
