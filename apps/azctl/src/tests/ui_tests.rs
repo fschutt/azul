@@ -64,3 +64,76 @@ fn the_confirm_names_the_environment_and_no_command_line() {
     assert_eq!(detail, "Runs on the trial environment.");
     assert!(!detail.contains("azctl") && !detail.contains("--yes"), "{detail}");
 }
+
+/// The labels of the buttons AzCtl's source names (`button`, `primary`, `icon_button` with a
+/// key of the resources), each with the file it is in.
+fn button_labels() -> Vec<(String, String)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("src").flatten() {
+        let path = entry.path();
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if !name.ends_with(".rs") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).expect("a source file");
+        for call in ["button(", "primary(", "icon_button("] {
+            let mut rest = src.as_str();
+            while let Some(at) = rest.find(call) {
+                let before = rest[..at].chars().last();
+                rest = &rest[at + call.len()..];
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                    continue;
+                }
+                if let Some(label) = rest.trim_start().strip_prefix("\"azctl-").and_then(|r| r.split('"').next()) {
+                    out.push((name.clone(), format!("azctl-{label}")));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The value of `key` in a resource, when it has one.
+fn message<'a>(source: &'a str, key: &str) -> Option<&'a str> {
+    let head = format!("{key} = ");
+    source.lines().find_map(|l| l.strip_prefix(head.as_str()))
+}
+
+/// Every button says in its tooltip what a click does: `<label>-tip` in English and German, in
+/// one sentence without placeables (a button's tooltip is shown without arguments).
+#[test]
+fn every_button_says_in_its_tooltip_what_a_click_does() {
+    let labels = button_labels();
+    assert!(labels.len() > 50, "the scan found the buttons: {}", labels.len());
+    for (lang, source) in [("en", crate::l10n::EN), ("de", crate::l10n::DE)] {
+        for (file, label) in &labels {
+            let key = format!("{label}-tip");
+            let Some(words) = message(source, &key) else {
+                panic!("{lang}: {file}: the button {label} has no {key}");
+            };
+            assert!(!words.contains("{ $"), "{lang}: {key} needs no arguments: {words}");
+        }
+    }
+}
+
+/// A button's tooltip is its label's `-tip` message; a name, or a key without a tip, has none.
+#[test]
+fn a_buttons_tooltip_is_its_labels_tip_message() {
+    crate::l10n::in_english();
+    assert_eq!(
+        button_tip("azctl-frame-refresh").as_deref(),
+        Some("Fetches the page's data again.")
+    );
+    assert_eq!(button_tip("azctl-word-yes"), None, "a key without a tip");
+    assert_eq!(button_tip("Refresh"), None, "a name");
+}
+
+/// A tooltip waits for the hover delay, like a title in a browser: AzCtl gives the words to
+/// azul as the node's title and never opens the tooltip window itself when the pointer enters.
+#[test]
+fn a_tooltip_is_the_nodes_title_and_waits_for_the_hover_delay() {
+    let ui = include_str!("../ui.rs");
+    assert!(ui.contains("AttributeType::Title"), "tooltips are titles");
+    assert!(!ui.contains("HoverEventFilter::MouseEnter"), "no tooltip opens on MouseEnter");
+}
