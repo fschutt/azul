@@ -665,6 +665,17 @@ pub const CATALOGUE: &[StoreScenario] = &[
         body: Body::Own,
     },
     StoreScenario {
+        name: "drain-on-bad-sectors",
+        injects: "every read of one disk's first volume fails with EIO, as bad sectors do; the disk's id file reads fine",
+        expect: "drained automatically for its I/O errors; the shards it cannot read are rebuilt at their new homes from the other shards and its copies dropped unread; the disk ends empty and every object reads back",
+        events: &[k::DISK_DRAINING],
+        alert: Some("disk-attention"),
+        needs: DRAINS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
         name: "stale-disk-returns",
         injects: "a disk is pulled, its PGs heal elsewhere, objects are deleted; then the disk returns with its old contents",
         expect: "nothing deleted comes back; the returning disk's shards that were rebuilt elsewhere are strays and are deleted once the new holders report them settled; every read is right",
@@ -1075,6 +1086,72 @@ pub const CATALOGUE: &[StoreScenario] = &[
         stage: Stage::OnePrime,
         quick: false,
         body: Body::Reuse("mixed-versions"),
+    },
+    StoreScenario {
+        name: "store-restart-loop",
+        injects: "every node is restarted, one after the other, under load",
+        expect: "requests the node took before it began to drain are answered before its Raft stops (never a 500); every acknowledged object reads back",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Reuse("restart-loop"),
+    },
+    StoreScenario {
+        name: "store-restart-all",
+        injects: "every node is killed at once (SIGKILL) under load, then started again",
+        expect: "the nodes come back from their logs and indexes; every acknowledged object reads back; every PG at 6 of 6",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Reuse("restart-all"),
+    },
+    StoreScenario {
+        name: "store-sqld-restart",
+        injects: "sqld (Turso) is stopped and started three times under load",
+        expect: "the data path goes on; the control cache and the events catch up after each restart",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Reuse("sqld-restart"),
+    },
+    StoreScenario {
+        name: "store-mass-delete",
+        injects: "500 deletes in a burst against the delete throttle",
+        expect: "some deletes are answered SlowDown (503), none fails otherwise; the rest of the load is not slowed",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Reuse("mass-delete"),
+    },
+    StoreScenario {
+        name: "store-big-object-kill",
+        injects: "a follower is killed while a big object is uploaded to the leader",
+        expect: "the PUT completes or fails cleanly, never half an object; the object reads back whole when acknowledged",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Reuse("big-object-kill"),
+    },
+    StoreScenario {
+        name: "store-multipart-leader-kill",
+        injects: "the metadata leader is killed between two parts of a multipart upload",
+        expect: "the upload continues on the new leader and completes; the object reads back whole",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Reuse("multipart-leader-kill"),
     },
 ];
 
@@ -2261,6 +2338,7 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
         "drain-on-read-errors" => drain(r, suite, Drain::ReadErrors).await,
         "drain-on-scrub-errors" => drain(r, suite, Drain::Scrub).await,
         "drain-on-latency" => drain(r, suite, Drain::Latency).await,
+        "drain-on-bad-sectors" => drain(r, suite, Drain::BadSectors).await,
         "stale-disk-returns" => stale_return(r, suite).await,
         "disk-returns" => disk_returns(r, suite).await,
         "offsite-lag" | "offsite-target-down" | "offsite-target-full" => {
@@ -4099,6 +4177,8 @@ enum Drain {
     Scrub,
     /// Reads are persistently slow.
     Latency,
+    /// Reads of one volume fail with EIO every time (bad sectors).
+    BadSectors,
 }
 
 async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
@@ -4125,6 +4205,12 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
                     let f = json!({"latency": {"base_ms": 300, "jitter_ms": 500}, "seed": 6});
                     sv::disk_fault(&r.node, &label, f).await?;
                 }
+                Drain::BadSectors => {
+                    // the whole first volume; the disk's id file stays readable
+                    let eio = json!({"ranges": [[0, 1u64 << 40]], "volume": "v00000001.dat"});
+                    let f = json!({ "read_eio": eio });
+                    sv::disk_fault(&r.node, &label, f).await?;
+                }
             }
             Ok("set".to_string())
         })
@@ -4133,7 +4219,7 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
     // the words the monitor's reason names the counter with
     let what = match why {
         Drain::Smart(attr) => format!("SMART {attr}"),
-        Drain::ReadErrors => "I/O errors".to_string(),
+        Drain::ReadErrors | Drain::BadSectors => "I/O errors".to_string(),
         Drain::Scrub => "scrub".to_string(),
         Drain::Latency => "slower".to_string(),
     };
@@ -4258,7 +4344,7 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
             },
         )
         .await;
-    let expected = if matches!(why, Drain::Scrub | Drain::ReadErrors) {
+    let expected = if matches!(why, Drain::Scrub | Drain::ReadErrors | Drain::BadSectors) {
         5
     } else {
         6
