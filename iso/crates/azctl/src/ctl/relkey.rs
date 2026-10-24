@@ -460,22 +460,9 @@ fn print_share_c(c: &str) {
         }
         errln!("  {}\n", words.last().unwrap_or(&""));
     }
-    if let Ok(qr) = qrcode::QrCode::with_error_correction_level(c.as_bytes(), qrcode::EcLevel::M) {
-        let w = qr.width();
-        let colors = qr.to_colors();
-        for y in (0..w).step_by(2) {
-            let mut row = String::from("  ");
-            for x in 0..w {
-                let top = colors[y * w + x] == qrcode::Color::Dark;
-                let bottom = y + 1 < w && colors[(y + 1) * w + x] == qrcode::Color::Dark;
-                row.push(match (top, bottom) {
-                    (true, true) => '█',
-                    (true, false) => '▀',
-                    (false, true) => '▄',
-                    (false, false) => ' ',
-                });
-            }
-            errln!("{row}");
+    if let Some(qr) = azlin_pair::qr::QrModules::of(c) {
+        for row in qr.half_blocks() {
+            errln!("  {row}");
         }
     }
 }

@@ -259,6 +259,79 @@ pub fn forget(device_id: &str) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// Gives this computer the name its phones show (one line of at most 64 characters).
+pub fn set_name(name: &str) -> anyhow::Result<()> {
+    DeviceInfo::asker(name, this_platform())
+        .check(false)
+        .map_err(|e| out::err(out::USAGE, e.to_string()))?;
+    super::keychain::set(NAME, name)
+        .map_err(|e| anyhow::anyhow!("the keychain did not take this computer's name: {e}"))
+}
+
+/// `azctl pair`: the code on the terminal, the phone's six digits compared by the person at
+/// it, the pairing kept. A script cannot answer the comparison (`--yes` does not), and `--json`
+/// is refused: pairing needs a person at both screens.
+pub async fn pair_here(name: Option<&str>) -> anyhow::Result<PairedView> {
+    if out::json() {
+        return Err(out::err(
+            out::USAGE,
+            "pairing compares six digits on two screens: run it in a terminal or in AzCtl",
+        ));
+    }
+    if let Some(n) = name {
+        set_name(n.trim())?;
+    }
+    let name = this_name();
+    let key = endpoint_key()?;
+    let ep = bind_pairing(&key).await?;
+    let addrs = ep.direct_addrs(ADDRS_WAIT).await;
+    if addrs.is_empty() {
+        ep.close().await;
+        return Err(out::err(
+            out::UNREACHABLE,
+            "this computer has no network address a phone in the room could reach",
+        ));
+    }
+    let now = azinit::util::now();
+    let pairing = MacPairing::new(
+        endpoint_id_of(&key),
+        DeviceInfo::asker(&name, this_platform()),
+        addrs,
+        None,
+        now,
+    )
+    .map_err(pair_err)?;
+    let text = pairing.qr().text();
+    outln!("Scan this code with the approval app on your phone. It works for 5 minutes, in this room's network.");
+    if let Some(m) = azlin_pair::qr::QrModules::of(&text) {
+        for line in m.half_blocks() {
+            outln!("  {line}");
+        }
+    }
+    outln!("{text}");
+    let check = match pairing.wait(&ep, now).await {
+        Ok(c) => c,
+        Err(e) => {
+            ep.close().await;
+            return Err(pair_err(e));
+        }
+    };
+    outln!(
+        "\"{}\" ({}) scanned it. Check code: {} {}",
+        check.phone.name,
+        check.phone.platform.as_str(),
+        &check.code[..3],
+        &check.code[3..]
+    );
+    let same = super::config::confirm("Does the phone show the same 6 digits?", false)?;
+    let paired = check.confirm(same, azinit::util::now()).await;
+    ep.close().await;
+    let paired = paired.map_err(pair_err)?;
+    let view = paired_view(&paired, None);
+    keep_paired(paired)?;
+    Ok(view)
+}
+
 /// A paired phone as a person reads it.
 pub fn paired_view(p: &PairedPhone, current: Option<&ApproverSet>) -> PairedView {
     let r = &p.record;
@@ -316,14 +389,81 @@ fn entry(a: &Approver, phones: &[PairedPhone]) -> ApproverEntry {
 /// The approvers document of `rows` walked under `keys`, with the paired `phones` and this
 /// computer (`me`: device id and name).
 pub fn view(rows: &[ListRow], keys: &[String], phones: &[PairedPhone], me: (String, String)) -> ApproversDoc {
-    let _ = (rows, keys, phones, me);
-    ApproversDoc::default()
+    let (cur, problem) = match current(rows, keys) {
+        Ok(cur) => {
+            let top = rows.iter().map(|r| r.seq).max().unwrap_or(0);
+            let reached = cur.as_ref().map_or(0, |s| s.seq);
+            let problem = (top > reached).then(|| {
+                format!(
+                    "list {top} is stored but the chain stops at list {reached}: a list not on top of the one before, or signed by one group only"
+                )
+            });
+            (cur, problem)
+        }
+        Err(e) => (None, Some(e)),
+    };
+    ApproversDoc {
+        current: cur.as_ref().map(|s| ApproverList {
+            seq: s.seq,
+            sha256: s.sha256(),
+            approvers: s.approvers.iter().map(|a| entry(a, phones)).collect(),
+        }),
+        problem,
+        paired: phones.iter().map(|p| paired_view(p, cur.as_ref())).collect(),
+        this_computer: me.0,
+        this_name: me.1,
+    }
 }
 
-/// The next list after `current` with `edit`, the new approver added at `now`.
+/// The next list after `current` with `edit`, the new approver added at `now`. Refused: adding
+/// an approver twice, removing one that is not there, a list left without approvers, a record
+/// whose id is not its key's or whose name would break its line.
 pub fn plan(current: Option<&ApproverSet>, edit: &ApproverEdit, now: i64) -> Result<ApproverPlan, String> {
-    let _ = (current, edit, now);
-    Err("not built yet".into())
+    let before: Vec<Approver> = current.map(|c| c.approvers.clone()).unwrap_or_default();
+    let mut after = before.clone();
+    let (remove, add) = match edit {
+        ApproverEdit::Add(r) => (None, Some(r)),
+        ApproverEdit::Remove(id) => (Some(id.as_str()), None),
+        ApproverEdit::Replace { remove, add } => (Some(remove.as_str()), Some(add)),
+    };
+    if let Some(id) = remove {
+        let n = after.len();
+        after.retain(|a| a.device_id != id);
+        if after.len() == n {
+            return Err(format!(
+                "{id} is not an approver of list {}",
+                current.map_or(0, |c| c.seq)
+            ));
+        }
+    }
+    if let Some(r) = add {
+        r.info.check(true).map_err(|e| e.to_string())?;
+        if r.device_id != azlin_pair::device::device_id(&r.info.approval_public) {
+            return Err(format!("{}: the device id is not its approval key's", r.info.name));
+        }
+        if after.iter().any(|a| a.device_id == r.device_id) {
+            return Err(format!("{} is an approver already", r.info.name));
+        }
+        after.push(r.approver(now));
+    }
+    if after.is_empty() {
+        return Err(
+            "the list would have no approver: replace the phone instead (the lost one and its replacement in one list)"
+                .into(),
+        );
+    }
+    let seq = current.map_or(1, |c| c.seq + 1);
+    let prev = current.map(|c| c.sha256());
+    let doc = approval::approvers_document(seq, prev.as_deref(), &after);
+    // the list must read as a node reads it, before anyone signs it
+    ApproverSet::parse(&doc)?;
+    Ok(ApproverPlan {
+        seq,
+        doc,
+        previous: current.map(|c| c.doc.clone()).unwrap_or_default(),
+        before: before.iter().map(|a| entry(a, &[])).collect(),
+        after: after.iter().map(|a| entry(a, &[])).collect(),
+    })
 }
 
 /// The plan of a document an earlier run kept: it must be the list after `current` and make
@@ -361,8 +501,27 @@ pub fn plan_of_doc(current: Option<&ApproverSet>, edit: &ApproverEdit, doc: &str
 /// ("release key <id>", "approver <name>"). Two approvers are still one group: the count that
 /// decides is [`approval::groups`].
 pub fn groups_of(doc: &str, sigs: &str, keys: &[String], previous: Option<&ApproverSet>) -> Vec<String> {
-    let _ = (doc, sigs, keys, previous);
-    Vec::new()
+    let mut named = Vec::new();
+    for line in sigs.lines() {
+        if approval::groups(doc, &format!("{line}\n"), keys, previous) == 0 {
+            continue;
+        }
+        let mut p = line.split_whitespace();
+        let what = match (p.next(), p.next()) {
+            (Some("release"), Some(kid)) => format!("release key {kid}"),
+            (Some("approver"), Some(id)) => format!(
+                "approver {}",
+                previous
+                    .and_then(|s| s.approvers.iter().find(|a| a.device_id == id))
+                    .map_or(id, |a| a.name.as_str())
+            ),
+            _ => continue,
+        };
+        if !named.contains(&what) {
+            named.push(what);
+        }
+    }
+    named
 }
 
 /// The paired phones that may approve under `set`: in it, with the same key.

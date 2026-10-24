@@ -911,6 +911,33 @@ pub fn activation_ask(
     ))
 }
 
+/// The approver lists `image push` kept beside the image at its last read (`approvers.json`):
+/// what a push during an outage asks the phone under.
+pub fn cached_lists(
+    image_slug: &str,
+    version: &str,
+) -> anyhow::Result<Vec<azlin_proto::approval::ListRow>> {
+    let path = staging(image_slug, version)?.join("approvers.json");
+    let bytes = std::fs::read(&path).map_err(|e| {
+        out::err(
+            out::UNREACHABLE,
+            format!(
+                "the control database is out of reach and {} was never written ({e})",
+                path.display()
+            ),
+        )
+    })?;
+    let rows: Vec<Value> = serde_json::from_slice(&bytes)?;
+    Ok(rows
+        .iter()
+        .map(|r| azlin_proto::approval::ListRow {
+            seq: r["seq"].as_u64().unwrap_or(0),
+            doc: r["doc"].as_str().unwrap_or("").to_string(),
+            sigs: r["sigs"].as_str().unwrap_or("").to_string(),
+        })
+        .collect())
+}
+
 /// `--ask-phone`: a paired approver's phone is asked to put `image_slug` `version` live, while
 /// this run waits (two minutes). The approval file it signed, beside the image.
 pub async fn ask_phone(
