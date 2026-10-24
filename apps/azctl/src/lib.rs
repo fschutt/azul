@@ -92,6 +92,7 @@ pub mod localtest;
 pub mod look;
 pub mod model;
 pub mod moves;
+pub mod plain;
 pub mod netops;
 pub mod pages;
 pub mod recovery;
