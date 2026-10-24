@@ -445,11 +445,11 @@ fn backend_delete(name: &str) -> Result<(), String> {
 }
 
 /// errSecItemNotFound: the macOS Keychain has no such item.
-pub(crate) const MACOS_NOT_FOUND: i32 = -25300;
+pub const MACOS_NOT_FOUND: i32 = -25300;
 
 /// What a read of the macOS Keychain answered: the item's bytes, or its status code with the
 /// system's words for it. errSecItemNotFound is "not there"; every other status is an error.
-pub(crate) fn macos_answer(name: &str, found: Result<Vec<u8>, (i32, String)>) -> Result<Option<String>, String> {
+pub fn macos_answer(name: &str, found: Result<Vec<u8>, (i32, String)>) -> Result<Option<String>, String> {
     match found {
         Ok(bytes) => String::from_utf8(bytes)
             .map(Some)
