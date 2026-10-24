@@ -33,7 +33,7 @@ words.
 | `crates/azctl/src/ctl/vm.rs` | drill disks hang off virtio-scsi as `d<i>` / `sd<i>`, with blkdebug when the drill leaves rules |
 | `crates/azctl/src/ctl/testing/sim_store.rs` | a seed replays to the same trace; stage 0 and three datacenters keep every acknowledged object through their faults |
 | `crates/azctl/src/ctl/testing/soak.rs` | the monkey's menu names the events each fault must leave; the report's text |
-| `local/test_mockdav.py` | the WebDAV stand-in of the off-site target: collections, ranges, auth, the root, faults, and the strict RFC 4918 answers (OPTIONS class 1, no Depth: infinity, 409 for a missing parent, 415 for a MKCOL body) (`python3 local/test_mockdav.py`) |
+| `davmock_tests.rs` (azctl) | the WebDAV stand-in of the off-site target: collections, ranges, auth, the root, faults, the lying target, the damage, and the strict RFC 4918 answers (OPTIONS class 1, no Depth: infinity, 409 for a missing parent, 415 for a MKCOL body) (`cargo test -p azctl --features dev davmock`) |
 
 ## 2. The simulation: `azctl test sim --store`
 
@@ -385,7 +385,7 @@ or is let in by the map without this node's burn-in), `meta-corrupt` (a damaged 
   writers' skip set (a datacenter down 5 minutes).
 - `azctl test chaos --store`, when it starts the stack itself, gives each node a directory as its
   SSD (`AZLIN_DEV_META_SSD=1`: node.toml `[meta] dir`, the log mirrored onto the first data disk)
-  and starts `local/mockdav.py` as the dev stack's `dav` process (WebDAV on 127.0.0.1:8797, faults
+  and starts the WebDAV stand-in on a thread of the mock host (`azctl mock-host`, the dev stack's `mocks` process) (WebDAV on 127.0.0.1:8797, faults
   on 127.0.0.1:8798, its URL in `AZLIN_DEV_DAV`, which `dev up` writes into the stage-0 node's
   `[offsite] url`); `azctl dev down` stops it.
 
@@ -397,7 +397,7 @@ cargo test -p azinit -- s3d::store                        # the fault layer and 
 cargo test -p azinit -- s3d::ingest                       # incl. the wrong parity shard caught by its hash
 cargo test -p azlin-proto -- alerts                       # the canary rules among the others
 cargo test -p azctl --features dev -- canary sim_store soak vm::tests store_view chaos_v1
-python3 ../local/test_mockdav.py                          # 6 tests OK
+cargo test -p azctl --features dev davmock               # the WebDAV stand-in's tests
 target/debug/azctl test sim --store --stage 0 --seeds 50  # every seed ok, the replay ok
 target/debug/azctl test sim --store --stage 1 --seeds 50  # every seed ok
 target/debug/azctl dev down --wipe                        # so the next command starts stage 0 itself (dev up stage 0)

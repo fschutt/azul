@@ -93,6 +93,6 @@ corrupt_blob, truncate_blob, raw_key, raw_entry, features), `pair`, `unpair`, `w
   volumes, bind mounts, a device file). The Windows guest is described by `vm/run-vm.sh windows`:
   an evaluation image needs a person to accept its licence, so it is not automated.
 - **dc**: `dc/server.sh up stage0|block`, then `run.sh --dc`: the process-mode stack, the v1 store's
-  chaos scenarios, the off-site stand-in (`local/mockdav.py`, its `drop_puts` and `/_damage` faults)
+  chaos scenarios, the off-site stand-in (the mock host's WebDAV stand-in, its `drop_puts` and `/_damage` faults)
   and HARDEN25's replacement drill, with `azcloud` as the client. Multi-datacenter partitions use
   `local/drills/net.sh` and wait for stage 1'.

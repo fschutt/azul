@@ -11,4 +11,4 @@ linux_round = "local/sync-chaos/dc/server.sh up stage0 && local/sync-chaos/run.s
 adapters = ["azcloud"]
 needs = ["stack"]
 # The safe outcome, for the client that will run it:
-outcome = "With mockdav's drop_puts and /_damage, an offsite_gap event and alert open within one audit period naming the objects; the copier writes them again; a restore drill afterwards has an empty failed list."
+outcome = "With the WebDAV stand-in's drop_puts and /_damage, an offsite_gap event and alert open within one audit period naming the objects; the copier writes them again; a restore drill afterwards has an empty failed list."
