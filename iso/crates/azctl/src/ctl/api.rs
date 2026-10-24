@@ -25,10 +25,11 @@ pub use super::secrets::{RecoveryKey, SecretsInit};
 /// which read it back, and the spare pieces it may lose.
 pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
 pub use super::setup::{
-    control_url_ok, github_repo_of, repo_name_ok, secret_key_ok, ApproverList, ApproverRow, CiState, ControlState,
-    EncryptionCheck, EncryptionDoc, EncryptionRow, KeysState, ReleaseKeysDoc, Seal, SecretsState, SetupDoc, CI_TOKEN,
-    DEFAULT_WORKFLOW, KNOWN_SECRETS, SECRET_VAR,
+    control_url_ok, secret_key_ok, ApproverList, ApproverRow, CiState, ControlState, EncryptionCheck, EncryptionDoc,
+    EncryptionRow, KeysState, ReleaseKeysDoc, Seal, SecretsState, SetupDoc, DEFAULT_WORKFLOW, KNOWN_SECRETS, SECRET_VAR,
 };
+/// What names a GitHub repository, and where this computer keeps the GitHub token (ctl/github.rs).
+pub use super::github::{repo_name_ok, repo_of_remote, TOKEN_SECRET as CI_TOKEN};
 pub use super::alerts::RuleRow;
 pub use super::profiles::ProfileView;
 
@@ -202,7 +203,8 @@ pub fn setup_config_set(io: Io, key: &str, value: &str) -> Result<Action, Failur
     call(io, None, move |mut cfg, _env| async move { super::setup::config_set(&mut cfg, &key, &value) })
 }
 
-/// Keeps this computer's GitHub token for the image build ([`CI_TOKEN`]); it comes in the run's
+/// Keeps this computer's GitHub token for the image build ([`CI_TOKEN`], the one importing a CI
+/// run reads too); it comes in the run's
 /// [`SECRET_VAR`].
 pub fn setup_ci_token(io: Io) -> Result<Action, Failure> {
     call(io, None, |_cfg, _env| async move {

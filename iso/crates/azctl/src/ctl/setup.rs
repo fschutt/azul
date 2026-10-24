@@ -41,10 +41,6 @@ pub const KNOWN_SECRETS: [&str; 16] = [
     "hetzner.dns_token",
 ];
 
-/// Where this computer keeps the GitHub token that starts the image build in CI (its key store;
-/// it is no signing key, so reading it asks nobody).
-pub const CI_TOKEN: &str = "ci/github-token";
-
 /// The workflow that builds the release images, when the configuration names none.
 pub const DEFAULT_WORKFLOW: &str = "iso-image.yml";
 
@@ -118,7 +114,7 @@ pub struct KeysState {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CiState {
-    /// A GitHub token is in this computer's key store ([`CI_TOKEN`]).
+    /// A GitHub token is in this computer's key store (`github::TOKEN_SECRET`).
     pub token: bool,
     /// The repository the build runs in (`owner/name`): the configuration's, else the system's
     /// source folder's GitHub remote.
@@ -288,7 +284,8 @@ fn secrets_state(cfg: &CtlConfig, env: &str) -> SecretsState {
 fn ci_state(cfg: &CtlConfig) -> CiState {
     let source = super::build::iso_dir().ok();
     CiState {
-        token: keychain::get(CI_TOKEN).is_some_and(|t| !t.trim().is_empty()),
+        // no signing key: reading it asks nobody
+        token: keychain::get(super::github::TOKEN_SECRET).is_some_and(|t| !t.trim().is_empty()),
         repo: ci_repo(cfg, source.as_deref()),
         workflow: ci_workflow(cfg),
         source: source.map(|p| p.display().to_string()),
@@ -876,7 +873,7 @@ pub async fn encryption_status(cfg: &CtlConfig, env: &str) -> EncryptionDoc {
 /// An unknown key, a value the key does not take.
 pub fn config_change(cfg: &mut CtlConfig, key: &str, value: &str) -> anyhow::Result<Action> {
     let value = value.trim();
-    if key == "ci.repo" && !value.is_empty() && !repo_name_ok(value) {
+    if key == "ci.repo" && !value.is_empty() && !super::github::repo_name_ok(value) {
         return Err(out::err(out::USAGE, format!("{value:?} is no GitHub repository (owner/name)")));
     }
     cfg.set(key, value).map_err(|e| out::err(out::USAGE, e.to_string()))?;
@@ -897,86 +894,11 @@ pub fn config_set(cfg: &mut CtlConfig, key: &str, value: &str) -> anyhow::Result
 
 // ---- the image build in CI -----------------------------------------------------------------------
 
-/// Whether `repo` names a GitHub repository: `owner/name`, each of letters, digits, `.`, `-`, `_`.
-#[must_use]
-pub fn repo_name_ok(repo: &str) -> bool {
-    let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
-    repo.split_once('/').is_some_and(|(o, n)| word(o) && word(n))
-}
-
-/// The GitHub repository a git remote's address names (`git@github.com:o/n.git`,
-/// `https://github.com/o/n`, `ssh://git@github.com/o/n.git`); none for another host.
-#[must_use]
-pub fn github_repo_of(remote: &str) -> Option<String> {
-    let r = remote.trim().trim_end_matches('/');
-    let path = r
-        .strip_prefix("git@github.com:")
-        .or_else(|| r.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| r.strip_prefix("https://github.com/"))
-        .or_else(|| r.strip_prefix("http://github.com/"))?;
-    let path = path.trim_end_matches('/').trim_end_matches(".git");
-    repo_name_ok(path).then(|| path.to_string())
-}
-
-/// `POST /repos/{repo}/actions/workflows/{workflow}/dispatches`: GitHub starts the workflow.
-#[must_use]
-pub fn dispatch_url(repo: &str, workflow: &str) -> String {
-    format!("https://api.github.com/repos/{repo}/actions/workflows/{workflow}/dispatches")
-}
-
-/// The repository the image build runs in: the configuration's, else the GitHub remote of the
-/// system's source folder.
+/// The repository the image build runs in: the configuration's `ci.repo`, else the GitHub
+/// remote of the source folder (`github::repository`, read through gix: no git program runs for
+/// a status); none for a `ci.repo` that is no repository.
 fn ci_repo(cfg: &CtlConfig, source: Option<&std::path::Path>) -> Option<String> {
-    if let Some(r) = cfg.ci.repo.as_deref().filter(|r| !r.trim().is_empty()) {
-        return Some(r.trim().to_string());
-    }
-    github_repo_of(&origin_url(source?)?)
-}
-
-/// The `url` of the remote `remote` in a git configuration file's text.
-#[must_use]
-pub fn remote_url(config: &str, remote: &str) -> Option<String> {
-    let header = format!("[remote \"{remote}\"]");
-    let mut inside = false;
-    for line in config.lines().map(str::trim) {
-        if line.starts_with('[') {
-            inside = line == header;
-            continue;
-        }
-        if inside {
-            if let Some((k, v)) = line.split_once('=') {
-                if k.trim() == "url" {
-                    return Some(v.trim().to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// The `origin` remote of the repository whose `iso` folder is `source`, read from its git
-/// configuration as a file (a worktree's `.git` file names its git folder, whose `commondir`
-/// holds the configuration): no git program runs for a status.
-#[must_use]
-pub fn origin_url(source: &std::path::Path) -> Option<String> {
-    use std::path::PathBuf;
-    let root = source.parent()?;
-    let dotgit = root.join(".git");
-    let gitdir = if dotgit.is_dir() {
-        dotgit
-    } else {
-        let text = std::fs::read_to_string(&dotgit).ok()?;
-        let p = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
-        if p.is_absolute() { p } else { root.join(p) }
-    };
-    let common = match std::fs::read_to_string(gitdir.join("commondir")) {
-        Ok(c) => {
-            let c = PathBuf::from(c.trim());
-            if c.is_absolute() { c } else { gitdir.join(c) }
-        }
-        Err(_) => gitdir,
-    };
-    remote_url(&std::fs::read_to_string(common.join("config")).ok()?, "origin")
+    super::github::repository(cfg, source).ok().flatten()
 }
 
 fn ci_workflow(cfg: &CtlConfig) -> String {
@@ -987,7 +909,8 @@ fn ci_workflow(cfg: &CtlConfig) -> String {
         .unwrap_or_else(|| DEFAULT_WORKFLOW.to_string())
 }
 
-/// Keeps `token` as this computer's GitHub token for starting the image build ([`CI_TOKEN`]).
+/// Keeps `token` as this computer's GitHub token for the image build (`github::TOKEN_SECRET`, the
+/// token the Images page's import from CI reads too).
 ///
 /// # Errors
 /// An empty token, the key store refusing.
@@ -996,7 +919,7 @@ pub fn ci_token_set(token: &str) -> anyhow::Result<Action> {
     if token.is_empty() {
         return Err(out::err(out::USAGE, "the GitHub token is empty"));
     }
-    keychain::set(CI_TOKEN, token).map_err(|m| anyhow::anyhow!(m))?;
+    keychain::set(super::github::TOKEN_SECRET, token).map_err(|m| anyhow::anyhow!(m))?;
     let mut a = Action::new("setup ci-token", false, "the GitHub token is in this computer's key store");
     a.finish(json!({}));
     Ok(a)
@@ -1029,47 +952,10 @@ pub async fn ci_build(cfg: &CtlConfig, tag: &str, profile: Option<&str>, dry_run
         a.finish(serde_json::Value::Null);
         return Ok(a);
     }
-    let token = keychain::get(CI_TOKEN)
-        .filter(|t| !t.trim().is_empty())
-        .ok_or_else(|| out::err(out::NOT_CONFIGURED, "no GitHub token on this computer"))?;
-    let st = crate::ctx::command("git")
-        .args(["push", "-q", "origin", tag])
-        .current_dir(&source)
-        .status()?;
-    anyhow::ensure!(st.success(), "the release {tag} did not reach {repo}");
-    let http = super::http::shared();
-    let get = |url: String| {
-        http.get(url)
-            .bearer_auth(token.trim())
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", "2022-11-28")
-    };
-    let info: serde_json::Value = get(format!("https://api.github.com/repos/{repo}"))
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("GitHub: {e}"))?
-        .json()
-        .await
-        .map_err(|e| anyhow::anyhow!("GitHub: {e}"))?;
-    let branch = info["default_branch"]
-        .as_str()
-        .ok_or_else(|| out::err(out::REFUSED, format!("GitHub did not show the repository {repo} to this token")))?
-        .to_string();
-    let r = http
-        .post(dispatch_url(&repo, &workflow))
-        .bearer_auth(token.trim())
-        .header("accept", "application/vnd.github+json")
-        .header("x-github-api-version", "2022-11-28")
-        .json(&json!({ "ref": branch, "inputs": { "tag": tag, "profile": profile } }))
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("GitHub: {e}"))?;
-    if !r.status().is_success() {
-        let code = r.status().as_u16();
-        let why: serde_json::Value = r.json().await.unwrap_or_default();
-        let why = why["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("status {code}"));
-        return Err(out::err(out::REFUSED, format!("GitHub did not start the build: {why}")));
-    }
+    let gh = super::github::GitHub::from_config(cfg, Some(&source))?;
+    // a remote push: the one git operation that still runs git (ctl/git.rs)
+    super::git::run(Some(&source), &["push", "-q", "origin", tag], &format!("send the release {tag} to GitHub"))?;
+    gh.start_build(&workflow, tag, profile).await?;
     a.finish(json!({ "tag": tag, "repo": repo, "workflow": workflow }));
     Ok(a)
 }
