@@ -86,7 +86,7 @@ fn cli_hint(tool: Tool) -> &'static str {
         }
         Tool::Node => "install Node.js",
         Tool::Wrangler => "install it with `npm install -g wrangler`",
-        Tool::IrohRelay => "install it with `local/relay.sh up`",
+        Tool::IrohRelay => "install it with `local/relay.sh install` (cargo install iroh-relay --features server)",
         Tool::AzDrive => "build it in the azul checkout, or pass --azul",
         Tool::StateDir => "set a folder",
     }

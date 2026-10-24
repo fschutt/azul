@@ -2775,7 +2775,7 @@ fn iroh_relay_url(on: bool) -> Option<String> {
         .or_else(|| on.then(|| format!("http://127.0.0.1:{}", port(RELAY_PORT))))
 }
 
-/// Starts the local iroh relay (`iroh-relay --dev`, plain HTTP) as local/relay.sh does: its
+/// Starts the local iroh relay (`iroh-relay --dev`, plain HTTP; local/relay.sh installs it): its
 /// metrics on the next port (their default would be the load balancer's admin port).
 pub fn spawn_relay(dir: &Path) -> anyhow::Result<()> {
     let bin = super::localrun::path(crate::localcfg::Tool::IrohRelay)?;
