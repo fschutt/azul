@@ -419,3 +419,86 @@ fn azdrive_is_found_as_an_installed_app_or_in_the_azul_checkout() {
     assert_eq!(r.path, PathBuf::from(built));
     assert_eq!(Tool::AzDrive.key(), "azdrive");
 }
+
+// ---- the stack's databases and its parts beside the services ----------------------------------
+
+/// A shipped AzCtl needs no sqld: the stack's databases are AzCtl's own stand-in for Turso,
+/// keeping their data on disk so it survives a restart. sqld stays a choice, closest to Turso.
+#[test]
+fn the_stacks_databases_are_built_in_on_disk_unless_a_setting_says_sqld_or_memory() {
+    let c = LocalConfig::default();
+    assert_eq!(c.db.engine(), DbEngine::Builtin);
+    assert_eq!(c.db.storage(), DbStorage::Disk);
+    let mut s = LocalConfig::default();
+    s.db.engine = Some(DbEngine::Sqld);
+    s.db.storage = Some(DbStorage::Memory);
+    assert_eq!(s.db.engine(), DbEngine::Sqld);
+    assert_eq!(s.db.storage(), DbStorage::Memory);
+    assert_eq!(DbEngine::parse(" SQLD "), Some(DbEngine::Sqld));
+    assert_eq!(DbEngine::parse("builtin"), Some(DbEngine::Builtin));
+    assert_eq!(DbEngine::parse("postgres"), None);
+    assert_eq!(DbEngine::Builtin.name(), "builtin");
+}
+
+#[test]
+fn the_stacks_parts_beside_the_services_run_by_default_and_the_token_server_is_native() {
+    let c = LocalConfig::default();
+    assert!(c.stack.apps_db_on());
+    assert!(c.stack.watcher_on());
+    assert!(c.stack.meet_on());
+    assert!(!c.stack.token_worker(), "azctl's own token server starts at once");
+}
+
+#[test]
+fn the_database_and_the_stacks_parts_read_back_from_json_and_overlay() {
+    let mut c = LocalConfig::default();
+    c.db.engine = Some(DbEngine::Sqld);
+    c.db.storage = Some(DbStorage::Memory);
+    c.stack.meet = Some(false);
+    c.stack.token_worker = Some(true);
+    let text = serde_json::to_string(&c).unwrap();
+    assert!(text.contains("\"sqld\"") && text.contains("\"memory\""), "{text}");
+    assert_eq!(serde_json::from_str::<LocalConfig>(&text).unwrap(), c);
+    let m = LocalConfig::default().overlay(&c);
+    assert_eq!(m.db, c.db);
+    assert_eq!(m.stack, c.stack);
+    let kept = c.overlay(&LocalConfig::default());
+    assert_eq!(kept.db, c.db, "an overlay that leaves them open keeps them");
+    assert_eq!(kept.stack, c.stack);
+}
+
+#[test]
+fn the_cli_variables_choose_the_database_engine_and_its_storage() {
+    let vars = [("AZLIN_DEV_DB", "sqld"), ("AZLIN_DEV_DB_MEMORY", "1")];
+    let c = LocalConfig::from_vars(|n| vars.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()));
+    assert_eq!(c.db.engine, Some(DbEngine::Sqld));
+    assert_eq!(c.db.storage, Some(DbStorage::Memory));
+    let unknown = LocalConfig::from_vars(|n| (n == "AZLIN_DEV_DB").then(|| "oracle".to_string()));
+    assert_eq!(unknown.db.engine, None, "a word that does not read sets nothing");
+}
+
+/// The apps' database, the watcher, AzMeet's server and the test webhook keep their distance to
+/// the port base like every other port, so a second stack on another base clashes with nothing.
+#[test]
+fn the_stacks_own_ports_keep_their_distance_to_the_base() {
+    assert_eq!(on_base(DEFAULT_PORT_BASE, APPS_DB_PORT), 8082);
+    assert_eq!(on_base(18_080, APPS_DB_PORT), 18_082);
+    assert_eq!(on_base(18_080, WATCHER_PORT), 18_783);
+    assert_eq!(on_base(18_080, MEET_PORT), 18_790);
+    assert_eq!(on_base(18_080, HOOK_PORT), 18_799);
+}
+
+#[test]
+fn a_service_on_a_port_the_stack_keeps_for_its_own_parts_is_a_problem() {
+    for (port, what) in [(8082, "apps"), (8783, "watcher"), (8790, "AzMeet"), (8799, "webhook")] {
+        let mut c = LocalConfig::default();
+        c.services.payment_sandbox.port = Some(port);
+        let p = c.check();
+        assert_eq!(fields(&p), ["services.payment_sandbox.port"], "{port}: {p:?}");
+        assert!(p[0].message.contains(what), "{port}: {}", p[0].message);
+    }
+    let mut off = LocalConfig::default();
+    off.stack.meet = Some(false);
+    off.services.payment_sandbox.port = Some(8790);
+    assert!(off.check().is_empty(), "a part that is off holds no port");
+}
