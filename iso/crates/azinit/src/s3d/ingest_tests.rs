@@ -329,3 +329,35 @@ async fn a_write_puts_nothing_on_a_disk_the_overlay_skips() {
         .commit(bucket_id(BUCKET), &w.chunks, &w.receipts)
         .expect("saved on substitutes");
 }
+
+/// A disk that drains (the disk monitor advised it, or the map says so) still holds its shards
+/// until the PG engine moved them, and readers find them there. A whole-chunk read asks the
+/// positions on other disks first: its fifth, spare read went to the draining disk too and kept
+/// a slow disk busy with reads nobody waited for, while its drain waited for the disk.
+#[tokio::test]
+async fn a_chunk_read_leaves_the_shard_on_a_draining_disk_for_last() {
+    let s = stage0();
+    let b = body(4 << 20);
+    let w = write(&s, &b, 1).await.unwrap();
+    let c = &w.chunks[0];
+    let p = s.view.check.placer().place(pg_of(&c.id)).unwrap();
+    let slow = p.disks[0];
+    let draining = Placed::new(
+        map().with_draining(&[slow].into_iter().collect()),
+        &OutSet::default(),
+    );
+    let reads = |d: u32| {
+        s.shards
+            .store
+            .stats()
+            .into_iter()
+            .find(|x| x.disk == d)
+            .map(|x| x.read.reads)
+            .unwrap()
+    };
+    let before = reads(slow);
+    for _ in 0..5 {
+        assert_eq!(read_chunk(&s.shards, &draining, c).await.unwrap(), b);
+    }
+    assert_eq!(reads(slow), before, "the draining disk was not read");
+}
