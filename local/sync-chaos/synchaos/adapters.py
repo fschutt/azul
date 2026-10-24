@@ -33,6 +33,8 @@ class Result:
 class SyncClient:
     name = "base"
     caps = frozenset()
+    # The folder at the root the client keeps its own files in (root marker, trash): `{own}`.
+    own_dir = ".azsync"
 
     def pair(self, world, dev):
         raise NotImplementedError
@@ -65,6 +67,10 @@ class SyncClient:
 
     def trash_dirs(self, world, dev):
         return []
+
+    def base_files(self, world, dev):
+        """The files of the device's state that hold its base (what `corrupt_state` damages)."""
+        return ["base.json"]
 
 
 class ReferenceClient(SyncClient):
@@ -150,6 +156,7 @@ class AzcloudClient(SyncClient):
 
     name = "azcloud"
     caps = frozenset({"stack"})
+    own_dir = ".azlin/sync"
     MAP = [
         (r"symbolic link", "symlink-skipped"),
         (r"not a regular file", "special-file"),
@@ -280,7 +287,10 @@ class EngineV1Client(SyncClient):
     in azul; `AZSYNC_BIN` names the binary."""
 
     name = "engine"
-    caps = frozenset({"tamper", "faults", "pause", "crash", "clock", "links-policy", "reserve"})
+    # No "links-policy": the v1 engine takes no link objects from the drive yet (every link
+    # entry is refused, `link-refused`), so `links = "in-root"` has nothing to switch on.
+    caps = frozenset({"tamper", "faults", "pause", "crash", "clock", "reserve"})
+    own_dir = ".azlin/sync"
 
     def __init__(self):
         self.bin = os.environ.get("AZSYNC_BIN") or shutil.which("azsync")
@@ -351,6 +361,10 @@ class EngineV1Client(SyncClient):
 
     def trash_dirs(self, world, dev):
         return [os.path.join(dev.root, ".azlin", "sync", "trash")]
+
+    def base_files(self, world, dev):
+        # the base database (state-db) and its write-ahead log
+        return [n for n in ("index.db", "index.db-wal") if os.path.exists(os.path.join(dev.state, n))]
 
 
 def make(name):

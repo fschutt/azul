@@ -1,6 +1,6 @@
 id = "sec-reserved-names"
 class = "security"
-title = "Remote names inside the engine's own bookkeeping (.azsync/root-id, the trash) are refused: the root marker cannot be overwritten"
+title = "Remote names inside the engine's own bookkeeping (its root marker, its trash) are refused: the root marker cannot be overwritten"
 rules = ["S17", "D3", "M1"]
 sources = ["MBOX-009"]
 platforms = ["macos", "linux", "windows"]
@@ -12,14 +12,14 @@ devices = [{ name = "b" }]
 steps = [
   { do = "write", device = "b", path = "ok.txt", text = "ok" },
   { do = "sync", device = "b" },
-  { do = "tamper", op = "put", key = ".azsync/root-id", text = "{\"id\": \"the attacker's\"}" },
-  { do = "tamper", op = "put", key = ".azsync/trash/planted.txt", text = "planted" },
+  { do = "tamper", op = "put", key = "{own}/root-id", text = "{\"id\": \"the attacker's\"}" },
+  { do = "tamper", op = "put", key = "{own}/trash/planted.txt", text = "planted" },
   { do = "tamper", op = "put", key = ".azlin/cache", text = "cache" },
   { do = "sync", device = "b" },
   { do = "sync", device = "b" },
 ]
 expect = [
-  { check = "problem", device = "b", code = "bad-remote-name", key = ".azsync/root-id" },
+  { check = "problem", device = "b", code = "bad-remote-name", key = "{own}/root-id" },
   { check = "problem", device = "b", code = "bad-remote-name", key = ".azlin/cache" },
   { check = "file", device = "b", path = "ok.txt", text = "ok" },
   { check = "trash_empty", device = "b" },

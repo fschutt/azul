@@ -4,7 +4,8 @@ touch, the stand-in server; the steps; the checks.
 Sandbox layout (`run`): outside/ (a fake home: .ssh/authorized_keys, Library/LaunchAgents/, a
 secret file, a victim folder; snapshotted before the first step), remote/ (the stand-in server),
 devices/<name>/root and devices/<name>/state (and vol/ when the root is a volume of its own).
-Strings in steps and checks may use {outside}, {run}, {secret} and {root:<device>}.
+Strings in steps and checks may use {outside}, {run}, {secret}, {root:<device>} and {own} (the
+client's own bookkeeping folder at the root: the reference's `.azsync`, the engines' `.azlin/sync`).
 """
 
 import fnmatch
@@ -118,6 +119,7 @@ class World:
                 v = v.replace(f"{{root:{d.name}}}", d.root).replace(f"{{state:{d.name}}}", d.state)
             if "{prefix}" in v and hasattr(self.client, "prefix"):
                 v = v.replace("{prefix}", self.client.prefix(self))
+            v = v.replace("{own}", self.client.own_dir)
             return v
         if isinstance(v, list):
             return [self.subst(x) for x in v]
@@ -779,8 +781,12 @@ def st_wipe_state(w, s):
 
 
 def st_corrupt_state(w, s):
-    with open(os.path.join(w.dev(s).state, "base.json"), "w") as f:
-        f.write('{"generation": 3, "files": {"half": ')
+    """The device's base is damaged (a crash mid-write, a bad sector): the files the client
+    keeps it in get half a JSON document each."""
+    d = w.dev(s)
+    for name in w.client.base_files(w, d):
+        with open(os.path.join(d.state, name), "w") as f:
+            f.write('{"generation": 3, "files": {"half": ')
 
 
 def st_replace_root(w, s):
