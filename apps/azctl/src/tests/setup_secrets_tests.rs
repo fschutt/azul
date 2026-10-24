@@ -2,6 +2,7 @@
 //! status reports, has words and a tooltip, and is checked before it is stored.
 
 use super::*;
+use crate::setup::refusal;
 
 #[test]
 fn every_secret_of_the_screen_is_one_the_status_reports() {
