@@ -252,15 +252,14 @@ fn every_part_and_every_state_has_its_words() {
 
 #[test]
 fn the_last_lines_of_a_log_are_its_tail() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("relay.log");
+    let dir = std::env::temp_dir().join(format!("azctl-stackcard-tail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("relay.log");
     let text: String = (1..=100).map(|i| format!("line {i}\n")).collect();
     std::fs::write(&path, text).unwrap();
     assert_eq!(tail(&path, 3), v(&["line 98", "line 99", "line 100"]));
-    assert!(
-        tail(&dir.path().join("none.log"), 3).is_empty(),
-        "no log yet"
-    );
+    assert!(tail(&dir.join("none.log"), 3).is_empty(), "no log yet");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
