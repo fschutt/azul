@@ -86,6 +86,10 @@ mod lb;
 #[cfg(any(test, feature = "dev"))]
 #[cfg_attr(not(feature = "dev"), allow(dead_code))]
 mod localdb;
+// the watcher's helpers of the local stack (`azctl hook-mock`, `azctl cron-tick`)
+#[cfg(any(test, feature = "dev"))]
+#[cfg_attr(not(feature = "dev"), allow(dead_code))]
+mod mocks;
 #[cfg(feature = "dev")]
 mod pay_sandbox;
 #[cfg(feature = "dev")]
@@ -101,7 +105,16 @@ pub use ctl::api;
 
 /// The roles that are servers of their own: they install a process-wide logger and run until
 /// their process ends, so they run only in a process of their own ([`Io::owns_process`]).
-const SERVER_ROLES: [&str; 6] = ["token", "lb", "proxy", "acme-mock", "pay-sandbox", "local-db"];
+const SERVER_ROLES: [&str; 8] = [
+    "token",
+    "lb",
+    "proxy",
+    "acme-mock",
+    "pay-sandbox",
+    "local-db",
+    "hook-mock",
+    "cron-tick",
+];
 
 /// Runs `azctl <args>` (`args` without the program name) with `io`: its exit code. A
 /// [`CANCELLED`] run printed no document.
@@ -143,6 +156,11 @@ fn dispatch(args: Vec<String>) -> i32 {
         // the local stack's databases without sqld (`azctl dev up` starts it)
         #[cfg(feature = "dev")]
         Some("local-db") => ctx::block_on(localdb::main(tail(&args))),
+        // the watcher's test webhook and its scheduled run (the local stack starts them)
+        #[cfg(feature = "dev")]
+        Some("hook-mock") => ctx::block_on(mocks::hook_main(tail(&args))),
+        #[cfg(feature = "dev")]
+        Some("cron-tick") => ctx::block_on(mocks::tick_main(tail(&args))),
         Some("version") | Some("--version") | Some("-V") => {
             outln!("azctl {}{}", azlin_proto::version(), flavour());
             0
@@ -156,7 +174,7 @@ fn dispatch(args: Vec<String>) -> i32 {
                 azlin_proto::version(),
                 flavour(),
                 if cfg!(feature = "dev") {
-                    "|lb|proxy|acme-mock|pay-sandbox|local-db"
+                    "|lb|proxy|acme-mock|pay-sandbox|local-db|hook-mock|cron-tick"
                 } else {
                     ""
                 }
