@@ -3,28 +3,31 @@
 
 use super::*;
 
+/// A family of words: the function that says them, and every word azctl documents for it.
+type Family = (fn(&str) -> String, &'static [&'static str]);
+
 /// Every documented word of each family, with the function that says it.
-fn families() -> Vec<(fn(&str) -> String, &'static [&'static str])> {
-    vec![
-        (check_level, &["green", "amber", "red"]),
-        (map_disk_state, &["new", "burn-in", "in", "draining", "out"]),
-        (
-            lifecycle,
-            &[
-                "untested", "burn-in", "burn-in-failed", "ready", "serving", "suspect",
-                "drain-advised", "draining", "drained", "out", "safe-to-remove", "unknown",
-            ],
-        ),
-        (disk_health, &["ok", "suspect", "drain", "out-now"]),
-        (smart_state, &["ok", "unhealthy", "failed"]),
-        (disk_condition, &["in", "failed", "missing", "compacting"]),
-        (capacity_level, &["ok", "warn", "order", "stop_placing"]),
-        (severity, &["critical", "warning", "info"]),
-        (trust_mode, &["anchored", "pinned", "tofu", "legacy"]),
-        (image_state, &["uploaded", "verified", "active", "retired"]),
-        (burnin_phase, &["prepare", "short-test", "write", "read", "long-test", "compare", "done"]),
-        (burnin_result, &["passed", "failed", "aborted"]),
-    ]
+fn families() -> Vec<Family> {
+    let mut v: Vec<Family> = Vec::new();
+    v.push((check_level, &["green", "amber", "red"]));
+    v.push((map_disk_state, &["new", "burn-in", "in", "draining", "out"]));
+    v.push((
+        lifecycle,
+        &[
+            "untested", "burn-in", "burn-in-failed", "ready", "serving", "suspect",
+            "drain-advised", "draining", "drained", "out", "safe-to-remove", "unknown",
+        ],
+    ));
+    v.push((disk_health, &["ok", "suspect", "drain", "out-now"]));
+    v.push((smart_state, &["ok", "unhealthy", "failed"]));
+    v.push((disk_condition, &["in", "failed", "missing", "compacting"]));
+    v.push((capacity_level, &["ok", "warn", "order", "stop_placing"]));
+    v.push((severity, &["critical", "warning", "info"]));
+    v.push((trust_mode, &["anchored", "pinned", "tofu", "legacy"]));
+    v.push((image_state, &["uploaded", "verified", "active", "retired"]));
+    v.push((burnin_phase, &["prepare", "short-test", "write", "read", "long-test", "compare", "done"]));
+    v.push((burnin_result, &["passed", "failed", "aborted"]));
+    v
 }
 
 #[test]

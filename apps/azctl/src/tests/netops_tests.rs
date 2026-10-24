@@ -57,6 +57,8 @@ fn a_node_with_neither_firewall_is_named_and_its_block_warned() {
 
 #[test]
 fn the_vswitch_form_plans_vswitch_set_and_refuses_what_is_no_vlan_or_subnet() {
+    // the refusals are words of the resources
+    crate::l10n::in_english();
     let Body::Vswitch(d) = body(fixture!("vswitch-status.json")) else {
         panic!("vswitch status reads into its own view");
     };

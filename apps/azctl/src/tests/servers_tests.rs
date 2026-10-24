@@ -139,8 +139,8 @@ fn register_plans_server_add_with_the_details_and_the_costs() {
     assert!(has("--name", "ams1-s2") && has("--dc", "ams1") && has("--metro", "ams"));
     assert!(has("--public-ip", "198.51.100.4") && has("--public-ip", "2001:db8::4"));
     assert!(has("--price", "2499.00") && has("--rent", "514.00"));
-    assert!(has("--provider", "rackrental"), "the defaults go along");
-    assert!(has("--vat", "reverse-charge"));
+    // no provider, VAT or boot method of one operator's setup goes along: azctl's defaults apply
+    assert!(!a.iter().any(|x| x == "--provider" || x == "--vat" || x == "--boot"), "{a:?}");
     assert_eq!(
         a.last().map(String::as_str),
         Some("--dry-run"),
