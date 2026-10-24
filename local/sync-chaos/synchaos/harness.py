@@ -638,6 +638,12 @@ def st_clock(w, s):
 
 def st_fault(w, s):
     _need(w, "faults")
+    if "cut_after_ops" in s:
+        # The cut counts requests from now on.
+        try:
+            os.unlink(os.path.join(w.remote_dir, "state", "ops-all"))
+        except FileNotFoundError:
+            pass
     f = {} if s.get("clear") else w.remote.faults()
     for k, v in s.items():
         if k not in ("do", "clear"):
@@ -775,6 +781,14 @@ def st_replace_root(w, s):
     d = w.dev(s)
     clean(d.root)
     os.makedirs(d.root)
+
+
+def st_move_root(w, s):
+    """The user moves the synced folder elsewhere; later steps use the new place."""
+    d = w.dev(s)
+    new = d.root + s.get("suffix", "-moved")
+    os.rename(d.root, new)
+    d.root = new
 
 
 def st_remove_root(w, s):
@@ -917,10 +931,11 @@ def ck_remote_consistent(w, c):
 def ck_problem(w, c):
     d = w.dev(c)
     probs = w.client.problems(w, d) if c.get("when") == "last" else w.seen_problems.get(d.name, [])
-    hits = [p for p in probs if p.get("code") == c["code"] and ("key" not in c or p.get("key") == c["key"] or fnmatch.fnmatchcase(p.get("key", ""), c["key"]))]
+    codes = c.get("code_any") or [c["code"]]
+    hits = [p for p in probs if p.get("code") in codes and ("key" not in c or p.get("key") == c["key"] or fnmatch.fnmatchcase(p.get("key", ""), c["key"]))]
     if c.get("absent"):
         return (not hits, f"{d.name} lists {c['code']} {hits[:2]}")
-    return (bool(hits), f"{d.name} does not list {c['code']}{' for ' + c['key'] if 'key' in c else ''} (it lists {[(p.get('code'), p.get('key')) for p in probs][:8]})")
+    return (bool(hits), f"{d.name} does not list {' or '.join(codes)}{' for ' + c['key'] if 'key' in c else ''} (it lists {[(p.get('code'), p.get('key')) for p in probs][:8]})")
 
 
 def ck_conflict_copies(w, c):

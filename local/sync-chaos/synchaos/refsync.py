@@ -76,6 +76,7 @@ MUTANTS = {
     "no-journal": "keeps no journal, so a crash leaves temp files and repeats a conflict",
     "drop-bad-entries": "drops remote entries it cannot read, as if the drive had deleted them",
     "no-save-detect": "takes a file an app is saving (renamed to a temp name for a moment) for a delete",
+    "no-settle": "uploads a file while it is still being written",
 }
 UNSAFE = {m for m in os.environ.get("REFSYNC_UNSAFE", "").split(",") if m}
 
@@ -552,7 +553,7 @@ class Engine:
             out.excluded += 1
             out.temps.append(key)
             return
-        settle = self.cfg.get("settle_ms", 0)
+        settle = 0 if unsafe("no-settle") else self.cfg.get("settle_ms", 0)
         if settle and st.st_mtime_ns > time.time_ns() - settle * 1_000_000:
             # Still being written (a download, an export, a copy): taken once it is quiet, and
             # never a delete meanwhile.

@@ -18,7 +18,7 @@ STEPS = {
     "kill_loop", "clock", "fault", "tamper", "detach", "attach", "mount_inside",
     "unmount_inside", "bind_inside", "racer", "racer_stop", "sleep", "unpair", "pair",
     "wipe_state", "corrupt_state", "replace_root", "remove_root", "repeat", "run",
-    "alias_file", "check", "grow", "wait_growers", "soak",
+    "alias_file", "check", "grow", "wait_growers", "soak", "move_root",
 }
 CHECKS = {
     "file", "link", "outside_untouched", "remote_never_has", "remote_file", "remote_consistent",

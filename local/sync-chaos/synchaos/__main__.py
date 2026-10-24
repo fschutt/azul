@@ -4,6 +4,8 @@
     python3 -m synchaos --host [--adapter reference|azcloud|engine] [--scenario ID]... [--class C]
     python3 -m synchaos --selftest          every scenario against the reference AND its mutants
     python3 -m synchaos --dc                the server scenarios (a running stack)
+    python3 -m synchaos --coverage [--catalogue F]   every catalogue id named by a scenario's
+                                            sources, and no scenario naming an unknown id
     options: --full (the slow ones too), --work DIR, --keep, --json FILE
 """
 
@@ -12,6 +14,7 @@ import json
 import os
 import sys
 import time
+import tomllib
 
 from . import adapters, harness
 from . import platform as plat
@@ -20,6 +23,36 @@ from .scenario import load_all
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_WORK = os.path.join(HERE, "..", "state", "sync-chaos")
+DEFAULT_CATALOGUE = os.path.join(HERE, "..", "..", "planning", "research", "sync-bugs", "catalogue.toml")
+
+
+def coverage(scenarios, path):
+    """Fails when a catalogue entry has no scenario or a scenario names an id the catalogue
+    does not have."""
+    if not os.path.exists(path):
+        print(f"no catalogue at {path} (pass --catalogue)")
+        return 2
+    with open(path, "rb") as f:
+        ids = [b["id"] for b in tomllib.load(f)["bug"]]
+    by_id = {}
+    for s in scenarios:
+        for i in s.sources:
+            by_id.setdefault(i, []).append(s.id)
+    uncovered = [i for i in ids if i not in by_id]
+    unknown = sorted(set(by_id) - set(ids))
+    states = {}
+    for i in ids:
+        for sid in by_id.get(i, []):
+            sc = next(s for s in scenarios if s.id == sid)
+            states.setdefault(i, set()).add("pending" if sc.status == "pending" else sc.mode)
+    runnable_here = sum(1 for i in ids if "host" in states.get(i, set()))
+    print(f"{len(ids)} catalogue entries; {len(ids) - len(uncovered)} named by {sum(1 for s in scenarios if s.sources)} scenarios; "
+          f"{runnable_here} by at least one host scenario")
+    for i in uncovered:
+        print(f"UNCOVERED {i}")
+    for i in unknown:
+        print(f"UNKNOWN {i} (named by {', '.join(by_id[i])})")
+    return 1 if uncovered or unknown else 0
 
 
 def pick(scenarios, args):
@@ -58,9 +91,13 @@ def main(argv=None):
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--json")
     ap.add_argument("--scenarios", default=os.path.join(HERE, "scenarios"))
+    ap.add_argument("--coverage", action="store_true")
+    ap.add_argument("--catalogue", default=DEFAULT_CATALOGUE)
     args = ap.parse_args(argv)
 
     scenarios = load_all(args.scenarios)
+    if args.coverage:
+        return coverage(scenarios, args.catalogue)
     if args.list:
         for s in scenarios:
             state = s.status if s.status == "pending" else s.mode
