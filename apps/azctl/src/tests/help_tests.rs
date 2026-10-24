@@ -19,3 +19,16 @@ fn every_part_has_a_title_in_both_languages() {
     assert_eq!(markdown(99), DE[1], "past the end: the last part");
     azul_appkit::l10n::set_locale("en-US");
 }
+
+/// The Help page sends the operator to a page or a button, never to an azctl command in a
+/// terminal.
+#[test]
+fn the_help_names_no_azctl_command_to_type() {
+    for part in EN.iter().chain(DE.iter()) {
+        assert!(!part.contains("`azctl "), "{part}");
+        for line in part.lines() {
+            let azctl_line = line.contains("azctl ") && (line.contains("--") || line.contains("terminal") || line.contains("Terminal"));
+            assert!(!azctl_line, "{line}");
+        }
+    }
+}

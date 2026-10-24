@@ -425,6 +425,19 @@ fn drive_actions_ban_with_a_reason_and_hours_unban_and_delete_by_link_or_keys() 
     }
 }
 
+/// An object whose chunks are lost comes back from the off-site copy on a button, not in a
+/// terminal: the node, the bucket and the key, each required.
+#[test]
+fn an_object_is_repaired_from_the_offsite_copy_with_its_node_bucket_and_key() {
+    assert_eq!(
+        offsite_repair(" n1 ", "photos", " 2026/beach.jpg ").unwrap(),
+        v(&["offsite", "repair", "--node", "n1", "--bucket", "photos", "--key", "2026/beach.jpg"])
+    );
+    assert!(offsite_repair("", "photos", "a").is_err(), "the node");
+    assert!(offsite_repair("n1", " ", "a").is_err(), "the bucket");
+    assert!(offsite_repair("n1", "photos", "").is_err(), "the key");
+}
+
 #[test]
 fn an_image_is_imported_from_a_run_or_a_folder_and_activated_with_its_approval() {
     assert_eq!(image_import("1234", "").unwrap(), v(&["image", "import-ci", "--run", "1234"]));
