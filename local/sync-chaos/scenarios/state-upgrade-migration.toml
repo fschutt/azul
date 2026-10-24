@@ -1,0 +1,12 @@
+id = "state-upgrade-migration"
+class = "delete"
+title = "The client is upgraded across a state format change (and reinstalled, and its pairs re-created): no delete, no conflict copy, no second upload of anything unchanged"
+rules = ["D5", "A1"]
+sources = ["FILEN-024", "KDRIVE-001", "ICEDRIVE-023", "KOOFR-023", "SYNCCOM-018", "ICLOUD-023", "PCLOUD-003", "PCLOUD-022", "KDRIVE-025", "JOTTA-023", "MBOX-010", "ICEDRIVE-007", "ICLOUD-015", "ICLOUD-010"]
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "pending"
+pending = "the v1 sync engine is not built yet (azul work); the reference engine has no versions of its own state format; delete-state-lost proves the rebuild by content hash it relies on"
+adapters = ["engine"]
+# The safe outcome, for the client that will run it:
+outcome = "The new version migrates the base or, when it cannot, rebuilds it by hashing against the drive; the pass after the upgrade transfers nothing for unchanged files, keeps every pairing and setting (two-way, exclusions, policies), and shows a diff before any change it would make. A newer state format met by an older client is refused read-only."

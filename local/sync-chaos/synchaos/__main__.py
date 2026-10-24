@@ -140,6 +140,9 @@ def main(argv=None):
         summary(outcomes, t0, args)
         return 1 if bad else 0
 
+    if args.dc and args.adapter == "reference":
+        # The server scenarios run against the real stack, so their client is the real one.
+        args.adapter = "azcloud"
     try:
         client = adapters.make(args.adapter)
     except adapters.Pending as e:

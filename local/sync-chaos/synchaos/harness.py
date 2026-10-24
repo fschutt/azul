@@ -114,7 +114,9 @@ class World:
             v = v.replace("{outside}", self.outside).replace("{run}", self.run).replace("{secret}", self.secret)
             v = v.replace("{harness}", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
             for d in self.devices:
-                v = v.replace(f"{{root:{d.name}}}", d.root)
+                v = v.replace(f"{{root:{d.name}}}", d.root).replace(f"{{state:{d.name}}}", d.state)
+            if "{prefix}" in v and hasattr(self.client, "prefix"):
+                v = v.replace("{prefix}", self.client.prefix(self))
             return v
         if isinstance(v, list):
             return [self.subst(x) for x in v]

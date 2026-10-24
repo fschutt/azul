@@ -55,7 +55,9 @@ def _linux_mount_points():
 
 
 class FdOps:
-    def __init__(self, root):
+    def __init__(self, root, cross_mounts=False):
+        # cross_mounts: only the unsafe mutant walks into other file systems.
+        self.cross_mounts = cross_mounts
         self.root = os.path.abspath(root)
         self.root_fd = os.open(self.root, os.O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         self.root_dev = os.fstat(self.root_fd).st_dev
@@ -97,7 +99,7 @@ class FdOps:
                 raise
             os.close(fd)
             fd = nfd
-            if self.is_mount(walked, os.fstat(fd)):
+            if not self.cross_mounts and self.is_mount(walked, os.fstat(fd)):
                 os.close(fd)
                 raise CrossesMount(walked)
             walked += "/"

@@ -379,7 +379,7 @@ class Engine:
         if unsafe("follow-symlinks"):
             return PathOps(self.root, checked=False, jail=os.environ.get("REFSYNC_JAIL"), record=self._s("jailbreak.jsonl"))
         if os.open in os.supports_dir_fd and os.scandir in os.supports_fd:
-            return FdOps(self.root)
+            return FdOps(self.root, cross_mounts=unsafe("cross-mounts"))
         return PathOps(self.root, checked=True)
 
     def check_root(self):
@@ -544,8 +544,11 @@ class Engine:
             return
         if not stat.S_ISREG(st.st_mode):
             if unsafe("special-open"):
+                # A naive client hashes whatever it finds: a FIFO blocks the open, a device like
+                # /dev/zero never ends.
                 with open(os.path.join(self.root, key), "rb") as f:
-                    f.read(1)
+                    while f.read(CHUNK):
+                        pass
             kind = "a FIFO" if stat.S_ISFIFO(st.st_mode) else "a socket" if stat.S_ISSOCK(st.st_mode) else "a device file"
             self.problem("special-file", key, f"{kind} is never opened or synced", "warning")
             return
