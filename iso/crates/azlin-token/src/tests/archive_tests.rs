@@ -66,11 +66,42 @@ fn archive_row(proven: bool, released: bool) -> Row {
         ("bucket", json!("d-x")),
         ("locked_at", json!(LOCKED)),
         ("state", json!("locked")),
-        ("disk_label", json!(if released { json!("AZ-COLD-07") } else { json!(null) })),
-        ("disk_path", json!(if released { json!("/Volumes/AZ-COLD-07/d_x") } else { json!(null) })),
-        ("released_at", json!(if released { json!(LOCKED + 10 * DAY) } else { json!(null) })),
-        ("proof_at", json!(if proven { json!(T - DAY) } else { json!(null) })),
-        ("proof_key", json!(if proven { json!("recovery_key:rk_legacy") } else { json!(null) })),
+        (
+            "disk_label",
+            json!(if released {
+                json!("AZ-COLD-07")
+            } else {
+                json!(null)
+            }),
+        ),
+        (
+            "disk_path",
+            json!(if released {
+                json!("/Volumes/AZ-COLD-07/d_x")
+            } else {
+                json!(null)
+            }),
+        ),
+        (
+            "released_at",
+            json!(if released {
+                json!(LOCKED + 10 * DAY)
+            } else {
+                json!(null)
+            }),
+        ),
+        (
+            "proof_at",
+            json!(if proven { json!(T - DAY) } else { json!(null) }),
+        ),
+        (
+            "proof_key",
+            json!(if proven {
+                json!("recovery_key:rk_legacy")
+            } else {
+                json!(null)
+            }),
+        ),
     ]
 }
 
@@ -90,8 +121,8 @@ fn locked_bucket() -> Row {
     ]
 }
 
-/// A recovery key of `d_x` (`id`, `label`) in the table, MAC'd as the server does: a passkey, a
-/// second kit, or a device's own key ("this device").
+/// A recovery key of `d_x` (`id`, `label`) in the table, MAC'd as the server does: a passkey or
+/// a second kit.
 fn key_row(id: &str, k: &SigningKey, label: &str) -> Row {
     let pk = public(k);
     let mac = rowsig::row_mac(&master(), &rowsig::recovery_key_msg(id, "d_x", &pk, label));
@@ -115,7 +146,10 @@ fn answers(
     more: Vec<Row>,
 ) -> Vec<(&'static str, Vec<Row>)> {
     let mut a = rows("owner", false);
-    a.insert(0, ("from drives d", vec![drive(status, period_until, legacy)]));
+    a.insert(
+        0,
+        ("from drives d", vec![drive(status, period_until, legacy)]),
+    );
     a.insert(0, ("from buckets where name", vec![locked_bucket()]));
     a.push(("from drive_archives where drive", vec![archive]));
     a.push(("from recovery_keys where drive", more));
@@ -231,7 +265,9 @@ fn a_locked_drive_refuses_its_refresh_says_where_it_stands_and_keeps_the_token()
     assert!(body.get("credentials").is_none() && body.get("drive_token").is_none());
     let written = writes(&seen);
     assert!(
-        written.iter().all(|w| !w.starts_with("update drive_tokens set current_hash")),
+        written
+            .iter()
+            .all(|w| !w.starts_with("update drive_tokens set current_hash")),
         "the token is not rotated: {written:#?}"
     );
 }
@@ -246,7 +282,11 @@ fn the_status_of_a_locked_drive_names_its_archive_and_the_lock() {
     assert_eq!(body["archive"]["state"], "locked", "{body}");
     assert_eq!(body["archive"]["proven"], true, "{body}");
     let notices = body["notices"].as_array().cloned().unwrap_or_default();
-    assert_eq!(notices.last().map(|n| n["kind"].clone()), Some(json!("archived")), "{body}");
+    assert_eq!(
+        notices.last().map(|n| n["kind"].clone()),
+        Some(json!("archived")),
+        "{body}"
+    );
 }
 
 #[test]
@@ -255,7 +295,10 @@ fn nothing_new_is_granted_on_a_locked_drive() {
     let pk = public(&k);
     let sig = keys::ed::sign_b64(&k, device_key_statement("d_x", &pk).as_bytes());
     let routes: Vec<(&str, String)> = vec![
-        ("/v1/drives/d_x/members", json!({"member": "m_late"}).to_string()),
+        (
+            "/v1/drives/d_x/members",
+            json!({"member": "m_late"}).to_string(),
+        ),
         ("/v1/drives/d_x/keys", json!({"perms": "rw"}).to_string()),
         (
             "/v1/drives/d_x/device_keys",
@@ -275,12 +318,18 @@ fn nothing_new_is_granted_on_a_locked_drive() {
 fn a_proof_signed_with_the_recovery_code_is_taken_once_and_logged() {
     let (svc, _, sent) = scripted_sent(locked_answers(archive_row(false, true)));
     let c = challenge_of(&svc, T);
-    assert!(c["challenge"].as_str().unwrap().starts_with("ac1.d_x."), "{c}");
+    assert!(
+        c["challenge"].as_str().unwrap().starts_with("ac1.d_x."),
+        "{c}"
+    );
     let r = prove(&svc, &proof_body(&kit(), &c, None), T + 10);
     let body = body_of(&r);
     assert_eq!(r.status, 200, "{body}");
     assert_eq!(body["proven"], true, "{body}");
-    assert_eq!(body["state"], "locked", "not paid yet: it stays locked: {body}");
+    assert_eq!(
+        body["state"], "locked",
+        "not paid yet: it stays locked: {body}"
+    );
     let actions = logged_actions(&sent);
     let sent = sent.lock().unwrap().clone();
     let noted = sent
@@ -292,9 +341,46 @@ fn a_proof_signed_with_the_recovery_code_is_taken_once_and_logged() {
         .iter()
         .find(|s| sql_of(s).starts_with("update drive_archives set proof_at"))
         .expect("the archive row says so");
-    assert_eq!(proof["args"][0]["value"], json!(azlin_proto::time::day_start(T).to_string()));
-    assert_eq!(proof["args"][1]["value"], json!("recovery_key:rk_legacy"), "{proof}");
-    assert!(actions.contains(&"archive_proof".to_string()), "{actions:?}");
+    assert_eq!(
+        proof["args"][0]["value"],
+        json!(azlin_proto::time::day_start(T).to_string())
+    );
+    assert_eq!(
+        proof["args"][1]["value"],
+        json!("recovery_key:rk_legacy"),
+        "{proof}"
+    );
+    assert!(
+        actions.contains(&"archive_proof".to_string()),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn a_recovery_key_from_the_drive_s_list_proves_the_owner_too() {
+    let second = key(8);
+    let more = vec![key_row("rk_kit2", &second, "second kit")];
+    let a = answers(
+        "archived",
+        PERIOD,
+        Some(&kit()),
+        archive_row(false, true),
+        more,
+    );
+    let (svc, _, sent) = scripted_sent(a);
+    let c = challenge_of(&svc, T);
+    let r = prove(&svc, &proof_body(&second, &c, None), T + 10);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let sent = sent.lock().unwrap().clone();
+    let proof = sent
+        .iter()
+        .find(|s| sql_of(s).starts_with("update drive_archives set proof_at"))
+        .expect("proven");
+    assert_eq!(
+        proof["args"][1]["value"],
+        json!("recovery_key:rk_kit2"),
+        "{proof}"
+    );
 }
 
 #[test]
@@ -309,7 +395,8 @@ fn a_device_key_proves_the_owner_for_a_restore() {
         let c = challenge_of(&svc, T);
         let nonce = c["nonce"].as_str().unwrap();
         let statement = archive_statement("d_x", nonce, expires_of(&c), None);
-        let mut body: J = serde_json::from_str(&signed_body(&laptop, &c, None, &statement)).unwrap();
+        let mut body: J =
+            serde_json::from_str(&signed_body(&laptop, &c, None, &statement)).unwrap();
         if let Some(id) = named {
             body["key_id"] = json!(id);
         }
@@ -321,7 +408,11 @@ fn a_device_key_proves_the_owner_for_a_restore() {
         .iter()
         .find(|s| sql_of(s).starts_with("update drive_archives set proof_at"))
         .expect("proven");
-    assert_eq!(proof["args"][1]["value"], json!("device_key:dk_laptop"), "{proof}");
+    assert_eq!(
+        proof["args"][1]["value"],
+        json!("device_key:dk_laptop"),
+        "{proof}"
+    );
 }
 
 #[test]
@@ -340,7 +431,10 @@ fn a_device_key_that_names_a_recovery_key_or_whose_device_was_removed_proves_not
     assert_eq!(r.status, 401, "{}", body_of(&r));
     assert!(spent_nothing(&sent.lock().unwrap()));
     // a device whose family was revoked has no key any more: the query leaves it out
-    let (svc, _, sent) = scripted_sent(with_devices(locked_answers(archive_row(false, true)), vec![]));
+    let (svc, _, sent) = scripted_sent(with_devices(
+        locked_answers(archive_row(false, true)),
+        vec![],
+    ));
     let c = challenge_of(&svc, T);
     let r = prove(&svc, &proof_body(&laptop, &c, None), T + 10);
     assert_eq!(r.status, 401, "{}", body_of(&r));
@@ -356,7 +450,13 @@ fn a_device_key_that_names_a_recovery_key_or_whose_device_was_removed_proves_not
 /// keys: what a recovery lockdown meets.
 fn open_answers(devices: Vec<Row>) -> Vec<(&'static str, Vec<Row>)> {
     let mut a = rows("owner", false);
-    a.insert(0, ("from drives d", vec![drive("active", T + 30 * DAY, Some(&kit()))]));
+    a.insert(
+        0,
+        (
+            "from drives d",
+            vec![drive("active", T + 30 * DAY, Some(&kit()))],
+        ),
+    );
     a.push(("from recovery_keys where drive", vec![]));
     with_devices(a, devices)
 }
@@ -379,7 +479,9 @@ fn a_device_key_never_starts_a_recovery_lockdown() {
     assert_eq!(r.status, 401, "{}", body_of(&r));
     let written = writes(&seen);
     assert!(
-        !written.iter().any(|w| w.contains("insert into drive_tokens")),
+        !written
+            .iter()
+            .any(|w| w.contains("insert into drive_tokens")),
         "no pending family: {written:#?}"
     );
 }
@@ -390,7 +492,9 @@ fn a_recovery_key_both_restores_and_starts_a_lockdown() {
     let (svc, seen) = scripted(open_answers(vec![]));
     let r = ready(svc.handle(lockdown_request(&kit()), T));
     assert_eq!(r.status, 202, "{}", body_of(&r));
-    assert!(writes(&seen).iter().any(|w| w.contains("insert into drive_tokens")));
+    assert!(writes(&seen)
+        .iter()
+        .any(|w| w.contains("insert into drive_tokens")));
     // the restore's proof, on the locked drive
     let (svc, _) = scripted(locked_answers(archive_row(false, true)));
     let c = challenge_of(&svc, T);
@@ -424,12 +528,21 @@ fn a_device_registers_its_key_while_the_drive_is_open_with_its_own_statement() {
         .iter()
         .find(|s| sql_of(s).starts_with("insert into device_keys"))
         .expect("stored apart from the recovery keys");
-    assert_eq!(insert["args"][2]["value"], json!("f_p"), "the device's family: {insert}");
+    assert_eq!(
+        insert["args"][2]["value"],
+        json!("f_p"),
+        "the device's family: {insert}"
+    );
     let mac = insert["args"][5]["value"].as_str().map(String::from);
     let msg = device_key_msg(&id, "d_x", "f_p", &pk);
-    assert!(rowsig::mac_ok(&[master()], &msg, mac.as_deref()), "MAC'd: {insert}");
     assert!(
-        !sent.iter().any(|s| sql_of(s).starts_with("insert into recovery_keys")),
+        rowsig::mac_ok(&[master()], &msg, mac.as_deref()),
+        "MAC'd: {insert}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|s| sql_of(s).starts_with("insert into recovery_keys")),
         "never a recovery key"
     );
 }
@@ -442,7 +555,10 @@ fn a_signature_by_a_key_that_is_not_the_drive_s_is_refused_and_spends_nothing() 
     let body = body_of(&r);
     assert_eq!(r.status, 401, "{body}");
     assert_eq!(body["error"], "bad_signature", "{body}");
-    assert!(spent_nothing(&sent.lock().unwrap()), "the challenge is not spent");
+    assert!(
+        spent_nothing(&sent.lock().unwrap()),
+        "the challenge is not spent"
+    );
 }
 
 #[test]
@@ -466,7 +582,11 @@ fn a_statement_that_differs_in_any_line_proves_nothing() {
         archive_statement("d_x", nonce, expires, None),
     ];
     for statement in others {
-        let r = prove(&svc, &signed_body(&kit(), &c, Some("ck_paid"), &statement), T + 10);
+        let r = prove(
+            &svc,
+            &signed_body(&kit(), &c, Some("ck_paid"), &statement),
+            T + 10,
+        );
         assert_eq!(r.status, 401, "{statement:?}: {}", body_of(&r));
         assert_eq!(body_of(&r)["error"], "bad_signature");
     }
@@ -486,7 +606,9 @@ fn a_challenge_answered_before_is_refused() {
     assert_eq!(body["error"], "challenge_used", "{body}");
     let sent = sent.lock().unwrap().clone();
     assert!(
-        !sent.iter().any(|s| sql_of(s).starts_with("update drive_archives")),
+        !sent
+            .iter()
+            .any(|s| sql_of(s).starts_with("update drive_archives")),
         "a replay proves nothing"
     );
 }
@@ -519,14 +641,23 @@ fn a_challenge_out_of_time_or_not_this_server_s_is_refused() {
     assert_eq!(r.status, 401, "{}", body_of(&r));
     // one of this server for another drive
     let mut theirs = c.clone();
-    theirs["challenge"] = json!(c["challenge"].as_str().unwrap().replacen("ac1.d_x.", "ac1.d_y.", 1));
+    theirs["challenge"] = json!(c["challenge"]
+        .as_str()
+        .unwrap()
+        .replacen("ac1.d_x.", "ac1.d_y.", 1));
     let r = prove(&svc, &proof_body(&kit(), &theirs, None), T + 10);
     assert_eq!(r.status, 401, "{}", body_of(&r));
 }
 
 #[test]
 fn a_drive_without_any_key_cannot_be_brought_back() {
-    let (svc, _) = scripted(answers("archived", PERIOD, None, archive_row(false, true), vec![]));
+    let (svc, _) = scripted(answers(
+        "archived",
+        PERIOD,
+        None,
+        archive_row(false, true),
+        vec![],
+    ));
     let c = challenge_of(&svc, T);
     let r = prove(&svc, &proof_body(&kit(), &c, None), T + 10);
     let body = body_of(&r);
@@ -538,7 +669,10 @@ fn a_drive_without_any_key_cannot_be_brought_back() {
 fn a_proof_naming_a_paid_checkout_credits_its_months_at_once_without_naming_it_in_the_log() {
     let mut a = locked_answers(archive_row(false, true));
     // six months paid, one issued as a period token so far: three of the other five pay the debt
-    a.push(("from checkouts where id", vec![checkout_row("approved", "100GB", 6, 1)]));
+    a.push((
+        "from checkouts where id",
+        vec![checkout_row("approved", "100GB", 6, 1)],
+    ));
     let (svc, _, sent) = scripted_sent(a);
     let c = challenge_of(&svc, T);
     let r = prove(&svc, &proof_body(&kit(), &c, Some("ck_paid")), T + 10);
@@ -554,15 +688,27 @@ fn a_proof_naming_a_paid_checkout_credits_its_months_at_once_without_naming_it_i
     assert_eq!(issued["args"][2]["value"], json!("1"), "compared: {issued}");
     let period = sent
         .iter()
-        .find(|s| sql_of(s).starts_with("update drives set period_until = coalesce(period_until, 0) + ?"))
+        .find(|s| {
+            sql_of(s).starts_with("update drives set period_until = coalesce(period_until, 0) + ?")
+        })
         .expect("the period moves on from its old end");
-    assert_eq!(period["args"][0]["value"], json!((90 * DAY).to_string()), "{period}");
-    assert!(sql_of(period).contains("changes() = 1"), "only with the checkout: {period}");
+    assert_eq!(
+        period["args"][0]["value"],
+        json!((90 * DAY).to_string()),
+        "{period}"
+    );
+    assert!(
+        sql_of(period).contains("changes() = 1"),
+        "only with the checkout: {period}"
+    );
     assert!(actions.contains(&"archive_paid".to_string()), "{actions:?}");
     for s in &sent {
         if sql_of(s).starts_with("insert into lockdown_log") {
             let detail = s["args"][4]["value"].as_str().unwrap_or("");
-            assert!(!detail.contains("ck_paid"), "the drive's log names no payment: {detail}");
+            assert!(
+                !detail.contains("ck_paid"),
+                "the drive's log names no payment: {detail}"
+            );
         }
     }
 }
@@ -592,7 +738,11 @@ fn a_payment_on_a_locked_drive_before_the_proof_is_refused_and_spends_nothing() 
     let body = body_of(&r);
     assert_eq!(r.status, 403, "{body}");
     let said: azlin_contract::RedeemRefusal = serde_json::from_value(body.clone()).unwrap();
-    assert_eq!(said, azlin_contract::RedeemRefusal::ArchiveProofRequired, "{body}");
+    assert_eq!(
+        said,
+        azlin_contract::RedeemRefusal::ArchiveProofRequired,
+        "{body}"
+    );
     let sent = sent.lock().unwrap().clone();
     assert!(
         !sent.iter().any(|s| {
@@ -628,7 +778,13 @@ fn a_month_on_a_locked_drive_counts_from_its_old_period_end_and_keeps_it_locked(
 #[test]
 fn proven_with_two_of_its_three_months_paid_a_drive_stays_locked() {
     let paid = PERIOD + 60 * DAY;
-    let a = answers("archived", paid, Some(&kit()), archive_row(true, true), vec![]);
+    let a = answers(
+        "archived",
+        paid,
+        Some(&kit()),
+        archive_row(true, true),
+        vec![],
+    );
     let (svc, _, sent) = scripted_sent(a);
     let wire = ready(restore_due(&svc, "d_x", T))
         .expect("answered")
@@ -646,10 +802,19 @@ fn proven_with_two_of_its_three_months_paid_a_drive_stays_locked() {
 fn proven_and_paid_a_drive_whose_files_left_the_servers_waits_for_the_operator() {
     // three months paid since its old period end
     let paid = PERIOD + 90 * DAY;
-    let a = answers("archived", paid, Some(&kit()), archive_row(true, true), vec![]);
+    let a = answers(
+        "archived",
+        paid,
+        Some(&kit()),
+        archive_row(true, true),
+        vec![],
+    );
     let (svc, _, sent) = scripted_sent(a);
     let wire = ready(restore_due(&svc, "d_x", T)).expect("answered");
-    assert_eq!(wire.map(|w| w.state), Some(azlin_contract::ArchiveState::RestorePending));
+    assert_eq!(
+        wire.map(|w| w.state),
+        Some(azlin_contract::ArchiveState::RestorePending)
+    );
     let actions = logged_actions(&sent);
     let sent = sent.lock().unwrap().clone();
     assert!(sent
@@ -657,14 +822,25 @@ fn proven_and_paid_a_drive_whose_files_left_the_servers_waits_for_the_operator()
         .any(|s| sql_of(s).starts_with("update drives set status = 'restore_pending'")));
     let log = sent
         .iter()
-        .find(|s| sql_of(s).starts_with("insert into lockdown_log") && s["args"][2]["value"] == "restore_pending")
+        .find(|s| {
+            sql_of(s).starts_with("insert into lockdown_log")
+                && s["args"][2]["value"] == "restore_pending"
+        })
         .expect("the operator's task");
-    assert!(sql_of(log).contains("where changes() = 1"), "logged once: {log}");
+    assert!(
+        sql_of(log).contains("where changes() = 1"),
+        "logged once: {log}"
+    );
     let detail = log["args"][4]["value"].as_str().unwrap_or("");
     assert!(detail.contains("AZ-COLD-07"), "it names the disk: {detail}");
-    assert!(actions.contains(&"restore_pending".to_string()), "{actions:?}");
     assert!(
-        !sent.iter().any(|s| sql_of(s).starts_with("update buckets set")),
+        actions.contains(&"restore_pending".to_string()),
+        "{actions:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|s| sql_of(s).starts_with("update buckets set")),
         "the bucket stays locked until the files are back"
     );
 }
@@ -673,7 +849,13 @@ fn proven_and_paid_a_drive_whose_files_left_the_servers_waits_for_the_operator()
 fn proven_and_paid_a_drive_whose_files_never_left_opens_at_once_and_owes_nothing_for_the_wait() {
     // four months paid: three for the time it was kept, one that starts now
     let paid = PERIOD + 120 * DAY;
-    let a = answers("archived", paid, Some(&kit()), archive_row(true, false), vec![]);
+    let a = answers(
+        "archived",
+        paid,
+        Some(&kit()),
+        archive_row(true, false),
+        vec![],
+    );
     let (svc, _, sent) = scripted_sent(a);
     let wire = ready(restore_due(&svc, "d_x", T)).expect("answered");
     assert_eq!(wire, None, "open again");
@@ -694,7 +876,14 @@ fn proven_and_paid_a_drive_whose_files_never_left_opens_at_once_and_owes_nothing
         .find(|s| sql_of(s).starts_with("update buckets set"))
         .expect("the bucket opens, signed");
     assert_eq!(bucket["args"][2]["value"], json!("0"), "{bucket}");
-    assert_eq!(bucket["args"][8]["value"], json!("unpaid"), "no reason left: {bucket}");
-    assert!(actions.contains(&"archive_restored".to_string()), "{actions:?}");
+    assert_eq!(
+        bucket["args"][8]["value"],
+        json!("unpaid"),
+        "no reason left: {bucket}"
+    );
+    assert!(
+        actions.contains(&"archive_restored".to_string()),
+        "{actions:?}"
+    );
     assert_eq!(LOCK_AFTER_SECS, 104 * DAY);
 }
