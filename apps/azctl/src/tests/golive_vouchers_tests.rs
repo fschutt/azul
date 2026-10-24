@@ -22,7 +22,7 @@ fn the_form_asks_for_months_of_a_tier_or_an_amount_and_a_count() {
     let m = request_of("months", "1TB", "12", "", "10").unwrap();
     assert_eq!((m.tier.as_deref(), m.months, m.value_cents, m.count), (Some("1TB"), 12, 0, 10));
     let v = request_of("value", "ignored", "", "25,00", "3").unwrap();
-    assert_eq!((v.tier, v.months, v.value_cents, v.count), (None, 0, 2500, 3));
+    assert_eq!((v.tier.as_deref(), v.months, v.value_cents, v.count), (None, 0, 2500, 3));
     for (kind, tier, months, value, count) in [
         ("months", "", "12", "", "10"),
         ("months", "1TB", "0", "", "10"),

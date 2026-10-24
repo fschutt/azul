@@ -102,7 +102,8 @@ fn a_plans_request_carries_the_words_without_the_flag_the_plan_and_the_run_add()
     assert_eq!(r.run_args().last().map(String::as_str), Some("--yes"));
     assert_eq!(r.label(), "golive worker-deploy");
     // the confirmed run reads back as the run
-    let run: Vec<&str> = r.run_args()[1..].iter().map(String::as_str).collect();
+    let args = r.run_args();
+    let run: Vec<&str> = args[1..].iter().map(String::as_str).collect();
     assert_eq!(
         Call::of_words(&run),
         Some(Call::WorkerDeploy { worker: Worker::TokenServer, bundle: None, dry_run: false })
