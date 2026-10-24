@@ -106,7 +106,7 @@ pub fn repository(cfg: &CtlConfig, source: Option<&Path>) -> anyhow::Result<Opti
 }
 
 /// Why a request did not reach GitHub.
-fn unreachable(e: reqwest::Error) -> anyhow::Error {
+fn no_answer(e: reqwest::Error) -> anyhow::Error {
     out::err(out::UNREACHABLE, format!("GitHub did not answer: {e}"))
 }
 
@@ -198,7 +198,7 @@ impl GitHub {
             .get(&format!("/repos/{}", self.repo), "application/vnd.github+json")
             .send()
             .await
-            .map_err(unreachable)?;
+            .map_err(no_answer)?;
         match r.status().as_u16() {
             200 => Ok(()),
             404 => Err(out::err(
@@ -225,10 +225,10 @@ impl GitHub {
             .get(&format!("/repos/{}/commits/tags/{tag}", self.repo), "application/vnd.github.sha")
             .send()
             .await
-            .map_err(unreachable)?;
+            .map_err(no_answer)?;
         match r.status().as_u16() {
             200 => {
-                let sha = r.text().await.map_err(unreachable)?.trim().to_string();
+                let sha = r.text().await.map_err(no_answer)?.trim().to_string();
                 anyhow::ensure!(
                     sha.len() >= 40 && sha.chars().all(|c| c.is_ascii_hexdigit()),
                     "GitHub answered {sha:?} for the commit of the tag {tag}"
@@ -260,7 +260,7 @@ impl GitHub {
             .query(&[("name", name)])
             .send()
             .await
-            .map_err(unreachable)?;
+            .map_err(no_answer)?;
         match r.status().as_u16() {
             200 => {}
             404 => {
@@ -303,7 +303,7 @@ impl GitHub {
             .timeout(DOWNLOAD_TIMEOUT)
             .send()
             .await
-            .map_err(unreachable)?;
+            .map_err(no_answer)?;
         if !r.status().is_success() {
             return Err(self.refused(&what, r).await);
         }
