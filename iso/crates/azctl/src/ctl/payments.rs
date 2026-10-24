@@ -950,6 +950,10 @@ pub async fn refund(
         "note the request (refund_requests: once per payment), then ask {provider} for the refund"
     ));
     a.steps.push(format!("{provider}'s webhook books it: a refund event on {checkout} and its reversal in the journal"));
+    // the period tokens are blind: the reversal stops only the months not issued yet
+    a.steps.push(format!(
+        "the reversal stops the months of {checkout} not issued yet; the months already issued (one a month, the current one) stay usable: period tokens are blind"
+    ));
     a.details = json!({"event": id, "checkout": checkout, "provider": provider, "payment": target, "cents": cents, "currency": currency});
     if dry_run {
         return Ok(a);
