@@ -255,3 +255,114 @@ fn a_test_profiles_config_names_the_stacks_endpoints() {
     assert_eq!(TestProfile::parse("B"), Some(TestProfile::B));
     assert_eq!(TestProfile::parse("c"), None);
 }
+
+/// `dev stack up --dry-run`: every part that starts, in order, with its address; what is left
+/// out and why; the operator's steps; the check when asked.
+#[test]
+fn the_up_plan_lists_each_part_in_order_with_its_address_and_what_is_left_out() {
+    let mut s = plan();
+    s.check = true;
+    if let Some(m) = s.parts.iter_mut().find(|p| p.component == Component::Meet) {
+        m.on = false;
+        m.why_not = Some("it needs the checkout".into());
+    }
+    let a = plan_action(&s);
+    assert_eq!(a.action, "dev stack up");
+    assert!(a.dry_run);
+    let steps = a.steps.join("\n");
+    let at = |w: &str| steps.find(w).unwrap_or_else(|| panic!("{w} in\n{steps}"));
+    assert!(at("the control plane's database") < at("the storage servers"));
+    assert!(at("the storage servers") < at("the token server"));
+    assert!(at("the token server") < at("the operator's first steps"));
+    assert!(at("the operator's first steps") < at("check"));
+    assert!(steps.contains("http://127.0.0.1:8080"), "{steps}");
+    assert!(
+        a.warnings.iter().any(|w| w.contains("AzMeet's server") && w.contains("checkout")),
+        "{:?}",
+        a.warnings
+    );
+}
+
+fn words(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| (*s).to_string()).collect()
+}
+
+#[test]
+fn the_command_lines_of_the_stack_parse() {
+    use clap::Parser;
+    for line in [
+        "azctl dev stack up",
+        "azctl dev stack up --preset cluster --vms --with relay,fault-proxy --without meet --check",
+        "azctl dev stack up --nodes 1 --layout 4+2 --disks-per-node 12 --processes --token-worker --port-base 18080",
+        "azctl dev stack up --dry-run",
+        "azctl dev stack down",
+        "azctl --yes dev stack wipe",
+        "azctl dev stack status --ask",
+        "azctl dev stack restart apps-db",
+        "azctl dev stack check",
+        "azctl dev stack open-azdrive --profile b",
+    ] {
+        let r = crate::ctl::Cli::try_parse_from(line.split_whitespace());
+        assert!(r.is_ok(), "`{line}`: {:?}", r.err().map(|e| e.to_string()));
+    }
+    let both = crate::ctl::Cli::try_parse_from(words(&[
+        "azctl",
+        "dev",
+        "stack",
+        "up",
+        "--token-worker",
+        "--token-native",
+    ]));
+    assert!(both.is_err(), "the token server is one or the other");
+}
+
+#[test]
+fn a_request_is_the_preset_or_a_shape_of_ones_own_and_the_parts_asked_for() {
+    let r = request_of(&UpArgs {
+        preset: Some("cluster".into()),
+        vms: true,
+        with: Some("relay, fault-proxy".into()),
+        without: Some("meet".into()),
+        token_native: true,
+        check: true,
+        ..UpArgs::default()
+    })
+    .unwrap();
+    assert_eq!(r.preset, Preset::Cluster);
+    assert!(r.vms && r.check);
+    assert_eq!(r.with, [Component::Relay, Component::FaultProxy]);
+    assert_eq!(r.without, [Component::Meet]);
+    assert_eq!(r.token_worker, Some(false));
+    assert_eq!(r.custom, None);
+    let custom = request_of(&UpArgs {
+        nodes: Some(1),
+        layout: Some("4+2".into()),
+        disks_per_node: Some(8),
+        ..UpArgs::default()
+    })
+    .unwrap();
+    assert_eq!(
+        custom.custom,
+        Some(crate::localstack::CustomStart {
+            nodes: Some(1),
+            layout: Some("4+2".into()),
+            disks_per_node: Some(8),
+        })
+    );
+    let both = request_of(&UpArgs {
+        preset: Some("stage0".into()),
+        nodes: Some(3),
+        ..UpArgs::default()
+    });
+    assert!(both.is_err(), "a preset sets the shape itself");
+    let unknown = request_of(&UpArgs {
+        with: Some("nothing".into()),
+        ..UpArgs::default()
+    });
+    assert!(unknown.is_err());
+    let huge = request_of(&UpArgs {
+        preset: Some("huge".into()),
+        ..UpArgs::default()
+    });
+    assert!(huge.is_err());
+}
