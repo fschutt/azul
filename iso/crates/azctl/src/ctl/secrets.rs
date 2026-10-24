@@ -1941,6 +1941,93 @@ mod tests {
         assert!(push_target("meet").is_none());
     }
 
+    /// A run whose configuration and keychain live in `dir` (the encrypted file keychain, never
+    /// the computer's) and whose PATH holds no program at all.
+    fn run_without_programs(dir: &Path) -> crate::Io {
+        let empty = dir.join("no-programs");
+        std::fs::create_dir_all(&empty).unwrap();
+        crate::Io::new(std::io::sink(), std::io::sink())
+            .with_var("AZLIN_CONFIG_DIR", dir.join("config"))
+            .with_var("AZLIN_KEYCHAIN", "file")
+            .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+            .with_var("PATH", empty)
+    }
+
+    #[test]
+    fn a_local_store_is_made_changed_and_listed_with_its_dates_without_a_git_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_run, _entered) = crate::ctx::begin(run_without_programs(dir.path()));
+        let mut cfg = CtlConfig::default();
+        let made = init(&mut cfg, true).expect("secrets init --local");
+        assert!(Path::new(&made.repo).join(".git").is_dir());
+        set(&cfg, "trial/cloudflare.token", "a-token").expect("secrets set");
+        assert_eq!(get(&cfg, "trial/cloudflare.token").unwrap(), "a-token");
+        let doc = list_doc(&cfg).unwrap();
+        assert_eq!(doc.history_error, None);
+        let changed = |name: &str| {
+            doc.files
+                .iter()
+                .find(|f| f.path.replace('\\', "/") == name)
+                .and_then(|f| f.changed_at)
+        };
+        assert!(changed("trial/cloudflare.yaml.age").is_some(), "{:?}", doc.files);
+        assert!(changed("trial/hetzner.yaml.age").is_some(), "{:?}", doc.files);
+        // nothing changed: no second commit, the same dates
+        assert!(!commit(Path::new(&made.repo), "again").unwrap());
+    }
+
+    #[test]
+    fn a_store_whose_history_does_not_read_is_listed_with_the_reason_and_no_dates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_run, _entered) = crate::ctx::begin(run_without_programs(dir.path()));
+        // a store in place on a stick that is a plain folder, not a git repository
+        let stick = dir.path().join("stick");
+        std::fs::create_dir_all(stick.join("trial")).unwrap();
+        std::fs::write(stick.join("trial").join("hetzner.yaml.age"), "x").unwrap();
+        let mut cfg = CtlConfig::default();
+        cfg.secrets.repo = Some(stick.display().to_string());
+        let doc = list_doc(&cfg).unwrap();
+        assert_eq!(doc.files.len(), 1);
+        assert_eq!(doc.files[0].changed_at, None);
+        let why = doc.history_error.expect("the reason the dates are missing");
+        assert!(why.contains(&stick.display().to_string()), "{why}");
+        assert!(list_text(&doc).contains(&why), "the text says it too");
+    }
+
+    #[test]
+    fn a_failed_pull_says_that_the_local_copy_is_used_and_names_what_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Shared {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let empty = dir.path().join("no-programs");
+        std::fs::create_dir_all(&empty).unwrap();
+        let io = crate::Io::new(std::io::sink(), Shared(sink.clone()))
+            .with_var("AZLIN_CONFIG_DIR", dir.path().join("config"))
+            .with_var("PATH", &empty);
+        let (_run, _entered) = crate::ctx::begin(io);
+        let mut cfg = CtlConfig::default();
+        cfg.secrets.repo = Some("https://git.example.invalid/secrets.git".into());
+        localgit::init(&clone_dir(&cfg)).unwrap();
+        let used = repo(&cfg, true).expect("the local copy is used");
+        assert_eq!(used, clone_dir(&cfg));
+        let said = String::from_utf8_lossy(&sink.lock().unwrap()).into_owned();
+        assert!(said.contains("local copy"), "{said}");
+        // with no git anywhere the reason names the program; with one, git's own answer
+        let git_somewhere = tools::find(Program::Git).is_some();
+        if !git_somewhere {
+            assert!(said.contains("git is not installed"), "{said}");
+        }
+    }
+
     #[test]
     fn the_token_server_secrets_are_pushed_from_the_folder_that_holds_the_workers_wrangler_toml() {
         let iso = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
