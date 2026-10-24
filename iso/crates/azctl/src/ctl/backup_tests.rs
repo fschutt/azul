@@ -199,7 +199,7 @@ fn the_copy_keeps_an_environments_exports_for_their_days_and_the_newest_always()
 #[test]
 fn the_daily_export_runs_at_its_hour_and_goes_off_site() {
     let f = schedule_files(
-        "/opt/azctl",
+        &["/opt/azctl".to_string()],
         "trial",
         (4, 5),
         "/home/op/.config/azlin/backups/trial",
@@ -235,6 +235,20 @@ fn the_daily_export_runs_at_its_hour_and_goes_off_site() {
         "{}",
         f.systemd_timer.1
     );
-    assert!(schedule_files("/opt/azctl", "a b", (4, 5), "/x", "/y").is_err());
-    assert!(schedule_files("/opt/azctl", "trial", (24, 0), "/x", "/y").is_err());
+    assert!(schedule_files(&["/opt/azctl".to_string()], "a b", (4, 5), "/x", "/y").is_err());
+    assert!(schedule_files(&["/opt/azctl".to_string()], "trial", (24, 0), "/x", "/y").is_err());
+}
+
+/// Planned from the AzCtl GUI, the daily export runs AzCtl itself as azctl (`--cli`): no azctl
+/// binary has to be installed for it.
+#[test]
+fn the_daily_export_planned_from_azctl_runs_azctl_as_its_cli() {
+    let words = [
+        "/Applications/AzCtl.app/Contents/MacOS/AzCtl".to_string(),
+        "--cli".to_string(),
+    ];
+    let f = schedule_files(&words, "trial", (4, 5), "/x", "/y").unwrap();
+    let cmd = "'/Applications/AzCtl.app/Contents/MacOS/AzCtl' '--cli' backup export --offsite --dir '/x' --env trial --yes";
+    assert!(f.launchd.1.contains(cmd), "{}", f.launchd.1);
+    assert!(f.systemd_service.1.contains(&format!("ExecStart={cmd}")), "{}", f.systemd_service.1);
 }

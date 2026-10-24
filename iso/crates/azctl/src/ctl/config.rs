@@ -2,7 +2,7 @@
 //! repo location (D60), build settings. Secrets never go in here; they live in the keychain.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -71,7 +71,7 @@ pub fn secret_value(
     Ok((v, false))
 }
 
-/// [`secret_value`] from this process's stdin; a secret on the command line is said once.
+/// [`secret_value`] from the run's stdin; a secret on the command line is said once.
 /// Under `--json` nothing is read from stdin (the contract), so `-` is a usage error there.
 pub fn secret_arg(value: &str, what: &str) -> anyhow::Result<String> {
     if value == "-" && super::out::json() {
@@ -80,8 +80,7 @@ pub fn secret_arg(value: &str, what: &str) -> anyhow::Result<String> {
             format!("{what}: --json reads nothing from stdin"),
         ));
     }
-    let stdin = std::io::stdin();
-    let (v, on_argv) = secret_value(value, &mut stdin.lock())?;
+    let (v, on_argv) = crate::ctx::with_stdin(|stdin| secret_value(value, stdin))?;
     if on_argv {
         say!("warning: {what} came on the command line (the shell history keeps it, `ps` shows it): pass `-` and type or pipe it instead");
     }
@@ -89,11 +88,11 @@ pub fn secret_arg(value: &str, what: &str) -> anyhow::Result<String> {
 }
 
 pub fn config_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("AZLIN_CONFIG_DIR") {
+    if let Ok(d) = crate::ctx::var("AZLIN_CONFIG_DIR") {
         return PathBuf::from(d);
     }
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
+    let home = crate::ctx::var("HOME")
+        .or_else(|_| crate::ctx::var("USERPROFILE"))
         .unwrap_or_else(|_| ".".into());
     PathBuf::from(home).join(".config").join("azlin")
 }
@@ -291,13 +290,13 @@ impl CtlConfig {
 
     /// `AZLIN_TURSO_URL` wins (CI), then the environment's config.
     pub fn turso_url(&self, env: &str) -> Option<String> {
-        std::env::var("AZLIN_TURSO_URL")
+        crate::ctx::var("AZLIN_TURSO_URL")
             .ok()
             .or_else(|| self.env_config(env).turso_url)
     }
 
     pub fn turso_token(&self, env: &str) -> Option<String> {
-        std::env::var("AZLIN_TURSO_TOKEN")
+        crate::ctx::var("AZLIN_TURSO_TOKEN")
             .ok()
             .or_else(|| keychain::get(&secret_name(env, "turso-token")))
     }
@@ -308,7 +307,7 @@ impl CtlConfig {
     /// `lb sync`, `dns rdns`, `cert status`).
     pub fn domain(&self, env: &str) -> String {
         domain_from(
-            std::env::var("AZLIN_DOMAIN").ok().as_deref(),
+            crate::ctx::var("AZLIN_DOMAIN").ok().as_deref(),
             self.env_config(env).domain.as_deref(),
             env,
         )
@@ -440,15 +439,15 @@ pub fn secret_name(env: &str, name: &str) -> String {
     format!("{env}/{name}")
 }
 
+/// Asks on the run's stdout and reads the answer from its stdin; a run without stdin (the GUI's)
+/// answers the default, as a closed stdin does.
 pub fn prompt(label: &str, default: Option<&str>) -> anyhow::Result<String> {
-    let mut out = std::io::stdout();
     match default {
-        Some(d) if !d.is_empty() => write!(out, "{label} [{d}]: ")?,
-        _ => write!(out, "{label}: ")?,
+        Some(d) if !d.is_empty() => out_text!("{label} [{d}]: "),
+        _ => out_text!("{label}: "),
     }
-    out.flush()?;
     let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
+    crate::ctx::read_line(&mut line)?;
     let v = line.trim().to_string();
     Ok(if v.is_empty() {
         default.unwrap_or("").to_string()
@@ -459,10 +458,9 @@ pub fn prompt(label: &str, default: Option<&str>) -> anyhow::Result<String> {
 
 pub fn prompt_secret(label: &str) -> anyhow::Result<String> {
     // Without a terminal crate: read a line; the value never goes to a file, only to the keychain.
-    print!("{label} (input is not hidden; paste and press enter): ");
-    std::io::stdout().flush()?;
+    out_text!("{label} (input is not hidden; paste and press enter): ");
     let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
+    crate::ctx::read_line(&mut line)?;
     Ok(line.trim().to_string())
 }
 
@@ -486,8 +484,8 @@ pub async fn init_interactive(
     non_interactive: bool,
 ) -> anyhow::Result<()> {
     let mut cfg = CtlConfig::load()?;
-    println!("azctl setup. Secrets go to: {}", keychain::describe());
-    println!("Configuration file: {}", config_path().display());
+    outln!("azctl setup. Secrets go to: {}", keychain::describe());
+    outln!("Configuration file: {}", config_path().display());
     let env = match env_arg {
         Some(e) => e,
         None if non_interactive => cfg.env.clone(),
@@ -499,12 +497,12 @@ pub async fn init_interactive(
     );
     let mut e = cfg.env_config(&env);
     if non_interactive {
-        e.turso_url = std::env::var("AZLIN_TURSO_URL").ok().or(e.turso_url);
-        if let Ok(t) = std::env::var("AZLIN_TURSO_TOKEN") {
+        e.turso_url = crate::ctx::var("AZLIN_TURSO_URL").ok().or(e.turso_url);
+        if let Ok(t) = crate::ctx::var("AZLIN_TURSO_TOKEN") {
             keychain::set(&secret_name(&env, "turso-token"), &t).map_err(|m| anyhow::anyhow!(m))?;
         }
     } else {
-        println!("\nTurso (the admin plane, §4.6). Create the database with `turso db create azlin-{env}` and a token with\n`turso db tokens create azlin-{env}` (a full-access token for ctl; node tokens are minted by ctl).");
+        outln!("\nTurso (the admin plane, §4.6). Create the database with `turso db create azlin-{env}` and a token with\n`turso db tokens create azlin-{env}` (a full-access token for ctl; node tokens are minted by ctl).");
         e.turso_url = some(&prompt(
             "Turso URL (libsql://...; for local sqld: libsql://127.0.0.1:8080?tls=0)",
             e.turso_url.as_deref(),
@@ -513,15 +511,15 @@ pub async fn init_interactive(
         if !token.is_empty() {
             keychain::set(&secret_name(&env, "turso-token"), &token)
                 .map_err(|m| anyhow::anyhow!(m))?;
-            println!(
+            outln!(
                 "  stored in the keychain as {}",
                 secret_name(&env, "turso-token")
             );
         }
-        println!("\nNode tokens. Turso Cloud accepts only tokens it minted: `azctl node provision` mints each node's\nat Turso's Platform API and the token server renews them (§4.9). Put a Platform API token scoped to\nthis environment's group and db:mint-token into the secrets repo:\n  azctl secrets set {env}/token-server.turso_api_token <token>\n  azctl secrets set {env}/token-server.turso_org <org slug>\n  azctl secrets set {env}/token-server.turso_database azlin-{env}\nA local sqld (--auth-jwt-key-file) takes tokens from the JWT seed below instead.");
+        outln!("\nNode tokens. Turso Cloud accepts only tokens it minted: `azctl node provision` mints each node's\nat Turso's Platform API and the token server renews them (§4.9). Put a Platform API token scoped to\nthis environment's group and db:mint-token into the secrets repo:\n  azctl secrets set {env}/token-server.turso_api_token <token>\n  azctl secrets set {env}/token-server.turso_org <org slug>\n  azctl secrets set {env}/token-server.turso_database azlin-{env}\nA local sqld (--auth-jwt-key-file) takes tokens from the JWT seed below instead.");
         let local = super::fleet::local_sqld(e.turso_url.as_deref());
         if !local {
-            println!(
+            outln!(
                 "  {}: not a local sqld, no JWT seed needed",
                 e.turso_url.as_deref().unwrap_or("(no URL)")
             );
@@ -529,28 +527,28 @@ pub async fn init_interactive(
             let seed = azlin_proto::keys::Seed::generate();
             keychain::set(&secret_name(&env, "jwt-seed"), &seed.to_b64())
                 .map_err(|m| anyhow::anyhow!(m))?;
-            println!(
+            outln!(
                 "  generated and stored as {}",
                 secret_name(&env, "jwt-seed")
             );
         } else {
-            println!("  already present");
+            outln!("  already present");
         }
-        println!("\nThe token master secret (derives the block secrets that verify temporary credentials, §4.9).");
+        outln!("\nThe token master secret (derives the block secrets that verify temporary credentials, §4.9).");
         if keychain::get(&secret_name(&env, "token-master")).is_none() {
             keychain::set(
                 &secret_name(&env, "token-master"),
                 &azlin_proto::b64(&azlin_proto::random_vec(32)),
             )
             .map_err(|m| anyhow::anyhow!(m))?;
-            println!(
+            outln!(
                 "  generated and stored as {}",
                 secret_name(&env, "token-master")
             );
         } else {
-            println!("  already present");
+            outln!("  already present");
         }
-        println!("\nOptional, for later commands (enter to skip):");
+        outln!("\nOptional, for later commands (enter to skip):");
         e.domain = some(&prompt(
             "Public domain for blocks and nodes",
             e.domain.as_deref().or(Some(default_domain(&env))),
@@ -588,7 +586,7 @@ pub async fn init_interactive(
     cfg.envs.insert(env.clone(), e);
     cfg.env = env.clone();
     cfg.save()?;
-    println!("\nSaved {}. Next: `azctl schema apply --env {env}` to create the tables, then `azctl block create ...`.", config_path().display());
+    outln!("\nSaved {}. Next: `azctl schema apply --env {env}` to create the tables, then `azctl block create ...`.", config_path().display());
     Ok(())
 }
 
@@ -691,7 +689,7 @@ mod tests {
         let doc = config_doc(&cfg, "trial");
         let text = serde_json::to_string(&doc).unwrap();
         assert!(!text.contains("token\":\"ey"), "{text}");
-        if std::env::var("AZLIN_TURSO_URL").is_err() {
+        if crate::ctx::var("AZLIN_TURSO_URL").is_err() {
             assert_eq!(
                 doc.effective.turso_url.as_deref(),
                 Some("libsql://azlin-trial-x.turso.io")

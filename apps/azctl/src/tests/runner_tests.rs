@@ -1,4 +1,7 @@
-//! No azul types here: how the runner turns a subprocess' bytes into lines.
+//! No azul types here: how the runner turns azctl's output into lines and events, and a job of
+//! the linked azctl from start to its last event.
+
+use std::sync::{atomic::AtomicBool, Arc};
 
 use super::*;
 
@@ -37,4 +40,232 @@ fn the_tail_keeps_the_last_lines_and_counts_them_all() {
     none.push("x".to_string());
     assert!(none.lines().is_empty());
     assert_eq!(none.total(), 1);
+}
+
+/// Runs `args` on the linked azctl the way a job thread does; every event it delivered.
+fn job(args: &[&str], cancel: &Arc<AtomicBool>, stream: bool) -> Vec<JobEvent> {
+    let mut events = Vec::new();
+    drive(
+        &Backend::Library,
+        Work::Args(args.iter().map(|s| s.to_string()).collect()),
+        stream,
+        None,
+        Vec::new(),
+        cancel,
+        |batch| {
+            events.extend(batch);
+            true
+        },
+        || false,
+    );
+    events
+}
+
+fn done_of(events: &[JobEvent]) -> &JobDone {
+    match events.last() {
+        Some(JobEvent::Done(d)) => d,
+        other => panic!("the last event is not Done: {other:?}"),
+    }
+}
+
+/// The job runs azctl in AzCtl's own process: no binary to find, nothing spawned.
+#[test]
+fn a_job_runs_the_linked_azctl_and_hands_back_its_stdout_and_exit_code() {
+    let events = job(&["version"], &Arc::new(AtomicBool::new(false)), false);
+    let done = done_of(&events);
+    assert_eq!(done.exit, Some(0), "{done:?}");
+    assert!(done.stdout.starts_with("azctl "), "{done:?}");
+    assert!(!done.cancelled);
+    assert_eq!(done.spawn_error, None);
+}
+
+#[test]
+fn a_jobs_document_is_its_stdout_and_its_exit_code_azctls() {
+    let events = job(&["--json", "no-such-command"], &Arc::new(AtomicBool::new(false)), false);
+    let done = done_of(&events);
+    assert_eq!(done.exit, Some(2), "{done:?}");
+    let doc: serde_json::Value = serde_json::from_str(done.stdout.trim()).expect("one document");
+    assert_eq!(doc["error"]["kind"], "usage", "{doc}");
+}
+
+/// What azctl says on stderr is the job's progress, and its last lines stay with the end.
+#[test]
+fn a_jobs_stderr_is_its_progress_and_its_tail() {
+    let events = job(&["no-such-command"], &Arc::new(AtomicBool::new(false)), false);
+    let progress: Vec<&String> = events
+        .iter()
+        .filter_map(|e| match e {
+            JobEvent::Progress(lines) => Some(lines),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(progress.iter().any(|l| l.contains("no-such-command")), "{events:?}");
+    let done = done_of(&events);
+    assert_eq!(done.exit, Some(2));
+    assert!(done.stderr_tail.iter().any(|l| l.contains("no-such-command")), "{done:?}");
+    assert!(done.stdout.is_empty(), "{done:?}");
+}
+
+#[test]
+fn a_streaming_job_hands_its_stdout_over_as_lines() {
+    let events = job(&["version"], &Arc::new(AtomicBool::new(false)), true);
+    let lines: Vec<&String> = events
+        .iter()
+        .filter_map(|e| match e {
+            JobEvent::Lines(lines) => Some(lines),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert!(lines.iter().any(|l| l.starts_with("azctl ")), "{events:?}");
+    assert!(done_of(&events).stdout.is_empty(), "a stream keeps no whole stdout");
+}
+
+/// Cancel sets the run's flag: the command stops, the job ends cancelled, with no exit code.
+#[test]
+fn a_cancelled_job_ends_cancelled_without_an_exit_code() {
+    let cancel = Arc::new(AtomicBool::new(true));
+    let events = job(&["--json", "config", "show"], &cancel, false);
+    let done = done_of(&events);
+    assert!(done.cancelled, "{done:?}");
+    assert_eq!(done.exit, None);
+}
+
+/// The window going away cancels the job the same way.
+#[test]
+fn a_job_whose_window_is_gone_is_cancelled() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut events = Vec::new();
+    drive(
+        &Backend::Library,
+        Work::Args(vec!["--json".to_string(), "config".to_string(), "show".to_string()]),
+        false,
+        None,
+        Vec::new(),
+        &cancel,
+        |batch| {
+            events.extend(batch);
+            true
+        },
+        || true,
+    );
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(done_of(&events).cancelled);
+}
+
+/// A job's variables are the run's own (a secret a form hands azctl, never on its command line):
+/// azctl sees them, AzCtl's process does not.
+#[test]
+fn a_jobs_variables_reach_its_run_and_stay_out_of_the_process() {
+    let dir = std::env::temp_dir().join(format!("azctl-runner-vars-{}", std::process::id()));
+    let at = |p: &str| dir.join(p).display().to_string();
+    let vars = vec![
+        ("AZLIN_CONFIG_DIR".to_string(), at("config")),
+        ("AZLIN_DEV_STATE".to_string(), at("dev")),
+        ("AZLIN_KEYCHAIN".to_string(), "file".to_string()),
+        ("AZLIN_KEYCHAIN_PASSPHRASE".to_string(), "test".to_string()),
+        ("AZLIN_TURSO_URL".to_string(), "libsql://handed-by-the-job.example".to_string()),
+    ];
+    let mut events = Vec::new();
+    drive(
+        &Backend::Library,
+        Work::Args(["--json", "--env", "trial", "config", "show"].iter().map(|s| s.to_string()).collect()),
+        false,
+        None,
+        vars,
+        &Arc::new(AtomicBool::new(false)),
+        |batch| {
+            events.extend(batch);
+            true
+        },
+        || false,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let done = done_of(&events);
+    assert_eq!(done.exit, Some(0), "{done:?}");
+    let doc: serde_json::Value = serde_json::from_str(done.stdout.trim()).expect("one document");
+    assert_eq!(doc["effective"]["turso_url"], "libsql://handed-by-the-job.example", "{doc}");
+    assert!(std::env::var("AZLIN_TURSO_URL").map_or(true, |v| !v.contains("handed-by-the-job")));
+}
+
+/// The commands the library answers typed: the page's fetch names its command, the job calls
+/// the library's function instead of reading a document.
+#[test]
+fn status_images_and_silences_are_typed_calls_and_nothing_else_is() {
+    let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+    assert_eq!(Call::of_args(&a(&["status"])), Some(Call::Status { block: None }));
+    assert_eq!(Call::of_args(&a(&["status", "b1"])), Some(Call::Status { block: Some("b1".into()) }));
+    assert_eq!(Call::of_args(&a(&["image", "list"])), Some(Call::Images));
+    assert_eq!(Call::of_args(&a(&["alerts", "silence", "list"])), Some(Call::Silences));
+    assert_eq!(Call::of_args(&a(&["alert", "silence", "list"])), Some(Call::Silences), "azctl's alias");
+    for other in [&["status", "b1", "--extra"][..], &["image", "list", "--all"], &["alerts", "list"], &["disks"]] {
+        assert_eq!(Call::of_args(&a(other)), None, "{other:?}");
+    }
+    // the same command line for the E2E's fake and for the markers
+    for call in [Call::Status { block: None }, Call::Status { block: Some("b1".into()) }, Call::Images, Call::Silences] {
+        assert_eq!(Call::of_args(&call.args()), Some(call.clone()));
+    }
+}
+
+/// A typed call runs in-process like any job and ends with the library's answer, not a
+/// document on stdout: here the error's fields of a control plane nobody answers on.
+#[test]
+fn a_typed_job_ends_with_the_librarys_answer() {
+    let dir = std::env::temp_dir().join(format!("azctl-runner-typed-{}", std::process::id()));
+    let at = |p: &str| dir.join(p).display().to_string();
+    let vars = vec![
+        ("HOME".to_string(), at("home")),
+        ("AZLIN_CONFIG_DIR".to_string(), at("config")),
+        ("AZLIN_DEV_STATE".to_string(), at("dev")),
+        ("AZLIN_KEYCHAIN".to_string(), "file".to_string()),
+        ("AZLIN_KEYCHAIN_PASSPHRASE".to_string(), "test".to_string()),
+        ("AZLIN_TURSO_URL".to_string(), "http://127.0.0.1:9".to_string()),
+        ("AZLIN_TURSO_TOKEN".to_string(), "test".to_string()),
+    ];
+    let mut events = Vec::new();
+    drive(
+        &Backend::Library,
+        Work::Call { call: Call::Status { block: None }, env: Some("trial".into()) },
+        false,
+        None,
+        vars,
+        &Arc::new(AtomicBool::new(false)),
+        |batch| {
+            events.extend(batch);
+            true
+        },
+        || false,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let done = done_of(&events);
+    assert!(done.stdout.is_empty(), "{done:?}");
+    match &done.answer {
+        Some(Err(f)) => assert_eq!(f.kind, "unreachable", "{f:?}"),
+        other => panic!("not the library's error: {other:?}"),
+    }
+}
+
+/// The commands a job runs start azctl again as AzCtl itself (`--cli`), never as a binary
+/// named azctl.
+#[test]
+fn azctl_again_is_azctl_itself_with_the_cli_switch() {
+    let c = self_command();
+    assert_eq!(c.prefix, vec![crate::args::CLI_SWITCH.to_string()]);
+    assert_eq!(
+        c.program,
+        std::env::current_exe().expect("the test binary"),
+        "the running program, whatever its name"
+    );
+}
+
+/// The E2E's fake azctl is the only program a job ever spawns, and only when the E2E names it.
+#[test]
+fn the_backend_is_the_library_unless_the_e2e_names_its_fake() {
+    assert_eq!(Backend::from_var(None), Backend::Library);
+    assert_eq!(Backend::from_var(Some("".into())), Backend::Library);
+    assert_eq!(
+        Backend::from_var(Some("/repo/apps/azctl/e2e/fake_azctl.py".into())),
+        Backend::Fake(std::path::PathBuf::from("/repo/apps/azctl/e2e/fake_azctl.py"))
+    );
 }

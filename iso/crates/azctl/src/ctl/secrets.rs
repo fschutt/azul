@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use age::secrecy::ExposeSecret;
 use azlin_proto::master::{GenerationRow, MasterKey};
@@ -85,7 +84,7 @@ pub fn decrypt_with(id: &age::x25519::Identity, data: &[u8]) -> anyhow::Result<V
 }
 
 fn git(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("git").args(args).current_dir(repo).output()?;
+    let out = crate::ctx::command("git").args(args).current_dir(repo).output()?;
     anyhow::ensure!(
         out.status.success(),
         "git {}: {}",
@@ -101,7 +100,7 @@ pub const REPO_ENV: &str = "AZLIN_SECRETS_REPO";
 
 /// The local clone, cloning or pulling first when a remote is configured (failures are tolerated: D60).
 pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
-    if let Some(dir) = std::env::var_os(REPO_ENV) {
+    if let Some(dir) = crate::ctx::var_os(REPO_ENV) {
         let dir = PathBuf::from(dir);
         anyhow::ensure!(
             dir.is_dir(),
@@ -115,7 +114,7 @@ pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
         match cfg.secrets.repo.as_deref() {
             Some(remote) if !Path::new(remote).is_dir() || Path::new(remote).join("HEAD").exists() => {
                 std::fs::create_dir_all(dir.parent().unwrap_or(&dir))?;
-                let st = Command::new("git").args(["clone", "-q", remote]).arg(&dir).status()?;
+                let st = crate::ctx::command("git").args(["clone", "-q", remote]).arg(&dir).status()?;
                 anyhow::ensure!(st.success(), "git clone {remote} failed (offline? `azctl secrets init --local` creates a repo without a remote)");
             }
             Some(local) => {
@@ -126,7 +125,7 @@ pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
         }
     } else if sync && cfg.secrets.repo.is_some() {
         if let Err(e) = git(&dir, &["pull", "-q", "--ff-only"]) {
-            eprintln!("secrets: working from the local clone ({e})");
+            errln!("secrets: working from the local clone ({e})");
         }
     }
     Ok(dir)
@@ -165,7 +164,7 @@ fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()
             .unwrap_or(false)
     {
         if let Err(e) = git(repo, &["push", "-q"]) {
-            eprintln!("secrets: committed locally; push later ({e})");
+            errln!("secrets: committed locally; push later ({e})");
         }
     }
     Ok(())
@@ -198,7 +197,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<()> {
     if local && cfg.secrets.repo.is_none() {
         std::fs::create_dir_all(&dir)?;
         if !dir.join(".git").exists() {
-            let st = Command::new("git")
+            let st = crate::ctx::command("git")
                 .args(["init", "-q"])
                 .arg(&dir)
                 .status()?;
@@ -393,6 +392,13 @@ pub fn set(cfg: &CtlConfig, path: &str, value: &str) -> anyhow::Result<()> {
 /// `azctl secrets edit trial/payment.yaml`: decrypt into a private temp file for `$EDITOR`, re-encrypt
 /// on exit, shred the temp file.
 pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
+    // the editor takes over the terminal; a run without one (the GUI's) has nothing to show it on
+    if !crate::ctx::terminal() {
+        return Err(super::out::err(
+            super::out::USAGE,
+            "secrets edit opens $EDITOR on a terminal: set single values with `secrets set` instead",
+        ));
+    }
     let repo = repo(cfg, true)?;
     let p = file_path(&repo, file);
     let plain = if p.exists() {
@@ -410,8 +416,8 @@ pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
     )?;
     std::fs::write(tmp.path(), &plain)?;
-    let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".into());
-    let st = Command::new("sh")
+    let editor = crate::ctx::var("EDITOR").unwrap_or_else(|_| "vi".into());
+    let st = crate::ctx::command("sh")
         .arg("-c")
         .arg(format!("{editor} \"$1\""))
         .arg("sh")
@@ -658,7 +664,7 @@ pub fn push(cfg: &CtlConfig, env: &str, target: PushTarget, dry_run: bool) -> an
             );
             continue;
         }
-        let mut c = Command::new("npx")
+        let mut c = crate::ctx::command("npx")
             .args(["wrangler", "secret", "put", var, "--env", env])
             .current_dir(&workers)
             .stdin(std::process::Stdio::piped())
@@ -1432,7 +1438,7 @@ pub async fn rotate(
     // 2. the token server first: it holds both and keeps minting the active one
     let token_server = if dev {
         std::fs::write(super::dev::state_dir().join("token-master"), &both)?;
-        std::env::set_var("AZLIN_SECRET_DEV_TOKEN_MASTER", &both);
+        crate::ctx::set_var("AZLIN_SECRET_DEV_TOKEN_MASTER", &both);
         if super::dev::restart_token().await? {
             "restarted"
         } else {
@@ -1668,7 +1674,7 @@ pub fn provider(cfg: &CtlConfig, env: &str, file: &str, key: &str) -> Option<Str
         file.to_ascii_uppercase().replace('-', "_"),
         key.to_ascii_uppercase()
     );
-    if let Ok(v) = std::env::var(&var) {
+    if let Ok(v) = crate::ctx::var(&var) {
         return Some(v);
     }
     get(cfg, &format!("{env}/{file}.{key}"))

@@ -10,7 +10,7 @@ use azul::prelude::*;
 
 use crate::{
     format,
-    forms::Toggle,
+    forms::{Field, Toggle},
     ids,
     l10n::{t, t_args, tr, Arg},
     model::{
@@ -748,6 +748,27 @@ pub fn buckets(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         card_help("azctl-capacity-buckets", "azctl-capacity-buckets-tip", Vec::new(), body)
             .with_id(ids::id(ids::BUCKETS)),
     );
+    offsite_repair(col, s, app);
+}
+
+/// An object whose chunks are lost ("chunks-lost" paged), repaired from its range in the
+/// off-site copy: the node, the bucket, the key, and Repair (`offsite repair`).
+fn offsite_repair(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let f = |label: &str, field: Field, stem: &str, ph: &str, w: f32| {
+        crate::ui::field(label, field, s, app, stem, ph, w)
+    };
+    let body = form_row(vec![
+        f("azctl-capacity-offsite-node", Field::OffsiteNode, "offsite-node", "n1", 120.0),
+        f("azctl-capacity-offsite-bucket", Field::OffsiteBucket, "offsite-bucket", "", 200.0),
+        f("azctl-capacity-offsite-key", Field::OffsiteKey, "offsite-key", "", 320.0),
+        button("azctl-capacity-offsite-run", ids::OFFSITE_REPAIR, app, Act::PlanOffsiteRepair),
+    ]);
+    col.add_child(card_help(
+        "azctl-capacity-offsite-repair",
+        "azctl-capacity-offsite-repair-tip",
+        Vec::new(),
+        body,
+    ));
 }
 
 pub fn cold(col: &mut Dom, s: &AzCtl, app: &RefAny) {

@@ -43,7 +43,8 @@ keys and test drives, and the switch that points every Azlin app on this compute
 An (i) beside a title or a control explains it on hover: what the card shows, what a button
 runs, what a number means. The explanations that used to be on the pages live there now.
 
-## When azctl is missing
+## azctl is built in
 
-The page says so and offers the Settings page, where you type the path of the azctl binary.
-AzCtl otherwise looks next to itself, on PATH and in the repository's build.
+AzCtl has azctl inside: every page's command runs in AzCtl itself, so there is nothing to
+install, find or type. A command that has to keep running after its page is done (the local
+environment's servers, a scheduled backup) runs as AzCtl too.

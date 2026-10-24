@@ -2,7 +2,6 @@
 //! ctl-minted credentials; results land in `out/warp/` (the weekly job uploads them). A regression is
 //! judged by reading the numbers; the check here is that warp ran and reported no errors.
 
-use std::process::Command;
 
 use super::super::build::{cache_dir, out_dir};
 use super::super::dev;
@@ -38,7 +37,7 @@ pub async fn run(duration: &str, mode: &str) -> Suite {
     let _ = std::fs::create_dir_all(&out);
     let host = d.endpoint.trim_start_matches("http://").to_string();
     let name = format!("warp-{mode}-{}", azinit::util::now());
-    let r = Command::new(&bin)
+    let r = crate::ctx::command(&bin)
         .args([
             mode,
             "--host",

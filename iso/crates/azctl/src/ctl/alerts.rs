@@ -81,7 +81,7 @@ impl Channels {
     /// The channels of `env` on this machine.
     pub fn for_env(cfg: &CtlConfig, env: &str) -> Channels {
         let get = |s: Source<'_>| match s {
-            Source::Env(var) => std::env::var(var).ok(),
+            Source::Env(var) => crate::ctx::var(var).ok(),
             Source::Keychain(name) => keychain::get(&secret_name(env, name)),
             Source::Secret(file, key) => secrets::provider(cfg, env, file, key),
             Source::Config => cfg.envs.get(env).and_then(|e| e.healthchecks_ping.clone()),
@@ -213,8 +213,10 @@ pub struct MuteRow {
     pub until: i64,
 }
 
-/// A silence in force (`azctl alert silence list`, AzCtl's Alerts page).
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+/// A silence in force (`azctl alert silence list`, AzCtl's Alerts page, which gets it typed from
+/// `azctl::api::silences`).
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct SilenceRow {
     /// Its id, for `alert silence expire <id>`.
     pub id: i64,
@@ -244,7 +246,8 @@ impl SilenceRow {
 }
 
 /// `azctl alert silence list`: the silences in force.
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct SilencesDoc {
     /// The silences in force, the newest first.
     pub silences: Vec<SilenceRow>,
@@ -552,8 +555,8 @@ pub fn silence_ends_at(duration: &str, now: i64) -> Result<i64, String> {
 /// Who makes a silence: `--author`, else `AZLIN_OPERATOR`, else the login name.
 pub fn silence_author(given: Option<String>) -> String {
     given
-        .or_else(|| std::env::var("AZLIN_OPERATOR").ok())
-        .or_else(|| std::env::var("USER").ok())
+        .or_else(|| crate::ctx::var("AZLIN_OPERATOR").ok())
+        .or_else(|| crate::ctx::var("USER").ok())
         .map(|a| a.trim().to_string())
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| "operator".to_string())

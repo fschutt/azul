@@ -88,7 +88,7 @@ fn proc_stats(pid: u32) -> (u64, u64) {
 #[cfg(target_os = "macos")]
 fn proc_stats(pid: u32) -> (u64, u64) {
     let run = |cmd: &str, args: &[&str]| {
-        std::process::Command::new(cmd)
+        crate::ctx::command(cmd)
             .args(args)
             .output()
             .ok()

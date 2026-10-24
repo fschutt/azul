@@ -17,7 +17,7 @@ use azlin_proto::paging::{self, BlockVerdict, HEARTBEAT_DOWN_SECS};
 use azlin_proto::rowsig;
 use azlin_proto::time::{parse_duration_secs, rfc3339, ymd};
 use azlin_proto::watcher;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::config::{secret_name, CtlConfig};
@@ -332,7 +332,7 @@ impl Ops {
                     })?;
                 }
             } else {
-                print!("{}", rollups_text(&rollups));
+                out_text!("{}", rollups_text(&rollups));
             }
         }
         let mut last_id = 0;
@@ -350,7 +350,9 @@ impl Ops {
                     // a Turso blip does not end the follow (M7)
                     failures += 1;
                     let wait = out::loop_failed("logs", failures, e)?;
-                    tokio::time::sleep(wait).await;
+                    if crate::ctx::sleep(wait).await {
+                        return Ok(());
+                    }
                     continue;
                 }
             };
@@ -359,10 +361,13 @@ impl Ops {
                 if out::json() {
                     out::line(&EventLine::of(e))?;
                 } else {
-                    println!("{}", event_text(e));
+                    outln!("{}", event_text(e));
                 }
             }
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            // a cancelled follow ends between rounds, with the events it showed
+            if crate::ctx::sleep(Duration::from_secs(2)).await {
+                return Ok(());
+            }
         }
     }
 
@@ -1278,8 +1283,14 @@ fn last_lines(text: &str, n: usize) -> Vec<String> {
 }
 
 // ---- status: the document and its builders ------------------------------------------------------------
+//
+// `status` and `status <block>`: the CLI prints these as JSON, and the AzCtl GUI gets them typed
+// from the library (`azctl::api::status`). Missing fields read as their default, so a document
+// of another azctl still reads.
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+/// `status`: every block with its nodes, and the pages open now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct StatusDoc {
     /// The Turso URL this run read (never its token).
     pub control_url: String,
@@ -1287,7 +1298,9 @@ pub struct StatusDoc {
     pub open_pages: Vec<OpenPage>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+/// One block: its shape, its health, its fill, its nodes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct BlockStatus {
     pub name: String,
     pub id: i64,
@@ -1304,7 +1317,9 @@ pub struct BlockStatus {
     pub nodes: Vec<NodeRow>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+/// One node of a block: its state, Raft role, release, disks and repair.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct NodeRow {
     pub name: String,
     pub id: i64,
@@ -1328,7 +1343,8 @@ pub struct NodeRow {
 }
 
 /// A node's own figures from its `/admin/status` (`status <block>`).
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct LiveStatus {
     pub uptime_secs: i64,
     pub objects: i64,
@@ -1342,7 +1358,9 @@ pub struct LiveStatus {
     pub s3_connections: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+/// A page the watcher has open.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct OpenPage {
     pub kind: String,
     pub message: String,

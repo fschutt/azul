@@ -328,7 +328,7 @@ async fn http_probe(http: &reqwest::Client, url: &str) -> HttpProbe {
 
 /// One ICMP echo through the system's `ping`; `None` when there is no `ping` program.
 async fn ping_probe(host: &str) -> Option<Probe> {
-    let mut cmd = tokio::process::Command::new("ping");
+    let mut cmd = crate::ctx::async_command("ping");
     if cfg!(target_os = "macos") {
         cmd.args(["-c", "1", "-t", "2", host]);
     } else {

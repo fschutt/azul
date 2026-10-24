@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """AzCtl end to end, headless, over azul's debug server.
 
-DEFAULT (anywhere, no infrastructure): AzCtl drives the FAKE azctl next to this script
+DEFAULT (anywhere, no infrastructure): AzCtl's jobs run the FAKE azctl next to this script
 (fake_azctl.py: the contract's documents from apps/azctl/fixtures/, every argument list it got
-in a log), and the script checks that
+in a log) instead of its linked azctl - the script names it in AZCTL_E2E_FAKE, the one program a
+job ever spawns and only under the E2E - and checks that
 
-    1. the window comes up with the fake as its azctl and azctl's default environment (dev);
+    1. the window comes up with the fake behind its jobs and the default environment (dev);
     2. every page renders its documents (Overview with a block's live figures, Connections,
        Capacity with the provider's servers, Logs, Disks, Network, Self-test, Keys & secrets,
        Customers - a report read -, Releases, Finance - the returns, `finance filed oss` after
@@ -57,9 +58,9 @@ in a log), and the script checks that
        scrub at once, Repair now / Pause / Resume;
     8. a screenshot after each step, the dark mode at the end.
 
---real: no fake. AzCtl drives the real azctl (--azctl, else AZCTL_BIN, else the repository's
-iso/target/{release,debug}/azctl) against the LOCAL dev environment - refused unless
-`azctl --json --env dev dev status` answers (start it with `azctl dev up --processes`); the read
+--real: no fake. AzCtl runs its linked azctl against the LOCAL dev environment - refused unless
+`AzCtl --cli --json --env dev dev status` answers (start it with the window's Start, or
+`AzCtl --cli dev up --processes`); the read
 pages must load without an error document (but `secrets list`, which has no repo in dev) - the
 Customers page's Payments and Authority requests tabs included -, the Local environment page
 shows the light running and the access keys, and the self-test, a small speed test and the
@@ -70,7 +71,7 @@ AzCtl must be built in the azul-apps checkout (the workspace finds azul at ../az
 
     cd azul-apps && AZ_LINK_PATH=<azul>/target/azul-lib cargo build --release -p AzCtl
     python3 apps/azctl/e2e/azctl_gui_e2e.py [--bin target/release/AzCtl] [--debug-port 8805]
-        [--timeout 240] [--out <dir>] [--keep] [--real [--azctl <path>]]
+        [--timeout 240] [--out <dir>] [--keep] [--real]
 
 It imports azul's public E2E helper (scripts/azlin_e2e.py) from the azul checkout: $AZUL_DIR,
 else the azul folder next to this repository. The shared Azlin config is a temporary file
@@ -112,25 +113,12 @@ from azlin_e2e import Failure  # noqa: E402
 
 
 def take_own_switches(argv):
-    """`--real` and `--azctl <path>` are this script's; the rest is the helper's."""
-    real, azctl, rest = False, None, []
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a == "--real":
-            real = True
-        elif a == "--azctl" and i + 1 < len(argv):
-            azctl = argv[i + 1]
-            i += 1
-        elif a.startswith("--azctl="):
-            azctl = a.split("=", 1)[1]
-        else:
-            rest.append(a)
-        i += 1
-    return real, azctl, rest
+    """`--real` is this script's; the rest is the helper's."""
+    real = "--real" in argv
+    return real, [a for a in argv if a != "--real"]
 
 
-REAL, AZCTL_FLAG, REST = take_own_switches(sys.argv[1:])
+REAL, REST = take_own_switches(sys.argv[1:])
 
 
 def find_app(explicit):
@@ -142,15 +130,6 @@ def find_app(explicit):
             return c
     raise Failure("no AzCtl binary; build it (cargo build --release -p AzCtl) or pass --bin "
                   "(tried %s)" % [c for c in candidates if c])
-
-
-def find_real_azctl():
-    candidates = [AZCTL_FLAG, os.environ.get("AZCTL_BIN")]
-    candidates += [os.path.join(REPO, "iso", "target", sub, "azctl") for sub in ("release", "debug")]
-    for c in candidates:
-        if c and os.path.isfile(c) and os.access(c, os.X_OK):
-            return c
-    raise Failure("no azctl binary for --real (tried %s)" % [c for c in candidates if c])
 
 
 def calls(log_path):
@@ -711,15 +690,16 @@ def fake_body(args, logs, out):
     fake_log = os.path.join(logs, "fake-azctl.log")
     os.chmod(FAKE, 0o755)
     # English words whatever the system's language: the checks read them
-    app = e2e.App(TAG, binary, ["--azctl", FAKE, "--data-dir", data_dir, "--size", "1320x900",
+    app = e2e.App(TAG, binary, ["--data-dir", data_dir, "--size", "1320x900",
                                 "--mode", "light", "--language", "en"],
                   args.debug_port, logs, args.timeout,
-                  extra_env={"AZCTL_FAKE_LOG": fake_log, "AZCTL_FAKE_SLOW": "60"})
+                  extra_env={"AZCTL_E2E_FAKE": FAKE, "AZCTL_FAKE_LOG": fake_log,
+                             "AZCTL_FAKE_SLOW": "60"})
     try:
-        # ---- 1. up, the fake as azctl, its default environment ----
+        # ---- 1. up, the fake behind the jobs, the default environment ----
         ready = app.until("AZCTL_READY", lambda: app.last("AZCTL_READY"))
         if ready != FAKE:
-            raise Failure("AzCtl drives %r, not the fake %r" % (ready, FAKE))
+            raise Failure("AzCtl's jobs run %r, not the fake %r" % (ready, FAKE))
         app.until("dev when nothing names an environment", lambda: app.last("AZCTL_ENV") == "dev fallback")
         app.until("the overview", lambda: count(app, "LOADED status", "overview") > 0)
         app.frame(3)
@@ -965,9 +945,9 @@ def fake_body(args, logs, out):
         # Images: the lines and versions with their state, Verify on the uploaded one, the
         # profiles, the key and the approvers (the GUI never holds the key)
         page(app, "images", "LOADED images", "LOADED profiles", "LOADED release-key", "LOADED approvers")
-        must_show(app, "generic-x86-v1", "verified", "t640-x86-v4-xfs12disk", "run 1234")
+        must_show(app, "generic-x86-v1", "verified", "t640-x86-v4-xfs12disk", "v0.6.0")
         app.screenshot(os.path.join(out, "14j-images.png"))
-        app.click(selector=P + "image-verify-2")
+        app.click(selector=P + "image-verify-0")
         app.until("the verification", lambda: app.last("AZCTL_ACTION") == "image verify done")
         if not called(fake_log, "image", "verify", "generic-x86-v1", "v0.5.0"):
             raise Failure("Verify did not run `image verify generic-x86-v1 v0.5.0`")
@@ -1073,10 +1053,8 @@ def fake_body(args, logs, out):
                 "the ladder function with its charts")
         page(app, "settings", "LOADED dev-status")
         sub(app, "settings", "azctl", "azctl")
-        # the Settings page shows the home directory as ~ (no user's name in a picture)
-        home = os.path.expanduser("~")
-        shown = "~" + FAKE[len(home):] if FAKE.startswith(home) else FAKE
-        must_show(app, "libsql://127.0.0.1:8080?tls=0", shown)
+        # azctl's configuration; no binary to show: AzCtl links azctl
+        must_show(app, "libsql://127.0.0.1:8080?tls=0")
         app.screenshot(os.path.join(out, "15-settings.png"))
 
         # ---- 5c. the local environment ----
@@ -1154,24 +1132,24 @@ def fake_body(args, logs, out):
 
 def real_body(args, logs, out):
     binary = find_app(args.bin)
-    azctl = find_real_azctl()
-    probe = subprocess.run([azctl, "--json", "--env", "dev", "dev", "status"],
+    # AzCtl itself as azctl: no azctl binary is needed for the probe either
+    probe = subprocess.run([binary, "--cli", "--json", "--env", "dev", "dev", "status"],
                            capture_output=True, text=True, timeout=60)
     try:
         status = json.loads(probe.stdout or "{}")
     except ValueError:
         status = {}
     if probe.returncode != 0 or "error" in status or status.get("contract") != 1:
-        raise Failure("--real needs the local dev environment (`azctl dev up --processes`) and an "
-                      "azctl with --json: `azctl --json --env dev dev status` answered %r %r"
-                      % (probe.stdout[:300], probe.stderr[:300]))
+        raise Failure("--real needs the local dev environment (the window's Start, or "
+                      "`AzCtl --cli dev up --processes`): `AzCtl --cli --json --env dev dev "
+                      "status` answered %r %r" % (probe.stdout[:300], probe.stderr[:300]))
     data_dir = os.path.join(logs, "data")
     os.makedirs(data_dir, exist_ok=True)
-    app = e2e.App(TAG, binary, ["--azctl", azctl, "--env", "dev", "--data-dir", data_dir,
+    app = e2e.App(TAG, binary, ["--env", "dev", "--data-dir", data_dir,
                                 "--size", "1320x900", "--mode", "light", "--language", "en"],
                   args.debug_port, logs, args.timeout)
     try:
-        app.until("AZCTL_READY", lambda: app.last("AZCTL_READY") == azctl)
+        app.until("AZCTL_READY", lambda: app.last("AZCTL_READY") == "library")
         app.until("the overview", lambda: count(app, "LOADED status", "overview") > 0)
         must_show(app, "Block b1")
         app.screenshot(os.path.join(out, "r01-overview.png"))

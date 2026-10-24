@@ -78,7 +78,7 @@ pub fn recorded_port_base(dir: &Path) -> anyhow::Result<Option<u16>> {
 fn current_port_base() -> anyhow::Result<u16> {
     let dir = state_dir();
     let recorded = recorded_port_base(&dir)?;
-    let asked = match std::env::var(PORT_BASE_ENV) {
+    let asked = match crate::ctx::var(PORT_BASE_ENV) {
         Ok(v) if !v.trim().is_empty() => {
             Some(port_base_of(&v).map_err(|e| anyhow::anyhow!("{PORT_BASE_ENV}: {e}"))?)
         }
@@ -180,7 +180,7 @@ pub struct DevNode {
 /// generation_overlap_secs`): `AZLIN_DEV_GENERATION_OVERLAP_SECS` at `dev up`, else 30 s, so the
 /// chaos suite's `master-rotation` sees the old generation stop (production: 13 h, §4.9).
 pub fn dev_generation_overlap() -> i64 {
-    std::env::var("AZLIN_DEV_GENERATION_OVERLAP_SECS")
+    crate::ctx::var("AZLIN_DEV_GENERATION_OVERLAP_SECS")
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(30)
@@ -198,13 +198,13 @@ pub const PROXY_BASE_PORT: u16 = 18001;
 
 /// Where the state lives: `$AZLIN_DEV_STATE`, else `<workspace>/iso/dev/state`, else `~/.local/share/azlin/dev`.
 pub fn state_dir() -> PathBuf {
-    if let Ok(d) = std::env::var("AZLIN_DEV_STATE") {
+    if let Ok(d) = crate::ctx::var("AZLIN_DEV_STATE") {
         return PathBuf::from(d);
     }
     if let Some(ws) = workspace_root() {
         return ws.join("iso").join("dev").join("state");
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    let home = crate::ctx::var("HOME").unwrap_or_else(|_| ".".into());
     PathBuf::from(home)
         .join(".local")
         .join("share")
@@ -251,7 +251,7 @@ pub fn control_url() -> String {
 
 /// The sqld binary: `$AZLIN_SQLD`, `sqld` in PATH, or the cached download (`ctl build fetch`).
 pub fn sqld_binary() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("AZLIN_SQLD") {
+    if let Ok(p) = crate::ctx::var("AZLIN_SQLD") {
         return Some(PathBuf::from(p));
     }
     for p in [
@@ -266,7 +266,7 @@ pub fn sqld_binary() -> Option<PathBuf> {
     if cache.exists() {
         return Some(cache);
     }
-    std::env::var_os("PATH").and_then(|p| {
+    crate::ctx::var_os("PATH").and_then(|p| {
         std::env::split_paths(&p)
             .map(|d| d.join("sqld"))
             .find(|f| f.is_file())
@@ -297,7 +297,7 @@ fn spawn(dir: &Path, what: &str, mut cmd: Command) -> anyhow::Result<u32> {
 #[cfg(unix)]
 pub fn kill_pid(pid: u32, hard: bool) {
     let sig = if hard { "-KILL" } else { "-TERM" };
-    let _ = Command::new("kill")
+    let _ = crate::ctx::command("kill")
         .args([sig, &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -306,7 +306,7 @@ pub fn kill_pid(pid: u32, hard: bool) {
 
 #[cfg(not(unix))]
 pub fn kill_pid(pid: u32, _hard: bool) {
-    let _ = Command::new("taskkill")
+    let _ = crate::ctx::command("taskkill")
         .args(["/PID", &pid.to_string(), "/F"])
         .status();
 }
@@ -315,7 +315,7 @@ pub fn kill_pid(pid: u32, _hard: bool) {
 /// was not reaped, as the nodes `test chaos` starts are), so its state must not be `Z`.
 #[cfg(unix)]
 pub fn pid_alive(pid: u32) -> bool {
-    let exists = Command::new("kill")
+    let exists = crate::ctx::command("kill")
         .args(["-0", &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -325,7 +325,7 @@ pub fn pid_alive(pid: u32) -> bool {
     if !exists {
         return false;
     }
-    let state = Command::new("ps")
+    let state = crate::ctx::command("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .stderr(Stdio::null())
         .output()
@@ -375,7 +375,7 @@ pub fn start_dav(port: u16, admin: u16) -> anyhow::Result<String> {
     let root = dir.join("offsite");
     std::fs::create_dir_all(&root)?;
     stop(&dir, "dav");
-    let mut cmd = Command::new("python3");
+    let mut cmd = crate::ctx::command("python3");
     cmd.arg(&script)
         .args([
             "--port",
@@ -414,23 +414,28 @@ fn dev_release_pubkeys() -> Vec<String> {
     v
 }
 
-pub fn self_exe() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("azctl"))
-}
-
-/// The node binary for process mode: `$AZLIN_AZINIT`, else `azinit` next to this executable (the same
-/// `cargo build` produces both).
+/// The node binary for process mode: `$AZLIN_AZINIT`, else `azinit` next to the program that is
+/// azctl (the same `cargo build` produces both), else the repository's own build
+/// (`iso/target/{debug,release}/azinit`: AzCtl lives in another target folder than azinit).
 pub fn azinit_exe() -> anyhow::Result<PathBuf> {
-    if let Ok(p) = std::env::var("AZLIN_AZINIT") {
+    if let Ok(p) = crate::ctx::var("AZLIN_AZINIT") {
         return Ok(PathBuf::from(p));
     }
-    let p = self_exe().with_file_name("azinit");
-    anyhow::ensure!(
-        p.exists(),
-        "{} not found: `cargo build -p azinit --features dev` (or set AZLIN_AZINIT)",
-        p.display()
-    );
-    Ok(p)
+    let beside = crate::ctx::self_program().program.with_file_name("azinit");
+    let mut tried = vec![beside];
+    if let Some(ws) = workspace_root() {
+        for profile in ["debug", "release"] {
+            tried.push(ws.join("iso").join("target").join(profile).join("azinit"));
+        }
+    }
+    if let Some(p) = tried.iter().find(|p| p.exists()) {
+        return Ok(p.clone());
+    }
+    let shown: Vec<String> = tried.iter().map(|p| p.display().to_string()).collect();
+    anyhow::bail!(
+        "azinit not found ({}): `cargo build -p azinit --features dev` (or set AZLIN_AZINIT)",
+        shown.join(", ")
+    )
 }
 
 /// Waits until `url` answers at all, whatever its status: the process is up, ready or not.
@@ -527,7 +532,7 @@ pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
     let repo = dir.join(SECRETS_REPO_DIR);
     std::fs::create_dir_all(&repo)?;
     if !repo.join(".git").exists() {
-        let st = Command::new("git")
+        let st = crate::ctx::command("git")
             .args(["init", "-q"])
             .arg(&repo)
             .status()?;
@@ -573,10 +578,10 @@ fn dev_secret_env(dir: &Path) {
         );
     }
     // Block box secrets and admin tokens of the dev env also go to files, through the same env override.
-    std::env::set_var("AZLIN_KEYCHAIN", "file");
-    std::env::set_var("AZLIN_CONFIG_DIR", dir.join("config"));
-    if std::env::var("AZLIN_KEYCHAIN_PASSPHRASE").is_err() {
-        std::env::set_var("AZLIN_KEYCHAIN_PASSPHRASE", "dev");
+    crate::ctx::set_var("AZLIN_KEYCHAIN", "file");
+    crate::ctx::set_var("AZLIN_CONFIG_DIR", dir.join("config"));
+    if crate::ctx::var("AZLIN_KEYCHAIN_PASSPHRASE").is_err() {
+        crate::ctx::set_var("AZLIN_KEYCHAIN_PASSPHRASE", "dev");
     }
 }
 
@@ -628,8 +633,8 @@ fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
         format!("zone_{}", azlin_proto::b64url(&azlin_proto::random_vec(24)))
     })?;
     let (repo, identity) = throwaway_vault(dir)?;
-    std::env::set_var(super::secrets::REPO_ENV, &repo);
-    std::env::set_var(
+    crate::ctx::set_var(super::secrets::REPO_ENV, &repo);
+    crate::ctx::set_var(
         super::keychain::env_name(super::secrets::IDENTITY_SECRET),
         identity,
     );
@@ -645,7 +650,7 @@ fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?
             .trim()
             .to_string();
-        std::env::set_var(
+        crate::ctx::set_var(
             format!(
                 "AZLIN_SECRET_{}_{}",
                 DEV_ENV.to_ascii_uppercase(),
@@ -865,7 +870,7 @@ async fn up_inner(opts: UpOpts) -> anyhow::Result<()> {
     }
 
     // 4. the load balancer
-    let mut cmd = Command::new(self_exe());
+    let mut cmd = crate::ctx::self_command();
     cmd.arg("lb")
         .arg("--listen")
         .arg(format!("127.0.0.1:{}", port(LB_PORT)))
@@ -1000,14 +1005,14 @@ pub fn block_layout(opts: &UpOpts) -> anyhow::Result<(u32, u32, u32, bool)> {
 /// node.toml as the node reaches it (a VM at the slirp address). Without the stand-in the node
 /// keeps no copy, and `azctl check` says so.
 fn offsite_for_dev(nd: &DevNode, vm: bool) -> anyhow::Result<()> {
-    let set = std::env::var(DEV_DAV_ENV)
+    let set = crate::ctx::var(DEV_DAV_ENV)
         .ok()
         .filter(|u| !u.trim().is_empty());
     let url = match set {
         Some(url) => url,
         None => match start_dav(port(8797), port(8798)) {
             Ok(url) => {
-                std::env::set_var(DEV_DAV_ENV, &url);
+                crate::ctx::set_var(DEV_DAV_ENV, &url);
                 url
             }
             Err(e) => {
@@ -1275,7 +1280,7 @@ pub async fn register_node(
         toml.iroh.port = Some(0);
     }
     // the v1 store's stage 0 when a test asks for it: a directory as the metadata group's SSD
-    if !spec.vm && std::env::var(DEV_META_SSD_ENV).is_ok_and(|v| v == "1") {
+    if !spec.vm && crate::ctx::var(DEV_META_SSD_ENV).is_ok_and(|v| v == "1") {
         let ssd = ndir.join("ssd");
         std::fs::create_dir_all(&ssd)?;
         toml.meta.dir = Some(ssd.display().to_string());
@@ -1522,7 +1527,7 @@ async fn lb_follow(dev: &DevJson) {
 }
 
 fn spawn_sqld_at(dir: &Path, sqld: &Path) -> anyhow::Result<()> {
-    let mut cmd = Command::new(sqld);
+    let mut cmd = crate::ctx::command(sqld);
     cmd.args([
         "--db-path",
         &dir.join("sqld").to_string_lossy(),
@@ -1551,7 +1556,7 @@ pub fn spawn_node(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
     if dev.mode == "vms" {
         return spawn_vm(dev, nd);
     }
-    let mut cmd = Command::new(azinit_exe()?);
+    let mut cmd = crate::ctx::command(azinit_exe()?);
     cmd.arg("s3d")
         .arg("--node-toml")
         .arg(ndir.join("node.toml"))
@@ -1604,7 +1609,7 @@ pub fn spawn_vm(dev: &DevJson, nd: &DevNode) -> anyhow::Result<()> {
         cpus: dev.vm_cpus.unwrap_or(2),
         monitor: ndir.join("monitor.sock"),
         // `local/drills/` starts the stack with AZLIN_VM_DRILLS=1 to reach the disks
-        drill_disks: std::env::var_os("AZLIN_VM_DRILLS").is_some_and(|v| v == "1"),
+        drill_disks: crate::ctx::var_os("AZLIN_VM_DRILLS").is_some_and(|v| v == "1"),
     };
     let cmd = super::vm::command(&spec)?;
     spawn(&ndir, "s3d", cmd).map(|_| ())
@@ -1622,7 +1627,7 @@ pub fn vm_memory_mb(asked: Option<u32>, disks: u32) -> u32 {
 }
 
 fn env_u32(name: &str) -> Option<u32> {
-    std::env::var(name).ok()?.trim().parse().ok()
+    crate::ctx::var(name).ok()?.trim().parse().ok()
 }
 
 /// The mock ACME CA's directory (`azctl acme-mock` on [`super::testing::acme_mock::ACME_PORT`] on the
@@ -1639,7 +1644,7 @@ pub fn acme_directory() -> String {
 pub fn spawn_acme(dir: &Path) -> anyhow::Result<()> {
     use super::testing::acme_mock::{ACME_PORT, ZONE};
     stop(dir, "acme");
-    let mut cmd = Command::new(self_exe());
+    let mut cmd = crate::ctx::self_command();
     cmd.arg("acme-mock")
         .arg("--listen")
         .arg(format!("127.0.0.1:{}", port(ACME_PORT)))
@@ -1658,7 +1663,7 @@ pub const ISSUER_KEYS_FILE: &str = "token-issuer-keys.json";
 /// The payment sandbox's port: `AZLIN_PAY_SANDBOX_PORT`, else the sandbox's default (8784) on the
 /// environment's port base.
 pub fn sandbox_port() -> u16 {
-    std::env::var("AZLIN_PAY_SANDBOX_PORT")
+    crate::ctx::var("AZLIN_PAY_SANDBOX_PORT")
         .ok()
         .and_then(|p| p.trim().parse().ok())
         .unwrap_or_else(|| port(azul_pay_sandbox::DEFAULT_PORT))
@@ -1671,7 +1676,7 @@ pub fn sandbox_url() -> String {
 
 /// `azctl pay-sandbox` for `dev`: its webhooks go to the token server's provider routes.
 pub fn sandbox_command(dev: &DevJson) -> Command {
-    let mut cmd = Command::new(self_exe());
+    let mut cmd = crate::ctx::self_command();
     cmd.arg("pay-sandbox")
         .arg("--port")
         .arg(sandbox_port().to_string())
@@ -1831,7 +1836,7 @@ pub fn spawn_token(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 pub fn token_command(dir: &Path, dev: &DevJson) -> Command {
     use super::testing::acme_mock::{ACME_PORT, ZONE, ZONE_ID};
     let listen = dev.token_url.trim_start_matches("http://").to_string();
-    let mut cmd = Command::new(self_exe());
+    let mut cmd = crate::ctx::self_command();
     cmd.arg("token")
         .arg("--listen")
         .arg(listen)
@@ -1964,7 +1969,7 @@ pub fn spawn_proxy(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
         .proxy_admin
         .clone()
         .ok_or_else(|| anyhow::anyhow!("no proxy configured"))?;
-    let mut cmd = Command::new(self_exe());
+    let mut cmd = crate::ctx::self_command();
     cmd.arg("proxy").arg("--admin").arg(admin);
     for nd in &dev.nodes {
         if let Some(p) = nd.proxy_port {
@@ -2025,7 +2030,7 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     super::devenv::clear_marker();
     if wipe {
         // a test harness keeps the env's logs past the wipe (`AZLIN_KEEP_LOGS=<dir>`)
-        if let Ok(keep) = std::env::var("AZLIN_KEEP_LOGS") {
+        if let Ok(keep) = crate::ctx::var("AZLIN_KEEP_LOGS") {
             keep_logs(&dir, &dir, Path::new(&keep));
         }
         std::fs::remove_dir_all(&dir)?;
@@ -2439,7 +2444,7 @@ pub fn node(action: &str, name: &str) -> anyhow::Result<()> {
 /// The iroh relay `up` homes the nodes on: `AZLIN_DEV_IROH_RELAY` (local/up.sh sets it); none:
 /// n0's public relays.
 fn dev_iroh_relay() -> Option<String> {
-    std::env::var("AZLIN_DEV_IROH_RELAY")
+    crate::ctx::var("AZLIN_DEV_IROH_RELAY")
         .ok()
         .filter(|s| !s.is_empty())
 }
@@ -2513,7 +2518,7 @@ mod tests {
     /// reaped, and `kill -0` still answers for it. It has stopped all the same.
     #[test]
     fn a_child_that_exited_and_was_not_reaped_is_not_alive() {
-        let child = Command::new("true").spawn().expect("spawns");
+        let child = crate::ctx::command("true").spawn().expect("spawns");
         let pid = child.id();
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(!pid_alive(pid), "a zombie is not a running process");

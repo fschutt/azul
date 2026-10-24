@@ -519,6 +519,65 @@ pub fn add_request(f: &Forms) -> Result<ActionRequest, String> {
     })
 }
 
+/// The variable `server add` reads the IPMI password from (azctl stores it in the secrets repo
+/// with the server's IPMI user).
+pub const IPMI_PASSWORD_VAR: &str = "AZLIN_IPMI_PASSWORD";
+
+/// The variables the plan and the run of `server add` get: the IPMI password typed in the
+/// wizard, if any. A variable of the run, never an argument: AzCtl prints its jobs' arguments
+/// (`AZCTL_RUN`), and a password must never be in them.
+#[must_use]
+pub fn add_vars(f: &Forms) -> Vec<(String, String)> {
+    let password = f.get(Field::SrvIpmiPassword).trim();
+    if password.is_empty() {
+        return Vec::new();
+    }
+    vec![(IPMI_PASSWORD_VAR.to_string(), password.to_string())]
+}
+
+/// A disk's next step from what its row says, as a planned map change: a suspect disk gets the
+/// weight the rules give it, a disk the rules want drained (or one in the map that this node
+/// never burned in) drains, a drained one goes out. azctl's advice names the same as commands
+/// to type; the row offers them as a button. `None`: no map change is next (Burn in, Replace and
+/// the map's own plan have their buttons).
+#[must_use]
+pub fn disk_next(r: &LifeRowBody) -> Option<ActionRequest> {
+    let disk = r.map_disk?.to_string();
+    let in_map = matches!(r.map_state.as_deref(), Some("in" | "draining"));
+    let args = |words: &[&str]| words.iter().map(|w| (*w).to_string()).collect::<Vec<String>>();
+    match r.lifecycle.as_str() {
+        "suspect" => {
+            let weight = r.weight_milli?.to_string();
+            Some(ActionRequest {
+                kind: ActionKind::DiskWeight,
+                args: args(&["disk", "weight", &disk, &weight]),
+            })
+        }
+        "drain-advised" => Some(ActionRequest {
+            kind: ActionKind::DiskState,
+            args: args(&["disk", "state", &disk, "draining"]),
+        }),
+        "untested" if in_map => Some(ActionRequest {
+            kind: ActionKind::DiskState,
+            args: args(&["disk", "state", &disk, "draining"]),
+        }),
+        "drained" => Some(ActionRequest {
+            kind: ActionKind::DiskState,
+            args: args(&["disk", "state", &disk, "out"]),
+        }),
+        _ => None,
+    }
+}
+
+/// The words of a disk's next-step button.
+fn disk_next_label(r: &ActionRequest) -> &'static str {
+    match (r.kind, r.args.last().map(String::as_str)) {
+        (ActionKind::DiskWeight, _) => "azctl-servers-lower-weight",
+        (_, Some("out")) => "azctl-servers-take-out",
+        _ => "azctl-servers-drain-disk",
+    }
+}
+
 /// `server drain <id>`.
 #[must_use]
 pub fn drain_request(server: u32) -> ActionRequest {
@@ -1079,6 +1138,7 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             body.add_child(form_row(vec![
                 f("azctl-servers-ipmi-addr", Field::SrvIpmiAddr, "srv-ipmi-addr", "10.1.2.4"),
                 f("azctl-servers-ipmi-user", Field::SrvIpmiUser, "srv-ipmi-user", "root"),
+                f("azctl-servers-ipmi-password", Field::SrvIpmiPassword, "srv-ipmi-password", ""),
                 f("azctl-servers-notes", Field::SrvNotes, "srv-notes", ""),
             ]));
             body.add_child(crate::ui::hrow(
@@ -1309,7 +1369,17 @@ fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
                 disk: r.label.clone(),
             },
         ),
-        _ => quiet(r.advice.first().cloned().unwrap_or_default()),
+        // the next map change as a button; else azctl's advice in words (its commands are
+        // stripped when the document is read: "pull the disk from Slot 07" stays)
+        _ => match disk_next(r) {
+            Some(request) => button(
+                disk_next_label(&request),
+                &format!("{stem}-next"),
+                app,
+                Act::PlanRequest(request),
+            ),
+            None => quiet(r.advice.first().cloned().unwrap_or_default()),
+        },
     };
     let mut health = vec![text(
         r.level

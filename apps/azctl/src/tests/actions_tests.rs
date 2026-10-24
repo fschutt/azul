@@ -223,6 +223,7 @@ fn every_action_has_its_command_path() {
         (ActionKind::ImageActivate, "image activate"),
         (ActionKind::ImageRetire, "image retire"),
         (ActionKind::ImageGc, "image gc"),
+        (ActionKind::OffsiteRepair, "offsite repair"),
         (ActionKind::FinanceFiled, "finance filed"),
         (ActionKind::FinancePost, "finance post"),
         (ActionKind::FinanceYearend, "finance yearend"),
@@ -423,6 +424,21 @@ fn drive_actions_ban_with_a_reason_and_hours_unban_and_delete_by_link_or_keys() 
     for r in [&b, &u, &d] {
         assert!(!r.long_running());
     }
+}
+
+/// An object whose chunks are lost comes back from the off-site copy on a button, not in a
+/// terminal: the node, the bucket and the key, each required; planned, then confirmed.
+#[test]
+fn an_object_is_repaired_from_the_offsite_copy_with_its_node_bucket_and_key() {
+    let r = offsite_repair(" n1 ", "photos", " 2026/beach.jpg ").unwrap();
+    assert_eq!(r.kind, ActionKind::OffsiteRepair);
+    assert_eq!(
+        r.plan_args(),
+        v(&["offsite", "repair", "--node", "n1", "--bucket", "photos", "--key", "2026/beach.jpg", "--dry-run"])
+    );
+    assert!(offsite_repair("", "photos", "a").is_err(), "the node");
+    assert!(offsite_repair("n1", " ", "a").is_err(), "the bucket");
+    assert!(offsite_repair("n1", "photos", "").is_err(), "the key");
 }
 
 #[test]

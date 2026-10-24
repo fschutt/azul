@@ -16,6 +16,7 @@ macro_rules! say {
 pub mod abroad;
 pub mod acme;
 pub mod alerts;
+pub mod api;
 pub mod audit;
 pub mod authority;
 pub mod backup;
@@ -1258,6 +1259,9 @@ pub enum OffsiteCmd {
         bucket: String,
         #[arg(long)]
         key: String,
+        /// The plan only: what it reads and writes back (nothing is changed).
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Writes every live object of the copy into a new server through its normal write path.
     Restore {
@@ -3244,7 +3248,15 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
                 out::print_error(&out::err(out::USAGE, e.to_string().trim().to_string()));
                 return Ok(2);
             }
-            e.exit()
+            // what clap's own `exit` would print, on the run's writers, and its exit code
+            // (0 for help and version, 2 for a usage error) instead of ending the process
+            let text = e.render().to_string();
+            if e.use_stderr() {
+                crate::ctx::err_str(&text);
+            } else {
+                crate::ctx::out_str(&text);
+            }
+            return Ok(e.exit_code());
         }
     };
     out::set_command(&command_path(&matches));
@@ -4535,7 +4547,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     )
                 })?;
                 let iso = build::iso_dir()?;
-                let mut cmd = std::process::Command::new("cargo");
+                let mut cmd = crate::ctx::command("cargo");
                 cmd.current_dir(&iso)
                     .args(["test", "-p", "azlin-client"])
                     .env("AZLIN_TOKEN_URL", &d.token_url)
@@ -4798,7 +4810,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 SecretsCmd::Edit { file } => secrets::edit(&cfg, &file)?,
                 SecretsCmd::Get { path } => {
                     no_secret_documents("secrets get")?;
-                    println!("{}", secrets::get(&cfg, &path)?)
+                    outln!("{}", secrets::get(&cfg, &path)?)
                 }
                 SecretsCmd::Set { path, value } => {
                     let value = config::secret_arg(&value, &format!("the value of {path}"))?;
@@ -5360,11 +5372,24 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     match cmd {
                         ImageCmd::Reproduce { .. } => {}
                         ImageCmd::List => {
-                            let v = image::list(&ctl).await?;
-                            out::emit(&json!({ "images": v }), |_| {
-                                v.iter()
+                            let d = image::list_doc(&ctl).await?;
+                            out::emit(&d, |d| {
+                                let mut t: String = d
+                                    .images
+                                    .iter()
                                     .map(|i| format!("{:<20} {:<12} {:<6} {:<9} {} approval(s)\n", i.image_slug, i.version, i.arch, i.state, i.approvals))
-                                    .collect()
+                                    .collect();
+                                if let Some(p) = &d.prepared {
+                                    t.push_str(&format!(
+                                        "prepared here: {} {} (reproduced: {}, signed: {}, uploaded: {})\n",
+                                        p.image_slug,
+                                        p.version,
+                                        p.reproduced.map_or("not yet", |r| if r { "yes" } else { "NO" }),
+                                        p.signed,
+                                        p.uploaded
+                                    ));
+                                }
+                                t
                             })?;
                         }
                         ImageCmd::ImportCi { image_slug, version, run, dir } => {
@@ -5573,10 +5598,18 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let v = offsite::status(&ops, &node).await?;
                     out::emit(&v, offsite::status_text)?;
                 }
-                OffsiteCmd::Repair { node, bucket, key } => {
-                    live_guard(&e, yes)?;
-                    let v = offsite::repair(&ops, &node, &bucket, &key).await?;
-                    out::emit(&v, |v| format!("{v}\n"))?;
+                OffsiteCmd::Repair {
+                    node,
+                    bucket,
+                    key,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let mut a = offsite::repair_action(&node, &bucket, &key, dry_run);
+                    if !dry_run {
+                        a.finish(offsite::repair(&ops, &node, &bucket, &key).await?);
+                    }
+                    out::emit(&a, |a| action_text(a, |a| format!("{}: {}\n", a.summary, a.result)))?;
                 }
                 OffsiteCmd::Restore { node, wait } => {
                     live_guard(&e, yes)?;
@@ -5829,7 +5862,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     Err(e) if repeat => {
                         failures += 1;
                         let wait = out::loop_failed("canary", failures, e)?;
-                        tokio::time::sleep(wait).await;
+                        if crate::ctx::sleep(wait).await {
+                            return Ok(crate::ctx::CANCELLED);
+                        }
                         continue;
                     }
                     Err(e) => return Err(e),
@@ -5837,22 +5872,23 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 // a round that cannot be recorded is still shown; the watcher then sees the
                 // canary as stalled, which is the alert for a canary that cannot report
                 if let Err(e) = canary::record(&ctl, &round).await {
-                    eprintln!("canary: {e:#}");
+                    errln!("canary: {e:#}");
                 }
                 if repeat {
                     if out::json() {
                         out::line(&round)?;
                     } else {
-                        print!("{}", canary::text(&round));
+                        out_text!("{}", canary::text(&round));
                     }
                 } else {
                     out::emit(&round, canary::text)?;
                     return Ok(finding(round.ok));
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(
-                    u64::try_from(pause).unwrap_or(600),
-                ))
-                .await;
+                // a cancelled loop ends between rounds
+                let next = std::time::Duration::from_secs(u64::try_from(pause).unwrap_or(600));
+                if crate::ctx::sleep(next).await {
+                    return Ok(crate::ctx::CANCELLED);
+                }
             }
         }
         Cmd::Verify {
@@ -5880,7 +5916,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     Err(e) if repeat => {
                         failures += 1;
                         let wait = out::loop_failed("verify", failures, e)?;
-                        tokio::time::sleep(wait).await;
+                        if crate::ctx::sleep(wait).await {
+                            return Ok(crate::ctx::CANCELLED);
+                        }
                         continue;
                     }
                     Err(e) => return Err(e),
@@ -5889,13 +5927,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     if out::json() {
                         out::line(&rep)?;
                     } else {
-                        print!("{}", verify::text(&rep));
+                        out_text!("{}", verify::text(&rep));
                     }
                 } else {
                     out::emit(&rep, verify::text)?;
                     return Ok(finding(rep.ok));
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                if crate::ctx::sleep(std::time::Duration::from_secs(60)).await {
+                    return Ok(crate::ctx::CANCELLED);
+                }
             }
         }
         Cmd::Trial { cmd } => {
@@ -5974,14 +6014,14 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             let seed = control::jwt_seed(&e)
                 .ok_or_else(|| anyhow::anyhow!("no jwt-seed for env {e}: run `azctl init`"))?;
             if public_pem {
-                print!("{}", control::jwt_public_pem(&seed));
+                out_text!("{}", control::jwt_public_pem(&seed));
                 return Ok(0);
             }
             let secs = azlin_proto::time::parse_duration_secs(&expires)
                 .ok_or_else(|| anyhow::anyhow!("bad duration"))?;
             let exp = azinit::util::now() + secs;
             let jwt = control::mint_jwt(&seed, &access, exp, sub.as_deref())?;
-            println!("{jwt}");
+            outln!("{jwt}");
         }
         Cmd::Status { block } => {
             let ops = ops::Ops::new(cfg.clone(), env_of(&cfg, &env))?;
@@ -6506,7 +6546,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     live_guard_unless(dry_run, &e, yes)?;
                     let ipmi_password = match ipmi_password {
                         Some(v) => Some(config::secret_arg(&v, "the IPMI password")?),
-                        None => std::env::var("AZLIN_IPMI_PASSWORD")
+                        None => crate::ctx::var("AZLIN_IPMI_PASSWORD")
                             .ok()
                             .filter(|v| !v.is_empty()),
                     };
@@ -7748,7 +7788,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     Err(e) if interval.is_some() => {
                         failures += 1;
                         let wait = out::loop_failed("watch", failures, e)?;
-                        tokio::time::sleep(wait).await;
+                        if crate::ctx::sleep(wait).await {
+                            return Ok(crate::ctx::CANCELLED);
+                        }
                         continue;
                     }
                     Err(e) => return Err(e),
@@ -7777,7 +7819,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     _ => out::emit(&doc, |_| text)?,
                 }
                 let Some(secs) = interval else { break };
-                tokio::time::sleep(std::time::Duration::from_secs(secs.max(5))).await;
+                // a cancelled watch ends between rounds
+                if crate::ctx::sleep(std::time::Duration::from_secs(secs.max(5))).await {
+                    return Ok(crate::ctx::CANCELLED);
+                }
             }
         }
         Cmd::NodeConfig { key, value } => {
@@ -7967,7 +8012,7 @@ struct ChaosOpts {
 /// `dev up` gives a stage 0 node its off-site target itself (the WebDAV stand-in, whose faults
 /// the off-site scenarios set on 127.0.0.1:8798).
 fn stage0_env() {
-    std::env::set_var(dev::DEV_META_SSD_ENV, "1");
+    crate::ctx::set_var(dev::DEV_META_SSD_ENV, "1");
 }
 
 async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {

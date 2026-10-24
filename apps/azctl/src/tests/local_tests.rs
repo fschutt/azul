@@ -27,7 +27,7 @@ fn v(items: &[&str]) -> Vec<String> {
 fn a_running_environment_lights_green_with_its_node_count() {
     en();
     let d = quick(include_str!("../../fixtures/dev-status-quick.json"));
-    let l = light(Some(&d), None, false, false, true);
+    let l = light(Some(&d), None, false, false);
     assert_eq!(l.state, LocalState::Running);
     assert_eq!(l.text, "Local environment: running (3 of 3 nodes)");
     assert_eq!(l.marker(), "running 3/3");
@@ -38,7 +38,7 @@ fn a_running_environment_lights_green_with_its_node_count() {
 fn a_stopped_environment_offers_start_and_an_older_azctls_error_reads_as_stopped() {
     en();
     let d = quick(include_str!("../../fixtures/dev-status-stopped.json"));
-    let l = light(Some(&d), None, false, false, true);
+    let l = light(Some(&d), None, false, false);
     assert_eq!(l.state, LocalState::Stopped);
     assert_eq!(l.text, "Local environment: stopped");
     assert!(l.state.startable());
@@ -47,19 +47,19 @@ fn a_stopped_environment_offers_start_and_an_older_azctls_error_reads_as_stopped
         message: "no running dev environment".to_string(),
         ..Failure::default()
     };
-    assert_eq!(light(None, Some(&none), false, false, true).state, LocalState::Stopped);
+    assert_eq!(light(None, Some(&none), false, false).state, LocalState::Stopped);
 }
 
 #[test]
 fn a_start_or_a_stop_that_runs_wins_over_what_azctl_said_last() {
     en();
     let d = quick(include_str!("../../fixtures/dev-status-stopped.json"));
-    let starting = light(Some(&d), None, true, false, true);
+    let starting = light(Some(&d), None, true, false);
     assert_eq!(starting.state, LocalState::Starting);
     assert!(starting.state.busy() && !starting.state.startable());
     let running = quick(include_str!("../../fixtures/dev-status-quick.json"));
     assert_eq!(
-        light(Some(&running), None, false, true, true).state,
+        light(Some(&running), None, false, true).state,
         LocalState::Stopping
     );
 }
@@ -70,7 +70,7 @@ fn a_failed_start_says_why_and_a_down_process_is_named() {
     let mut d = quick(include_str!("../../fixtures/dev-status-stopped.json"));
     d.state = "failed".to_string();
     d.failure = Some("sqld did not come up".to_string());
-    let l = light(Some(&d), None, false, false, true);
+    let l = light(Some(&d), None, false, false);
     assert_eq!(l.state, LocalState::Failed);
     assert_eq!(l.detail.as_deref(), Some("sqld did not come up"));
     assert!(l.state.startable(), "a failed start can be tried again");
@@ -79,21 +79,21 @@ fn a_failed_start_says_why_and_a_down_process_is_named() {
     degraded.nodes_up = 2;
     degraded.nodes[2].alive = false;
     degraded.services[2].alive = false;
-    let l = light(Some(&degraded), None, false, false, true);
+    let l = light(Some(&degraded), None, false, false);
     assert_eq!(l.state, LocalState::Degraded);
     assert_eq!(l.text, "Local environment: 2 of 3 nodes up");
     assert_eq!(l.detail.as_deref(), Some("n3 and the token server are down"));
 }
 
+/// azctl is linked, so there is always something to ask: before its first answer the light is
+/// only unknown, and its words never show a shell command.
 #[test]
-fn without_azctl_the_light_says_so_and_never_shows_a_shell_command() {
+fn before_its_first_answer_the_light_is_unknown_and_names_no_command() {
     en();
-    let l = light(None, None, false, false, false);
-    assert_eq!(l.state, LocalState::NoAzctl);
+    let l = light(None, None, false, false);
+    assert_eq!(l.state, LocalState::Unknown);
     let words = format!("{} {}", l.text, l.detail.unwrap_or_default());
     assert!(!words.contains('`') && !words.contains("azctl dev"), "{words}");
-    let unknown = light(None, None, false, false, true);
-    assert_eq!(unknown.state, LocalState::Unknown);
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn an_azctl_from_before_the_light_still_lights_by_its_nodes() {
         services: vec![DevService::default()],
         ..DevStatusDoc::default()
     };
-    let l = light(Some(&d), None, false, false, true);
+    let l = light(Some(&d), None, false, false);
     assert_eq!(l.state, LocalState::Running);
     assert_eq!(l.text, "Local environment: running (1 of 1 nodes)");
 }
@@ -183,12 +183,12 @@ fn local_everywhere_is_azctl_on_dev_and_the_apps_on_the_local_environment() {
 fn the_sidebars_light_says_its_state_in_a_few_words_and_the_status_bar_says_all() {
     en();
     let running = quick(include_str!("../../fixtures/dev-status-quick.json"));
-    let l = light(Some(&running), None, false, false, true);
+    let l = light(Some(&running), None, false, false);
     assert_eq!(l.short, "Running, 3 of 3 nodes");
     assert!(l.short.chars().count() <= 24, "fits the sidebar: {}", l.short);
     assert_eq!(l.text, "Local environment: running (3 of 3 nodes)");
     let stopped = quick(include_str!("../../fixtures/dev-status-stopped.json"));
-    assert_eq!(light(Some(&stopped), None, false, false, true).short, "Stopped");
-    assert_eq!(light(None, None, true, false, true).short, "Starting\u{2026}");
-    assert_eq!(light(None, None, false, false, false).short, "No azctl");
+    assert_eq!(light(Some(&stopped), None, false, false).short, "Stopped");
+    assert_eq!(light(None, None, true, false).short, "Starting\u{2026}");
+    assert_eq!(light(None, None, false, false).short, "Checking\u{2026}");
 }

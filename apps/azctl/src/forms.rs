@@ -61,8 +61,6 @@ pub enum Field {
     DriveTier,
     /// `dev drive create --name`.
     DriveName,
-    /// The azctl binary set on the Settings page.
-    AzctlPath,
     /// Finance, Returns: the UStVA's month (YYYY-MM).
     FinanceMonth,
     /// Finance, Returns: the OSS return's quarter (YYYY-Qn).
@@ -159,8 +157,11 @@ pub enum Field {
     SrvPrivateIp,
     /// `--ipmi-addr`.
     SrvIpmiAddr,
-    /// `--ipmi-user` (the password goes to the secrets repo in a terminal).
+    /// `--ipmi-user`.
     SrvIpmiUser,
+    /// The IPMI password: handed to azctl as the run's AZLIN_IPMI_PASSWORD (never an argument:
+    /// AzCtl prints its jobs' arguments), cleared once `server add` runs.
+    SrvIpmiPassword,
     /// `--link-gbit`.
     SrvLinkGbit,
     /// `--notes`.
@@ -205,6 +206,11 @@ pub enum Field {
     ImageDir,
     ImageApproval,
     SignPassphrase,
+    /// Capacity / Buckets: the object to repair from the off-site copy (`offsite repair`): the
+    /// node whose copier holds it, its bucket and its key.
+    OffsiteNode,
+    OffsiteBucket,
+    OffsiteKey,
 }
 
 /// Every on / off choice of the pages.

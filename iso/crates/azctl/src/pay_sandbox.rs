@@ -7,20 +7,20 @@ pub fn main(args: Vec<String>) -> i32 {
     let mut i = 0;
     while let Some(flag) = args.get(i) {
         let Some(value) = args.get(i + 1) else {
-            eprintln!("pay-sandbox: {flag} needs a value");
+            errln!("pay-sandbox: {flag} needs a value");
             return 2;
         };
         match flag.as_str() {
             "--port" => match value.parse() {
                 Ok(p) => cfg.port = p,
                 Err(_) => {
-                    eprintln!("pay-sandbox: --port: not a port: {value}");
+                    errln!("pay-sandbox: --port: not a port: {value}");
                     return 2;
                 }
             },
             "--webhook-url" => cfg.webhook_url = value.clone(),
             other => {
-                eprintln!("pay-sandbox: unknown argument {other}");
+                errln!("pay-sandbox: unknown argument {other}");
                 return 2;
             }
         }
@@ -28,7 +28,7 @@ pub fn main(args: Vec<String>) -> i32 {
     }
     match azul_pay_sandbox::start(cfg) {
         Ok(running) => {
-            println!(
+            outln!(
                 "payment sandbox (test cards and test IBANs only, this computer only) on {}",
                 running.base_url()
             );
@@ -36,7 +36,7 @@ pub fn main(args: Vec<String>) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("pay-sandbox: {e}");
+            errln!("pay-sandbox: {e}");
             1
         }
     }

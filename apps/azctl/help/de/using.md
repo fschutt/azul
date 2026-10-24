@@ -46,7 +46,9 @@ Ein (i) neben einem Titel oder einem Bedienelement erklärt es beim Darüberfahr
 Karte zeigt, was ein Knopf ausführt, was eine Zahl bedeutet. Die Erklärungen, die früher auf
 den Seiten standen, leben jetzt dort.
 
-## Wenn azctl fehlt
+## azctl ist eingebaut
 
-Die Seite sagt es und bietet die Einstellungen an, wo du den Pfad zum azctl-Programm
-eingibst. Sonst sucht AzCtl neben sich, auf dem PATH und im Build des Repositories.
+AzCtl hat azctl in sich: jeder Befehl einer Seite läuft in AzCtl selbst, also gibt es nichts
+zu installieren, zu suchen oder einzutippen. Ein Befehl, der weiterlaufen muss, wenn seine
+Seite fertig ist (die Server der lokalen Umgebung, eine geplante Sicherung), läuft ebenfalls
+als AzCtl.

@@ -165,7 +165,7 @@ pub fn prepare_disk(index: u32, dest: &Path) -> anyhow::Result<()> {
         "missing {}: `azctl build --images` (Linux) or download the CI artifact",
         src.display()
     );
-    let st = Command::new("zstd")
+    let st = crate::ctx::command("zstd")
         .arg("-d")
         .arg("--sparse")
         .arg("-q")
@@ -253,7 +253,7 @@ fn console_args(target: &Target, dir: &Path) -> Vec<String> {
 /// The QEMU command for a node VM. Serial output goes to `<dir>/console.log`.
 pub fn command(spec: &VmSpec) -> anyhow::Result<Command> {
     let kernel = spec.target.kernel()?;
-    let mut c = Command::new(spec.target.qemu());
+    let mut c = crate::ctx::command(spec.target.qemu());
     match spec.target.arch {
         Arch::Arm64 => {
             c.args(["-M", "virt,gic-version=3"]);
@@ -351,7 +351,7 @@ pub fn monitor(sock: &Path, cmd: &str) -> std::io::Result<()> {
 }
 
 pub fn qemu_available(t: &Target) -> bool {
-    Command::new(t.qemu())
+    crate::ctx::command(t.qemu())
         .arg("--version")
         .output()
         .map(|o| o.status.success())

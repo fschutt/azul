@@ -6,7 +6,6 @@
 //! iso/docs/AZCTL-JSON.md): every read document, the plans, the error kinds; and the local
 //! environment for testing apps (`cli_dev.rs`).
 
-use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -18,7 +17,7 @@ use super::Suite;
 /// `azctl --env dev --yes <args>`: the exit code and both streams. The command reads the
 /// environment's own keychain (its file, under the dev passphrase), as the operator's would.
 fn azctl(args: &[&str]) -> (i32, String) {
-    let out = Command::new(dev::self_exe())
+    let out = crate::ctx::self_command()
         .args(["--env", dev::DEV_ENV, "--yes"])
         .args(args)
         .output();
@@ -88,7 +87,7 @@ async fn token_get(http: &reqwest::Client, base: &str, path: &str) -> Result<Val
 /// `azctl --env dev --json <args>` (no `--yes`): the exit code, stdout as one JSON document (`Null`
 /// when it is not one), and both streams for the failure message.
 fn azctl_json(args: &[&str]) -> (i32, Value, String) {
-    let out = Command::new(dev::self_exe())
+    let out = crate::ctx::self_command()
         .args(["--env", dev::DEV_ENV, "--json"])
         .args(args)
         .output();

@@ -267,7 +267,6 @@ pub const LOCAL_START: &str = "local-start";
 pub const LOCAL_STOP: &str = "local-stop";
 pub const LOCAL_EVERYWHERE: &str = "local-everywhere";
 pub const LOCAL_DEFAULT: &str = "local-default";
-pub const LOCAL_FIND: &str = "local-find";
 
 // ---- the Local environment page ----
 pub const LOCAL: &str = "local";
@@ -296,7 +295,6 @@ pub const COPY: &str = "copy";
 pub const OPEN_AZDRIVE: &str = "open-azdrive";
 
 // ---- Settings ----
-pub const AZCTL_PATH: &str = "binary-path";
 pub const ENV: &str = "env";
 pub const CONFIG: &str = "config";
 pub const DEV_STATUS: &str = "dev-status";
@@ -305,10 +303,6 @@ pub const HELP: &str = "help";
 /// The Language choice on the Settings page.
 pub const LANGUAGE: &str = "language";
 pub const KIT_SETTINGS: &str = "kit-settings";
-pub const AZCTL_PATH_FIELD: &str = "binary-path-field";
-pub const AZCTL_SET: &str = "binary-set";
-/// The pages' button to the Settings page when there is no azctl.
-pub const AZCTL_MISSING: &str = "binary-missing";
 
 // ---- the coverage views (iso/docs/REVIEW-AZCTL-2026-10.md "Coverage") ----
 pub const PLACEMENT: &str = "placement";
@@ -330,6 +324,8 @@ pub const FAILOVER_ENABLE: &str = "failover-enable";
 pub const FAILOVER_DISABLE: &str = "failover-disable";
 pub const KNOBS: &str = "knobs";
 pub const BUCKETS: &str = "buckets";
+/// Capacity / Buckets: Repair of an object from the off-site copy.
+pub const OFFSITE_REPAIR: &str = "offsite-repair";
 pub const COLD: &str = "cold";
 pub const POOL: &str = "pool";
 pub const HALFWAY: &str = "halfway";

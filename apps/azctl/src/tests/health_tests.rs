@@ -131,6 +131,19 @@ fn the_inputs_read_into_rows_with_the_kernel_red_when_behind() {
     assert!(eol.detail.contains("end of life"), "{}", eol.detail);
 }
 
+/// A kernel behind its series says what is newer and what follows, never a command to type: the
+/// daily job opens the bump's pull request.
+#[test]
+fn a_kernel_behind_its_series_names_no_command() {
+    let HealthDoc::Inputs(d) = health_doc(fixture!("build-check-inputs.json")) else {
+        panic!("check-inputs reads into the inputs");
+    };
+    let kernel = &input_rows(&d)[0];
+    assert_eq!(kernel.level, "red");
+    assert!(kernel.detail.contains("7.2.13"), "{}", kernel.detail);
+    assert!(!kernel.detail.contains("azctl") && !kernel.detail.contains('`'), "{}", kernel.detail);
+}
+
 #[test]
 fn the_buttons_run_compaction_planned_and_the_triggers_at_once() {
     let r = compact_request(5);

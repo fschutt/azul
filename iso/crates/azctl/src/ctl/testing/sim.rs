@@ -1048,10 +1048,12 @@ pub fn run(o: &SimOpts) -> Suite {
     for seed in o.start_seed..o.start_seed + o.seeds {
         let started = std::time::Instant::now();
         let o2 = o.clone();
-        let r = std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn(move || run_seed(seed, &o2))
-            .expect("thread")
+        // the seed's thread works for this run: what it says goes to the run's writers
+        let r = crate::ctx::spawn_thread(
+            std::thread::Builder::new().stack_size(16 * 1024 * 1024),
+            move || run_seed(seed, &o2),
+        )
+        .expect("thread")
             .join()
             .unwrap_or_else(|_| SeedReport {
                 seed,

@@ -21,7 +21,7 @@
 //! `--show-secrets`; otherwise they read [`MASK`]. Everything in the dev state is throwaway.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -769,8 +769,8 @@ pub fn config_path(var: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
 
 /// [`config_path`] on this machine.
 pub fn config_path_now() -> Option<PathBuf> {
-    let var = std::env::var("AZLIN_CONFIG").ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let var = crate::ctx::var("AZLIN_CONFIG").ok();
+    let home = crate::ctx::var_os("HOME").map(PathBuf::from);
     config_path(var.as_deref(), home.as_deref())
 }
 
@@ -1304,7 +1304,7 @@ pub fn open_azdrive(azul: Option<&str>, dry_run: bool) -> anyhow::Result<Action>
         .create(true)
         .append(true)
         .open(&log_path)?;
-    let mut cmd = Command::new(&bin);
+    let mut cmd = crate::ctx::command(&bin);
     cmd.current_dir(&azul)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
@@ -1313,7 +1313,7 @@ pub fn open_azdrive(azul: Option<&str>, dry_run: bool) -> anyhow::Result<Action>
         cmd.env(&v.name, &v.value);
     }
     // the app links the dylib the azul checkout built, not whatever an older install left
-    if std::env::var_os("DYLD_LIBRARY_PATH").is_none() {
+    if crate::ctx::var_os("DYLD_LIBRARY_PATH").is_none() {
         cmd.env("DYLD_LIBRARY_PATH", azul.join("target").join("azul-lib"));
     }
     #[cfg(unix)]

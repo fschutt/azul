@@ -1,7 +1,7 @@
 # AzCtl, page by page
 
-The pictures come from the headless E2E (`apps/azctl/e2e/azctl_gui_e2e.py`) against the fake
-`azctl` and its fixtures: every number, name and amount is made up (the provider order under
+The pictures come from the headless E2E (`apps/azctl/e2e/azctl_gui_e2e.py`), whose jobs run the
+fake `azctl` and its fixtures instead of the built-in one: every number, name and amount is made up (the provider order under
 Capacity is the fake's suggestion, nothing was ordered). Light mode, English; the last picture is
 dark mode. Beneath each picture: what the page shows, what you do there, and what to look at.
 
@@ -10,6 +10,15 @@ cards with a short title band, an (i) at the band's far edge whose tooltip (an O
 explains the card, short verbs on the buttons, and a context menu on every table row (Open, the
 row's own actions, Copy row, Copy a cell). Anything that costs money, deletes something or changes
 the fleet shows its plan first and runs only after Confirm.
+
+azctl is built in: AzCtl links the azctl library and runs every page's command in its own process,
+one job thread per command (`src/runner.rs`); `status`, `image list` and `alerts silence list` come
+back as the library's own structs, the rest as the documents of iso/docs/AZCTL-JSON.md. Nothing has
+to be installed beside AzCtl, there is no binary to set on the Settings page, and the window never
+asks you to type a command: azctl's words come without the commands they quote for a terminal, and
+every action is a button or a form. What has to keep running after its job (the local environment's
+servers, a scheduled backup) runs as `AzCtl --cli <azctl arguments>`. Cancel stops a command at its
+next step.
 
 ## Overview
 
@@ -215,7 +224,8 @@ Schedule).
 
 ![Settings](screenshots/15-settings.png)
 
-azctl (the binary, where it was found, the places tried - the home directory shown as ~), the
+azctl (its configuration: the Turso URL, the domain, the default environment, its files; azctl
+is built into AzCtl, so there is no binary to find), the
 Environment (dev / trial / live, the configuration per environment), DNS (the API in use), Node
 config and Appearance (theme and the language: English or German, every word of the GUI
 follows).

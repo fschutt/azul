@@ -151,8 +151,8 @@ pub mod with_eric {
 pub fn submitter() -> anyhow::Result<Box<dyn Submitter>> {
     #[cfg(feature = "eric")]
     {
-        let log = std::env::var_os("ERIC_LOG_PATH").map(std::path::PathBuf::from);
-        let plugins = std::env::var_os("PLUGIN_PATH").map(std::path::PathBuf::from);
+        let log = crate::ctx::var_os("ERIC_LOG_PATH").map(std::path::PathBuf::from);
+        let plugins = crate::ctx::var_os("PLUGIN_PATH").map(std::path::PathBuf::from);
         if let (Some(log), Some(plugins)) = (log, plugins) {
             return Ok(Box::new(with_eric::EricSubmitter::new(&log, &plugins)?));
         }
@@ -163,7 +163,7 @@ pub fn submitter() -> anyhow::Result<Box<dyn Submitter>> {
 /// The certificate's PIN for this run: `AZCTL_ELSTER_PIN`, else asked on the terminal. Never
 /// stored.
 pub fn pin() -> anyhow::Result<String> {
-    if let Ok(p) = std::env::var("AZCTL_ELSTER_PIN") {
+    if let Ok(p) = crate::ctx::var("AZCTL_ELSTER_PIN") {
         return Ok(p);
     }
     super::config::prompt_secret("the ELSTER certificate's PIN")

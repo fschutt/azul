@@ -3,7 +3,9 @@
 //! the watcher last ran, which channels this computer knows, and "Send a test alert", which the
 //! watcher sends on its next run through every channel it has. Every change is one azctl
 //! command (`alerts test`, `alerts mute`, `alerts unmute`) that needs no confirm: none of them
-//! deletes anything, and a mute ends by itself.
+//! deletes anything, and a mute ends by itself. The silences in force (alerts that open but page
+//! nobody until a time) come typed from the library (`azctl::api::silences`), each with its
+//! Expire (`alerts silence expire <id>`).
 
 use azul::prelude::*;
 use serde::Deserialize;
@@ -133,6 +135,19 @@ pub fn test_args() -> Vec<String> {
     vec!["alerts".to_string(), "test".to_string()]
 }
 
+/// A silence's Expire: `alerts silence expire <id>` (what it held back pages on the watcher's
+/// next run).
+#[must_use]
+pub fn expire_args(id: i64) -> Vec<String> {
+    vec!["alerts".to_string(), "silence".to_string(), "expire".to_string(), id.to_string()]
+}
+
+/// What a silence matches, as its row says it: every `label=value`, all of which must hold.
+#[must_use]
+pub fn silence_words(s: &azctl::api::SilenceRow) -> String {
+    s.matchers.join(", ")
+}
+
 /// The sidebar's count: the open alerts, an alert when one is critical.
 #[must_use]
 pub fn nav_count(d: &AlertsDoc) -> Option<(String, bool)> {
@@ -175,6 +190,7 @@ pub mod id {
     pub const HISTORY: &str = "alerts-history";
     pub const DELIVERY: &str = "alerts-delivery";
     pub const TEST: &str = "alert-test";
+    pub const SILENCES: &str = "alerts-silences";
 }
 
 fn open_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
@@ -307,6 +323,58 @@ fn mutes_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
     col.add_child(card_help("azctl-alerts-mutes", "azctl-alerts-mutes-tip", Vec::new(), body).with_id(ids::id(id::MUTES)));
 }
 
+/// The silences in force, each with what it matches, until when, why, who, and its Expire.
+fn silences_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    let mut body = vcol("min-width: 0px;", Vec::new());
+    match slot(s, "silences", "azctl-alerts-silences-slot", &mut body).map(|d| &d.body) {
+        Some(Body::Silences(d)) => {
+            if d.silences.is_empty() {
+                body.add_child(quiet(tr("azctl-alerts-no-silences")));
+            }
+            let rows = d
+                .silences
+                .iter()
+                .map(|x| Row {
+                    label: format!("silence {} {}", x.id, silence_words(x)),
+                    cells: vec![
+                        text(silence_words(x)),
+                        text(t_args("azctl-alerts-until", &[("when", Arg::from(crate::format::utc(x.ends_at)))])),
+                        text(x.reason.clone()),
+                        text(x.author.clone()),
+                        button(
+                            "azctl-alerts-expire",
+                            &format!("silence-expire-{}", x.id),
+                            app,
+                            Act::SilenceExpire(x.id),
+                        ),
+                    ],
+                    pick: None,
+                    picked: false,
+                    values: Vec::new(),
+                    menu: Vec::new(),
+                })
+                .collect();
+            body.add_child(table(
+                "alerts-silences-table",
+                &[
+                    ("azctl-alerts-col-matches", 30.0),
+                    ("azctl-alerts-col-ends", 20.0),
+                    ("azctl-alerts-col-why", 25.0),
+                    ("azctl-alerts-col-who", 12.0),
+                    ("", 13.0),
+                ],
+                rows,
+                app,
+            ));
+        }
+        _ => body.add_child(pending(s, "silences", "azctl-alerts-silences-slot")),
+    }
+    col.add_child(
+        card_help("azctl-alerts-silences", "azctl-alerts-silences-tip", Vec::new(), body)
+            .with_id(ids::id(id::SILENCES)),
+    );
+}
+
 fn history_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     if d.history.is_empty() {
@@ -366,6 +434,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
         Some(Body::Alerts(d)) => {
             open_card(&mut col, d, app);
             mutes_card(&mut col, d, app);
+            silences_card(&mut col, s, app);
             delivery_card(&mut col, d, app);
             history_card(&mut col, d, app);
         }

@@ -180,6 +180,8 @@ READS = [
     (("locate", "disk"), "locate-disk.json"),
     (("config", "set"), "config-set-done.json"),
     # the watcher's alerts
+    (("alerts", "silence", "list"), "alerts-silence-list.json"),
+    (("alerts", "silence", "expire"), "alerts-silence-expire-done.json"),
     (("alerts", "list"), "alerts-list.json"),
     # the price ladders
     (("prices", "show"), "prices-show.json"),

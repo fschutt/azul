@@ -5,7 +5,6 @@
 //! environment the suite brought up stays up: `dev down` is only planned or refused.
 
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -18,7 +17,7 @@ use super::Suite;
 /// `azctl --env dev --json <args>` with `vars`: the exit code, stdout as one document (`Null`
 /// when it is not one), both streams for the failure message.
 fn azctl_json(args: &[&str], vars: &[(&str, &str)]) -> (i32, Value, String) {
-    let mut cmd = Command::new(dev::self_exe());
+    let mut cmd = crate::ctx::self_command();
     cmd.args(["--env", dev::DEV_ENV, "--json"])
         .args(args)
         .env("AZLIN_KEYCHAIN_PASSPHRASE", "cli-test");

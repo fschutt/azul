@@ -192,21 +192,6 @@ fn images_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         col.add_child(pending(s, "images", "azctl-images-slot"));
         return;
     };
-    if let Some(a) = &d.activation {
-        let (key, tone) = match a.status.as_str() {
-            "approved" => ("azctl-images-wait-approved", Tone::Ok),
-            "connected" => ("azctl-images-wait-connected", Tone::Warn),
-            "refused" => ("azctl-images-wait-refused", Tone::Bad),
-            "timed_out" => ("azctl-images-wait-timed-out", Tone::Bad),
-            _ => ("azctl-images-wait-waiting", Tone::Warn),
-        };
-        col.add_child(ui::card_help(
-            "azctl-images-activation",
-            "azctl-images-activation-tip",
-            vec![badge(format!("{} {}", a.slug, a.version), Tone::Muted)],
-            ui::note(tr(key), tone),
-        ));
-    }
     prepared_card(col, s, app, d);
     let rows = d
         .images
@@ -228,15 +213,16 @@ fn images_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         table(
             "images-table",
             &[
-                ("azctl-images-col-line", 16.0),
-                ("azctl-images-col-version", 8.0),
+                ("azctl-images-col-line", 14.0),
+                ("azctl-images-col-version", 7.0),
                 ("azctl-images-col-arch", 6.0),
-                ("azctl-images-col-profiles", 18.0),
+                ("azctl-images-col-profiles", 16.0),
                 ("azctl-overview-col-state", 9.0),
-                ("azctl-images-col-size", 8.0),
+                ("azctl-images-col-kernel", 8.0),
                 ("azctl-images-col-key", 9.0),
-                ("azctl-images-col-when", 14.0),
-                ("", 12.0),
+                ("azctl-images-col-approvals", 8.0),
+                ("azctl-images-col-when", 12.0),
+                ("", 10.0),
             ],
             rows,
             app,
@@ -259,7 +245,7 @@ fn images_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 /// One image's row: its facts, and the button of its next step (Verify, Activate, Roll out,
 /// Retire), also in its menu.
 fn image_row(_s: &AzCtl, app: &RefAny, i: usize, img: &ImageRow) -> Row {
-    let (slug, version) = (img.slug.clone(), img.version.clone());
+    let (slug, version) = (img.image_slug.clone(), img.version.clone());
     // the next step: its words, the id's word, the act
     let next: Option<(&str, &str, Act)> = match img.state.as_str() {
         "uploaded" => Some((
@@ -311,29 +297,32 @@ fn image_row(_s: &AzCtl, app: &RefAny, i: usize, img: &ImageRow) -> Row {
         }
         None => text(String::new()),
     };
+    let approvals = t_args("azctl-images-approvals-n", &[("n", Arg::from(img.approvals))]);
     Row {
-        label: format!("{} {} {}", img.slug, img.version, img.state),
+        label: format!("{} {} {}", img.image_slug, img.version, img.state),
         cells: vec![
-            text(img.slug.clone()),
+            text(img.image_slug.clone()),
             text(img.version.clone()),
-            text(format!("{} {}", img.arch, img.cpu_level)),
+            text(format!("{} {}", img.arch, img.cpu_baseline)),
             text(img.profiles.join(", ")),
             badge(img.state.clone(), image_tone(&img.state)),
-            text(format::bytes(img.size_bytes)),
-            text(img.key_id.clone()),
+            text(format::bytes(img.kernel_size)),
+            text(img.uploaded_by.clone()),
+            text(approvals.clone()),
             text(when_or_dash(when)),
             action,
         ],
         pick: None,
         picked: false,
         values: vec![
-            img.slug.clone(),
+            img.image_slug.clone(),
             img.version.clone(),
-            format!("{} {}", img.arch, img.cpu_level),
+            format!("{} {}", img.arch, img.cpu_baseline),
             img.profiles.join(", "),
             img.state.clone(),
-            format::bytes(img.size_bytes),
-            img.key_id.clone(),
+            format::bytes(img.kernel_size),
+            img.uploaded_by.clone(),
+            approvals,
             when_or_dash(when),
         ],
         menu,
@@ -360,16 +349,24 @@ fn prepared_card(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &ImagesDoc) {
                 badge(tr("azctl-images-step-open"), Tone::Muted)
             }
         };
+        let reproduced = p.reproduced == Some(true);
         body.add_child(ui::facts_dom(vec![
-            ("azctl-images-prepared-image", text(format!("{} {}", p.slug, p.version))),
+            ("azctl-images-prepared-image", text(format!("{} {}", p.image_slug, p.version))),
             (
                 "azctl-images-imported",
                 text(t_args(
                     "azctl-images-imported-value",
-                    &[("from", Arg::from(&p.imported_from)), ("when", Arg::from(when_or_dash(p.imported_at)))],
+                    &[("from", Arg::from(format::home(&p.staging))), ("when", Arg::from(when_or_dash(p.imported_at)))],
                 )),
             ),
-            ("azctl-images-reproduced", step(p.reproduced)),
+            (
+                "azctl-images-reproduced",
+                if p.reproduced == Some(false) {
+                    badge(tr("azctl-images-step-differs"), Tone::Bad)
+                } else {
+                    step(reproduced)
+                },
+            ),
             ("azctl-images-signed", step(p.signed)),
             ("azctl-images-uploaded", step(p.uploaded)),
         ]));
@@ -382,9 +379,9 @@ fn prepared_card(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &ImagesDoc) {
         for e in &p.errors {
             body.add_child(ui::note(e.clone(), Tone::Bad));
         }
-        let (slug, version) = (p.slug.clone(), p.version.clone());
+        let (slug, version) = (p.image_slug.clone(), p.version.clone());
         let mut actions = Vec::new();
-        if !p.reproduced {
+        if !reproduced {
             actions.push(ui::tip(
                 primary(
                     "azctl-images-reproduce",
@@ -639,38 +636,6 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
     for job in s.long_jobs(s.page) {
         pane.add_child(ui::progress_panel(job, app));
     }
-    if s.lookup.path.is_none() && s.page != Page::Settings {
-        pane.add_child(
-            ShellEmptyState::create(t("azctl-frame-no-azctl"))
-                .with_icon("terminal")
-                .with_detail(t_args(
-                    "azctl-frame-no-azctl-detail",
-                    &[
-                        ("rule", Arg::from(t(s.lookup.rule.key()))),
-                        (
-                            "tried",
-                            Arg::from(
-                                s.lookup
-                                    .tried
-                                    .iter()
-                                    .map(|p| format::home(&p.display().to_string()))
-                                    .collect::<Vec<_>>()
-                                    .join(", "),
-                            ),
-                        ),
-                    ],
-                ))
-                .dom()
-                .with_id(ids::id(ids::EMPTY)),
-        );
-        pane.add_child(form_row(vec![primary(
-            "azctl-frame-set-path",
-            ids::AZCTL_MISSING,
-            app,
-            Act::Page(Page::Settings),
-        )]));
-        return pane;
-    }
     let body = match s.page {
         Page::Overview => overview(s, app),
         Page::Connections => connections(s, app),
@@ -920,8 +885,8 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                         n.name.clone(),
                         format::duration(l.uptime_secs),
                         l.objects.to_string(),
-                        format::bytes(l.stored_bytes),
-                        format::bytes(l.garbage_bytes),
+                        format::bytes(i64::try_from(l.stored_bytes).unwrap_or(i64::MAX)),
+                        format::bytes(i64::try_from(l.garbage_bytes).unwrap_or(i64::MAX)),
                         l.requests.to_string(),
                         l.errors.to_string(),
                         l.s3_connections.map_or_else(|| "-".to_string(), |c| c.to_string()),
@@ -4734,12 +4699,11 @@ fn light_badge(state: LocalState) -> Dom {
     let tone = match state {
         LocalState::Running => Tone::Ok,
         LocalState::Degraded | LocalState::Starting | LocalState::Stopping => Tone::Warn,
-        LocalState::Failed | LocalState::NoAzctl => Tone::Bad,
+        LocalState::Failed => Tone::Bad,
         LocalState::Stopped | LocalState::Unknown => Tone::Muted,
     };
     let words = match state {
         LocalState::Unknown => "azctl-light-checking",
-        LocalState::NoAzctl => "azctl-light-none",
         LocalState::Stopped => "azctl-light-stopped",
         LocalState::Starting => "azctl-light-starting",
         LocalState::Stopping => "azctl-light-stopping",
@@ -5100,7 +5064,7 @@ fn local_apps(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
 
 // ==== Settings ====
 
-/// The Settings page: azctl (the binary, its configuration), Environment (the one AzCtl works
+/// The Settings page: azctl (its configuration), Environment (the one AzCtl works
 /// on, the dev environment), DNS (Hetzner's API), Node config (the runtime knobs) or
 /// Appearance (the language, the kit's settings page).
 fn settings(s: &AzCtl, app: &RefAny) -> Dom {
@@ -5115,48 +5079,8 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
     col
 }
 
-/// The azctl binary and its configuration.
+/// azctl's configuration (`config show`): what the commands work with.
 fn settings_azctl(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    let tried: Vec<String> = s.lookup.tried.iter().map(|p| format::home(&p.display().to_string())).collect();
-    col.add_child(
-        ui::card_help(
-            "azctl-settings-binary",
-            "azctl-settings-binary-tip",
-            Vec::new(),
-            vcol(
-                "min-width: 0px;",
-                vec![
-                    facts(vec![
-                        (
-                            "azctl-settings-binary-label",
-                            s.lookup.path.as_ref().map_or_else(
-                                || t("azctl-word-not-found"),
-                                |p| format::home(&p.display().to_string()),
-                            ),
-                        ),
-                        ("azctl-settings-found-by", t(s.lookup.rule.key())),
-                        (
-                            "azctl-settings-places",
-                            if tried.is_empty() { "-".to_string() } else { tried.join(", ") },
-                        ),
-                    ]),
-                    form_row(vec![
-                        field(
-                            "azctl-settings-path",
-                            Field::AzctlPath,
-                            s,
-                            app,
-                            ids::AZCTL_PATH_FIELD,
-                            "/path/to/azctl",
-                            380.0,
-                        ),
-                        button("azctl-settings-use", ids::AZCTL_SET, app, Act::SetAzctl),
-                    ]),
-                ],
-            ),
-        )
-        .with_id(ids::id(ids::AZCTL_PATH)),
-    );
     let mut cfg = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CONFIG));
     if let Some(Body::Config(c)) = slot(s, "config", "azctl-settings-config-slot", &mut cfg).map(|d| &d.body) {
         cfg.add_child(facts(vec![

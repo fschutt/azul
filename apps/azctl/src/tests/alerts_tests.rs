@@ -29,11 +29,9 @@ fn the_alerts_list_reads_into_its_page() {
     assert_eq!((d.open[0].node, d.open[0].block), (None, Some(1)));
     assert_eq!(d.open[0].delivered_at, Some(1_760_099_010));
     assert!(d.open[1].muted);
-    assert!(
-        d.open[1].todo.contains("azctl node logs 3 --boot"),
-        "{}",
-        d.open[1].todo
-    );
+    // what to do, in words: the command azctl quotes for a terminal is no part of it
+    assert!(d.open[1].todo.contains("last boot"), "{}", d.open[1].todo);
+    assert!(!d.open[1].todo.contains("azctl"), "{}", d.open[1].todo);
     assert_eq!(d.history[0].resolved_at, Some(1_760_090_000));
     assert_eq!(d.mutes[0].node, Some(3));
     assert_eq!(d.watcher_ran_at, Some(1_760_099_880));
@@ -70,9 +68,11 @@ fn the_buttons_mute_unmute_and_test_for_the_alerts_node_or_block() {
 fn the_alerts_page_fetches_the_list_and_a_quiet_fleet_has_no_count() {
     let f = Filters::default();
     let fetches = Page::Alerts.fetches(&f);
-    assert_eq!(fetches.len(), 1);
+    assert_eq!(fetches.len(), 2);
     assert_eq!(fetches[0].key, "alerts");
     assert_eq!(fetches[0].args, vec!["alerts", "list"]);
+    assert_eq!(fetches[1].key, "silences");
+    assert_eq!(fetches[1].args, vec!["alerts", "silence", "list"]);
     assert_eq!(nav_count(&AlertsDoc::default()), None);
     let warn = AlertsDoc {
         open: vec![AlertRow {
@@ -88,12 +88,27 @@ fn the_alerts_page_fetches_the_list_and_a_quiet_fleet_has_no_count() {
     );
 }
 
+/// The silences in force (HARDEN25's `alert silence`), read into the library's own struct, and
+/// the Expire button of each.
+#[test]
+fn the_silences_read_into_the_page_and_each_expires_on_its_button() {
+    let Body::Silences(d) = body(fixture!("alerts-silence-list.json")) else {
+        panic!("the silence list reads into its own view");
+    };
+    assert_eq!(d.silences.len(), 2);
+    assert_eq!(d.silences[0].id, 3);
+    assert_eq!(d.silences[0].matchers, vec!["alert=offsite-missing", "site=ams1"]);
+    assert_eq!(silence_words(&d.silences[0]), "alert=offsite-missing, site=ams1");
+    assert_eq!(expire_args(3), vec!["alerts", "silence", "expire", "3"]);
+}
+
 #[test]
 fn the_documents_of_the_buttons_read_as_done_actions() {
     for f in [
         fixture!("alerts-test-done.json"),
         fixture!("alerts-mute-done.json"),
         fixture!("alerts-unmute-done.json"),
+        fixture!("alerts-silence-expire-done.json"),
     ] {
         let Body::Action(a) = body(f) else {
             panic!("an action document");

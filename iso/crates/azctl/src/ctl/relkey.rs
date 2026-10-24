@@ -13,7 +13,6 @@
 //! The backup is 2-of-3 shares of the 32-byte seed (azlin_proto::shamir): A for the paired
 //! phone (made at pairing, a re-split), B a passphrase-sealed file, C a printed sheet.
 
-use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -108,7 +107,7 @@ pub enum Passphrase {
 pub fn read_passphrase(from: Passphrase, prompt: &str, twice: bool) -> anyhow::Result<Zeroizing<String>> {
     if from == Passphrase::Stdin {
         let mut line = Zeroizing::new(String::new());
-        std::io::stdin().lock().read_line(&mut line)?;
+        crate::ctx::read_line(&mut line)?;
         let p = Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_string());
         anyhow::ensure!(!p.is_empty(), "no passphrase on stdin");
         return Ok(p);
@@ -126,11 +125,17 @@ pub fn read_passphrase(from: Passphrase, prompt: &str, twice: bool) -> anyhow::R
 }
 
 /// One line from the terminal with echo off (`stty -echo` on the terminal stdin is, put back after).
+/// A run without a terminal (the GUI's) has nobody to type it: the passphrase comes on stdin.
 fn hidden_line(prompt: &str) -> anyhow::Result<Zeroizing<String>> {
-    eprint!("{prompt}: ");
-    std::io::stderr().flush()?;
+    if !crate::ctx::terminal() {
+        return Err(out::err(
+            out::USAGE,
+            "no terminal to type the passphrase on: pass it on stdin with --passphrase-stdin",
+        ));
+    }
+    err_text!("{prompt}: ");
     let stty = |arg: &str| {
-        std::process::Command::new("stty")
+        crate::ctx::command("stty")
             .arg(arg)
             .stdin(std::process::Stdio::inherit())
             .stderr(std::process::Stdio::null())
@@ -139,11 +144,11 @@ fn hidden_line(prompt: &str) -> anyhow::Result<Zeroizing<String>> {
     };
     let quiet = stty("-echo");
     let mut line = Zeroizing::new(String::new());
-    let r = std::io::stdin().lock().read_line(&mut line);
+    let r = crate::ctx::read_line(&mut line);
     if quiet {
         stty("echo");
     }
-    eprintln!();
+    errln!();
     r?;
     Ok(Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_string()))
 }
@@ -376,15 +381,15 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
 
 /// Share C on the terminal: the text in groups a person copies, and a QR code of it.
 fn print_share_c(c: &str) {
-    eprintln!("\nshare C (print it, keep it in a second place, never with share B):\n");
+    errln!("\nshare C (print it, keep it in a second place, never with share B):\n");
     let words: Vec<&str> = c.split(' ').collect();
     if let Some(hex) = words.get(4) {
         let groups: Vec<String> = hex.as_bytes().chunks(4).map(|g| String::from_utf8_lossy(g).to_string()).collect();
-        eprintln!("  {} {} {} {}", words[0], words[1], words[2], words[3]);
+        errln!("  {} {} {} {}", words[0], words[1], words[2], words[3]);
         for line in groups.chunks(8) {
-            eprintln!("  {}", line.join(" "));
+            errln!("  {}", line.join(" "));
         }
-        eprintln!("  {}\n", words.last().unwrap_or(&""));
+        errln!("  {}\n", words.last().unwrap_or(&""));
     }
     if let Ok(qr) = qrcode::QrCode::with_error_correction_level(c.as_bytes(), qrcode::EcLevel::M) {
         let w = qr.width();
@@ -401,7 +406,7 @@ fn print_share_c(c: &str) {
                     (false, false) => ' ',
                 });
             }
-            eprintln!("{row}");
+            errln!("{row}");
         }
     }
 }

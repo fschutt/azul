@@ -12,8 +12,6 @@ use crate::model::{DevStatusDoc, Failure};
 pub enum LocalState {
     /// Not asked yet.
     Unknown,
-    /// AzCtl has no azctl to ask.
-    NoAzctl,
     Stopped,
     Starting,
     Stopping,
@@ -30,7 +28,6 @@ impl LocalState {
     pub fn word(self) -> &'static str {
         match self {
             LocalState::Unknown => "unknown",
-            LocalState::NoAzctl => "no-azctl",
             LocalState::Stopped => "stopped",
             LocalState::Starting => "starting",
             LocalState::Stopping => "stopping",
@@ -85,23 +82,16 @@ impl Light {
 }
 
 /// The light from the latest `dev status --quick` (`quick`), the error of its latest fetch
-/// (`error`), whether AzCtl runs a start (`starting`) or a stop (`stopping`) now, and whether it
-/// has an azctl at all.
+/// (`error`), and whether AzCtl runs a start (`starting`) or a stop (`stopping`) now.
 #[must_use]
 pub fn light(
     quick: Option<&DevStatusDoc>,
     error: Option<&Failure>,
     starting: bool,
     stopping: bool,
-    azctl: bool,
 ) -> Light {
     let (up, total) = quick.map_or((0, 0), nodes_of);
-    let (state, detail) = if !azctl {
-        (
-            LocalState::NoAzctl,
-            Some(t("azctl-light-no-azctl-detail")),
-        )
-    } else if stopping {
+    let (state, detail) = if stopping {
         (LocalState::Stopping, None)
     } else if starting {
         (LocalState::Starting, None)
@@ -126,7 +116,6 @@ pub fn light(
     let nodes = [("up", Arg::from(up)), ("total", Arg::from(total))];
     let (short, text) = match state {
         LocalState::Unknown => ("azctl-light-checking", "azctl-light-text-checking"),
-        LocalState::NoAzctl => ("azctl-light-none", "azctl-light-text-none"),
         LocalState::Stopped => ("azctl-light-stopped", "azctl-light-text-stopped"),
         LocalState::Starting => ("azctl-light-starting", "azctl-light-text-starting"),
         LocalState::Stopping => ("azctl-light-stopping", "azctl-light-text-stopping"),

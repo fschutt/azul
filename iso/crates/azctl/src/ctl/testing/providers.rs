@@ -30,7 +30,7 @@ fn api() -> Api {
 
 pub async fn run(ctl: &Ctl) -> Suite {
     let mut s = Suite::new("providers");
-    std::env::set_var("AZLIN_SECRET_DEV_HETZNER_FAILOVER_ZONE_ID", "fz1");
+    crate::ctx::set_var("AZLIN_SECRET_DEV_HETZNER_FAILOVER_ZONE_ID", "fz1");
     s.run(
         "block order: lists EX-HDD12 products, orders 3 transactions, waits for them",
         || async {

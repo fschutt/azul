@@ -3,7 +3,6 @@
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::process::Command;
 
 use azlin_proto::args;
 use azlin_proto::control::{Block, Node};
@@ -528,19 +527,19 @@ pub fn flash(
     ];
     say!("waiting for the rescue system on {ip} ...");
     wait_ssh(ip, 600)?;
-    let st = Command::new("scp")
+    let st = crate::ctx::command("scp")
         .args(&opts)
         .arg(image)
         .arg(format!("root@{ip}:/tmp/azlin-image.img.zst"))
         .status()?;
     anyhow::ensure!(st.success(), "scp of the disk image failed");
-    let st = Command::new("scp")
+    let st = crate::ctx::command("scp")
         .args(&opts)
         .arg(toml_path)
         .arg(format!("root@{ip}:/tmp/node.toml"))
         .status()?;
     anyhow::ensure!(st.success(), "scp node.toml failed");
-    let st = Command::new("ssh")
+    let st = crate::ctx::command("ssh")
         .args(&opts)
         .arg(format!("root@{ip}"))
         .arg(&remote)

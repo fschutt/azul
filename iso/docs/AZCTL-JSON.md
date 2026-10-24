@@ -1,9 +1,23 @@
 # azctl --json: the machine contract
 
-`azctl --json <command>` prints ONE JSON document on stdout instead of the text a person reads. The
-AzCtl GUI (`apps/azctl`) drives azctl only through this mode: it runs `azctl --json --env <env> ...`
-as a subprocess, parses the document and renders it. azctl stays the one implementation; every
-command builds its document first and renders the text from the same struct, so the two never drift.
+`azctl --json <command>` prints ONE JSON document on stdout instead of the text a person reads.
+azctl is a library (`iso/crates/azctl`, `azctl::run(args, Io)`) with a thin command line in front of
+it, and the AzCtl GUI (`apps/azctl`) links the same library: it runs `--json --env <env> ...` in its
+own process, one run per job with writers of its own, and reads the document the run writes. The
+documents are the serialization of the library's structs: every command builds its struct first and
+renders the text a person reads from it, so the two never drift. For `status`, `image list` and
+`alerts silence list` the GUI skips the JSON altogether and calls the library typed
+(`azctl::api::status | images | silences`), which answers the same structs (`StatusDoc`,
+`ImagesDoc`, `SilencesDoc`), or the error document's fields (`azctl::api::Failure`); a document of
+these commands reads into those structs, missing fields as their default. No azctl binary has to be
+installed for the GUI; what must outlive a job (the local environment's servers, the scheduled jobs)
+starts the GUI itself as `AzCtl --cli <args>`.
+
+A run of the library never ends the process and never prints past its `Io`: help and usage errors
+come back as exit codes, and a run's variables, `--json` state and HTTP client are its own. A run
+stopped by its cancel flag (the GUI's Cancel) prints no document and returns 130, as an interrupted
+CLI run does. The server roles (`token`, `lb`, `proxy`, `acme-mock`, `pay-sandbox`) run only in a
+process of their own.
 
 Contract version: **1** (the `contract` field of every document). Fields may be ADDED in version 1;
 renaming or removing one, or changing its type, bumps the contract.
@@ -992,7 +1006,8 @@ A failed drill is a finding (exit 1).
 
 `lag_secs` is the age of the oldest committed version not copied yet (null: this node does not copy; only
 the leader does); `waiting` says whether any version waits at all (a version written this second has a lag
-of 0), so "the copy holds every version" is `waiting: false` with `unreadable: 0`. `offsite repair --node <n> --bucket <b> --key <k>` answers
+of 0), so "the copy holds every version" is `waiting: false` with `unreadable: 0`. `offsite repair --node <n> --bucket <b> --key <k> [--dry-run]` answers
+an action document (`"action":"offsite repair"`, planned first like every other action) whose `result` is
 `{"version":7,"chunks_fine":3,"chunks_repaired":1}`; `offsite restore --node <n> --wait` answers the
 restore's totals (a `failed` entry is a finding, exit 1).
 
@@ -1355,16 +1370,25 @@ a key, writes Turso itself or offers a way around a failed check. A check that f
 or a `refused` error, never a prompt. Passphrases (phase A's dev key) go to stdin with `--passphrase-stdin`;
 the Touch ID prompt of phase B is the OS's own.
 
-`image list`:
+`image list` (the serialization of `azctl::api::ImagesDoc`, which the AzCtl GUI gets typed):
 
 ```json
 {"contract":1,"command":"image list","env":"trial","at":1792000000,
- "images":[{"image_slug":"generic-x86-v1","version":"v1.2.0","arch":"x86","state":"active","kernel_size":12582912,
-            "uploaded_by":"5c1e0a77","uploaded_at":1792000000,"verified_at":1792000100,"activated_at":1792000200,
-            "retired_at":null,"approvals":1}]}
+ "images":[{"image_slug":"generic-x86-v1","version":"v1.2.0","arch":"x86","cpu_baseline":"v1","state":"active",
+            "kernel_size":12582912,"uploaded_by":"5c1e0a77","uploaded_at":1792000000,"verified_at":1792000100,
+            "activated_at":1792000200,"retired_at":null,"approvals":1,
+            "profiles":["qemu-x86-v1-virtio","t640-x86-v4-xfs12disk"]}],
+ "prepared":{"image_slug":"generic-x86-v1","version":"v1.3.0","staging":"/Users/op/.cache/azlin/images/generic-x86-v1/v1.3.0",
+             "imported_at":1792100000,"reproduced":true,"signed":false,"uploaded":false,
+             "differences":["input kernel: 7.2.12 -> 7.2.13"],"errors":[]}}
 ```
 
-`state`: `uploaded` | `verified` | `active` | `retired`; `uploaded_by` is the signing key's id.
+`images`, newest first: `state` is `uploaded` | `verified` | `active` | `retired`; `uploaded_by` is the signing
+key's id; `approvals` counts the paired phone's approvals of its activation; `profiles` are the hardware
+profiles it covers. `prepared` is the image staged last on this computer (`~/.cache/azlin/images/<slug>/<version>`,
+null before the first import), each step read from its staging folder: `reproduced` from `reproduced.json`
+(null before `image reproduce`), `signed` from `manifest.sig`, `uploaded` from Turso, `differences` against the
+active image of its line, `errors` the names of the file checks it fails.
 
 `image import-ci <image_slug> <version> --run <id> | --dir <path>` (a finding exits 1):
 

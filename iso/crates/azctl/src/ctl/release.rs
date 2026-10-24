@@ -6,7 +6,6 @@
 //! a phone's approval puts them live, and nodes read them from the control database only.
 
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use azlin_proto::control::{Block, Node, NodeStatus};
@@ -61,7 +60,7 @@ pub fn trusted_keys_from(compiled: Option<&str>, dev: Vec<String>, dev_build: bo
 }
 
 fn git(iso: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("git").args(args).current_dir(iso).output()?;
+    let out = crate::ctx::command("git").args(args).current_dir(iso).output()?;
     anyhow::ensure!(
         out.status.success(),
         "git {}: {}",

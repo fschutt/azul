@@ -29,7 +29,7 @@ impl Ctx {
         let mut opts = LoadOpts::default();
         // a small host disk: every write stays on it (nothing collects garbage yet), so
         // AZLIN_CHAOS_WRITE_MBPS can lower the rate (12 MB/s by default)
-        if let Some(mbps) = std::env::var("AZLIN_CHAOS_WRITE_MBPS")
+        if let Some(mbps) = crate::ctx::var("AZLIN_CHAOS_WRITE_MBPS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
         {

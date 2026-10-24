@@ -7,6 +7,13 @@ publish.workspace = true
 rust-version.workspace = true
 description = "Azlin Storage control plane: ctl (your laptop), the native token server, the dev load balancer and fault proxy"
 
+# The library: every command, called by the CLI below and in-process by the AzCtl GUI
+# (apps/azctl), which links it by path.
+[lib]
+name = "azctl"
+path = "src/lib.rs"
+
+# The CLI: the library's `run` with the process's arguments and stdio.
 [[bin]]
 name = "azctl"
 path = "src/main.rs"

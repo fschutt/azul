@@ -267,7 +267,10 @@ impl Page {
                 _ => vec![Fetch::new("reports", &["reports"])],
             },
             Page::Releases => vec![Fetch::new("rollout", &["rollout", "status"])],
-            Page::Alerts => vec![Fetch::new("alerts", &["alerts", "list"])],
+            Page::Alerts => vec![
+                Fetch::new("alerts", &["alerts", "list"]),
+                Fetch::new("silences", &["alerts", "silence", "list"]),
+            ],
             Page::Local => vec![
                 Fetch::new(QUICK_KEY, &QUICK),
                 keys_fetch(f),

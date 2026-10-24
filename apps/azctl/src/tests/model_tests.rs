@@ -90,6 +90,7 @@ const FIXTURES: &[(&str, &str, i32)] = &[
     ("finance-summary", fixture!("finance-summary.json"), 0),
     ("finance-deadlines", fixture!("finance-deadlines.json"), 0),
     ("image-list", fixture!("image-list.json"), 0),
+    ("alerts-silence-list", fixture!("alerts-silence-list.json"), 0),
     ("profile-list", fixture!("profile-list.json"), 0),
     ("release-key-status", fixture!("release-key-status.json"), 0),
     ("approvers-list", fixture!("approvers-list.json"), 0),
@@ -135,6 +136,70 @@ fn every_fixture_is_a_document_of_its_command_or_an_error() {
             Parsed::Bad(why) => panic!("{name}: {why}"),
         }
     }
+}
+
+/// A typed answer of the library is the same document the page gets from a command's JSON:
+/// the shared struct, in the run's envelope.
+#[test]
+fn a_typed_answer_is_the_document_its_json_would_be() {
+    use crate::runner::Answer;
+    let status: azctl::api::StatusDoc = serde_json::from_str(fixture!("status.json")).unwrap();
+    let from_json = doc(fixture!("status.json"));
+    let Parsed::Doc(typed) = of_answer(Ok(Answer::Status(status)), Some("dev"), "status") else {
+        panic!("a typed answer is a document")
+    };
+    assert_eq!(typed.body, from_json.body);
+    assert_eq!(typed.head.command.as_deref(), Some("status"));
+    assert_eq!(typed.head.env.as_deref(), Some("dev"));
+    assert!(!typed.findings);
+    let images: azctl::api::ImagesDoc = serde_json::from_str(fixture!("image-list.json")).unwrap();
+    let Parsed::Doc(typed) = of_answer(Ok(Answer::Images(images)), Some("dev"), "image list") else {
+        panic!("a typed answer is a document")
+    };
+    assert_eq!(typed.body, doc(fixture!("image-list.json")).body);
+    let silences: azctl::api::SilencesDoc = serde_json::from_str(fixture!("alerts-silence-list.json")).unwrap();
+    let Parsed::Doc(typed) = of_answer(Ok(Answer::Silences(silences)), Some("dev"), "alerts silence list") else {
+        panic!("a typed answer is a document")
+    };
+    assert_eq!(typed.body, doc(fixture!("alerts-silence-list.json")).body);
+}
+
+/// A typed call's error reads as an error document's, without the commands it quotes.
+#[test]
+fn a_typed_error_is_the_failure_an_error_document_would_be() {
+    let f = azctl::api::Failure {
+        kind: "not_configured".into(),
+        message: "no Turso URL for trial: run `azctl init`".into(),
+        completed: Vec::new(),
+        next: None,
+    };
+    match of_answer(Err(f), Some("trial"), "status") {
+        Parsed::Error(e) => {
+            assert_eq!(e.kind, "not_configured");
+            assert_eq!(e.message, "no Turso URL for trial");
+            assert_eq!(e.head.env.as_deref(), Some("trial"));
+        }
+        other => panic!("not an error: {other:?}"),
+    }
+}
+
+/// The image list is the library's struct: `image_slug`, the signing key as `uploaded_by`, the
+/// approvals, the profiles, and the image prepared on this computer.
+#[test]
+fn the_image_list_reads_the_shared_fields() {
+    let Body::Images(d) = doc(fixture!("image-list.json")).body else {
+        panic!("not the image list")
+    };
+    let active = d.images.iter().find(|i| i.state == "active").expect("an active image");
+    assert_eq!(active.image_slug, "generic-x86-v1");
+    assert_eq!(active.uploaded_by, "k-dev-2026");
+    assert_eq!(active.cpu_baseline, "v1");
+    assert!(active.approvals >= 1);
+    assert!(active.profiles.iter().any(|p| p == "t640-x86-v4-xfs12disk"));
+    let p = d.prepared.expect("an image prepared here");
+    assert_eq!((p.image_slug.as_str(), p.version.as_str()), ("generic-x86-v1", "v0.6.0"));
+    assert_eq!(p.reproduced, Some(true));
+    assert!(!p.signed && !p.uploaded);
 }
 
 #[test]
@@ -763,12 +828,137 @@ fn a_drive_s_ban_shows_and_its_actions_plan_first() {
 #[test]
 fn a_message_quoting_commands_keeps_its_words_and_loses_the_commands() {
     assert_eq!(
-        plain_message(
+        without_commands(
             "no secrets repo: `azctl config set secrets.repo <git-url|path>` or `azctl secrets init --local`"
         ),
         "no secrets repo"
     );
-    assert_eq!(plain_message("the key is missing (run `azctl keys make`)"), "the key is missing");
-    assert_eq!(plain_message("`azctl` is too old"), "azctl is too old", "no words before: the backticks go");
-    assert_eq!(plain_message("connection refused"), "connection refused");
+    assert_eq!(without_commands("the key is missing (run `azctl keys make`)"), "the key is missing");
+    assert_eq!(without_commands("`azctl` is too old"), "azctl is too old", "a name is no command");
+    assert_eq!(without_commands("connection refused"), "connection refused");
+    assert_eq!(without_commands("no jwt-seed for env trial: run `azctl init`"), "no jwt-seed for env trial");
+}
+
+/// azctl writes its prose for a person at a terminal and quotes the commands to type. AzCtl
+/// shows the same prose without them: the page offers the action itself.
+#[test]
+fn every_way_azctl_quotes_a_command_reads_without_it() {
+    let cases = [
+        // a command in brackets goes with its brackets
+        (
+            "Look at the node's last boot (`azctl node logs 3 --boot`). If the server hangs, reset it (`azctl node reset`); if it is gone, replace it (`azctl node replace`).",
+            "Look at the node's last boot. If the server hangs, reset it; if it is gone, replace it.",
+        ),
+        // the clause about the command goes, the rest of the sentence stays
+        (
+            "Nothing to do unless it stays: `azctl repair status` shows the backlog.",
+            "Nothing to do unless it stays.",
+        ),
+        ("Nothing to do; `azctl repair status` shows the progress.", "Nothing to do."),
+        (
+            "`azctl scrub start --disk <id> --deep`; many findings on one disk: look at its SMART values.",
+            "many findings on one disk: look at its SMART values.",
+        ),
+        ("`azctl offsite status`", ""),
+        (
+            "test alert recorded: the watcher sends it on its next run (within 5 minutes); `azctl alerts list` shows when it went out",
+            "test alert recorded: the watcher sends it on its next run (within 5 minutes)",
+        ),
+        (
+            "the cloud API holds the failover zone and the configured legacy API does not: `azctl config set hetzner.dns_api cloud`",
+            "the cloud API holds the failover zone and the configured legacy API does not",
+        ),
+        // other quoted words stay; only the command and its separator go
+        (
+            "Check that the node reaches its time servers (node.toml `ntp`, `azctl firewall status`).",
+            "Check that the node reaches its time servers (node.toml `ntp`).",
+        ),
+        (
+            "only the token stands in front of them (node.toml [firewall] enabled = true, `azctl node provision` with envs.<env>.node_firewall)",
+            "only the token stands in front of them (node.toml [firewall] enabled = true)",
+        ),
+        (
+            "Turn on the node firewall (`azctl firewall enable`) or configure the provider's (Robot) firewall.",
+            "Turn on the node firewall or configure the provider's (Robot) firewall.",
+        ),
+        // a lead word that only introduced the command goes with it
+        (
+            "the dev environment runs on port base 8000, AZLIN_DEV_PORT_BASE asks for 9000: unset it, or `azctl dev down` first",
+            "the dev environment runs on port base 8000, AZLIN_DEV_PORT_BASE asks for 9000: unset it",
+        ),
+        ("reset it with `azctl node reset` if it hangs", "reset it if it hangs"),
+        // a command a sentence cannot lose is named, never quoted as something to type
+        (
+            "customers of older versions keep their prices until `azctl prices schedule` moves them, with notice",
+            "customers of older versions keep their prices until prices schedule moves them, with notice",
+        ),
+    ];
+    for (azctls, shown) in cases {
+        assert_eq!(without_commands(azctls), shown, "from {azctls:?}");
+        assert!(!without_commands(azctls).contains("azctl "), "{azctls:?}");
+    }
+}
+
+/// azctl does not always quote its commands: an unquoted `azctl <command> ...` goes the same
+/// way, a text that is nothing but a command goes whole, and azctl's name before anything but
+/// a command stays.
+#[test]
+fn an_unquoted_command_reads_without_it_too() {
+    let cases = [
+        (
+            "n1 (qemu-x86-v1-virtio) installs v0.4.0 only when its desired_release names it: azctl rollout start",
+            "n1 (qemu-x86-v1-virtio) installs v0.4.0 only when its desired_release names it",
+        ),
+        ("azctl disk weight 4 500", ""),
+        ("azctl disk replace <serial of d1> (or try again: azctl disk burnin n1 d1)", ""),
+        ("azctl build --image generic-x86-v1 --offline at tag v0.6.0", ""),
+        (
+            "the map has it in, but this node never burned it in: azctl disk state 4 draining, then azctl disk burnin n1 d1",
+            "the map has it in, but this node never burned it in",
+        ),
+        (
+            "n3 has no admin token: it cannot be anchored from here (the hard reset: azctl node move n3 <its server> --keep-data)",
+            "n3 has no admin token: it cannot be anchored from here (the hard reset)",
+        ),
+        // azctl's name before what it does is no command
+        ("azctl prepares the returns; you file them in Mein ELSTER", "azctl prepares the returns; you file them in Mein ELSTER"),
+        ("azctl has no command that purges early.", "azctl has no command that purges early."),
+    ];
+    for (azctls, shown) in cases {
+        assert_eq!(without_commands(azctls), shown, "from {azctls:?}");
+    }
+}
+
+/// What finishes a run that stopped halfway: azctl names the command; AzCtl keeps only the
+/// words a person acts on and shows nothing when the command was all.
+#[test]
+fn the_next_step_of_a_halfway_run_shows_without_its_command() {
+    assert_eq!(next_words("azctl status b1"), None);
+    assert_eq!(
+        next_words("azctl server add --name s2 ... again is refused; finish by hand: node.toml, secrets, draft")
+            .as_deref(),
+        Some("finish by hand: node.toml, secrets, draft")
+    );
+    assert_eq!(next_words("ask the provider; then `azctl block secret-rotate b1`").as_deref(), Some("ask the provider"));
+}
+
+/// No document AzCtl reads shows a command to type: every fixture parsed, every word of it.
+#[test]
+fn no_fixture_shows_a_command_to_type_once_read() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let mut read = 0;
+    for entry in std::fs::read_dir(&dir).expect("the fixtures") {
+        let path = entry.expect("an entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).expect("a fixture");
+        let shown = format!("{:?}", parse(&text, Some(0)));
+        assert!(!shown.contains("`azctl "), "{}: {shown}", path.display());
+        for command in AZCTL_COMMANDS {
+            assert!(!shown.contains(&format!("azctl {command} ")), "{}: {shown}", path.display());
+        }
+        read += 1;
+    }
+    assert!(read > 100, "{read} fixtures");
 }
