@@ -1168,7 +1168,7 @@ pub async fn export(
             content_type,
             headers,
         });
-        if n % 1000 == 0 {
+        if n.is_multiple_of(1000) {
             say!("  {n} of {} objects", listed.len());
         }
     }

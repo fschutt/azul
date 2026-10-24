@@ -159,8 +159,7 @@ pub fn version_in(answer: &str) -> Option<String> {
     };
     answer
         .split_whitespace()
-        .filter(is_version)
-        .last()
+        .rfind(is_version)
         .map(str::to_string)
 }
 
