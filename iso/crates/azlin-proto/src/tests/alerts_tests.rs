@@ -1270,3 +1270,142 @@ fn a_certificate_for_our_names_that_we_did_not_issue_pages_the_operator() {
     assert_eq!(rule.severity, Severity::Critical);
     assert!(rule.todo.contains("ct_certs"), "{}", rule.todo);
 }
+
+// ---- silences ----------------------------------------------------------------------------------
+
+fn silence(matchers: &[&str], ends_at: i64) -> Silence {
+    let m: Vec<Matcher> = matchers
+        .iter()
+        .map(|m| Matcher::parse(m).unwrap())
+        .collect();
+    Silence::new(1, m, NOW, ends_at - NOW, "stage 1 keeps no copy", "felix").unwrap()
+}
+
+#[test]
+fn a_silence_holds_back_the_pages_its_labels_match_and_no_others() {
+    let missing = row(1, &Alert::of_node(Class::OffsiteMissing, 3, 1), NOW);
+    let down = row(2, &Alert::of_node(Class::NodeDown, 3, 1), NOW);
+    let other = row(3, &Alert::of_node(Class::OffsiteMissing, 4, 2), NOW);
+    let sites =
+        std::collections::BTreeMap::from([(3, "ams1".to_string()), (4, "fsn1".to_string())]);
+    let rows = vec![missing, down, other];
+    let due = |s: &[Silence]| {
+        due_notices_with(&rows, s, &sites, NOW, None)
+            .notices
+            .iter()
+            .map(|n| n.key.clone())
+            .collect::<Vec<_>>()
+    };
+    // one alert class everywhere
+    let all = silence(&["alert=offsite-missing"], NOW + DAY);
+    assert_eq!(due(std::slice::from_ref(&all)), vec!["node-down:n3"]);
+    // one class on one node: the other node still pages
+    let one = silence(&["alert=offsite-missing", "node=3"], NOW + DAY);
+    let mut left = due(std::slice::from_ref(&one));
+    left.sort();
+    assert_eq!(left, vec!["node-down:n3", "offsite-missing:n4"]);
+    // a site: everything of the nodes standing there
+    let site = silence(&["site=ams1"], NOW + DAY);
+    assert_eq!(due(&[site]), vec!["offsite-missing:n4"]);
+    // a matcher that matches nothing silences nothing
+    assert_eq!(due(&[silence(&["node=99"], NOW + DAY)]).len(), 3);
+    // `n3` and `3` name the same node
+    assert_eq!(
+        Matcher::parse("node=n3").unwrap(),
+        Matcher::parse("node=3").unwrap()
+    );
+}
+
+#[test]
+fn a_silenced_page_pages_on_the_first_evaluation_after_its_silence_ends() {
+    let open = row(1, &Alert::of_node(Class::OffsiteMissing, 3, 1), NOW);
+    let sites = std::collections::BTreeMap::new();
+    let s = silence(&["alert=offsite-missing"], NOW + HOUR);
+    let at = |t: i64| {
+        due_notices_with(
+            std::slice::from_ref(&open),
+            std::slice::from_ref(&s),
+            &sites,
+            t,
+            None,
+        )
+        .notices
+        .len()
+    };
+    assert_eq!(at(NOW), 0);
+    assert_eq!(at(NOW + HOUR - 1), 0);
+    assert_eq!(at(NOW + HOUR), 1, "ended: it pages again");
+    // expired early (`silence expire`): its end moves to now
+    let mut early = s.clone();
+    early.ends_at = NOW + 60;
+    assert_eq!(
+        due_notices_with(
+            std::slice::from_ref(&open),
+            &[early],
+            &sites,
+            NOW + 60,
+            None
+        )
+        .notices
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn a_silence_needs_a_known_matcher_a_reason_and_an_end_within_ninety_days() {
+    let m = || vec![Matcher::parse("alert=offsite-missing").unwrap()];
+    assert_eq!(MAX_SILENCE_SECS, 90 * DAY);
+    assert!(Silence::new(1, m(), NOW, 90 * DAY, "why", "who").is_ok());
+    assert!(
+        Silence::new(1, m(), NOW, 90 * DAY + 1, "why", "who").is_err(),
+        "over the cap"
+    );
+    assert!(
+        Silence::new(1, m(), NOW, 0, "why", "who").is_err(),
+        "no end"
+    );
+    assert!(Silence::new(1, m(), NOW, -5, "why", "who").is_err());
+    assert!(
+        Silence::new(1, m(), NOW, DAY, "  ", "who").is_err(),
+        "no reason"
+    );
+    assert!(
+        Silence::new(1, m(), NOW, DAY, "why", "").is_err(),
+        "no author"
+    );
+    assert!(
+        Silence::new(1, vec![], NOW, DAY, "why", "who").is_err(),
+        "it would silence everything"
+    );
+    assert!(Matcher::parse("alert=no-such-alert").is_err());
+    assert!(Matcher::parse("colour=red").is_err());
+    assert!(Matcher::parse("node=seven").is_err());
+    assert!(Matcher::parse("alert").is_err());
+    assert!(Matcher::parse("site=ams1").is_ok());
+    assert!(Matcher::parse("severity=critical").is_ok());
+    assert!(Matcher::parse("severity=loud").is_err());
+}
+
+#[test]
+fn a_mute_is_a_silence_on_class_node_and_block() {
+    let m = Mute {
+        class: Class::NodeDown,
+        node: Some(3),
+        block: None,
+        until: NOW + HOUR,
+    };
+    let s = Silence::from(&m);
+    assert_eq!(s.ends_at, NOW + HOUR);
+    assert_eq!(
+        s.matchers,
+        vec![
+            Matcher::parse("alert=node-down").unwrap(),
+            Matcher::parse("node=3").unwrap()
+        ]
+    );
+    let open = row(1, &Alert::of_node(Class::NodeDown, 3, 1), NOW);
+    assert!(due_notices(std::slice::from_ref(&open), &[m], NOW, None)
+        .notices
+        .is_empty());
+}

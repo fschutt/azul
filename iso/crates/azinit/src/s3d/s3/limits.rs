@@ -223,9 +223,16 @@ pub fn mem_total() -> u64 {
 
 /// `MemTotal:  16314204 kB` in bytes.
 pub fn parse_mem_total(meminfo: &str) -> Option<u64> {
-    let line = meminfo.lines().find(|l| l.starts_with("MemTotal:"))?;
+    parse_meminfo(meminfo, "MemTotal")
+}
+
+/// One `/proc/meminfo` field (`MemTotal`, `MemAvailable`; the kernel writes them in kB) in bytes.
+pub fn parse_meminfo(meminfo: &str, field: &str) -> Option<u64> {
+    let line = meminfo
+        .lines()
+        .find(|l| l.strip_prefix(field).is_some_and(|r| r.starts_with(':')))?;
     let kb: u64 = line
-        .trim_start_matches("MemTotal:")
+        .get(field.len() + 1..)?
         .split_whitespace()
         .next()?
         .parse()

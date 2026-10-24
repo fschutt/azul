@@ -687,6 +687,7 @@ impl Ctl {
             map: Default::default(),
             meta: Default::default(),
             offsite: Default::default(),
+            memory: Default::default(),
         };
         Ok((node, toml))
     }

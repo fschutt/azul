@@ -15,6 +15,7 @@ built in.
 | `PUT`, `GET`, `DELETE`, `MKCOL`, `PROPFIND`, `MOVE` | what the copy uses; a server whose `Allow` header leaves one out is refused, naming it. A server that sends no `Allow` header is taken at its class |
 | `PROPFIND` at `Depth: 0` and `Depth: 1` | listings go one level at a time and ask for the resource type only; `Depth: infinity` is never sent |
 | HTTP Basic authentication over https | the user and the password have fields of their own and never sit in the URL. Plain http is accepted only to this machine (the local stack's stand-in) |
+| a certificate under DigiCert's roots, or the target's own roots named | the password travels on this connection, so the node and `backup export` trust DigiCert's current roots only (a Hetzner Storage Box is served under them). A target under another CA names its roots: `[offsite] roots` in node.toml, `<env>/offsite.roots` (PEM) in the secrets repo |
 | an upload with its `Content-Length` | uploads are streamed with their length sent ahead, never chunked |
 | room for the stored bytes plus the exports | a full target answers `507 Insufficient Storage`; the copier names it full in its error and the lag alert follows |
 
@@ -43,12 +44,15 @@ stack's stand-in (`local/mockdav.py`) answers the same way (`local/test_mockdav.
    ```
 
    `AZLIN_OFFSITE_USER` and `AZLIN_OFFSITE_PASSWORD` win over the repo's for one run; `--to <url>`
-   names another target for one `backup export`.
+   names another target for one `backup export`. A target whose certificate is not under
+   DigiCert's roots also needs `azctl secrets set trial/offsite.roots -` (its root CA, PEM).
 3. Try it: `azctl --env trial backup export --offsite`. The probe runs first; a target that is not a
    WebDAV server the copy can use is refused with the reason before anything is written, and on
    success the export lands in `backups/` with its URL printed.
-4. Give the server its `[offsite]`: `azctl server add ... --offsite` writes the repo's target into
-   the new server's `node.toml`. The copier probes the target the same way before its first round;
+4. Give the server its `[offsite]`: `azctl server add` (and `node provision`) write the repo's
+   target into the new server's `node.toml`, and refuse without one; `--offsite` takes it as
+   `backup export --offsite` does (with `AZLIN_OFFSITE_*`), `--no-offsite` writes none on purpose.
+   The copier probes the target the same way before its first round;
    `azctl offsite status --node <node>` shows the lag and the last error, and `azctl check` turns red
    when the copy falls behind.
 5. The daily export: `azctl --env trial backup schedule` writes a launchd agent (macOS) or a systemd
@@ -71,7 +75,13 @@ azctl --env trial backup schedule                   # written again with the new
 
 ## Layout of the copy
 
-Under the base URL: `objects/<bucket id>/<version / 10000>/<version>-<key hash>.obj` with its
-`.json` sidecar beside it (keys never appear in names), `meta/snap-<index>.db` with its `.json`,
-`cursor.json` (where the copier stands, so a new leader or a restored server goes on from there),
-and `backups/turso-<env>-<YYYY-MM-DD>.azlb`.
+One directory per metadata group, `groups/<generation>-<group id>/`, and the base URL itself for
+the groups from before the ids (generation 0). Object versions are the group's Raft log indexes, and
+a server rebuilt from the copy forms a new group whose log starts again near 1, so each group copies
+into its own directory, never goes on from another group's cursor (it refuses one), and a restore
+reads every group, the newer generation first and the version within one group second
+(`[offsite] restore_from` starts it at one group's directory). Inside each group's directory:
+`objects/<bucket id>/<version / 10000>/<version>-<key hash>.obj` with its `.json` sidecar beside
+it (keys never appear in names), `meta/snap-<index>.db` with its `.json`, and `cursor.json` (where
+that group's copier stands, so a new leader goes on from there). The exports are
+`backups/turso-<env>-<YYYY-MM-DD>.azlb` under the base URL.

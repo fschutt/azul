@@ -279,11 +279,27 @@ fn session_token(cx: &S3AccessContext<'_>) -> Option<String> {
     tokens.next().is_none().then_some(token)
 }
 
+/// The fence of a replaced node: once its `nodes` row is gone (`server add --replace`, `node
+/// replace`) it answers every S3 request with ServiceUnavailable, so a lost server that comes back
+/// never serves, nor takes writes for, the block its replacement now holds. A Turso outage does
+/// not fence: only a poll that read the table and found no row sets `removed`.
+pub fn fence(removed: bool, rid: &str) -> S3Result<()> {
+    if removed {
+        return Err(errors::plain(
+            S3ErrorCode::ServiceUnavailable,
+            "this node left its block (replaced); use the block's endpoint",
+            rid,
+        ));
+    }
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl S3Access for Auth {
     async fn check(&self, cx: &mut S3AccessContext<'_>) -> S3Result<()> {
         let node = self.node.clone();
         let rid = node.next_request_id();
+        fence(node.control.removed(), &rid)?;
         let alt = node.alt_endpoints();
         let Some(creds) = cx.credentials() else {
             // No bucket is public: release images live in the control database, never in a bucket.

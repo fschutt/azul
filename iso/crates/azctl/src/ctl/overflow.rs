@@ -257,6 +257,9 @@ pub async fn up(cfg: &CtlConfig, env: &str, ctl: &Ctl, o: UpOpts) -> anyhow::Res
                 no_boot_disk_data: false,
                 // an overflow block has no certificate until `cert renew` gives it the others'
                 plain_http: true,
+                // its chunks live in the remote S3 target, so a missing off-site target does not
+                // stop an overflow; a configured one is still written
+                no_offsite: super::offsite::repo_target(cfg, env).is_none(),
                 dry_run: false,
                 yes: true,
                 replacing: None,

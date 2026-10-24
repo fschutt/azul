@@ -390,6 +390,7 @@ mod tests {
             map: Default::default(),
             meta: Default::default(),
             offsite: Default::default(),
+            memory: Default::default(),
         };
         let p = dir.join("node.toml");
         std::fs::write(&p, n.to_toml()).unwrap();

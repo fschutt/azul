@@ -528,6 +528,72 @@ pub fn mute_stmts(
     v
 }
 
+/// The silences in force at a run (`alert_silences`), newest first.
+pub const SILENCES_SQL: &str = "select id, matchers, starts_at, ends_at, reason, author from alert_silences where ends_at > ? order by id desc";
+
+/// The silences of `rows` (`alert_silences`); a row whose matchers this watcher cannot read (a
+/// label of a newer azctl) is skipped, so it silences nothing rather than everything.
+pub fn silences_from(rows: &Rows) -> Vec<alerts::Silence> {
+    rows.iter()
+        .filter_map(|r| {
+            let matchers: Vec<alerts::Matcher> =
+                serde_json::from_str::<Vec<String>>(&r.str("matchers"))
+                    .ok()?
+                    .iter()
+                    .map(|m| alerts::Matcher::parse(m))
+                    .collect::<Result<_, _>>()
+                    .ok()?;
+            if matchers.is_empty() {
+                return None;
+            }
+            Some(alerts::Silence {
+                id: r.i64("id"),
+                matchers,
+                starts_at: r.i64("starts_at"),
+                ends_at: r.i64("ends_at"),
+                reason: r.str("reason"),
+                author: r.str("author"),
+            })
+        })
+        .collect()
+}
+
+/// How `alert_silences.matchers` holds a silence's matchers: a JSON list of `label=value`.
+pub fn silence_matchers_json(matchers: &[alerts::Matcher]) -> String {
+    let texts: Vec<String> = matchers.iter().map(alerts::Matcher::text).collect();
+    serde_json::to_string(&texts).unwrap_or_else(|_| "[]".into())
+}
+
+/// Stores `s` (a new silence; its id comes from the row).
+pub fn silence_insert_stmt(s: &alerts::Silence, now: i64) -> Stmt {
+    Stmt::new(
+        "insert into alert_silences(matchers, starts_at, ends_at, reason, author, created_at) values(?,?,?,?,?,?) returning id",
+        args![
+            silence_matchers_json(&s.matchers),
+            s.starts_at,
+            s.ends_at,
+            s.reason.clone(),
+            s.author.clone(),
+            now
+        ],
+    )
+}
+
+/// Ends silence `id` at `now`: a page it held back pages on the watcher's next run.
+pub fn silence_expire_stmt(id: i64, now: i64) -> Stmt {
+    Stmt::new(
+        "update alert_silences set ends_at = ? where id = ? and ends_at > ?",
+        args![now, id, now],
+    )
+}
+
+/// The site of each node that has one (`select id, site from nodes`), for the `site` matcher.
+pub fn sites_from(rows: &Rows) -> std::collections::BTreeMap<i64, String> {
+    rows.iter()
+        .filter_map(|r| Some((r.i64("id"), r.opt_str("site").filter(|s| !s.is_empty())?)))
+        .collect()
+}
+
 /// A test page: the watcher sends it on its next run through every channel, the real path.
 pub fn test_stmt(now: i64) -> Stmt {
     open_stmt(&Alert::plain(alerts::Class::Test), now)
@@ -657,11 +723,16 @@ pub async fn run_once<H: HttpPost>(
         .collect();
     let sql = "select class, node_id, block_id, until from alert_mutes where until > ?";
     let mutes = mutes_from(&rows_or_none(db, sql, args![now], &mut out.problems).await?);
+    let mut silences =
+        silences_from(&rows_or_none(db, SILENCES_SQL, args![now], &mut out.problems).await?);
+    silences.extend(mutes.iter().map(alerts::Silence::from));
+    let sql = "select id, site from nodes";
+    let sites = sites_from(&rows_or_none(db, sql, vec![], &mut out.problems).await?);
     let last_more = marks
         .iter()
         .find(|m| m.key == alerts::MORE_MARK)
         .map(|m| m.at);
-    let due = alerts::due_notices(&rows, &mutes, now, last_more);
+    let due = alerts::due_notices_with(&rows, &silences, &sites, now, last_more);
     out.notices = due.notices;
     out.held = due.held;
     // the watcher's memory and its own row: a failure here costs two rules and a line in AzCtl,
@@ -671,6 +742,12 @@ pub async fn run_once<H: HttpPost>(
         "delete from alert_mutes where until < ?",
         args![now - MUTES_KEPT_SECS],
     ));
+    if !silences.is_empty() || out.problems.iter().all(|p| !p.contains("alert_silences")) {
+        upkeep.push(Stmt::new(
+            "delete from alert_silences where ends_at < ?",
+            args![now - MUTES_KEPT_SECS],
+        ));
+    }
     upkeep.push(service_stmt(SERVICE_WATCHER, now, own_token));
     execute_or_note(db, &upkeep, "watcher upkeep", &mut out.problems).await?;
     out.status = status_json(&facts.health(), now, down_secs);

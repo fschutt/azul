@@ -824,8 +824,18 @@ impl S3 for AzlinS3 {
             let body = if len == 0 {
                 StreamingBlob::from_bytes(Bytes::new())
             } else {
-                let mut rx =
-                    datapath::read_stream(self.node.clone(), meta.chunks.clone(), start, end);
+                // a client's read: what it misses is admitted to the object cache under its name
+                let reader = crate::s3d::memory::cache::Reader::Client {
+                    bucket: input.bucket.clone(),
+                    key: input.key.clone(),
+                };
+                let mut rx = datapath::read_stream(
+                    self.node.clone(),
+                    meta.chunks.clone(),
+                    start,
+                    end,
+                    reader,
+                );
                 // the first piece is read before the headers go out: an object whose start
                 // cannot be read is answered with an error status, never a 200 that breaks off
                 // (a later chunk that fails can only break the body off)

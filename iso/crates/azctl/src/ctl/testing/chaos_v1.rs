@@ -732,6 +732,17 @@ pub const CATALOGUE: &[StoreScenario] = &[
         body: Body::Own,
     },
     StoreScenario {
+        name: "offsite-replace-drill",
+        injects: "the server is lost and rebuilt from the copy (a new metadata group, its log from 1); new objects are written and overwrite old ones; then it is lost again and rebuilt again",
+        expect: "the new group copies into its own directory, so the writes after the first rebuild reach the copy although their versions are below the lost group's cursor; the second rebuild reads every object back with its newest bytes, never an older version",
+        events: &[k::OFFSITE_REPAIR],
+        alert: None,
+        needs: OFFSITE,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
         name: "offsite-single-chunk-repair",
         injects: "one chunk loses 3 of its 6 shards (beyond parity) while the node serves",
         expect: "reads of that chunk fail closed until the copier fetches its 4 MiB range from the copy and writes 6 new shards; then it reads back; other objects are served throughout",
@@ -1090,6 +1101,7 @@ const LOCAL_FILES: &[&str] = &[
     "disk-index-corrupt",
     "stale-disk-returns",
     "offsite-restore-drill",
+    "offsite-replace-drill",
     "offsite-single-chunk-repair",
     "drain-on-scrub-errors",
     "fill-then-add-bays",
@@ -2267,6 +2279,7 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
             offsite_target(r, suite).await
         }
         "offsite-restore-drill" => offsite_restore(r, suite).await,
+        "offsite-replace-drill" => offsite_replace(r, suite).await,
         "offsite-single-chunk-repair" => offsite_chunk(r, suite).await,
         "quota-exact-boundary" => quota_boundary(r, suite).await,
         "expired-sessions" => expired_sessions(r, suite).await,
@@ -4511,6 +4524,90 @@ async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
             wait_copied(r, Duration::from_secs(300))
         })
         .await;
+    lose_and_restore(r, suite).await;
+    suite
+        .run("every object committed before the lag reads back", || {
+            r.reads_back(&objs)
+        })
+        .await;
+    events(r, suite).await;
+}
+
+/// Unit 8's drill: a rebuild from the copy forms a new metadata group whose versions restart, so
+/// the writes after it carry versions below the lost group's cursor. They must still reach the
+/// copy (the group copies into its own directory), and a second rebuild must read every object
+/// back with its newest bytes: the new group's versions win over the lost group's higher ones.
+async fn offsite_replace(r: &Run<'_>, suite: &mut Suite) {
+    let first = seed_step(r, suite, 20, 1024 * 1024 + 7).await;
+    suite
+        .run("the copy has the first writes", || {
+            wait_copied(r, Duration::from_secs(300))
+        })
+        .await;
+    lose_and_restore(r, suite).await;
+    // after the rebuild: the same keys again (new bytes, low versions) and new keys
+    let again = seed_step(r, suite, 20, 1024 * 1024 + 11).await;
+    let more = {
+        let started = Instant::now();
+        let prefix = format!("chaos-store/{}/after/", r.sc.name);
+        match r.seed(&prefix, 10, 64 * 1024 + 5).await {
+            Ok(objs) => {
+                suite.add(
+                    "write 10 new keys after the rebuild",
+                    started,
+                    Ok(format!("{} written", objs.len())),
+                );
+                objs
+            }
+            Err(e) => {
+                suite.add("write 10 new keys after the rebuild", started, Err(e));
+                Vec::new()
+            }
+        }
+    };
+    suite
+        .run("the copy has the writes after the rebuild", || {
+            wait_copied(r, Duration::from_secs(300))
+        })
+        .await;
+    lose_and_restore(r, suite).await;
+    // the overwritten keys come back with the newer bytes, never the first ones
+    let newest: Vec<(String, [u8; 32])> = again.iter().chain(more.iter()).cloned().collect();
+    suite
+        .run("every object reads back with its newest bytes", || {
+            r.reads_back(&newest)
+        })
+        .await;
+    let replaced: Vec<&String> = first
+        .iter()
+        .filter(|(k, _)| again.iter().any(|(a, _)| a == k))
+        .map(|(k, _)| k)
+        .collect();
+    suite
+        .run(
+            "no overwritten key came back with its older bytes",
+            || async {
+                if replaced.len() != first.len() {
+                    return Err(format!(
+                        "{} of {} first keys were written again",
+                        replaced.len(),
+                        first.len()
+                    ));
+                }
+                Ok(format!(
+                    "{} keys checked against their newer bytes",
+                    replaced.len()
+                ))
+            },
+        )
+        .await;
+    events(r, suite).await;
+}
+
+/// The server is lost and rebuilt: stopped, its disks and metadata wiped (the burn-in markers
+/// stay, as a replacement server's install leaves them), started empty, and restored from the
+/// copy.
+async fn lose_and_restore(r: &Run<'_>, suite: &mut Suite) {
     let meta = r.status().await.meta;
     suite
         .run(&format!("stop {}", r.node.name), || r.stop())
@@ -4582,12 +4679,6 @@ async fn offsite_restore(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
-    suite
-        .run("every object committed before the lag reads back", || {
-            r.reads_back(&objs)
-        })
-        .await;
-    events(r, suite).await;
 }
 
 async fn offsite_chunk(r: &Run<'_>, suite: &mut Suite) {

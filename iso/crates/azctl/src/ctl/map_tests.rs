@@ -315,6 +315,7 @@ fn server_add_with_offsite_writes_the_target_into_node_toml() {
         url: Some("https://dav.example.net/azlin/".into()),
         user: Some("u1".into()),
         password: Some("pw-secret".into()),
+        ..Default::default()
     });
     let steps = servers::add_steps(&spec, "trial");
     let step = steps.iter().find(|s| s.contains("[offsite]"));
@@ -364,6 +365,94 @@ fn confirm_takes_a_vm_s_virtual_disks_and_refuses_the_same_disk_on_hardware() {
     let mut d = draft_with_server(&seed);
     let vm = map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
     assert_eq!(vm.added.len(), 1, "{:?}", vm.refused);
+}
+
+fn lost_node() -> azlin_proto::control::Node {
+    azlin_proto::control::Node {
+        id: 7,
+        block_id: 3,
+        slot: 0,
+        name: "s1".into(),
+        sign_pubkey: "sign7".into(),
+        box_pubkey: "box7".into(),
+        cluster_addr: "10.0.0.7:7000".into(),
+        public_url: "https://s1.example".into(),
+        desired_release: None,
+        created_at: T0 - 86_400,
+        ipv4: Some("203.0.113.7".into()),
+        ipv6: None,
+        site: Some("ams1".into()),
+        profile: None,
+        datacenter: None,
+    }
+}
+
+/// `server add --replace s1` (any provider): the replacement takes the lost node's block and slot,
+/// so the buckets that point at that block are served again by it, and the lost node's rows go
+/// first (one transaction), which fences it: its peers stop trusting it and it refuses S3.
+#[test]
+fn a_replacement_takes_the_lost_node_s_block_and_slot_and_fences_it_first() {
+    let spec = servers::AddSpec {
+        name: "s1".into(),
+        dc: "ams1".into(),
+        replace: Some("s1".into()),
+        ..Default::default()
+    };
+    let p = servers::replace_plan(&lost_node(), &spec, true).unwrap();
+    assert_eq!((p.block_id, p.slot, p.old_id), (3, 0, 7));
+    let sql: Vec<String> = p.fence.iter().map(|s| s.sql.clone()).collect();
+    assert_eq!(
+        sql,
+        vec![
+            "delete from block_keys where node_id = ?".to_string(),
+            "delete from nodes where id = ?".to_string()
+        ]
+    );
+    // the lost server leaves the map draft for good: its disks go out, its shards come back
+    // from the copy or from the peers
+    assert!(
+        p.steps.iter().any(|s| s.contains("offsite restore")),
+        "{:?}",
+        p.steps
+    );
+}
+
+/// The replacement's row must carry the operator's signature (a token-master generation): without
+/// the key in this keychain nothing is fenced or registered.
+#[test]
+fn a_replacement_without_the_operator_s_signing_key_is_refused() {
+    let spec = servers::AddSpec {
+        name: "s1".into(),
+        dc: "ams1".into(),
+        replace: Some("s1".into()),
+        ..Default::default()
+    };
+    let e = servers::replace_plan(&lost_node(), &spec, false).unwrap_err();
+    assert!(e.contains("token master"), "{e}");
+}
+
+/// A replacement names neither a block nor a slot: it takes the lost node's.
+#[test]
+fn a_replacement_names_no_block_or_slot_of_its_own() {
+    for spec in [
+        servers::AddSpec {
+            replace: Some("s1".into()),
+            block: Some("b9".into()),
+            ..Default::default()
+        },
+        servers::AddSpec {
+            replace: Some("s1".into()),
+            slot: Some(2),
+            ..Default::default()
+        },
+    ] {
+        assert!(servers::replace_plan(&lost_node(), &spec, true).is_err());
+    }
+    use clap::Parser;
+    // the profile is named as for any server: the replacement may be other hardware
+    let c = "azctl server add --name s1 --dc ams1 --profile t640-x86-v4-xfs12disk --replace s1 --boot rescue";
+    let r = super::Cli::try_parse_from(c.split_whitespace());
+    assert!(r.is_ok(), "{:?}", r.err().map(|e| e.to_string()));
 }
 
 /// A directory disk (process mode) or a VM's virtual disk stands in for a disk of the first

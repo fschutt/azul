@@ -46,6 +46,7 @@ use super::control::Control;
 use super::ingest::{self, Placed, StoreShards};
 use super::map::MapState;
 use super::raft::ProposeError;
+use super::store::shard::index::IndexConfig;
 use super::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
 use super::{Node, NodeError};
 use crate::util::now;
@@ -138,8 +139,16 @@ pub fn map_dial(map: &ClusterMap, node: u64) -> Option<String> {
 /// signed with the operator's map key, so it vouches for a server's key as the node rows do. A
 /// server whose key does not parse is left out.
 pub fn map_pins(map: &ClusterMap) -> Vec<(u64, String, [u8; 32])> {
+    // A retired server (it has disks, and every one is out: `server remove`, a replace) is not
+    // trusted any more, so a lost server that comes back cannot dial its peers. A server whose
+    // disks are not confirmed yet has none and stays trusted.
+    let retired = |id: u32| {
+        let mut disks = map.disks.iter().filter(|d| d.server == id).peekable();
+        disks.peek().is_some() && disks.all(|d| d.state == DiskState::Out)
+    };
     map.servers
         .iter()
+        .filter(|s| !retired(s.id))
         .filter_map(|s| {
             let k = azlin_proto::keys::ed::verifying_key_from_b64(&s.sign_pubkey).ok()?;
             Some((u64::from(s.id), s.cluster_addr.clone(), k.to_bytes()))
@@ -662,6 +671,10 @@ pub fn try_open(node: &Node) -> Result<bool, String> {
         preallocate: !process_mode,
         // a disk takes shards only with this node's passed burn-in marker for its tag
         burnin: BurnInGate::Node(node.node_id),
+        // each index connection's page cache, sized by the memory budget
+        index: IndexConfig {
+            cache_kib: node.memory.index_cache_kib,
+        },
         ..ShardConfig::default()
     };
     let store = Arc::new(

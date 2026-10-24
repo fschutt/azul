@@ -45,6 +45,18 @@ impl Reqwest {
         });
         Reqwest { client }
     }
+
+    /// The transport for Turso's Platform API (api.turso.tech), which mints node tokens: it is
+    /// served under the same Amazon roots as the databases, so it trusts only those.
+    pub fn turso_platform(timeout: Duration) -> Self {
+        Reqwest::trusting(timeout, None, &turso_platform_policy())
+    }
+}
+
+/// The roots the Turso Platform API is trusted under: the control plane's compiled-in Amazon
+/// roots (a self-hosted libSQL has no Platform API, so no override applies).
+pub fn turso_platform_policy() -> super::trust::TrustPolicy {
+    super::trust::control_plane_or_none(&[])
 }
 
 /// The HTTP client with the system's resolver (`getaddrinfo`): azctl and the tools.

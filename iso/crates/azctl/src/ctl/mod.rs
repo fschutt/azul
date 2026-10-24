@@ -402,7 +402,9 @@ pub enum Cmd {
         #[arg(long)]
         interval: Option<u64>,
     },
-    /// The watcher's alerts: the open ones with what to do, a test alert, mutes, the rule table.
+    /// The watcher's alerts: the open ones with what to do, a test alert, mutes, silences, the
+    /// rule table. `azctl alert ...` is the same command.
+    #[command(alias = "alert")]
     Alerts {
         #[command(subcommand)]
         cmd: AlertsCmd,
@@ -604,6 +606,36 @@ pub enum AlertsCmd {
     },
     /// Every alert class: its severity, when it opens, its notice and what to do.
     Rules,
+    /// Silences: alerts matching labels open and show as silenced, but page nobody until the
+    /// silence ends (at most 90 days).
+    Silence {
+        #[command(subcommand)]
+        cmd: SilenceCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SilenceCmd {
+    /// A silence: `--match alert=offsite-missing [--match node=7] [--match site=ams1] --for 14d
+    /// --reason "..."`. Every matcher must hold; labels: alert, node, block, site, severity.
+    Add {
+        /// `label=value`, repeated; all must hold.
+        #[arg(long = "match", value_name = "LABEL=VALUE", required = true)]
+        matchers: Vec<String>,
+        /// How long: 2h, 14d (at most 90 days; a silence always ends).
+        #[arg(long = "for", value_name = "DURATION")]
+        duration: String,
+        /// Why: shown next to the silenced alerts.
+        #[arg(long)]
+        reason: String,
+        /// Who (default: AZLIN_OPERATOR, else the login name).
+        #[arg(long)]
+        author: Option<String>,
+    },
+    /// The silences in force.
+    List,
+    /// End a silence now: what it held back pages on the watcher's next run.
+    Expire { id: i64 },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2435,9 +2467,10 @@ pub enum ServerCmd {
         /// Where node.toml and boot.txt go (default: <config>/<env>/servers/<name>).
         #[arg(long)]
         out: Option<std::path::PathBuf>,
-        /// Write the one-server stage's off-site target into node.toml's [offsite]: the secrets
-        /// repo's `<env>/offsite.url`, `.user`, `.password`.
-        #[arg(long)]
+        /// The off-site target for node.toml's [offsite] as `backup export --offsite` takes it
+        /// (AZLIN_OFFSITE_USER / AZLIN_OFFSITE_PASSWORD over the secrets repo's). Without it the
+        /// secrets repo's `<env>/offsite.url`, `.user`, `.password` are taken, and required.
+        #[arg(long = "offsite", conflicts_with = "no_offsite")]
         offsite: bool,
         /// Purchase price, e.g. 2499.00 (in --currency).
         #[arg(long)]
@@ -2466,6 +2499,15 @@ pub enum ServerCmd {
         vat: String,
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
+        /// Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the
+        /// secrets repo's <env>/offsite.url, .user and .password are required.
+        #[arg(long)]
+        no_offsite: bool,
+        /// Take over this lost node's block and slot (any provider): it is fenced first, the new
+        /// node is registered in its place, and its data comes back from the off-site copy or
+        /// the peers. Keep its --name to keep its endpoint.
+        #[arg(long, value_name = "NODE", conflicts_with_all = ["block", "slot"])]
+        replace: Option<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -2645,6 +2687,10 @@ pub enum NodeCmd {
         /// Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`).
         #[arg(long)]
         plain_http: bool,
+        /// Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the
+        /// secrets repo's <env>/offsite.url, .user and .password are required.
+        #[arg(long)]
+        no_offsite: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -3669,6 +3715,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     boot_disk,
                     no_boot_disk_data,
                     plain_http,
+                    no_offsite,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -3694,6 +3741,7 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                             boot_disk,
                             no_boot_disk_data,
                             plain_http,
+                            no_offsite,
                             dry_run,
                             yes,
                             replacing: None,
@@ -6451,6 +6499,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     life_months,
                     vat,
                     cluster,
+                    no_offsite,
+                    replace,
                     dry_run,
                 } => {
                     live_guard_unless(dry_run, &e, yes)?;
@@ -6501,6 +6551,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                         block,
                         slot,
                         boot,
+                        no_offsite,
+                        replace,
                         offsite: if with_offsite {
                             Some(offsite::target(&cfg, &e, None)?)
                         } else {
@@ -7618,6 +7670,30 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let ctl = ctl_for(&cfg, &e)?;
                     let a = alerts::unmute(&ctl, &class, node, block).await?;
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+                AlertsCmd::Silence { cmd } => {
+                    let ctl = ctl_for(&cfg, &e)?;
+                    match cmd {
+                        SilenceCmd::Add {
+                            matchers,
+                            duration,
+                            reason,
+                            author,
+                        } => {
+                            let a =
+                                alerts::silence_add(&ctl, &matchers, &duration, &reason, author)
+                                    .await?;
+                            out::emit(&a, |a| format!("{}\n", a.summary))?;
+                        }
+                        SilenceCmd::List => {
+                            let d = alerts::silence_list(&ctl).await?;
+                            out::emit(&d, alerts::silences_text)?;
+                        }
+                        SilenceCmd::Expire { id } => {
+                            let a = alerts::silence_expire(&ctl, id).await?;
+                            out::emit(&a, |a| format!("{}\n", a.summary))?;
+                        }
+                    }
                 }
             }
         }

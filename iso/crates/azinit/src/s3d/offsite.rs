@@ -19,9 +19,11 @@
 //! [`restore`] writes every live object of the copy into a new server through the normal write
 //! path, so they get fresh chunks and placement.
 //!
-//! Layout of the copy, under the target's base URL:
-//! `objects/<bucket id>/<version / 10000>/<version>-<key hash>.obj` (and `.json` beside it),
-//! `meta/snap-<index>.db` (and `.json`), `cursor.json`. Keys never appear in names.
+//! Layout of the copy, under the target's base URL: one directory per metadata group,
+//! `groups/<generation>-<group id>/`, and the root for the groups from before the ids
+//! (generation 0). Inside each: `objects/<bucket id>/<version / 10000>/<version>-<key hash>.obj`
+//! (and `.json` beside it), `meta/snap-<index>.db` (and `.json`), `cursor.json`. Keys never
+//! appear in names. Versions are the group's log indexes, so they compare only within a group.
 #![cfg_attr(
     not(test),
     deny(
@@ -236,6 +238,20 @@ impl DavClient {
     /// The base URL, for the status (it carries no credentials).
     pub fn target(&self) -> &str {
         &self.base
+    }
+
+    /// The same target and login with `dir` (ending in `/`, or empty) as the base: one group's
+    /// directory, whose layout is the root's. Makes nothing on the server: its own probe
+    /// ([`DavClient::ready`]) makes the directory when the copier first writes there.
+    pub fn at(&self, dir: &str) -> DavClient {
+        DavClient {
+            base: format!("{}{dir}", self.base),
+            auth: self.auth.clone(),
+            http: self.http.clone(),
+            dirs: Mutex::new(HashSet::new()),
+            ready: AtomicBool::new(false),
+            caps: Mutex::new(None),
+        }
     }
 
     fn method(method: &str) -> Result<reqwest::Method, DavError> {
@@ -738,6 +754,178 @@ pub fn newest_live(all: Vec<Sidecar>) -> Vec<Sidecar> {
         .collect()
 }
 
+// ---- one copy directory per metadata group ------------------------------------------------------
+//
+// Object versions are the metadata group's Raft log index, and a group formed anew (a replaced
+// server, a server rebuilt from the copy) restarts its log near 1. So each group copies into a
+// directory of its own, `groups/<generation>-<id>/`, holding the same layout as the root, and the
+// root is the groups from before the ids (generation 0). A copier only ever goes on from its own
+// group's cursor; a restore orders the groups by generation and versions within one group.
+
+/// Where the groups of this release keep their copies, under the target's base URL.
+const GROUPS: &str = "groups/";
+
+/// One metadata group's place in the copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupDir {
+    /// Its rank among the copy's groups: 0 for the root, then one above the newest at its start.
+    pub generation: u64,
+    /// The group's id ([`Source::group_id`]); none for the root.
+    pub id: Option<String>,
+    /// Its directory under the base URL, ending in `/`; empty for the root.
+    pub dir: String,
+}
+
+impl GroupDir {
+    /// The copy's root: the groups from before the ids.
+    pub fn legacy() -> GroupDir {
+        GroupDir {
+            generation: 0,
+            id: None,
+            dir: String::new(),
+        }
+    }
+
+    /// Group `id`'s directory at `generation`.
+    pub fn named(generation: u64, id: &str) -> GroupDir {
+        GroupDir {
+            generation,
+            id: Some(id.to_string()),
+            dir: format!("{GROUPS}{generation:06}-{id}/"),
+        }
+    }
+
+    /// `000001-<id>`, as `groups/` lists it; anything else is not a group directory.
+    fn parse(name: &str) -> Option<GroupDir> {
+        let (gen, id) = name.trim_end_matches('/').split_once('-')?;
+        let generation: u64 = gen.parse().ok()?;
+        (generation > 0 && !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .then(|| GroupDir::named(generation, id))
+    }
+}
+
+/// The copy's groups, oldest first: the root (generation 0, always listed: a restore finds it
+/// empty when no group from before wrote there), then every `groups/` directory.
+pub async fn copy_groups(dav: &DavClient) -> Result<Vec<GroupDir>, String> {
+    let mut out: Vec<GroupDir> = dav
+        .list(GROUPS)
+        .await
+        .map_err(dav_err)?
+        .iter()
+        .filter_map(|n| GroupDir::parse(n))
+        .collect();
+    out.sort_by_key(|g| g.generation);
+    out.insert(0, GroupDir::legacy());
+    Ok(out)
+}
+
+/// The directory group `id` copies into: its own when the copy has one, else a new one a
+/// generation above the newest. A group without an id copies into the root.
+pub fn dir_for(groups: &[GroupDir], id: Option<&str>) -> GroupDir {
+    let Some(id) = id else {
+        return GroupDir::legacy();
+    };
+    if let Some(g) = groups.iter().find(|g| g.id.as_deref() == Some(id)) {
+        return g.clone();
+    }
+    let newest = groups.iter().map(|g| g.generation).max().unwrap_or(0);
+    GroupDir::named(newest + 1, id)
+}
+
+/// Whether `st` is group `id`'s own state. Another group's cursor counts in another numbering:
+/// going on from it would skip this group's versions, so it is refused, loudly.
+pub fn check_group(st: &CopyState, id: Option<&str>) -> Result<(), String> {
+    if st.group.as_deref() == id {
+        return Ok(());
+    }
+    Err(format!(
+        "the copy's cursor belongs to another metadata group ({}, this one is {}): refusing to go on from it",
+        st.group.as_deref().unwrap_or("a group from before the ids"),
+        id.unwrap_or("a group from before the ids")
+    ))
+}
+
+/// A group's copy as its copier works on it: the directory, a client inside it, the state.
+pub struct GroupCopy {
+    /// Where in the copy.
+    pub dir: GroupDir,
+    /// A client whose base is that directory: the copy's layout below it is the root's.
+    pub dav: DavClient,
+    /// The copier's state, this group's own.
+    pub state: CopyState,
+}
+
+/// Opens `src`'s group in the copy: finds (or names) its directory and its cursor there, or takes
+/// `local` (this server's saved state) when it is the group's own. None while a group formed by
+/// this release waits for its id: it holds no version yet, and it never writes into the root.
+/// A cursor of another group is an error.
+pub async fn open_group<S: Source + ?Sized>(
+    src: &S,
+    root: &DavClient,
+    local: Option<CopyState>,
+) -> Result<Option<GroupCopy>, String> {
+    let id = src.group_id();
+    if id.is_none() && src.versions_after(&VersionCursor::default(), 1)?.is_empty() {
+        return Ok(None);
+    }
+    let groups = copy_groups(root).await?;
+    let dir = dir_for(&groups, id.as_deref());
+    // the directory is made by the group client's own probe, at the copier's first round
+    let dav = root.at(&dir.dir);
+    let state = match local.filter(|s| s.group == id) {
+        Some(s) => s,
+        None => match load_remote_state(&dav).await? {
+            Some(s) => {
+                check_group(&s, id.as_deref())?;
+                s
+            }
+            None => CopyState {
+                group: id.clone(),
+                ..CopyState::default()
+            },
+        },
+    };
+    Ok(Some(GroupCopy { dir, dav, state }))
+}
+
+/// The groups a restore reads: `from` (a directory as `[offsite] restore_from` names it, the root
+/// as "") and every newer one; all of them without it. An unknown name is an error.
+pub fn restore_groups(groups: &[GroupDir], from: Option<&str>) -> Result<Vec<GroupDir>, String> {
+    let Some(from) = from else {
+        return Ok(groups.to_vec());
+    };
+    let want = from.trim().trim_end_matches('/');
+    let start = groups
+        .iter()
+        .find(|g| g.dir.trim_end_matches('/') == want)
+        .ok_or_else(|| format!("[offsite] restore_from {from}: no such group in the copy"))?;
+    Ok(groups
+        .iter()
+        .filter(|g| g.generation >= start.generation)
+        .cloned()
+        .collect())
+}
+
+/// Each key's newest version across groups, unless deleted: the newer generation first, then the
+/// higher version within one generation. Two groups' version numbers never compare: the lost
+/// group's high ones never beat the replacement's low ones.
+pub fn newest_live_across(all: Vec<(u64, Sidecar)>) -> Vec<(u64, Sidecar)> {
+    let mut newest: BTreeMap<(String, String), (u64, Sidecar)> = BTreeMap::new();
+    for (g, s) in all {
+        let k = (s.bucket.clone(), s.key.clone());
+        match newest.get(&k) {
+            Some((hg, have)) if (*hg, have.version) >= (g, s.version) => {}
+            _ => {
+                newest.insert(k, (g, s));
+            }
+        }
+    }
+    newest
+        .into_values()
+        .filter(|(_, s)| s.deleted_at.is_none())
+        .collect()
+}
+
 /// Where the copier stands; kept on this server and in the copy.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyState {
@@ -769,6 +957,10 @@ pub struct CopyState {
     /// When the last round ended.
     #[serde(default)]
     pub updated_at: i64,
+    /// The metadata group whose cursor this is ([`check_group`]); none for the root's groups
+    /// from before the ids.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 /// A version the copier could not read, waiting for another try.
@@ -919,6 +1111,10 @@ pub trait Source: Send + Sync {
     }
     /// The version's bytes.
     fn read(&self, meta: &ObjectMeta) -> BodyStream;
+    /// The metadata group's id from its founding entry; none for a group from before the ids.
+    fn group_id(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Source for Node {
@@ -955,8 +1151,19 @@ impl Source for Node {
         self.sm.snapshot_index()
     }
 
+    fn group_id(&self) -> Option<String> {
+        self.sm.lock().group_id()
+    }
+
     fn read(&self, meta: &ObjectMeta) -> BodyStream {
-        let rx = super::datapath::read_stream(self.self_arc(), meta.chunks.clone(), 0, meta.size);
+        // the copy reads every object once: it takes the cache's hits but admits nothing
+        let rx = super::datapath::read_stream(
+            self.self_arc(),
+            meta.chunks.clone(),
+            0,
+            meta.size,
+            super::memory::cache::Reader::Background,
+        );
         Box::pin(futures::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
         }))
@@ -1210,10 +1417,25 @@ pub struct Offsite {
     pub tried: Mutex<std::collections::HashMap<[u8; 16], Asked>>,
 }
 
+/// The HTTP client for the target `cfg` names: it trusts the Storage Box's DigiCert roots, or the
+/// roots `[offsite] roots` names, and nothing else. The WebDAV password goes over this connection,
+/// so a certificate from any other CA must not be enough to receive it. An error when the roots do
+/// not load: then there is no client, never one that trusts the public set instead.
+pub fn http_client(
+    cfg: &OffsiteToml,
+    dns: Option<&crate::util::dns::NodeResolver>,
+) -> Result<reqwest::Client, String> {
+    let policy = crate::util::trust::TrustPolicy::offsite(&cfg.roots)
+        .map_err(|e| format!("[offsite] roots: {e}"))?;
+    crate::util::http::try_build_client_trusting(Duration::from_secs(60), dns, &policy)
+}
+
 /// The node's client for `[offsite]`, when one is configured.
 pub fn client(node: &Node) -> Option<DavClient> {
     node.cfg.offsite.url.as_ref()?;
-    match DavClient::new(&node.cfg.offsite, node.http.clone()) {
+    let made = http_client(&node.cfg.offsite, Some(&node.dns))
+        .and_then(|http| DavClient::new(&node.cfg.offsite, http));
+    match made {
         Ok(c) => Some(c),
         Err(e) => {
             crate::event!(log::Level::Error, "offsite_error", "{e}");
@@ -1247,10 +1469,21 @@ fn save_local(node: &Node, st: &CopyState) {
 /// A node without an off-site client says so every hour while it leads its metadata group:
 /// an absent copy never lags, so `offsite_lag` would stay quiet forever, and at one server that
 /// copy is the only backup (the watcher pages `offsite-missing`).
+/// Whether this server copies now (or reports a missing copy): it leads its metadata group, is not
+/// draining, and is still in its block. A fenced server (its row gone after a replace) must not
+/// write into the copy its replacement restores from.
+pub(crate) fn copier_may_run(draining: bool, leader: bool, removed: bool) -> bool {
+    leader && !draining && !removed
+}
+
 async fn missing_loop(node: Arc<Node>) {
     loop {
-        if !node.draining.load(std::sync::atomic::Ordering::Relaxed) && node.raft.is_leader().await
-        {
+        let draining = node.draining.load(std::sync::atomic::Ordering::Relaxed);
+        if copier_may_run(
+            draining,
+            node.raft.is_leader().await,
+            node.control.removed(),
+        ) {
             crate::event!(
                 log::Level::Error,
                 "offsite_missing",
@@ -1272,8 +1505,11 @@ pub async fn copier_loop(node: Arc<Node>) {
     // a target that cannot be used (its URL carries credentials, or they would go over plain
     // http) fails every round as a target that does not answer does: the status, the check and
     // the lag alert show it
-    let dav = DavClient::new(&node.cfg.offsite, node.http.clone());
+    let dav = http_client(&node.cfg.offsite, Some(&node.dns))
+        .and_then(|http| DavClient::new(&node.cfg.offsite, http));
     let mut st: Option<CopyState> = None;
+    // this group's directory in the copy, opened with `st`
+    let mut group_dav: Option<DavClient> = None;
     // when this server's copier started copying (it leads); the lag of a copier that never
     // succeeded counts from here
     let mut since = now();
@@ -1283,32 +1519,57 @@ pub async fn copier_loop(node: Arc<Node>) {
     loop {
         tokio::time::sleep(pause).await;
         pause = IDLE;
-        if node.draining.load(std::sync::atomic::Ordering::Relaxed) || !node.raft.is_leader().await
-        {
+        let draining = node.draining.load(std::sync::atomic::Ordering::Relaxed);
+        if !copier_may_run(
+            draining,
+            node.raft.is_leader().await,
+            node.control.removed(),
+        ) {
             // another server copies; its cursor is in the copy when this one leads again
             st = None;
             continue;
         }
         let t = now();
-        let loaded = match (&dav, st.take()) {
-            (Err(e), _) => Err(e.clone()),
-            (Ok(_), Some(s)) => Ok(s),
-            (Ok(dav), None) => {
+        // the group's founding entry may land after the copier's start: a state of another
+        // group (or none) is put aside and the group's own copy opened anew
+        let gid = Source::group_id(&*node);
+        if st.as_ref().is_some_and(|s| s.group != gid) {
+            st = None;
+            group_dav = None;
+        }
+        let loaded = match (&dav, st.take(), group_dav.take()) {
+            (Err(e), _, _) => Err(e.clone()),
+            (Ok(_), Some(s), Some(d)) => Ok(Some((s, d))),
+            (Ok(root), _, _) => {
                 since = t;
-                match load_local(&node) {
-                    Some(s) => Ok(s),
-                    None => load_remote_state(dav)
-                        .await
-                        .map(Option::unwrap_or_default)
-                        .map_err(|e| format!("the copy's cursor: {e}")),
-                }
+                open_group(&*node, root, load_local(&node))
+                    .await
+                    .map(|g| g.map(|g| (g.state, g.dav)))
+                    .map_err(|e| format!("the copy's cursor: {e}"))
             }
         };
+        let loaded = match loaded {
+            // a new group (no id, no version yet), before its founding entry: nothing to copy
+            // yet. The bootstrap proposes the entry; a founder that went down before it landed
+            // is covered here, by the group's leader (the first entry applied wins)
+            Ok(None) => {
+                let id = azlin_proto::hex(&azlin_proto::random_vec(8));
+                if let Err(e) = node
+                    .propose(azlin_proto::raft::RaftRequest::FoundGroup { id })
+                    .await
+                {
+                    log::info!(target: "azlin::offsite", "the group's founding entry: {e}");
+                }
+                continue;
+            }
+            Ok(Some(x)) => Ok(x),
+            Err(e) => Err(e),
+        };
         // `keep`: the state holds a real cursor, so the next round goes on from it
-        let ready = loaded.and_then(|s| dav.as_ref().map(|d| (s, d)).map_err(Clone::clone));
-        let (state, outcome, keep) = match ready {
-            Ok((mut state, dav)) => {
-                let r = step(&*node, dav, &mut state, since, t).await;
+        let (state, outcome, keep) = match loaded {
+            Ok((mut state, gdav)) => {
+                let r = step(&*node, &gdav, &mut state, since, t).await;
+                group_dav = Some(gdav);
                 (state, r.map(|done| done.more), true)
             }
             Err(e) => {
@@ -1369,6 +1630,42 @@ pub async fn copier_loop(node: Arc<Node>) {
     }
 }
 
+/// Proposes the founding entry of a group this server just formed: a random id, which
+/// [`open_group`] keys the group's copy directory by. The first founding entry applied wins, so
+/// a second founder changes nothing. It waits for the new group's first leader (proposals before
+/// one exists fail); a group that has its id already is left alone.
+pub async fn found_group(node: Arc<Node>) {
+    for _ in 0..90 {
+        if Source::group_id(&*node).is_some() {
+            return;
+        }
+        let id = azlin_proto::hex(&azlin_proto::random_vec(8));
+        match node
+            .propose(azlin_proto::raft::RaftRequest::FoundGroup { id })
+            .await
+        {
+            Ok(_) => return,
+            Err(e) => {
+                log::info!(target: "azlin::offsite", "the group's founding entry: {e}; again in 2 s")
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    crate::event!(
+        log::Level::Error,
+        "offsite_error",
+        "the new metadata group has no id after 3 minutes: its off-site copy waits for one"
+    );
+}
+
+/// A client inside this server's group's directory: a repair reads versions of its own group's
+/// numbering. The root for a group from before the ids.
+async fn own_group(node: &Node, root: &DavClient) -> Result<DavClient, String> {
+    let groups = copy_groups(root).await?;
+    let id = Source::group_id(node);
+    Ok(root.at(&dir_for(&groups, id.as_deref()).dir))
+}
+
 /// `/admin/status` `store_v1.offsite` and `/admin/offsite`.
 pub fn status_json(node: &Node) -> serde_json::Value {
     let copy = node
@@ -1405,7 +1702,8 @@ pub async fn repair_object(
     bucket: &str,
     key: &str,
 ) -> Result<serde_json::Value, String> {
-    let dav = client(node).ok_or("no [offsite] url")?;
+    let root = client(node).ok_or("no [offsite] url")?;
+    let dav = own_group(node, &root).await?;
     let ctx = node
         .placed
         .get()
@@ -1501,9 +1799,16 @@ pub fn ask_again(asked: Asked, now: i64, copy_at: i64) -> bool {
 /// at most once in [`REPAIR_AGAIN_SECS`]. Returns how many came back. Without an off-site copy
 /// there is nothing to ask; the `piece_lost` event has told the operator already.
 pub async fn repair_lost(node: &Node, lost: &[(u32, [u8; 16])]) -> u64 {
-    let (Some(dav), Some(ctx), Some(view)) = (client(node), node.placed.get(), node.maps.view())
+    let (Some(root), Some(ctx), Some(view)) = (client(node), node.placed.get(), node.maps.view())
     else {
         return 0;
+    };
+    let dav = match own_group(node, &root).await {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!(target: "azlin::offsite", "the copy's groups: {e}");
+            return 0;
+        }
     };
     let t = now();
     let copy_at = node
@@ -1657,20 +1962,8 @@ async fn write_stream(path: &std::path::Path, mut body: BodyStream) -> Result<()
     f.sync_all().await.map_err(|e| e.to_string())
 }
 
-/// Writes every live object of the copy into this server through the normal write path (a new
-/// server after the old one was lost): each key's newest version, tombstones taken from the
-/// newest snapshot in the copy. Progress goes into `/admin/offsite`; returns the totals.
-pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
-    let dav = client(&node).ok_or("no [offsite] url")?;
-    dav.ready().await.map_err(dav_err)?;
-    let progress = |v: serde_json::Value| {
-        *node
-            .offsite
-            .restore
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(v);
-    };
-    progress(json!({ "state": "listing" }));
+/// The sidecars of one group's directory, with that group's tombstones from its newest snapshot.
+async fn group_sidecars(node: &Node, dav: &DavClient) -> Result<Vec<Sidecar>, String> {
     let mut sides = Vec::new();
     for b in dav.list("objects/").await.map_err(dav_err)? {
         for group in dav.list(&format!("objects/{b}/")).await.map_err(dav_err)? {
@@ -1693,21 +1986,56 @@ pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
             }
         }
     }
-    if let Some((index, tombs)) = snapshot_tombstones(&node, &dav, &sides).await? {
+    if let Some((index, tombs)) = snapshot_tombstones(node, dav, &sides).await? {
         for s in sides.iter_mut().filter(|s| s.version <= index) {
             if let Some(d) = tombs.get(&(s.bucket.clone(), s.key.clone(), s.version)) {
                 s.deleted_at = *d;
             }
         }
     }
-    let live = newest_live(sides);
+    Ok(sides)
+}
+
+/// Writes every live object of the copy into this server through the normal write path (a new
+/// server after the old one was lost): each key's newest version over the copy's groups (the
+/// newer generation first, then the version within it; [`newest_live_across`]), tombstones taken
+/// from each group's newest snapshot. `[offsite] restore_from` starts it at a named group.
+/// Progress goes into `/admin/offsite`; returns the totals.
+pub async fn restore(node: Arc<Node>) -> Result<serde_json::Value, String> {
+    let root = client(&node).ok_or("no [offsite] url")?;
+    root.ready().await.map_err(dav_err)?;
+    let progress = |v: serde_json::Value| {
+        *node
+            .offsite
+            .restore
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(v);
+    };
+    progress(json!({ "state": "listing" }));
+    let groups = restore_groups(
+        &copy_groups(&root).await?,
+        node.cfg.offsite.restore_from.as_deref(),
+    )?;
+    let mut all = Vec::new();
+    let mut clients = BTreeMap::new();
+    for g in &groups {
+        let dav = root.at(&g.dir);
+        for s in group_sidecars(&node, &dav).await? {
+            all.push((g.generation, s));
+        }
+        clients.insert(g.generation, dav);
+    }
+    let live = newest_live_across(all);
     let total = live.len();
     let (mut done, mut bytes, mut failed) = (0usize, 0u64, Vec::new());
-    for s in live {
+    for (generation, s) in live {
         progress(
             json!({ "state": "writing", "done": done, "total": total, "bytes": bytes, "failed": failed.len() }),
         );
-        match restore_one(&node, &dav, &s).await {
+        let Some(dav) = clients.get(&generation) else {
+            continue;
+        };
+        match restore_one(&node, dav, &s).await {
             Ok(()) => {
                 done += 1;
                 bytes = bytes.saturating_add(s.size);

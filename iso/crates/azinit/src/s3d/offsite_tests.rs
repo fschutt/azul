@@ -266,6 +266,8 @@ fn client(url: &str) -> DavClient {
         url: Some(url.into()),
         user: Some("u1".into()),
         password: Some("pw".into()),
+        roots: Vec::new(),
+        restore_from: None,
     };
     DavClient::new(&cfg, reqwest::Client::new()).unwrap()
 }
@@ -355,6 +357,8 @@ struct Mem {
     index: Mutex<u64>,
     /// Versions whose bytes cannot be read now (a lost chunk): their stream breaks off.
     broken: Mutex<std::collections::BTreeSet<u64>>,
+    /// The metadata group's id ([`Source::group_id`]); none for a group from before the ids.
+    group: Mutex<Option<String>>,
 }
 
 impl Mem {
@@ -365,6 +369,7 @@ impl Mem {
             snapshot: Mutex::new(None),
             index: Mutex::new(0),
             broken: Mutex::new(Default::default()),
+            group: Mutex::new(None),
         }
     }
 
@@ -431,6 +436,10 @@ impl Source for Mem {
 
     fn snapshot(&self) -> Option<crate::s3d::meta::sm::VerifiedSnapshot> {
         self.snapshot.lock().unwrap().clone()
+    }
+
+    fn group_id(&self) -> Option<String> {
+        self.group.lock().unwrap().clone()
     }
 
     fn read(&self, meta: &ObjectMeta) -> BodyStream {
@@ -814,6 +823,223 @@ fn a_lost_chunk_is_asked_again_once_the_copy_moved_on() {
     );
 }
 
+/// Only the leader of a server that is still in its block copies (or reports a missing copy): a
+/// fenced server (its row gone after a replace) must not write into the copy its replacement
+/// restores from, and must not page about a copy it no longer owns.
+#[test]
+fn a_fenced_server_neither_copies_nor_reports_a_missing_copy() {
+    assert!(super::copier_may_run(false, true, false));
+    assert!(!super::copier_may_run(false, true, true), "fenced");
+    assert!(!super::copier_may_run(true, true, false), "draining");
+    assert!(
+        !super::copier_may_run(false, false, false),
+        "not the leader"
+    );
+}
+
+// ---- one copy directory per metadata group -------------------------------------------------------
+
+/// A source standing for one metadata group: `Mem` with its group id and its log starting at `from`.
+fn group_src(id: Option<&str>, from: u64) -> Mem {
+    let m = Mem::new();
+    *m.index.lock().unwrap() = from;
+    *m.group.lock().unwrap() = id.map(String::from);
+    m
+}
+
+/// After a replace the new metadata group's log starts near 1, far below the lost group's
+/// cursor. It copies into a directory of its own, a generation above the lost group's, so its
+/// writes go to the copy at once instead of waiting for its log to pass the old cursor.
+#[tokio::test]
+async fn after_a_replace_the_new_group_s_writes_are_copied_below_the_old_cursor() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    // the lost server: a group from before (no id, the copy's root: generation 0)
+    let lost = group_src(None, 500);
+    lost.put("a", b"old a", 100);
+    lost.put("b", b"old b", 101);
+    let mut g = open_group(&lost, &c, None)
+        .await
+        .unwrap()
+        .expect("a legacy group copies");
+    assert_eq!(g.dir, GroupDir::legacy());
+    round(&lost, &g.dav, &mut g.state, 200).await.unwrap();
+    assert!(g.state.cursor.version > 500);
+    // the replacement: a new group, its versions start at 1
+    let new = group_src(Some("1f2e3d4c5b6a7980"), 0);
+    let v = new.put("a", b"new a", 300);
+    assert!(v < 10);
+    let mut n = open_group(&new, &c, None)
+        .await
+        .unwrap()
+        .expect("its group is known");
+    assert_eq!(n.dir.generation, 1);
+    assert_eq!(n.dir.dir, "groups/000001-1f2e3d4c5b6a7980/");
+    let done = round(&new, &n.dav, &mut n.state, 400).await.unwrap();
+    assert_eq!(done.objects, 1, "copied, below the lost group's cursor");
+    let files = dav
+        .lock()
+        .unwrap()
+        .files
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(
+        files
+            .iter()
+            .any(|f| f.starts_with("/copy/groups/000001-1f2e3d4c5b6a7980/objects/")),
+        "{files:?}"
+    );
+    assert!(
+        files.contains(&"/copy/cursor.json".to_string()),
+        "the lost group's cursor is left alone"
+    );
+    // a third group comes a generation above both
+    let third = group_src(Some("aaaaaaaaaaaaaaaa"), 0);
+    let t = open_group(&third, &c, None).await.unwrap().unwrap();
+    assert_eq!(t.dir.generation, 2);
+    // and the new group finds its own directory again (a restart, a new leader)
+    let again = open_group(&new, &c, None).await.unwrap().unwrap();
+    assert_eq!(again.dir, n.dir);
+    assert_eq!(
+        again.state.cursor, n.state.cursor,
+        "its own cursor, from its own directory"
+    );
+}
+
+/// A group formed by this release waits for its id (the founding entry) before it copies, so it
+/// never writes into the copy's root, which belongs to the groups from before.
+#[tokio::test]
+async fn a_new_group_without_its_id_yet_copies_nothing() {
+    let (url, dav) = dav_server().await;
+    let c = client(&url);
+    let fresh = group_src(None, 0);
+    assert!(open_group(&fresh, &c, None).await.unwrap().is_none());
+    assert!(dav.lock().unwrap().files.is_empty());
+}
+
+/// A copier whose directory holds another group's cursor (a mix-up, a hand-copied directory)
+/// refuses loudly instead of going on from it; the error makes the lag grow, which pages.
+#[tokio::test]
+async fn a_copier_pointed_at_a_foreign_group_s_cursor_refuses() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let foreign = CopyState {
+        group: Some("ffffffffffffffff".into()),
+        cursor: VersionCursor {
+            version: 900,
+            bucket: "b".into(),
+            key: "z".into(),
+        },
+        ..CopyState::default()
+    };
+    c.put_bytes(
+        "groups/000001-1f2e3d4c5b6a7980/cursor.json",
+        Bytes::from(serde_json::to_vec(&foreign).unwrap()),
+    )
+    .await
+    .unwrap();
+    let mine = group_src(Some("1f2e3d4c5b6a7980"), 0);
+    mine.put("a", b"x", 10);
+    let e = open_group(&mine, &c, None).await.err().expect("refused");
+    assert!(e.contains("another metadata group"), "{e}");
+    // a local state of another group is refused the same way
+    assert!(check_group(&foreign, Some("1f2e3d4c5b6a7980")).is_err());
+    assert!(check_group(&foreign, Some("ffffffffffffffff")).is_ok());
+    let legacy = CopyState::default();
+    assert!(check_group(&legacy, None).is_ok());
+    assert!(
+        check_group(&legacy, Some("1f2e3d4c5b6a7980")).is_err(),
+        "a group with an id never takes a cursor without one"
+    );
+}
+
+fn gen_side(key: &str, version: u64, deleted: Option<i64>) -> Sidecar {
+    Sidecar {
+        bucket: "b".into(),
+        key: key.into(),
+        version,
+        size: 1,
+        etag: "e".into(),
+        content_type: None,
+        user_meta: vec![],
+        created_at: 0,
+        deleted_at: deleted,
+        cache_control: None,
+        content_disposition: None,
+        content_encoding: None,
+    }
+}
+
+/// A restore across groups orders by generation first and by version within one: the lost
+/// group's high version numbers never beat the replacement's low ones, so it returns the newest
+/// data and never an older version; a key the newer group deleted stays deleted.
+#[test]
+fn a_restore_across_two_groups_returns_the_newest_data_and_never_an_older_version() {
+    let all = vec![
+        (0, gen_side("a", 900, None)),
+        (1, gen_side("a", 2, None)),
+        (0, gen_side("b", 901, None)),
+        (0, gen_side("c", 905, None)),
+        (1, gen_side("c", 3, Some(50))),
+        (0, gen_side("d", 800, Some(40))),
+        (1, gen_side("e", 4, None)),
+        (1, gen_side("e", 7, None)),
+    ];
+    let keep: Vec<(String, u64, u64)> = newest_live_across(all)
+        .into_iter()
+        .map(|(g, s)| (s.key, g, s.version))
+        .collect();
+    assert_eq!(
+        keep,
+        vec![
+            ("a".to_string(), 1, 2),
+            ("b".to_string(), 0, 901),
+            ("e".to_string(), 1, 7),
+        ]
+    );
+}
+
+/// `[offsite] restore_from` names the directory a restore starts at: that group and every newer
+/// one; unset, every group of the copy. An unknown name is an error, not a silent empty restore.
+#[test]
+fn restore_from_starts_the_restore_at_the_named_group() {
+    let groups = vec![
+        GroupDir::legacy(),
+        GroupDir::named(1, "1111111111111111"),
+        GroupDir::named(2, "2222222222222222"),
+    ];
+    let gens = |from: Option<&str>| {
+        restore_groups(&groups, from).map(|v| v.iter().map(|g| g.generation).collect::<Vec<_>>())
+    };
+    assert_eq!(gens(None), Ok(vec![0, 1, 2]));
+    assert_eq!(
+        gens(Some("groups/000001-1111111111111111/")),
+        Ok(vec![1, 2])
+    );
+    assert_eq!(gens(Some("groups/000001-1111111111111111")), Ok(vec![1, 2]));
+    assert_eq!(gens(Some("")), Ok(vec![0, 1, 2]), "the root: generation 0");
+    assert!(gens(Some("groups/000009-nope/")).is_err());
+}
+
+/// The group's id comes from its founding entry, applied once: a second founding entry (a race of
+/// two founders) changes nothing, and every member reads the same id.
+#[test]
+fn a_group_keeps_the_id_of_its_first_founding_entry() {
+    let src = Mem::new();
+    assert_eq!(src.db.lock().unwrap().group_id(), None);
+    src.apply(RaftRequest::FoundGroup {
+        id: "1f2e3d4c5b6a7980".into(),
+    });
+    src.apply(RaftRequest::FoundGroup {
+        id: "ffffffffffffffff".into(),
+    });
+    assert_eq!(
+        src.db.lock().unwrap().group_id().as_deref(),
+        Some("1f2e3d4c5b6a7980")
+    );
+}
+
 /// A WebDAV server (RFC 4918 class 1) with the verbs the copy uses is what the probe wants; a
 /// target that is not one is refused before anything is written to it.
 #[tokio::test]
@@ -947,6 +1173,7 @@ fn credentials_go_only_over_https_or_to_this_machine() {
             url: Some(url.into()),
             user: user.map(String::from),
             password: Some("pw".into()),
+            ..Default::default()
         };
         DavClient::new(&cfg, reqwest::Client::new()).map(|_| ())
     };

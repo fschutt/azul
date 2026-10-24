@@ -269,6 +269,11 @@ create table if not exists alert_mutes (         -- `azctl alerts mute`: the cla
   id integer primary key, class text not null,
   node_id integer, block_id integer,             -- one node's or block's pages only; null: every one
   until integer not null, created_at integer not null);
+create table if not exists alert_silences (      -- `azctl alert silence`: pages whose labels match open and show as silenced, nobody is told until ends_at
+  id integer primary key,
+  matchers text not null,                        -- JSON list of label=value (alert, node, block, site, severity); every one must hold
+  starts_at integer not null, ends_at integer not null,  -- at most 90 days apart; `silence expire` moves ends_at to now
+  reason text not null, author text not null, created_at integer not null);
 create table if not exists alert_marks (         -- the watcher's memory between runs: counters it compares
   key text primary key,                          -- dropped:n<node> | repair:n<node> | more
   tag text not null default '',                  -- the boot a dropped-lines count belongs to

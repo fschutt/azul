@@ -2,8 +2,11 @@
 //!
 //! The public web PKI is about 150 roots, and any one of them can issue a certificate for any
 //! name. Where the far end is known, a connection trusts only the roots that far end uses: the
-//! control plane (Turso, on Amazon's CA) and the ACME CA (Let's Encrypt). The rest keep the public
-//! set. The pinned roots are compiled in from `iso/crates/azinit/roots/`.
+//! control plane and Turso's Platform API (Amazon), the ACME CA and iroh's relays (Let's Encrypt),
+//! the off-site copy (the Storage Box, DigiCert) and the default encrypted DNS fallback (Quad9 and
+//! Cloudflare: DigiCert and SSL.com). The rest keep the public set: far ends the operator chooses
+//! (an S3 provider, a release mirror, a DNS server), and downloads whose content is checked by
+//! signature or hash anyway. The pinned roots are compiled in from `iso/crates/azinit/roots/`.
 
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use rustls::RootCertStore;
@@ -45,6 +48,29 @@ const ACME_PEMS: [&str; 2] = [
     include_str!("../../roots/ISRGRootX2.pem"),
 ];
 
+/// DigiCert's current roots, for the off-site copy: the Storage Box chains to Global Root G2 (via
+/// Thawte TLS RSA CA G1). G3 and the two G5 roots are the ones DigiCert issues under next, so a
+/// reissue at Hetzner does not stop the copy.
+const OFFSITE_PEMS: [&str; 4] = [
+    include_str!("../../roots/DigiCertGlobalRootG2.pem"),
+    include_str!("../../roots/DigiCertGlobalRootG3.pem"),
+    include_str!("../../roots/DigiCertTLSRSA4096RootG5.pem"),
+    include_str!("../../roots/DigiCertTLSECCP384RootG5.pem"),
+];
+
+/// The default encrypted DNS fallback's roots: Quad9 is served under DigiCert Global Root G3,
+/// Cloudflare under SSL.com Root Certification Authority ECC. Each CA's current roots are pinned.
+const PUBLIC_DNS_PEMS: [&str; 8] = [
+    include_str!("../../roots/DigiCertGlobalRootG2.pem"),
+    include_str!("../../roots/DigiCertGlobalRootG3.pem"),
+    include_str!("../../roots/DigiCertTLSRSA4096RootG5.pem"),
+    include_str!("../../roots/DigiCertTLSECCP384RootG5.pem"),
+    include_str!("../../roots/SSLcomRootCAECC.pem"),
+    include_str!("../../roots/SSLcomRootCARSA.pem"),
+    include_str!("../../roots/SSLcomTLSECCRootCA2022.pem"),
+    include_str!("../../roots/SSLcomTLSRSARootCA2022.pem"),
+];
+
 /// Every certificate in `pems` (PEM text); an entry that does not parse is an error naming it.
 pub fn certs_of(pems: &[&str]) -> Result<Vec<CertificateDer<'static>>, String> {
     let mut out = Vec::new();
@@ -84,6 +110,21 @@ impl TrustPolicy {
         }
         let pems: Vec<&str> = override_pems.iter().map(String::as_str).collect();
         certs_of(&pems).map(TrustPolicy::Pinned)
+    }
+
+    /// The off-site copy's: [`OFFSITE_PEMS`], or `override_pems` when node.toml `[offsite] roots`
+    /// names the CA of a target that is not a Storage Box.
+    pub fn offsite(override_pems: &[String]) -> Result<TrustPolicy, String> {
+        if override_pems.is_empty() {
+            return certs_of(&OFFSITE_PEMS).map(TrustPolicy::Pinned);
+        }
+        let pems: Vec<&str> = override_pems.iter().map(String::as_str).collect();
+        certs_of(&pems).map(TrustPolicy::Pinned)
+    }
+
+    /// The default encrypted DNS fallback's (Quad9 and Cloudflare): [`PUBLIC_DNS_PEMS`].
+    pub fn public_dns() -> Result<TrustPolicy, String> {
+        certs_of(&PUBLIC_DNS_PEMS).map(TrustPolicy::Pinned)
     }
 
     /// The certificates a pinned or extended policy names (none for the public set).
@@ -328,5 +369,105 @@ mod tests {
         let plus = TrustPolicy::WebPkiPlus(vec![other.der.clone()]);
         assert_eq!(get(&plus, at_other).await, Ok(200));
         assert!(get(&TrustPolicy::WebPki, at_pinned).await.is_err());
+    }
+
+    /// Every root of `policy` is also a root of the public set (same key, same subject).
+    fn assert_public_roots(policy: &TrustPolicy) {
+        for anchor in &roots_for(policy).roots {
+            assert!(
+                webpki_roots::TLS_SERVER_ROOTS.iter().any(|p| {
+                    p.subject_public_key_info.as_ref() == anchor.subject_public_key_info.as_ref()
+                        && p.subject.as_ref() == anchor.subject.as_ref()
+                }),
+                "a pinned root that is not a public root in {policy:?}"
+            );
+        }
+    }
+
+    /// The Storage Box is served under DigiCert (checked 2026-10-22: *.your-storagebox.de ->
+    /// Thawte TLS RSA CA G1 -> DigiCert Global Root G2). DigiCert's four current roots are pinned;
+    /// node.toml `[offsite] roots` replaces them for a target under another CA.
+    #[test]
+    fn the_offsite_copy_pins_digicert_s_four_roots_or_the_operator_s() {
+        let policy = TrustPolicy::offsite(&[]).unwrap();
+        assert_eq!(roots_for(&policy).len(), 4);
+        assert_public_roots(&policy);
+        let own = ca("our webdav");
+        assert_eq!(
+            TrustPolicy::offsite(std::slice::from_ref(&own.pem)).unwrap(),
+            TrustPolicy::Pinned(vec![own.der.clone()])
+        );
+        assert!(TrustPolicy::offsite(&["not a certificate".into()]).is_err());
+    }
+
+    /// The default encrypted DNS fallback, Quad9 and Cloudflare (checked 2026-10-22:
+    /// dns.quad9.net -> DigiCert Global Root G3, cloudflare-dns.com -> SSL.com Root ECC), trusts
+    /// DigiCert's and SSL.com's current roots: eight, all public.
+    #[test]
+    fn the_default_dns_fallback_pins_the_roots_quad9_and_cloudflare_use() {
+        let policy = TrustPolicy::public_dns().unwrap();
+        assert_eq!(roots_for(&policy).len(), 8);
+        assert_public_roots(&policy);
+    }
+
+    /// api.turso.tech, where azctl mints node tokens, is served under the same Amazon roots as the
+    /// databases (checked 2026-10-22: Amazon RSA 2048 M01 -> Amazon Root CA 1).
+    #[test]
+    fn the_turso_platform_api_is_trusted_under_the_control_plane_s_roots() {
+        assert_eq!(
+            crate::util::http::turso_platform_policy(),
+            TrustPolicy::control_plane(&[]).unwrap()
+        );
+    }
+
+    /// The off-site client reaches a target under its pinned root and refuses one under any
+    /// other; with no `roots` it trusts DigiCert's only, so a test CA is refused too.
+    #[tokio::test]
+    async fn the_offsite_client_refuses_a_target_under_another_ca() {
+        let (pinned, other) = (ca("our webdav"), ca("another trusted root"));
+        let (at_pinned, at_other) = (serve(&pinned).await, serve(&other).await);
+        let fetch = |roots: Vec<String>, port: u16| async move {
+            let cfg = azlin_proto::node_toml::OffsiteToml {
+                url: Some(format!("https://localhost:{port}/azlin/")),
+                roots,
+                ..Default::default()
+            };
+            let client = crate::s3d::offsite::http_client(&cfg, None)?;
+            client
+                .get(format!("https://localhost:{port}/"))
+                .send()
+                .await
+                .map(|r| r.status().as_u16())
+                .map_err(|e| format!("{e:?}"))
+        };
+        assert_eq!(fetch(vec![pinned.pem.clone()], at_pinned).await, Ok(200));
+        assert!(fetch(vec![pinned.pem.clone()], at_other).await.is_err());
+        assert!(fetch(vec![], at_pinned).await.is_err());
+        assert!(fetch(vec!["not a certificate".into()], at_pinned)
+            .await
+            .is_err());
+    }
+
+    /// DNS over TLS with a pinned policy completes a handshake only with a resolver whose
+    /// certificate chains to a pinned root.
+    #[tokio::test]
+    async fn the_dns_over_tls_client_refuses_a_resolver_under_another_ca() {
+        let (pinned, other) = (ca("our resolver"), ca("another trusted root"));
+        let (at_pinned, at_other) = (serve(&pinned).await, serve(&other).await);
+        let policy = TrustPolicy::Pinned(vec![pinned.der.clone()]);
+        let cfg = crate::util::dns::tls_client_config(&policy).expect("a TLS config");
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+        let handshake = |port: u16| {
+            let connector = connector.clone();
+            async move {
+                let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+                connector.connect(name, tcp).await.map(|_| ())
+            }
+        };
+        assert!(handshake(at_pinned).await.is_ok());
+        assert!(handshake(at_other).await.is_err());
     }
 }

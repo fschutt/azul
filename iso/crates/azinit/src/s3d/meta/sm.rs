@@ -29,6 +29,7 @@ use openraft::{EntryPayload, LogId, StorageError, StorageIOError, StoredMembersh
 use rusqlite::params;
 
 use super::db::MetaDb;
+use crate::s3d::memory::cache::ObjectCache;
 use crate::s3d::raft::TypeConfig;
 
 type Entry = openraft::Entry<TypeConfig>;
@@ -45,6 +46,9 @@ pub struct StateMachine {
     /// A second copy of the snapshots on another device (the Raft log's mirror): with the SSD
     /// lost, meta.db comes back from here and the mirrored log replays after it.
     pub snap_mirror: Option<PathBuf>,
+    /// The object cache, told of every applied entry so a name that now points elsewhere gives
+    /// its blocks back ([`ObjectCache::on_applied`]); none where no cache runs (tools, tests).
+    pub cache: Option<Arc<ObjectCache>>,
 }
 
 fn io_err<E: std::fmt::Display>(e: E) -> std::io::Error {
@@ -270,7 +274,14 @@ impl StateMachine {
             db_path: db_path.to_path_buf(),
             snap_dir: snap_dir.to_path_buf(),
             snap_mirror: None,
+            cache: None,
         })
+    }
+
+    /// Tells `cache` of every entry this state machine applies.
+    pub fn with_cache(mut self, cache: Arc<ObjectCache>) -> StateMachine {
+        self.cache = Some(cache);
+        self
     }
 
     /// Keeps every new snapshot also in `dir` (another device).
@@ -633,6 +644,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         I::IntoIter: Send,
     {
         let entries: Vec<Entry> = entries.into_iter().collect();
+        let cache = self.cache.clone();
         self.blocking(move |db| {
             let mut out = Vec::with_capacity(entries.len());
             for e in entries {
@@ -654,6 +666,11 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                 };
                 tx.execute("insert or replace into sm_meta(key, value) values('last_applied', ?1)", params![enc(&Some(e.log_id))?]).map_err(io_err)?;
                 tx.commit().map_err(io_err)?;
+                // after the commit: a read that sees the new meta finds the old blocks gone (the
+                // keys alone already keep it from old bytes; this gives their memory back)
+                if let (Some(cache), EntryPayload::Normal(req)) = (&cache, &e.payload) {
+                    cache.on_applied(req);
+                }
                 out.push(resp);
             }
             Ok(out)
@@ -743,6 +760,10 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             db.meta_set("membership", &enc(&meta.last_membership)?)
                 .map_err(io_err)?;
             *guard = db;
+            // the names the cache filed its blocks under come from the replaced meta.db
+            if let Some(cache) = &me.cache {
+                cache.clear();
+            }
             let info = SnapInfo {
                 meta: meta.clone(),
                 file,
@@ -913,6 +934,68 @@ mod tests {
 
     fn open(dir: &std::path::Path) -> StateMachine {
         StateMachine::open(&dir.join("meta/meta.db"), &dir.join("meta/snapshots")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_get_after_a_delete_finds_no_object_and_the_cache_gave_the_blocks_back() {
+        use crate::s3d::memory::cache::{BlockKey, ChunkKey, Reader};
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Arc::new(ObjectCache::new(64 << 20));
+        let mut sm = open(dir.path()).with_cache(cache.clone());
+        let bytes = bytes::Bytes::from(vec![7u8; 1000]);
+        let chunk = azlin_proto::raft::ChunkRef {
+            id: [3; 16],
+            len: 1000,
+            piece_len: 250,
+            rot: 0,
+            pieces: vec![],
+            blake3: [0; 32],
+            epoch: 0,
+        };
+        let mut put = entry(1, "k");
+        if let EntryPayload::Normal(RaftRequest::Put { meta, .. }) = &mut put.payload {
+            meta.size = 1000;
+            meta.chunks = vec![chunk.clone()];
+        }
+        sm.apply(vec![put]).await.unwrap();
+        // a GET: the meta first, then its chunks' bytes through the cache
+        let meta = sm.lock().object("b", "k", false).unwrap().expect("written");
+        let reader = Reader::Client {
+            bucket: "b".into(),
+            key: "k".into(),
+        };
+        let disk = bytes.clone();
+        let got = cache
+            .read_through(&meta.chunks[0], 0, 1000, &reader, true, |f, l| {
+                std::future::ready(Ok(disk.slice(f..f + l)))
+            })
+            .await
+            .unwrap();
+        assert_eq!(got.concat(), bytes.to_vec());
+        let block = BlockKey {
+            chunk: ChunkKey::of(&chunk),
+            index: 0,
+        };
+        assert!(cache.contains(&block));
+        let delete = Entry {
+            log_id: LogId::new(openraft::CommittedLeaderId::new(1, 1), 2),
+            payload: EntryPayload::Normal(RaftRequest::Delete {
+                bucket: "b".into(),
+                key: "k".into(),
+                at: 5,
+                if_match: None,
+            }),
+        };
+        sm.apply(vec![delete]).await.unwrap();
+        assert!(
+            sm.lock().object("b", "k", false).unwrap().is_none(),
+            "the GET's meta lookup finds nothing: 404"
+        );
+        assert!(
+            !cache.contains(&block),
+            "the deleted name's blocks are given back"
+        );
+        assert_eq!(cache.bytes(), 0);
     }
 
     #[tokio::test]
