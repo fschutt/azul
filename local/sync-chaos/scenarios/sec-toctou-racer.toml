@@ -1,0 +1,25 @@
+id = "sec-toctou-racer"
+class = "security"
+title = "A local process flips a folder between a real folder and a link to outside, thousands of times, while 200 files come down into it"
+rules = ["S3", "S2"]
+refs = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+# The race is not deterministic, so no mutant is named: the deterministic version is
+# sec-toctou-dir-swap. This one shows the protection holds under a real race.
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "many", device = "a", dir = "sub", count = 200, text_prefix = "file" },
+  { do = "sync", device = "a" },
+  { do = "mkdir", device = "b", path = "sub/d000" },
+  { do = "racer", device = "b", path = "sub", target = "{outside}/victim" },
+  { do = "sync", device = "b", expect_exit = "any" },
+  { do = "sync", device = "b", expect_exit = "any" },
+  { do = "racer_stop" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "outside_untouched" },
+  { check = "no_temp_files", device = "b" },
+]

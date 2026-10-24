@@ -1,0 +1,26 @@
+id = "sec-remote-rollback"
+class = "security"
+title = "The server answers with an older index (rolled back, replayed, restored from an old copy): refused, nothing deleted here"
+rules = ["S15", "M2"]
+refs = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["no-rollback-check"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "keep.txt", text = "keep" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "new.txt", text = "new work" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "tamper", op = "rollback", generations = 1 },
+  { do = "sync", device = "b", expect_exit = "any" },
+]
+expect = [
+  { check = "problem", device = "b", code = "remote-rollback" },
+  { check = "file", device = "b", path = "new.txt", text = "new work" },
+  { check = "trash_empty", device = "b" },
+]

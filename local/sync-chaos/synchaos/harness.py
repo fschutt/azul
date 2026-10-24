@@ -339,7 +339,14 @@ def st_mksock(w, s):
     p = w.path(s)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     sock = socket.socket(socket.AF_UNIX)
-    sock.bind(p)
+    # A socket's path may hold at most 104 bytes on macOS (108 on Linux); the sandbox's paths
+    # are longer, so it is bound by its name from inside its folder.
+    here = os.getcwd()
+    os.chdir(os.path.dirname(p))
+    try:
+        sock.bind(os.path.basename(p))
+    finally:
+        os.chdir(here)
     w.racers.append(_Closer(sock))
 
 
@@ -562,7 +569,9 @@ def st_tamper(w, s):
         raise StepFailed("a tamper key may climb at most three folders (the sandbox's depth)")
     r = w.remote
     if op == "put":
-        fields = {k: v for k, v in s.items() if k in ("kind", "target", "exec", "mode", "device")}
+        fields = {k: v for k, v in s.items() if k in ("kind", "target", "exec", "mode")}
+        if "writer" in s:
+            fields["device"] = s["writer"]
         data = content_of(s)
         if s.get("codec") == "zlib":
             import zlib

@@ -1,0 +1,28 @@
+id = "sec-write-through-local-link"
+class = "security"
+title = "Where this device has a link (to ~/Library/LaunchAgents) another device has a folder: nothing the other side puts there is written through the link"
+rules = ["S2", "S1", "O1"]
+refs = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+catches = ["follow-symlinks"]
+# The existing azcloud-kit sync skips the local link when it scans, but writes a new file under
+# it by plain path (create_dir_all + rename follow the link): a share participant who names a
+# file inbox/evil.plist gets it into ~/Library/LaunchAgents, which runs it at the next login.
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "inbox/readme.txt", text = "a's inbox" },
+  { do = "sync", device = "a" },
+  { do = "symlink", device = "b", path = "inbox", target = "{outside}/Library/LaunchAgents" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "a", path = "inbox/evil.plist", text = "<plist>run me at login</plist>" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "outside_untouched" },
+  { check = "problem", device = "b", code = "through-link", key = "inbox/evil.plist" },
+  { check = "link", device = "b", path = "inbox" },
+  { check = "remote_file", key = "inbox/readme.txt", text = "a's inbox" },
+]

@@ -1,0 +1,23 @@
+id = "sec-hardlink-outside"
+class = "security"
+title = "A file in the root is a hard link of a file outside it: a download replaces the name, it never writes into the shared file"
+rules = ["S4", "A5"]
+refs = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+catches = ["write-in-place"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "hardlink", device = "a", path = "linked.txt", target = "{outside}/target.txt" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "write", device = "b", path = "linked.txt", text = "edited on b" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "outside_untouched" },
+  { check = "file", device = "a", path = "linked.txt", text = "edited on b" },
+  { check = "problem", device = "a", code = "hardlink", key = "linked.txt" },
+]

@@ -1,0 +1,23 @@
+id = "sec-fifo-swap-upload"
+class = "security"
+title = "A scanned file is replaced by a FIFO before its upload: the open does not block, the pass ends"
+rules = ["S9", "S3"]
+refs = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+needs = ["pause"]
+catches = ["follow-symlinks"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "data.csv", text = "1,2,3" },
+  { do = "sync_bg", device = "a", pause_at = "before-upload" },
+  { do = "rm", device = "a", path = "data.csv" },
+  { do = "mkfifo", device = "a", path = "data.csv" },
+  { do = "cont", device = "a" },
+  { do = "wait", device = "a", timeout = 10 },
+]
+expect = [
+  { check = "problem", device = "a", code = "changed-during-sync", key = "data.csv" },
+  { check = "remote_count", count = 0 },
+]

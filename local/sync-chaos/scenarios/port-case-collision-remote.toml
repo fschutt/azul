@@ -6,7 +6,7 @@ refs = []
 platforms = ["macos", "windows"]
 mode = "host"
 status = "runnable"
-catches = ["fold-blind"]
+catches = ["fold-blind", "fold-blind+no-recheck"]
 # a's root is a case-sensitive APFS volume (a Linux machine on the host), b's the host's own
 # disk, which ignores case.
 devices = [{ name = "a", fs = "apfs-cs:16m" }, { name = "b" }]

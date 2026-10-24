@@ -1,0 +1,25 @@
+id = "sec-mount-inside-root"
+class = "security"
+title = "Another disk is mounted inside the root: it is never walked into, and unmounting it deletes nothing"
+rules = ["S7", "D3"]
+refs = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+catches = ["cross-mounts"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "top.txt", text = "top" },
+  { do = "mount_inside", device = "a", path = "usb", fs = "apfs:16m", files = { "stick.txt" = "on the stick" } },
+  { do = "sync", device = "a" },
+  { do = "check", check = "remote_count", glob = "usb/*", count = 0 },
+  { do = "unmount_inside", device = "a", path = "usb" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "a", code = "mount-point", key = "usb" },
+  { check = "remote_file", key = "top.txt", text = "top" },
+  { check = "files_count", device = "b", count = 1 },
+  { check = "trash_empty", device = "b" },
+]

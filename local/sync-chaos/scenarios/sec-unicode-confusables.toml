@@ -1,0 +1,26 @@
+id = "sec-unicode-confusables"
+class = "security"
+title = "Names that lie to the eye (a right-to-left override that turns .exe into .pdf, invisible characters, Cyrillic letters, a one-dot leader) are flagged and shown escaped"
+rules = ["S12", "O1"]
+refs = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["silent-skip"]
+devices = [{ name = "b" }]
+steps = [
+  { do = "tamper", op = "put", key = "invoice‮fdp.exe", text = "MZ an executable" },
+  { do = "tamper", op = "put", key = "pay​pal-login.pdf", text = "zero width" },
+  { do = "tamper", op = "put", key = "pаypal.pdf", text = "cyrillic a" },
+  { do = "tamper", op = "put", key = "statement․pdf", text = "one dot leader" },
+  { do = "tamper", op = "put", key = "plain.pdf", text = "plain" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "b", code = "display-risk", key = "invoice<U+202E>fdp.exe" },
+  { check = "problem", device = "b", code = "display-risk", key = "pay<U+200B>pal-login.pdf" },
+  { check = "problem", device = "b", code = "display-risk", key = "pаypal.pdf" },
+  { check = "problem", device = "b", code = "display-risk", key = "statement<U+2024>pdf" },
+  { check = "problem", device = "b", code = "display-risk", key = "plain.pdf", absent = true },
+]
