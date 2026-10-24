@@ -209,3 +209,30 @@ fn without_a_repository_or_a_token_the_error_says_what_to_set() {
     let e = GitHub::from_config(&cfg, None).err().expect("no repository");
     assert!(format!("{e:#}").contains("ci.repo"), "{e:#}");
 }
+
+/// The Setup page's "Build in CI": GitHub starts the workflow on the repository's default
+/// branch with the tag and the hardware types as its inputs; a refusal says why.
+#[tokio::test]
+async fn the_image_build_is_started_on_the_default_branch_with_the_tag_as_its_input() {
+    let server = StubServer::start(|r: &Seen| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/repos/acme/azul-apps") => Reply::json(200, json!({"full_name": "acme/azul-apps", "default_branch": "trunk"})),
+        ("POST", "/repos/acme/azul-apps/actions/workflows/iso-image.yml/dispatches") => Reply::text(204, ""),
+        _ => Reply::text(404, "{}"),
+    });
+    client(&server.base).start_build("iso-image.yml", "v1.2.0", "all non-draft").await.unwrap();
+    let seen = server.seen();
+    let post = seen.iter().find(|s| s.method == "POST").expect("the dispatch");
+    assert_eq!(post.header("authorization"), Some("Bearer ghp_test_token"));
+    let body = post.json();
+    assert_eq!(body["ref"], "trunk");
+    assert_eq!(body["inputs"]["tag"], "v1.2.0");
+    assert_eq!(body["inputs"]["profile"], "all non-draft");
+
+    let refused = StubServer::start(|r: &Seen| match (r.method.as_str(), r.path.as_str()) {
+        ("GET", "/repos/acme/azul-apps") => Reply::json(200, json!({"default_branch": "main"})),
+        _ => Reply::json(422, json!({"message": "Workflow does not have 'workflow_dispatch' trigger"})),
+    });
+    let e = client(&refused.base).start_build("iso-image.yml", "v1.2.0", "all non-draft").await.unwrap_err();
+    assert!(e.to_string().contains("workflow_dispatch"), "{e}");
+    assert!(client(&refused.base).start_build("../x", "v1", "all").await.is_err(), "no workflow file name");
+}
