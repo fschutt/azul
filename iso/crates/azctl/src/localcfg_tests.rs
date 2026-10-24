@@ -344,6 +344,7 @@ fn two_services_on_one_port_and_ports_out_of_range_are_problems() {
     low.services.token_server.port = Some(80);
     assert_eq!(fields(&low.check()), ["services.token_server.port"]);
     let mut node = LocalConfig::default();
+    node.services.relay.enabled = Some(true);
     node.services.relay.port = Some(9001);
     assert_eq!(fields(&node.check()), ["services.relay.port"], "a node's port");
     let mut base = LocalConfig::default();
