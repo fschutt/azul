@@ -771,7 +771,7 @@ impl PgEngine {
     ) -> azlin_proto::placement::locate::ChunkWhere {
         use azlin_proto::placement::locate::{ChunkWhere, ShardFound};
         use azlin_proto::placement::SHARDS;
-        use azlin_proto::shard::{Held, ShardKey};
+        use azlin_proto::shard::Held;
 
         let entries = self.overlay.entries(&map, members.me, &members.store, now);
         let earlier = self
