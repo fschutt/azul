@@ -180,12 +180,25 @@ pub struct Found {
     pub sqld: bool,
 }
 
+/// A storage start of one's own instead of a preset (`dev up`'s flags): none of a field is
+/// `dev up`'s default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomStart {
+    pub nodes: Option<u32>,
+    /// `k+m`.
+    pub layout: Option<String>,
+    pub disks_per_node: Option<u32>,
+}
+
 /// What a start asks for: the shape of the storage, and the parts beyond the settings' choice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StackRequest {
     /// The storage's starting shape.
     pub preset: Preset,
+    /// A shape of one's own instead of the preset's.
+    pub custom: Option<CustomStart>,
     /// The servers as VMs instead of processes.
     pub vms: bool,
     /// Parts to run whatever the settings say.
@@ -194,16 +207,20 @@ pub struct StackRequest {
     pub without: Vec<Component>,
     /// Buy storage through the sandbox once everything runs ("Check it works").
     pub check: bool,
+    /// The token server as the Worker build (true) or azctl's own (false); none: the settings'.
+    pub token_worker: Option<bool>,
 }
 
 impl Default for StackRequest {
     fn default() -> StackRequest {
         StackRequest {
             preset: Preset::Stage0,
+            custom: None,
             vms: false,
             with: Vec::new(),
             without: Vec::new(),
             check: false,
+            token_worker: None,
         }
     }
 }
@@ -231,6 +248,8 @@ pub struct StackProblem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalStack {
     pub preset: Preset,
+    /// A shape of one's own instead of the preset's.
+    pub custom: Option<CustomStart>,
     pub vms: bool,
     /// The databases' engine and storage.
     pub db: DbSettings,
@@ -279,7 +298,7 @@ fn unavailable(c: Component, cfg: &LocalConfig, token_worker: bool, found: &Foun
 
 /// Where `c` answers under the services `s`: every port keeps its distance to the base, a
 /// service with a port of its own keeps that one.
-fn address(c: Component, s: &LocalServices) -> String {
+pub fn address(c: Component, s: &LocalServices) -> String {
     let base = s.base();
     let url = |p: u16| format!("http://127.0.0.1:{p}");
     match c {
@@ -307,7 +326,7 @@ impl LocalStack {
     /// this machine cannot run, AzMeet's server without the apps' database, a check without
     /// the token server or the payment sandbox.
     pub fn plan(cfg: &LocalConfig, req: &StackRequest, found: &Found) -> Result<LocalStack, Vec<StackProblem>> {
-        let token_worker = cfg.stack.token_worker();
+        let token_worker = req.token_worker.unwrap_or_else(|| cfg.stack.token_worker());
         let asked = |c: Component| {
             if req.with.contains(&c) {
                 Some(true)
@@ -389,6 +408,7 @@ impl LocalStack {
         }
         Ok(LocalStack {
             preset: req.preset,
+            custom: req.custom.clone(),
             vms: req.vms,
             db: cfg.db.clone(),
             token_worker,

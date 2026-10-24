@@ -72,6 +72,8 @@ pub mod servers;
 pub mod settlement;
 pub mod sites;
 pub mod speed;
+// the whole local stack from one call (`dev stack`, the GUI's Local stack card)
+pub mod stack;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub mod testing;

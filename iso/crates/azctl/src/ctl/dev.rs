@@ -383,6 +383,11 @@ pub fn stop_group(dir: &Path, what: &str) {
     }
 }
 
+/// Starts `cmd` as the process `what` of `dir`: its pid file and its log there.
+pub fn spawn_named(dir: &Path, what: &str, cmd: Command) -> anyhow::Result<()> {
+    spawn(dir, what, cmd).map(|_| ())
+}
+
 /// Starts `cmd` as the process `what` of `dir` and the leader of a process group of its own, so
 /// [`stop_group`] reaches what it starts.
 pub fn spawn_group(dir: &Path, what: &str, mut cmd: Command) -> anyhow::Result<()> {
@@ -738,20 +743,34 @@ pub async fn up(opts: UpOpts) -> anyhow::Result<()> {
 /// controller that takes new disks. A fresh start that would not fit this machine's memory is
 /// refused before anything starts (and before the light says `starting`).
 pub async fn up_sized(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Result<()> {
+    up_with(opts, sizing, &super::localrun::settings()).await
+}
+
+/// [`up_sized`] with the local settings `local` instead of the run's: the stack starts the
+/// services its plan turns on, and the databases' engine it planned with.
+pub async fn up_with(
+    opts: UpOpts,
+    sizing: &super::devsim::Sizing,
+    local: &crate::localcfg::LocalConfig,
+) -> anyhow::Result<()> {
     let fresh = !dev_json_path().exists();
     if fresh {
         super::devsim::check_up_memory(&opts, sizing)?;
         let mode = if opts.processes { "processes" } else { "vms" };
         super::devenv::mark_starting(mode, &opts.layout);
     }
-    let r = up_inner(opts, sizing).await;
+    let r = up_inner(opts, sizing, local).await;
     if fresh {
         super::devenv::mark_done(&r);
     }
     r
 }
 
-async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Result<()> {
+async fn up_inner(
+    opts: UpOpts,
+    sizing: &super::devsim::Sizing,
+    local: &crate::localcfg::LocalConfig,
+) -> anyhow::Result<()> {
     // the load balancer and the fault proxy are `azctl lb` / `azctl proxy` of the dev build: without
     // it the nodes came up and nothing listened on the endpoint
     anyhow::ensure!(
@@ -801,7 +820,6 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
     }
     dev_secret_env(&dir);
     let (k, m, n, v1) = block_layout(&opts)?;
-    let local = super::localrun::settings();
     let run = starts(&local.services, &opts);
     // the services' own ports, so later commands on this state find them
     record_own_ports(&dir, &local.services)?;
@@ -982,16 +1000,7 @@ async fn up_inner(opts: UpOpts, sizing: &super::devsim::Sizing) -> anyhow::Resul
 
     // 4. the load balancer
     if run.lb {
-        let mut cmd = crate::ctx::self_command();
-        cmd.arg("lb")
-            .arg("--listen")
-            .arg(format!("127.0.0.1:{}", port(LB_PORT)))
-            .arg("--admin")
-            .arg(format!("127.0.0.1:{}", port(LB_ADMIN_PORT)));
-        for nd in &nodes {
-            cmd.arg("--backend").arg(format!("127.0.0.1:{}", nd.s3));
-        }
-        spawn(&dir, "lb", cmd)?;
+        spawn_lb(&dir, &nodes)?;
         say!("load balancer: starting on 127.0.0.1:{}", port(LB_PORT));
     } else {
         say!("load balancer: off; the endpoint is the first server, {endpoint}");
@@ -2198,6 +2207,21 @@ pub async fn restart(parts: &[Part]) -> anyhow::Result<Vec<String>> {
     Ok(done)
 }
 
+/// Starts the load balancer (`azctl lb`) in front of `nodes`' S3 ports, its admin beside it.
+pub fn spawn_lb(dir: &Path, nodes: &[DevNode]) -> anyhow::Result<()> {
+    let mut cmd = crate::ctx::self_command();
+    cmd.arg("lb")
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{}", port(LB_PORT)))
+        .arg("--admin")
+        .arg(format!("127.0.0.1:{}", port(LB_ADMIN_PORT)));
+    for nd in nodes {
+        cmd.arg("--backend").arg(format!("127.0.0.1:{}", nd.s3));
+    }
+    stop(dir, "lb");
+    spawn(dir, "lb", cmd).map(|_| ())
+}
+
 pub fn spawn_proxy(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
     let admin = dev
         .proxy_admin
@@ -2254,13 +2278,41 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
             stop(&e.path(), "s3d");
         }
     }
-    for what in ["lb", "token", "acme", "sandbox", "proxy", "relay", "sqld", "dav"] {
+    // the stack's Workers first (each with the workerd it started, and its secrets file in the
+    // checkout), then what reads the control plane, the control plane last
+    let checkout = workspace_root();
+    for w in [
+        super::workers::Worker::Meet,
+        super::workers::Worker::Watcher,
+        super::workers::Worker::Token,
+    ] {
+        if read_pid(&dir, w.process()).is_some() {
+            say!("{}: stopping", w.process());
+        }
+        super::workers::stop(&dir, w, checkout.as_deref());
+    }
+    for what in [
+        "watcher-tick",
+        "hook",
+        "apps-db",
+        "lb",
+        "token",
+        "acme",
+        "sandbox",
+        "proxy",
+        "relay",
+        "sqld",
+        "dav",
+    ] {
         if read_pid(&dir, what).is_some() {
             say!("{what}: stopping");
         }
         stop(&dir, what);
     }
     let _ = std::fs::remove_file(dev_json_path());
+    // the stack's plan goes with it; a start under way or a failure is no longer
+    let _ = std::fs::remove_file(dir.join(super::stack::PLAN_FILE));
+    super::stack::clear_marker(&dir);
     super::devenv::clear_marker();
     if wipe {
         // a test harness keeps the env's logs past the wipe (`AZLIN_KEEP_LOGS=<dir>`)
@@ -2278,8 +2330,23 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The services of an environment besides its nodes, in the order the documents list them.
-pub const SERVICES: [&str; 7] = ["sqld", "lb", "token", "acme", "sandbox", "proxy", "relay"];
+/// The services of an environment besides its nodes, in the order the documents list them: `dev
+/// up`'s, then the local stack's (the apps' database, the Workers, the watcher's helpers).
+pub const SERVICES: [&str; 13] = [
+    "sqld",
+    "lb",
+    "token",
+    "acme",
+    "sandbox",
+    "proxy",
+    "relay",
+    "apps-db",
+    "worker-token",
+    "worker-watcher",
+    "worker-meet",
+    "hook",
+    "watcher-tick",
+];
 
 /// Where a service of `dev` answers (`proxy`: its admin address).
 fn service_url(dev: &DevJson, what: &str) -> Option<String> {
@@ -2291,6 +2358,11 @@ fn service_url(dev: &DevJson, what: &str) -> Option<String> {
         "sandbox" => dev.pay_sandbox.clone(),
         "proxy" => dev.proxy_admin.as_ref().map(|a| format!("http://{a}")),
         "relay" => dev.iroh_relay.clone(),
+        "apps-db" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::APPS_DB_PORT))),
+        "worker-token" => Some(dev.token_url.clone()),
+        "worker-watcher" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::WATCHER_PORT))),
+        "worker-meet" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::MEET_PORT))),
+        "hook" => Some(format!("http://127.0.0.1:{}", port(crate::localcfg::HOOK_PORT))),
         _ => None,
     }
 }
@@ -2705,7 +2777,7 @@ fn iroh_relay_url(on: bool) -> Option<String> {
 
 /// Starts the local iroh relay (`iroh-relay --dev`, plain HTTP) as local/relay.sh does: its
 /// metrics on the next port (their default would be the load balancer's admin port).
-fn spawn_relay(dir: &Path) -> anyhow::Result<()> {
+pub fn spawn_relay(dir: &Path) -> anyhow::Result<()> {
     let bin = super::localrun::path(crate::localcfg::Tool::IrohRelay)?;
     let rdir = dir.join("relay");
     std::fs::create_dir_all(&rdir)?;

@@ -1,0 +1,1144 @@
+//! The whole local stack from one call: `azctl dev stack up | down | wipe | status | restart |
+//! check | open-azdrive`, and the AzCtl GUI's Local stack card. A start runs, in order, what its
+//! plan ([`crate::localstack`]) turns on:
+//!
+//! 1. the stack's keys, made once: the apps' database's own key and its token, the Workers' token
+//!    for the control plane;
+//! 2. `dev up` with the plan's services: the control plane's database, the relay, the fault
+//!    proxy, the storage servers, the load balancer, the local CA, the payment sandbox, azctl's
+//!    own token server;
+//! 3. the apps' database;
+//! 4. the Workers: the token server's Worker build, the watcher with its test webhook and its
+//!    scheduled run, AzMeet's server;
+//! 5. the operator's first steps: the map key, the seed price drafts and the decided ladder
+//!    applied and sold, the secrets repo opened, an encrypted backup exported and drilled;
+//! 6. when asked, "Check it works": a purchase through the payment sandbox.
+//!
+//! Each step says what it does on the run's stderr (a GUI streams it) and waits until its part
+//! answers. A part that does not come up stops the start with where its log is; what runs stays,
+//! so its log can be read and the part restarted. In the state folder, [`MARKER_FILE`] says a
+//! start runs or why the last one failed, [`PLAN_FILE`] is the plan the running stack started
+//! with, [`CHECK_FILE`] the last check.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::config::CtlConfig;
+use super::dev::{self, DevJson, DEV_ENV};
+use super::devsim::UpRequest;
+use super::out::{self, Action};
+use super::workers::{self, Inputs, Runner, Worker};
+use crate::localcfg::{self, on_base, LocalConfig, OnDisk, Preset, Tool, APPS_DB_PORT, HOOK_PORT};
+use crate::localstack::{
+    self, part_state, stack_state, CheckOutcome, CheckStep, Component, Found, LocalStack, Part,
+    PartState, PartStatus, ProcState, StackProblem, StackRequest, StackStatus,
+};
+
+/// The plan the running stack started with, in the state folder.
+pub const PLAN_FILE: &str = "stack.json";
+/// A start under way, or why the last one failed.
+pub const MARKER_FILE: &str = "stack-up.json";
+/// The last "Check it works".
+pub const CHECK_FILE: &str = "stack-check.json";
+
+/// How long the apps' database may take to answer.
+const DB_WAIT: Duration = Duration::from_secs(30);
+
+/// The watcher's cron trigger as wrangler's `--test-scheduled` takes it, and how often the stack
+/// asks for it: wrangler.toml's `*/5 * * * *`.
+const WATCHER_CRON: &str = "/__scheduled?cron=*/5+*+*+*+*";
+const WATCHER_EVERY_SECS: u64 = 300;
+
+/// The draft of the seed ladders the start applies and the token server sells.
+const LADDER: &str = "decided";
+
+// ---- where the stack keeps its own --------------------------------------------------------------
+
+/// The stack's own files in the state folder, beside `dev up`'s. The keys are where the scripts in
+/// local/ find them (`KEYS` in local/lib.sh).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackPaths {
+    /// `<state>/stack`.
+    pub root: PathBuf,
+    pub keys: PathBuf,
+    /// The encrypted exports of the first backup drill.
+    pub backups: PathBuf,
+}
+
+/// A computer AzDrive runs as on the local stack: two, so one buys and fills a drive and the
+/// other reads it back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TestProfile {
+    A,
+    B,
+}
+
+impl TestProfile {
+    pub fn key(self) -> &'static str {
+        match self {
+            TestProfile::A => "a",
+            TestProfile::B => "b",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<TestProfile> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "a" => Some(TestProfile::A),
+            "b" => Some(TestProfile::B),
+            _ => None,
+        }
+    }
+}
+
+impl StackPaths {
+    pub fn of(state: &Path) -> StackPaths {
+        let root = state.join("stack");
+        StackPaths {
+            keys: root.join("keys"),
+            backups: root.join("backups"),
+            root,
+        }
+    }
+
+    pub fn apps_db_seed(&self) -> PathBuf {
+        self.keys.join("apps-db").join("jwt-seed")
+    }
+
+    /// The key the apps' database checks tokens with.
+    pub fn apps_db_public(&self) -> PathBuf {
+        self.keys.join("apps-db").join("jwt.pub.pem")
+    }
+
+    /// The Workers' read-write token for the apps' database.
+    pub fn apps_db_token(&self) -> PathBuf {
+        self.keys.join("apps-db").join("rw.jwt")
+    }
+
+    /// The Workers' read-write token for the control plane.
+    pub fn control_rw(&self) -> PathBuf {
+        self.keys.join("control-rw.jwt")
+    }
+
+    /// The token Worker's issuer keys.
+    pub fn issuer_keys(&self) -> PathBuf {
+        self.keys.join("issuer-keys.json")
+    }
+
+    /// The apps' database's data.
+    pub fn apps_db_data(&self) -> PathBuf {
+        self.root.join("apps-db")
+    }
+
+    /// AzDrive's folder as test profile `p`.
+    pub fn profile(&self, p: TestProfile) -> PathBuf {
+        self.root.join("profiles").join(p.key())
+    }
+}
+
+/// How long the stack's tokens live.
+const TOKEN_SECS: i64 = 365 * 86_400;
+
+/// Makes the stack's keys that are not there yet: the apps' database's own key (a Worker's token
+/// for it must not open the control plane, as with two Turso databases) and its read-write
+/// token, and the Workers' read-write token for the control plane (signed by `control`).
+///
+/// # Errors
+/// A file that cannot be written, or a key file that does not read.
+pub fn make_keys(p: &StackPaths, control: &azlin_proto::keys::Seed) -> anyhow::Result<()> {
+    use super::config::write_private;
+    use super::control::{jwt_public_pem, mint_jwt};
+    std::fs::create_dir_all(p.keys.join("apps-db"))?;
+    let seed_path = p.apps_db_seed();
+    if !seed_path.exists() {
+        write_private(&seed_path, azlin_proto::keys::Seed::generate().to_b64().as_bytes())?;
+    }
+    let text = std::fs::read_to_string(&seed_path)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", seed_path.display()))?;
+    let seed = azlin_proto::keys::Seed::from_b64(text.trim())
+        .map_err(|_| anyhow::anyhow!("{} holds no key", seed_path.display()))?;
+    if !p.apps_db_public().exists() {
+        std::fs::write(p.apps_db_public(), jwt_public_pem(&seed))?;
+    }
+    let until = azinit::util::now() + TOKEN_SECS;
+    if !p.apps_db_token().exists() {
+        let t = mint_jwt(&seed, "rw", until, Some("workers"))?;
+        write_private(&p.apps_db_token(), t.as_bytes())?;
+    }
+    if !p.control_rw().exists() {
+        let t = mint_jwt(control, "rw", until, Some("workers"))?;
+        write_private(&p.control_rw(), t.as_bytes())?;
+    }
+    Ok(())
+}
+
+// ---- the plan -------------------------------------------------------------------------------------
+
+/// What this machine has of what a part may need, under the settings `local`.
+pub fn found_here(local: &LocalConfig) -> Found {
+    let places = super::localrun::places();
+    let has = |t: Tool| localcfg::resolve(t, local, &places, &OnDisk).is_ok();
+    Found {
+        checkout: checkout().is_some(),
+        workers_runner: runner(local).is_some(),
+        relay: has(Tool::IrohRelay),
+        sqld: has(Tool::Sqld),
+    }
+}
+
+/// The checkout the Workers' sources are in (AzCtl or azctl runs from it).
+fn checkout() -> Option<PathBuf> {
+    dev::workspace_root().filter(|r| Worker::Token.dir(r).join("wrangler.toml").is_file())
+}
+
+/// What runs the Workers under the settings `local`.
+fn runner(local: &LocalConfig) -> Option<Runner> {
+    let places = super::localrun::places();
+    let path = |t: Tool| {
+        localcfg::resolve(t, local, &places, &OnDisk)
+            .ok()
+            .map(|c| c.path)
+    };
+    let (wrangler, node) = (path(Tool::Wrangler), path(Tool::Node));
+    Runner::of(wrangler.as_deref(), node.as_deref())
+}
+
+/// The problems of a plan as the run's error: what to change, part by part.
+fn refused(problems: &[StackProblem]) -> anyhow::Error {
+    let lines: Vec<String> = problems
+        .iter()
+        .map(|p| format!("{}: {}", p.component.words(), p.message))
+        .collect();
+    out::err(out::NOT_CONFIGURED, lines.join("; "))
+}
+
+/// The plan of `req` under the run's settings on this machine.
+///
+/// # Errors
+/// Why it cannot start ([`LocalStack::plan`]'s problems), in one sentence per part.
+pub fn plan(req: &StackRequest) -> anyhow::Result<LocalStack> {
+    let local = super::localrun::settings();
+    LocalStack::plan(&local, req, &found_here(&local)).map_err(|p| refused(&p))
+}
+
+/// The start `dev up` makes for `s`: its preset, or its shape of its own.
+pub fn up_request(s: &LocalStack) -> UpRequest {
+    match &s.custom {
+        Some(c) => UpRequest {
+            preset: None,
+            vms: s.vms,
+            nodes: c.nodes,
+            layout: c.layout.clone(),
+            disks_per_node: c.disks_per_node,
+        },
+        None => UpRequest {
+            preset: Some(s.preset),
+            vms: s.vms,
+            ..UpRequest::default()
+        },
+    }
+}
+
+/// The plan of a stack `dev up` alone started: what dev.json and the pid files say runs.
+pub fn plan_of_dev(dev: &DevJson, local: &LocalConfig, look: &dyn ProcLook) -> LocalStack {
+    let ran = |name: &str| look.pid(name).is_some();
+    let on = |c: Component| match c {
+        Component::ControlDb | Component::Storage => true,
+        Component::Relay => ran("relay"),
+        Component::FaultProxy => dev.proxy_admin.is_some(),
+        Component::LoadBalancer => dev.load_balancer,
+        Component::LocalCa => ran("acme"),
+        Component::PaymentSandbox => dev.pay_sandbox.is_some(),
+        Component::TokenServer => ran("token") || ran("worker-token"),
+        Component::AppsDb => ran("apps-db"),
+        Component::Watcher => ran("worker-watcher"),
+        Component::Meet => ran("worker-meet"),
+    };
+    let preset = dev.preset.as_deref().and_then(Preset::parse);
+    LocalStack {
+        preset: preset.unwrap_or(Preset::Stage0),
+        custom: preset.is_none().then(|| localstack::CustomStart {
+            nodes: u32::try_from(dev.nodes.len()).ok(),
+            layout: Some(dev.layout.clone()),
+            disks_per_node: Some(dev.disks_per_node),
+        }),
+        vms: dev.mode == "vms",
+        db: dev.db.clone().unwrap_or_else(|| local.db.clone()),
+        token_worker: ran("worker-token"),
+        port_base: local.services.base(),
+        check: false,
+        parts: Component::ALL
+            .into_iter()
+            .map(|c| Part {
+                component: c,
+                on: on(c),
+                address: Some(localstack::address(c, &local.services)),
+                why_not: None,
+            })
+            .collect(),
+    }
+}
+
+// ---- the marker and the files of a run ------------------------------------------------------------
+
+/// A start under way (`failure` none) or the reason the last one failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marker {
+    /// The process running the start: a start whose process is gone is no longer under way.
+    pub pid: u32,
+    pub started_at: i64,
+    pub failure: Option<String>,
+}
+
+impl Marker {
+    pub fn starting(pid: u32, at: i64) -> Marker {
+        Marker {
+            pid,
+            started_at: at,
+            failure: None,
+        }
+    }
+
+    pub fn failed(&self, why: &str) -> Marker {
+        Marker {
+            failure: Some(why.to_string()),
+            ..self.clone()
+        }
+    }
+}
+
+/// Writes the marker in `dir`; a marker that cannot be written is said, never a failed start.
+pub fn mark(dir: &Path, m: &Marker) {
+    let written = serde_json::to_vec_pretty(m)
+        .map_err(anyhow::Error::from)
+        .and_then(|b| std::fs::write(dir.join(MARKER_FILE), b).map_err(anyhow::Error::from));
+    if let Err(e) = written {
+        say!("warning: {}: {e}", dir.join(MARKER_FILE).display());
+    }
+}
+
+pub fn read_marker(dir: &Path) -> Option<Marker> {
+    read_json(&dir.join(MARKER_FILE))
+}
+
+pub fn clear_marker(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(MARKER_FILE));
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+fn write_json<T: Serialize>(path: &Path, v: &T) -> anyhow::Result<()> {
+    std::fs::write(path, serde_json::to_vec_pretty(v)?)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+}
+
+// ---- the state of the parts -----------------------------------------------------------------------
+
+/// What the status looks at: pid files by name, and whether a pid runs.
+pub trait ProcLook {
+    fn pid(&self, name: &str) -> Option<u32>;
+    fn alive(&self, pid: u32) -> bool;
+}
+
+/// The state folder's pid files and this machine's processes.
+struct InDir(PathBuf);
+
+impl ProcLook for InDir {
+    fn pid(&self, name: &str) -> Option<u32> {
+        dev::read_pid(&self.0, name)
+    }
+    fn alive(&self, pid: u32) -> bool {
+        dev::pid_alive(pid)
+    }
+}
+
+/// A storage server's process: its pid file's pid and its log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeProc {
+    pub pid: Option<u32>,
+    pub log: String,
+}
+
+/// Every part of `s` with its state from its processes (`look`, the servers' `nodes`) and, where
+/// `healthy` answers, whether it answers; its pids, its logs in `dir`, and why it is left out.
+pub fn part_statuses(
+    s: &LocalStack,
+    dir: &Path,
+    look: &dyn ProcLook,
+    nodes: &[NodeProc],
+    healthy: &dyn Fn(Component) -> Option<bool>,
+) -> Vec<PartStatus> {
+    let of = |pid: Option<u32>| match pid {
+        None => ProcState::Missing,
+        Some(p) if look.alive(p) => ProcState::Alive,
+        Some(_) => ProcState::Dead,
+    };
+    s.parts
+        .iter()
+        .map(|p| {
+            let c = p.component;
+            let (procs, pids, logs): (Vec<ProcState>, Vec<u32>, Vec<String>) = if c == Component::Storage {
+                (
+                    nodes.iter().map(|n| of(n.pid)).collect(),
+                    nodes.iter().filter_map(|n| n.pid).collect(),
+                    nodes.iter().map(|n| n.log.clone()).collect(),
+                )
+            } else {
+                let names = c.processes(s.token_worker);
+                let found: Vec<Option<u32>> = names.iter().map(|n| look.pid(n)).collect();
+                (
+                    found.iter().map(|x| of(*x)).collect(),
+                    found.iter().flatten().copied().collect(),
+                    names
+                        .iter()
+                        .map(|n| dir.join(format!("{n}.log")).display().to_string())
+                        .collect(),
+                )
+            };
+            let state = part_state(p.on, &procs, healthy(c));
+            let detail = match state {
+                PartState::Off => p.why_not.clone(),
+                PartState::Failed => Some("a process of it ended: its log says why".to_string()),
+                _ => None,
+            };
+            PartStatus {
+                component: c,
+                state,
+                address: p.address.clone(),
+                pids,
+                logs,
+                detail,
+            }
+        })
+        .collect()
+}
+
+/// Where a part answers once it serves, if it has such an address.
+fn health_url(s: &LocalStack, c: Component) -> Option<String> {
+    let url = s.url(c);
+    match c {
+        Component::ControlDb
+        | Component::AppsDb
+        | Component::PaymentSandbox
+        | Component::Meet => Some(format!("{url}/health")),
+        Component::Relay => Some(format!("{url}/ping")),
+        Component::LocalCa => Some(url),
+        Component::TokenServer => Some(format!("{url}/v1/tiers")),
+        Component::Watcher => Some(format!("{url}/status.json")),
+        Component::Storage | Component::LoadBalancer | Component::FaultProxy => None,
+    }
+}
+
+/// Asks every part of `s` that runs and has a health address whether it answers.
+async fn probe(s: &LocalStack) -> BTreeMap<Component, bool> {
+    let client = super::http::shared();
+    let mut out = BTreeMap::new();
+    for c in s.running_order() {
+        if let Some(url) = health_url(s, c) {
+            let ok = client
+                .get(&url)
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            out.insert(c, ok);
+        }
+    }
+    out
+}
+
+/// The stack's status: its plan (the recorded one, else what `dev up` alone runs), each part's
+/// state, whether a start runs or why the last one failed, and the last check. `ask`: each part
+/// that runs is asked whether it answers (a Worker that builds runs and does not answer yet).
+pub async fn status(ask: bool) -> StackStatus {
+    let dir = dev::state_dir();
+    let local = super::localrun::settings();
+    let look = InDir(dir.clone());
+    let devjson = dev::load_dev().ok();
+    let plan: Option<LocalStack> = read_json(&dir.join(PLAN_FILE))
+        .or_else(|| devjson.as_ref().map(|d| plan_of_dev(d, &local, &look)));
+    let marker = read_marker(&dir);
+    let starting = marker
+        .as_ref()
+        .is_some_and(|m| m.failure.is_none() && dev::pid_alive(m.pid));
+    let failure = marker.as_ref().and_then(|m| m.failure.clone());
+    let nodes: Vec<NodeProc> = devjson
+        .as_ref()
+        .map(|d| {
+            d.nodes
+                .iter()
+                .map(|n| NodeProc {
+                    pid: dev::read_pid(Path::new(&n.dir), "s3d"),
+                    log: Path::new(&n.dir).join("s3d.log").display().to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let parts = match &plan {
+        Some(s) => {
+            let answers = if ask { probe(s).await } else { BTreeMap::new() };
+            part_statuses(s, &dir, &look, &nodes, &|c| answers.get(&c).copied())
+        }
+        None => Component::ALL
+            .into_iter()
+            .map(|c| PartStatus {
+                component: c,
+                address: Some(localstack::address(c, &local.services)),
+                ..PartStatus::default()
+            })
+            .collect(),
+    };
+    StackStatus {
+        state: stack_state(&parts, starting, failure.as_deref()),
+        parts,
+        plan,
+        state_dir: dir.display().to_string(),
+        failure,
+        started_at: devjson
+            .as_ref()
+            .map(|d| d.created_at)
+            .or_else(|| marker.as_ref().map(|m| m.started_at)),
+        check: read_json(&dir.join(CHECK_FILE)),
+    }
+}
+
+// ---- the start ------------------------------------------------------------------------------------
+
+/// The PATH of a child that needs programs beside its own (wrangler needs node): `dirs` first,
+/// then the run's.
+fn path_with(dirs: &[PathBuf]) -> OsString {
+    let current = crate::ctx::var_os("PATH").unwrap_or_default();
+    let mut all: Vec<PathBuf> = dirs.to_vec();
+    all.extend(std::env::split_paths(&current));
+    std::env::join_paths(all).unwrap_or(current)
+}
+
+/// A file of the state folder as text, trimmed; none when it is not there.
+fn text_of(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// The year the issuer keys are for.
+fn this_year() -> i64 {
+    azlin_proto::time::civil_from_days(azinit::util::now().div_euclid(86_400)).0
+}
+
+/// What the Workers of `s` are handed: the stack's addresses, its keys, the sandbox's own keys.
+async fn inputs(s: &LocalStack, dir: &Path, p: &StackPaths) -> anyhow::Result<Inputs> {
+    let need = |path: &Path| {
+        text_of(path).ok_or_else(|| anyhow::anyhow!("{} is missing: the stack's keys were not made", path.display()))
+    };
+    let both = |a: &Path, b: &Path| text_of(a).zip(text_of(b));
+    let mut issuer_keys = String::new();
+    if s.token_worker && s.on(Component::TokenServer) {
+        crate::token_native::ensure_keys_file(
+            Some(&p.issuer_keys()),
+            &azlin_token::tiers::known_tier_ids(),
+            this_year(),
+        )?;
+        issuer_keys = need(&p.issuer_keys())?;
+    }
+    let sandbox_keys = if s.on(Component::PaymentSandbox) {
+        let url = format!("{}/_dev/keys", s.url(Component::PaymentSandbox));
+        match super::http::shared()
+            .get(&url)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r.json::<Value>().await.ok(),
+            _ => {
+                say!("warning: no payment sandbox at {url}: the token Worker sells through no provider");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    Ok(Inputs {
+        control_url: s.url(Component::ControlDb),
+        control_token: need(&p.control_rw())?,
+        token_url: s.url(Component::TokenServer),
+        token_master: need(&dir.join("token-master"))?,
+        issuer_keys,
+        issuer_year: this_year(),
+        webhook_secret: need(&dir.join(dev::WEBHOOK_SECRET_FILE))?,
+        cash: both(&dir.join(dev::CASH_KEY_FILE), &dir.join(dev::CASH_MAIL_TO_FILE)),
+        acme: if s.on(Component::LocalCa) {
+            both(&dir.join(dev::ACME_ACCOUNT_FILE), &dir.join(dev::ACME_ZONE_TOKEN_FILE))
+        } else {
+            None
+        },
+        sandbox_keys,
+        hook_url: s.hook_url(),
+        apps_db_url: s.url(Component::AppsDb),
+        apps_db_token: text_of(&p.apps_db_token()).unwrap_or_default(),
+    })
+}
+
+/// Waits until `url` answers, or says where `log` is.
+async fn wait_for(what: &str, url: &str, wait: Duration, log: &Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        dev::wait_http(url, wait).await,
+        "{what} did not answer at {url} within {} s; its log: {}",
+        wait.as_secs(),
+        log.display()
+    );
+    Ok(())
+}
+
+/// Starts the apps' database of `s` and checks its key: the Workers' token gets in, a request
+/// without one does not.
+async fn start_apps_db(s: &LocalStack, dir: &Path, p: &StackPaths) -> anyhow::Result<()> {
+    dev::spawn_db(
+        dir,
+        "apps-db",
+        &s.db,
+        &p.apps_db_data(),
+        &p.apps_db_public(),
+        on_base(s.port_base, APPS_DB_PORT),
+    )?;
+    let url = s.url(Component::AppsDb);
+    wait_for("the apps' database", &format!("{url}/health"), DB_WAIT, &dir.join("apps-db.log")).await?;
+    let token = text_of(&p.apps_db_token()).unwrap_or_default();
+    let body = json!({"requests": [{"type": "execute", "stmt": {"sql": "select 1"}}, {"type": "close"}]});
+    let client = super::http::shared();
+    let pipeline = format!("{url}/v2/pipeline");
+    let with = client.post(&pipeline).bearer_auth(&token).json(&body).send().await?.status();
+    anyhow::ensure!(with.is_success(), "the apps' database refused its own token ({with})");
+    let without = client.post(&pipeline).json(&body).send().await?.status();
+    anyhow::ensure!(
+        without.as_u16() == 401,
+        "the apps' database answered {without} without a token (want 401): its key is not checked"
+    );
+    say!("the apps' database: {url} (the Workers' token {})", p.apps_db_token().display());
+    Ok(())
+}
+
+/// The Workers `s` runs, in the order they start.
+fn workers_of(s: &LocalStack) -> Vec<Worker> {
+    let mut v = Vec::new();
+    if s.token_worker && s.on(Component::TokenServer) {
+        v.push(Worker::Token);
+    }
+    if s.on(Component::Watcher) {
+        v.push(Worker::Watcher);
+    }
+    if s.on(Component::Meet) {
+        v.push(Worker::Meet);
+    }
+    v
+}
+
+/// The port Worker `w` of `s` listens on.
+fn worker_port(s: &LocalStack, w: Worker) -> u16 {
+    let c = match w {
+        Worker::Token => Component::TokenServer,
+        Worker::Watcher => Component::Watcher,
+        Worker::Meet => Component::Meet,
+    };
+    s.url(c)
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_default()
+}
+
+/// Starts the watcher's helpers: the test webhook it pages (before the Worker reads its
+/// secrets) and, once it answers, its scheduled run.
+fn start_hook(s: &LocalStack, dir: &Path) -> anyhow::Result<()> {
+    let mut cmd = crate::ctx::self_command();
+    cmd.arg("hook-mock")
+        .arg("--listen")
+        .arg(format!("127.0.0.1:{}", on_base(s.port_base, HOOK_PORT)))
+        .arg("--log")
+        .arg(dir.join("hooks.jsonl"));
+    dev::stop(dir, "hook");
+    dev::spawn_named(dir, "hook", cmd)
+}
+
+fn start_tick(s: &LocalStack, dir: &Path) -> anyhow::Result<()> {
+    let mut cmd = crate::ctx::self_command();
+    cmd.arg("cron-tick")
+        .arg("--url")
+        .arg(format!("{}{WATCHER_CRON}", s.url(Component::Watcher)))
+        .arg("--every")
+        .arg(WATCHER_EVERY_SECS.to_string());
+    dev::stop(dir, "watcher-tick");
+    dev::spawn_named(dir, "watcher-tick", cmd)
+}
+
+/// Starts the Workers `ws` of `s`, then waits for each (a Rust Worker compiles on its first
+/// start); the watcher's tick once the watcher answers.
+async fn start_workers(s: &LocalStack, dir: &Path, p: &StackPaths, ws: &[Worker]) -> anyhow::Result<()> {
+    if ws.is_empty() {
+        return Ok(());
+    }
+    let local = super::localrun::settings();
+    let checkout = checkout().ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            "the Workers' sources are in the azul-apps checkout, and AzCtl does not run from one",
+        )
+    })?;
+    let runner = runner(&local).ok_or_else(|| {
+        super::localrun::missing(&localcfg::Missing::NotFound(Tool::Node))
+    })?;
+    let places = super::localrun::places();
+    let node_dir = localcfg::resolve(Tool::Node, &local, &places, &OnDisk)
+        .ok()
+        .and_then(|c| c.path.parent().map(Path::to_path_buf));
+    let path = path_with(&node_dir.into_iter().collect::<Vec<_>>());
+    let i = inputs(s, dir, p).await?;
+    if ws.contains(&Worker::Watcher) {
+        start_hook(s, dir)?;
+    }
+    for w in ws {
+        say!("the {} Worker: starting with {}", w.name(), runner.words().0.display());
+        workers::start(dir, *w, &runner, &checkout, worker_port(s, *w), &i, &path)?;
+    }
+    for w in ws {
+        let url = format!("http://127.0.0.1:{}{}", worker_port(s, *w), w.health_path());
+        let log = dir.join(format!("{}.log", w.process()));
+        wait_for(&format!("the {} Worker", w.name()), &url, workers::START_WAIT, &log).await?;
+        say!("the {} Worker: http://127.0.0.1:{}", w.name(), worker_port(s, *w));
+        if *w == Worker::Watcher {
+            start_tick(s, dir)?;
+        }
+    }
+    Ok(())
+}
+
+/// The ladder version the token server's price list sells.
+pub fn ladder_version(tiers: &Value) -> Option<i64> {
+    tiers.pointer("/ladder/version").and_then(Value::as_i64)
+}
+
+/// The operator's first steps on the fresh stack: the map key, the seed price drafts and the
+/// decided ladder applied, the token server selling it, the secrets repo opened, an encrypted
+/// backup exported and drilled.
+async fn first_steps(cfg: &CtlConfig, s: &LocalStack, p: &StackPaths) -> anyhow::Result<()> {
+    let ctl = dev::dev_ctl(&dev::load_dev()?);
+    let (key, made) = super::map::key_init(&ctl, DEV_ENV).await?;
+    say!(
+        "the map key g{}: {}",
+        key.gen,
+        if made { "made" } else { "already there" }
+    );
+    super::prices::draft_seed(&ctl, false, true).await?;
+    super::prices::apply(cfg, &ctl, DEV_ENV, LADDER, None, None, None, true, false).await?;
+    if s.on(Component::TokenServer) {
+        let token = s.url(Component::TokenServer);
+        let client = super::http::shared();
+        // the token server reads the new ladder at its next tick
+        let tick = client.post(format!("{token}/v1/dev/tick")).send().await?.status();
+        anyhow::ensure!(tick.is_success(), "the token server did not take the tick ({tick}) at {token}");
+        let tiers: Value = client.get(format!("{token}/v1/tiers")).send().await?.json().await?;
+        let version = ladder_version(&tiers).unwrap_or(0);
+        anyhow::ensure!(version >= 1, "the token server sells no signed price ladder");
+        say!("the price ladder: version {version}, signed with the map key, sold by the token server");
+    }
+    super::secrets::list_doc(cfg)?;
+    let t = azinit::util::now();
+    let ex = super::backup::export(&ctl, DEV_ENV, t).await?;
+    let repo = super::secrets::repo(cfg, false)?;
+    let sealed = super::secrets::encrypt(&repo, &super::backup::encode(&ex)?)?;
+    std::fs::create_dir_all(&p.backups)?;
+    let file = p.backups.join(super::backup::file_name(DEV_ENV, t));
+    super::config::write_private(&file, &sealed)?;
+    let back = super::backup::decode(&super::secrets::decrypt(&std::fs::read(&file)?)?)?;
+    let drill = super::backup::drill(&back)?;
+    anyhow::ensure!(drill.ok, "the encrypted backup does not open: {}", file.display());
+    say!(
+        "the secrets repo: {}; an encrypted backup drilled: {}",
+        repo.display(),
+        file.display()
+    );
+    Ok(())
+}
+
+/// Starts the stack `req` asks for under the run's settings: the plan, each part in order, the
+/// operator's first steps, then the check when asked. A stack that runs already is left as it is.
+///
+/// # Errors
+/// The plan's problems before anything starts; else the first part that does not come up, with
+/// its log (what runs stays).
+pub async fn up(cfg: &CtlConfig, req: &StackRequest) -> anyhow::Result<StackStatus> {
+    let s = plan(req)?;
+    let dir = dev::state_dir();
+    std::fs::create_dir_all(&dir)?;
+    if dev::dev_json_path().exists() {
+        say!(
+            "the local stack runs already ({}): stop it first to start another",
+            dir.display()
+        );
+        return Ok(status(false).await);
+    }
+    write_json(&dir.join(PLAN_FILE), &s)?;
+    let marker = Marker::starting(std::process::id(), azinit::util::now());
+    mark(&dir, &marker);
+    let r = up_parts(cfg, &s, &dir).await;
+    match &r {
+        Ok(()) => clear_marker(&dir),
+        Err(e) => mark(&dir, &marker.failed(&format!("{e:#}"))),
+    }
+    r?;
+    if s.check {
+        check().await?;
+    }
+    Ok(status(false).await)
+}
+
+async fn up_parts(cfg: &CtlConfig, s: &LocalStack, dir: &Path) -> anyhow::Result<()> {
+    let words: Vec<&str> = s.running_order().iter().map(|c| c.words()).collect();
+    say!("the local stack: {}", words.join(", "));
+    say!("step 1 of 5: the stack's keys");
+    dev::dev_secret_env_public();
+    let control = super::control::jwt_seed(DEV_ENV)
+        .ok_or_else(|| anyhow::anyhow!("the local environment's control-plane key is missing in {}", dir.display()))?;
+    let p = StackPaths::of(dir);
+    make_keys(&p, &control)?;
+
+    say!("step 2 of 5: the storage and its services");
+    let local = super::localrun::settings();
+    let mut with = local.clone();
+    with.services = s.services(&local.services);
+    with.db = s.db.clone();
+    let choice = up_request(s).choice()?;
+    let mut opts = super::devsim::up_opts(&choice, !s.vms, None);
+    // the Worker build takes the token server's port
+    opts.no_token = s.token_worker;
+    dev::up_with(opts, &choice.sizing, &with).await?;
+
+    if s.on(Component::AppsDb) {
+        say!("step 3 of 5: the apps' database");
+        start_apps_db(s, dir, &p).await?;
+    } else {
+        say!("step 3 of 5: the apps' database is left out");
+    }
+
+    let ws = workers_of(s);
+    say!("step 4 of 5: the Workers ({})", if ws.is_empty() { "none".to_string() } else { ws.iter().map(|w| w.name()).collect::<Vec<_>>().join(", ") });
+    start_workers(s, dir, &p, &ws).await?;
+
+    say!("step 5 of 5: the operator's first steps");
+    first_steps(cfg, s, &p).await
+}
+
+// ---- a part again, the check ----------------------------------------------------------------------
+
+/// The plan of the stack that runs.
+fn running_plan() -> anyhow::Result<LocalStack> {
+    let dir = dev::state_dir();
+    let devjson = dev::load_dev()?;
+    Ok(read_json(&dir.join(PLAN_FILE))
+        .unwrap_or_else(|| plan_of_dev(&devjson, &super::localrun::settings(), &InDir(dir))))
+}
+
+/// Starts `c` of the running stack again, with what it started with; once it answers.
+///
+/// # Errors
+/// No stack runs, `c` is not part of it, or it does not come back (with its log).
+pub async fn restart(c: Component) -> anyhow::Result<()> {
+    let s = running_plan()?;
+    anyhow::ensure!(s.on(c), "{} is not part of the running stack", c.words());
+    let dir = dev::state_dir();
+    let devjson = dev::load_dev()?;
+    dev::dev_secret_env_public();
+    let p = StackPaths::of(&dir);
+    let wait = |what: &'static str, log: &'static str| {
+        let dir = dir.clone();
+        let s = s.clone();
+        async move {
+            match health_url(&s, c) {
+                Some(url) => wait_for(what, &url, DB_WAIT, &dir.join(log)).await,
+                None => Ok(()),
+            }
+        }
+    };
+    match c {
+        Component::ControlDb => {
+            dev::stop(&dir, "sqld");
+            dev::spawn_sqld(&dir)?;
+            wait("the control plane's database", "sqld.log").await?;
+        }
+        Component::Storage => {
+            dev::restart(&[dev::Part::Nodes]).await?;
+        }
+        Component::PaymentSandbox => {
+            dev::restart(&[dev::Part::Sandbox]).await?;
+        }
+        Component::TokenServer if !s.token_worker => {
+            dev::restart(&[dev::Part::Token]).await?;
+        }
+        Component::TokenServer | Component::Watcher | Component::Meet => {
+            let w = match c {
+                Component::TokenServer => Worker::Token,
+                Component::Watcher => Worker::Watcher,
+                _ => Worker::Meet,
+            };
+            workers::stop(&dir, w, checkout().as_deref());
+            if w == Worker::Watcher {
+                dev::stop(&dir, "watcher-tick");
+            }
+            start_workers(&s, &dir, &p, &[w]).await?;
+        }
+        Component::AppsDb => {
+            dev::stop(&dir, "apps-db");
+            start_apps_db(&s, &dir, &p).await?;
+        }
+        Component::LoadBalancer => {
+            dev::spawn_lb(&dir, &devjson.nodes)?;
+        }
+        Component::LocalCa => {
+            dev::spawn_acme(&dir)?;
+            wait("the local certificate authority", "acme.log").await?;
+        }
+        Component::FaultProxy => {
+            dev::stop(&dir, "proxy");
+            dev::spawn_proxy(&dir, &devjson)?;
+        }
+        Component::Relay => {
+            dev::spawn_relay(&dir)?;
+            wait("the relay", "relay.log").await?;
+        }
+    }
+    say!("{}: started again", c.words());
+    Ok(())
+}
+
+/// The purchase suite's checks as the check's steps.
+pub fn outcome_of(suite: &super::testing::Suite, at: i64) -> CheckOutcome {
+    let steps: Vec<CheckStep> = suite
+        .checks
+        .iter()
+        .map(|c| CheckStep {
+            name: c.name.clone(),
+            ok: c.ok,
+            detail: c.detail.clone(),
+            ms: c.ms,
+        })
+        .collect();
+    CheckOutcome {
+        ok: !steps.is_empty() && steps.iter().all(|s| s.ok),
+        at,
+        steps,
+    }
+}
+
+/// "Check it works": the first purchase through the payment sandbox on the running stack (a
+/// signed ladder, a card paid on the sandbox's page, the webhook, the period tokens, a file in and
+/// out of the new drive), kept as the stack's last check.
+///
+/// # Errors
+/// No stack runs.
+pub async fn check() -> anyhow::Result<CheckOutcome> {
+    let view = super::testing::dev_helpers::DevView::load().map_err(|_| {
+        out::err(
+            out::NO_ENVIRONMENT,
+            "the local stack does not run: start it first",
+        )
+    })?;
+    let suite = super::testing::purchase::run(&view, true).await;
+    let c = outcome_of(&suite, azinit::util::now());
+    write_json(&dev::state_dir().join(CHECK_FILE), &c)?;
+    Ok(c)
+}
+
+// ---- AzDrive on a test profile --------------------------------------------------------------------
+
+/// The stack's addresses an app uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoints {
+    pub token: String,
+    pub s3: String,
+    pub relay: Option<String>,
+    pub meet: Option<String>,
+}
+
+/// How AzDrive starts as a test profile: its arguments, its environment, its log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub dir: PathBuf,
+    pub log: PathBuf,
+}
+
+/// The shared Azlin config a test profile reads (and writes its look into): the stack's
+/// endpoints, nothing of the person's own config.
+pub fn profile_config(ends: &Endpoints) -> Value {
+    json!({ "endpoints": endpoints_section(ends) })
+}
+
+fn endpoints_section(ends: &Endpoints) -> Value {
+    let mut e = json!({ "profile": "local", "token": ends.token, "s3": ends.s3 });
+    if let Some(r) = &ends.relay {
+        e["relay"] = Value::String(r.clone());
+    }
+    if let Some(m) = &ends.meet {
+        e["meet"] = Value::String(m.clone());
+    }
+    e
+}
+
+/// AzDrive as test profile `profile` on the stack at `ends`: its own data, drives, home,
+/// downloads and cache in the profile's folder, its secrets in the profile's keyring file
+/// (`AZ_KEYRING=file`: never the login keychain, whose prompts flood a person testing), the
+/// stack's endpoints, and the sandbox's pages allowed over plain http on this computer.
+pub fn azdrive_launch(p: &StackPaths, profile: TestProfile, ends: &Endpoints) -> Launch {
+    let dir = p.profile(profile);
+    let at = |name: &str| dir.join(name).display().to_string();
+    let args: Vec<String> = [
+        ("--data-dir", at("data")),
+        ("--drives", at("drives.json")),
+        ("--home", at("home")),
+        ("--downloads", at("downloads")),
+        ("--cache-dir", at("cache")),
+        ("--token-url", ends.token.clone()),
+    ]
+    .into_iter()
+    .flat_map(|(k, v)| [k.to_string(), v])
+    .collect();
+    let mut env: Vec<(String, String)> = vec![
+        ("AZ_KEYRING".into(), "file".into()),
+        ("AZ_KEYRING_FILE".into(), at("keyring.json")),
+        ("AZLIN_CONFIG".into(), at("azlin-config.json")),
+        ("AZLIN_DATA".into(), at("data")),
+        ("AZCLOUD_HOME".into(), at("azcloud")),
+        ("AZLIN_PROFILE".into(), "local".into()),
+        ("AZLIN_TOKEN_URL".into(), ends.token.clone()),
+        ("AZLIN_S3_URL".into(), ends.s3.clone()),
+        (
+            "AZ_E2E_ALLOW_HTTP".into(),
+            "http://127.0.0.1:*,http://localhost:*".into(),
+        ),
+    ];
+    if let Some(r) = &ends.relay {
+        env.push(("AZMEET_RELAY".into(), r.clone()));
+    }
+    if let Some(m) = &ends.meet {
+        env.push(("AZMEET_WORKER".into(), m.clone()));
+    }
+    Launch {
+        args,
+        env,
+        log: dir.join("azdrive.log"),
+        dir,
+    }
+}
+
+/// `dev stack open-azdrive [--profile a|b] [--dry-run]`: AzDrive (the Local testing setting, else
+/// the one found) as test profile `profile` on the running stack.
+///
+/// # Errors
+/// No stack runs, no AzDrive is found, it does not start.
+pub fn open_azdrive(profile: TestProfile, dry_run: bool) -> anyhow::Result<Action> {
+    let d = dev::load_dev()?;
+    let s = running_plan().ok();
+    let bin = super::localrun::path(Tool::AzDrive)?;
+    let p = StackPaths::of(&dev::state_dir());
+    let ends = Endpoints {
+        token: d.token_url.clone(),
+        s3: d.endpoint.clone(),
+        relay: d.iroh_relay.clone(),
+        meet: s
+            .as_ref()
+            .filter(|s| s.on(Component::Meet))
+            .map(|s| s.url(Component::Meet)),
+    };
+    let l = azdrive_launch(&p, profile, &ends);
+    let mut a = Action::new(
+        "dev stack open-azdrive",
+        dry_run,
+        format!("Open AzDrive as test profile {} on the local stack", profile.key().to_uppercase()),
+    );
+    a.steps.push(format!("start {} {}", bin.display(), l.args.join(" ")));
+    a.steps.push(format!(
+        "its own data, drives and keyring file in {}: the login keychain is never asked",
+        l.dir.display()
+    ));
+    a.details = json!({
+        "binary": bin.display().to_string(),
+        "profile": profile.key(),
+        "dir": l.dir.display().to_string(),
+        "log": l.log.display().to_string(),
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    for sub in ["data", "home", "downloads", "cache", "azcloud"] {
+        std::fs::create_dir_all(l.dir.join(sub))?;
+    }
+    // the endpoints are the stack's now; whatever look AzDrive wrote into the file stays
+    let config_path = l.dir.join("azlin-config.json");
+    let config = std::fs::read_to_string(&config_path)
+        .ok()
+        .and_then(|t| super::devenv::parse_config(&t).ok())
+        .unwrap_or_default();
+    let merged = super::devenv::with_section(&config, Some(endpoints_section(&ends)));
+    std::fs::write(&config_path, super::devenv::config_text(&merged))?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&l.log)?;
+    // a build in the azul checkout (`<azul>/target/release/AzDrive`) runs from the checkout with
+    // its dylib; an installed app carries its own
+    let azul = bin
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .filter(|d| d.join("target").join("release").is_dir())
+        .map(Path::to_path_buf);
+    let mut cmd = crate::ctx::command(&bin);
+    cmd.args(&l.args)
+        .current_dir(azul.as_ref().unwrap_or(&l.dir))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log.try_clone()?))
+        .stderr(std::process::Stdio::from(log));
+    for (k, v) in &l.env {
+        cmd.env(k, v);
+    }
+    if let (Some(azul), None) = (&azul, crate::ctx::var_os("DYLD_LIBRARY_PATH")) {
+        cmd.env("DYLD_LIBRARY_PATH", azul.join("target").join("azul-lib"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // its own process group: a Ctrl-C at azctl's terminal does not close it
+        cmd.process_group(0);
+    }
+    let child = cmd
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("AzDrive ({}) does not start: {e}", bin.display()))?;
+    let pid = child.id();
+    // AzDrive outlives azctl; the pid is the handle
+    std::mem::forget(child);
+    say!(
+        "AzDrive started as test profile {} (pid {pid}); its log: {}",
+        profile.key().to_uppercase(),
+        l.log.display()
+    );
+    a.finish(json!({
+        "pid": pid,
+        "binary": bin.display().to_string(),
+        "profile": profile.key(),
+        "log": l.log.display().to_string(),
+        "dir": l.dir.display().to_string(),
+    }));
+    Ok(a)
+}
+
+#[cfg(test)]
+#[path = "stack_tests.rs"]
+mod tests;
