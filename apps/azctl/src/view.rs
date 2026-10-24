@@ -657,6 +657,7 @@ pub fn page(s: &AzCtl, app: &RefAny) -> Dom {
         Page::Local => local_page(s, app),
         Page::Finance => crate::finance::view(s, app),
         Page::Prices => crate::prices::view(s, app),
+        Page::Setup => crate::setup::view(s, app),
         Page::Settings => settings(s, app),
         Page::Images => images(s, app),
         Page::Runbooks => runbooks_page(s, app),
@@ -5322,6 +5323,7 @@ fn settings(s: &AzCtl, app: &RefAny) -> Dom {
         3 => crate::cover::knobs(&mut col, s, app),
         4 => settings_appearance(&mut col, s, app),
         5 => crate::localtest::page(&mut col, s, app),
+        crate::pages::SETTINGS_SETUP => crate::setup::settings_page(&mut col, s, app),
         _ => settings_azctl(&mut col, s, app),
     }
     col

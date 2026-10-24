@@ -146,6 +146,8 @@ pub enum Body {
     Health(Box<crate::health::HealthDoc>),
     /// `dev rebalance`: how the local environment's data moves (the library's struct).
     Rebalance(azctl::api::RebalanceDoc),
+    /// What the Setup page reads (crate::setup::calls): the setup status and its screens' own.
+    Setup(Box<crate::setup::calls::SetupBody>),
     /// A command AzCtl shows as it came (a document of a command it has no page for).
     Other(Value),
 }
@@ -1909,6 +1911,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
             Body::Servers(Box::new(crate::servers::read_body(c, v)?))
         }
         c if crate::health::handles(c) => Body::Health(Box::new(crate::health::read_body(c, v)?)),
+        c if crate::setup::calls::handles(c) => Body::Setup(Box::new(crate::setup::calls::read_body(c, v)?)),
         _ => Body::Other(v),
     })
 }
@@ -1996,6 +1999,7 @@ pub fn of_answer(
                 )),
                 Answer::Rebalance(d) => Body::Rebalance(d),
                 Answer::LocalReport(r) => Body::LocalReport(r),
+                Answer::Setup(b) => Body::Setup(b),
                 // the private key is the recovery step's alone (`crate::recovery`)
                 Answer::SecretsInit(d) => Body::Action(done_of(
                     command,
