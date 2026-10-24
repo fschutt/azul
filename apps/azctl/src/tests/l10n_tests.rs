@@ -94,8 +94,9 @@ fn no_message_id_is_defined_twice_in_a_resource() {
 #[test]
 fn no_word_names_a_switch_a_tool_command_an_internal_paper_or_a_config_file() {
     const NEEDLES: &[&str] = &[
-        " --", "lb sync", "wrangler tail", "npx ", "npm install", "cargo build", "brew install",
-        "apt install", ".md", "config show", ".toml",
+        // whole commands: "mit Homebrew installiert" names no command
+        " --", "lb sync", "wrangler tail", "npx ", "npm install ", "cargo build", "brew install ",
+        "apt install ", ".md", "config show", ".toml",
     ];
     let help = [
         include_str!("../../help/en/using.md"),

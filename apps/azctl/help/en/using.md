@@ -1,6 +1,6 @@
 # Using AzCtl
 
-AzCtl is the operator console of Azlin. Every page runs `azctl` for you and shows what it
+AzCtl is the operator console of Azlin. Every page runs azctl for you and shows what it
 answers; AzCtl itself never talks to a server or a database.
 
 ## The rule: plan, confirm, run
@@ -17,25 +17,25 @@ of its own.
 
 The pages, in order of a day's work: Overview, Connections, Capacity, Logs, Disks,
 Servers & disks, Health, Network, Self-test, Keys & secrets, Customers, Releases, Alerts,
-Images, Local environment, Finance, Prices, Settings, Runbooks, Help. A page with sub-pages shows them under its
+Images, Local environment, Finance (Germany), Prices, Settings, Runbooks, Help. A page with sub-pages shows them under its
 row while it is open. The keys Mod+1 to Mod+0 open the first ten pages, F5 refreshes, Mod+,
 opens the settings, F1 the shortcuts.
 
-A count on a row means something waits there: open pages on Overview, open alerts on Alerts,
+A count on a row means something waits there: unresolved alarms on Overview, open alerts on Alerts,
 open reports or overdue requests on Customers. A red **!** means the page's data could not be
 fetched; the page says why.
 
 ## The environment
 
-The sidebar's head names the environment every command runs against: **dev** is the local
-test environment on this computer, **trial** and **live** are Turso and real servers. The
+The sidebar's head names the environment every page works with: **dev** is the local
+test environment on this computer, the others are real servers with their own control database. The
 Settings page changes it. On live, the window says **LIVE** in red wherever an action can
 reach the fleet.
 
 ## The local environment
 
 The light in the sidebar shows the local test environment on this computer: Start brings it up
-as processes, Stop ends it. The Local environment page has its processes and logs, its access
+as last chosen on its page, Stop ends it. The Local environment page has its processes and logs, its access
 keys and test drives, and the switch that points every Azlin app on this computer at it.
 
 ## Tooltips and the (i) icons

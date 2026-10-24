@@ -297,7 +297,7 @@ fn add_node_is_offered_on_the_v1_store_when_one_more_server_fits() {
     en();
     let why = node_add_blocked(&running_quick("processes", "block", false), false, Some(8192))
         .expect("the block store keeps its nodes");
-    assert!(why.contains("Stage 0"), "{why}");
+    assert!(why.contains("One server with many disks"), "names the start that adds servers: {why}");
     assert_eq!(node_add_blocked(&running_quick("processes", "v1", false), false, Some(8192)), None);
     let mut vm = running_quick("vms", "v1", true);
     vm.vm_memory_mb = 2560;

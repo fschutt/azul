@@ -1185,6 +1185,7 @@ fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         "azctl-servers-rule",
         &[
             ("cluster", Arg::from(&m.cluster)),
+            ("total", Arg::from(azctl::api::SHARDS)),
             ("dc", Arg::from(u32::from(m.rule.max_per_dc))),
             ("server", Arg::from(u32::from(m.rule.max_per_server))),
         ],
@@ -4761,6 +4762,7 @@ fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     if picked == local::StartChoice::Custom {
         row.push(field("azctl-local-nodes", Field::LocalNodes, s, app, ids::LOCAL_NODES, "3", 60.0));
         row.push(field("azctl-local-layout", Field::LocalLayout, s, app, ids::LOCAL_LAYOUT, "2+1", 80.0));
+        row.push(ui::info("azctl-local-layout-tip"));
     }
     row.push(create);
     col.add_child(form_row(row));

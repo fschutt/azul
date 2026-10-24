@@ -88,8 +88,8 @@ fn nothing_moving_says_so_with_what_moved_last() {
 fn each_state_has_its_word() {
     en();
     assert_eq!(crate::l10n::t(state_word(MoveState::Idle)), "Idle");
-    assert_eq!(crate::l10n::t(state_word(MoveState::Rebalancing)), "Rebalancing");
-    assert_eq!(crate::l10n::t(state_word(MoveState::Evacuating)), "Evacuating");
+    assert_eq!(crate::l10n::t(state_word(MoveState::Rebalancing)), "Spreading data");
+    assert_eq!(crate::l10n::t(state_word(MoveState::Evacuating)), "Moving data off");
 }
 
 #[test]
