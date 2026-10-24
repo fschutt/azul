@@ -325,3 +325,23 @@ fn add_disk_names_the_node_and_a_vms_size() {
     assert!(disk_add_call(" ", true, "").is_err());
     assert!(is_add("dev disk add") && is_add("dev node add") && !is_add("dev up"));
 }
+
+/// Custom's fields say what they start while they are typed: the servers, how many may fail,
+/// how much of the space holds data; nothing while they do not read.
+#[test]
+fn customs_fields_say_what_the_layout_survives_and_keeps() {
+    en();
+    assert_eq!(
+        custom_preview("3", "2+1").as_deref(),
+        Some("3 servers: 1 server may fail without losing data, 67 % of the disk space holds data")
+    );
+    assert_eq!(
+        custom_preview("6", "4+2").as_deref(),
+        Some("6 servers: 2 servers may fail without losing data, 67 % of the disk space holds data")
+    );
+    assert_eq!(
+        custom_preview("1", "1+0").as_deref(),
+        Some("1 server: no server may fail without losing data, 100 % of the disk space holds data")
+    );
+    assert_eq!(custom_preview("4", "2+1"), None, "2+1 needs 3");
+}
