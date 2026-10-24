@@ -408,9 +408,10 @@ pub fn set_var(name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
         std::env::set_var(name, value);
         return;
     }
+    // A statement, not the block's tail: the lock guard must drop before `run` does.
     if let Ok(mut m) = run.vars.lock() {
         m.insert(name.as_ref().to_os_string(), value.as_ref().to_os_string());
-    }
+    };
 }
 
 /// The variables this run set or was handed (a child's environment on top of the process's).
