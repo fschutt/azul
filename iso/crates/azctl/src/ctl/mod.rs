@@ -68,6 +68,7 @@ pub mod relkey;
 pub mod secrets;
 pub mod servers;
 pub mod settlement;
+pub mod setup;
 pub mod sites;
 pub mod speed;
 // the test suites `azctl test ...` runs: a panic there is a failed check of the dev harness

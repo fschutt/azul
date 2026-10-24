@@ -19,6 +19,9 @@ pub use super::out::Action;
 pub use azlin_proto::placement::{DATA_SHARDS, PARITY_SHARDS, SHARDS};
 pub use super::rebalance::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Tracker};
 pub use super::secrets::{RecoveryKey, SecretsInit};
+pub use super::setup::{
+    ControlState, EncryptionRow, KeysState, SecretsState, SetupDoc, KNOWN_SECRETS, SECRET_VAR,
+};
 
 use crate::ctx::{self, Halt, Io};
 
@@ -128,6 +131,76 @@ pub fn secrets_init(io: Io, env: Option<&str>, local: bool) -> Result<SecretsIni
     call(io, env, move |mut cfg, env| async move {
         secrets_env(&env);
         super::secrets::init(&mut cfg, local)
+    })
+}
+
+// ---- setting an environment up ----------------------------------------------------------------------
+
+/// What `env` has set up, for a Setup page: the control database (asked once), the secrets
+/// store (each file opened once), the keys, what is encrypted. Changes nothing.
+pub fn setup_status(io: Io, env: Option<&str>) -> Result<SetupDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        secrets_env(&env);
+        Ok(super::setup::status(&cfg, &env).await)
+    })
+}
+
+/// Connects the environment to the control database at `url`; its token comes in the run's
+/// [`SECRET_VAR`] (none: a stored one stays).
+pub fn setup_connect(io: Io, env: Option<&str>, url: &str) -> Result<Action, Failure> {
+    let url = url.to_string();
+    call(io, env, move |mut cfg, env| async move {
+        let token = crate::ctx::var(SECRET_VAR).ok();
+        super::setup::connect(&mut cfg, &env, &url, token.as_deref())
+    })
+}
+
+/// Makes the environment's control database `database` in the `group` of the organisation `org`
+/// at Turso and connects it; the Platform API token comes in the run's [`SECRET_VAR`]. Its plan
+/// (`dry_run`) changes nothing.
+pub fn setup_turso_create(
+    io: Io,
+    env: Option<&str>,
+    org: &str,
+    database: &str,
+    group: &str,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let (org, database, group) = (org.to_string(), database.to_string(), group.to_string());
+    call(io, env, move |mut cfg, env| async move {
+        let api_token = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+        if api_token.trim().is_empty() && !dry_run {
+            return Err(super::out::err(super::out::USAGE, "the Platform API token is missing"));
+        }
+        let p = azlin_token::upkeep::TursoPlatform {
+            api_token: api_token.trim().to_string(),
+            org: org.trim().to_string(),
+            database: database.trim().to_string(),
+            // a stand-in for Turso's Platform API (the tests', a local one)
+            base: crate::ctx::var("AZLIN_TURSO_PLATFORM_API").ok(),
+        };
+        super::setup::turso_create(&mut cfg, &env, &p, group.trim(), dry_run).await
+    })
+}
+
+/// Stores the secret `key` (`file.key`) of the environment in the secrets store; its value comes
+/// in the run's [`SECRET_VAR`].
+pub fn setup_secret_set(io: Io, env: Option<&str>, key: &str) -> Result<Action, Failure> {
+    let key = key.to_string();
+    call(io, env, move |cfg, env| async move {
+        secrets_env(&env);
+        let value = crate::ctx::var(SECRET_VAR).unwrap_or_default();
+        super::setup::secret_set(&cfg, &env, &key, &value)
+    })
+}
+
+/// Replaces the environment's cluster-map key and signs `cluster`'s published map again with it;
+/// its plan (`dry_run`) changes nothing.
+pub fn setup_map_key_rotate(io: Io, env: Option<&str>, cluster: &str, dry_run: bool) -> Result<Action, Failure> {
+    let cluster = cluster.to_string();
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::setup::map_key_rotate(&ctl, &env, &cluster, dry_run).await
     })
 }
 
