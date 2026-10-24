@@ -506,9 +506,7 @@ mod tests {
         assert_eq!(t.qemu(), "qemu-system-x86_64");
         assert_eq!(t.console_port(), 1);
         let line = t.cmdline();
-        let last = line
-            .split_whitespace()
-            .rfind(|a| a.starts_with("console="));
+        let last = line.split_whitespace().rfind(|a| a.starts_with("console="));
         assert_eq!(last, Some("console=ttyS1,115200"), "{line}");
         assert_eq!(
             Target::parse("qemu-x86-v1-virtio").unwrap().console_port(),
