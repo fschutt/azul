@@ -3805,6 +3805,80 @@ fn drive_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &IncidentDriveDoc) {
         log,
         app,
     ));
+    let announced = d
+        .restore_announcements
+        .iter()
+        .map(|a| {
+            Row::texts(vec![
+                format::utc(a.announced_at),
+                a.epoch.to_string(),
+                a.kind.clone(),
+                a.as_of.map_or_else(|| "-".to_string(), format::utc),
+                a.announced_by.clone(),
+                t(if a.verified { "azctl-word-yes" } else { "azctl-word-no" }),
+            ])
+        })
+        .collect();
+    col.add_child(hrow(
+        "gap: 4px; padding-top: 8px;",
+        vec![
+            para(tr("azctl-customers-restore-announcements"), "font-weight: 600;"),
+            ui::info("azctl-customers-restore-announcements-tip"),
+        ],
+    ));
+    col.add_child(table(
+        "drive-restore-announcements",
+        &[
+            ("azctl-customers-col-at", 24.0),
+            ("azctl-customers-col-epoch", 10.0),
+            ("azctl-customers-col-kind", 16.0),
+            ("azctl-customers-col-as-of", 24.0),
+            ("azctl-customers-col-by", 14.0),
+            ("azctl-customers-col-signed", 12.0),
+        ],
+        announced,
+        app,
+    ));
+    let shares = d
+        .shares
+        .iter()
+        .map(|x| {
+            Row::texts(vec![
+                x.prefix.clone(),
+                x.owner.clone(),
+                x.grantee.clone(),
+                x.perms.clone(),
+                format::bytes(x.cap_bytes),
+                match (x.accepted_at, x.revoked_at) {
+                    (_, Some(t)) => t_args("azctl-customers-share-ended", &[("when", Arg::from(format::utc(t)))]),
+                    (Some(t), None) => t_args("azctl-customers-share-taken", &[("when", Arg::from(format::utc(t)))]),
+                    (None, None) => t("azctl-customers-share-offered"),
+                },
+                t(if x.verified { "azctl-word-yes" } else { "azctl-word-no" }),
+            ])
+        })
+        .collect();
+    col.add_child(hrow(
+        "gap: 4px; padding-top: 8px;",
+        vec![
+            para(tr("azctl-customers-shares"), "font-weight: 600;"),
+            ui::info("azctl-customers-shares-tip"),
+        ],
+    ));
+    col.add_child(table(
+        "drive-shares",
+        &[
+            ("azctl-customers-col-folder", 20.0),
+            ("azctl-customers-col-owner", 14.0),
+            ("azctl-customers-col-grantee", 14.0),
+            ("azctl-customers-col-perms", 8.0),
+            ("azctl-customers-col-cap", 12.0),
+            ("azctl-customers-col-state", 20.0),
+            ("azctl-customers-col-signed", 12.0),
+        ],
+        shares,
+        app,
+    ));
     let events = d
         .events
         .iter()

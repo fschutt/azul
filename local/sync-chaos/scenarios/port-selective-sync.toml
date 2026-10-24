@@ -10,7 +10,7 @@ needs = ["tamper"]
 catches = ["no-ignore-rules"]
 devices = [{ name = "a" }, { name = "b" }]
 steps = [
-  { do = "write", device = "a", path = ".azsyncignore", text = "build/\n" },
+  { do = "write", device = "a", path = ".azcloudignore", text = "build/\n" },
   { do = "write", device = "a", path = "keep/a.txt", text = "kept" },
   { do = "write", device = "a", path = "build/out.bin", text = "artifact" },
   { do = "sync", device = "a" },
@@ -24,11 +24,11 @@ steps = [
   { do = "sync", device = "a" },
   { do = "check", check = "file", device = "a", path = "build/out.bin", text = "artifact" },
   # Included again: the local folder goes up, nothing anywhere is deleted.
-  { do = "write", device = "a", path = ".azsyncignore", text = "# nothing excluded\n" },
+  { do = "write", device = "a", path = ".azcloudignore", text = "# nothing excluded\n" },
   { do = "sync", device = "a" },
   { do = "sync", device = "b" },
   # A synced folder excluded later stays on the drive and on the other device.
-  { do = "write", device = "a", path = ".azsyncignore", text = "keep/\n" },
+  { do = "write", device = "a", path = ".azcloudignore", text = "keep/\n" },
   { do = "sync", device = "a" },
   { do = "sync", device = "b" },
 ]

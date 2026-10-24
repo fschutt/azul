@@ -1,0 +1,308 @@
+//! Shared folders at the token server (S14): a drive shares a folder with another drive, the
+//! grantee accepts it and gives up the cap from its own quota, its credentials name only the
+//! folder, and ending the share cuts them and gives the cap back.
+
+use azlin_proto::control::ShareGrant;
+use azlin_proto::creds::{self, Perms, Principal};
+use azlin_proto::master::MasterKey;
+use azlin_proto::rowsig;
+use serde_json::{json, Value as J};
+
+use crate::drives::pending_tests::{body_of, call, logged_actions, rows, writes, T};
+use crate::tests::{ready, scripted_sent, Row};
+
+type Answers = Vec<(&'static str, Vec<Row>)>;
+
+/// The needle of the query that reads the share's other drive (its own SQL, so it comes first).
+const PEER: &str = "d.quota_bytes, d.status, d.period_until";
+
+fn master() -> MasterKey {
+    MasterKey::new(0, [7; 32])
+}
+
+/// The fixture's drive `d_x` with a quota of `quota`.
+fn me(quota: i64) -> Answers {
+    let mut a = rows("owner", false);
+    for (needle, found) in a.iter_mut() {
+        if *needle == "from drives d" {
+            for (col, v) in found[0].iter_mut() {
+                if *col == "quota_bytes" {
+                    *v = json!(quota);
+                }
+            }
+        }
+    }
+    a
+}
+
+/// Drive `d_y`, the other side of the share.
+fn peer() -> Row {
+    vec![
+        ("id", json!("d_y")),
+        ("bucket", json!("d-y")),
+        ("tier", json!("100GB")),
+        ("quota_bytes", json!(100_000)),
+        ("status", json!("active")),
+        ("period_until", json!(T + 30 * 86_400)),
+        ("ban_reason", json!(null)),
+        ("ban_until", json!(null)),
+        ("ban_mac", json!(null)),
+        ("bucket_block_id", json!(1)),
+    ]
+}
+
+fn grant(owner: &str, grantee: &str, accepted: bool) -> ShareGrant {
+    let bucket = format!("d-{}", owner.trim_start_matches("d_"));
+    ShareGrant {
+        id: "s_1".into(),
+        bucket,
+        prefix: "shared/".into(),
+        owner_drive: owner.into(),
+        grantee_drive: grantee.into(),
+        perms: "rw".into(),
+        cap_bytes: 1_000,
+        created_at: T - 600,
+        accepted_at: accepted.then_some(T - 300),
+        revoked_at: None,
+    }
+}
+
+fn grant_row(g: &ShareGrant) -> Row {
+    vec![
+        ("id", json!(g.id)),
+        ("bucket", json!(g.bucket)),
+        ("prefix", json!(g.prefix)),
+        ("owner_drive", json!(g.owner_drive)),
+        ("grantee_drive", json!(g.grantee_drive)),
+        ("perms", json!(g.perms)),
+        ("cap_bytes", json!(g.cap_bytes)),
+        ("created_at", json!(g.created_at)),
+        ("accepted_at", json!(g.accepted_at)),
+        ("revoked_at", json!(g.revoked_at)),
+        ("version", json!(1)),
+        (
+            "sig",
+            json!(master().sign_row(&rowsig::share_grant_msg(g, 1))),
+        ),
+    ]
+}
+
+fn with(mut a: Answers, needle: &'static str, found: Vec<Row>) -> Answers {
+    a.insert(0, (needle, found));
+    a
+}
+
+/// The statement starting with `sql` among `sent`, with its arguments.
+fn sent_stmt(sent: &std::sync::Mutex<Vec<J>>, sql: &str) -> Option<J> {
+    sent.lock()
+        .unwrap()
+        .iter()
+        .find(|s| s["sql"].as_str().is_some_and(|q| q.starts_with(sql)))
+        .cloned()
+}
+
+fn arg(stmt: &J, i: usize) -> J {
+    stmt["args"][i]["value"].clone()
+}
+
+#[test]
+fn an_owner_shares_a_folder_signed_and_logged() {
+    let a = with(me(10_000), PEER, vec![peer()]);
+    let (svc, _, sent) = scripted_sent(a);
+    let body = json!({"prefix": "shared/", "grantee": "d_y", "perms": "rw", "cap_bytes": 5_000})
+        .to_string();
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/shares", &body), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 201, "{out}");
+    assert_eq!(out["share"]["prefix"], "shared/");
+    assert_eq!(out["share"]["cap_bytes"], 5_000);
+    assert!(
+        out["share"]["accepted_at"].is_null(),
+        "the grantee accepts it"
+    );
+    let ins = sent_stmt(&sent, "insert into share_grants").expect("the grant is written");
+    let g = ShareGrant {
+        id: arg(&ins, 0).as_str().unwrap().to_string(),
+        bucket: "d-x".into(),
+        prefix: "shared/".into(),
+        owner_drive: "d_x".into(),
+        grantee_drive: "d_y".into(),
+        perms: "rw".into(),
+        cap_bytes: 5_000,
+        created_at: T,
+        accepted_at: None,
+        revoked_at: None,
+    };
+    let want = master().sign_row(&rowsig::share_grant_msg(&g, 1));
+    assert_eq!(arg(&ins, 10), json!(want), "signed at version 1");
+    assert!(logged_actions(&sent).iter().any(|a| a == "share_created"));
+}
+
+#[test]
+fn a_share_names_a_folder_a_cap_and_another_drive() {
+    let refused = [
+        json!({"prefix": ".azlin/x/", "grantee": "d_y", "perms": "ro"}),
+        json!({"prefix": "photos", "grantee": "d_y", "perms": "ro"}),
+        json!({"prefix": "a/../b/", "grantee": "d_y", "perms": "ro"}),
+        json!({"prefix": "shared/", "grantee": "d_y", "perms": "rw"}),
+        json!({"prefix": "shared/", "grantee": "d_y", "perms": "rw", "cap_bytes": 0}),
+        json!({"prefix": "shared/", "grantee": "d_x", "perms": "ro"}),
+        json!({"prefix": "shared/", "grantee": "d_y", "perms": "admin"}),
+    ];
+    for body in refused {
+        let (svc, seen, _) = scripted_sent(with(me(10_000), PEER, vec![peer()]));
+        let r = ready(svc.handle(call("POST", "/v1/drives/d_x/shares", &body.to_string()), T));
+        assert_eq!(r.status, 400, "{body}: {}", body_of(&r));
+        assert!(writes(&seen).is_empty(), "{body}");
+    }
+}
+
+/// Accepting a read-write share takes its cap from the grantee's own quota (the bucket row the
+/// nodes enforce), so the grantee pays for what it writes into the owner's folder.
+#[test]
+fn accepting_a_share_takes_its_cap_from_the_grantee_s_quota() {
+    let g = grant("d_y", "d_x", false);
+    let a = with(
+        me(10_000),
+        "from share_grants where id",
+        vec![grant_row(&g)],
+    );
+    // the caps of the shares the grantee holds: this one counted once it is accepted
+    let a = with(
+        a,
+        "coalesce(sum(cap_bytes), 0) as caps",
+        vec![vec![("caps", json!(1_000))]],
+    );
+    let (svc, _, sent) = scripted_sent(a);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/shares/s_1/accept", "{}"), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 200, "{out}");
+    assert!(!out["share"]["accepted_at"].is_null(), "{out}");
+    let up = sent_stmt(&sent, "update share_grants set").expect("signed at the next version");
+    assert_eq!(arg(&up, 4), json!("2"));
+    let bucket = sent_stmt(&sent, "update buckets set").expect("the grantee's quota row");
+    // update_bucket's arguments: block, quota, ...
+    assert_eq!(arg(&bucket, 1), json!("9000"), "{bucket}");
+    assert!(logged_actions(&sent).iter().any(|a| a == "share_accepted"));
+}
+
+#[test]
+fn a_share_that_does_not_fit_the_grantee_s_quota_is_not_taken() {
+    let g = grant("d_y", "d_x", false);
+    let a = with(
+        me(10_000),
+        "from share_grants where id",
+        vec![grant_row(&g)],
+    );
+    let a = with(
+        a,
+        "coalesce(sum(cap_bytes), 0) as caps",
+        vec![vec![("caps", json!(9_500))]],
+    );
+    let (svc, seen, _) = scripted_sent(a);
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/shares/s_1/accept", "{}"), T));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "quota_too_small");
+    assert!(writes(&seen)
+        .iter()
+        .all(|w| !w.starts_with("update share_grants")));
+}
+
+/// The owner revoking: the share's credentials are cut on the owner's drive (member
+/// `share:<id>`, which the owner's block loads), both drives' logs say so, the cap goes back.
+#[test]
+fn revoking_a_share_cuts_its_credentials_and_gives_the_cap_back() {
+    let g = grant("d_x", "d_y", true);
+    let a = with(
+        me(10_000),
+        "from share_grants where id",
+        vec![grant_row(&g)],
+    );
+    let a = with(a, PEER, vec![peer()]);
+    let a = with(
+        a,
+        "coalesce(sum(cap_bytes), 0) as caps",
+        vec![vec![("caps", json!(0))]],
+    );
+    let (svc, _, sent) = scripted_sent(a);
+    let r = ready(svc.handle(call("DELETE", "/v1/drives/d_x/shares/s_1", ""), T));
+    let out = body_of(&r);
+    assert_eq!(r.status, 200, "{out}");
+    assert!(!out["share"]["revoked_at"].is_null(), "{out}");
+    let rev = sent_stmt(&sent, "insert into revocations").expect("the credentials are cut");
+    assert_eq!(arg(&rev, 0), json!("d_x"), "on the owner's drive: {rev}");
+    assert_eq!(arg(&rev, 1), json!("share:s_1"), "{rev}");
+    let actions = logged_actions(&sent);
+    assert_eq!(
+        actions.iter().filter(|a| *a == "share_revoked").count(),
+        2,
+        "{actions:?}"
+    );
+    let bucket = sent_stmt(&sent, "update buckets set").expect("the grantee's quota comes back");
+    assert_eq!(arg(&bucket, 1), json!("100000"), "{bucket}");
+}
+
+/// A share's credentials are the owner's bucket, the folder's prefix and the share's member;
+/// read-write only through a read-write share of a drive that writes.
+#[test]
+fn a_share_s_credentials_name_only_its_folder() {
+    let g = grant("d_y", "d_x", true);
+    let a = with(
+        me(10_000),
+        "from share_grants where id",
+        vec![grant_row(&g)],
+    );
+    let a = with(a, PEER, vec![peer()]);
+    let (svc, _, _) = scripted_sent(a);
+    let r = ready(svc.handle(
+        call("POST", "/v1/drives/d_x/shares/s_1/credentials", "{}"),
+        T,
+    ));
+    let out = body_of(&r);
+    assert_eq!(r.status, 200, "{out}");
+    assert_eq!(out["location"]["bucket"], "d-y");
+    assert_eq!(out["location"]["prefix"], "shared/");
+    let p = principal_of(&out["credentials"]);
+    assert_eq!(
+        p.drive, "d_y",
+        "the owner's drive: its block holds the revocations"
+    );
+    assert_eq!(p.bucket, "d-y");
+    assert_eq!(p.prefix.as_deref(), Some("shared/"));
+    assert_eq!(p.member.as_deref(), Some("share:s_1"));
+    assert_eq!(p.perms, Perms::Rw);
+    // not accepted yet: nothing
+    let pending = grant("d_y", "d_x", false);
+    let a = with(
+        me(10_000),
+        "from share_grants where id",
+        vec![grant_row(&pending)],
+    );
+    let (svc, _, _) = scripted_sent(with(a, PEER, vec![peer()]));
+    let r = ready(svc.handle(
+        call("POST", "/v1/drives/d_x/shares/s_1/credentials", "{}"),
+        T,
+    ));
+    assert_eq!(r.status, 403, "{}", body_of(&r));
+}
+
+fn principal_of(c: &J) -> Principal {
+    let akid = c["access_key_id"].as_str().unwrap_or("");
+    let token = c["session_token"].as_str().unwrap_or("");
+    let (block, word, _) = creds::parse_access_key_id(akid).expect("an access key id");
+    let secret = creds::derive_block_secret(&master().key, block, word);
+    creds::verify(&secret, akid, token, T).expect("credentials a node takes")
+}
+
+#[test]
+fn a_cap_comes_off_the_quota_but_never_to_no_quota() {
+    assert_eq!(crate::shares::quota_left(10_000, 1_000), 9_000);
+    assert_eq!(
+        crate::shares::quota_left(10_000, 10_000),
+        1,
+        "0 would mean no quota"
+    );
+    assert_eq!(crate::shares::quota_left(10_000, -5), 10_000);
+    assert!(crate::shares::prefix_ok("a/b/").is_ok());
+    assert!(crate::shares::prefix_ok("/abs/").is_err());
+}

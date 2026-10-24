@@ -89,7 +89,9 @@ RETRIES = 3
 MAX_ATTEMPTS = 8
 TMP_PREFIX = ".azsync-tmp-"
 META = ".azsync"
-IGNORE_FILE = ".azsyncignore"
+# The folder's own ignore file: the engine's name (azcloud-kit rules.rs), so the reference and
+# AzDrive read the same file.
+IGNORE_FILE = ".azcloudignore"
 
 NAME_RULES = [
     ".DS_Store", "Thumbs.db", "thumbs.db", "ehthumbs.db", "desktop.ini", ".directory",
@@ -244,31 +246,51 @@ def nfc(s):
 
 class Rules:
     """Names compare in NFC, so a rule typed on one system matches a name written decomposed
-    on another."""
+    on another.
+
+    The ignore file's lines come after the built-in rules, and the last line that matches an
+    entry decides, as in .gitignore and the engine's rules: a line starting with `!` takes back
+    what came before it (`node_modules/` then `!keep/node_modules/`), `\\!` is a literal `!`.
+    A line ending in `/` takes folders only; a line with a `/` at its start or inside matches the
+    path from the root, else the last name. A folder excluded keeps everything in it excluded."""
 
     def __init__(self, extra):
-        self.extra = [nfc(p) for p in extra]
+        self.lines = []
+        for p in extra:
+            p = nfc(p)
+            negated = p.startswith("!")
+            if negated:
+                p = p[1:]
+            elif p.startswith("\\!"):
+                p = p[1:]
+            if p.strip("/"):
+                self.lines.append((negated, p))
 
-    def _dir_rule(self, seg):
-        return any(fnmatch.fnmatchcase(seg, p) for p in DIR_RULES) or any(
-            fnmatch.fnmatchcase(seg, p.rstrip("/")) for p in self.extra if p.endswith("/"))
+    def _builtin(self, name, is_dir):
+        if is_dir:
+            return any(fnmatch.fnmatchcase(name, p) for p in DIR_RULES)
+        return name.startswith(TMP_PREFIX) or any(fnmatch.fnmatchcase(name, p) for p in NAME_RULES)
+
+    def _decides(self, path, name, is_dir):
+        """The entry itself (its folders left out): the built-in rules, then the lines."""
+        verdict = self._builtin(name, is_dir)
+        for negated, p in self.lines:
+            if p.endswith("/") and not is_dir:
+                continue
+            core = p.strip("/")
+            by_path = p.startswith("/") or "/" in core
+            if fnmatch.fnmatchcase(path if by_path else name, core):
+                verdict = not negated
+        return verdict
 
     def excluded(self, key, is_dir):
         if unsafe("no-ignore-rules"):
             return False
         segs = nfc(key).split("/")
-        key = "/".join(segs)
-        for seg in segs[:-1]:
-            if self._dir_rule(seg):
+        for i, name in enumerate(segs):
+            if self._decides("/".join(segs[: i + 1]), name, is_dir or i + 1 < len(segs)):
                 return True
-        name = segs[-1]
-        if is_dir:
-            return self._dir_rule(name)
-        if name.startswith(TMP_PREFIX):
-            return True
-        if any(fnmatch.fnmatchcase(name, p) for p in NAME_RULES):
-            return True
-        return any(fnmatch.fnmatchcase(name, p) or fnmatch.fnmatchcase(key, p) for p in self.extra if not p.endswith("/"))
+        return False
 
 
 class Scan:

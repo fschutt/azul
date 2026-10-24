@@ -46,7 +46,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use azlin_proto::node_toml::{Dev, NodeToml};
-use azlin_proto::raft::{ChunkRef, ListPage, Locator, ObjectMeta, RaftRequest, RaftResponse};
+use azlin_proto::raft::{
+    ChunkRef, ListPage, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse,
+};
 use azlin_proto::rpc::{self, ProposeReply};
 use bytes::Bytes;
 use http::StatusCode;
@@ -301,6 +303,39 @@ impl Node {
         self.sm.lock().usage(bucket).unwrap_or((0, 0))
     }
 
+    /// What `bucket` holds against its owner's quota: the owner's stored bytes, the parts of its
+    /// unfinished uploads, and what shares that are no longer live store there (S14: a revoked
+    /// or left share's bytes stay in the owner's folder and are the owner's).
+    pub fn held(&self, bucket: &str) -> u64 {
+        let own = self.sm.lock().held(bucket).unwrap_or(0);
+        own.saturating_add(self.orphaned_share_bytes(bucket))
+    }
+
+    /// What an overwrite of `key` in `bucket` by `account` (a share, or none for the owner)
+    /// frees: the stored size of the current version when it is charged there, else 0.
+    pub fn charged_size(&self, bucket: &str, key: &str, account: Option<&str>) -> u64 {
+        self.sm
+            .lock()
+            .charged_size(bucket, key, account)
+            .unwrap_or(0)
+    }
+
+    /// What shares that are no longer live (revoked, left, unknown) store in `bucket`.
+    pub fn orphaned_share_bytes(&self, bucket: &str) -> u64 {
+        let shares = self.sm.lock().shares_of(bucket).unwrap_or_default();
+        let st = self.control.get();
+        shares
+            .iter()
+            .filter(|(id, _)| !st.share_grant(id).is_some_and(|g| g.live()))
+            .map(|(_, bytes)| *bytes)
+            .fold(0u64, u64::saturating_add)
+    }
+
+    /// What `share` holds in `bucket` against its cap (S14): its stored bytes and its parts.
+    pub fn share_held(&self, bucket: &str, share: &str) -> u64 {
+        self.sm.lock().share_held(bucket, share).unwrap_or(0)
+    }
+
     pub fn uploads_list(
         &self,
         bucket: &str,
@@ -404,34 +439,30 @@ impl Node {
                 }
             }
         }
-        let st = self.control.get();
-        match &mut req {
-            RaftRequest::Put {
-                bucket,
-                quota_bytes,
-                ..
-            }
-            | RaftRequest::Commit {
-                bucket,
-                quota_bytes,
-                ..
-            }
-            | RaftRequest::SessionOpen {
-                bucket,
-                quota_bytes,
-                ..
-            }
-            | RaftRequest::MultipartComplete {
-                bucket,
-                quota_bytes,
-                ..
-            } => {
-                *quota_bytes = st
-                    .bucket(bucket)
-                    .map(|b| b.quota_bytes.max(0) as u64)
-                    .unwrap_or(0);
-            }
-            _ => {}
+        // a write through a share fits the cap its signed grant names; a share revoked or
+        // read-only meanwhile writes nothing (S14)
+        if let RaftRequest::Charged {
+            share, cap_bytes, ..
+        } = &mut req
+        {
+            let st = self.control.get();
+            let Some(g) = st.share_grant(share).filter(|g| g.writable()) else {
+                return Err(ProposeError::Throttled(format!(
+                    "share {share}: revoked or read-only"
+                )));
+            };
+            *cap_bytes = g.cap_bytes.max(0) as u64;
+        }
+        // the state machine leaves every share's bytes out of the owner's; those of a share that
+        // is no longer live are the owner's again, so they come off the owner's quota here
+        let orphaned = req
+            .quota_mut()
+            .map_or(0, |(bucket, _)| self.orphaned_share_bytes(bucket));
+        if stamp_quota(&mut req, &self.control.get().snap, orphaned).is_err() {
+            // a bucket made a moment ago may be newer than this leader's last poll
+            self.control.refresh_now().await;
+            stamp_quota(&mut req, &self.control.get().snap, orphaned)
+                .map_err(ProposeError::Throttled)?;
         }
         self.raft.propose(req).await
     }
@@ -1135,9 +1166,21 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     log::info!("shutting down: draining");
     node.draining.store(true, Ordering::Relaxed);
     tokio::time::sleep(Duration::from_millis(500)).await;
+    // the requests already taken get their answers before Raft stops: a proposal after it would
+    // answer 500 "raft stopped" (new writes are refused while draining)
+    if !node.stats.settle(SHUTDOWN_SETTLE).await {
+        log::warn!(
+            "shutting down with {} S3 requests still being answered after {} s",
+            node.stats.in_flight(),
+            SHUTDOWN_SETTLE.as_secs()
+        );
+    }
     node.raft.shutdown().await;
     Ok(0)
 }
+
+/// How long a node that shuts down waits for the S3 requests it is answering.
+const SHUTDOWN_SETTLE: Duration = Duration::from_secs(10);
 
 async fn wait_for_shutdown() {
     #[cfg(unix)]
@@ -2203,6 +2246,32 @@ async fn tls_loop(node: Arc<Node>) {
     }
 }
 
+/// The leader's quota stamp on a write that adds bytes: the bucket's quota from the control
+/// state less `orphaned` (what shares that are no longer live left in the bucket, the owner's
+/// now), replacing whatever the proposing node put there; an operator's exemption stays. A
+/// bucket the control state does not know is refused, never written unchecked.
+pub fn stamp_quota(
+    req: &mut RaftRequest,
+    snap: &azlin_proto::control::ControlSnapshot,
+    orphaned: u64,
+) -> Result<(), String> {
+    let Some((bucket, quota)) = req.quota_mut() else {
+        return Ok(());
+    };
+    if matches!(quota, QuotaCheck::Exempt(_)) {
+        return Ok(());
+    }
+    let row = snap
+        .bucket(bucket)
+        .ok_or_else(|| format!("bucket {bucket} is not in this leader's control state"))?;
+    let orphaned = i64::try_from(orphaned).unwrap_or(i64::MAX);
+    *quota = QuotaCheck::of_quota(Some(row.quota_bytes.saturating_sub(orphaned)));
+    Ok(())
+}
+
+#[cfg(test)]
+mod quota_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2371,13 +2440,32 @@ mod tests {
 
     #[test]
     fn head_bucket_tells_the_stored_bytes_the_quota_counts() {
-        let h = s3::usage_headers(1_600, 100_000_000_000);
+        let h = s3::usage_headers(1_600, 100_000_000_000, None);
         let get = |n: &str| h.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone());
         assert_eq!(get("x-azlin-used-bytes").as_deref(), Some("1600"));
         assert_eq!(get("x-azlin-quota-bytes").as_deref(), Some("100000000000"));
-        let none = s3::usage_headers(0, -1);
+        assert_eq!(get(azlin_proto::usage::USAGE_PROOF_HEADER), None);
+        let none = s3::usage_headers(0, -1, None);
         let quota = none.iter().find(|(k, _)| *k == "x-azlin-quota-bytes");
         assert_eq!(quota.map(|(_, v)| v.as_str()), Some("0"), "no quota set");
+    }
+
+    /// HeadBucket's figure is what the quota holds (the node's `held`: the objects and the parts
+    /// of unfinished uploads), and the node signs it, so the token server can take it when the
+    /// drive moves to a smaller tier.
+    #[test]
+    fn head_bucket_signs_what_it_tells_the_bucket_holds() {
+        let seed = azlin_proto::keys::Seed::generate();
+        let (pubkey, _) = seed.public_keys();
+        let t = 1_791_255_600;
+        let proof = s3::usage_proof(7, "drive-a", 1_600, &seed, t);
+        let h = s3::usage_headers(1_600, 2_000, Some(proof));
+        let get = |n: &str| h.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone());
+        assert_eq!(get("x-azlin-used-bytes").as_deref(), Some("1600"));
+        let header = get(azlin_proto::usage::USAGE_PROOF_HEADER).expect("the signed statement");
+        let key_of = |id: i64| (id == 7).then(|| pubkey.clone());
+        let told = azlin_proto::usage::UsageProof::verify(&header, "drive-a", t, key_of).unwrap();
+        assert_eq!((told.held, told.at), (1_600, t));
     }
 
     #[test]

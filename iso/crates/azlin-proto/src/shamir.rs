@@ -65,7 +65,9 @@ pub fn split(
     mut random: impl FnMut(&mut [u8]),
 ) -> Result<Vec<Share>, String> {
     if threshold < 2 || threshold > n {
-        return Err(format!("{threshold} of {n}: the threshold is at least 2 and at most the share count"));
+        return Err(format!(
+            "{threshold} of {n}: the threshold is at least 2 and at most the share count"
+        ));
     }
     if secret.is_empty() {
         return Err("nothing to split".into());
@@ -150,7 +152,9 @@ pub fn decode(text: &str) -> Result<(String, Share, u8, u8), String> {
     let hex: String = words[4..words.len() - 1].concat();
     let body = Zeroizing::new(format!("azlin-share-v1 {key_id} {xn} {threshold} {hex}"));
     if &crate::hex(&crate::sha256(body.as_bytes()))[..8] != check {
-        return Err("the share's check digits do not match: a typing error, or another share".into());
+        return Err(
+            "the share's check digits do not match: a typing error, or another share".into(),
+        );
     }
     let (x, n) = xn.split_once('/').ok_or("<x>/<n>")?;
     let x: u8 = x.parse().map_err(|_| "x")?;
@@ -201,17 +205,31 @@ mod tests {
         let shares = split(&[0x53], 2, 3, |b: &mut [u8]| b.fill(0x02)).unwrap();
         let ys: Vec<u8> = shares.iter().map(|s| s.y[0]).collect();
         assert_eq!(ys, [0x51, 0x57, 0x55]);
-        assert_eq!(combine(&[&shares[0], &shares[2]]).unwrap().as_slice(), [0x53]);
+        assert_eq!(
+            combine(&[&shares[0], &shares[2]]).unwrap().as_slice(),
+            [0x53]
+        );
     }
 
     #[test]
     fn every_two_of_three_shares_rebuild_the_seed() {
-        let seed: Vec<u8> = (0..32u8).map(|i| i.wrapping_mul(97).wrapping_add(13)).collect();
+        let seed: Vec<u8> = (0..32u8)
+            .map(|i| i.wrapping_mul(97).wrapping_add(13))
+            .collect();
         let shares = split(&seed, 2, 3, counter_random(5)).unwrap();
         for (a, b) in [(0, 1), (0, 2), (1, 2), (1, 0), (2, 0), (2, 1)] {
-            assert_eq!(combine(&[&shares[a], &shares[b]]).unwrap().as_slice(), seed.as_slice(), "{a} {b}");
+            assert_eq!(
+                combine(&[&shares[a], &shares[b]]).unwrap().as_slice(),
+                seed.as_slice(),
+                "{a} {b}"
+            );
         }
-        assert_eq!(combine(&[&shares[0], &shares[1], &shares[2]]).unwrap().as_slice(), seed.as_slice());
+        assert_eq!(
+            combine(&[&shares[0], &shares[1], &shares[2]])
+                .unwrap()
+                .as_slice(),
+            seed.as_slice()
+        );
     }
 
     /// One share alone says nothing about the seed: every byte value of the secret is consistent
@@ -227,7 +245,10 @@ mod tests {
             let s = y ^ gf_mul(c, 2);
             secrets_seen[usize::from(s)] += 1;
         }
-        assert!(secrets_seen.iter().all(|n| *n == 1), "each secret exactly once");
+        assert!(
+            secrets_seen.iter().all(|n| *n == 1),
+            "each secret exactly once"
+        );
         // and the zero coefficient is drawn too (the sharks bias left it out)
         let zero = split(&[0x42], 2, 3, |b: &mut [u8]| b.fill(0)).unwrap();
         assert!(zero.iter().all(|s| s.y[0] == 0x42));
@@ -241,8 +262,14 @@ mod tests {
         let b = split(&seed, 2, 3, &mut fresh).unwrap();
         assert_ne!(a[0].y, b[0].y, "new shares, not the old ones again");
         // mixing shares of two splits gives a wrong seed
-        assert_ne!(combine(&[&a[0], &b[1]]).unwrap().as_slice(), seed.as_slice());
-        assert_eq!(combine(&[&b[0], &b[1]]).unwrap().as_slice(), seed.as_slice());
+        assert_ne!(
+            combine(&[&a[0], &b[1]]).unwrap().as_slice(),
+            seed.as_slice()
+        );
+        assert_eq!(
+            combine(&[&b[0], &b[1]]).unwrap().as_slice(),
+            seed.as_slice()
+        );
     }
 
     #[test]
@@ -251,15 +278,28 @@ mod tests {
         let text = encode("5c1e0a77", &shares[1], 3, 2);
         assert!(text.starts_with("azlin-share-v1 5c1e0a77 2/3 2 "));
         let (kid, back, n, t) = decode(&text).unwrap();
-        assert_eq!((kid.as_str(), back.clone(), n, t), ("5c1e0a77", shares[1].clone(), 3, 2));
+        assert_eq!(
+            (kid.as_str(), back.clone(), n, t),
+            ("5c1e0a77", shares[1].clone(), 3, 2)
+        );
         // a sheet groups the hex in blocks over lines
         let words: Vec<&str> = text.split(' ').collect();
         let hex = words[4];
-        let grouped = format!("{} {} {}\n{} {}", words[0..4].join(" "), &hex[..4], &hex[4..], "", words[5]);
+        let grouped = format!(
+            "{} {} {}\n{} {}",
+            words[0..4].join(" "),
+            &hex[..4],
+            &hex[4..],
+            "",
+            words[5]
+        );
         assert_eq!(decode(&grouped).unwrap().1, shares[1]);
         let typo = text.replacen("2/3", "3/3", 1);
         assert!(decode(&typo).is_err());
-        assert!(!format!("{:?}", shares[0]).contains(&crate::hex(&shares[0].y)), "never in a log");
+        assert!(
+            !format!("{:?}", shares[0]).contains(&crate::hex(&shares[0].y)),
+            "never in a log"
+        );
     }
 
     #[test]

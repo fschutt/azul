@@ -61,8 +61,9 @@ Commands:
   authority    Requests from police, prosecutors and courts (§18.10): record, see what we hold, respond
   audit        The operator's actions (`rollout_log`): every one of the window, newest first
   trace        Find a request id (`<node>-<seq>`) in the node's events and live ring
+  locate       Where data lies: an object's chunks, one chunk or a disk's shards - the disk, server and datacenter of every shard, what the nodes hold, the spread against the rule, the off-site copy. The proof, after a test upload, that the data landed apart and is backed up
   watch        The watcher, natively: evaluate the alert rules once (or every --interval seconds) and send the due notices through this machine's channels
-  alerts       The watcher's alerts: the open ones with what to do, a test alert, mutes, the rule table
+  alerts       The watcher's alerts: the open ones with what to do, a test alert, mutes, silences, the rule table. `azctl alert ...` is the same command
   secrets      The secrets repo (D26): age-encrypted YAML per environment, your identity in the keychain
   hetzner      Hetzner's view next to ours
   lb           The Cloudflare load balancer and DNS (`lb sync` makes Cloudflare match Turso)
@@ -405,26 +406,26 @@ Arguments:
   <SERVER>  Robot server number; with --cloud, the name of the Cloud server to create
 
 Options:
-      --cloud <CLOUD>                Create a Hetzner Cloud server of this type (cx32, ccx23, ...) instead of using a Robot server
-      --env <ENV>                    Environment: trial | live (dev commands use their own `dev` environment)
-      --location <LOCATION>          Cloud location for --cloud [default: fsn1]
-      --yes                          Answer yes to confirmations (scripted tests against a test account only)
-      --block <BLOCK>                
-      --json                         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --slot <SLOT>                  
-      --name <NAME>                  
-      --ip <IP>                      
-      --ipv6 <IPV6>                  
-      --data-disk <DATA_DISK>        
-      --ssh-key <SSH_KEY>            
-      --site <SITE>                  The site the server stands at (its profile is the default)
-      --profile <PROFILE>            The server's hardware profile (default: the site's or the node's): the active image of its arch is written. A Cloud server's, or a server without a site, is named here [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
-      --boot-disk <BOOT_DISK>        The disk the image goes to (required for a Robot server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
-      --no-boot-disk-data            The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
-      --plain-http                   Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`)
-      --no-offsite                   Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
-      --dry-run                      
-  -h, --help                         Print help
+      --cloud <CLOUD>          Create a Hetzner Cloud server of this type (cx32, ccx23, ...) instead of using a Robot server
+      --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --location <LOCATION>    Cloud location for --cloud [default: fsn1]
+      --yes                    Answer yes to confirmations (scripted tests against a test account only)
+      --block <BLOCK>          
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --slot <SLOT>            
+      --name <NAME>            
+      --ip <IP>                
+      --ipv6 <IPV6>            
+      --data-disk <DATA_DISK>  
+      --ssh-key <SSH_KEY>      
+      --site <SITE>            The site the server stands at (its profile is the default)
+      --profile <PROFILE>      The server's hardware profile (default: the site's or the node's): the active image of its arch is written. A Cloud server's, or a server without a site, is named here [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --boot-disk <BOOT_DISK>  The disk the image goes to (required for a Robot server: `lsblk` in the rescue system; /dev/disk/by-id/... is stable). A Cloud server's is /dev/sda
+      --no-boot-disk-data      The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
+      --plain-http             Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`)
+      --no-offsite             Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
+      --dry-run                
+  -h, --help                   Print help
 ```
 
 The node's Turso token is minted at Turso's Platform API (`<env>/token-server.turso_*`; a local
@@ -444,23 +445,23 @@ Arguments:
   <NEW_SERVER>  Robot server number; with --cloud, the name of the Cloud server to create
 
 Options:
-      --cloud <CLOUD>                
-      --env <ENV>                    Environment: trial | live (dev commands use their own `dev` environment)
-      --location <LOCATION>          [default: fsn1]
-      --yes                          Answer yes to confirmations (scripted tests against a test account only)
-      --json                         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --site <SITE>                  
-      --profile <PROFILE>  [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
-      --ip <IP>                      
-      --ipv6 <IPV6>                  
-      --data-disk <DATA_DISK>        
-      --boot-disk <BOOT_DISK>        The new server's boot disk (required for a Robot server, as for `node provision`)
-      --no-boot-disk-data            The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
-      --keep-data                    The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log
-      --ssh-key <SSH_KEY>            
-      --cancel-old                   
-      --dry-run                      
-  -h, --help                         Print help
+      --cloud <CLOUD>          
+      --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
+      --location <LOCATION>    [default: fsn1]
+      --yes                    Answer yes to confirmations (scripted tests against a test account only)
+      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --site <SITE>            
+      --profile <PROFILE>      [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --ip <IP>                
+      --ipv6 <IPV6>            
+      --data-disk <DATA_DISK>  
+      --boot-disk <BOOT_DISK>  The new server's boot disk (required for a Robot server, as for `node provision`)
+      --no-boot-disk-data      The boot disk holds only the image (default on Robot: the rest of it is azlin-data0)
+      --keep-data              The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log
+      --ssh-key <SSH_KEY>      
+      --cancel-old             
+      --dry-run                
+  -h, --help                   Print help
 ```
 
 #### `azctl node set-site`
@@ -476,7 +477,7 @@ Arguments:
 Options:
       --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
       --site <SITE>              
-      --profile <PROFILE>  [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --profile <PROFILE>        [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --yes                      Answer yes to confirmations (scripted tests against a test account only)
       --datacenter <DATACENTER>  
       --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -578,7 +579,7 @@ Options:
       --data-dir <DATA_DIR>          
       --token <TOKEN>                A Turso token for the node (Turso Cloud), or `-` to read it from stdin; local sqld tokens are minted by ctl
       --site <SITE>                  
-      --profile <PROFILE>  [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --profile <PROFILE>            [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
   -h, --help                         Print help
 ```
 
@@ -797,11 +798,13 @@ Commands:
   disk          The running environment's disks: `add` one to a node while it runs, `evacuate` one
   rebalance     How the data moves: per disk and per node the fill, what moved and what is left, the rate, the time to go, and the state (idle, rebalancing, evacuating). `--watch`: a look every `--every` seconds until the moves are done (with --json one document per line)
   replace-node  `node replace` here: a fresh node (in VM mode a 4th VM) takes the slot of `name` and refills it from the peers. `--keep-old`: a planned drain (the old node is drained, keeps running until the newcomer is ready, then stops); without it the old node is stopped first (a dead node)
+  add-server    One more server for the v1 store's growth, in datacenter `--dc` (a name the drills and `server adopt` use): a node with the environment's disks per node, its own one-node block (as `server add` registers a rented server), started and its disks burned in. It joins the map, and the metadata group, when the operator takes it in: `server adopt <id> --dc <dc>`, `server confirm <id>`, `map apply`
   add-block     A second block next to the running one (scale-up is a new block, §7.3): `--layout 2+1` (three more nodes) or `1+0` (one; a test layout without parity, for a 4th VM)
   keys          What a client needs: the token server, the S3 endpoint and each node, the relay, the control URL, the test drives (their secrets with --show-secrets)
   drive         Test drives at the local token server: `drive create`, `drive delete <id>`
   use-local     Points every Azlin app on this computer at the local environment (the shared Azlin config's endpoints; a copy of the file first)
   use-default   Points the Azlin apps on this computer back where they were before `dev use-local`
+  restart       Restarts parts of the running environment with this azctl and the azinit beside it, keeping its state (the drives, the payments, the books): `token`, `sandbox`, `nodes` or `all`. How a running environment takes a rebuild; the payment sandbox starts empty
   open-azdrive  Starts AzDrive of the azul checkout on the local environment (with its own data folder)
 
 Options:
@@ -818,6 +821,20 @@ this computer uses the local environment from its next start; `azctl dev use-def
 `azctl dev open-azdrive` (AzDrive of the azul checkout, on its own data folder). `dev up` and
 `dev down` print their progress line by line and, under `--json`, answer with an action document
 whose result names the endpoints, processes, pids and log files (iso/docs/AZCTL-JSON.md).
+
+#### `azctl dev settings`
+
+What the local settings use: every program and folder, where it was found, its version, and what the checks refuse (the CLI's settings are its variables: AZLIN_AZINIT, ...)
+
+```
+azctl dev settings [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
 
 #### `azctl dev up`
 
@@ -852,9 +869,7 @@ Options:
       --canary-release <CANARY_RELEASE>
           The last node reports this release (canary routing, D53)
       --profile <PROFILE>
-          VM mode: the VM profile (default: the one of this machine's arch)
-
-          [possible values: qemu-arm64-v80-virtio, qemu-x86-v1-virtio]
+          VM mode: the VM profile (default: the one of this machine's arch) [possible values: qemu-arm64-v80-virtio, qemu-x86-v1-virtio]
       --dry-run
           The plan: what starts on which ports (nothing starts)
   -h, --help
@@ -910,12 +925,12 @@ One node of the running environment: `stop` (SIGTERM; a VM loses power), `kill` 
 azctl dev node [OPTIONS] <ACTION> [NAME]
 
 Arguments:
-  <ACTION>
-  [NAME]
+  <ACTION>  
+  [NAME]    
 
 Options:
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --dc <DC>    `add`: the datacenter the server stands in (default: stage 0's first server's, dev1)
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
@@ -934,29 +949,45 @@ azctl dev disk [OPTIONS] <COMMAND>
 Commands:
   add       One more disk for a node while it runs: a new directory disk (processes), or a blank disk hot-plugged into its VM through the QEMU monitor (the VMs of a preset). The node picks it up and takes it in as its store does: the block store spreads the node's pieces over its disks; the v1 store burns it in (a VM's blank disk is formatted first) and the next map epoch places shards on it
   evacuate  Everything off a disk: the block store's evacuation on its node, or in the v1 store the next map epoch with the disk draining (its shards are copied away while it serves reads)
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
 ```
 
-#### `azctl dev disk add`
+##### `azctl dev disk add`
+
+One more disk for a node while it runs: a new directory disk (processes), or a blank disk hot-plugged into its VM through the QEMU monitor (the VMs of a preset). The node picks it up and takes it in as its store does: the block store spreads the node's pieces over its disks; the v1 store burns it in (a VM's blank disk is formatted first) and the next map epoch places shards on it
 
 ```
 azctl dev disk add [OPTIONS] --node <NODE>
 
 Options:
-      --node <NODE>
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --node <NODE>  
       --size <SIZE>  A VM's new disk: its size (default 4GiB, sparse)
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
       --dry-run      The plan: the bay, the directory or the image, the monitor's commands
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help         Print help
 ```
 
-#### `azctl dev disk evacuate`
+##### `azctl dev disk evacuate`
+
+Everything off a disk: the block store's evacuation on its node, or in the v1 store the next map epoch with the disk draining (its shards are copied away while it serves reads)
 
 ```
 azctl dev disk evacuate [OPTIONS] --node <NODE> --disk <DISK>
 
 Options:
-      --node <NODE>
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --node <NODE>  
       --disk <DISK>  Its label (`azlin-data3`)
-      --dry-run
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run      
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help         Print help
 ```
 
@@ -968,8 +999,11 @@ How the data moves: per disk and per node the fill, what moved and what is left,
 azctl dev rebalance [OPTIONS]
 
 Options:
-      --watch
+      --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
+      --watch          
       --every <EVERY>  [default: 3]
+      --yes            Answer yes to confirmations (scripted tests against a test account only)
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help           Print help
 ```
 
@@ -986,6 +1020,21 @@ Arguments:
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --keep-old   
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl dev add-server`
+
+One more server for the v1 store's growth, in datacenter `--dc` (a name the drills and `server adopt` use): a node with the environment's disks per node, its own one-node block (as `server add` registers a rented server), started and its disks burned in. It joins the map, and the metadata group, when the operator takes it in: `server adopt <id> --dc <dc>`, `server confirm <id>`, `map apply`
+
+```
+azctl dev add-server [OPTIONS] --dc <DC>
+
+Options:
+      --dc <DC>    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
@@ -1112,6 +1161,23 @@ Options:
   -h, --help       Print help
 ```
 
+#### `azctl dev restart`
+
+Restarts parts of the running environment with this azctl and the azinit beside it, keeping its state (the drives, the payments, the books): `token`, `sandbox`, `nodes` or `all`. How a running environment takes a rebuild; the payment sandbox starts empty
+
+```
+azctl dev restart [OPTIONS] <PART>
+
+Arguments:
+  <PART>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
 #### `azctl dev open-azdrive`
 
 Starts AzDrive of the azul checkout on the local environment (with its own data folder)
@@ -1136,6 +1202,9 @@ The test suites: e2e, chaos, sim, kernel, gui, release, differential
 azctl test [OPTIONS] <COMMAND>
 
 Commands:
+  purchase      The whole purchase on the running environment through its payment sandbox: a signed ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the new drive, a renewal, a monthly plan, a returned debit, a chargeback, a refund, the books
+  money         The money flows on the running environment through its payment sandbox: declined cards and their reasons, a renewal at the locked price, the operator's refunds, a provider that hangs, a sanctioned country, and the books recomputed from the journal's own entries
+  contract      The token server's contract with AzDrive's Buy storage on the running environment: the options and tiers in the buyer's country and currency, sanctions, the country's method order behind the operator's switches, the payer's details passed through and kept nowhere
   e2e           up, AzDrive profile, metadata-repo profile, multipart, token server, aws s3api, rclone, down
   chaos         The fault catalogue of §16.4 under load, each scenario ending with the invariant table
   soak          Hours of random faults while a checker writes, reads back and verifies every acknowledged object; a JSON report with the verdict (`local/drills/` reads it)
@@ -1147,8 +1216,51 @@ Commands:
   providers     The Hetzner / Cloudflare commands against the recorded fixtures (no live API)
   cli           Every operator command against the dev environment: exit codes and a line of output each
   client        The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`)
-  kernel        Boot every VM profile's image in QEMU to /health, check size, config, DHCP, disks, power button
+  kernel        Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button
   sim           The deterministic simulation (turmoil): replication and the data path under seeded faults
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl test purchase`
+
+The whole purchase on the running environment through its payment sandbox: a signed ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the new drive, a renewal, a monthly plan, a returned debit, a chargeback, a refund, the books
+
+```
+azctl test purchase [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --quick      Only the first purchase: the ladder, the card, the webhook, the period tokens and a file on the new drive (the readiness check of local/fullsim.sh)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl test money`
+
+The money flows on the running environment through its payment sandbox: declined cards and their reasons, a renewal at the locked price, the operator's refunds, a provider that hangs, a sanctioned country, and the books recomputed from the journal's own entries
+
+```
+azctl test money [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl test contract`
+
+The token server's contract with AzDrive's Buy storage on the running environment: the options and tiers in the buyer's country and currency, sanctions, the country's method order behind the operator's switches, the payer's details passed through and kept nowhere
+
+```
+azctl test contract [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -1172,7 +1284,7 @@ Options:
       --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --no-up        Run against an already running environment (no up/down)
       --keep         Keep the environment running afterwards
-      --only <ONLY>  Only these suites (azdrive, metadata, multipart, token, aws, rclone)
+      --only <ONLY>  Only these suites (azdrive, metadata, multipart, token, shares, aws, rclone, images)
   -h, --help         Print help
 ```
 
@@ -1356,20 +1468,6 @@ Options:
   -h, --help       Print help
 ```
 
-#### `azctl test purchase`
-
-The whole purchase on the running environment through its payment sandbox: a signed ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the new drive, a renewal, a monthly plan, a returned debit, a chargeback, a refund, the books
-
-```
-azctl test purchase [OPTIONS]
-
-Options:
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
-      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help       Print help
-```
-
 #### `azctl test client`
 
 The AzDrive client crate (`crates/azlin-client`) against the running environment (processes or `dev up --vms`)
@@ -1387,18 +1485,18 @@ Options:
 
 #### `azctl test kernel`
 
-Boot every VM profile's image in QEMU to /health, check size, config, DHCP, disks, power button
+Boot every built kernel target in QEMU to /health, check size, config, DHCP, disks, power button
 
 ```
 azctl test kernel [OPTIONS]
 
 Options:
-      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
       --profile <PROFILE>  Profiles to boot, or `all` (default: every VM profile whose image's kernel is in out/); any checked-in profile boots its arch's image with its own consoles (t640-x86-v4-xfs12disk: COM2)
-      --keep             
-      --yes              Answer yes to confirmations (scripted tests against a test account only)
-      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help             Print help
+      --keep               
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help               Print help
 ```
 
 #### `azctl test sim`
@@ -1454,18 +1552,18 @@ Commands:
   bump-kernel   Download and verify a kernel release and rewrite the pin everywhere (the daily job's PR)
 
 Options:
-      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
-      --yes              Answer yes to confirmations (scripted tests against a test account only)
-      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --all              
-      --host             
-      --image-binaries   
-      --kernels          
-      --images           
-      --offline          
-      --release          
-      --image <IMAGE>    The image lines to build (`generic-x86-v1`, `generic-arm64-v80`; default: both). Each carries every profile of its arch
-  -h, --help             Print help
+      --env <ENV>       Environment: trial | live (dev commands use their own `dev` environment)
+      --yes             Answer yes to confirmations (scripted tests against a test account only)
+      --json            One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --all             
+      --host            
+      --image-binaries  
+      --kernels         
+      --images          
+      --offline         
+      --release         
+      --image <IMAGE>   The image lines to build (`generic-x86-v1`, `generic-arm64-v80`; default: both). Each carries every profile of its arch
+  -h, --help            Print help
 ```
 
 #### `azctl build fetch`
@@ -1700,7 +1798,7 @@ Arguments:
 Options:
       --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
       --weight <WEIGHT>      
-      --profile <PROFILE>  [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+      --profile <PROFILE>    [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --provider <PROVIDER>  
@@ -2286,9 +2384,10 @@ Options:
           rackrental, leaseweb, hetzner, colo, other [default: rackrental]
       --provider-ref <PROVIDER_REF>
           [default: ""]
-      --profile <PROFILE>              The server's hardware profile: a checked-in profile registered in the control database; the node's signed row names it, and it decides which image the node runs [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --site <SITE>
           [default: ""]
+      --profile <PROFILE>
+          The server's hardware profile: a checked-in profile registered in the control database; the node's signed row names it, and it decides which image the node runs [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
       --public-ip <PUBLIC_IP>
           
       --private-ip <PRIVATE_IP>
@@ -2309,14 +2408,10 @@ Options:
           
       --boot <BOOT>
           virtual-media or rescue [default: virtual-media]
-      --no-offsite
-          Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
-      --replace <NODE>
-          Take over this lost node's block and slot (any provider): it is fenced first, the new node is registered in its place, and its data comes back from the off-site copy or the peers. Keep its --name to keep its endpoint
       --out <OUT>
           Where node.toml and boot.txt go (default: <config>/<env>/servers/<name>)
       --offsite
-          Write the one-server stage's off-site target into node.toml's [offsite]: the secrets repo's `<env>/offsite.url`, `.user`, `.password`
+          The off-site target for node.toml's [offsite] as `backup export --offsite` takes it (AZLIN_OFFSITE_USER / AZLIN_OFFSITE_PASSWORD over the secrets repo's). Without it the secrets repo's `<env>/offsite.url`, `.user`, `.password` are taken, and required
       --price <PRICE>
           Purchase price, e.g. 2499.00 (in --currency)
       --currency <CURRENCY>
@@ -2339,6 +2434,10 @@ Options:
           reverse-charge, domestic-19, domestic-7, none [default: reverse-charge]
       --cluster <CLUSTER>
           [default: eu1]
+      --no-offsite
+          Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
+      --replace <NODE>
+          Take over this lost node's block and slot (any provider): it is fenced first, the new node is registered in its place, and its data comes back from the off-site copy or the peers. Keep its --name to keep its endpoint
       --dry-run
           
   -h, --help
@@ -2454,6 +2553,78 @@ Options:
       --cluster <CLUSTER>  [default: eu1]
       --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help               Print help
+```
+
+### `azctl profile`
+
+Hardware profiles (iso/kernel/profiles): capture one from a real server, register the checked-in ones in the control database, list them with their servers
+
+```
+azctl profile [OPTIONS] <COMMAND>
+
+Commands:
+  list      The checked-in profiles beside their rows in the control database and the servers that name them
+  register  Put checked-in profiles into the control database (all of them without a slug). A draft stays unconfirmed; a confirmed profile is never registered again with other devices
+  capture   A profile file from the output of iso/kernel/probes/capture.sh, for review and merge
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+Their arguments: `profile register [<slug>...] [--dry-run]`, `profile capture <file> --slug <slug> [--out <file>]`.
+
+#### `azctl profile list`
+
+The checked-in profiles beside their rows in the control database and the servers that name them
+
+```
+azctl profile list [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl profile register`
+
+Put checked-in profiles into the control database (all of them without a slug). A draft stays unconfirmed; a confirmed profile is never registered again with other devices
+
+```
+azctl profile register [OPTIONS] [SLUG]...
+
+Arguments:
+  [SLUG]...  [possible values: hcloud-x86-v3-virtio, qemu-arm64-v80-virtio, qemu-x86-v1-virtio, t640-x86-v4-xfs12disk]
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl profile capture`
+
+A profile file from the output of iso/kernel/probes/capture.sh, for review and merge
+
+```
+azctl profile capture [OPTIONS] --slug <SLUG> <FILE>
+
+Arguments:
+  <FILE>  The capture script's output
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --slug <SLUG>  The new profile's slug (<model>-<arch>[-<cpu>]-<storage>)
+      --out <OUT>    Where the profile file goes (default: stdout)
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help         Print help
 ```
 
 ### `azctl repair`
@@ -2782,13 +2953,15 @@ Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; 
 azctl payments [OPTIONS] <COMMAND>
 
 Commands:
-  list          The reversals of the last days (open ones first) with their checkout; `--all` every kind
-  show          One event, its checkout, the checkout's other events, its mandate's reversals
-  accept        Record that a reversal's loss is accepted (§18.2: a reversal costs at most one period)
-  stop-mandate  No more period tokens for the event's mandate (the plan's rule for a repeat, §18.2)
-  cash          Cash by post (CONTRACT cash v1): read, activate or reject a customer's activation code
-  unsettled     The payments and reversals in another currency still waiting for their euros
-  settle        The euros a payment in another currency became, from the provider's settlement report (dLocal, EBANX: their APIs do not say); the books post it with them
+  list               The reversals of the last days (open ones first) with their checkout; `--all` every kind
+  show               One event, its checkout, the checkout's other events, its mandate's reversals
+  accept             Record that a reversal's loss is accepted (§18.2: a reversal costs at most one period)
+  stop-mandate       No more period tokens for the event's mandate (the plan's rule for a repeat, §18.2)
+  cash               Cash by post (CONTRACT cash v1): read, activate or reject a customer's activation code
+  unsettled          The payments and reversals in another currency still waiting for their euros
+  refund             Refunds a payment (`paid` event) at its provider, all of it or `--amount` in the checkout's currency, once per payment; the provider's webhook then books the refund as a reversal
+  import-settlement  The euros of every payment, refund and chargeback in a dLocal or EBANX settlement report (settled in euros), each event once; a report imported again changes nothing
+  settle             The euros a payment in another currency became, from the provider's settlement report (dLocal, EBANX: their APIs do not say); the books post it with them
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -2972,6 +3145,45 @@ Options:
   -h, --help       Print help
 ```
 
+#### `azctl payments refund`
+
+Refunds a payment (`paid` event) at its provider, all of it or `--amount` in the checkout's currency, once per payment; the provider's webhook then books the refund as a reversal
+
+```
+azctl payments refund [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The `paid` payment event (`payments list --all`)
+
+Options:
+      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --payment <PAYMENT>  The provider's payment, where the checkout has several (a renewal's months)
+      --amount <AMOUNT>    Part of it, in the checkout's currency (`12.50`); default all of it
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run            Show the plan; ask nothing of the provider
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help               Print help
+```
+
+#### `azctl payments import-settlement`
+
+The euros of every payment, refund and chargeback in a dLocal or EBANX settlement report (settled in euros), each event once; a report imported again changes nothing
+
+```
+azctl payments import-settlement [OPTIONS] <PROVIDER> <FILE>
+
+Arguments:
+  <PROVIDER>  ebanx | dlocal
+  <FILE>      The report (CSV) as the provider sends it
+
+Options:
+      --dry-run    Show what it would record; record nothing
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
 #### `azctl payments settle`
 
 The euros a payment in another currency became, from the provider's settlement report (dLocal, EBANX: their APIs do not say); the books post it with them
@@ -2985,8 +3197,8 @@ Arguments:
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --eur <EUR>  The euros, as the report says (`59.50`)
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
       --dry-run    Show the plan; change nothing
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
 ```
@@ -3222,8 +3434,8 @@ Arguments:
 Options:
       --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
       --from <FROM>              When new customers start buying from it: now, YYYY-MM-DD or an RFC 3339 time
-      --yes                      Answer yes to confirmations (scripted tests against a test account only)
       --currencies <CURRENCIES>  The currencies its euro rows are frozen into: all (every local currency of the payment methods registry), none, or a list like PLN,CHF
+      --yes                      Answer yes to confirmations (scripted tests against a test account only)
       --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help                     Print help
 ```
@@ -3239,13 +3451,13 @@ Arguments:
   <NAME>  
 
 Options:
-      --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
-      --from <FROM>    
+      --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
+      --from <FROM>              
       --until <UNTIL>            When it stops pricing new checkouts (the version before takes over)
       --yes                      Answer yes to confirmations (scripted tests against a test account only)
       --currencies <CURRENCIES>  The currencies its euro rows are frozen into: all, none, or a list like PLN,CHF
-      --dry-run                  
       --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --dry-run                  
   -h, --help                     Print help
 ```
 
@@ -3257,12 +3469,12 @@ The exchange rates the next signed version freezes its other currencies at: the 
 azctl prices rates [OPTIONS]
 
 Options:
-      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
       --ecb              
-      --yes              Answer yes to confirmations (scripted tests against a test account only)
+      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
       --set <SET>        A rate of your own, `PLN=4.37` (units per euro); repeatable
-      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --yes              Answer yes to confirmations (scripted tests against a test account only)
       --date <DATE>      The day of the `--set` rates (default: today)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --source <SOURCE>  Where the `--set` rates come from
       --reset            Forget the stored rates: the built-in ones count again
       --dry-run          
@@ -4083,16 +4295,28 @@ The tax settings: the OSS registration's first day, Ist or Soll, countries sold 
 azctl finance settings [OPTIONS]
 
 Options:
-      --env <ENV>              Environment: trial | live (dev commands use their own `dev` environment)
-      --oss-since <OSS_SINCE>  
-      --taxation <TAXATION>    ist | soll
-      --yes                    Answer yes to confirmations (scripted tests against a test account only)
-      --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --sell <SELL>            A country outside the EU to sell to (repeatable)
-      --block <BLOCK>          A country outside the EU to block at checkout (repeatable)
-      --register <REGISTER>    Registered in a jurisdiction outside the EU: `CC:rate` per mille (GB:200), its VAT charged at checkout from now on; `CC:0` ends it (repeatable)
-      --dry-run                
-  -h, --help                   Print help
+      --env <ENV>
+          Environment: trial | live (dev commands use their own `dev` environment)
+      --oss-since <OSS_SINCE>
+          
+      --taxation <TAXATION>
+          ist | soll
+      --yes
+          Answer yes to confirmations (scripted tests against a test account only)
+      --json
+          One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --sell <SELL>
+          A country outside the EU to sell to (repeatable)
+      --block <BLOCK>
+          A country outside the EU to block at checkout (repeatable)
+      --register <REGISTER>
+          Registered in a jurisdiction outside the EU: `CC:rate` per mille (GB:200), its VAT charged at checkout from now on; `CC:0` ends it (repeatable)
+      --settlement-rate <SETTLEMENT_RATE>
+          The tax office allowed a currency without an official rate to be declared at the euros its provider settled (§ 16 (6) S. 3 UStG): `ARS=<the office's letter: office, date, reference>`; from then on checkouts may charge it. `ARS=` withdraws it (repeatable)
+      --dry-run
+          
+  -h, --help
+          Print help
 ```
 
 ### `azctl authority`
@@ -4223,6 +4447,83 @@ Options:
   -h, --help       Print help
 ```
 
+### `azctl locate`
+
+Where data lies: an object's chunks, one chunk or a disk's shards - the disk, server and datacenter of every shard, what the nodes hold, the spread against the rule, the off-site copy. The proof, after a test upload, that the data landed apart and is backed up
+
+```
+azctl locate [OPTIONS] <COMMAND>
+
+Commands:
+  object  Every chunk of an object's newest version: its shards' disks, servers and datacenters, what the nodes hold, the spread against the rule, and the off-site copy
+  chunk   One chunk by its id (32 hex digits)
+  disk    The live shards a disk holds (`<node> <disk tag or id>`), a page at a time
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl locate object`
+
+Every chunk of an object's newest version: its shards' disks, servers and datacenters, what the nodes hold, the spread against the rule, and the off-site copy
+
+```
+azctl locate object [OPTIONS] <BUCKET> <KEY>
+
+Arguments:
+  <BUCKET>  
+  <KEY>     
+
+Options:
+      --cluster <CLUSTER>  [default: eu1]
+      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help               Print help
+```
+
+#### `azctl locate chunk`
+
+One chunk by its id (32 hex digits)
+
+```
+azctl locate chunk [OPTIONS] <CHUNK>
+
+Arguments:
+  <CHUNK>  
+
+Options:
+      --cluster <CLUSTER>  [default: eu1]
+      --env <ENV>          Environment: trial | live (dev commands use their own `dev` environment)
+      --yes                Answer yes to confirmations (scripted tests against a test account only)
+      --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help               Print help
+```
+
+#### `azctl locate disk`
+
+The live shards a disk holds (`<node> <disk tag or id>`), a page at a time
+
+```
+azctl locate disk [OPTIONS] <NODE> <DISK>
+
+Arguments:
+  <NODE>  
+  <DISK>  
+
+Options:
+      --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
+      --limit <LIMIT>        [default: 200]
+      --after-pg <AFTER_PG>  Continue from this placement group (the last answer's `next_pg`)
+      --yes                  Answer yes to confirmations (scripted tests against a test account only)
+      --cluster <CLUSTER>    [default: eu1]
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help                 Print help
+```
+
 ### `azctl watch`
 
 The watcher, natively: evaluate the alert rules once (or every --interval seconds) and send the due notices through this machine's channels
@@ -4241,20 +4542,18 @@ Options:
 
 ### `azctl alerts`
 
-The watcher's alerts: the open ones with what to do, a test alert, mutes, the rule table
+The watcher's alerts: the open ones with what to do, a test alert, mutes, silences, the rule table. `azctl alert ...` is the same command
 
 ```
 azctl alerts [OPTIONS] <COMMAND>
 
 Commands:
-  list    The open alerts with what to do, the mutes, and the resolved ones of the last days
-  test    A test alert: the watcher sends it on its next run through every channel it has
-  mute    Mute a class: its pages open and show in AzCtl, nobody is told until the mute ends
-  unmute  Lift a mute; an open page of the class is told on the watcher's next run
+  list     The open alerts with what to do, the mutes, and the resolved ones of the last days
+  test     A test alert: the watcher sends it on its next run through every channel it has
+  mute     Mute a class: its pages open and show in AzCtl, nobody is told until the mute ends
+  unmute   Lift a mute; an open page of the class is told on the watcher's next run
   rules    Every alert class: its severity, when it opens, its notice and what to do
   silence  Silences: alerts matching labels open and show as silenced, but page nobody until the silence ends (at most 90 days)
-
-`azctl alert ...` is the same command.
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -4348,38 +4647,70 @@ Options:
 
 #### `azctl alerts silence`
 
-Silences: alerts matching labels open and show as silenced, but page nobody until the silence ends (at most 90 days). Written from the code (2026-10-22); regenerate from `--help` after the next build.
+Silences: alerts matching labels open and show as silenced, but page nobody until the silence ends (at most 90 days)
 
 ```
-azctl alerts silence <COMMAND>
+azctl alerts silence [OPTIONS] <COMMAND>
 
 Commands:
-  add     A silence: --match alert=offsite-missing [--match node=7] [--match site=ams1] --for 14d --reason "..."
+  add     A silence: `--match alert=offsite-missing [--match node=7] [--match site=ams1] --for 14d --reason "..."`. Every matcher must hold; labels: alert, node, block, site, severity
   list    The silences in force
   expire  End a silence now: what it held back pages on the watcher's next run
-```
-
-#### `azctl alerts silence add`
-
-```
-azctl alerts silence add [OPTIONS] --match <LABEL=VALUE> --for <DURATION> --reason <REASON>
 
 Options:
-      --match <LABEL=VALUE>  `label=value`, repeated; all must hold (labels: alert, node, block, site, severity)
-      --for <DURATION>       How long: 2h, 14d (at most 90 days; a silence always ends)
-      --reason <REASON>      Why: shown next to the silenced alerts
-      --author <AUTHOR>      Who (default: AZLIN_OPERATOR, else the login name)
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
 ```
 
-#### `azctl alerts silence list` / `azctl alerts silence expire <ID>`
+##### `azctl alerts silence add`
+
+A silence: `--match alert=offsite-missing [--match node=7] [--match site=ams1] --for 14d --reason "..."`. Every matcher must hold; labels: alert, node, block, site, severity
+
+```
+azctl alerts silence add [OPTIONS] --match <LABEL=VALUE> --for <DURATION> --reason <REASON>
+
+Options:
+      --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
+      --match <LABEL=VALUE>  `label=value`, repeated; all must hold
+      --for <DURATION>       How long: 2h, 14d (at most 90 days; a silence always ends)
+      --yes                  Answer yes to confirmations (scripted tests against a test account only)
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --reason <REASON>      Why: shown next to the silenced alerts
+      --author <AUTHOR>      Who (default: AZLIN_OPERATOR, else the login name)
+  -h, --help                 Print help
+```
+
+##### `azctl alerts silence list`
+
+The silences in force
 
 ```
 azctl alerts silence list [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+##### `azctl alerts silence expire`
+
+End a silence now: what it held back pages on the watcher's next run
+
+```
 azctl alerts silence expire [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
 ```
 
 ### `azctl secrets`
@@ -4390,7 +4721,7 @@ The secrets repo (D26): age-encrypted YAML per environment, your identity in the
 azctl secrets [OPTIONS] <COMMAND>
 
 Commands:
-  init           Your age identity (keychain + printed backup) and the repo layout; `--local` without a remote
+  init           Your age identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
   edit           Decrypt a file into $EDITOR, re-encrypt on save; plaintext never stays on disk
   get            A value: `trial/cloudflare.token`
   set            
@@ -4411,7 +4742,7 @@ Options:
 
 #### `azctl secrets init`
 
-Your age identity (keychain + printed backup) and the repo layout; `--local` without a remote
+Your age identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
 
 ```
 azctl secrets init [OPTIONS]
@@ -4419,6 +4750,7 @@ azctl secrets init [OPTIONS]
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --local      
+      --dry-run    The plan: which identity and which repo, nothing made
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
@@ -4620,8 +4952,32 @@ Options:
 
 ### `azctl lb`
 
+The Cloudflare load balancer and DNS (`lb sync` makes Cloudflare match Turso)
+
+```
+azctl lb [OPTIONS] <COMMAND>
+
+Commands:
+  sync  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
 ```
 
+#### `azctl lb sync`
+
+```
+azctl lb sync [OPTIONS]
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
 ```
 
 ### `azctl dns`
@@ -5169,13 +5525,13 @@ Arguments:
   <TAG>  
 
 Options:
+      --env <ENV>                      Environment: trial | live (dev commands use their own `dev` environment)
       --floor <FLOOR>                  The lowest version a node that ran this release may ever run again
       --min-from <MIN_FROM>            The lowest running version that hands over to this release directly
+      --yes                            Answer yes to confirmations (scripted tests against a test account only)
       --approvers-min <APPROVERS_MIN>  The lowest approver list a node running this release accepts [default: 1]
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
-      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help       Print help
+      --json                           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help                           Print help
 ```
 
 #### `azctl release allow-downgrade`
@@ -5186,16 +5542,16 @@ Sign a downgrade permission for one older release (`azctl rollback --permission 
 azctl release allow-downgrade [OPTIONS] --out <OUT> <VERSION>
 
 Arguments:
-  <VERSION>
+  <VERSION>  
 
 Options:
+      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
       --out <OUT>         Where the permission is written
       --dev               With the sealed dev key (phase A); else the Keychain's release key (phase B)
+      --yes               Answer yes to confirmations (scripted tests against a test account only)
+      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --passphrase-stdin  The dev key's passphrase from one line of stdin (what the GUI does)
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
-      --yes        Answer yes to confirmations (scripted tests against a test account only)
-      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help       Print help
+  -h, --help              Print help
 ```
 
 #### `azctl release key`
@@ -5206,8 +5562,8 @@ The release keys: a new one with its 2-of-3 shares, one rebuilt from two shares,
 azctl release key [OPTIONS] <COMMAND>
 
 Commands:
-  new     A new release key: the seed split 2 of 3, share B sealed into a file, share C printed; `--dev` the sealed dev key (phase A), the production key needs the Keychain (phase B); `--offline-export <file>` the next key, whole
-  import  The release key rebuilt from any two shares, checked against the public key the shares name
+  new     A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B sealed under its own passphrase into a file, share C printed. `--dev` makes the sealed dev key (phase A); the production key needs the Keychain (phase B). `--offline-export <file>` makes the next key whole on the offline machine
+  import  The release key rebuilt from any two shares (a sealed share file asks for its passphrase), checked against the public key the shares name
   status  The dev key, the compiled-in current and next keys, the Keychain
 
 Options:
@@ -5218,6 +5574,68 @@ Options:
 ```
 
 Its subcommands: `release key new [--dev] --share-b <file> [--share-c <file>] [--offline-export <file>] [--passphrase-stdin] [--dry-run]`, `release key import [--dev] --share <file> --share <file> [--passphrase-stdin] [--dry-run]`, `release key status` (iso/docs/AZCTL-JSON.md has their documents).
+
+##### `azctl release key new`
+
+A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B sealed under its own passphrase into a file, share C printed. `--dev` makes the sealed dev key (phase A); the production key needs the Keychain (phase B). `--offline-export <file>` makes the next key whole on the offline machine
+
+```
+azctl release key new [OPTIONS]
+
+Options:
+      --dev
+          
+      --env <ENV>
+          Environment: trial | live (dev commands use their own `dev` environment)
+      --share-b <SHARE_B>
+          Where share B goes (removable media in the safe)
+      --yes
+          Answer yes to confirmations (scripted tests against a test account only)
+      --json
+          One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --share-c <SHARE_C>
+          Where share C's text goes for printing (default: the terminal; required under --json)
+      --offline-export <OFFLINE_EXPORT>
+          
+      --passphrase-stdin
+          
+      --dry-run
+          
+  -h, --help
+          Print help
+```
+
+##### `azctl release key import`
+
+The release key rebuilt from any two shares (a sealed share file asks for its passphrase), checked against the public key the shares name
+
+```
+azctl release key import [OPTIONS] --share <SHARES>
+
+Options:
+      --dev               
+      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
+      --share <SHARES>    
+      --yes               Answer yes to confirmations (scripted tests against a test account only)
+      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --passphrase-stdin  
+      --dry-run           
+  -h, --help              Print help
+```
+
+##### `azctl release key status`
+
+The dev key, the compiled-in current and next keys, the Keychain
+
+```
+azctl release key status [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
 
 ### `azctl image`
 
@@ -5248,17 +5666,12 @@ Options:
 
 Their arguments: `image import-ci <image_slug> <version> (--run <id> | --dir <path>)`, `image reproduce <image_slug> <version>`, `image sign <image_slug> <version> [--dev] [--passphrase-stdin] [--dry-run]`, `image upload|verify|retire <image_slug> <version> [--dry-run]`, `image activate <image_slug> <version> [--approval <file>] --confirm <version> [--dry-run]`, `image push <image_slug> <version> --node <n> [--approval <file>] [--dry-run]`, `image media <image_slug> <version> --iso|--disk`, `image gc [--apply]`.
 
-### `azctl profile`
+#### `azctl image list`
 
-Hardware profiles (iso/kernel/profiles): capture one from a real server, register the checked-in ones in the control database, list them with their servers
+The images in the control database, newest first, with their state and approvals
 
 ```
-azctl profile [OPTIONS] <COMMAND>
-
-Commands:
-  list      The checked-in profiles beside their rows in the control database and the servers that name them
-  register  Put checked-in profiles into the control database (all of them without a slug). A draft stays unconfirmed; a confirmed profile is never registered again with other devices
-  capture   A profile file from the output of iso/kernel/probes/capture.sh, for review and merge
+azctl image list [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -5267,7 +5680,198 @@ Options:
   -h, --help       Print help
 ```
 
-Their arguments: `profile register [<slug>...] [--dry-run]`, `profile capture <file> --slug <slug> [--out <file>]`.
+#### `azctl image import-ci`
+
+A CI artifact (`gh run download`, or a directory) into the staging directory, checked: SHA256SUMS, the manifest, commit = tag, inputs = pins, a new ordered version, registered profiles with equal device sets, the size cap, every chunk's hash
+
+```
+azctl image import-ci [OPTIONS] <IMAGE_SLUG> <VERSION>
+
+Arguments:
+  <IMAGE_SLUG>  
+  <VERSION>     
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --run <RUN>  The GitHub Actions run of iso-image.yml
+      --dir <DIR>  A directory holding the artifact instead
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl image reproduce`
+
+The local build at the tag (`azctl build --image <slug>`) against CI's artifact
+
+```
+azctl image reproduce [OPTIONS] <IMAGE_SLUG> <VERSION>
+
+Arguments:
+  <IMAGE_SLUG>  
+  <VERSION>     
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl image sign`
+
+Every check again from the files, then the signature (`--dev`: the sealed dev key)
+
+```
+azctl image sign [OPTIONS] <IMAGE_SLUG> <VERSION>
+
+Arguments:
+  <IMAGE_SLUG>  
+  <VERSION>     
+
+Options:
+      --dev               
+      --env <ENV>         Environment: trial | live (dev commands use their own `dev` environment)
+      --passphrase-stdin  
+      --yes               Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run           
+      --json              One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help              Print help
+```
+
+#### `azctl image upload`
+
+The signed image's chunks into release_blobs, then its rows (state uploaded)
+
+```
+azctl image upload [OPTIONS] <IMAGE_SLUG> <VERSION>
+
+Arguments:
+  <IMAGE_SLUG>  
+  <VERSION>     
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl image verify`
+
+Everything read back as a node reads it (state verified)
+
+```
+azctl image verify [OPTIONS] <IMAGE_SLUG> <VERSION>
+
+Arguments:
+  <IMAGE_SLUG>  
+  <VERSION>     
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl image activate`
+
+A verified image goes live; a release image only with a phone's approval
+
+```
+azctl image activate [OPTIONS] <IMAGE_SLUG> <VERSION>
+
+Arguments:
+  <IMAGE_SLUG>  
+  <VERSION>     
+
+Options:
+      --approval <APPROVAL>  The phone's approval (azlin-activate-v1), collected by the GUI
+      --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
+      --confirm <CONFIRM>    The version again: activation is never a slip [default: ""]
+      --yes                  Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run              
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help                 Print help
+```
+
+#### `azctl image push`
+
+The signed image straight to a node's admin port (a fix during a control-plane outage)
+
+```
+azctl image push [OPTIONS] --node <NODE> <IMAGE_SLUG> <VERSION>
+
+Arguments:
+  <IMAGE_SLUG>  
+  <VERSION>     
+
+Options:
+      --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
+      --node <NODE>          
+      --approval <APPROVAL>  
+      --yes                  Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run              
+      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help                 Print help
+```
+
+#### `azctl image media`
+
+A new server's boot media from the control database, checked against the signed manifest
+
+```
+azctl image media [OPTIONS] <IMAGE_SLUG> <VERSION>
+
+Arguments:
+  <IMAGE_SLUG>  
+  <VERSION>     
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --iso        
+      --disk       
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl image retire`
+
+The image retired: no node may be told to run it
+
+```
+azctl image retire [OPTIONS] <IMAGE_SLUG> <VERSION>
+
+Arguments:
+  <IMAGE_SLUG>  
+  <VERSION>     
+
+Options:
+      --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl image gc`
+
+The chunks no node can need (a plan unless --apply)
+
+```
+azctl image gc [OPTIONS]
+
+Options:
+      --apply      
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
 
 ### `azctl rollout`
 
@@ -5367,13 +5971,13 @@ Arguments:
   <VERSION>  
 
 Options:
-      --block <BLOCK>  
+      --block <BLOCK>            
+      --env <ENV>                Environment: trial | live (dev commands use their own `dev` environment)
+      --dry-run                  
+      --yes                      Answer yes to confirmations (scripted tests against a test account only)
+      --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --permission <PERMISSION>  The downgrade permission from `azctl release allow-downgrade` (needed when the version is below a node's floor)
-      --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
-      --dry-run        
-      --yes            Answer yes to confirmations (scripted tests against a test account only)
-      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help           Print help
+  -h, --help                     Print help
 ```
 
 ### `azctl incident`
@@ -5584,9 +6188,10 @@ The one-server stage's off-site copy: its state, an object's repair from it, a s
 azctl offsite [OPTIONS] <COMMAND>
 
 Commands:
-  status   The copier's state on a node: the lag, what it copied, the last error, a restore's progress
-  repair   Puts back the chunks of an object that no longer read, from their range in the copy
-  restore  Writes every live object of the copy into a new server through its normal write path
+  status    The copier's state on a node: the lag, what it copied, the last error, a restore's progress
+  repair    Puts back the chunks of an object that no longer read, from their range in the copy
+  restore   Writes every live object of the copy into a new server through its normal write path. With --wait, every bucket it wrote is announced to its devices when it is done (see `offsite announce`)
+  announce  Announces a restore to the devices of the buckets it covered (signed, one epoch up): they take the older index they meet as this restore and send again what it lacks, instead of refusing it as a rollback. `restore --wait` does it itself
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -5630,7 +6235,7 @@ Options:
 
 #### `azctl offsite restore`
 
-Writes every live object of the copy into a new server through its normal write path
+Writes every live object of the copy into a new server through its normal write path. With --wait, every bucket it wrote is announced to its devices when it is done (see `offsite announce`)
 
 ```
 azctl offsite restore [OPTIONS] --node <NODE>
@@ -5638,11 +6243,33 @@ azctl offsite restore [OPTIONS] --node <NODE>
 Options:
       --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
       --node <NODE>  
-      --wait         Wait until the restore is done and show its totals
+      --wait         Wait until the restore is done, show its totals and announce it
       --yes          Answer yes to confirmations (scripted tests against a test account only)
       --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help         Print help
 ```
+
+#### `azctl offsite announce`
+
+Announces a restore to the devices of the buckets it covered (signed, one epoch up): they take the older index they meet as this restore and send again what it lacks, instead of refusing it as a rollback. `restore --wait` does it itself
+
+```
+azctl offsite announce [OPTIONS]
+
+Options:
+      --bucket <BUCKET>  A bucket (repeat for more)
+      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --node <NODE>      Every bucket of this server's block
+      --yes              Answer yes to confirmations (scripted tests against a test account only)
+      --as-of <AS_OF>    The moment the restored data is from (RFC 3339 or unix seconds), when known
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --dry-run          The plan only: the buckets it would announce
+  -h, --help             Print help
+```
+
+A restore without `--wait` is announced afterwards with `azctl offsite announce --node <node>`. Until a
+bucket is announced its devices refuse the older index as a rollback (the problem `remote-rollback`) and
+change nothing; once announced they heal from what they hold.
 
 ### `azctl backup`
 
@@ -5675,9 +6302,9 @@ Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --out <OUT>  The file (default `turso-<env>-<date>.azlb` here)
       --dir <DIR>  A folder for it under its default name, where exports older than the environment's `backup_keep_days` are deleted (the newest always stays)
-      --offsite    Also upload it to the off-site target (`backups/`), where exports older than the environment's `backup_keep_days` are deleted (the newest always stays)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --offsite    Also upload it to the off-site target (`backups/`), where exports older than the environment's `backup_keep_days` are deleted (the newest always stays)
       --to <TO>    The off-site target's URL (default: the secrets repo's `<env>/offsite.url`)
   -h, --help       Print help
 ```
@@ -5693,8 +6320,8 @@ that is not a WebDAV server the copy can use, with the reason.
 azctl backup schedule [OPTIONS]
 
 Options:
-      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --dry-run    
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help

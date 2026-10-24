@@ -397,8 +397,15 @@ fn device_lines(sys: &Path) -> Vec<String> {
         })
         .collect();
     out.sort();
-    for l in out.iter().filter(|l| l.ends_with(" -") && !l.contains(" 0c07 ")) {
-        crate::event!(log::Level::Error, "hardware", "no driver bound to {l}: the image cannot use it");
+    for l in out
+        .iter()
+        .filter(|l| l.ends_with(" -") && !l.contains(" 0c07 "))
+    {
+        crate::event!(
+            log::Level::Error,
+            "hardware",
+            "no driver bound to {l}: the image cannot use it"
+        );
     }
     out
 }

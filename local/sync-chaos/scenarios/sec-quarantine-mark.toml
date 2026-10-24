@@ -5,8 +5,19 @@ rules = ["S18", "M1"]
 sources = []
 platforms = ["macos", "windows"]
 mode = "host"
-status = "pending"
-pending = "the reference sets no attributes; the v1 engine does, per the plan's S18"
+status = "runnable"
+needs = ["tamper"]
+# The reference sets no attributes: the scenario is the v1 engine's.
 adapters = ["engine"]
-# The safe outcome, for the client that will run it:
-outcome = "An executable downloaded from a share participant carries the quarantine mark; one from the user's own devices does not need it."
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "tamper", op = "put", key = "shared/tool.command", text = "#!/bin/sh\necho hi\n", writer = "stranger", exec = true },
+  { do = "write", device = "b", path = "shared/mine.txt", text = "from my other computer" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "file", device = "a", path = "shared/tool.command", text = "#!/bin/sh\necho hi\n" },
+  { check = "quarantined", device = "a", path = "shared/tool.command" },
+  { check = "quarantined", device = "a", path = "shared/mine.txt", absent = true },
+]

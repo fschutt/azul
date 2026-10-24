@@ -991,7 +991,8 @@ async fn provision_steps(
         Err(e) => a.warnings.push(format!("{e}: the run refuses")),
     }
     if !image.found {
-        a.warnings.push(format!("{}: the run refuses", no_image(&target)));
+        a.warnings
+            .push(format!("{}: the run refuses", no_image(&target)));
     }
     if let Some(n) = &slot_taken_by {
         a.warnings.push(format!(
@@ -1213,7 +1214,16 @@ async fn provision_steps(
     }
     let boot_args = super::profiles::get(&target)?.boot_args;
     flash(
-        &ip, &media, &image.sha256, &boot_args, &toml_path, &boot, &disks, false, &password, false,
+        &ip,
+        &media,
+        &image.sha256,
+        &boot_args,
+        &toml_path,
+        &boot,
+        &disks,
+        false,
+        &password,
+        false,
     )?;
     p.did(format!(
         "wrote the image of profile {target} to {} on {ip} and rebooted",
@@ -2172,6 +2182,7 @@ pub async fn bucket_move(
     )
     .await?;
     let orig_read_only = b.read_only;
+    let orig_reason = b.read_only_reason;
     let mut frozen = false;
     let result: anyhow::Result<(PassStats, i64, i64)> = async {
         wait_incoming(&http, &dc, 120).await?;
@@ -2197,7 +2208,10 @@ pub async fn bucket_move(
             }
         }
         // 3. the freeze: every source node refuses writes, the last pass catches up exactly
-        ctl.bucket_change(bucket, |x| x.read_only = true).await?;
+        ctl.bucket_change(bucket, |x| {
+            x.set_read_only(Some(azlin_proto::control::ReadOnlyWhy::Operator))
+        })
+        .await?;
         frozen = true;
         let freeze_at = server_time(&http, &sc).await;
         tokio::time::sleep(std::time::Duration::from_secs(freeze_secs(&ctl.env))).await;
@@ -2224,7 +2238,10 @@ pub async fn bucket_move(
             // nothing switched: the source stays as it was, the partial copy goes
             if frozen {
                 if let Err(u) = ctl
-                    .bucket_change(bucket, |x| x.read_only = orig_read_only)
+                    .bucket_change(bucket, |x| {
+                        x.read_only = orig_read_only;
+                        x.read_only_reason = orig_reason;
+                    })
                     .await
                 {
                     say!("  could not end the write pause of {bucket}: {u:#} (bucket set {bucket} --read-only false)");
@@ -2260,6 +2277,7 @@ pub async fn bucket_move(
     ctl.bucket_change(bucket, |x| {
         x.block_id = dst_id;
         x.read_only = orig_read_only;
+        x.read_only_reason = orig_reason;
     })
     .await?;
     let drive = "update drives set block_id = ? where bucket = ?";

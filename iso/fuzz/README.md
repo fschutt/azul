@@ -28,7 +28,7 @@ The shard store's formats: `needle` decodes both needle headers (block pieces an
 block table; `shard_rpc` the framed shard RPC bodies between servers, receipts, and the mapping of a
 chunk range to its data shards.
 
-AzDrive's client-side compression (`crates/azlin-compress`, `crates/azlin-preflate`):
+AzDrive's client-side compression (azul's `examples/azlin-compress` and `examples/azlin-preflate`, by path from the azul checkout next to this one):
 
 | target | what |
 |---|---|

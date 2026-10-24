@@ -69,7 +69,7 @@ pub fn for_new_node(found: Option<OffsiteToml>, no_offsite: bool) -> Result<Offs
         "no off-site target for the new node: set <env>/offsite.url, offsite.user and offsite.password in the secrets repo (`azctl secrets set`), or pass --no-offsite for a node that keeps no off-site copy",
     )?;
     for (k, v) in [("user", &t.user), ("password", &t.password)] {
-        if v.as_deref().map_or(true, |s| s.trim().is_empty()) {
+        if v.as_deref().is_none_or(|s| s.trim().is_empty()) {
             return Err(format!(
                 "the off-site target {} has no offsite.{k} in the secrets repo",
                 t.url.as_deref().unwrap_or("")
@@ -151,7 +151,9 @@ pub fn repair_action(node: &str, bucket: &str, key: &str, dry_run: bool) -> supe
         dry_run,
         format!("repair {bucket}/{key} from the off-site copy on {node}"),
     );
-    a.steps.push(format!("{node} reads the object's chunks and finds those that no longer read"));
+    a.steps.push(format!(
+        "{node} reads the object's chunks and finds those that no longer read"
+    ));
     a.steps.push("it reads them back from their range in the off-site copy and writes them where they belong".into());
     a.details = json!({ "node": node, "bucket": bucket, "key": key });
     a
@@ -194,6 +196,69 @@ pub async fn restore(ops: &Ops, node: &str, wait: bool) -> anyhow::Result<Value>
     }
 }
 
+/// The buckets a finished restore wrote, with the moment each one's data is from (the restore
+/// report's `buckets`).
+pub fn restored_buckets(report: &Value) -> Vec<(String, Option<i64>)> {
+    report
+        .get("buckets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| {
+            let name = b.get("bucket").and_then(Value::as_str)?;
+            Some((name.to_string(), b.get("as_of").and_then(Value::as_i64)))
+        })
+        .collect()
+}
+
+/// Announces the restore of each bucket of `buckets` to its devices (azlin_proto::announce),
+/// signed by the keychain's generation: they take the older index they now meet as this
+/// restore, sending again what the restore lacks, instead of refusing it as a rollback.
+/// Returns `[{"bucket", "epoch"}]`.
+pub async fn announce(
+    ctl: &super::control::Ctl,
+    buckets: &[(String, Option<i64>)],
+    kind: &str,
+    now: i64,
+) -> anyhow::Result<Value> {
+    let master = ctl.token_master()?;
+    // a database before `schema apply` reached the table gets it here
+    ctl.client
+        .execute(&azlin_token::schema_table("restore_announcements"), vec![])
+        .await?;
+    let mut out = Vec::with_capacity(buckets.len());
+    for (bucket, as_of) in buckets {
+        let a = azlin_proto::announce::announce(
+            &ctl.client,
+            &master,
+            bucket,
+            kind,
+            *as_of,
+            "",
+            "ctl",
+            now,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("{bucket}: {e}"))?;
+        out.push(json!({ "bucket": bucket, "epoch": a.epoch }));
+    }
+    Ok(Value::Array(out))
+}
+
+/// The buckets of node `node`'s block that are not deleted: what a restore of that server holds.
+pub async fn block_buckets(ops: &Ops, node: &str) -> anyhow::Result<Vec<(String, Option<i64>)>> {
+    let n = ops.ctl.node_by_name(node).await?;
+    let rows = ops
+        .ctl
+        .client
+        .query(
+            "select name from buckets where block_id = ? and deleted_at is null order by name",
+            azlin_proto::args![n.block_id],
+        )
+        .await?;
+    Ok(rows.iter().map(|r| (r.str("name"), None)).collect())
+}
+
 /// The copier's lag from the servers' `/admin/offsite` documents: the worst one a server reports
 /// (only the leader copies; the others report none). None when no server copies.
 pub fn lag_of(docs: &[Value]) -> Option<i64> {
@@ -210,20 +275,112 @@ pub fn status_text(v: &Value) -> String {
             .unwrap_or_else(|| "-".into())
     };
     format!(
-        "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\nrestore {}\n",
+        "target {}\nlag {} s, {} objects ({} bytes) copied, snapshot {}\nlast error {}\n{}restore {}\n",
         get("target"),
         get("lag_secs"),
         get("copied_objects"),
         get("copied_bytes"),
         get("snapshot_index"),
         get("last_error"),
+        audit_text(v.get("audit")),
         get("restore")
     )
+}
+
+/// The audit's lines of `offsite status`: the last pass, and every gap it could not write again.
+pub fn audit_text(a: Option<&Value>) -> String {
+    let Some(a) = a.filter(|a| !a.is_null()) else {
+        return "audit -\n".into();
+    };
+    let running = if a.get("running").and_then(Value::as_bool) == Some(true) {
+        " (a pass is running)"
+    } else {
+        ""
+    };
+    let Some(last) = a.get("last").filter(|l| !l.is_null()) else {
+        return format!("audit: no pass finished yet{running}\n");
+    };
+    let n = |k: &str| last.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let done = last
+        .get("done_at")
+        .and_then(Value::as_i64)
+        .map(azlin_proto::time::rfc3339)
+        .unwrap_or_else(|| "-".into());
+    let mut out = format!(
+        "audit: last pass {done}{running}: {} versions checked, {} read back ({} bytes), {} gaps found, {} written again\n",
+        n("checked"),
+        n("read_back"),
+        n("read_bytes"),
+        n("found"),
+        n("rewritten")
+    );
+    for g in last
+        .get("gaps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if g.get("rewritten").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        out.push_str(&format!(
+            "  open gap {} (version {}): {}\n",
+            g.get("path").and_then(Value::as_str).unwrap_or("-"),
+            g.get("version").and_then(Value::as_u64).unwrap_or(0),
+            g.get("kind").map(|k| k.to_string()).unwrap_or_default()
+        ));
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A finished restore names each bucket it wrote and the moment its data is from: what the
+    /// announcement tells the devices.
+    #[test]
+    fn a_restore_report_names_the_buckets_to_announce() {
+        let report = json!({ "state": "done", "failed": [], "buckets": [
+            { "bucket": "d-a", "as_of": 1000 },
+            { "bucket": "d-b", "as_of": null },
+            { "as_of": 5 },
+        ]});
+        assert_eq!(
+            restored_buckets(&report),
+            vec![("d-a".to_string(), Some(1000)), ("d-b".to_string(), None)]
+        );
+        assert!(restored_buckets(&json!({ "state": "done" })).is_empty());
+    }
+
+    /// `offsite status` says what the last audit found, and names each gap it could not write
+    /// again (the ones a restore would miss).
+    #[test]
+    fn the_status_names_the_last_audit_and_its_open_gaps() {
+        assert_eq!(audit_text(None), "audit -\n");
+        let none_yet = json!({ "running": true, "checked": 3, "last": null });
+        assert!(audit_text(Some(&none_yet)).contains("no pass finished yet (a pass is running)"));
+        let a = json!({ "running": false, "last": {
+            "started_at": 1000, "done_at": 1060, "checked": 40, "read_back": 2, "read_bytes": 10,
+            "found": 2, "rewritten": 1,
+            "gaps": [
+                { "path": "objects/a/1.obj", "version": 1, "kind": "Missing", "rewritten": true },
+                { "path": "objects/a/2.obj", "version": 2, "kind": "NoSidecar", "rewritten": false },
+            ],
+        }});
+        let t = audit_text(Some(&a));
+        assert!(
+            t.contains(
+                "40 versions checked, 2 read back (10 bytes), 2 gaps found, 1 written again"
+            ),
+            "{t}"
+        );
+        assert!(t.contains("open gap objects/a/2.obj (version 2)"), "{t}");
+        assert!(
+            !t.contains("objects/a/1.obj"),
+            "a gap written again is closed: {t}"
+        );
+    }
 
     #[test]
     fn the_check_takes_the_copiers_lag_from_the_server_that_copies() {
@@ -249,7 +406,11 @@ mod tests {
         let plan = repair_action("n1", "photos", "2026/beach.jpg", true);
         assert!(plan.dry_run && !plan.done);
         assert_eq!(plan.action, "offsite repair");
-        assert!(plan.summary.contains("photos/2026/beach.jpg") && plan.summary.contains("n1"), "{}", plan.summary);
+        assert!(
+            plan.summary.contains("photos/2026/beach.jpg") && plan.summary.contains("n1"),
+            "{}",
+            plan.summary
+        );
         assert_eq!(plan.steps.len(), 2);
         assert!(!plan.costs_money && !plan.destructive);
         let mut run = repair_action("n1", "photos", "2026/beach.jpg", false);

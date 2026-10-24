@@ -16,7 +16,7 @@
 //! there must not come back, and a chunk written moments ago is still on its way from its writer.
 //! Everything runs on ciphertext; no server ever needs a key.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use azlin_proto::placement::{DiskId, DATA_SHARDS, SHARDS};
@@ -69,7 +69,23 @@ pub struct Healed {
     pub wrong: u64,
     /// Chunks left alone because a home holds a deleted shard of them.
     pub deleted: u64,
+    /// Of `waiting`, the shards whose writer is still sending them.
+    pub young: u64,
     pub errors: Vec<String>,
+}
+
+impl Healed {
+    /// Nothing of the group waits for the engine: every chunk whole at its homes, being written
+    /// by its writer, or being deleted. A group the survey found uneven for a write in flight
+    /// (its digests are asked disk by disk) is in place.
+    pub fn in_place(&self) -> bool {
+        self.listed
+            && self.errors.is_empty()
+            && self.rebuilt == 0
+            && self.lost == 0
+            && self.wrong == 0
+            && self.waiting == self.young
+    }
 }
 
 /// What one pass heals with.
@@ -85,6 +101,10 @@ pub struct Ctx<'a> {
     /// Rebuild what is missing. False only counts: the pass counts the groups the survey found
     /// short before it orders the work, and counts while repair is paused.
     pub repair: bool,
+    /// Copies the last pass's stray push could not read (I/O errors): they count as absent, so
+    /// their positions are rebuilt at home from the other shards instead of waiting for a push
+    /// that cannot happen.
+    pub unreadable: &'a HashSet<(DiskId, ShardKey)>,
 }
 
 /// One holder's listing, a page at a time.
@@ -195,6 +215,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
                 break;
             }
         }
+        present.retain(|(d, p)| !cx.unreadable.contains(&(*d, key(pg, next, *p))));
         out.chunks = out.chunks.saturating_add(1);
         let mut positions: Vec<u8> = present.iter().map(|(_, p)| *p).collect();
         positions.sort_unstable();
@@ -318,6 +339,7 @@ async fn run_batch(
         });
         if young {
             out.waiting = out.waiting.saturating_add(n.missing.len() as u64);
+            out.young = out.young.saturating_add(n.missing.len() as u64);
             out.in_flight = out.in_flight.saturating_add(1);
             continue;
         }
@@ -499,7 +521,7 @@ async fn rebuild(
             },
             Err(ReadFail::Corrupt) => bad.push((d, p)),
             Err(ReadFail::Missing) => {}
-            Err(ReadFail::Unavailable(e)) => out.errors.push(e),
+            Err(ReadFail::Unavailable(e)) | Err(ReadFail::Unreadable(e)) => out.errors.push(e),
         }
     };
     // the chunk's hash proved the solved group right: a shard of another group, or one whose

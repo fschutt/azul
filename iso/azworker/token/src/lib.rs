@@ -20,7 +20,8 @@
 //! names them with their mode (`stripe:test,gocardless:test`), the secrets
 //! `PROVIDER_<ID>_SECRET_KEY` and `PROVIDER_<ID>_WEBHOOK_SECRET` are their API keys and webhook
 //! secrets, the vars `PROVIDER_STRIPE_PUBLIC` and `PROVIDER_STRIPE_FIELDS_PAGE` Stripe's
-//! publishable key and fields page, `PAY_BASE_URL` where the return pages are (empty: here). The
+//! publishable key and fields page, `PAY_BASE_URL` the pay site (the fields and return pages, empty:
+//! here; its own origin answers those pages only). The
 //! local stack's sandbox stand-ins come with their `PROVIDER_FAKE_*_API` addresses. A provider that
 //! does not check out stops the Worker.
 //!
@@ -543,8 +544,14 @@ fn console_sink(msg: &str) {
 async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     console_error_panic_hook::set_once();
     azlin_token::set_log_sink(console_sink);
-    let svc = service(&env)?;
     let url = req.url()?;
+    // the pay site's origin answers its static pages only, never the token API
+    if on_pay_site(&env, &url) {
+        let read = matches!(req.method(), Method::Get | Method::Head);
+        let page = read.then(|| azlin_token::providers::routes::pay_page(url.path())).flatten();
+        return respond(page.unwrap_or_else(|| azlin_token::Response::error(404, "not_found", "no such page")));
+    }
+    let svc = service(&env)?;
     let mut headers = Vec::new();
     for (k, v) in req.headers().entries() {
         headers.push((k, v));
@@ -584,6 +591,15 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     respond(svc.handle(r, now()).await)
 }
 
+/// Whether `url` came in on the pay site (`PAY_BASE_URL`), when that is an origin of its own.
+fn on_pay_site(env: &Env, url: &worker::Url) -> bool {
+    let host = |v: Option<String>| v.and_then(|v| worker::Url::parse(v.trim()).ok()).and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    match (host(var(env, "PAY_BASE_URL")), host(var(env, "BASE_URL"))) {
+        (Some(pay), base) if base.as_deref() != Some(pay.as_str()) => url.host_str().is_some_and(|h| h.eq_ignore_ascii_case(&pay)),
+        _ => false,
+    }
+}
+
 /// The Worker's answer for one of the server's.
 fn respond(out: azlin_token::Response) -> Result<Response> {
     let h = Headers::new();
@@ -600,7 +616,7 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     console_error_panic_hook::set_once();
     azlin_token::set_log_sink(console_sink);
     match service(&env) {
-        Ok(svc) => svc.tick(now()).await,
+        Ok(svc) => svc.tick(now(), &azlin_token::SchedulerToken::scheduler()).await,
         // a configuration the server cannot start with: every tick says so (RCONTROL17 RC6)
         Err(e) => console_sink(&format!("the periodic work did not run: {e}")),
     }

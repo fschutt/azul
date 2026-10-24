@@ -413,3 +413,113 @@ fn a_voucher_of_whole_months_redeems_without_a_price_and_one_of_an_amount_waits_
         "not redeemed: {sql:#?}"
     );
 }
+
+/// The sealed sign-up of a checkout without a drive, opened with its claim secret.
+fn opened_signup(sent: &[Value], checkout_id: &str, secret: &[u8; 32]) -> Value {
+    let handoff = sent
+        .iter()
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .contains("into signup_handoff")
+        })
+        .expect("the sign-up is handed over");
+    let sealed = handoff["args"][1]["value"].as_str().expect("sealed");
+    let plain = azlin_proto::claim::open(secret, checkout_id, sealed).expect("opens");
+    serde_json::from_slice(&plain).expect("JSON")
+}
+
+/// AD-02: a drive without a kept lock (or a change of its tier) buys period tokens only: no
+/// pool drive, the sign-up says so (`grant`), and the app claims its months for its drive.
+#[test]
+fn a_tokens_only_checkout_gets_its_period_tokens_without_a_new_drive() {
+    let (secret, public) = azlin_proto::claim::generate();
+    let checkout: Row = vec![
+        ("id", json!("ck_tok")),
+        ("status", json!("pending")),
+        ("tier", json!("1TB")),
+        ("months", json!(1)),
+        ("amount_cents", json!(599)),
+        ("mandate_ref", Value::Null),
+        ("renews", Value::Null),
+        ("tokens_only", json!(1)),
+        ("recurring", json!(0)),
+        ("claim_key", json!(azlin_proto::b64(&public))),
+    ];
+    let (svc, sent) = priced(vec![("from checkouts where id", vec![checkout])]);
+    let done = ready(crate::payments::approve(&svc, "ck_tok", T0));
+    assert!(done.is_ok(), "{done:?}");
+    let sent = sent.lock().unwrap().clone();
+    let sql: Vec<&str> = sent.iter().filter_map(|s| s["sql"].as_str()).collect();
+    assert!(
+        !sql.iter().any(|s| s.contains("drive_pool")),
+        "no pool drive: {sql:#?}"
+    );
+    let signup: azlin_contract::RenewalSignup =
+        serde_json::from_value(opened_signup(&sent, "ck_tok", &secret)).expect("a renewal's");
+    assert_eq!(signup.renewal_of, None);
+    assert_eq!(signup.grant, azlin_contract::GrantKind::PeriodTokens);
+    assert_eq!(
+        (signup.tier.as_str(), signup.period_tokens.months),
+        ("1TB", 1)
+    );
+}
+
+/// R1: a monthly plan's sign-up says it is one, so the app keeps its issue key for the months
+/// each payment adds.
+#[test]
+fn a_monthly_plans_signup_says_it_recurs() {
+    let (secret, public) = azlin_proto::claim::generate();
+    let checkout: Row = vec![
+        ("id", json!("ck_plan")),
+        ("status", json!("pending")),
+        ("tier", json!("1TB")),
+        ("months", json!(1)),
+        ("amount_cents", json!(599)),
+        ("mandate_ref", Value::Null),
+        ("renews", json!("ck_old")),
+        ("recurring", json!(1)),
+        ("claim_key", json!(azlin_proto::b64(&public))),
+    ];
+    let (svc, sent) = priced(vec![("from checkouts where id", vec![checkout])]);
+    assert!(ready(crate::payments::approve(&svc, "ck_plan", T0)).is_ok());
+    let sent = sent.lock().unwrap().clone();
+    let signup = opened_signup(&sent, "ck_plan", &secret);
+    assert_eq!(signup["period_tokens"]["recurring"], true, "{signup}");
+    assert_eq!(signup["grant"], "period_tokens", "{signup}");
+    assert_eq!(signup["renewal_of"], "ck_old", "{signup}");
+}
+
+/// A tokens-only order is kept as one: its approval makes no drive.
+#[test]
+fn a_tokens_only_order_is_stored_as_one() {
+    let (svc, sent) = priced(priced_answers(&[(decided(1, 0), true)]));
+    let (_, public) = azlin_proto::claim::generate();
+    let body = json!({
+        "tier": "1TB", "method": "sepa", "months": 1, "country": "DE",
+        "claim_key": azlin_proto::b64(&public), "grant": "period_tokens", "upgrade": false,
+    });
+    let r = ready(svc.handle(post("/v1/checkout", &body.to_string()), T0));
+    assert_eq!(r.status, 201, "{}", body_of(&r));
+    let sent = sent.lock().unwrap().clone();
+    let insert = sent
+        .iter()
+        .find(|s| {
+            s["sql"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("insert into checkouts")
+        })
+        .expect("the checkout is stored");
+    let sql = insert["sql"].as_str().unwrap_or("");
+    assert!(sql.contains("tokens_only"), "{sql}");
+    assert_eq!(
+        insert["args"]
+            .as_array()
+            .and_then(|a| a.last())
+            .map(|v| v["value"].clone()),
+        Some(json!("1")),
+        "{insert}"
+    );
+}

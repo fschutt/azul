@@ -810,6 +810,7 @@ fn short(req: &RaftRequest) -> String {
     match req {
         RaftRequest::Put { bucket, key, .. } => format!("Put {bucket}/{key}"),
         RaftRequest::Delete { bucket, key, .. } => format!("Delete {bucket}/{key}"),
+        RaftRequest::Charged { share, inner, .. } => format!("{} (share {share})", short(inner)),
         other => format!("{:?}", std::mem::discriminant(other)),
     }
 }
@@ -859,7 +860,9 @@ mod tests {
                 },
                 if_match: None,
                 if_none_match_any: false,
-                quota_bytes: 0,
+                quota: azlin_proto::raft::QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(
+                    u64::MAX,
+                )),
             }),
         }
     }

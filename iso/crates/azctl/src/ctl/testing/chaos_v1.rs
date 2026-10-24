@@ -665,6 +665,17 @@ pub const CATALOGUE: &[StoreScenario] = &[
         body: Body::Own,
     },
     StoreScenario {
+        name: "drain-on-bad-sectors",
+        injects: "every read of one disk's first volume fails with EIO, as bad sectors do; the disk's id file reads fine",
+        expect: "drained automatically for its I/O errors; the shards it cannot read are rebuilt at their new homes from the other shards and its copies dropped unread; the disk ends empty and every object reads back",
+        events: &[k::DISK_DRAINING],
+        alert: Some("disk-attention"),
+        needs: DRAINS,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
         name: "stale-disk-returns",
         injects: "a disk is pulled, its PGs heal elsewhere, objects are deleted; then the disk returns with its old contents",
         expect: "nothing deleted comes back; the returning disk's shards that were rebuilt elsewhere are strays and are deleted once the new holders report them settled; every read is right",
@@ -737,6 +748,17 @@ pub const CATALOGUE: &[StoreScenario] = &[
         expect: "the new group copies into its own directory, so the writes after the first rebuild reach the copy although their versions are below the lost group's cursor; the second rebuild reads every object back with its newest bytes, never an older version",
         events: &[k::OFFSITE_REPAIR],
         alert: None,
+        needs: OFFSITE,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Own,
+    },
+    StoreScenario {
+        name: "offsite-copy-audit",
+        injects: "the WebDAV target loses a copied object and a sidecar and rots another object's bytes behind the copier's back (a lying provider, rot at the provider)",
+        expect: "within one audit period (30 s here) an offsite_gap event names the gaps and each is written again from the server; the next audit has nothing to write again; a restore drill afterwards puts back every object with an empty failed list",
+        events: &[k::OFFSITE_GAP],
+        alert: Some("offsite-gap"),
         needs: OFFSITE,
         stage: Stage::Zero,
         quick: false,
@@ -1087,6 +1109,72 @@ pub const CATALOGUE: &[StoreScenario] = &[
         quick: false,
         body: Body::Reuse("mixed-versions"),
     },
+    StoreScenario {
+        name: "store-restart-loop",
+        injects: "every node is restarted, one after the other, under load",
+        expect: "requests the node took before it began to drain are answered before its Raft stops (never a 500); every acknowledged object reads back",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Reuse("restart-loop"),
+    },
+    StoreScenario {
+        name: "store-restart-all",
+        injects: "every node is killed at once (SIGKILL) under load, then started again",
+        expect: "the nodes come back from their logs and indexes; every acknowledged object reads back; every PG at 6 of 6",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Reuse("restart-all"),
+    },
+    StoreScenario {
+        name: "store-sqld-restart",
+        injects: "sqld (Turso) is stopped and started three times under load",
+        expect: "the data path goes on; the control cache and the events catch up after each restart",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Reuse("sqld-restart"),
+    },
+    StoreScenario {
+        name: "store-mass-delete",
+        injects: "500 deletes in a burst against the delete throttle",
+        expect: "some deletes are answered SlowDown (503), none fails otherwise; the rest of the load is not slowed",
+        events: &[],
+        alert: None,
+        needs: INGEST,
+        stage: Stage::Zero,
+        quick: false,
+        body: Body::Reuse("mass-delete"),
+    },
+    StoreScenario {
+        name: "store-big-object-kill",
+        injects: "a follower is killed while a big object is uploaded to the leader",
+        expect: "the PUT completes or fails cleanly, never half an object; the object reads back whole when acknowledged",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Reuse("big-object-kill"),
+    },
+    StoreScenario {
+        name: "store-multipart-leader-kill",
+        injects: "the metadata leader is killed between two parts of a multipart upload",
+        expect: "the upload continues on the new leader and completes; the object reads back whole",
+        events: &[],
+        alert: None,
+        needs: GROWTH,
+        stage: Stage::OnePrime,
+        quick: false,
+        body: Body::Reuse("multipart-leader-kill"),
+    },
 ];
 
 /// Scenarios that edit a node's files directly; in VM mode the disks are inside the guest.
@@ -1103,6 +1191,7 @@ const LOCAL_FILES: &[&str] = &[
     "offsite-restore-drill",
     "offsite-replace-drill",
     "offsite-single-chunk-repair",
+    "offsite-copy-audit",
     "drain-on-scrub-errors",
     "fill-then-add-bays",
     "no-passed-marker-no-writes",
@@ -2273,6 +2362,7 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
         "drain-on-read-errors" => drain(r, suite, Drain::ReadErrors).await,
         "drain-on-scrub-errors" => drain(r, suite, Drain::Scrub).await,
         "drain-on-latency" => drain(r, suite, Drain::Latency).await,
+        "drain-on-bad-sectors" => drain(r, suite, Drain::BadSectors).await,
         "stale-disk-returns" => stale_return(r, suite).await,
         "disk-returns" => disk_returns(r, suite).await,
         "offsite-lag" | "offsite-target-down" | "offsite-target-full" => {
@@ -2281,6 +2371,7 @@ async fn own(r: &Run<'_>, suite: &mut Suite) {
         "offsite-restore-drill" => offsite_restore(r, suite).await,
         "offsite-replace-drill" => offsite_replace(r, suite).await,
         "offsite-single-chunk-repair" => offsite_chunk(r, suite).await,
+        "offsite-copy-audit" => offsite_audit(r, suite).await,
         "quota-exact-boundary" => quota_boundary(r, suite).await,
         "expired-sessions" => expired_sessions(r, suite).await,
         "gc-grace" => gc_grace(r, suite).await,
@@ -4112,6 +4203,8 @@ enum Drain {
     Scrub,
     /// Reads are persistently slow.
     Latency,
+    /// Reads of one volume fail with EIO every time (bad sectors).
+    BadSectors,
 }
 
 async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
@@ -4138,6 +4231,12 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
                     let f = json!({"latency": {"base_ms": 300, "jitter_ms": 500}, "seed": 6});
                     sv::disk_fault(&r.node, &label, f).await?;
                 }
+                Drain::BadSectors => {
+                    // the whole first volume; the disk's id file stays readable
+                    let eio = json!({"ranges": [[0, 1u64 << 40]], "volume": "v00000001.dat"});
+                    let f = json!({ "read_eio": eio });
+                    sv::disk_fault(&r.node, &label, f).await?;
+                }
             }
             Ok("set".to_string())
         })
@@ -4146,7 +4245,7 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
     // the words the monitor's reason names the counter with
     let what = match why {
         Drain::Smart(attr) => format!("SMART {attr}"),
-        Drain::ReadErrors => "I/O errors".to_string(),
+        Drain::ReadErrors | Drain::BadSectors => "I/O errors".to_string(),
         Drain::Scrub => "scrub".to_string(),
         Drain::Latency => "slower".to_string(),
     };
@@ -4271,7 +4370,7 @@ async fn drain(r: &Run<'_>, suite: &mut Suite, why: Drain) {
             },
         )
         .await;
-    let expected = if matches!(why, Drain::Scrub | Drain::ReadErrors) {
+    let expected = if matches!(why, Drain::Scrub | Drain::ReadErrors | Drain::BadSectors) {
         5
     } else {
         6
@@ -4666,10 +4765,24 @@ async fn lose_and_restore(r: &Run<'_>, suite: &mut Suite) {
                     let st = r.status().await;
                     let restore = st.offsite.and_then(|o| o.restore).unwrap_or_default();
                     if restore["state"] == "done" {
-                        return match restore.get("error") {
-                            Some(e) if !e.is_null() => Err(format!("the restore failed: {e}")),
-                            _ => Ok(super::truncate(&restore.to_string(), 300)),
-                        };
+                        if let Some(e) = restore.get("error").filter(|e| !e.is_null()) {
+                            return Err(format!("the restore failed: {e}"));
+                        }
+                        // as `offsite restore --wait` does: the devices take the older index
+                        // as this restore, not as a rollback (V3)
+                        let buckets = crate::ctl::offsite::restored_buckets(&restore);
+                        let announced = crate::ctl::offsite::announce(
+                            &r.dev().ctl(),
+                            &buckets,
+                            azlin_proto::announce::KIND_OFFSITE,
+                            azinit::util::now(),
+                        )
+                        .await
+                        .map_err(|e| format!("the restore's announcement: {e:#}"))?;
+                        return Ok(super::truncate(
+                            &format!("{restore}; announced {announced}"),
+                            300,
+                        ));
                     }
                     if Instant::now() > deadline {
                         return Err(format!("the restore is not done after 900 s: {restore}"));
@@ -4679,6 +4792,180 @@ async fn lose_and_restore(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
+}
+
+/// Damages the WebDAV stand-in's files: `{"suffix": ".obj", "nth": 1, "mode": "delete"}`,
+/// `{"path": ..., "mode": "flip"}`, `"mode": "find"` to name one only. Returns the paths it hit.
+async fn dav_damage(v: Value) -> Result<Vec<String>, String> {
+    let r = crate::ctl::http::shared()
+        .post(format!("http://{}/_damage", dav_admin()))
+        .timeout(Duration::from_secs(5))
+        .json(&v)
+        .send()
+        .await
+        .map_err(|e| format!("the WebDAV stand-in at {}: {e}", dav_admin()))?;
+    if !r.status().is_success() {
+        return Err(format!("the WebDAV stand-in: {}", r.status()));
+    }
+    let doc: Value = r.json().await.map_err(|e| e.to_string())?;
+    let hit: Vec<String> = doc["damaged"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str().map(str::to_string))
+        .collect();
+    if hit.is_empty() {
+        return Err(format!("{v} touched no file"));
+    }
+    Ok(hit)
+}
+
+/// The last finished audit pass in the node's status, as `/admin/offsite` has it.
+async fn last_audit(r: &Run<'_>) -> Option<Value> {
+    let st = r.status().await;
+    st.offsite
+        .and_then(|o| o.audit)
+        .and_then(|a| a.get("last").cloned())
+        .filter(|l| !l.is_null())
+}
+
+/// Waits for an audit pass that ended after `after` and satisfies `ok`.
+async fn wait_audit(
+    r: &Run<'_>,
+    after: i64,
+    ok: impl Fn(&Value) -> bool,
+    timeout: Duration,
+) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
+    let mut seen = Value::Null;
+    loop {
+        if let Some(l) = last_audit(r).await {
+            let done = l["done_at"].as_i64().unwrap_or(0);
+            if done > after {
+                if ok(&l) {
+                    return Ok(super::truncate(&l.to_string(), 300));
+                }
+                seen = l;
+            }
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "no fitting audit within {} s; the last: {}",
+                timeout.as_secs(),
+                super::truncate(&seen.to_string(), 300)
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// srv-offsite-copy-audit's server half: a provider that loses and rots copied files is found
+/// out by the copier's audit, which writes the gaps again, so a restore afterwards misses
+/// nothing. Before the audit the gap showed only in a restore's failed list.
+async fn offsite_audit(r: &Run<'_>, suite: &mut Suite) {
+    let objs = seed_step(r, suite, 12, 256 * 1024 + 3).await;
+    suite
+        .run("the copy has them all", || {
+            wait_copied(r, Duration::from_secs(300))
+        })
+        .await;
+    suite
+        .run(
+            "an audit every 30 s that reads every version back",
+            || async {
+                let ctl = r.dev().ctl();
+                ctl.node_config_set(azinit::s3d::offsite::audit::AUDIT_KEY, "30")
+                    .await
+                    .map_err(|e| e.to_string())?;
+                ctl.node_config_set(azinit::s3d::offsite::audit::SAMPLE_KEY, "1")
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok("set".to_string())
+            },
+        )
+        .await;
+    let before = azinit::util::now();
+    // the damaged files' paths in the copy, to find them in the audit's gaps
+    let damaged = std::sync::Mutex::new(Vec::<String>::new());
+    suite
+        .run(
+            "the provider loses an object and a sidecar and rots an object",
+            || async {
+                let lost =
+                    dav_damage(json!({"suffix": ".obj", "nth": 1, "mode": "delete"})).await?;
+                let rotted =
+                    dav_damage(json!({"suffix": ".obj", "nth": 3, "mode": "flip"})).await?;
+                let beside =
+                    dav_damage(json!({"suffix": ".obj", "nth": 6, "mode": "find"})).await?;
+                let side = beside
+                    .first()
+                    .and_then(|p| p.strip_suffix(".obj"))
+                    .map(|stem| format!("{stem}.json"))
+                    .ok_or("no object file to take the sidecar of")?;
+                dav_damage(json!({"path": side, "mode": "delete"})).await?;
+                let mut all = damaged.lock().unwrap_or_else(|p| p.into_inner());
+                all.extend(lost.iter().chain(&rotted).chain(&beside).cloned());
+                Ok(format!(
+                    "lost {lost:?}, rotted {rotted:?}, the sidecar of {beside:?} gone"
+                ))
+            },
+        )
+        .await;
+    let hit = damaged.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    suite
+        .run(
+            "an audit finds each damaged file and writes it again",
+            || {
+                wait_audit(
+                    r,
+                    before,
+                    |l| {
+                        let gaps = l["gaps"].as_array().cloned().unwrap_or_default();
+                        // the copy's request paths carry the group's directory, the gaps do not
+                        !hit.is_empty()
+                            && hit.iter().all(|p| {
+                                gaps.iter().any(|g| {
+                                    g["path"].as_str().is_some_and(|gp| p.ends_with(gp))
+                                        && g["rewritten"].as_bool() == Some(true)
+                                })
+                            })
+                    },
+                    Duration::from_secs(300),
+                )
+            },
+        )
+        .await;
+    let again = azinit::util::now();
+    suite
+        .run("the next audit has nothing to write again", || {
+            wait_audit(
+                r,
+                again,
+                |l| l["rewritten"].as_u64() == Some(0),
+                Duration::from_secs(300),
+            )
+        })
+        .await;
+    lose_and_restore(r, suite).await;
+    suite
+        .run("the restore's failed list is empty", || async {
+            let st = r.status().await;
+            let restore = st.offsite.and_then(|o| o.restore).unwrap_or_default();
+            let failed = restore["failed"].as_array().map_or(0, Vec::len);
+            if failed == 0 {
+                Ok(format!("{} objects put back", restore["done"]))
+            } else {
+                Err(format!(
+                    "{failed} failed: {}",
+                    super::truncate(&restore["failed"].to_string(), 300)
+                ))
+            }
+        })
+        .await;
+    suite
+        .run("every object reads back", || r.reads_back(&objs))
+        .await;
+    events(r, suite).await;
 }
 
 async fn offsite_chunk(r: &Run<'_>, suite: &mut Suite) {

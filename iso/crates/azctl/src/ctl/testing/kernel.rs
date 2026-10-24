@@ -59,7 +59,10 @@ pub fn check_config(target: &Target) -> Result<String, String> {
             {
                 missing.push(format!("CONFIG_{key}={val} (built =y)"));
             }
-        } else if !built.lines().any(|l| l.starts_with(&format!("CONFIG_{key}="))) {
+        } else if !built
+            .lines()
+            .any(|l| l.starts_with(&format!("CONFIG_{key}=")))
+        {
             missing.push(format!("CONFIG_{key}={val}"));
         }
     }

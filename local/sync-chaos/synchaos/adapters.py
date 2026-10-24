@@ -1,6 +1,6 @@
 """The sync clients the scenarios drive (SyncClient), so the same scenario file runs against the
-reference engine today, the existing azcloud-kit sync through the azcloud command line, and the
-v1 engine once it exists.
+reference engine, the existing azcloud-kit sync through the azcloud command line, and the v1
+engine through its command line `azsync`.
 
 Problem codes are the harness's vocabulary (refsync uses them as they are); an adapter for
 another engine maps its own messages onto them, and a scenario whose code an engine cannot
@@ -145,7 +145,8 @@ class ReferenceClient(SyncClient):
 class AzcloudClient(SyncClient):
     """The sync AzDrive ships today (azcloud-kit's sync, through `azcloud sync`), on a plain
     drive of a running local stack. It takes no harness faults or tampering: those scenarios
-    are skipped for it with that reason. Problems come from the pass's --json report."""
+    are skipped for it with that reason. Problems come from the pass's --json report: each
+    report's structured `problems` (the harness's codes), and the sentences of older builds."""
 
     name = "azcloud"
     caps = frozenset({"stack"})
@@ -171,12 +172,16 @@ class AzcloudClient(SyncClient):
 
     def pair(self, world, dev):
         os.makedirs(dev.root, exist_ok=True)
-        first = world.devices[0]
-        if dev is first:
+        # The account is made once; a device paired again (after an unpair wiped its state)
+        # joins it through a device that is still signed in.
+        signed_in = [d for d in world.devices if d is not dev and os.path.isdir(d.state) and os.listdir(d.state)]
+        if not signed_in and not getattr(world, "azcloud_signed_up", False):
             self._run(dev, "signup", "--plaintext")
+            world.azcloud_signed_up = True
         else:
+            inviter = signed_in[0] if signed_in else world.devices[0]
             code = os.path.join(world.run, f"join-{dev.name}")
-            self._run(first, "invite", "--out", code)
+            self._run(inviter, "invite", "--out", code)
             self._run(dev, "join", "--code-file", code)
 
     def prefix(self, world):
@@ -184,7 +189,12 @@ class AzcloudClient(SyncClient):
 
     def command(self, world, dev, confirm=False, env=None):
         argv = [self.bin, "--state-dir", dev.state, "--device-name", dev.name, "--json", "sync", dev.root,
-                "--prefix", self.prefix(world)]
+                "--prefix", self.prefix(world), "--disk-reserve", str(dev.reserve)]
+        if dev.settle_ms:
+            argv += ["--file-settle-ms", str(dev.settle_ms)]
+        if dev.max_file < 1 << 40:
+            # The largest file this device takes, in whole MiB (FAT32's 4 GiB - 1 is 4095).
+            argv += ["--max-file-mb", str(dev.max_file // (1024 * 1024))]
         if confirm:
             argv.append("--allow-mass-delete")
         return argv, dict(os.environ, **(env or {}))
@@ -192,18 +202,45 @@ class AzcloudClient(SyncClient):
     def unpair(self, world, dev):
         shutil.rmtree(dev.state, ignore_errors=True)
 
-    def problems(self, world, dev):
+    def _reports(self, dev):
         doc = self.reports.get(dev.name) or {}
+        return doc.get("reports") or ([doc] if doc else [])
+
+    def problems(self, world, dev):
         out = []
-        for key, why in doc.get("skipped", []):
-            out.append({"code": self.code_of(why), "key": key, "detail": why})
-        for key, why in doc.get("file_errors", []):
-            out.append({"code": self.code_of(why), "key": key, "detail": why})
-        for line in doc.get("changed_during_sync", []):
-            out.append({"code": "changed-during-sync", "key": line.split(":")[0], "detail": line})
-        if doc.get("mass_delete"):
-            out.append({"code": "mass-delete-held", "key": "", "detail": json.dumps(doc["mass_delete"])})
+        for report in self._reports(dev):
+            listed = report.get("problems") or []
+            for p in listed:
+                out.append({"code": p.get("code"), "key": p.get("key", ""), "detail": p.get("detail", ""),
+                            "severity": p.get("severity", "error")})
+            if listed:
+                continue
+            # A build without structured problems: its sentences.
+            for key, why in report.get("skipped", []):
+                out.append({"code": self.code_of(why), "key": key, "detail": why})
+            for line in report.get("changed_during_sync", []):
+                out.append({"code": "changed-during-sync", "key": line.split(":")[0], "detail": line})
+            if report.get("mass_delete"):
+                out.append({"code": "mass-delete-held", "key": "", "detail": json.dumps(report["mass_delete"])})
         return out
+
+    def last_report(self, world, dev):
+        out = {}
+        for report in self._reports(dev):
+            if report.get("files_up"):
+                out["uploaded"] = report["files_up"]
+            if report.get("files_down"):
+                out["downloaded"] = report["files_down"]
+            if report.get("trashed"):
+                out["trashed"] = report["trashed"]
+            if report.get("deleted_there"):
+                out["deleted_remote"] = report["deleted_there"]
+            if report.get("conflicts"):
+                out["conflicts"] = report["conflicts"]
+        return out
+
+    def trash_dirs(self, world, dev):
+        return [os.path.join(dev.root, ".azlin", "sync", "trash")]
 
     def code_of(self, why):
         for pattern, code in self.MAP:
@@ -235,12 +272,85 @@ class AzcloudClient(SyncClient):
 
 
 class EngineV1Client(SyncClient):
-    """The v1 engine (watcher, journal, the rules of the plan): not built yet."""
+    """The v1 engine: azcloud-kit's sync with its engine around it (journal, loop detector,
+    operations log, problem list, bounded retries, quarantine marks, the base database),
+    through its command line `azsync`, against the harness's own drive folder. It speaks the
+    folder's format and answers its faults, so it takes every fault and tampering the
+    reference takes. Build: `cargo build -p azcloud-kit --features state-db --bin azsync`
+    in azul; `AZSYNC_BIN` names the binary."""
 
     name = "engine"
+    caps = frozenset({"tamper", "faults", "pause", "crash", "clock", "links-policy", "reserve"})
 
     def __init__(self):
-        raise Pending("the v1 sync engine is not built yet (azul work); this adapter drives it once it has a command line")
+        self.bin = os.environ.get("AZSYNC_BIN") or shutil.which("azsync")
+        if not self.bin:
+            raise Pending("the engine needs AZSYNC_BIN (azul: cargo build -p azcloud-kit --features state-db --bin azsync)")
+
+    def _env(self, world, dev, extra=None):
+        env = dict(os.environ)
+        for k in ("AZSYNC_CRASH_AT", "AZSYNC_PAUSE_AT", "AZSYNC_CLOCK_OFFSET"):
+            env.pop(k, None)
+        if dev.clock:
+            env["AZSYNC_CLOCK_OFFSET"] = str(dev.clock)
+        # The harness names its faults after the reference; the engine reads its own names.
+        for k, v in (extra or {}).items():
+            env[k.replace("REFSYNC_", "AZSYNC_", 1)] = v
+        return env
+
+    def pair(self, world, dev):
+        argv = [self.bin, "pair", "--root", dev.root, "--state", dev.state, "--remote", world.remote_dir,
+                "--device", dev.name, "--links", dev.links, "--reserve", str(dev.reserve),
+                "--max-file", str(dev.max_file),
+                # Every device of a scenario is the user's own; a tamper writer is someone else.
+                "--own-devices", ",".join(d.name for d in world.devices)]
+        if dev.here:
+            argv += ["--here", dev.here]
+        if dev.settle_ms:
+            argv += ["--settle-ms", str(dev.settle_ms)]
+        subprocess.run(argv, env=self._env(world, dev), check=True, capture_output=True)
+
+    def command(self, world, dev, confirm=False, env=None):
+        argv = [self.bin, "sync", "--state", dev.state]
+        if confirm:
+            argv.append("--confirm-deletes")
+        return argv, self._env(world, dev, env)
+
+    def unpair(self, world, dev):
+        subprocess.run([self.bin, "unpair", "--state", dev.state], env=self._env(world, dev),
+                       check=True, capture_output=True)
+
+    def _json(self, dev, name, default):
+        try:
+            with open(os.path.join(dev.state, name), encoding="utf-8") as f:
+                return json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            return default
+
+    def problems(self, world, dev):
+        return self._json(dev, "problems-harness.json", [])
+
+    def remote_files(self, world):
+        return Remote(world.remote_dir).snapshot()[1]
+
+    def remote_blob(self, world, entry):
+        return Remote(world.remote_dir).blob_bytes(entry.get("blob") or entry.get("hash") or "")
+
+    def remote_blobs(self, world):
+        return [data for _, data in Remote(world.remote_dir).all_blobs()]
+
+    def last_report(self, world, dev):
+        return self._json(dev, "report.json", {})
+
+    def ops(self, world, dev):
+        try:
+            with open(os.path.join(dev.state, "ops.jsonl"), encoding="utf-8") as f:
+                return [json.loads(line) for line in f if line.strip()]
+        except FileNotFoundError:
+            return []
+
+    def trash_dirs(self, world, dev):
+        return [os.path.join(dev.root, ".azlin", "sync", "trash")]
 
 
 def make(name):

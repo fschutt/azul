@@ -38,7 +38,7 @@ pub mod plan;
 pub mod scrub;
 pub mod stray;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,6 +50,7 @@ use azlin_proto::pghealth::{
 };
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::{ClusterMap, DiskId, ServerId};
+use azlin_proto::shard::ShardKey;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -187,6 +188,8 @@ pub struct PgEngine {
     /// The newest map epoch under which a pass found every group whole and in place; none
     /// before. The report carries it: `azctl map apply` counts the epochs above it as unsettled.
     settled_epoch: Mutex<Option<u64>>,
+    /// The copies the last pass's stray push could not read ([`heal::Ctx::unreadable`]).
+    unreadable: Mutex<HashSet<(DiskId, ShardKey)>>,
 }
 
 impl PgEngine {
@@ -224,6 +227,7 @@ impl PgEngine {
             drain_advised: Mutex::new(BTreeSet::new()),
             left_out: Mutex::new(BTreeSet::new()),
             settled_epoch: Mutex::new(None),
+            unreadable: Mutex::new(HashSet::new()),
         }
     }
 
@@ -234,6 +238,13 @@ impl PgEngine {
             log::warn!(target: "azlin::pg_repair", "disks advised to drain: {disks:?} (were {:?}): their shards move away", *d);
             *d = disks;
         }
+    }
+
+    fn unreadable(&self) -> HashSet<(DiskId, ShardKey)> {
+        self.unreadable
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     fn drain_advised(&self) -> BTreeSet<DiskId> {
@@ -454,6 +465,7 @@ impl PgEngine {
         now: i64,
         groups: &mut [GroupState],
     ) -> Counted {
+        let unreadable = self.unreadable();
         let cx = Ctx {
             members,
             view,
@@ -461,6 +473,7 @@ impl PgEngine {
             now,
             stop: &self.stop,
             repair: false,
+            unreadable: &unreadable,
         };
         let cx = &cx;
         let short: Vec<u32> = groups
@@ -545,6 +558,7 @@ impl PgEngine {
         };
         let paused = self.paused(now);
         let mut lost = 0u64;
+        let surveyed_all = survey_errors.is_empty();
         let mut errors: Vec<String> = survey_errors;
         // a disk failing or leaving mid-pass changes the view: the pass stops and plans again,
         // so the groups that fall to 4 of 6 by it come first
@@ -560,6 +574,7 @@ impl PgEngine {
         };
         let disks_at_start = disks_now();
         if !paused {
+            let unreadable = self.unreadable();
             let cx = Ctx {
                 members,
                 view: &view,
@@ -567,6 +582,7 @@ impl PgEngine {
                 now,
                 stop: &self.stop,
                 repair: true,
+                unreadable: &unreadable,
             };
             let cx = &cx;
             // one priority at a time: a group at 5 of 6 starts only once every group at 4 of 6
@@ -592,6 +608,8 @@ impl PgEngine {
                     report.healed.push((pg, h));
                 }
             }
+            // a group the survey found unsettled may hold a stray on one of its own homes
+            let unsettled: BTreeSet<u32> = tasks.iter().map(|t| t.pg).collect();
             for disk in self.serving_disks(&members.store).disks {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
@@ -602,7 +620,16 @@ impl PgEngine {
                         *key != view.key || now.saturating_sub(*at) > FULL_STRAY_SECS
                     })
                 };
-                let p = push_strays(members, &view, &self.budgets, disk, full, &self.stop).await;
+                let p = push_strays(
+                    members,
+                    &view,
+                    &self.budgets,
+                    disk,
+                    full,
+                    &unsettled,
+                    &self.stop,
+                )
+                .await;
                 if full && p.errors.is_empty() && !self.stop.load(Ordering::Relaxed) {
                     self.full_scans
                         .lock()
@@ -614,6 +641,12 @@ impl PgEngine {
                 errors.extend(p.errors.iter().take(ERRORS_SHOWN).cloned());
                 report.pushed.push((disk, p));
             }
+            // what could not be read goes to the next pass's repair, rebuilt at home
+            *self.unreadable.lock().unwrap_or_else(|p| p.into_inner()) = report
+                .pushed
+                .iter()
+                .flat_map(|(d, p)| p.unreadable.iter().map(move |k| (*d, *k)))
+                .collect();
         }
         let lost = lost.max(counted.lost);
         self.lost.store(lost, Ordering::Relaxed);
@@ -656,7 +689,23 @@ impl PgEngine {
                 ),
             );
         }
-        let settled = tasks.is_empty();
+        // settled: no group needs a shard rebuilt or moved under this view. A group the survey
+        // found uneven only for writes in flight counts as in place once its listing says so.
+        let in_place = |pg: u32| {
+            report
+                .healed
+                .iter()
+                .find(|(p, _)| *p == pg)
+                .is_some_and(|(_, h)| h.in_place())
+        };
+        let settled = tasks.is_empty()
+            || (!paused
+                && surveyed_all
+                && !self.stop.load(Ordering::Relaxed)
+                && tasks.iter().all(|t| in_place(t.pg))
+                && report.pushed.iter().all(|(_, p)| {
+                    p.copied == 0 && p.deleted == 0 && p.left == 0 && p.errors.is_empty()
+                }));
         if settled {
             self.settled();
             *self.settled_epoch.lock().unwrap_or_else(|p| p.into_inner()) = Some(view.epoch());
@@ -722,7 +771,7 @@ impl PgEngine {
     ) -> azlin_proto::placement::locate::ChunkWhere {
         use azlin_proto::placement::locate::{ChunkWhere, ShardFound};
         use azlin_proto::placement::SHARDS;
-        use azlin_proto::shard::{Held, ShardKey};
+        use azlin_proto::shard::Held;
 
         let entries = self.overlay.entries(&map, members.me, &members.store, now);
         let earlier = self

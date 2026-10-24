@@ -38,7 +38,10 @@ impl KeyStore for Counting {
     }
 
     fn set(&self, name: &str, value: &str) -> Result<(), String> {
-        self.items.lock().unwrap().insert(name.to_string(), value.to_string());
+        self.items
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), value.to_string());
         Ok(())
     }
 
@@ -68,7 +71,12 @@ fn keyring() -> (Arc<Counting>, Keyring) {
 
 #[test]
 fn only_the_keys_that_sign_are_signing_keys() {
-    for name in ["trial/token-master", "live/token-master-next", "trial/jwt-seed", "live/map-key"] {
+    for name in [
+        "trial/token-master",
+        "live/token-master-next",
+        "trial/jwt-seed",
+        "live/map-key",
+    ] {
         assert!(is_signing_key(name), "{name}");
     }
     for name in [
@@ -87,14 +95,21 @@ fn only_the_keys_that_sign_are_signing_keys() {
 fn a_burst_of_signatures_asks_the_owner_once() {
     let (store, k) = keyring();
     k.set("trial/token-master", MASTERS).unwrap();
-    k.set("trial/jwt-seed", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    k.set(
+        "trial/jwt-seed",
+        "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    .unwrap();
     k.lock();
     assert_eq!(store.confirms(), 0, "storing a key asks nobody");
     for _ in 0..3 {
         assert_eq!(k.get("trial/token-master").as_deref(), Some(MASTERS));
     }
     assert!(k.get("trial/jwt-seed").is_some());
-    assert!(k.get("trial/token-master-next").is_none(), "no unfinished rotation");
+    assert!(
+        k.get("trial/token-master-next").is_none(),
+        "no unfinished rotation"
+    );
     assert_eq!(store.confirms(), 1, "one unlock for every key of the burst");
 }
 
@@ -127,7 +142,10 @@ fn a_refused_unlock_reads_no_key() {
     assert!(k.get("trial/token-master").is_none());
     assert_eq!(store.signing_reads(), 0, "the key was not read");
     store.refuse.store(false, Ordering::SeqCst);
-    assert!(k.get("trial/token-master").is_some(), "the next signature asks again");
+    assert!(
+        k.get("trial/token-master").is_some(),
+        "the next signature asks again"
+    );
     assert_eq!(store.confirms(), 2);
 }
 
@@ -143,8 +161,16 @@ fn a_plain_secret_is_read_without_asking() {
 fn the_public_halves_are_kept_beside_the_keys_and_read_without_asking() {
     let (store, k) = keyring();
     k.set("trial/token-master", MASTERS).unwrap();
-    k.set("trial/map-key", "g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=").unwrap();
-    k.set("trial/jwt-seed", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    k.set(
+        "trial/map-key",
+        "g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+    )
+    .unwrap();
+    k.set(
+        "trial/jwt-seed",
+        "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    .unwrap();
     // another process: nothing unlocked, only the store
     let fresh = Keyring::new(store.clone());
     let reads = store.signing_reads();
@@ -156,20 +182,32 @@ fn the_public_halves_are_kept_beside_the_keys_and_read_without_asking() {
         .collect();
     let held = azlin_proto::master::MasterKey::parse_list(MASTERS).unwrap();
     assert_eq!(masters.len(), 2);
-    assert_eq!((masters[0].gen, masters[0].pubkey.clone()), (2, held[0].public_b64()));
-    assert_eq!((masters[1].gen, masters[1].pubkey.clone()), (1, held[1].public_b64()));
-    let map = azlin_proto::master::Pin::parse_anchor(&fresh.public("trial/map-key").unwrap()).unwrap();
+    assert_eq!(
+        (masters[0].gen, masters[0].pubkey.clone()),
+        (2, held[0].public_b64())
+    );
+    assert_eq!(
+        (masters[1].gen, masters[1].pubkey.clone()),
+        (1, held[1].public_b64())
+    );
+    let map =
+        azlin_proto::master::Pin::parse_anchor(&fresh.public("trial/map-key").unwrap()).unwrap();
     assert_eq!(map.gen, 0);
     assert!(fresh.public("trial/jwt-seed").is_some());
     assert!(fresh.public("trial/token-master-next").is_none());
     assert_eq!(store.confirms(), 0, "a public half asks nobody");
     assert_eq!(store.signing_reads(), reads, "and reads no signing key");
     let public = fresh.public("trial/token-master").unwrap();
-    assert!(!public.contains("AQEBAQEB") && !public.contains("AgICAgIC"), "no secret in it: {public}");
+    assert!(
+        !public.contains("AQEBAQEB") && !public.contains("AgICAgIC"),
+        "no secret in it: {public}"
+    );
 
     // a key goes, and its public half with it
     k.delete("trial/map-key").unwrap();
-    assert!(Keyring::new(store.clone()).public("trial/map-key").is_none());
+    assert!(Keyring::new(store.clone())
+        .public("trial/map-key")
+        .is_none());
 }
 
 #[test]
@@ -180,10 +218,20 @@ fn a_key_from_before_the_public_halves_gets_its_half_on_the_first_read() {
     let k = Keyring::new(store.clone());
     assert!(k.public("trial/token-master").is_some());
     assert_eq!(store.confirms(), 0);
-    assert!(store.items.lock().unwrap().contains_key("trial/token-master.pub"));
+    assert!(store
+        .items
+        .lock()
+        .unwrap()
+        .contains_key("trial/token-master.pub"));
     let reads = store.signing_reads();
-    assert!(Keyring::new(store.clone()).public("trial/token-master").is_some());
-    assert_eq!(store.signing_reads(), reads, "from then on only the half is read");
+    assert!(Keyring::new(store.clone())
+        .public("trial/token-master")
+        .is_some());
+    assert_eq!(
+        store.signing_reads(),
+        reads,
+        "from then on only the half is read"
+    );
 }
 
 /// The checks of a read (a row's signature, the map's own key, what `secrets status` says)
@@ -193,8 +241,16 @@ fn reading_checks_with_public_halves_and_only_signing_unlocks() {
     let store = Arc::new(Counting::default());
     let k = Arc::new(Keyring::new(store.clone()));
     k.set("trial/token-master", MASTERS).unwrap();
-    k.set("trial/map-key", "g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=").unwrap();
-    k.set("trial/jwt-seed", "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    k.set(
+        "trial/map-key",
+        "g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+    )
+    .unwrap();
+    k.set(
+        "trial/jwt-seed",
+        "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    )
+    .unwrap();
     k.lock();
     let io = crate::Io::new(std::io::sink(), std::io::sink()).with_keyring(k.clone());
     let (_run, _entered) = crate::ctx::begin(io);

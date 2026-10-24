@@ -99,7 +99,10 @@ fn no_arguments_print_the_usage_on_stderr_with_exit_2() {
 #[test]
 fn config_show_answers_its_document_for_the_runs_environment() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, out, err) = run(&["--json", "--env", "trial", "config", "show"], &isolated(dir.path()));
+    let (code, out, err) = run(
+        &["--json", "--env", "trial", "config", "show"],
+        &isolated(dir.path()),
+    );
     assert_eq!(code, 0, "{err}");
     let doc = document(&out);
     assert_eq!(doc["command"], "config show", "{doc}");
@@ -137,7 +140,10 @@ fn two_runs_at_once_each_get_their_own_document() {
 fn a_variable_handed_to_a_run_stays_out_of_the_process() {
     let dir = tempfile::tempdir().unwrap();
     let mut vars = isolated(dir.path());
-    vars.push(("AZCTL_LIBRARY_TEST_ONLY_IN_THE_RUN".to_string(), "1".to_string()));
+    vars.push((
+        "AZCTL_LIBRARY_TEST_ONLY_IN_THE_RUN".to_string(),
+        "1".to_string(),
+    ));
     let (code, _out, err) = run(&["--json", "--env", "trial", "config", "show"], &vars);
     assert_eq!(code, 0, "{err}");
     assert!(std::env::var("AZCTL_LIBRARY_TEST_ONLY_IN_THE_RUN").is_err());
@@ -154,7 +160,7 @@ fn the_token_server_refuses_to_run_inside_another_program() {
 #[cfg(feature = "dev")]
 #[test]
 fn the_dev_servers_refuse_to_run_inside_another_program() {
-    for role in ["lb", "proxy", "acme-mock", "pay-sandbox"] {
+    for role in ["dev-lb", "proxy", "acme-mock", "pay-sandbox"] {
         let (code, _out, err) = run(&[role], &[]);
         assert_eq!(code, 2, "{role}");
         assert!(err.contains("own process"), "{role}: {err:?}");
@@ -168,22 +174,36 @@ fn the_dev_servers_refuse_to_run_inside_another_program() {
 fn the_guis_status_images_and_silences_fixtures_read_into_the_shared_types() {
     let status: azctl::api::StatusDoc =
         serde_json::from_str(include_str!("../../../../apps/azctl/fixtures/status.json")).unwrap();
-    assert!(!status.blocks.is_empty() && !status.blocks[0].nodes.is_empty(), "{status:?}");
-    let images: azctl::api::ImagesDoc =
-        serde_json::from_str(include_str!("../../../../apps/azctl/fixtures/image-list.json")).unwrap();
+    assert!(
+        !status.blocks.is_empty() && !status.blocks[0].nodes.is_empty(),
+        "{status:?}"
+    );
+    let images: azctl::api::ImagesDoc = serde_json::from_str(include_str!(
+        "../../../../apps/azctl/fixtures/image-list.json"
+    ))
+    .unwrap();
     assert!(!images.images.is_empty());
     for i in &images.images {
-        assert!(!i.image_slug.is_empty() && !i.uploaded_by.is_empty(), "{i:?}");
+        assert!(
+            !i.image_slug.is_empty() && !i.uploaded_by.is_empty(),
+            "{i:?}"
+        );
     }
     assert!(images.images.iter().any(|i| i.approvals > 0), "{images:?}");
     let prepared = images.prepared.expect("the fixture prepares an image");
-    assert!(!prepared.image_slug.is_empty() && !prepared.version.is_empty(), "{prepared:?}");
+    assert!(
+        !prepared.image_slug.is_empty() && !prepared.version.is_empty(),
+        "{prepared:?}"
+    );
     let silences: azctl::api::SilencesDoc = serde_json::from_str(include_str!(
         "../../../../apps/azctl/fixtures/alerts-silence-list.json"
     ))
     .unwrap();
     assert!(!silences.silences.is_empty());
-    assert!(silences.silences.iter().all(|s| !s.matchers.is_empty() && s.ends_at > s.starts_at));
+    assert!(silences
+        .silences
+        .iter()
+        .all(|s| !s.matchers.is_empty() && s.ends_at > s.starts_at));
 }
 
 /// A typed call is a run of its own like `run`: it answers its struct, or the error document's
@@ -193,7 +213,10 @@ fn a_typed_call_answers_the_error_documents_fields_and_prints_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut vars = isolated(dir.path());
     // a control plane nobody answers on
-    vars.push(("AZLIN_TURSO_URL".to_string(), "http://127.0.0.1:9".to_string()));
+    vars.push((
+        "AZLIN_TURSO_URL".to_string(),
+        "http://127.0.0.1:9".to_string(),
+    ));
     vars.push(("AZLIN_TURSO_TOKEN".to_string(), "test".to_string()));
     let io = |vars: &[(String, String)]| {
         let (out, err) = (Sink::default(), Sink::default());
@@ -209,15 +232,26 @@ fn a_typed_call_answers_the_error_documents_fields_and_prints_nothing() {
     assert!(!f.message.is_empty());
     assert!(out.text().is_empty(), "{:?}", out.text());
     let (i, _) = io(&vars);
-    assert_eq!(azctl::api::images(i, Some("trial")).expect_err("nobody answers").kind, "unreachable");
+    assert_eq!(
+        azctl::api::images(i, Some("trial"))
+            .expect_err("nobody answers")
+            .kind,
+        "unreachable"
+    );
     let (i, _) = io(&vars);
-    assert_eq!(azctl::api::silences(i, Some("trial")).expect_err("nobody answers").kind, "unreachable");
+    assert_eq!(
+        azctl::api::silences(i, Some("trial"))
+            .expect_err("nobody answers")
+            .kind,
+        "unreachable"
+    );
 }
 
 #[test]
 fn a_cancelled_typed_call_says_so() {
     let (out, err) = (Sink::default(), Sink::default());
-    let io = azctl::Io::new(out, err).with_cancel(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    let io =
+        azctl::Io::new(out, err).with_cancel(Arc::new(std::sync::atomic::AtomicBool::new(true)));
     let f = azctl::api::status(io, Some("trial"), None).expect_err("cancelled before it began");
     assert_eq!(f.kind, azctl::api::CANCELLED_KIND);
 }
@@ -232,7 +266,10 @@ fn a_cancelled_run_comes_back_with_the_cancelled_code_and_no_document() {
         io = io.with_var(k, v);
     }
     let code = azctl::run(
-        ["--json", "--env", "trial", "config", "show"].iter().map(|s| s.to_string()).collect(),
+        ["--json", "--env", "trial", "config", "show"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
         io,
     );
     assert_eq!(code, azctl::CANCELLED);
@@ -250,9 +287,17 @@ fn the_presets_say_which_fit_a_machine_and_why_the_others_do_not() {
     assert!(fits[0].fit.fits && fits[1].fit.fits, "{fits:?}");
     assert!(!fits[2].fit.fits, "six VMs do not fit 8 GB");
     let why = fits[2].fit.reason.clone().unwrap_or_default();
-    assert!(why.starts_with("too little RAM") && why.contains("this machine has 8 GB"), "{why}");
-    assert!(!why.contains("Linux PC"), "no advice for one machine: {why}");
-    assert!(azctl::api::preset_fits(&settings, false, Some(8192)).iter().all(|p| p.fit.fits));
+    assert!(
+        why.starts_with("too little RAM") && why.contains("this machine has 8 GB"),
+        "{why}"
+    );
+    assert!(
+        !why.contains("Linux PC"),
+        "no advice for one machine: {why}"
+    );
+    assert!(azctl::api::preset_fits(&settings, false, Some(8192))
+        .iter()
+        .all(|p| p.fit.fits));
 }
 
 /// A start asked typed with a preset and other flags beside it is refused as the CLI refuses it,
@@ -292,9 +337,13 @@ fn adding_storage_without_a_running_environment_says_there_is_none() {
     assert_eq!(f.kind, "no_environment", "{f:?}");
     let f = azctl::api::dev_node_add(io(), None).expect_err("nothing runs");
     assert_eq!(f.kind, "no_environment", "{f:?}");
-    let f = azctl::api::dev_disk_evacuate(io(), "n1", "azlin-data0", true).expect_err("nothing runs");
+    let f =
+        azctl::api::dev_disk_evacuate(io(), "n1", "azlin-data0", true).expect_err("nothing runs");
     assert_eq!(f.kind, "no_environment", "{f:?}");
-    assert!(!dir.path().join("dev").join("nodes").exists(), "no disk was made");
+    assert!(
+        !dir.path().join("dev").join("nodes").exists(),
+        "no disk was made"
+    );
 }
 
 /// The rebalance view's poll and its stream need a running environment too; a tracker turns
@@ -320,4 +369,30 @@ fn the_moves_need_a_running_environment_and_the_tracker_needs_no_node() {
     let v = t.push(doc(1_000, 100, 900));
     assert_eq!(v.rate, Some(100));
     assert_eq!(v.eta_secs, Some(9));
+}
+
+/// `azctl lb` is the operator's command for the Cloudflare load balancer and DNS (`lb sync` in the
+/// runbooks), as `azctl --help` lists it. The local stack's balancer is a server role of its own
+/// and must not take the name, or `azctl lb sync` starts a balancer that refuses `sync`.
+#[test]
+fn lb_is_the_operators_command_and_not_the_local_balancer() {
+    let (code, out, err) = run(&["lb", "--help"], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("sync"), "{out:?}");
+}
+
+/// A run brings the stack it needs, so a program may call it from any thread: here one of 1 MiB.
+/// clap's parsers of the whole command tree alone take more than the 2 MiB of a spawned thread
+/// in a debug build.
+#[test]
+fn a_run_works_on_a_thread_with_a_small_stack() {
+    let dir = tempfile::tempdir().unwrap();
+    let vars = isolated(dir.path());
+    let worker = std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(move || run(&["--json", "--env", "trial", "config", "show"], &vars))
+        .unwrap();
+    let (code, out, err) = worker.join().unwrap();
+    assert_eq!(code, 0, "{err}");
+    assert!(document(&out).is_object(), "{out:?}");
 }

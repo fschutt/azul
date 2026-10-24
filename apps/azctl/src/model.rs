@@ -733,7 +733,41 @@ pub struct IncidentDriveDoc {
     pub revocations: Vec<RevocationRow>,
     pub revoked_token_families: Vec<TokenReuse>,
     pub restores: Vec<RestoreRow>,
+    /// The restores announced to the bucket's devices, newest first.
+    pub restore_announcements: Vec<RestoreAnnouncement>,
+    /// The folders the drive shares and the shares it took, newest first.
+    pub shares: Vec<DriveShare>,
     pub events: Vec<DriveEvent>,
+}
+
+/// One share of a drive (`incident drive`'s `shares`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DriveShare {
+    pub id: String,
+    pub owner: String,
+    pub grantee: String,
+    pub prefix: String,
+    pub perms: String,
+    pub cap_bytes: i64,
+    pub created_at: i64,
+    pub accepted_at: Option<i64>,
+    pub revoked_at: Option<i64>,
+    pub verified: bool,
+}
+
+/// One restore announcement of a drive's bucket (`incident drive`'s `restore_announcements`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct RestoreAnnouncement {
+    pub epoch: i64,
+    pub kind: String,
+    pub as_of: Option<i64>,
+    pub prefix: String,
+    pub announced_at: i64,
+    pub announced_by: String,
+    /// Signed by a generation the keychain holds: only those reach the devices.
+    pub verified: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

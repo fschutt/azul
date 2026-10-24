@@ -25,6 +25,7 @@
 
 pub mod acme;
 pub mod alerts;
+pub mod announce;
 #[cfg(feature = "approvals")]
 pub mod approval;
 pub mod claim;
@@ -56,14 +57,15 @@ pub mod release;
 pub mod retry;
 pub mod rowsig;
 pub mod rpc;
+pub mod s3req;
 #[cfg(feature = "shares")]
 pub mod shamir;
-pub mod s3req;
 pub mod shard;
 pub mod share;
 pub mod sigv4;
 pub mod stmts;
 pub mod time;
+pub mod usage;
 pub mod voucher;
 pub mod watcher;
 
@@ -72,6 +74,9 @@ pub use errors::AzlinError;
 #[cfg(test)]
 #[path = "tests/acme_tests.rs"]
 mod acme_tests;
+#[cfg(test)]
+#[path = "tests/contract_tests.rs"]
+mod contract_tests;
 #[cfg(test)]
 #[path = "tests/ingest_tests.rs"]
 mod ingest_tests;
@@ -96,6 +101,9 @@ mod stmts_tests;
 #[cfg(test)]
 #[path = "tests/time_twins_tests.rs"]
 mod time_twins_tests;
+#[cfg(test)]
+#[path = "tests/usage_tests.rs"]
+mod usage_tests;
 
 /// The crate version, which is also the node release version in phase 0.
 pub fn version() -> &'static str {

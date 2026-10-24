@@ -83,13 +83,22 @@ fn the_defaults_choose_no_path_and_turn_on_what_a_start_needs() {
     for t in Tool::ALL {
         assert_eq!(c.paths.get(t), None, "{t:?} is found, not set");
     }
-    for r in [Role::TokenServer, Role::LoadBalancer, Role::LocalCa, Role::PaymentSandbox] {
+    for r in [
+        Role::TokenServer,
+        Role::LoadBalancer,
+        Role::LocalCa,
+        Role::PaymentSandbox,
+    ] {
         assert!(c.services.on(r), "{r:?} runs by default");
     }
     for r in [Role::FaultProxy, Role::Relay] {
         assert!(!c.services.on(r), "{r:?} is off by default");
     }
-    assert_eq!(c.services.port_of(Role::TokenServer), 8081, "on the default base");
+    assert_eq!(
+        c.services.port_of(Role::TokenServer),
+        8081,
+        "on the default base"
+    );
     assert_eq!(c.vms.memory_mb, None);
 }
 
@@ -98,21 +107,43 @@ fn the_presets_start_from_the_defaults_table_and_a_setting_changes_one() {
     let c = LocalConfig::default();
     assert_eq!(
         c.shape(Preset::Single),
-        Shape { servers: 1, disks_per_server: 3, k: 1, m: 0 }
+        Shape {
+            servers: 1,
+            disks_per_server: 3,
+            k: 1,
+            m: 0
+        }
     );
     assert_eq!(
         c.shape(Preset::Stage0),
-        Shape { servers: 1, disks_per_server: 12, k: K, m: M }
+        Shape {
+            servers: 1,
+            disks_per_server: 12,
+            k: K,
+            m: M
+        }
     );
     assert_eq!(
         c.shape(Preset::Cluster),
-        Shape { servers: 6, disks_per_server: 2, k: K, m: M }
+        Shape {
+            servers: 6,
+            disks_per_server: 2,
+            k: K,
+            m: M
+        }
     );
     let mut d = LocalConfig::default();
-    let eight = Shape { servers: 8, ..c.shape(Preset::Cluster) };
+    let eight = Shape {
+        servers: 8,
+        ..c.shape(Preset::Cluster)
+    };
     d.shapes.insert(Preset::Cluster, eight);
     assert_eq!(d.shape(Preset::Cluster), eight);
-    assert_eq!(d.shape(Preset::Stage0), c.shape(Preset::Stage0), "the others stay");
+    assert_eq!(
+        d.shape(Preset::Stage0),
+        c.shape(Preset::Stage0),
+        "the others stay"
+    );
 }
 
 #[test]
@@ -129,10 +160,21 @@ fn a_config_reads_back_from_its_json_and_what_is_missing_is_the_default() {
     c.services.relay.enabled = Some(true);
     c.services.token_server.port = Some(18_081);
     c.vms.memory_mb = Some(2048);
-    c.shapes.insert(Preset::Cluster, Shape { servers: 7, disks_per_server: 2, k: K, m: M });
+    c.shapes.insert(
+        Preset::Cluster,
+        Shape {
+            servers: 7,
+            disks_per_server: 2,
+            k: K,
+            m: M,
+        },
+    );
     let text = serde_json::to_string(&c).unwrap();
     assert_eq!(serde_json::from_str::<LocalConfig>(&text).unwrap(), c);
-    assert_eq!(serde_json::from_str::<LocalConfig>("{}").unwrap(), LocalConfig::default());
+    assert_eq!(
+        serde_json::from_str::<LocalConfig>("{}").unwrap(),
+        LocalConfig::default()
+    );
     let older = r#"{"paths": {"sqld": "/x/sqld"}, "a_field_of_a_newer_azctl": 1}"#;
     let o: LocalConfig = serde_json::from_str(older).unwrap();
     assert_eq!(o.paths.sqld, Some(PathBuf::from("/x/sqld")));
@@ -149,7 +191,11 @@ fn the_cli_variables_fill_the_settings_they_name() {
         ("AZLIN_VM_MEMORY_MB", "3072"),
         ("AZLIN_VM_CPUS", "4"),
     ];
-    let c = LocalConfig::from_vars(|n| vars.iter().find(|(k, _)| *k == n).map(|(_, v)| v.to_string()));
+    let c = LocalConfig::from_vars(|n| {
+        vars.iter()
+            .find(|(k, _)| *k == n)
+            .map(|(_, v)| v.to_string())
+    });
     assert_eq!(c.paths.azinit, Some(PathBuf::from("/b/azinit")));
     assert_eq!(c.paths.sqld, Some(PathBuf::from("/b/sqld")));
     assert_eq!(c.paths.state_dir, Some(PathBuf::from("/b/state")));
@@ -158,7 +204,10 @@ fn the_cli_variables_fill_the_settings_they_name() {
     assert_eq!(c.vms.memory_mb, Some(3072));
     assert_eq!(c.vms.cpus, Some(4));
     let garbled = LocalConfig::from_vars(|n| (n == "AZLIN_VM_CPUS").then(|| "four".to_string()));
-    assert_eq!(garbled.vms.cpus, None, "a number that does not read sets nothing");
+    assert_eq!(
+        garbled.vms.cpus, None,
+        "a number that does not read sets nothing"
+    );
     assert_eq!(LocalConfig::from_vars(|_| None), LocalConfig::default());
 }
 
@@ -181,7 +230,8 @@ fn what_an_overlay_sets_wins_and_what_it_leaves_open_stays() {
 // ---- discovery --------------------------------------------------------------------------------------
 
 #[test]
-fn azinit_is_looked_for_beside_the_program_in_its_bundle_the_repo_path_and_homebrew_in_that_order() {
+fn azinit_is_looked_for_beside_the_program_in_its_bundle_the_repo_path_and_homebrew_in_that_order()
+{
     let all = Fake::default();
     let c = discover(Tool::Azinit, &places(), &all);
     assert_eq!(
@@ -196,9 +246,14 @@ fn azinit_is_looked_for_beside_the_program_in_its_bundle_the_repo_path_and_homeb
         ]
     );
     assert!(c.iter().all(|x| !x.found), "nothing there");
-    assert_eq!(c[1].path, PathBuf::from("/src/azul-apps/iso/target/release/azinit"));
+    assert_eq!(
+        c[1].path,
+        PathBuf::from("/src/azul-apps/iso/target/release/azinit")
+    );
     let mut bundled = places();
-    bundled.exe = Some(PathBuf::from("/Applications/AzCtl.app/Contents/MacOS/AzCtl"));
+    bundled.exe = Some(PathBuf::from(
+        "/Applications/AzCtl.app/Contents/MacOS/AzCtl",
+    ));
     bundled.repo = None;
     let b = discover(Tool::Azinit, &bundled, &all);
     assert_eq!(b[0].source, Source::BesideProgram);
@@ -217,12 +272,18 @@ fn the_first_one_found_is_used_unless_a_setting_names_one() {
     ]);
     let cfg = LocalConfig::default();
     let r = resolve(Tool::Azinit, &cfg, &places(), &fs).expect("found");
-    assert_eq!(r.path, PathBuf::from("/src/azul-apps/iso/target/debug/azinit"));
+    assert_eq!(
+        r.path,
+        PathBuf::from("/src/azul-apps/iso/target/debug/azinit")
+    );
     assert_eq!(r.source, Source::RepoDebug);
     let mut set = LocalConfig::default();
     set.paths.azinit = Some(PathBuf::from("/home/op/bin/azinit"));
     let r = resolve(Tool::Azinit, &set, &places(), &fs).unwrap();
-    assert_eq!((r.path, r.source), (PathBuf::from("/home/op/bin/azinit"), Source::Setting));
+    assert_eq!(
+        (r.path, r.source),
+        (PathBuf::from("/home/op/bin/azinit"), Source::Setting)
+    );
     let mut gone = LocalConfig::default();
     gone.paths.azinit = Some(PathBuf::from("/nowhere/azinit"));
     assert_eq!(
@@ -239,8 +300,19 @@ fn the_first_one_found_is_used_unless_a_setting_names_one() {
 #[test]
 fn sqld_comes_from_path_homebrew_or_azctls_download_and_qemu_from_path_or_homebrew() {
     let c = discover(Tool::Sqld, &places(), &Fake::default());
-    assert_eq!(sources(&c), [Source::Path, Source::Path, Source::Homebrew, Source::Download]);
-    assert_eq!(c[3].path, PathBuf::from("/home/op/.cache/azlin/build/sqld/sqld"));
+    assert_eq!(
+        sources(&c),
+        [
+            Source::Path,
+            Source::Path,
+            Source::Homebrew,
+            Source::Download
+        ]
+    );
+    assert_eq!(
+        c[3].path,
+        PathBuf::from("/home/op/.cache/azlin/build/sqld/sqld")
+    );
     let q = discover(Tool::QemuArm, &places(), &Fake::default());
     assert_eq!(sources(&q), [Source::Path, Source::Path, Source::Homebrew]);
     assert!(q.iter().all(|x| x.path.ends_with("qemu-system-aarch64")));
@@ -269,14 +341,23 @@ fn the_vm_image_is_a_built_image_of_this_machines_arch_first_and_its_disks_besid
     assert_eq!(d[0].path, PathBuf::from("/src/azul-apps/iso/out"));
     assert!(d[0].found);
     let mut chosen = LocalConfig::default();
-    chosen.paths.vm_image = Some(PathBuf::from("/src/azul-apps/iso/out/images/generic-x86-v1"));
+    chosen.paths.vm_image = Some(PathBuf::from(
+        "/src/azul-apps/iso/out/images/generic-x86-v1",
+    ));
     assert_eq!(
         kernel_of(&chosen.paths.vm_image.clone().unwrap(), &fs),
-        Some(PathBuf::from("/src/azul-apps/iso/out/images/generic-x86-v1/kernel"))
+        Some(PathBuf::from(
+            "/src/azul-apps/iso/out/images/generic-x86-v1/kernel"
+        ))
     );
     assert_eq!(
-        kernel_of(Path::new("/src/azul-apps/iso/out/images/generic-x86-v1/kernel"), &fs),
-        Some(PathBuf::from("/src/azul-apps/iso/out/images/generic-x86-v1/kernel")),
+        kernel_of(
+            Path::new("/src/azul-apps/iso/out/images/generic-x86-v1/kernel"),
+            &fs
+        ),
+        Some(PathBuf::from(
+            "/src/azul-apps/iso/out/images/generic-x86-v1/kernel"
+        )),
         "the kernel file itself"
     );
 }
@@ -286,8 +367,13 @@ fn the_state_folder_is_the_repositorys_or_one_in_the_home_and_always_resolves() 
     let c = discover(Tool::StateDir, &places(), &Fake::default());
     assert_eq!(c[0].path, PathBuf::from("/src/azul-apps/iso/dev/state"));
     assert_eq!(c[1].path, PathBuf::from("/home/op/.local/share/azlin/dev"));
-    let r = resolve(Tool::StateDir, &LocalConfig::default(), &places(), &Fake::default())
-        .expect("a state folder is made when it is not there");
+    let r = resolve(
+        Tool::StateDir,
+        &LocalConfig::default(),
+        &places(),
+        &Fake::default(),
+    )
+    .expect("a state folder is made when it is not there");
     assert_eq!(r.path, PathBuf::from("/src/azul-apps/iso/dev/state"));
 }
 
@@ -304,33 +390,131 @@ fn the_defaults_pass_every_check() {
 
 #[test]
 fn a_cluster_map_shape_keeps_its_layout_and_gives_every_server_disks_for_its_pieces() {
-    assert!(Shape { servers: 6, disks_per_server: 2, k: K, m: M }.check(StoreKind::V1).is_ok());
-    assert!(Shape { servers: 1, disks_per_server: 12, k: K, m: M }.check(StoreKind::V1).is_ok());
-    let other = Shape { servers: 3, disks_per_server: 2, k: 2, m: 1 };
-    assert!(other.check(StoreKind::V1).is_err(), "the cluster map stores {K}+{M}");
+    assert!(Shape {
+        servers: 6,
+        disks_per_server: 2,
+        k: K,
+        m: M
+    }
+    .check(StoreKind::V1)
+    .is_ok());
+    assert!(Shape {
+        servers: 1,
+        disks_per_server: 12,
+        k: K,
+        m: M
+    }
+    .check(StoreKind::V1)
+    .is_ok());
+    let other = Shape {
+        servers: 3,
+        disks_per_server: 2,
+        k: 2,
+        m: 1,
+    };
+    assert!(
+        other.check(StoreKind::V1).is_err(),
+        "the cluster map stores {K}+{M}"
+    );
     // three servers hold two pieces of every chunk each, on two different disks
-    assert!(Shape { servers: 3, disks_per_server: 1, k: K, m: M }.check(StoreKind::V1).is_err());
-    assert!(Shape { servers: 3, disks_per_server: 2, k: K, m: M }.check(StoreKind::V1).is_ok());
-    assert!(Shape { servers: 1, disks_per_server: 5, k: K, m: M }.check(StoreKind::V1).is_err());
-    assert!(Shape { servers: 0, disks_per_server: 2, k: K, m: M }.check(StoreKind::V1).is_err());
-    assert!(Shape { servers: MAX_SERVERS + 1, disks_per_server: 2, k: K, m: M }
-        .check(StoreKind::V1)
-        .is_err());
+    assert!(Shape {
+        servers: 3,
+        disks_per_server: 1,
+        k: K,
+        m: M
+    }
+    .check(StoreKind::V1)
+    .is_err());
+    assert!(Shape {
+        servers: 3,
+        disks_per_server: 2,
+        k: K,
+        m: M
+    }
+    .check(StoreKind::V1)
+    .is_ok());
+    assert!(Shape {
+        servers: 1,
+        disks_per_server: 5,
+        k: K,
+        m: M
+    }
+    .check(StoreKind::V1)
+    .is_err());
+    assert!(Shape {
+        servers: 0,
+        disks_per_server: 2,
+        k: K,
+        m: M
+    }
+    .check(StoreKind::V1)
+    .is_err());
+    assert!(Shape {
+        servers: MAX_SERVERS + 1,
+        disks_per_server: 2,
+        k: K,
+        m: M
+    }
+    .check(StoreKind::V1)
+    .is_err());
 }
 
 #[test]
 fn a_block_store_shape_has_a_server_for_every_piece() {
-    assert!(Shape { servers: 1, disks_per_server: 3, k: 1, m: 0 }.check(StoreKind::Block).is_ok());
-    assert!(Shape { servers: 3, disks_per_server: 2, k: 2, m: 1 }.check(StoreKind::Block).is_ok());
-    assert!(Shape { servers: 3, disks_per_server: 2, k: 4, m: 2 }.check(StoreKind::Block).is_err());
-    assert!(Shape { servers: 1, disks_per_server: 0, k: 1, m: 0 }.check(StoreKind::Block).is_err());
-    assert!(Shape { servers: 1, disks_per_server: 1, k: 0, m: 1 }.check(StoreKind::Block).is_err());
+    assert!(Shape {
+        servers: 1,
+        disks_per_server: 3,
+        k: 1,
+        m: 0
+    }
+    .check(StoreKind::Block)
+    .is_ok());
+    assert!(Shape {
+        servers: 3,
+        disks_per_server: 2,
+        k: 2,
+        m: 1
+    }
+    .check(StoreKind::Block)
+    .is_ok());
+    assert!(Shape {
+        servers: 3,
+        disks_per_server: 2,
+        k: 4,
+        m: 2
+    }
+    .check(StoreKind::Block)
+    .is_err());
+    assert!(Shape {
+        servers: 1,
+        disks_per_server: 0,
+        k: 1,
+        m: 0
+    }
+    .check(StoreKind::Block)
+    .is_err());
+    assert!(Shape {
+        servers: 1,
+        disks_per_server: 1,
+        k: 0,
+        m: 1
+    }
+    .check(StoreKind::Block)
+    .is_err());
 }
 
 #[test]
 fn a_bad_shape_is_a_problem_of_its_preset() {
     let mut c = LocalConfig::default();
-    c.shapes.insert(Preset::Cluster, Shape { servers: 6, disks_per_server: 2, k: 2, m: 1 });
+    c.shapes.insert(
+        Preset::Cluster,
+        Shape {
+            servers: 6,
+            disks_per_server: 2,
+            k: 2,
+            m: 1,
+        },
+    );
     assert_eq!(fields(&c.check()), ["shapes.cluster"]);
 }
 
@@ -346,13 +530,20 @@ fn two_services_on_one_port_and_ports_out_of_range_are_problems() {
     let mut node = LocalConfig::default();
     node.services.relay.enabled = Some(true);
     node.services.relay.port = Some(9001);
-    assert_eq!(fields(&node.check()), ["services.relay.port"], "a node's port");
+    assert_eq!(
+        fields(&node.check()),
+        ["services.relay.port"],
+        "a node's port"
+    );
     let mut base = LocalConfig::default();
     base.services.port_base = Some(2000);
     assert_eq!(fields(&base.check()), ["services.port_base"]);
     let mut off = LocalConfig::default();
     off.services.fault_proxy.port = Some(8081);
-    assert!(off.check().is_empty(), "a service that is off holds no port");
+    assert!(
+        off.check().is_empty(),
+        "a service that is off holds no port"
+    );
 }
 
 #[test]
@@ -372,13 +563,31 @@ fn a_chosen_program_must_be_there_and_vm_numbers_must_be_sensible() {
 
 #[test]
 fn one_server_places_by_the_one_server_rule_and_six_put_one_piece_on_each() {
-    let one = Shape { servers: 1, disks_per_server: 12, k: K, m: M };
+    let one = Shape {
+        servers: 1,
+        disks_per_server: 12,
+        k: K,
+        m: M,
+    };
     assert_eq!(one.rule(), Rule::ONE_SERVER);
-    let six = Shape { servers: 6, disks_per_server: 2, k: K, m: M };
+    let six = Shape {
+        servers: 6,
+        disks_per_server: 2,
+        k: K,
+        m: M,
+    };
     let r = six.rule();
-    assert_eq!(r.max_per_server, 1, "six servers: one piece of a chunk each");
+    assert_eq!(
+        r.max_per_server, 1,
+        "six servers: one piece of a chunk each"
+    );
     assert_eq!(usize::from(r.max_per_dc), SHARDS);
-    let three = Shape { servers: 3, disks_per_server: 2, k: K, m: M };
+    let three = Shape {
+        servers: 3,
+        disks_per_server: 2,
+        k: K,
+        m: M,
+    };
     assert_eq!(three.rule().max_per_server, 2);
 }
 
@@ -414,8 +623,13 @@ fn azdrive_is_found_as_an_installed_app_or_in_the_azul_checkout() {
         .map(|c| c.path.display().to_string())
         .collect();
     assert_eq!(paths, vec![app.to_string(), built.to_string()]);
-    let r = resolve(Tool::AzDrive, &LocalConfig::default(), &places(), &Fake::with_files(&[built]))
-        .expect("the checkout's build");
+    let r = resolve(
+        Tool::AzDrive,
+        &LocalConfig::default(),
+        &places(),
+        &Fake::with_files(&[built]),
+    )
+    .expect("the checkout's build");
     assert_eq!(r.path, PathBuf::from(built));
     assert_eq!(Tool::AzDrive.key(), "azdrive");
 }
