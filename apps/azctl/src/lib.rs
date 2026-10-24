@@ -868,7 +868,7 @@ pub enum Act {
     /// Reset: every field found by itself or at its default again (Save keeps it).
     LocalSettingsReset,
     /// Browse...: the system's dialog picks a file (or a folder) for a path field.
-    LocalSettingsBrowse { field: Field, folder: bool },
+    Browse { field: Field, folder: bool },
     /// Use: another place a program was found becomes the field's path.
     LocalSettingsUse { field: Field, path: String },
 }
@@ -2616,7 +2616,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             localtest::fill(&mut s.forms, &azctl::localcfg::LocalConfig::default());
             s.lt_problems.clear();
         }
-        Act::LocalSettingsBrowse { field, folder } => browse(app, field, folder),
+        Act::Browse { field, folder } => browse(app, field, folder),
         Act::LocalSettingsUse { field, path } => s.forms.set(field, &path),
         Act::RecoveryClose => {
             if s.recovery.as_ref().is_some_and(recovery::RecoveryStep::can_close) {

@@ -230,6 +230,23 @@ pub fn custom_request(vms: bool, nodes: &str, layout: &str) -> Result<UpRequest,
     })
 }
 
+/// What Custom's fields start, in words, while they are typed: the servers, how many may fail and
+/// how much of the disk space holds data. None while the fields do not read.
+#[must_use]
+pub fn custom_preview(nodes: &str, layout: &str) -> Option<String> {
+    let request = custom_request(false, nodes, layout).ok()?;
+    let (k, m) = request.layout.as_deref()?.split_once('+')?;
+    let (k, m): (u32, u32) = (k.parse().ok()?, m.parse().ok()?);
+    Some(t_args(
+        "azctl-local-custom-preview",
+        &[
+            ("nodes", Arg::from(k + m)),
+            ("m", Arg::from(m)),
+            ("percent", Arg::from((k * 100 + (k + m) / 2) / (k + m))),
+        ],
+    ))
+}
+
 /// Custom's start as its command line: `dev up --processes|--vms --nodes N --layout k+m`.
 ///
 /// # Errors

@@ -232,8 +232,17 @@ fn images_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             s,
             app,
             ids::IMAGE_APPROVAL,
-            "~/Downloads/approval-v0.5.0.json",
+            "",
             320.0,
+        ),
+        button(
+            "azctl-lt-browse",
+            "image-approval-browse",
+            app,
+            Act::Browse {
+                field: Field::ImageApproval,
+                folder: false,
+            },
         ),
         ui::info("azctl-images-approval-tip"),
     ]));
@@ -332,7 +341,16 @@ fn prepared_card(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &ImagesDoc) {
     let mut body = vcol("min-width: 0px;", Vec::new());
     body.add_child(form_row(vec![
         field("azctl-images-run", Field::ImageRun, s, app, ids::IMAGE_RUN, "1234", 100.0),
-        field("azctl-images-dir", Field::ImageDir, s, app, ids::IMAGE_DIR, "~/Downloads/image-generic-x86-v1-v0.5.0", 300.0),
+        field("azctl-images-dir", Field::ImageDir, s, app, ids::IMAGE_DIR, "", 300.0),
+        button(
+            "azctl-lt-browse",
+            "image-dir-browse",
+            app,
+            Act::Browse {
+                field: Field::ImageDir,
+                folder: true,
+            },
+        ),
         button("azctl-images-import", ids::IMAGE_IMPORT, app, Act::ImageImport),
     ]));
     if let Some(p) = &d.prepared {
@@ -829,8 +847,6 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                     text(n.slot.to_string()),
                     state_badge(&n.state),
                     text(or_dash(n.role.as_deref())),
-                    text(n.term.map_or_else(|| "-".to_string(), |t| t.to_string())),
-                    text(n.applied_index.map_or_else(|| "-".to_string(), |t| t.to_string())),
                     text(release),
                     text(seen),
                     text(disk),
@@ -849,13 +865,11 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
             ("azctl-overview-col-node", 8.0),
             ("azctl-overview-col-slot", 5.0),
             ("azctl-overview-col-state", 10.0),
-            ("azctl-overview-col-role", 9.0),
-            ("azctl-overview-col-term", 6.0),
-            ("azctl-overview-col-applied", 8.0),
-            ("azctl-overview-col-release", 12.0),
-            ("azctl-overview-col-seen", 10.0),
-            ("azctl-overview-col-disk", 16.0),
-            ("azctl-overview-col-repair", 16.0),
+            ("azctl-overview-col-role", 11.0),
+            ("azctl-overview-col-release", 14.0),
+            ("azctl-overview-col-seen", 12.0),
+            ("azctl-overview-col-disk", 19.0),
+            ("azctl-overview-col-repair", 19.0),
         ],
         rows,
         app,
@@ -869,6 +883,17 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                 .map(|n| match &n.live {
                     Some(l) => Row::texts(vec![
                         n.name.clone(),
+                        // the coordination's counters, from the block's status
+                        b.nodes
+                            .iter()
+                            .find(|x| x.name == n.name)
+                            .and_then(|x| x.term)
+                            .map_or_else(|| "-".to_string(), |t| t.to_string()),
+                        b.nodes
+                            .iter()
+                            .find(|x| x.name == n.name)
+                            .and_then(|x| x.applied_index)
+                            .map_or_else(|| "-".to_string(), |t| t.to_string()),
                         format::duration(l.uptime_secs),
                         l.objects.to_string(),
                         format::bytes(i64::try_from(l.stored_bytes).unwrap_or(i64::MAX)),
@@ -885,15 +910,17 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
             body.add_child(table(
                 &format!("live-table-{}", b.name),
                 &[
-                    ("azctl-overview-col-node", 10.0),
-                    ("azctl-overview-col-uptime", 12.0),
-                    ("azctl-overview-col-objects", 10.0),
-                    ("azctl-overview-col-stored", 12.0),
-                    ("azctl-overview-col-garbage", 11.0),
-                    ("azctl-overview-col-requests", 11.0),
-                    ("azctl-overview-col-errors", 9.0),
-                    ("azctl-overview-col-s3", 12.0),
-                    ("azctl-overview-col-control", 13.0),
+                    ("azctl-overview-col-node", 9.0),
+                    ("azctl-overview-col-term", 6.0),
+                    ("azctl-overview-col-applied", 8.0),
+                    ("azctl-overview-col-uptime", 10.0),
+                    ("azctl-overview-col-objects", 9.0),
+                    ("azctl-overview-col-stored", 10.0),
+                    ("azctl-overview-col-garbage", 10.0),
+                    ("azctl-overview-col-requests", 10.0),
+                    ("azctl-overview-col-errors", 8.0),
+                    ("azctl-overview-col-s3", 9.0),
+                    ("azctl-overview-col-control", 11.0),
                 ],
                 rows,
                 app,
@@ -4671,7 +4698,10 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     if let Some(q) = s.quick().filter(|q| !q.mode.is_empty()) {
         body.add_child(facts(vec![
             ("azctl-local-nodes", q.nodes_total.to_string()),
-            ("azctl-local-nodes-run-as", q.mode.clone()),
+            (
+                "azctl-local-nodes-run-as",
+                t(if q.mode == "vms" { "azctl-local-vms" } else { "azctl-local-processes" }),
+            ),
             ("azctl-local-preset", preset_words(q.preset.as_deref())),
             ("azctl-local-store", store_words(&q.store)),
             ("azctl-capacity-block", q.block.clone()),
@@ -4766,6 +4796,11 @@ fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     }
     row.push(create);
     col.add_child(form_row(row));
+    if picked == local::StartChoice::Custom {
+        if let Some(words) = local::custom_preview(s.forms.get(Field::LocalNodes), s.forms.get(Field::LocalLayout)) {
+            col.add_child(quiet(words));
+        }
+    }
     col
 }
 
@@ -5305,7 +5340,17 @@ fn settings_environment(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     };
     if let Some(Body::DevStatus(d)) = doc {
         dev.add_child(facts(vec![
-            ("azctl-settings-mode", format!("{} ({}, block {})", d.mode, d.layout, d.block)),
+            (
+                "azctl-settings-mode",
+                t_args(
+                    "azctl-settings-mode-value",
+                    &[
+                        ("mode", Arg::from(t(if d.mode == "vms" { "azctl-local-vms" } else { "azctl-local-processes" }))),
+                        ("layout", Arg::from(&d.layout)),
+                        ("block", Arg::from(&d.block)),
+                    ],
+                ),
+            ),
             ("azctl-overview-endpoint", d.endpoint.clone()),
             ("azctl-settings-control", d.control_url.clone()),
             ("azctl-local-token-server", d.token_url.clone()),
@@ -5328,7 +5373,7 @@ fn settings_environment(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                             "azctl-settings-admin-status",
                             &[
                                 ("role", Arg::from(or_dash(a.role.as_deref()))),
-                                ("ready", Arg::from(a.ready.to_string())),
+                                ("ready", Arg::from(t(if a.ready { "azctl-settings-ready" } else { "azctl-settings-not-ready" }))),
                                 ("applied", Arg::from(a.applied_index.map_or_else(|| "-".to_string(), |x| x.to_string()))),
                                 ("objects", Arg::from(a.objects.map_or_else(|| "-".to_string(), |x| x.to_string()))),
                             ],
@@ -5358,7 +5403,7 @@ fn settings_environment(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             .iter()
             .map(|x| {
                 Row::texts(vec![
-                    x.name.clone(),
+                    local::service_title(&x.name),
                     x.pid.map_or_else(|| "-".to_string(), |p| p.to_string()),
                     t(if x.alive { "azctl-word-up" } else { "azctl-local-down" }),
                 ])

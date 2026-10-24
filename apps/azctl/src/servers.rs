@@ -632,16 +632,12 @@ pub fn remove_request(server: u32) -> ActionRequest {
 /// # Errors
 /// No serial.
 pub fn replace_request(f: &Forms) -> Result<ActionRequest, String> {
-    let raw = f.get(Field::DiskSerial).trim();
-    let (serial, dead) = match raw.strip_suffix(" dead") {
-        Some(s) => (s.trim(), true),
-        None => (raw, false),
-    };
+    let serial = f.get(Field::DiskSerial).trim();
     if serial.is_empty() {
         return Err(t("azctl-servers-err-replace-serial"));
     }
     let mut args = vec!["disk".to_string(), "replace".into(), serial.to_string()];
-    if dead {
+    if f.replace_dead {
         args.push("--dead".into());
     }
     Ok(ActionRequest {
@@ -788,6 +784,15 @@ fn permille_text(p: u32) -> String {
     decimal(&format!("{}.{}", p / 10, p % 10))
 }
 
+/// A disk's weight as its share of a full share for its size (1000 is `100 %`).
+fn share_text(weight_milli: u32) -> String {
+    if weight_milli % 10 == 0 {
+        format!("{} %", weight_milli / 10)
+    } else {
+        format!("{} %", permille_text(weight_milli))
+    }
+}
+
 /// The map as a tree: each datacenter, its servers with their disks by state.
 fn tree_card(col: &mut Dom, d: &MapDoc, life: Option<&LifeDoc>, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
@@ -906,7 +911,7 @@ fn tree_card(col: &mut Dom, d: &MapDoc, life: Option<&LifeDoc>, app: &RefAny) {
                             text(k.id.to_string()),
                             text(k.tag.clone()),
                             badge(crate::plain::map_disk_state(&k.state), state_tone(&k.state)),
-                            text(k.weight_milli.to_string()),
+                            text(share_text(k.weight_milli)),
                             text(gb(u64::from(k.capacity_gb))),
                             text(progress),
                         ],
@@ -1125,6 +1130,34 @@ pub(crate) fn check_rows(body: &mut Dom, rows: &[CheckRow], table_id: &str, app:
     ));
 }
 
+/// The ways a new server starts the system image (`server add --boot`; the first is azctl's
+/// default), with their words.
+fn boot_choices() -> Vec<(String, String)> {
+    vec![
+        ("virtual-media".to_string(), t("azctl-servers-boot-virtual-media")),
+        ("rescue".to_string(), t("azctl-servers-boot-rescue")),
+    ]
+}
+
+/// How a server's price is written off (`--depreciation`; the first is azctl's default).
+fn depreciation_choices() -> Vec<(String, String)> {
+    vec![
+        ("none".to_string(), t("azctl-servers-depreciation-none")),
+        ("straight-line".to_string(), t("azctl-servers-depreciation-straight-line")),
+        ("immediate".to_string(), t("azctl-servers-depreciation-immediate")),
+    ]
+}
+
+/// The VAT on a server's invoice (`--vat`, German VAT law; the first is azctl's default).
+fn vat_choices() -> Vec<(String, String)> {
+    vec![
+        ("reverse-charge".to_string(), t("azctl-servers-vat-reverse-charge")),
+        ("domestic-19".to_string(), t("azctl-servers-vat-domestic-19")),
+        ("domestic-7".to_string(), t("azctl-servers-vat-domestic-7")),
+        ("none".to_string(), t("azctl-servers-vat-none")),
+    ]
+}
+
 /// The Add-server wizard: the details, the costs, Register with the boot instructions, the
 /// report with its check and the disks' confirm into burn-in.
 fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
@@ -1164,7 +1197,7 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             body.add_child(form_row(vec![
                 f("azctl-servers-public-ip", Field::SrvPublicIp, "srv-public-ip", "198.51.100.4"),
                 f("azctl-servers-private-ip", Field::SrvPrivateIp, "srv-private-ip", "10.0.0.4"),
-                f("azctl-servers-boot", Field::SrvBoot, "srv-boot", "virtual-media"),
+                crate::ui::pick("azctl-servers-boot", Field::SrvBoot, &boot_choices(), s, app, "srv-boot", 220.0),
             ]));
             body.add_child(form_row(vec![
                 f("azctl-servers-ipmi-addr", Field::SrvIpmiAddr, "srv-ipmi-addr", "10.1.2.4"),
@@ -1190,14 +1223,25 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             ]));
             body.add_child(form_row(vec![
                 f("azctl-servers-terms", Field::CostTerms, "cost-terms", "monthly, 1 month notice"),
-                f("azctl-servers-depreciation", Field::CostDepreciation, "cost-depreciation", "none"),
+                crate::ui::pick(
+                    "azctl-servers-depreciation",
+                    Field::CostDepreciation,
+                    &depreciation_choices(),
+                    s,
+                    app,
+                    "cost-depreciation",
+                    220.0,
+                ),
                 f("azctl-servers-useful-life", Field::CostLife, "cost-life", "36"),
             ]));
-            body.add_child(form_row(vec![f(
+            body.add_child(form_row(vec![crate::ui::pick(
                 "azctl-servers-vat",
                 Field::CostVat,
+                &vat_choices(),
+                s,
+                app,
                 "cost-vat",
-                "reverse-charge",
+                220.0,
             )]));
             body.add_child(crate::ui::hrow(
                 "gap: 4px;",
@@ -1524,6 +1568,16 @@ fn life_card(col: &mut Dom, s: &AzCtl, d: &LifeDoc, app: &RefAny) {
             "servers-replace-serial",
             "ZL2ABC05",
             220.0,
+        ),
+        tip(
+            crate::ui::toggle(
+                "azctl-servers-replace-dead",
+                s.forms.replace_dead,
+                "servers-replace-dead",
+                app,
+                crate::forms::Toggle::ReplaceDead,
+            ),
+            "azctl-servers-replace-dead-tip",
         ),
         button("azctl-servers-replace", id::REPLACE, app, Act::PlanDiskReplace),
     ]));

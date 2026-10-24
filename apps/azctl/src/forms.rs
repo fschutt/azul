@@ -281,6 +281,8 @@ pub enum Toggle {
     GagOrder,
     /// `dev down --wipe` (Teardown deletes the data too).
     LocalWipe,
+    /// `disk replace --dead`: the disk to replace has died, its data is rebuilt from the others.
+    ReplaceDead,
     /// `dev keys --show-secrets` (the test drives' secrets shown).
     DevSecrets,
     /// `payments cash activate --accept-short`.
@@ -311,6 +313,8 @@ pub struct Forms {
     pub cash_accept_short: bool,
     /// The node log follows (fetched on every poll).
     pub node_log_follow: bool,
+    /// Replace's switch: the disk to replace has died (`disk replace --dead`).
+    pub replace_dead: bool,
     /// Settings > Local testing: the services' switches as the page shows them (a role not
     /// here is at its default).
     pub services_on: std::collections::BTreeMap<azctl::localcfg::Role, bool>,
@@ -334,6 +338,7 @@ impl Default for Forms {
             local_wipe: false,
             cash_accept_short: false,
             node_log_follow: false,
+            replace_dead: false,
             services_on: std::collections::BTreeMap::new(),
         };
         for (field, value) in [
@@ -420,6 +425,7 @@ impl Forms {
             Toggle::LocalWipe => self.local_wipe,
             Toggle::CashAcceptShort => self.cash_accept_short,
             Toggle::NodeLogFollow => self.node_log_follow,
+            Toggle::ReplaceDead => self.replace_dead,
             Toggle::Service(r) => self.services_on.get(&r).copied().unwrap_or(r.on_by_default()),
             Toggle::ReportsAll | Toggle::PaymentsAll | Toggle::AuthorityAll | Toggle::DevSecrets => {
                 listing_all
@@ -439,6 +445,7 @@ impl Forms {
             Toggle::LocalWipe => self.local_wipe = !self.local_wipe,
             Toggle::CashAcceptShort => self.cash_accept_short = !self.cash_accept_short,
             Toggle::NodeLogFollow => self.node_log_follow = !self.node_log_follow,
+            Toggle::ReplaceDead => self.replace_dead = !self.replace_dead,
             Toggle::Service(r) => {
                 let on = self.toggle(t, false);
                 self.services_on.insert(r, !on);

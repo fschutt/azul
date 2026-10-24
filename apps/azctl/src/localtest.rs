@@ -415,7 +415,7 @@ fn paths_card(s: &AzCtl, app: &RefAny, report: Option<&LocalReport>) -> Dom {
                 "azctl-lt-browse",
                 &format!("{stem}-browse"),
                 app,
-                Act::LocalSettingsBrowse {
+                Act::Browse {
                     field: f,
                     folder: is_folder(tool),
                 },
