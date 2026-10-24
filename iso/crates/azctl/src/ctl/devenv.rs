@@ -1351,26 +1351,41 @@ pub fn open_azdrive_plan(bin: &Path, vars: &[Variable], data: &Path, dry_run: bo
     a
 }
 
-/// `dev open-azdrive [--azul <dir>] [--dry-run]`: AzDrive of the azul checkout (found as
-/// `azctl test gui` finds it), on its own, with the local endpoints.
+/// `dev open-azdrive [--azul <dir>] [--dry-run]`: AzDrive on its own, with the local endpoints.
+/// From the GUI it is the AzDrive of the Local testing settings (or the one found: an installed
+/// app, a build in the azul checkout beside this one); at a terminal the azul checkout's (found
+/// as `azctl test gui` finds it).
 pub fn open_azdrive(azul: Option<&str>, dry_run: bool) -> anyhow::Result<Action> {
     let d = dev::load_dev()?;
-    let azul = super::testing::gui::azul_dir(azul).ok_or_else(|| {
-        out::err(
-            out::NOT_FOUND,
-            "no azul checkout: pass --azul, set AZUL_DIR, or keep it next to this repository",
-        )
-    })?;
-    let bin = azdrive_binary(&azul);
-    if !bin.is_file() {
-        return Err(out::err(
-            out::NOT_FOUND,
-            format!(
-                "no AzDrive in {}: build it in the azul checkout first",
-                bin.parent().unwrap_or(&azul).display()
-            ),
-        ));
-    }
+    let bin = if azul.is_none() && super::localrun::from_gui() {
+        super::localrun::path(crate::localcfg::Tool::AzDrive)?
+    } else {
+        let azul = super::testing::gui::azul_dir(azul).ok_or_else(|| {
+            out::err(
+                out::NOT_FOUND,
+                "no azul checkout: pass --azul, set AZUL_DIR, or keep it next to this repository",
+            )
+        })?;
+        let bin = azdrive_binary(&azul);
+        if !bin.is_file() {
+            return Err(out::err(
+                out::NOT_FOUND,
+                format!(
+                    "no AzDrive in {}: build it in the azul checkout first",
+                    bin.parent().unwrap_or(&azul).display()
+                ),
+            ));
+        }
+        bin
+    };
+    // a build in a checkout (`<azul>/target/release/AzDrive`) runs from the checkout with its
+    // dylib; an installed app carries its own
+    let azul = bin
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .filter(|d| d.join("target").join("release").is_dir())
+        .map(Path::to_path_buf);
     let data = dev::state_dir().join("apps-data");
     let mut vars = variables(&d);
     vars.push(var("AZLIN_DATA", &data.display().to_string()));
@@ -1385,7 +1400,7 @@ pub fn open_azdrive(azul: Option<&str>, dry_run: bool) -> anyhow::Result<Action>
         .append(true)
         .open(&log_path)?;
     let mut cmd = crate::ctx::command(&bin);
-    cmd.current_dir(&azul)
+    cmd.current_dir(azul.as_ref().unwrap_or(&data))
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
@@ -1393,7 +1408,7 @@ pub fn open_azdrive(azul: Option<&str>, dry_run: bool) -> anyhow::Result<Action>
         cmd.env(&v.name, &v.value);
     }
     // the app links the dylib the azul checkout built, not whatever an older install left
-    if crate::ctx::var_os("DYLD_LIBRARY_PATH").is_none() {
+    if let (Some(azul), None) = (&azul, crate::ctx::var_os("DYLD_LIBRARY_PATH")) {
         cmd.env("DYLD_LIBRARY_PATH", azul.join("target").join("azul-lib"));
     }
     #[cfg(unix)]

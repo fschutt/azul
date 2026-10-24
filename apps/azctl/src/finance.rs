@@ -1904,7 +1904,7 @@ fn costs_tab(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     col.add_child(form_row(vec![
         field("azctl-finance-month", Field::FinanceMonth, s, app, ids::FIN_MONTH, "2026-09", 90.0),
         field("azctl-finance-paying-customers", Field::CalcCustomers, s, app, ids::CALC_CUSTOMERS, "azctl-finance-todays", 110.0),
-        field("azctl-finance-cash", Field::CalcCash, s, app, ids::CALC_CASH, "finance.toml", 110.0),
+        field("azctl-finance-cash", Field::CalcCash, s, app, ids::CALC_CASH, "azctl-finance-from-model", 110.0),
         field("azctl-finance-one-time-paid", Field::CalcPaid, s, app, ids::CALC_PAID, "0", 120.0),
         primary("azctl-finance-calculate", ids::FIN_CALC, app, Act::FinanceCalc),
     ]));

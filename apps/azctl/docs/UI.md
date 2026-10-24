@@ -51,15 +51,17 @@ coloured badges, the growth a day, and azctl's suggestions ("What to do") each w
 
 ![Capacity / Growth](screenshots/03b-capacity-growth.png)
 
-Growth: where the fleet stands on the stage ladder, read from the published map - the stage
-(0: one server), the datacenters, servers and disks the map places on, the rule, and the next
-step with the buttons that take it (Disks, Add a server, Map). Below it the provider forms: an
-order where a provider API exists, a server provisioned into a block slot, and the overflow block.
+Growth: what the published map's layout survives - the datacenters, servers and disks it places
+on, the rule in words, whether it survives a lost disk, server and datacenter - and what would
+make it survive more (the servers or datacenters it needs), with the buttons that lead there
+(Disks, Add a server, Map). Below it, where the environment names a provider project, the
+provider's forms (an order, a server provisioned into a block slot); where it names none, a card
+says so and takes the project. Then the overflow block at another S3 service.
 
 ![Capacity / Providers](screenshots/03-capacity.png)
 
-Providers: what Hetzner's Robot and Cloud APIs list and which are ours. The stage-0 server has no
-provider API and does not appear here; Servers & disks lists it. Buckets (not pictured) shows the
+Providers: where a provider project is named, what Hetzner's dedicated and cloud APIs list and
+which are ours; a server rented without an API does not appear here (Servers & disks lists it). Buckets (not pictured) shows the
 buckets per block and the cold archive.
 
 ## Logs
@@ -89,7 +91,7 @@ summary (chunks, how many are whole, readable and keep the rule, the spread over
 servers and datacenters, the off-site copy's answer), then a card per chunk with its six shard
 positions as boxes - green at its home disk, amber held by a substitute, red missing or
 unreachable - and the server / disk and datacenter under each. This is the proof after a test
-upload that the data landed apart as the stage allows and is backed up. A disk box's Shards
+upload that the data landed apart as the layout allows and is backed up. A disk box's Shards
 button lists what a disk holds; a row's menu locates that chunk.
 
 ## Servers & disks
@@ -111,9 +113,9 @@ report with its configuration check and Confirm burn-in.
 ![Health](screenshots/16k-health.png)
 
 Check reads every server: a sample of chunks verified where they lie, every placement group's
-redundancy, the configuration, SMART, the map epochs and the off-site copy; green, amber and
-red rows each with a fix. Repair & rebalance shows the backlog by priority with Repair now and
-Pause; the disks card has Compact and Deep scrub (also in each row's menu).
+redundancy, the configuration, SMART, the map versions and the off-site copy; OK, Watch and
+Act now rows each with a fix. Repairs and data moves shows the backlog by priority with Repair now and
+Pause (for the time chosen beside it); the disks card has Clean up and Read-check (also in each row's menu).
 
 ## Network
 
@@ -123,8 +125,8 @@ Checks (names, reverse names, the nodes, the endpoints), Speed, Failover (the DN
 the failover domain), Firewalls and Stale names. The Firewalls card shows per node its own
 firewall's state - always on; a node saying otherwise is red - where the admin port answers
 from (anyone, in amber, is a fault to fix), the provider's filter where one exists, and what
-stands in front. The vSwitch card is a Hetzner Robot feature, not available on the stage-0
-hardware.
+stands in front. The vSwitch card (a Hetzner Robot feature) shows only where a provider project
+is named.
 
 ## Self-test
 
@@ -193,7 +195,7 @@ exist - and the approver list with its sequence number.
 
 ![Alerts](screenshots/16f-alerts.png)
 
-The open alerts with what to do for each, Mute 2 h (also in the row's menu), the mutes with
+The open alerts with what to do for each, Mute for the time chosen above the list (also in the row's menu), the mutes with
 Unmute, the history, and Send a test through every channel.
 
 ## Local environment
@@ -214,11 +216,11 @@ preset this computer's memory cannot hold is greyed out, its reason under the ro
 tooltip ("too little RAM", with what it needs and what the machine has). The facts of a running environment name its
 preset and its store.
 
-While it runs, Storage and its moves shows the moves - Idle, Rebalancing or Evacuating, what
-moved and what is left, the rate and the time to go, a progress bar for the run, the map epoch -
+While it runs, Storage and its moves shows the moves - Idle, Spreading data or Moving data off, what
+moved and what is left, the rate and the time to go, a progress bar for the run, the map version -
 and each node with its fill bar, its state and Add disk, and each of its disks with its fill bar,
-its bytes, its state and Evacuate (the plan first, then Confirm). Add node is there on the stage 0
-store when one more server fits this computer, greyed out with the reason otherwise (the block
+its bytes, its state and Move data off (the plan first, then Confirm). Add node is there on the
+cluster map's store when one more server fits this computer, greyed out with the reason otherwise (the block
 store keeps its nodes); a VM's new disk takes the size typed beside it. The page asks the nodes
 every few seconds and measures the rate itself where the nodes give none. Everything runs as the
 library's typed calls (`azctl::api::dev_up`, `dev_disk_add`, `dev_node_add`,

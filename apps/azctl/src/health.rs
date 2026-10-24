@@ -388,15 +388,23 @@ pub fn scrub_args(disk: u32) -> Vec<String> {
     ]
 }
 
-/// `repair now`, `repair pause --for 4h`, `repair resume`.
+/// `repair now`, `repair pause --for <how long>`, `repair resume`.
 #[must_use]
-pub fn repair_args(action: &str) -> Vec<String> {
+pub fn repair_args(action: &str, pause_for: &str) -> Vec<String> {
     let mut v = vec!["repair".to_string(), action.to_string()];
     if action == "pause" {
         v.push("--for".into());
-        v.push("4h".into());
+        v.push(pause_for.to_string());
     }
     v
+}
+
+/// How long Pause holds the repairs, the choices with their words (`repair pause --for`).
+fn pause_choices() -> Vec<(String, String)> {
+    [("1h", "azctl-duration-1h"), ("4h", "azctl-duration-4h"), ("12h", "azctl-duration-12h"), ("1d", "azctl-duration-1d")]
+        .into_iter()
+        .map(|(v, k)| (v.to_string(), t(k)))
+        .collect()
 }
 
 /// How suspect a disk is: failed, missing, compacting, findings, SMART flags, rebuilding.
@@ -746,7 +754,7 @@ fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
 }
 
 /// Repair and rebalance: the backlog by priority, the bytes left, the rate, the time to go.
-fn repair_card(col: &mut Dom, d: &RepairDoc, app: &RefAny) {
+fn repair_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, app: &RefAny) {
     let head = vec![if d.settled {
         badge(tr("azctl-health-settled"), Tone::Ok)
     } else if !d.paused.is_empty() {
@@ -811,6 +819,15 @@ fn repair_card(col: &mut Dom, d: &RepairDoc, app: &RefAny) {
         "gap: 8px; padding-top: 6px;",
         vec![
             button("azctl-health-repair-now", id::REPAIR_NOW, app, Act::RepairNow),
+            crate::ui::pick(
+                "azctl-health-pause-for",
+                crate::forms::Field::PauseFor,
+                &pause_choices(),
+                s,
+                app,
+                "health-pause-for",
+                140.0,
+            ),
             button("azctl-health-pause", id::PAUSE, app, Act::RepairPause),
             button("azctl-health-resume", id::RESUME, app, Act::RepairResume),
         ],
@@ -884,7 +901,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
             if let HealthDoc::Repair(d) = &**b {
                 groups_card(&mut col, d, now);
                 disks_card(&mut col, s, d, now, app);
-                repair_card(&mut col, d, app);
+                repair_card(&mut col, s, d, app);
             }
         }
         _ => col.add_child(pending(s, REPAIR_KEY, "azctl-health-repair-slot")),

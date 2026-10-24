@@ -1169,9 +1169,9 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     match step {
         0 => {
             body.add_child(form_row(vec![
-                f("azctl-servers-name", Field::SrvName, "srv-name", "ams1-s2"),
-                f("azctl-servers-dc", Field::SrvDc, "srv-dc", "ams1"),
-                f("azctl-servers-metro", Field::SrvMetro, "srv-metro", "ams"),
+                f("azctl-servers-name", Field::SrvName, "srv-name", "s2"),
+                f("azctl-servers-dc", Field::SrvDc, "srv-dc", "dc1"),
+                f("azctl-servers-metro", Field::SrvMetro, "srv-metro", "fra"),
             ]));
             let profiles = match s.doc(PROFILES_KEY).map(|d| &d.body) {
                 Some(Body::Profiles(p)) => Some(p),
@@ -1190,8 +1190,8 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 "azctl-servers-profile-tip",
             )]));
             body.add_child(form_row(vec![
-                f("azctl-servers-provider", Field::SrvProvider, "srv-provider", "rackrental"),
-                f("azctl-servers-provider-ref", Field::SrvProviderRef, "srv-provider-ref", "WS-123456"),
+                f("azctl-servers-provider", Field::SrvProvider, "srv-provider", "azctl-servers-provider-hint"),
+                f("azctl-servers-provider-ref", Field::SrvProviderRef, "srv-provider-ref", ""),
                 f("azctl-servers-link", Field::SrvLinkGbit, "srv-link", "10"),
             ]));
             body.add_child(form_row(vec![
@@ -1218,7 +1218,7 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             ]));
             body.add_child(form_row(vec![
                 f("azctl-servers-invoice", Field::CostInvoice, "cost-invoice", "INV-2026-0042"),
-                f("azctl-servers-supplier", Field::CostSupplier, "cost-supplier", "Rack Rental B.V."),
+                f("azctl-servers-supplier", Field::CostSupplier, "cost-supplier", "azctl-servers-supplier-hint"),
                 f("azctl-servers-rent", Field::CostRent, "cost-rent", "514.00"),
             ]));
             body.add_child(form_row(vec![

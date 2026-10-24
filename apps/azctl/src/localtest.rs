@@ -62,6 +62,7 @@ pub fn path_field(tool: Tool) -> Field {
         Tool::Node => Field::LtNode,
         Tool::Wrangler => Field::LtWrangler,
         Tool::IrohRelay => Field::LtIrohRelay,
+        Tool::AzDrive => Field::LtAzDrive,
         Tool::StateDir => Field::LtStateDir,
     }
 }
@@ -250,6 +251,7 @@ pub fn tool_label(tool: Tool) -> &'static str {
         Tool::Node => "azctl-lt-node",
         Tool::Wrangler => "azctl-lt-wrangler",
         Tool::IrohRelay => "azctl-lt-iroh-relay",
+        Tool::AzDrive => "azctl-lt-azdrive",
         Tool::StateDir => "azctl-lt-state-dir",
     }
 }
@@ -265,6 +267,7 @@ fn tool_tip(tool: Tool) -> &'static str {
         Tool::Node => "azctl-lt-node-tip",
         Tool::Wrangler => "azctl-lt-wrangler-tip",
         Tool::IrohRelay => "azctl-lt-iroh-relay-tip",
+        Tool::AzDrive => "azctl-lt-azdrive-tip",
         Tool::StateDir => "azctl-lt-state-dir-tip",
     }
 }
@@ -309,6 +312,7 @@ pub fn source_words(source: Source) -> &'static str {
         Source::RepoDebug => "azctl-lt-from-repo-debug",
         Source::Path => "azctl-lt-from-path",
         Source::Homebrew => "azctl-lt-from-homebrew",
+        Source::Installed => "azctl-lt-from-installed",
         Source::Download => "azctl-lt-from-download",
         Source::RepoOut => "azctl-lt-from-repo-out",
         Source::Repo => "azctl-lt-from-repo",

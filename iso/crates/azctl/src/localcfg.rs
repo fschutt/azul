@@ -398,6 +398,8 @@ pub struct LocalPaths {
     pub wrangler: Option<PathBuf>,
     /// The local iroh relay's program (when the relay is on).
     pub iroh_relay: Option<PathBuf>,
+    /// AzDrive, which "Open AzDrive" starts on the local environment.
+    pub azdrive: Option<PathBuf>,
     /// Where the environment keeps its state: its database, node folders and logs.
     pub state_dir: Option<PathBuf>,
 }
@@ -415,12 +417,13 @@ pub enum Tool {
     Node,
     Wrangler,
     IrohRelay,
+    AzDrive,
     StateDir,
 }
 
 impl Tool {
     /// Every one, in the order a settings page shows them.
-    pub const ALL: [Tool; 10] = [
+    pub const ALL: [Tool; 11] = [
         Tool::Azinit,
         Tool::VmImage,
         Tool::VmDisks,
@@ -430,6 +433,7 @@ impl Tool {
         Tool::Node,
         Tool::Wrangler,
         Tool::IrohRelay,
+        Tool::AzDrive,
         Tool::StateDir,
     ];
 
@@ -445,6 +449,7 @@ impl Tool {
             Tool::Node => "node",
             Tool::Wrangler => "wrangler",
             Tool::IrohRelay => "iroh_relay",
+            Tool::AzDrive => "azdrive",
             Tool::StateDir => "state_dir",
         }
     }
@@ -459,6 +464,7 @@ impl Tool {
             Tool::Node => Some("node"),
             Tool::Wrangler => Some("wrangler"),
             Tool::IrohRelay => Some("iroh-relay"),
+            Tool::AzDrive => Some(if cfg!(windows) { "AzDrive.exe" } else { "AzDrive" }),
             Tool::VmImage | Tool::VmDisks | Tool::StateDir => None,
         }
     }
@@ -477,6 +483,7 @@ impl LocalPaths {
             Tool::Node => self.node.as_ref(),
             Tool::Wrangler => self.wrangler.as_ref(),
             Tool::IrohRelay => self.iroh_relay.as_ref(),
+            Tool::AzDrive => self.azdrive.as_ref(),
             Tool::StateDir => self.state_dir.as_ref(),
         }
     }
@@ -493,6 +500,7 @@ impl LocalPaths {
             Tool::Node => &mut self.node,
             Tool::Wrangler => &mut self.wrangler,
             Tool::IrohRelay => &mut self.iroh_relay,
+            Tool::AzDrive => &mut self.azdrive,
             Tool::StateDir => &mut self.state_dir,
         };
         *slot = value;
@@ -946,6 +954,8 @@ pub enum Source {
     Repo,
     /// A folder in the home folder.
     Home,
+    /// An installed app (`/Applications`, the home folder's `Applications`).
+    Installed,
 }
 
 /// One place a program or folder could be.
@@ -1060,6 +1070,19 @@ pub fn discover(tool: Tool, places: &Places, look: &dyn Look) -> Vec<Candidate> 
                             v.push((d.join("bin").join(name), Source::Download));
                         }
                     }
+                }
+            }
+            if tool == Tool::AzDrive {
+                // the installed app, then a build in the azul checkout beside this one
+                for apps in [Some(PathBuf::from("/Applications")), places.home.as_ref().map(|h| h.join("Applications"))]
+                    .into_iter()
+                    .flatten()
+                {
+                    let app = apps.join("AzDrive.app").join("Contents").join("MacOS").join(name);
+                    v.push((app, Source::Installed));
+                }
+                if let Some(azul) = repo.and_then(Path::parent).map(|p| p.join("azul")) {
+                    v.push((azul.join("target").join("release").join(name), Source::RepoRelease));
                 }
             }
             v.extend(places.path.iter().map(|d| (d.join(name), Source::Path)));

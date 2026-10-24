@@ -59,6 +59,7 @@ pub fn words(tool: Tool) -> &'static str {
         Tool::Node => "Node.js",
         Tool::Wrangler => "wrangler",
         Tool::IrohRelay => "the relay program (iroh-relay)",
+        Tool::AzDrive => "AzDrive",
         Tool::StateDir => "the state folder",
     }
 }
@@ -84,6 +85,7 @@ fn cli_hint(tool: Tool) -> &'static str {
         Tool::Node => "install Node.js",
         Tool::Wrangler => "install it with `npm install -g wrangler`",
         Tool::IrohRelay => "install it with `local/relay.sh up`",
+        Tool::AzDrive => "build it in the azul checkout, or pass --azul",
         Tool::StateDir => "set a folder",
     }
 }
@@ -145,7 +147,9 @@ pub fn report() -> LocalReport {
                     Tool::Azinit => Need::Processes,
                     Tool::VmImage | Tool::VmDisks => Need::Vms,
                     Tool::QemuX86 | Tool::QemuArm if tool == vm_tool => Need::Vms,
-                    Tool::QemuX86 | Tool::QemuArm | Tool::Node | Tool::Wrangler => Need::Optional,
+                    Tool::QemuX86 | Tool::QemuArm | Tool::Node | Tool::Wrangler | Tool::AzDrive => {
+                        Need::Optional
+                    }
                     Tool::IrohRelay if cfg.services.on(Role::Relay) => Need::Always,
                     Tool::IrohRelay => Need::Optional,
                     Tool::Sqld | Tool::StateDir => Need::Always,
@@ -198,7 +202,8 @@ fn version_of(tool: Tool, path: &Path) -> Option<String> {
                 serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).ok()?).ok()?;
             m["version"].as_str().map(str::to_string)
         }
-        Tool::VmDisks | Tool::StateDir => None,
+        // AzDrive is a window: it is not started to ask its version
+        Tool::VmDisks | Tool::StateDir | Tool::AzDrive => None,
         _ => program_version(path),
     }
 }

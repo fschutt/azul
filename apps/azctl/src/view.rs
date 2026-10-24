@@ -761,6 +761,26 @@ fn state_badge(state: &str) -> Dom {
     }
 }
 
+/// Where a block's fill bar is marked: azctl's warning, order and stop thresholds, as the
+/// Capacity page marks them.
+pub(crate) fn fill_marks() -> [f64; 3] {
+    let th = azctl::api::thresholds();
+    [th.warn, th.order, th.stop_placing]
+}
+
+/// A block's fill as a tone: red from where no new customers are placed, amber from where
+/// servers should be ordered.
+pub(crate) fn fill_tone(fill: f64) -> Tone {
+    let th = azctl::api::thresholds();
+    if fill >= th.stop_placing {
+        Tone::Bad
+    } else if fill >= th.order {
+        Tone::Warn
+    } else {
+        Tone::Ok
+    }
+}
+
 /// A block's card: its health, its fill against the target, its nodes; its live figures on a
 /// button.
 fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
@@ -783,17 +803,10 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
             ),
         ),
     ]));
-    let tone = if b.fill >= 0.85 {
-        Tone::Bad
-    } else if b.fill >= 0.5 {
-        Tone::Warn
-    } else {
-        Tone::Ok
-    };
     body.add_child(ui::meter(
         b.fill,
-        &[0.4, 0.5, 0.85],
-        tone,
+        &fill_marks(),
+        fill_tone(b.fill),
         &t_args("azctl-overview-fill-of", &[("block", Arg::from(&b.name))]),
     ));
     if let Some(page) = &b.page {
@@ -1146,6 +1159,7 @@ fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CAPACITY));
     match s.filters.section(Page::Capacity) {
         1 => capacity_orders(&mut col, s, app),
+        2 if !s.filters.providers => col.add_child(provider_setup_card(s, app)),
         2 => {
             let mut hz = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HETZNER));
             match slot(s, "hetzner", "azctl-capacity-hetzner-slot", &mut hz).map(|d| &d.body) {
@@ -1171,42 +1185,51 @@ fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
     col
 }
 
-/// The three order forms: servers at Hetzner, a server into a block slot, an overflow block.
-/// The stage ladder (the design's §1): the stage's name and its next step, from the datacenters
-/// and servers the published map places shards on.
-pub(crate) fn stage_of(datacenters: usize, servers: usize) -> (&'static str, &'static str) {
-    match (datacenters, servers) {
-        (0, _) | (_, 0) => ("azctl-capacity-stage-none", "azctl-capacity-next-none"),
-        (1, 1) => ("azctl-capacity-stage-0", "azctl-capacity-next-0"),
-        (1, 2) => ("azctl-capacity-stage-0-to-1", "azctl-capacity-next-0-to-1"),
-        (1, _) => ("azctl-capacity-stage-1", "azctl-capacity-next-1"),
-        (2, _) => ("azctl-capacity-stage-1-to-1p", "azctl-capacity-next-1-to-1p"),
-        (3, 3) => ("azctl-capacity-stage-1p", "azctl-capacity-next-1p"),
-        (3, 4..=5) => ("azctl-capacity-stage-2-growing", "azctl-capacity-next-2-growing"),
-        (3, 6..=8) => ("azctl-capacity-stage-2", "azctl-capacity-next-2"),
-        (3, _) => ("azctl-capacity-stage-3", "azctl-capacity-next-3"),
-        _ => ("azctl-capacity-stage-4", "azctl-capacity-next-4"),
+/// What a published layout survives: a lost disk, a lost server, a lost datacenter. A loss is
+/// survived when the rule puts no more of a chunk's pieces in it than a chunk may lose, and
+/// there is more than one of them (`max_per_server`, `max_per_dc`: the map's rule).
+pub(crate) fn survives(max_per_server: u8, max_per_dc: u8, servers: usize, dcs: usize) -> (bool, bool, bool) {
+    let spare = azctl::api::PARITY_SHARDS;
+    let losable = |at_most: u8| usize::from(at_most) <= spare;
+    (spare >= 1, servers > 1 && losable(max_per_server), dcs > 1 && losable(max_per_dc))
+}
+
+/// What would make a layout survive more, in words: as many servers, then datacenters, as hold
+/// a chunk's pieces with no more in each than a chunk may lose; then only more space.
+pub(crate) fn growth_next(max_per_server: u8, max_per_dc: u8, servers: usize, dcs: usize) -> String {
+    let (total, spare) = (azctl::api::SHARDS, azctl::api::PARITY_SHARDS.max(1));
+    let (_, server, dc) = survives(max_per_server, max_per_dc, servers, dcs);
+    let args = [
+        ("total", Arg::from(total)),
+        ("need", Arg::from(total.div_ceil(spare))),
+        ("m", Arg::from(spare)),
+    ];
+    if !server {
+        t_args("azctl-capacity-next-server", &args)
+    } else if !dc {
+        t_args("azctl-capacity-next-dc", &args)
+    } else {
+        t("azctl-capacity-next-more")
     }
 }
 
-/// Where the fleet stands on the stage ladder and what grows it next, from the published map.
+/// What the published map's layout survives and what would make it survive more.
 fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let Some(m) = crate::servers::map_doc_at(s, crate::pages::CAPACITY_MAP_KEY).and_then(|d| d.published.as_ref()) else {
         col.add_child(ui::card_help(
-            "azctl-capacity-stage",
-            "azctl-capacity-stage-tip",
+            "azctl-capacity-growth",
+            "azctl-capacity-growth-tip",
             Vec::new(),
             hrow(
                 "gap: 8px; align-items: center;",
                 vec![
-                    quiet(tr("azctl-capacity-stage-no-map")),
+                    quiet(tr("azctl-capacity-no-map")),
                     button("azctl-servers-section-map", "growth-map", app, Act::Section(Page::Servers, 0)),
                 ],
             ),
         ));
         return;
     };
-    let (stage, next) = stage_of(m.dcs.len(), m.servers.len());
     let disks_in = m.disks.iter().filter(|d| d.state == "in").count();
     let rule = t_args(
         "azctl-servers-rule",
@@ -1217,11 +1240,18 @@ fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             ("server", Arg::from(u32::from(m.rule.max_per_server))),
         ],
     );
+    let (disk, server, dc) = survives(m.rule.max_per_server, m.rule.max_per_dc, m.servers.len(), m.dcs.len());
+    let yes = |b: bool| {
+        if b {
+            badge(tr("azctl-word-yes"), Tone::Ok)
+        } else {
+            badge(tr("azctl-word-no"), Tone::Warn)
+        }
+    };
     let body = vcol(
         "min-width: 0px;",
         vec![
             ui::facts_dom(vec![
-                ("azctl-capacity-stage", badge(tr(stage), Tone::Ok)),
                 ("azctl-capacity-col-datacenters", text(m.dcs.len().to_string())),
                 ("azctl-capacity-servers-in-map", text(m.servers.len().to_string())),
                 (
@@ -1232,7 +1262,13 @@ fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     )),
                 ),
                 ("azctl-capacity-rule", text(rule)),
-                ("azctl-capacity-next-step", text(tr(next))),
+                ("azctl-servers-survives-disk", yes(disk)),
+                ("azctl-servers-survives-server", yes(server)),
+                ("azctl-servers-survives-dc", yes(dc)),
+                (
+                    "azctl-capacity-next-step",
+                    text(growth_next(m.rule.max_per_server, m.rule.max_per_dc, m.servers.len(), m.dcs.len())),
+                ),
             ]),
             form_row(vec![
                 button("azctl-servers-section-disks", "growth-disks", app, Act::Section(Page::Servers, 1)),
@@ -1243,7 +1279,7 @@ fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     );
     col.add_child(ui::card_help(
         "azctl-capacity-growth",
-        "azctl-capacity-stage-tip",
+        "azctl-capacity-growth-tip",
         vec![badge(
             t_args("azctl-capacity-epoch", &[("epoch", Arg::from(m.epoch))]),
             Tone::Muted,
@@ -1252,52 +1288,85 @@ fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ));
 }
 
-fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
-    growth_card(col, s, app);
-    let f = &s.forms;
-    col.add_child(ui::card_help(
-        "azctl-capacity-order",
-        "azctl-capacity-order-tip",
-        Vec::new(),
-        vcol(
-            "",
-            vec![form_row(vec![
-                field("azctl-capacity-server-type", Field::OrderType, s, app, ids::ORDER_TYPE, "azctl-capacity-server-type-hint", 140.0),
-                field("azctl-capacity-count", Field::OrderCount, s, app, ids::ORDER_COUNT, "3", 60.0),
-                field(
-                    "azctl-capacity-locations",
-                    Field::OrderLocations,
-                    s,
-                    app,
-                    ids::ORDER_LOCATIONS,
-                    "fsn1,hel1",
-                    140.0,
-                ),
-                toggle("azctl-capacity-uplink", f.order_uplink, ids::ORDER_UPLINK, app, Toggle::OrderUplink),
-                primary("azctl-capacity-order-button", ids::ORDER_PLAN, app, Act::PlanOrder),
-            ])],
-        ),
-    ));
-    col.add_child(ui::card_help(
-        "azctl-capacity-provision",
-        "azctl-capacity-provision-tip",
+/// Where the environment has no provider set up: what that means, and the provider's project
+/// to name (azctl's configuration) for its servers and its forms to show.
+fn provider_setup_card(s: &AzCtl, app: &RefAny) -> Dom {
+    ui::card_help(
+        "azctl-capacity-no-provider",
+        "azctl-capacity-no-provider-tip",
         Vec::new(),
         vcol(
             "",
             vec![
+                quiet(tr("azctl-capacity-no-provider-text")),
                 form_row(vec![
-                    field("azctl-capacity-server", Field::ProvServer, s, app, ids::PROV_SERVER, "2345003", 200.0),
-                    field("azctl-capacity-block", Field::ProvBlock, s, app, ids::PROV_BLOCK, "b2", 70.0),
-                    field("azctl-capacity-slot-field", Field::ProvSlot, s, app, ids::PROV_SLOT, "0", 50.0),
-                    field("azctl-capacity-cloud-type", Field::ProvCloud, s, app, ids::PROV_CLOUD, "cx32", 150.0),
-                    field("azctl-capacity-location", Field::ProvLocation, s, app, ids::PROV_LOCATION, "fsn1", 80.0),
-                    field("azctl-capacity-ipv4", Field::ProvIp, s, app, ids::PROV_IP, "", 130.0),
-                    primary("azctl-capacity-provision-button", ids::PROV_PLAN, app, Act::PlanProvision),
+                    field(
+                        "azctl-capacity-provider-project",
+                        Field::ProviderProject,
+                        s,
+                        app,
+                        "provider-project",
+                        "",
+                        220.0,
+                    ),
+                    button("azctl-capacity-provider-save", "provider-project-save", app, Act::SaveProviderProject),
                 ]),
-                quiet(tr("azctl-capacity-provision-note")),
             ],
         ),
-    ));
+    )
+}
+
+fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    growth_card(col, s, app);
+    // a provider's order and provisioning forms only where one is set up
+    if s.filters.providers {
+        let f = &s.forms;
+        col.add_child(ui::card_help(
+            "azctl-capacity-order",
+            "azctl-capacity-order-tip",
+            Vec::new(),
+            vcol(
+                "",
+                vec![form_row(vec![
+                    field("azctl-capacity-server-type", Field::OrderType, s, app, ids::ORDER_TYPE, "azctl-capacity-server-type-hint", 140.0),
+                    field("azctl-capacity-count", Field::OrderCount, s, app, ids::ORDER_COUNT, "3", 60.0),
+                    field(
+                        "azctl-capacity-locations",
+                        Field::OrderLocations,
+                        s,
+                        app,
+                        ids::ORDER_LOCATIONS,
+                        "azctl-capacity-locations-hint",
+                        140.0,
+                    ),
+                    toggle("azctl-capacity-uplink", f.order_uplink, ids::ORDER_UPLINK, app, Toggle::OrderUplink),
+                    primary("azctl-capacity-order-button", ids::ORDER_PLAN, app, Act::PlanOrder),
+                ])],
+            ),
+        ));
+        col.add_child(ui::card_help(
+            "azctl-capacity-provision",
+            "azctl-capacity-provision-tip",
+            Vec::new(),
+            vcol(
+                "",
+                vec![
+                    form_row(vec![
+                        field("azctl-capacity-server", Field::ProvServer, s, app, ids::PROV_SERVER, "azctl-capacity-server-hint", 200.0),
+                        field("azctl-capacity-block", Field::ProvBlock, s, app, ids::PROV_BLOCK, "b2", 70.0),
+                        field("azctl-capacity-slot-field", Field::ProvSlot, s, app, ids::PROV_SLOT, "0", 50.0),
+                        field("azctl-capacity-cloud-type", Field::ProvCloud, s, app, ids::PROV_CLOUD, "azctl-capacity-cloud-type-hint", 150.0),
+                        field("azctl-capacity-location", Field::ProvLocation, s, app, ids::PROV_LOCATION, "", 80.0),
+                        field("azctl-capacity-ipv4", Field::ProvIp, s, app, ids::PROV_IP, "", 130.0),
+                        primary("azctl-capacity-provision-button", ids::PROV_PLAN, app, Act::PlanProvision),
+                    ]),
+                    quiet(tr("azctl-capacity-provision-note")),
+                ],
+            ),
+        ));
+    } else {
+        col.add_child(provider_setup_card(s, app));
+    }
     col.add_child(ui::card_help(
         "azctl-capacity-overflow",
         "azctl-capacity-overflow-tip",
@@ -1311,7 +1380,7 @@ fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     s,
                     app,
                     ids::OVF_ENDPOINT,
-                    "https://s3.eu-central-003.backblazeb2.com",
+                    "https://s3.example.com",
                     280.0,
                 ),
                 field("azctl-capacity-bucket", Field::OvfBucket, s, app, ids::OVF_BUCKET, "azlin-overflow", 150.0),

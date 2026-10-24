@@ -12,7 +12,7 @@ pub use super::devsim::{
     DiskAdded, Fit, NodeAdded, Preset, PresetFit, PresetPlan, StoreKind, UpRequest,
 };
 pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
-pub use super::ops::{BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc};
+pub use super::ops::{thresholds, BlockStatus, LiveStatus, NodeRow, OpenPage, StatusDoc, Thresholds};
 pub use super::out::Action;
 /// The shape of every chunk the cluster map places: its pieces in all, the data pieces any of
 /// which read it back, and the spare pieces it may lose.

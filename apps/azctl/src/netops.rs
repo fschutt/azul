@@ -22,6 +22,18 @@ use crate::{
     Act, AzCtl,
 };
 
+/// Whether the environment `env` has a provider with an API set up: azctl's configuration names
+/// its Hetzner project. Only then are the provider's servers asked for and its cards (ordering,
+/// provisioning, the private network, its DNS service) shown; an operator who rents elsewhere
+/// does not see a provider's controls that can only fail.
+#[must_use]
+pub fn providers_set_up(config: Option<&crate::model::ConfigDoc>, env: &str) -> bool {
+    config
+        .and_then(|c| c.envs.get(env))
+        .and_then(|e| e.hetzner_project.as_deref())
+        .is_some_and(|p| !p.trim().is_empty())
+}
+
 /// The two Hetzner DNS APIs `config set hetzner.dns_api` takes.
 pub const DNS_APIS: [&str; 2] = ["legacy", "cloud"];
 
@@ -349,6 +361,15 @@ fn the_api_in_use(s: &AzCtl) -> String {
 
 /// Settings: the Hetzner DNS API in use, the buttons that set it, and `dns check`.
 pub fn settings_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
+    if !s.filters.providers {
+        col.add_child(card_help(
+            "azctl-network-dns-api",
+            "azctl-network-dns-api-tip",
+            Vec::new(),
+            quiet(tr("azctl-network-dns-no-provider")),
+        ));
+        return;
+    }
     let mut body = vcol("min-width: 0px;", Vec::new());
     let current = the_api_in_use(s);
     body.add_child(facts(vec![
@@ -652,7 +673,10 @@ fn stale_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 /// Network, Firewalls & vSwitch: the firewalls and the vSwitch.
 pub fn firewalls(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     firewall_card(col, s, app);
-    vswitch_card(col, s, app);
+    // the private network between the servers is a provider's (Hetzner Robot's vSwitch)
+    if s.filters.providers {
+        vswitch_card(col, s, app);
+    }
 }
 
 /// Network, Stale names: the names served stale.

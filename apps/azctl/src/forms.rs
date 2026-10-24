@@ -228,7 +228,15 @@ pub enum Field {
     LtNode,
     LtWrangler,
     LtIrohRelay,
+    LtAzDrive,
     LtStateDir,
+    /// How long Mute on an alert holds (`alerts mute --for`).
+    MuteFor,
+    /// How long Pause holds the repairs (`repair pause --for`).
+    PauseFor,
+    /// The environment's Hetzner Cloud project (`config set envs.<env>.hetzner_project`): named,
+    /// the provider's cards show.
+    ProviderProject,
     /// The port every port keeps its distance to (blank: the default).
     LtPortBase,
     /// A service's own port (blank: its default on the base).
@@ -343,9 +351,7 @@ impl Default for Forms {
         };
         for (field, value) in [
             (Field::OrderCount, "3"),
-            (Field::OrderLocations, "fsn1"),
             (Field::ProvSlot, "0"),
-            (Field::ProvLocation, "fsn1"),
             (Field::SpeedSize, "8MB"),
             (Field::SpeedCount, "3"),
             (Field::SelftestSize, "1MB"),
@@ -354,6 +360,8 @@ impl Default for Forms {
             (Field::LocalNodes, "3"),
             (Field::LocalLayout, "2+1"),
             (Field::LocalDiskSize, "4GiB"),
+            (Field::MuteFor, "2h"),
+            (Field::PauseFor, "4h"),
             (Field::DriveTier, "100GB"),
             (Field::DriveName, "Test drive"),
             (Field::ProjMonths, "24"),
@@ -376,12 +384,7 @@ impl Default for Forms {
                 "100GB:30,200GB:15,500GB:20,1TB:18,2TB:10,5TB:5,10TB:1.5,20TB:0.5",
             ),
             (Field::PriceDraftName, "computed"),
-            (Field::SrvProvider, "rackrental"),
-            (Field::SrvLinkGbit, "10"),
-            (Field::SrvBoot, "virtual-media"),
-            (Field::CostCurrency, "EUR"),
             (Field::CostDepreciation, "none"),
-            (Field::CostVat, "reverse-charge"),
         ] {
             f.set(field, value);
         }

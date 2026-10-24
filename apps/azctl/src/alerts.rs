@@ -11,6 +11,7 @@ use azul::prelude::*;
 use serde::Deserialize;
 
 use crate::{
+    forms::Field,
     l10n::{t, t_args, tr, Arg},
     ids,
     model::Body,
@@ -18,9 +19,6 @@ use crate::{
     view::{pending, slot},
     Act, AzCtl,
 };
-
-/// How long a Mute button mutes.
-pub const MUTE_FOR: &str = "2h";
 
 // ==== the document ====
 
@@ -107,15 +105,15 @@ fn subject_args(node: Option<i64>, block: Option<i64>) -> Vec<String> {
     }
 }
 
-/// "Mute 2h" on an alert: `alerts mute <class> --for 2h` for its node or block.
+/// Mute on an alert: `alerts mute <class> --for <how long>` for its node or block.
 #[must_use]
-pub fn mute_args(class: &str, node: Option<i64>, block: Option<i64>) -> Vec<String> {
+pub fn mute_args(class: &str, node: Option<i64>, block: Option<i64>, how_long: &str) -> Vec<String> {
     let mut args = vec![
         "alerts".to_string(),
         "mute".to_string(),
         class.to_string(),
         "--for".to_string(),
-        MUTE_FOR.to_string(),
+        how_long.to_string(),
     ];
     args.extend(subject_args(node, block));
     args
@@ -193,8 +191,27 @@ pub mod id {
     pub const SILENCES: &str = "alerts-silences";
 }
 
-fn open_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
+/// How long Mute holds, the choices with their words (`alerts mute --for`).
+fn mute_choices() -> Vec<(String, String)> {
+    [("30m", "azctl-duration-30m"), ("2h", "azctl-duration-2h"), ("8h", "azctl-duration-8h"), ("1d", "azctl-duration-1d")]
+        .into_iter()
+        .map(|(v, k)| (v.to_string(), t(k)))
+        .collect()
+}
+
+fn open_card(col: &mut Dom, s: &AzCtl, d: &AlertsDoc, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
+    if !d.open.is_empty() {
+        body.add_child(crate::ui::form_row(vec![crate::ui::pick(
+            "azctl-alerts-mute-for",
+            Field::MuteFor,
+            &mute_choices(),
+            s,
+            app,
+            "alerts-mute-for",
+            160.0,
+        )]));
+    }
     let mut head = Vec::new();
     if d.open.is_empty() {
         body.add_child(quiet(tr("azctl-alerts-none-open")));
@@ -426,7 +443,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match slot(s, "alerts", "azctl-alerts-slot", &mut col).map(|d| &d.body) {
         Some(Body::Alerts(d)) => {
-            open_card(&mut col, d, app);
+            open_card(&mut col, s, d, app);
             mutes_card(&mut col, d, app);
             silences_card(&mut col, s, app);
             delivery_card(&mut col, d, app);

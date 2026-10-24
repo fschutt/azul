@@ -869,6 +869,9 @@ pub enum Act {
     LocalSettingsReset,
     /// Browse...: the system's dialog picks a file (or a folder) for a path field.
     Browse { field: Field, folder: bool },
+    /// Capacity: the provider project typed becomes the environment's (`config set
+    /// envs.<env>.hetzner_project`), and the provider's cards show.
+    SaveProviderProject,
     /// Use: another place a program was found becomes the field's path.
     LocalSettingsUse { field: Field, path: String },
 }
@@ -1122,6 +1125,8 @@ fn set_env(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, env: &str, sour
     s.env = Some(env.to_string());
     s.env_source = source;
     println!("AZCTL_ENV {env} {}", source.describe());
+    // the configuration lists every environment: the new one's providers, before it is cleared
+    refresh_providers(s);
     if source != EnvSource::Fallback {
         // a choice: the old environment's documents are not this one's
         stop_follow(s);
@@ -1135,6 +1140,16 @@ fn set_env(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, env: &str, sour
     }
     let page = s.page;
     fetch_page(app, s, info, page, false);
+}
+
+/// Whether the environment AzCtl works with has a provider set up ([`netops::providers_set_up`]).
+fn refresh_providers(s: &mut AzCtl) {
+    let config = match s.doc("config").map(|d| &d.body) {
+        Some(Body::Config(c)) => Some(c),
+        _ => None,
+    };
+    let on = netops::providers_set_up(config, s.env_or_dev());
+    s.filters.providers = on;
 }
 
 /// Plans an action: its `--dry-run`, then the confirm.
@@ -1363,6 +1378,15 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 .or_default()
                 .finish(id, parsed, format::now());
             rows_changed(&mut s.tables, tables_of(&key));
+            // the configuration says whether a provider is set up: its cards and its servers
+            if key == "config" {
+                let before = s.filters.providers;
+                refresh_providers(s);
+                if s.filters.providers != before {
+                    let shown = s.page;
+                    fetch_page(app, s, info, shown, false);
+                }
+            }
             // the Prices page's charts are drawn once per answer, not on every layout
             if key == prices::COMPUTE_KEY {
                 prices::render_charts(s);
@@ -1453,6 +1477,10 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 }
             }
             let _ = finish_change(s, page, &label, parsed);
+            // a setting changed: the configuration is read again (it says which providers show)
+            if label == "config set" {
+                fetch(app, s, info, Fetch::new("config", &["config", "show"]), Page::Settings, false);
+            }
             fetch_page(app, s, info, page, true);
         }
         Purpose::Follow => {
@@ -2023,6 +2051,15 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::PlanAdminRotateAll => plan(app, s, info, Ok(actions::node_admin_rotate_all())),
         Act::PlanAnchorAll => plan(app, s, info, Ok(actions::secrets_anchor_all())),
         Act::PlanSecretsInit => plan(app, s, info, Ok(actions::secrets_init_local())),
+        Act::SaveProviderProject => {
+            let project = s.forms.get(Field::ProviderProject).trim().to_string();
+            if project.is_empty() {
+                form_error(s, Page::Capacity, &t("azctl-form-provider-project"));
+            } else {
+                let key = format!("envs.{}.hetzner_project", s.env_or_dev());
+                submit_on(app, s, info, actions::config_set(&key, &project), "config set", Page::Capacity);
+            }
+        }
         Act::SetSecretsRepo => {
             let repo = s.forms.get(Field::SecretsRepo).trim().to_string();
             if repo.is_empty() {
@@ -2445,23 +2482,19 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             app,
             s,
             info,
-            health::repair_args("now"),
+            health::repair_args("now", ""),
             "repair now",
             Page::Health,
         ),
-        Act::RepairPause => submit_on(
-            app,
-            s,
-            info,
-            health::repair_args("pause"),
-            "repair pause",
-            Page::Health,
-        ),
+        Act::RepairPause => {
+            let args = health::repair_args("pause", s.forms.get(Field::PauseFor));
+            submit_on(app, s, info, args, "repair pause", Page::Health);
+        }
         Act::RepairResume => submit_on(
             app,
             s,
             info,
-            health::repair_args("resume"),
+            health::repair_args("resume", ""),
             "repair resume",
             Page::Health,
         ),
@@ -2485,14 +2518,10 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
         Act::AlertTest => submit_on(app, s, info, alerts::test_args(), "alerts test", Page::Alerts),
         Act::SilenceExpire(id) => submit_on(app, s, info, alerts::expire_args(id), "alerts silence expire", Page::Alerts),
         Act::PlanRequest(request) => plan(app, s, info, Ok(request)),
-        Act::AlertMute { class, node, block } => submit_on(
-            app,
-            s,
-            info,
-            alerts::mute_args(&class, node, block),
-            "alerts mute",
-            Page::Alerts,
-        ),
+        Act::AlertMute { class, node, block } => {
+            let args = alerts::mute_args(&class, node, block, s.forms.get(Field::MuteFor));
+            submit_on(app, s, info, args, "alerts mute", Page::Alerts);
+        }
         Act::AlertUnmute { class, node, block } => submit_on(
             app,
             s,

@@ -210,12 +210,17 @@ impl Page {
                 Fetch::new("placement", &["block", "placement"]),
             ],
             Page::Connections => vec![Fetch::new("connections", &["connections"])],
-            Page::Capacity => vec![
-                Fetch::new(CAPACITY_MAP_KEY, &["map", "show"]),
-                Fetch::new("capacity", &["capacity"]),
-                Fetch::new("hetzner", &["hetzner", "status"]),
-                Fetch::new("buckets", &["bucket", "list"]),
-            ],
+            Page::Capacity => {
+                let mut v = vec![
+                    Fetch::new(CAPACITY_MAP_KEY, &["map", "show"]),
+                    Fetch::new("capacity", &["capacity"]),
+                ];
+                if f.providers {
+                    v.push(Fetch::new("hetzner", &["hetzner", "status"]));
+                }
+                v.push(Fetch::new("buckets", &["bucket", "list"]));
+                v
+            }
             Page::Logs => {
                 let mut v = vec![logs_fetch(f), Fetch::new("audit", &["audit", "--days", "30"])];
                 let node = f.logs_node.trim();
@@ -535,6 +540,9 @@ pub struct Filters {
     pub health_check: bool,
     /// The check reads every chunk of its sampled groups (`check --deep`).
     pub health_deep: bool,
+    /// The environment has a provider with an API set up (`netops::providers_set_up`): its
+    /// servers are asked for and its cards show. Without one, asking would only fail.
+    pub providers: bool,
 }
 
 impl Default for Filters {
@@ -573,6 +581,7 @@ impl Default for Filters {
             servers_tab: 0,
             servers_step: 0,
             servers_server: String::new(),
+            providers: false,
             health_check: false,
             health_deep: false,
         }
