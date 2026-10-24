@@ -5,6 +5,7 @@
 //! shard always has a copy somewhere. While the home cannot be written, the copy stays and keeps
 //! serving reads. Dropping a copy leaves no tombstone: a tombstone means the chunk was deleted.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use azlin_proto::placement::{DiskId, PG_COUNT};
@@ -28,13 +29,15 @@ pub struct Pushed {
 }
 
 /// The groups `disk` holds shards of where it is not a home of the group at all: every shard
-/// it holds of them is a stray. (A disk that is a home of a group can also hold another
-/// position's shard after a map change; `full` lists those groups too.)
+/// it holds of them is a stray. A disk that is a home of a group can also hold another
+/// position's shard: after a map change (`full` lists every group then), or written later by a
+/// writer still on the earlier map, which leaves its group unsettled (`unsettled`).
 async fn stray_groups(
     members: &Members,
     view: &View,
     disk: DiskId,
     full: bool,
+    unsettled: &BTreeSet<u32>,
 ) -> Result<Vec<u32>, String> {
     let all: Vec<u32> = (0..PG_COUNT).collect();
     let mut out = Vec::new();
@@ -46,7 +49,7 @@ async fn stray_groups(
             }
             let member =
                 (0..azlin_proto::placement::SHARDS).any(|p| view.home(*pg, p) == Some(disk));
-            if full || !member {
+            if full || !member || unsettled.contains(pg) {
                 out.push(*pg);
             }
         }
@@ -54,18 +57,19 @@ async fn stray_groups(
     Ok(out)
 }
 
-/// Pushes the strays of this server's `disk` home. `full` also looks inside the groups the disk
-/// is a home of (after a map change).
+/// Pushes the strays of this server's `disk` home. `full` also looks inside every group the disk
+/// is a home of (after a map change), `unsettled` inside those the survey found not settled.
 pub async fn push_strays(
     members: &Members,
     view: &View,
     budgets: &Budgets,
     disk: DiskId,
     full: bool,
+    unsettled: &BTreeSet<u32>,
     stop: &AtomicBool,
 ) -> Pushed {
     let mut out = Pushed::default();
-    let groups = match stray_groups(members, view, disk, full).await {
+    let groups = match stray_groups(members, view, disk, full, unsettled).await {
         Ok(g) => g,
         Err(e) => {
             out.errors.push(e);

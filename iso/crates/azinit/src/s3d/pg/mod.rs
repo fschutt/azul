@@ -592,6 +592,8 @@ impl PgEngine {
                     report.healed.push((pg, h));
                 }
             }
+            // a group the survey found unsettled may hold a stray on one of its own homes
+            let unsettled: BTreeSet<u32> = tasks.iter().map(|t| t.pg).collect();
             for disk in self.serving_disks(&members.store).disks {
                 if self.stop.load(Ordering::Relaxed) {
                     break;
@@ -602,7 +604,16 @@ impl PgEngine {
                         *key != view.key || now.saturating_sub(*at) > FULL_STRAY_SECS
                     })
                 };
-                let p = push_strays(members, &view, &self.budgets, disk, full, &self.stop).await;
+                let p = push_strays(
+                    members,
+                    &view,
+                    &self.budgets,
+                    disk,
+                    full,
+                    &unsettled,
+                    &self.stop,
+                )
+                .await;
                 if full && p.errors.is_empty() && !self.stop.load(Ordering::Relaxed) {
                     self.full_scans
                         .lock()
