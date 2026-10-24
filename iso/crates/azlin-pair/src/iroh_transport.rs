@@ -92,7 +92,7 @@ impl IrohEndpoint {
         };
         if !setup.relay_roots.is_empty() {
             b = b.ca_tls_config(iroh::tls::CaTlsConfig::custom_roots(
-                setup.relay_roots.into_iter(),
+                setup.relay_roots,
             ));
         }
         let ep = b

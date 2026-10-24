@@ -739,7 +739,7 @@ pub struct Outcome {
 /// What a phone found on a computer.
 pub enum Fetched {
     /// A request it may answer.
-    Asked(Asked),
+    Asked(Box<Asked>),
     /// Nothing; the last request that expired, if one did.
     Nothing(Option<ExpiredNote>),
 }
@@ -761,12 +761,12 @@ pub async fn fetch(dialer: &dyn Dialer, computer: &PairedComputer, now: i64) -> 
     match s.recv(step).await? {
         ApproveFrame::Pending { request } => {
             let shown = render(&request, now);
-            Ok(Fetched::Asked(Asked {
+            Ok(Fetched::Asked(Box::new(Asked {
                 request,
                 shown,
                 computer: computer.clone(),
                 s,
-            }))
+            })))
         }
         ApproveFrame::Nothing { expired } => {
             s.ch.close().await;

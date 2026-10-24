@@ -43,7 +43,7 @@ async fn phone(net: &Net, n: u8, name: &str) -> (PairedPhone, PairedComputer, So
 async fn asked(net: &Net, n: u8, computer: &PairedComputer) -> Asked {
     let ep = net.endpoint(id(n), &[]);
     match fetch(&ep, computer, crate::now()).await.unwrap() {
-        Fetched::Asked(a) => a,
+        Fetched::Asked(a) => *a,
         Fetched::Nothing(_) => panic!("a request was pending"),
     }
 }
