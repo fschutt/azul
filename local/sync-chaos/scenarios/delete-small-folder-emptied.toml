@@ -1,0 +1,28 @@
+id = "delete-small-folder-emptied"
+class = "delete"
+title = "Every file of a small folder (4 files) disappears at once: held like a mass delete, whatever the count"
+rules = ["D1"]
+refs = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["no-mass-delete"]
+# The existing azcloud-kit breaker needs more than 10 deletes (MASS_DELETE_MIN), so a folder of
+# up to 10 files can be emptied on every device without a question.
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "tax/2025.pdf", text = "2025" },
+  { do = "write", device = "a", path = "tax/2024.pdf", text = "2024" },
+  { do = "write", device = "a", path = "tax/2023.pdf", text = "2023" },
+  { do = "write", device = "a", path = "tax/receipts.zip", text = "receipts" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "rmtree", device = "a", path = "tax" },
+  { do = "sync", device = "a", expect_exit = "any" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "a", code = "mass-delete-held" },
+  { check = "remote_count", count = 4 },
+  { check = "files_count", device = "b", count = 4 },
+]

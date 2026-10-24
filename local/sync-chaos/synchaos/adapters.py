@@ -60,6 +60,9 @@ class SyncClient:
     def ops(self, world, dev):
         return []
 
+    def last_report(self, world, dev):
+        return {}
+
     def trash_dirs(self, world, dev):
         return []
 
@@ -79,7 +82,7 @@ class ReferenceClient(SyncClient):
         env["REFSYNC_JAIL"] = world.run
         env.pop("REFSYNC_UNSAFE", None)
         if self.mutant:
-            env["REFSYNC_UNSAFE"] = self.mutant
+            env["REFSYNC_UNSAFE"] = self.mutant.replace("+", ",")
         if dev.clock:
             env["REFSYNC_CLOCK_OFFSET"] = str(dev.clock)
         env.update(extra or {})
@@ -118,6 +121,13 @@ class ReferenceClient(SyncClient):
 
     def remote_blobs(self, world):
         return [data for _, data in Remote(world.remote_dir).all_blobs()]
+
+    def last_report(self, world, dev):
+        try:
+            with open(os.path.join(dev.state, "report.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}
 
     def ops(self, world, dev):
         try:

@@ -18,13 +18,13 @@ STEPS = {
     "kill_loop", "clock", "fault", "tamper", "detach", "attach", "mount_inside",
     "unmount_inside", "bind_inside", "racer", "racer_stop", "sleep", "unpair", "pair",
     "wipe_state", "corrupt_state", "replace_root", "remove_root", "repeat", "run",
-    "alias_file",
+    "alias_file", "check",
 }
 CHECKS = {
     "file", "link", "outside_untouched", "remote_never_has", "remote_file", "remote_consistent",
     "problem", "conflict_copies", "kept_live", "kept", "trash_has", "trash_empty",
     "no_temp_files", "converged", "max_ops", "retry_after_respected", "files_count",
-    "remote_count", "run_ok",
+    "remote_count", "run_ok", "free_at_least", "last_pass_quiet",
 }
 REQUIRED = ("id", "class", "title", "rules", "platforms", "mode", "status")
 
@@ -81,9 +81,10 @@ class Scenario:
         for x in self.needs:
             if x not in CAPS:
                 raise ScenarioError(f"{p}: capability {x!r} is none of {CAPS}")
-        for m in self.catches:
-            if m not in MUTANTS:
-                raise ScenarioError(f"{p}: mutant {m!r} does not exist")
+        for combo in self.catches:
+            for m in combo.split("+"):
+                if m not in MUTANTS:
+                    raise ScenarioError(f"{p}: mutant {m!r} does not exist")
         names = set()
         for d in self.devices:
             if "name" not in d:
@@ -106,6 +107,8 @@ class Scenario:
                 raise ScenarioError(f"{self.path}: step on unknown device {s['device']!r}")
             if s["do"] == "repeat":
                 self._check_steps(s.get("steps", []), names)
+            if s["do"] == "check" and s.get("check") not in CHECKS:
+                raise ScenarioError(f"{self.path}: inline check {s.get('check')!r} is unknown")
 
 
 def load_all(folder):

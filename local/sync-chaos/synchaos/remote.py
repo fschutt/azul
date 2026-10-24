@@ -142,7 +142,8 @@ class Remote:
         f = self.faults()
         if f.get("latency_ms"):
             time.sleep(f["latency_ms"] / 1000)
-        if f.get("partition"):
+        part = f.get("partition")
+        if part is True or (isinstance(part, list) and self.device in part):
             self._log(op, key, 0)
             raise Offline("the server cannot be reached")
         cut = f.get("cut_after_ops")

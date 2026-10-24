@@ -1,0 +1,26 @@
+id = "delete-goes-to-trash"
+class = "delete"
+title = "A delete made on another device moves the file here into the trash, and the drive keeps the version"
+rules = ["D2", "D7"]
+refs = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["hard-delete"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "contract.pdf", text = "signed contract" },
+  { do = "write", device = "a", path = "other.txt", text = "other" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "rm", device = "a", path = "contract.pdf" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "file", device = "b", path = "contract.pdf", absent = true },
+  { check = "trash_has", device = "b", text = "signed contract" },
+  { check = "kept", texts = ["signed contract"] },
+  { check = "max_ops", device = "b", op = "trash", max = 1 },
+  { check = "remote_file", key = "contract.pdf", absent = true },
+]

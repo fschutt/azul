@@ -1,0 +1,27 @@
+id = "delete-state-lost"
+class = "delete"
+title = "The device's sync state is corrupted: the next pass says so and pairs afresh, deleting nothing on either side"
+rules = ["D6", "D5"]
+refs = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["relogin-deletes"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "x.txt", text = "x" },
+  { do = "write", device = "a", path = "y.txt", text = "y" },
+  { do = "write", device = "a", path = "z.txt", text = "z" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "rm", device = "b", path = "z.txt" },
+  { do = "sync", device = "b" },
+  { do = "corrupt_state", device = "a" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "problem", device = "a", code = "state-reset" },
+  { check = "files_count", device = "a", count = 3 },
+  { check = "remote_count", count = 2 },
+  { check = "conflict_copies", device = "a", path = "x.txt", count = 0 },
+]

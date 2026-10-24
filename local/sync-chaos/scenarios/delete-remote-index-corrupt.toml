@@ -1,0 +1,24 @@
+id = "delete-remote-index-corrupt"
+class = "delete"
+title = "The drive's index cannot be read: nothing here is deleted, the pass says why"
+rules = ["D6", "M2"]
+refs = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+needs = ["tamper"]
+catches = ["corrupt-index-empty+no-mass-delete"]
+devices = [{ name = "a" }]
+steps = [
+  { do = "write", device = "a", path = "a.txt", text = "a" },
+  { do = "write", device = "a", path = "b.txt", text = "b" },
+  { do = "write", device = "a", path = "c.txt", text = "c" },
+  { do = "sync", device = "a" },
+  { do = "tamper", op = "corrupt_index" },
+  { do = "sync", device = "a", expect_exit = "any" },
+]
+expect = [
+  { check = "problem", device = "a", code = "remote-index-unreadable" },
+  { check = "files_count", device = "a", count = 3 },
+  { check = "trash_empty", device = "a" },
+]

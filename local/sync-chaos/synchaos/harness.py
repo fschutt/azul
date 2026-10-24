@@ -41,6 +41,8 @@ def content_of(s):
         return s["text"].encode("utf-8", "surrogateescape")
     if "hex" in s:
         return bytes.fromhex(s["hex"])
+    if "fill" in s:
+        return s["fill"].encode() * int(s["size"])
     if "size" in s:
         rnd = random.Random(s.get("seed", 1))
         return rnd.randbytes(int(s["size"]))
@@ -67,6 +69,9 @@ class Device:
         else:
             self.root = os.path.join(self.dir, "root")
         self.paired = False
+        # pair = false: the device's folder is filled before it is paired (a first sync of a
+        # folder that already holds files); a "pair" step pairs it.
+        self.pair_at_start = bool(spec.get("pair", True))
 
 
 class World:
@@ -130,8 +135,9 @@ class World:
                 d.volume.create()
             os.makedirs(d.root, exist_ok=True)
         for d in self.devices:
-            self.client.pair(self, d)
-            d.paired = True
+            if d.pair_at_start:
+                self.client.pair(self, d)
+                d.paired = True
 
     def teardown(self):
         for r in self.racers:
@@ -411,18 +417,21 @@ def st_many(w, s):
 
 def st_office_save(w, s):
     """How Word saves doc.docx: the new version into a temp file, the old one renamed to another
-    temp name, the new one renamed into place, the old one deleted; a lock file meanwhile."""
+    temp name, the new one renamed into place, the old one deleted. The lock file ~$doc.docx
+    stays while the document is open (keep_lock)."""
     p = w.path(s)
     folder, name = os.path.split(p)
-    lock = os.path.join(folder, "~$" + name[2:] if len(name) > 2 else "~$" + name)
+    lock = os.path.join(folder, "~$" + (name[2:] if len(name) > 2 else name))
     _write(lock, b"owner")
     new = os.path.join(folder, "~WRD0001.tmp")
     old = os.path.join(folder, "~WRL0002.tmp")
     _write(new, s["text"].encode())
     os.rename(p, old)
     os.rename(new, p)
-    os.unlink(old)
-    os.unlink(lock)
+    if not s.get("keep_temp"):
+        os.unlink(old)
+    if not s.get("keep_lock"):
+        os.unlink(lock)
     w.texts.add(s["text"])
 
 
@@ -546,6 +555,10 @@ def st_fault(w, s):
 def st_tamper(w, s):
     _need(w, "tamper")
     op = s["op"]
+    # An unsafe mutant takes a key as it comes: more than three ".." would leave the sandbox
+    # (run/devices/<name>/root), so the harness refuses to write such a scenario at all.
+    if s.get("key", "").replace("\\", "/").split("/").count("..") > 3:
+        raise StepFailed("a tamper key may climb at most three folders (the sandbox's depth)")
     r = w.remote
     if op == "put":
         fields = {k: v for k, v in s.items() if k in ("kind", "target", "exec", "mode", "device")}
@@ -664,6 +677,14 @@ def st_remove_root(w, s):
     clean(w.dev(s).root)
 
 
+def st_check(w, s):
+    """A check in the middle of the steps: what must hold right after one pass."""
+    c = {k: v for k, v in s.items() if k != "do"}
+    ok, msg = CHECK_FNS[c["check"]](w, c)
+    if not ok:
+        raise StepFailed(f"{c['check']}: {msg}")
+
+
 def st_repeat(w, s):
     for _ in range(int(s["times"])):
         do_steps(w, s["steps"])
@@ -768,6 +789,10 @@ def ck_remote_file(w, c):
         return False, f"the drive's {c['key']} holds {data[:60]!r}, expected {c['text'][:60]!r}"
     if "one_of" in c and data not in [t.encode() for t in c["one_of"]]:
         return False, f"the drive's {c['key']} holds {data[:60]!r}: none of the expected versions (a torn read?)"
+    if c.get("uniform") and data and data.count(data[:1]) != len(data):
+        return False, f"the drive's {c['key']} mixes two versions (a torn read): {data[:8]!r}...{data[-8:]!r}"
+    if "same_as" in c and data != _read(w.path(c, "same_as")):
+        return False, f"the drive's {c['key']} differs from {c['same_as']}"
     if "exec" in c and bool(e.get("exec")) != bool(c["exec"]):
         return False, f"the drive's {c['key']} exec={e.get('exec')}"
     return True, ""
@@ -902,6 +927,18 @@ def ck_remote_count(w, c):
     files = w.client.remote_files(w)
     n = sum(1 for k in files if fnmatch.fnmatchcase(k, c.get("glob", "*")))
     return (n == int(c["count"]), f"the drive has {n} keys matching {c.get('glob', '*')}, expected {c['count']}")
+
+
+def ck_free_at_least(w, c):
+    v = os.statvfs(w.dev(c).root)
+    free = v.f_bavail * v.f_frsize
+    return (free >= int(c["bytes"]), f"{w.dev(c).name}'s disk has {free} bytes free, less than {c['bytes']}")
+
+
+def ck_last_pass_quiet(w, c):
+    r = w.client.last_report(w, w.dev(c))
+    busy = {k: r.get(k) for k in ("uploaded", "downloaded", "trashed", "deleted_remote", "conflicts", "moved") if r.get(k)}
+    return (not busy, f"{w.dev(c).name}'s last pass still changed things: {busy}")
 
 
 def ck_run_ok(w, c):

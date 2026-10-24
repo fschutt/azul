@@ -1,0 +1,28 @@
+id = "merge-first-sync-both-sides"
+class = "merge"
+title = "A folder that already holds files is paired with a drive that holds files of the same names: nothing is overwritten"
+rules = ["C4", "C1"]
+refs = []
+platforms = ["macos", "linux", "windows"]
+mode = "host"
+status = "runnable"
+catches = ["lww"]
+devices = [{ name = "a" }, { name = "b", pair = false }]
+steps = [
+  { do = "write", device = "a", path = "report.txt", text = "a's report" },
+  { do = "write", device = "a", path = "same.txt", text = "identical" },
+  { do = "sync", device = "a" },
+  { do = "write", device = "b", path = "report.txt", text = "b's report" },
+  { do = "write", device = "b", path = "same.txt", text = "identical" },
+  { do = "write", device = "b", path = "only-b.txt", text = "only on b" },
+  { do = "pair", device = "b" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "kept_live", texts = ["a's report", "b's report", "only on b"] },
+  { check = "conflict_copies", device = "b", path = "report.txt", count = 1 },
+  { check = "conflict_copies", device = "b", path = "same.txt", count = 0 },
+  { check = "trash_empty", device = "b" },
+  { check = "converged" },
+]

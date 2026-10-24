@@ -1,0 +1,25 @@
+id = "merge-same-size-same-mtime"
+class = "merge"
+title = "A file rewritten with the same size and its old modification time put back (touch -r, rsync -t) is still seen as changed"
+rules = ["P12", "A1"]
+refs = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+catches = ["trust-mtime"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "ledger.csv", text = "1,2,3", mtime = 1700000000000000000 },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  # Same size, same modification time: only the change time (which no tool can set) and the
+  # bytes differ.
+  { do = "overwrite_in_place", device = "a", path = "ledger.csv", text = "9,9,9" },
+  { do = "utime", device = "a", path = "ledger.csv", mtime = 1700000000000000000 },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "remote_file", key = "ledger.csv", text = "9,9,9" },
+  { check = "file", device = "b", path = "ledger.csv", text = "9,9,9" },
+]

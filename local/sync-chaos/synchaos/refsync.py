@@ -41,7 +41,7 @@ from . import remote as rem
 from .fsops import CrossesMount, FdOps, JailBreak, PathOps, ThroughLink
 
 MUTANTS = {
-    "follow-symlinks": "follows links when it scans and writes through them when it downloads",
+    "follow-symlinks": "uses plain paths: follows links when it scans and writes, opens whatever a name points at",
     "no-root-check": "takes a missing or replaced root for an empty folder",
     "lww": "settles a conflict by the newer modification time, overwriting the other side",
     "delete-wins": "lets a delete here win over an edit on the drive",
@@ -322,7 +322,10 @@ class Engine:
 
     def run(self):
         step("start")
-        base = read_json(self._s("base.json"))
+        try:
+            base = read_json(self._s("base.json"))
+        except ValueError:
+            base = None
         if base is None or not isinstance(base, dict) or "files" not in base:
             if os.path.exists(self._s("base.json")):
                 self.problem("state-reset", "", "the base could not be read: this pass pairs afresh, deleting nothing", "warning")
@@ -619,6 +622,8 @@ class Engine:
                 self.problem("bad-remote-name", key, f"never written here: {why}")
                 return False
             why = names.os_problem(key, self.here)
+            if not why and self.cfg.get("windows_names"):
+                why = names.windows_problem(key)
             if why:
                 self.problem("invalid-here", key, f"this system cannot hold it ({why}); it stays on the drive, not renamed")
                 frozen.add(self.fold(key))
@@ -1009,9 +1014,10 @@ class Engine:
         return True
 
     def download(self, local, entry, expect, key):
+        step("download-start")
         if not self.reserve_ok(key, entry.get("size", 0)):
             return None
-        if expect is not None and self.frozen_loop(local, ident(entry)):
+        if self.frozen_loop(local, ident(entry)):
             return None
         rel, name = split(local)
         tmp = f"{TMP_PREFIX}{uuid.uuid4().hex[:12]}"
@@ -1209,6 +1215,24 @@ def probe_fs(root):
     return ci, ni
 
 
+def probe_windows_names(root):
+    """Whether the disk refuses names Windows refuses (FAT and exFAT do, also on macOS and
+    Linux): then those names are invalid here, whatever the system."""
+    meta = os.path.join(root, META)
+    for name in ("probe-a:b", "probe-q?", "probe-dot."):
+        p = os.path.join(meta, name)
+        try:
+            with open(p, "w"):
+                pass
+        except OSError:
+            return True
+        listed = os.listdir(meta)
+        os.unlink(p)
+        if name not in listed:
+            return True
+    return False
+
+
 def here():
     if sys.platform == "darwin":
         return "macos"
@@ -1230,6 +1254,7 @@ def cmd_pair(args):
         "root": os.path.abspath(args.root), "remote": os.path.abspath(args.remote), "device": args.device,
         "root_id": marker["id"], "case_insensitive": ci, "norm_insensitive": ni, "here": args.here or here(),
         "links": args.links, "reserve_bytes": args.reserve, "max_file_bytes": args.max_file,
+        "windows_names": probe_windows_names(args.root),
     }
     write_json(os.path.join(args.state, "config.json"), cfg)
     return 0

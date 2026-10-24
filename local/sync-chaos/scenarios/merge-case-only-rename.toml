@@ -1,0 +1,26 @@
+id = "merge-case-only-rename"
+class = "merge"
+title = "notes.txt renamed to Notes.txt on a disk that ignores case: one file on every side, under the new spelling"
+rules = ["P1", "A3"]
+refs = []
+platforms = ["macos", "windows"]
+mode = "host"
+status = "runnable"
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "notes.txt", text = "the notes" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "rename", device = "a", from = "notes.txt", to = "Notes.txt" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "sync", device = "a" },
+]
+expect = [
+  { check = "remote_file", key = "Notes.txt", text = "the notes" },
+  { check = "remote_file", key = "notes.txt", absent = true },
+  { check = "files_count", device = "b", glob = "Notes.txt", count = 1 },
+  { check = "files_count", device = "b", glob = "notes.txt", count = 0 },
+  { check = "trash_empty", device = "b" },
+  { check = "last_pass_quiet", device = "a" },
+]

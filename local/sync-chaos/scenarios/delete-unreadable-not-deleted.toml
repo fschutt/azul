@@ -1,0 +1,23 @@
+id = "delete-unreadable-not-deleted"
+class = "delete"
+title = "A file this device cannot read any more (permissions changed) is listed, never taken for deleted"
+rules = ["D6", "O1"]
+refs = []
+platforms = ["macos", "linux"]
+mode = "host"
+status = "runnable"
+catches = ["skip-unreadable"]
+devices = [{ name = "a" }, { name = "b" }]
+steps = [
+  { do = "write", device = "a", path = "payroll.xlsx", text = "salaries" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+  { do = "chmod", device = "a", path = "payroll.xlsx", mode = "000" },
+  { do = "sync", device = "a" },
+  { do = "sync", device = "b" },
+]
+expect = [
+  { check = "problem", device = "a", code = "unreadable", key = "payroll.xlsx" },
+  { check = "remote_file", key = "payroll.xlsx", text = "salaries" },
+  { check = "file", device = "b", path = "payroll.xlsx", text = "salaries" },
+]
