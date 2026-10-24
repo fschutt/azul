@@ -408,30 +408,44 @@ pub fn image_lines(named: &[String]) -> anyhow::Result<Vec<String>> {
     Ok(named.to_vec())
 }
 
-/// `SOURCE_DATE_EPOCH` for reproducibility: the commit time of HEAD (D59).
+/// `SOURCE_DATE_EPOCH` for reproducibility: the run's variable, else the commit time of HEAD
+/// (D59). Without either the build is dated 1970 (0) and says so and why: its files then carry
+/// no real date, and it does not reproduce a build of the commit.
 pub fn source_date_epoch(iso: &Path) -> i64 {
-    crate::ctx::var("SOURCE_DATE_EPOCH")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .or_else(|| {
-            crate::ctx::command("git")
-                .args(["log", "-1", "--format=%ct"])
-                .current_dir(iso)
-                .output()
-                .ok()
-                .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
-        })
-        .unwrap_or(0)
+    if let Ok(s) = crate::ctx::var("SOURCE_DATE_EPOCH") {
+        match s.trim().parse() {
+            Ok(t) => return t,
+            Err(_) => errln!("warning: SOURCE_DATE_EPOCH {s:?} is no number of seconds: the commit's time is used"),
+        }
+    }
+    let dated = super::git::run(Some(iso), &["log", "-1", "--format=%ct"], "date the build by its commit (SOURCE_DATE_EPOCH)")
+        .and_then(|s| s.parse::<i64>().map_err(|e| anyhow::anyhow!("git log answered {s:?}: {e}")));
+    match dated {
+        Ok(t) => t,
+        Err(e) => {
+            errln!(
+                "warning: SOURCE_DATE_EPOCH is 0 (1970) for this build, so its files carry no real date and it does not reproduce the commit's build: {e:#}. Build in a git checkout, or set SOURCE_DATE_EPOCH"
+            );
+            0
+        }
+    }
 }
 
+/// HEAD's commit in the checkout at `iso`, from the git program.
+///
+/// # Errors
+/// git not installed (named), or no commit to name (not a checkout).
+pub fn head_commit(iso: &Path) -> anyhow::Result<String> {
+    super::git::run(Some(iso), &["rev-parse", "HEAD"], "name the commit an image is built from")
+}
+
+/// [`head_commit`] where a commit is only a note (a profile's registration): empty, after a
+/// warning that says why, when there is none.
 pub fn git_commit(iso: &Path) -> String {
-    crate::ctx::command("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(iso)
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+    head_commit(iso).unwrap_or_else(|e| {
+        errln!("warning: the commit of {} is not known: {e:#}", iso.display());
+        String::new()
+    })
 }
 
 pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
@@ -906,13 +920,10 @@ pub fn image_version(iso: &Path) -> String {
             return v;
         }
     }
-    let tag = crate::ctx::command("git")
-        .args(["describe", "--tags", "--exact-match", "HEAD"])
-        .current_dir(iso)
-        .output()
+    // no tag on HEAD is the common case (a dev build), not a failure; git missing is said by the
+    // commit's lookup below
+    let tag = super::git::run(Some(iso), &["describe", "--tags", "--exact-match", "HEAD"], "find the release tag of the build")
         .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|t| azlin_proto::release::version_key(t).is_some());
     tag.unwrap_or_else(|| {
         let c = git_commit(iso);
@@ -1014,7 +1025,7 @@ pub fn write_image_manifest(
     let m = assemble_manifest(ManifestParts {
         image_slug,
         version: &version,
-        commit: &git_commit(iso),
+        commit: &head_commit(iso)?,
         source_date_epoch: sde,
         release_build,
         release_file: release_file.as_deref(),
