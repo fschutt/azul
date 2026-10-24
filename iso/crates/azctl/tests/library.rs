@@ -160,7 +160,7 @@ fn the_token_server_refuses_to_run_inside_another_program() {
 #[cfg(feature = "dev")]
 #[test]
 fn the_dev_servers_refuse_to_run_inside_another_program() {
-    for role in ["lb", "proxy", "acme-mock", "pay-sandbox"] {
+    for role in ["dev-lb", "proxy", "acme-mock", "pay-sandbox"] {
         let (code, _out, err) = run(&[role], &[]);
         assert_eq!(code, 2, "{role}");
         assert!(err.contains("own process"), "{role}: {err:?}");
