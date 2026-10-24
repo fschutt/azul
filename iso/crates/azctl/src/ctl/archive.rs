@@ -409,7 +409,7 @@ pub fn missing_from_archive(manifest: &Manifest, live: &[ListedObject]) -> Vec<S
 // ---- the index -------------------------------------------------------------------------------
 
 /// A drive's newest row in the archive's index.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveRow {
     pub locked_at: i64,
     /// `locked`, `restore_pending` or `restored`.
@@ -483,7 +483,7 @@ pub fn export_msg(
 
 /// An export that was read back whole, as the index's MAC says: the only thing
 /// [`release_live`] drops a live copy with. Made by [`VerifiedExport::of`] alone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifiedExport {
     pub drive: String,
     pub locked_at: i64,
@@ -600,15 +600,15 @@ fn locked_archive<'a>(f: &'a Facts, what: &str) -> anyhow::Result<&'a ArchiveRow
 pub const REVIEW_SQL: &str = "select d.id, d.status, d.period_until, a.locked_at as a_locked_at, a.state as a_state, a.keep_until as a_keep_until, a.disk_label as a_disk_label, a.disk_path as a_disk_path, a.exported_at as a_exported_at, a.exported_by as a_exported_by, a.objects as a_objects, a.bytes as a_bytes, a.manifest_blake3 as a_manifest_blake3, a.verified_at as a_verified_at, a.released_at as a_released_at, a.mac as a_mac, a.proof_at as a_proof_at, a.proof_key as a_proof_key, a.restore_requested_at as a_restore_requested_at, a.restored_at as a_restored_at from drives d left join drive_archives a on a.drive = d.id and a.locked_at = (select max(x.locked_at) from drive_archives x where x.drive = d.id) where d.deleted_at is null and d.period_until is not null and (d.status in ('archived', 'restore_pending') or (d.status in ('active', 'read_only') and d.period_until < ?)) order by d.period_until";
 
 /// The review list: every unpaid drive with its timeline, its archive and the next step.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewDoc {
     pub drives: Vec<ReviewRow>,
     /// How the owners can be reached ([`CONTACT`]): the same for every drive.
-    pub contact: &'static str,
+    pub contact: String,
 }
 
 /// One drive of the review list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewRow {
     pub drive: String,
     pub status: String,
@@ -753,7 +753,7 @@ pub async fn review(ctl: &Ctl) -> anyhow::Result<ReviewDoc> {
         .collect();
     Ok(ReviewDoc {
         drives,
-        contact: CONTACT,
+        contact: CONTACT.to_string(),
     })
 }
 

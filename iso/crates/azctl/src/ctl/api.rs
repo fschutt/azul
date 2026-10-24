@@ -8,6 +8,9 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::alerts::{SilenceRow, SilencesDoc};
+/// The cold archive's documents: the review list of unpaid and locked drives, an index row, a
+/// verified export.
+pub use super::archive::{ArchiveRow, ReviewDoc, ReviewRow, VerifiedExport, CONTACT};
 pub use super::devsim::{
     DiskAdded, Fit, NodeAdded, Preset, PresetFit, PresetPlan, StoreKind, UpRequest,
 };
@@ -784,6 +787,81 @@ pub fn map_progress(io: Io, env: Option<&str>) -> Result<RebalanceDoc, Failure> 
         }
         let ctl = super::ctl_for(&cfg, &env)?;
         super::mapedit::progress(&ctl, &env).await
+    })
+}
+
+// ---- the cold archive ---------------------------------------------------------------------------
+
+/// `archive list`: every unpaid drive with its timeline (grace, read-only, the day it locks),
+/// every locked one with its archive row, the operator's next step and whether it is a task; and
+/// the one honest contact line (there is none).
+pub fn archive_list(io: Io, env: Option<&str>) -> Result<ReviewDoc, Failure> {
+    call(io, env, |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::archive::review(&ctl).await
+    })
+}
+
+/// `archive export <drive> --to <dir> [--label]`: its plan (`dry_run`), or the copy the operator
+/// confirmed (the GUI asks first): a locked drive's files as stored to a new folder on the
+/// offline disk, with its manifest and signed summary.
+pub fn archive_export(
+    io: Io,
+    env: Option<&str>,
+    drive: &str,
+    to: &std::path::Path,
+    label: Option<&str>,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let (drive, to, label) = (drive.to_string(), to.to_path_buf(), label.map(str::to_string));
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::archive::export(&ctl, &drive, &to, label.as_deref(), true, dry_run).await
+    })
+}
+
+/// `archive verify <drive> [--from <dir>]`: the export read back whole, then MAC'd in the index.
+pub fn archive_verify(
+    io: Io,
+    env: Option<&str>,
+    drive: &str,
+    from: Option<&std::path::Path>,
+) -> Result<Action, Failure> {
+    let (drive, from) = (drive.to_string(), from.map(std::path::Path::to_path_buf));
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::archive::verify(&ctl, &drive, from.as_deref()).await
+    })
+}
+
+/// `archive release-live <drive>`: its plan (`dry_run`), or the release the operator confirmed:
+/// the live copy of a locked drive dropped after a verified export - a move to the offline disk.
+pub fn archive_release_live(
+    io: Io,
+    env: Option<&str>,
+    drive: &str,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let drive = drive.to_string();
+    call(io, env, move |cfg, env| async move {
+        let ops = super::ops::Ops::new(cfg, env)?;
+        super::archive::release_live(&ops, &drive, true, dry_run).await
+    })
+}
+
+/// `archive import <drive> --from <dir>`: its plan (`dry_run`), or the import the operator
+/// confirmed: a locked drive's files back from its disk once its owner proved it and paid.
+pub fn archive_import(
+    io: Io,
+    env: Option<&str>,
+    drive: &str,
+    from: &std::path::Path,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let (drive, from) = (drive.to_string(), from.to_path_buf());
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        super::archive::import(&ctl, &drive, &from, true, dry_run).await
     })
 }
 
