@@ -35,7 +35,7 @@ static ACTIONS: [SetupAction; 2] = [
 ];
 
 fn fetches(_f: &Filters) -> Vec<Fetch> {
-    vec![Fetch::new(crate::servers::MAP_KEY, &["map", "show"])]
+    vec![Fetch::new(crate::setup::MAP_KEY, &["map", "show"])]
 }
 
 /// The cluster-map key's screen.
@@ -84,7 +84,7 @@ fn status(s: &AzCtl) -> StepStatus {
 
 /// The cluster whose published map a new key signs again: the map's, when there is one.
 fn cluster(s: &AzCtl) -> String {
-    crate::servers::map_doc_at(s, crate::servers::MAP_KEY)
+    crate::servers::map_doc_at(s, crate::setup::MAP_KEY)
         .map(|d| d.cluster.clone())
         .unwrap_or_default()
 }

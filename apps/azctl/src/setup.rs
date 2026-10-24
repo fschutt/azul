@@ -528,12 +528,16 @@ pub fn step_help(id: &str) -> &'static str {
 
 // ==== the lines done on other pages ====
 
+/// The slot of the `map show` document the map lines and the map-key screen read (the Servers
+/// page reads the map through its editor, crate::mapedit, not this slot).
+pub const MAP_KEY: &str = "map-show";
+
 fn images_fetch(_f: &Filters) -> Vec<Fetch> {
     vec![Fetch::new("images", &["image", "list"])]
 }
 
 fn map_fetch(_f: &Filters) -> Vec<Fetch> {
-    vec![Fetch::new(crate::servers::MAP_KEY, &["map", "show"])]
+    vec![Fetch::new(MAP_KEY, &["map", "show"])]
 }
 
 fn prices_fetch(_f: &Filters) -> Vec<Fetch> {
@@ -566,7 +570,7 @@ fn image_step() -> SetupStep {
 /// The servers the map knows (published or in the draft), the disks in use, and whether a map
 /// is published.
 fn map_counts(s: &AzCtl) -> Option<(usize, usize, bool)> {
-    let d = crate::servers::map_doc_at(s, crate::servers::MAP_KEY)?;
+    let d = crate::servers::map_doc_at(s, MAP_KEY)?;
     let servers = d.published.as_ref().map_or(0, |m| m.servers.len()).max(d.servers.len());
     let in_use = d
         .published
