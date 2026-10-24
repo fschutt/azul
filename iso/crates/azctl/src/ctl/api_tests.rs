@@ -1,0 +1,86 @@
+//! The typed calls as a program that links azctl uses them: what they answer, and what they
+//! never write to the run's output.
+
+use std::io::Write;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use super::*;
+
+/// A writer the test reads back.
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Sink {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// A run whose configuration, keychain and secrets repo live in `dir`: the encrypted file
+/// keychain stands in for the OS one, so the test never touches the machine's keychain.
+fn io_in(dir: &Path) -> (Io, Sink, Sink) {
+    let (out, err) = (Sink::default(), Sink::default());
+    let io = Io::new(out.clone(), err.clone())
+        .with_var("AZLIN_CONFIG_DIR", dir.join("config"))
+        .with_var("AZLIN_KEYCHAIN", "file")
+        .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+        .with_var("AZLIN_DEV_STATE", dir.join("dev"));
+    (io, out, err)
+}
+
+#[test]
+fn secrets_init_hands_a_new_recovery_key_back_as_data_and_never_writes_it_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, out, err) = io_in(dir.path());
+    let done = secrets_init(io, Some("trial"), true).expect("secrets init");
+    let key = done.recovery.as_ref().expect("a new identity comes with its recovery key");
+    assert!(key.expose().starts_with("AGE-SECRET-KEY-"), "not an age identity");
+    let said = format!("{}{}", out.text(), err.text());
+    assert!(
+        !said.contains("AGE-SECRET-KEY"),
+        "the private key went to the run's output: {said}"
+    );
+    assert!(
+        !format!("{done:?}").contains("AGE-SECRET-KEY"),
+        "Debug shows the private key"
+    );
+    assert!(done.public_key.starts_with("age1"), "{}", done.public_key);
+    assert!(Path::new(&done.repo).join(".age-recipients").exists());
+}
+
+#[test]
+fn a_second_secrets_init_finds_the_identity_and_has_no_new_key_to_keep() {
+    let dir = tempfile::tempdir().unwrap();
+    let (io, _, _) = io_in(dir.path());
+    let first = secrets_init(io, Some("trial"), true).expect("secrets init");
+    let (io, out, err) = io_in(dir.path());
+    let again = secrets_init(io, Some("trial"), true).expect("secrets init again");
+    assert!(again.recovery.is_none(), "the identity was there already");
+    assert_eq!(again.public_key, first.public_key);
+    assert!(!format!("{}{}", out.text(), err.text()).contains("AGE-SECRET-KEY"));
+}
+
+#[test]
+fn secrets_init_has_a_plan_that_creates_nothing() {
+    use clap::Parser;
+    let cli = crate::ctl::Cli::try_parse_from(["azctl", "secrets", "init", "--local", "--dry-run"]);
+    assert!(cli.is_ok(), "AzCtl plans `secrets init --local --dry-run`: {:?}", cli.err());
+    let dir = tempfile::tempdir().unwrap();
+    let (io, out, err) = io_in(dir.path());
+    let plan = secrets_init_plan(io, Some("trial"), true).expect("the plan");
+    assert!(plan.dry_run);
+    assert!(!plan.steps.is_empty());
+    assert!(!dir.path().join("config").join("secrets").exists(), "the plan made the repo");
+    assert!(!format!("{}{}", out.text(), err.text()).contains("AGE-SECRET-KEY"));
+}

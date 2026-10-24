@@ -179,3 +179,7 @@ pub fn dev_disk_evacuate(io: Io, node: &str, disk: &str, dry_run: bool) -> Resul
         super::devsim::disk_evacuate(&ops, &node, &disk, true, dry_run).await
     })
 }
+
+#[cfg(test)]
+#[path = "api_tests.rs"]
+mod tests;
