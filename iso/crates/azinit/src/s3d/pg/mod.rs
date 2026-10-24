@@ -38,7 +38,7 @@ pub mod plan;
 pub mod scrub;
 pub mod stray;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,6 +50,7 @@ use azlin_proto::pghealth::{
 };
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::{ClusterMap, DiskId, ServerId};
+use azlin_proto::shard::ShardKey;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
@@ -187,6 +188,8 @@ pub struct PgEngine {
     /// The newest map epoch under which a pass found every group whole and in place; none
     /// before. The report carries it: `azctl map apply` counts the epochs above it as unsettled.
     settled_epoch: Mutex<Option<u64>>,
+    /// The copies the last pass's stray push could not read ([`heal::Ctx::unreadable`]).
+    unreadable: Mutex<HashSet<(DiskId, ShardKey)>>,
 }
 
 impl PgEngine {
@@ -224,6 +227,7 @@ impl PgEngine {
             drain_advised: Mutex::new(BTreeSet::new()),
             left_out: Mutex::new(BTreeSet::new()),
             settled_epoch: Mutex::new(None),
+            unreadable: Mutex::new(HashSet::new()),
         }
     }
 
@@ -234,6 +238,13 @@ impl PgEngine {
             log::warn!(target: "azlin::pg_repair", "disks advised to drain: {disks:?} (were {:?}): their shards move away", *d);
             *d = disks;
         }
+    }
+
+    fn unreadable(&self) -> HashSet<(DiskId, ShardKey)> {
+        self.unreadable
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     fn drain_advised(&self) -> BTreeSet<DiskId> {
@@ -454,6 +465,7 @@ impl PgEngine {
         now: i64,
         groups: &mut [GroupState],
     ) -> Counted {
+        let unreadable = self.unreadable();
         let cx = Ctx {
             members,
             view,
@@ -461,6 +473,7 @@ impl PgEngine {
             now,
             stop: &self.stop,
             repair: false,
+            unreadable: &unreadable,
         };
         let cx = &cx;
         let short: Vec<u32> = groups
@@ -561,6 +574,7 @@ impl PgEngine {
         };
         let disks_at_start = disks_now();
         if !paused {
+            let unreadable = self.unreadable();
             let cx = Ctx {
                 members,
                 view: &view,
@@ -568,6 +582,7 @@ impl PgEngine {
                 now,
                 stop: &self.stop,
                 repair: true,
+                unreadable: &unreadable,
             };
             let cx = &cx;
             // one priority at a time: a group at 5 of 6 starts only once every group at 4 of 6
@@ -626,6 +641,12 @@ impl PgEngine {
                 errors.extend(p.errors.iter().take(ERRORS_SHOWN).cloned());
                 report.pushed.push((disk, p));
             }
+            // what could not be read goes to the next pass's repair, rebuilt at home
+            *self.unreadable.lock().unwrap_or_else(|p| p.into_inner()) = report
+                .pushed
+                .iter()
+                .flat_map(|(d, p)| p.unreadable.iter().map(move |k| (*d, *k)))
+                .collect();
         }
         let lost = lost.max(counted.lost);
         self.lost.store(lost, Ordering::Relaxed);

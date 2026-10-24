@@ -30,6 +30,8 @@ pub struct Pushed {
     pub deleted: u64,
     /// Strays left: their home cannot be written now, or holds other bytes.
     pub left: u64,
+    /// Strays this disk could not read (I/O errors): the next pass rebuilds them at home.
+    pub unreadable: Vec<ShardKey>,
     pub errors: Vec<String>,
 }
 
@@ -39,6 +41,7 @@ impl Pushed {
         self.bytes = self.bytes.saturating_add(o.bytes);
         self.deleted = self.deleted.saturating_add(o.deleted);
         self.left = self.left.saturating_add(o.left);
+        self.unreadable.extend(o.unreadable);
         self.errors.extend(o.errors);
     }
 }
@@ -248,6 +251,13 @@ async fn copy_home(
         Err(ReadFail::Unavailable(e)) => {
             out.left = out.left.saturating_add(1);
             out.errors.push(e);
+            return false;
+        }
+        Err(ReadFail::Unreadable(_)) => {
+            // the copy stays (it may read again); its home gets the shard rebuilt from the
+            // others, and then the copy goes without being read
+            out.left = out.left.saturating_add(1);
+            out.unreadable.push(*k);
             return false;
         }
     };

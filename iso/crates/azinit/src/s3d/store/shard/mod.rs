@@ -178,6 +178,10 @@ pub enum GetError {
     /// Not now: retry, or read another position.
     #[error("busy: {0}")]
     Busy(String),
+    /// The disk could not read it: an I/O error (a bad sector, a failing disk). The copy stays;
+    /// whether it is ever readable again is the disk monitor's to judge.
+    #[error("unreadable: {0}")]
+    Unreadable(String),
     /// The request does not fit the shard (a range past its end).
     #[error("bad request: {0}")]
     Bad(String),
@@ -879,6 +883,7 @@ impl ShardStore {
         range: Option<(u32, u32)>,
     ) -> Result<(ShardInfo, Bytes), GetError> {
         let mut busy = None;
+        let mut unreadable = None;
         let mut corrupt = false;
         for d in self.disks_for(disk) {
             let entry = match d.lookup(key).await {
@@ -928,11 +933,14 @@ impl ShardStore {
             match read {
                 Ok(r) => return Ok((info(d.id, &entry, r.header.as_ref()), r.bytes)),
                 Err(ReadError::Corrupt(_)) => corrupt = true,
+                Err(ReadError::Io(e)) => unreadable = Some(format!("disk {}: {e}", d.id)),
                 Err(e) => busy = Some(format!("disk {}: {e}", d.id)),
             }
         }
         if corrupt {
             Err(GetError::Corrupt)
+        } else if let Some(why) = unreadable {
+            Err(GetError::Unreadable(why))
         } else if let Some(why) = busy {
             Err(GetError::Busy(why))
         } else {
