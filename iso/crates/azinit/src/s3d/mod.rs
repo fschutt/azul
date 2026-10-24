@@ -303,10 +303,12 @@ impl Node {
         self.sm.lock().usage(bucket).unwrap_or((0, 0))
     }
 
-    /// What `bucket` holds against its quota: its stored bytes and the parts of its unfinished
-    /// uploads.
+    /// What `bucket` holds against its owner's quota: the owner's stored bytes, the parts of its
+    /// unfinished uploads, and what shares that are no longer live store there (S14: a revoked
+    /// or left share's bytes stay in the owner's folder and are the owner's).
     pub fn held(&self, bucket: &str) -> u64 {
-        self.sm.lock().held(bucket).unwrap_or(0)
+        let own = self.sm.lock().held(bucket).unwrap_or(0);
+        own.saturating_add(self.orphaned_share_bytes(bucket))
     }
 
     /// The stored size of `key`'s current version in `bucket`; 0 without one.
@@ -317,6 +319,22 @@ impl Node {
             .ok()
             .flatten()
             .map_or(0, |meta| meta.size)
+    }
+
+    /// What shares that are no longer live (revoked, left, unknown) store in `bucket`.
+    pub fn orphaned_share_bytes(&self, bucket: &str) -> u64 {
+        let shares = self.sm.lock().shares_of(bucket).unwrap_or_default();
+        let st = self.control.get();
+        shares
+            .iter()
+            .filter(|(id, _)| !st.share_grant(id).is_some_and(|g| g.live()))
+            .map(|(_, bytes)| *bytes)
+            .fold(0u64, u64::saturating_add)
+    }
+
+    /// The bytes `share` stores in `bucket`, which its cap counts (S14).
+    pub fn share_usage(&self, bucket: &str, share: &str) -> u64 {
+        self.sm.lock().share_usage(bucket, share).map_or(0, |(b, _)| b)
     }
 
     pub fn uploads_list(
@@ -422,10 +440,30 @@ impl Node {
                 }
             }
         }
-        if stamp_quota(&mut req, &self.control.get().snap).is_err() {
+        // a write through a share fits the cap its signed grant names; a share revoked or
+        // read-only meanwhile writes nothing (S14)
+        if let RaftRequest::Charged {
+            share, cap_bytes, ..
+        } = &mut req
+        {
+            let st = self.control.get();
+            let Some(g) = st.share_grant(share).filter(|g| g.writable()) else {
+                return Err(ProposeError::Throttled(format!(
+                    "share {share}: revoked or read-only"
+                )));
+            };
+            *cap_bytes = g.cap_bytes.max(0) as u64;
+        }
+        // the state machine leaves every share's bytes out of the owner's; those of a share that
+        // is no longer live are the owner's again, so they come off the owner's quota here
+        let orphaned = req
+            .quota_mut()
+            .map_or(0, |(bucket, _)| self.orphaned_share_bytes(bucket));
+        if stamp_quota(&mut req, &self.control.get().snap, orphaned).is_err() {
             // a bucket made a moment ago may be newer than this leader's last poll
             self.control.refresh_now().await;
-            stamp_quota(&mut req, &self.control.get().snap).map_err(ProposeError::Throttled)?;
+            stamp_quota(&mut req, &self.control.get().snap, orphaned)
+                .map_err(ProposeError::Throttled)?;
         }
         self.raft.propose(req).await
     }
@@ -2210,11 +2248,13 @@ async fn tls_loop(node: Arc<Node>) {
 }
 
 /// The leader's quota stamp on a write that adds bytes: the bucket's quota from the control
-/// state, replacing whatever the proposing node put there; an operator's exemption stays. A
+/// state less `orphaned` (what shares that are no longer live left in the bucket, the owner's
+/// now), replacing whatever the proposing node put there; an operator's exemption stays. A
 /// bucket the control state does not know is refused, never written unchecked.
 pub fn stamp_quota(
     req: &mut RaftRequest,
     snap: &azlin_proto::control::ControlSnapshot,
+    orphaned: u64,
 ) -> Result<(), String> {
     let Some((bucket, quota)) = req.quota_mut() else {
         return Ok(());
@@ -2225,7 +2265,8 @@ pub fn stamp_quota(
     let row = snap
         .bucket(bucket)
         .ok_or_else(|| format!("bucket {bucket} is not in this leader's control state"))?;
-    *quota = QuotaCheck::of_quota(Some(row.quota_bytes));
+    let orphaned = i64::try_from(orphaned).unwrap_or(i64::MAX);
+    *quota = QuotaCheck::of_quota(Some(row.quota_bytes.saturating_sub(orphaned)));
     Ok(())
 }
 

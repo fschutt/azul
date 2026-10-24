@@ -54,7 +54,7 @@ create table if not exists objects(
   bucket text not null, key text not null, version integer not null,
   size integer not null, etag text not null, content_type text, user_meta text not null default '[]',
   created_at integer not null, extra text, chunks blob not null,
-  deleted_at integer, cold integer not null default 0,
+  deleted_at integer, cold integer not null default 0, writer text,
   primary key(bucket, key, version));
 create unique index if not exists objects_current on objects(bucket, key) where deleted_at is null;
 create index if not exists objects_tomb on objects(deleted_at) where deleted_at is not null;
@@ -91,6 +91,8 @@ create index if not exists purges_at on purges(at);
 create table if not exists liveness(kind integer not null, id integer not null, state blob not null,
   reporter integer not null, at integer not null, primary key(kind, id));
 create table if not exists chunk_shards(chunk blob primary key, shards blob not null);
+create table if not exists share_usage(bucket text not null, share text not null, bytes integer not null,
+  objects integer not null, primary key(bucket, share));
 "#;
 
 /// The columns placed chunks added to `chunks`, for a meta.db made before them.
@@ -177,19 +179,32 @@ pub fn after_prefix(p: &str) -> String {
     format!("{p}\u{10FFFF}")
 }
 
-/// Adds the columns a meta.db from before placed chunks lacks.
+/// Adds the columns a meta.db from before placed chunks, and from before shares, lacks.
 fn migrate(conn: &Connection) -> Result<()> {
-    let have: Vec<String> = {
-        let mut st = conn.prepare("pragma table_info(chunks)")?;
+    let columns = |table: &str| -> Result<Vec<String>> {
+        let mut st = conn.prepare(&format!("pragma table_info({table})"))?;
         let rows = st.query_map([], |r| r.get::<_, String>(1))?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()?
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     };
+    let have = columns("chunks")?;
     for (col, add) in CHUNK_COLUMNS {
         if !have.iter().any(|c| c == col) {
             conn.execute_batch(add)?;
         }
     }
+    // the share a version's bytes are charged to (S14); null for the bucket's owner
+    if !columns("objects")?.iter().any(|c| c == "writer") {
+        conn.execute_batch("alter table objects add column writer text")?;
+    }
     Ok(())
+}
+
+/// A write charged to a share (S14, `RaftRequest::Charged`): its bytes count against the share
+/// and must fit in its cap, never against the bucket owner's quota.
+#[derive(Debug, Clone, Copy)]
+struct Charge<'a> {
+    share: &'a str,
+    cap: u64,
 }
 
 /// One upload session.
@@ -379,8 +394,37 @@ impl MetaDb {
 
     /// Applies one entry inside a transaction (the caller commits it together with `last_applied`).
     pub fn apply(tx: &Transaction<'_>, index: u64, req: &RaftRequest) -> Result<RaftResponse> {
+        Self::apply_as(tx, index, req, None)
+    }
+
+    /// [`MetaDb::apply`], a write charged to `charge`'s share when it is one.
+    fn apply_as(
+        tx: &Transaction<'_>,
+        index: u64,
+        req: &RaftRequest,
+        charge: Option<Charge<'_>>,
+    ) -> Result<RaftResponse> {
         Ok(match req {
             RaftRequest::Noop => RaftResponse::Ok,
+            RaftRequest::Charged {
+                share,
+                cap_bytes,
+                inner,
+            } => match inner.as_ref() {
+                RaftRequest::Put { .. }
+                | RaftRequest::Commit { .. }
+                | RaftRequest::MultipartComplete { .. }
+                | RaftRequest::SessionOpen { .. }
+                    if charge.is_none() =>
+                {
+                    let charge = Charge {
+                        share: share.as_str(),
+                        cap: *cap_bytes,
+                    };
+                    Self::apply_as(tx, index, inner, Some(charge))?
+                }
+                _ => RaftResponse::Error("only a write is charged to a share".into()),
+            },
             RaftRequest::Put {
                 bucket,
                 key,
@@ -410,6 +454,7 @@ impl MetaDb {
                     *quota,
                     Skip::Nothing,
                     meta.created_at,
+                    charge,
                 )?
             }
             RaftRequest::Delete {
@@ -429,6 +474,8 @@ impl MetaDb {
                         }
                         tombstone(tx, bucket, key, cur.version, *at)?;
                         adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
+                        let writer = writer_of(tx, bucket, key, cur.version)?;
+                        adjust_share(tx, bucket, writer.as_deref(), -(cur.size as i64), -1)?;
                         RaftResponse::Deleted { existed: true }
                     }
                 }
@@ -533,6 +580,7 @@ impl MetaDb {
                     // the upload's parts become the object: they are not held twice
                     Skip::Upload(upload_id),
                     *at,
+                    charge,
                 )?;
                 if matches!(resp, RaftResponse::Written { .. }) {
                     // The object now holds the chunks' references; drop the parts' ones and the upload.
@@ -621,6 +669,7 @@ impl MetaDb {
                     abort_upload(tx, bucket, &u, *at)?;
                 }
                 tx.execute("delete from bucket_usage where bucket=?1", params![bucket])?;
+                tx.execute("delete from share_usage where bucket=?1", params![bucket])?;
                 RaftResponse::Purged { objects, bytes }
             }
             RaftRequest::Restore {
@@ -651,6 +700,8 @@ impl MetaDb {
                         if let Some(cur) = current(tx, bucket, &key)? {
                             tombstone(tx, bucket, &key, cur.version, *at)?;
                             adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
+                            let w = writer_of(tx, bucket, &key, cur.version)?;
+                            adjust_share(tx, bucket, w.as_deref(), -(cur.size as i64), -1)?;
                             restored += 1;
                         }
                         continue;
@@ -661,14 +712,20 @@ impl MetaDb {
                     if let Some(cur) = current(tx, bucket, &key)? {
                         tombstone(tx, bucket, &key, cur.version, *at)?;
                         adjust_usage(tx, bucket, -(cur.size as i64), -1)?;
+                        let w = writer_of(tx, bucket, &key, cur.version)?;
+                        adjust_share(tx, bucket, w.as_deref(), -(cur.size as i64), -1)?;
                     }
                     let mut old = load_version(tx, bucket, &key, version)?
                         .ok_or_else(|| MetaError::Encoding("version vanished".into()))?;
                     old.created_at = *at;
                     old.deleted_at = None;
+                    // the revived bytes are charged as they were when written
+                    let w = writer_of(tx, bucket, &key, version)?;
                     // One new row per key per entry; versions only need to be unique per key.
                     insert_object(tx, index, bucket, &key, &old)?;
+                    set_writer(tx, bucket, &key, index, w.as_deref())?;
                     adjust_usage(tx, bucket, old.size as i64, 1)?;
+                    adjust_share(tx, bucket, w.as_deref(), old.size as i64, 1)?;
                     restored += 1;
                 }
                 RaftResponse::Restored { objects: restored }
@@ -715,16 +772,34 @@ impl MetaDb {
                 quota,
                 replaces,
             } => {
-                // what the bucket holds, and what the other open sessions hold for their writes
-                let held = held_tx(tx, bucket, Skip::Nothing)?
-                    .saturating_add(reserved_tx(tx, bucket, *at)?);
-                // an overwrite holds only its growth: the version it replaces goes at its commit
+                let share = charge.map(|c| c.share);
+                // an overwrite holds only its growth: the version it replaces goes at its
+                // commit, from the account it was charged to
                 let freed = match replaces {
-                    Some(key) => current(tx, bucket, key)?.map_or(0, |c| c.size),
+                    Some(key) => match current(tx, bucket, key)? {
+                        Some(c) if writer_of(tx, bucket, key, c.version)?.as_deref() == share => {
+                            c.size
+                        }
+                        _ => 0,
+                    },
                     None => 0,
                 };
                 let hold = reserved.saturating_sub(freed);
-                if quota.refuses(held, hold, 0) {
+                let refused = match charge {
+                    // a share's upload is held against its cap, not the owner's quota
+                    Some(c) => {
+                        let (used, _) = share_usage_tx(tx, bucket, c.share)?;
+                        QuotaCheck::Enforce(StoredBytes(c.cap)).refuses(used, hold, 0)
+                    }
+                    // what the owner's bytes hold, and what the other open sessions hold for
+                    // their writes
+                    None => {
+                        let held = held_tx(tx, bucket, Skip::Nothing)?
+                            .saturating_add(reserved_tx(tx, bucket, *at)?);
+                        quota.refuses(held, hold, 0)
+                    }
+                };
+                if refused {
                     return Ok(RaftResponse::QuotaExceeded);
                 }
                 let expires = at.saturating_add((*ttl_secs).max(0));
@@ -800,6 +875,7 @@ impl MetaDb {
                     *quota,
                     Skip::Nothing,
                     at,
+                    charge,
                 )?;
                 close_session(tx, &s, &resp, &proof.missing, &proof.shards, at)?;
                 resp
@@ -1371,6 +1447,27 @@ impl MetaDb {
             params![slot],
             |r| r.get(0),
         )?)
+    }
+
+    /// What `share` stores in `bucket` (S14): bytes and objects.
+    pub fn share_usage(&self, bucket: &str, share: &str) -> Result<(u64, u64)> {
+        share_usage_tx(&self.conn, bucket, share)
+    }
+
+    /// Every share that stores bytes in `bucket`, with its bytes.
+    pub fn shares_of(&self, bucket: &str) -> Result<Vec<(String, u64)>> {
+        let mut st = self
+            .conn
+            .prepare("select share, bytes from share_usage where bucket=?1 and bytes > 0 order by share")?;
+        let rows = st.query_map(params![bucket], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// The bytes of `bucket` its owner's quota counts: all of them but the shares'.
+    pub fn owner_usage(&self, bucket: &str) -> Result<u64> {
+        owner_used_tx(&self.conn, bucket)
     }
 
     pub fn usage(&self, bucket: &str) -> Result<(u64, u64)> {
@@ -2050,6 +2147,75 @@ fn adjust_usage(tx: &Transaction<'_>, bucket: &str, bytes: i64, objects: i64) ->
     Ok(())
 }
 
+/// The share a version's bytes are charged to (S14), none for the bucket's owner.
+fn writer_of(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "select writer from objects where bucket=?1 and key=?2 and version=?3",
+            params![bucket, key, version as i64],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Charges version `version` of `key` to `share` (none: the owner, as the column says already).
+fn set_writer(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64, share: Option<&str>) -> Result<()> {
+    if let Some(s) = share {
+        tx.execute(
+            "update objects set writer=?1 where bucket=?2 and key=?3 and version=?4",
+            params![s, bucket, key, version as i64],
+        )?;
+    }
+    Ok(())
+}
+
+/// What `share` stores in `bucket` changes by `bytes` and `objects`; nothing for the owner.
+fn adjust_share(tx: &Transaction<'_>, bucket: &str, share: Option<&str>, bytes: i64, objects: i64) -> Result<()> {
+    let Some(s) = share else {
+        return Ok(());
+    };
+    tx.execute(
+        "insert into share_usage(bucket, share, bytes, objects) values(?1,?2,?3,?4) on conflict(bucket, share) do update set bytes = max(0, bytes + ?3), objects = max(0, objects + ?4)",
+        params![bucket, s, bytes, objects],
+    )?;
+    Ok(())
+}
+
+/// The bytes and objects `share` stores in `bucket`.
+fn share_usage_tx(conn: &Connection, bucket: &str, share: &str) -> Result<(u64, u64)> {
+    let r: Option<(i64, i64)> = conn
+        .query_row(
+            "select bytes, objects from share_usage where bucket=?1 and share=?2",
+            params![bucket, share],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(r.map(|(b, o)| (b.max(0) as u64, o.max(0) as u64))
+        .unwrap_or((0, 0)))
+}
+
+/// The stored bytes of `bucket` its owner's quota counts: everything but what shares store
+/// there.
+fn owner_used_tx(conn: &Connection, bucket: &str) -> Result<u64> {
+    let stored: i64 = conn
+        .query_row(
+            "select bytes from bucket_usage where bucket=?1",
+            params![bucket],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let shared: i64 = conn.query_row(
+        "select coalesce(sum(bytes), 0) from share_usage where bucket=?1",
+        params![bucket],
+        |r| r.get(0),
+    )?;
+    Ok(u64::try_from(stored)
+        .unwrap_or(0)
+        .saturating_sub(u64::try_from(shared).unwrap_or(0)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn put(
     tx: &Transaction<'_>,
@@ -2062,6 +2228,7 @@ fn put(
     quota: QuotaCheck,
     skip: Skip<'_>,
     at: i64,
+    charge: Option<Charge<'_>>,
 ) -> Result<RaftResponse> {
     let cur = current(tx, bucket, key)?;
     if if_none_match_any && cur.is_some() {
@@ -2073,19 +2240,40 @@ fn put(
             _ => return Ok(RaftResponse::PreconditionFailed),
         }
     }
-    let replaced = cur.as_ref().map(|c| c.size).unwrap_or(0);
-    if quota.refuses(held_tx(tx, bucket, skip)?, meta.size, replaced) {
+    // whose bytes the version this one replaces were: they leave that account
+    let cur_writer = match &cur {
+        Some(c) => writer_of(tx, bucket, key, c.version)?,
+        None => None,
+    };
+    let share = charge.map(|c| c.share);
+    let freed = match &cur {
+        Some(c) if cur_writer.as_deref() == share => c.size,
+        _ => 0,
+    };
+    let refused = match charge {
+        // a share's write fits its cap
+        Some(c) => {
+            let (used, _) = share_usage_tx(tx, bucket, c.share)?;
+            QuotaCheck::Enforce(StoredBytes(c.cap)).refuses(used, meta.size, freed)
+        }
+        // the owner's quota counts the owner's bytes and parts, never a share's bytes
+        None => quota.refuses(held_tx(tx, bucket, skip)?, meta.size, freed),
+    };
+    if refused {
         return Ok(RaftResponse::QuotaExceeded);
     }
     if let Some(c) = &cur {
         tombstone(tx, bucket, key, c.version, at)?;
         adjust_usage(tx, bucket, -(c.size as i64), -1)?;
+        adjust_share(tx, bucket, cur_writer.as_deref(), -(c.size as i64), -1)?;
     }
     let mut m = meta.clone();
     m.created_at = at;
     m.deleted_at = None;
     insert_object(tx, index, bucket, key, &m)?;
+    set_writer(tx, bucket, key, index, share)?;
     adjust_usage(tx, bucket, m.size as i64, 1)?;
+    adjust_share(tx, bucket, share, m.size as i64, 1)?;
     Ok(RaftResponse::Written {
         version: index,
         etag: m.etag,
@@ -2104,17 +2292,11 @@ enum Skip<'a> {
     Part(&'a str, u32),
 }
 
-/// What `bucket` holds against its quota: its objects' stored bytes and the parts of its
-/// unfinished uploads (less `skip`). Open sessions are counted apart, by their opening.
+/// What `bucket` holds against its owner's quota: the owner's stored bytes (not what shares
+/// store there) and the parts of its unfinished uploads (less `skip`). Open sessions are
+/// counted apart, by their opening.
 fn held_tx(conn: &Connection, bucket: &str, skip: Skip<'_>) -> Result<u64> {
-    let stored: i64 = conn
-        .query_row(
-            "select bytes from bucket_usage where bucket=?1",
-            params![bucket],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(0);
+    let stored = owner_used_tx(conn, bucket)?;
     let parts: i64 = match skip {
         Skip::Nothing => conn.query_row(
             "select coalesce(sum(size), 0) from parts where bucket=?1",
@@ -2132,9 +2314,7 @@ fn held_tx(conn: &Connection, bucket: &str, skip: Skip<'_>) -> Result<u64> {
             |r| r.get(0),
         )?,
     };
-    Ok(u64::try_from(stored)
-        .unwrap_or(0)
-        .saturating_add(u64::try_from(parts).unwrap_or(0)))
+    Ok(stored.saturating_add(u64::try_from(parts).unwrap_or(0)))
 }
 
 fn load_upload(tx: &Transaction<'_>, bucket: &str, upload_id: &str) -> Result<Option<UploadMeta>> {
@@ -2822,5 +3002,135 @@ mod tests {
         assert!(!p2.is_truncated);
         let empty = db.list("b", "zz", None, None, 10).unwrap();
         assert!(empty.entries.is_empty() && !empty.is_truncated);
+    }
+
+    // ---- shares (S14) ------------------------------------------------------------------------
+
+    fn put_req(key: &str, seed: u8, quota: QuotaCheck) -> RaftRequest {
+        RaftRequest::Put {
+            bucket: "b".into(),
+            key: key.into(),
+            meta: meta("e", seed),
+            if_match: None,
+            if_none_match_any: false,
+            quota,
+        }
+    }
+
+    /// The owner's quota of `bytes`.
+    fn quota(bytes: u64) -> QuotaCheck {
+        QuotaCheck::Enforce(StoredBytes(bytes))
+    }
+
+    fn charged(share: &str, cap: u64, inner: RaftRequest) -> RaftRequest {
+        RaftRequest::Charged {
+            share: share.into(),
+            cap_bytes: cap,
+            inner: Box::new(inner),
+        }
+    }
+
+    /// A participant's writes count against its share and fit the share's cap; they never fill
+    /// the owner's quota, so the owner's own work still goes up (sec-share-quota-dos's server
+    /// half). Before, every byte in a bucket counted against its owner.
+    #[test]
+    fn a_share_s_writes_fit_its_cap_and_never_count_against_the_owner() {
+        let mut db = MetaDb::open_memory().unwrap();
+        // the owner's quota holds two objects of 100 bytes
+        assert!(matches!(apply(&mut db, 1, put_req("mine/1", 1, quota(200))), RaftResponse::Written { .. }));
+        // the share may store 300: three objects, not a fourth
+        for (i, k) in ["shared/a", "shared/b", "shared/c"].iter().enumerate() {
+            let r = apply(&mut db, 2 + i as u64, charged("s1", 300, put_req(k, 10 + i as u8, quota(200))));
+            assert!(matches!(r, RaftResponse::Written { .. }), "{k}: {r:?}");
+        }
+        let over = apply(&mut db, 5, charged("s1", 300, put_req("shared/d", 20, quota(200))));
+        assert_eq!(over, RaftResponse::QuotaExceeded, "past the cap");
+        assert_eq!(db.share_usage("b", "s1").unwrap(), (300, 3));
+        assert_eq!(db.owner_usage("b").unwrap(), 100, "the owner pays for its own only");
+        assert_eq!(db.usage("b").unwrap(), (400, 4), "the bucket holds everything");
+        // the owner's second object still fits its quota of 200
+        let mine = apply(&mut db, 6, put_req("mine/2", 2, quota(200)));
+        assert!(matches!(mine, RaftResponse::Written { .. }), "{mine:?}");
+        let full = apply(&mut db, 7, put_req("mine/3", 3, quota(200)));
+        assert_eq!(full, RaftResponse::QuotaExceeded);
+    }
+
+    /// Deleting or replacing a version gives its bytes back to whoever they were charged to,
+    /// and a restored version is charged as it was when written.
+    #[test]
+    fn deletes_overwrites_and_restores_move_bytes_between_the_right_accounts() {
+        let mut db = MetaDb::open_memory().unwrap();
+        apply(&mut db, 1, charged("s1", 1000, put_req("shared/a", 1, ROOMY)));
+        assert_eq!(db.share_usage("b", "s1").unwrap(), (100, 1));
+        // the owner replaces the participant's file: it is the owner's now
+        apply(&mut db, 2, put_req("shared/a", 2, ROOMY));
+        assert_eq!(db.share_usage("b", "s1").unwrap(), (0, 0));
+        assert_eq!(db.owner_usage("b").unwrap(), 100);
+        // the participant writes another and deletes it
+        apply(&mut db, 3, charged("s1", 1000, put_req("shared/b", 3, ROOMY)));
+        assert_eq!(db.share_usage("b", "s1").unwrap(), (100, 1));
+        let del = RaftRequest::Delete {
+            bucket: "b".into(),
+            key: "shared/b".into(),
+            at: 50,
+            if_match: None,
+        };
+        assert_eq!(apply(&mut db, 4, del), RaftResponse::Deleted { existed: true });
+        assert_eq!(db.share_usage("b", "s1").unwrap(), (0, 0));
+        // restored as of before the delete: charged to the share again
+        let restore = RaftRequest::Restore {
+            bucket: "b".into(),
+            prefix: "shared/b".into(),
+            as_of: 49,
+            at: 60,
+        };
+        assert!(matches!(apply(&mut db, 5, restore), RaftResponse::Restored { .. }));
+        assert_eq!(db.share_usage("b", "s1").unwrap(), (100, 1));
+        assert_eq!(db.owner_usage("b").unwrap(), 100);
+    }
+
+    /// A share's upload session is held against its cap; only a write is ever charged.
+    #[test]
+    fn a_share_s_session_fits_its_cap_and_only_writes_are_charged() {
+        let mut db = MetaDb::open_memory().unwrap();
+        let open = |session: u8, reserved: u64| RaftRequest::SessionOpen {
+            bucket: "b".into(),
+            session: [session; 16],
+            nonce: [session; 32],
+            reserved,
+            chunk_limit: 4,
+            ttl_secs: 600,
+            at: 10,
+            quota: quota(50),
+            replaces: None,
+        };
+        // the owner's quota of 50 does not hold a share's session; the share's cap does
+        assert_eq!(apply(&mut db, 1, charged("s1", 500, open(1, 400))), RaftResponse::Ok);
+        assert_eq!(
+            apply(&mut db, 2, charged("s1", 500, open(2, 600))),
+            RaftResponse::QuotaExceeded
+        );
+        let del = RaftRequest::Delete {
+            bucket: "b".into(),
+            key: "x".into(),
+            at: 10,
+            if_match: None,
+        };
+        assert!(matches!(apply(&mut db, 3, charged("s1", 500, del)), RaftResponse::Error(_)));
+        let nested = charged("s1", 500, charged("s2", 500, put_req("y", 1, ROOMY)));
+        assert!(matches!(apply(&mut db, 4, nested), RaftResponse::Error(_)));
+    }
+
+    /// A bucket's purge forgets what its shares stored.
+    #[test]
+    fn a_bucket_purge_forgets_its_shares() {
+        let mut db = MetaDb::open_memory().unwrap();
+        apply(&mut db, 1, charged("s1", 1000, put_req("shared/a", 1, ROOMY)));
+        let purge = RaftRequest::BucketPurge {
+            bucket: "b".into(),
+            at: 100,
+        };
+        apply(&mut db, 2, purge);
+        assert_eq!(db.share_usage("b", "s1").unwrap(), (0, 0));
     }
 }

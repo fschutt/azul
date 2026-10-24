@@ -1,0 +1,241 @@
+//! The account policy test (V7, srv-account-never-deleted): quota overage, an expired plan, a
+//! failed payment, a smaller plan, inactivity and an abuse flag never delete an active drive's
+//! data. Unpaid ends read-only with numbered notices and a log entry; the only paths to a deletion
+//! are an operator's ban and a pool drive nobody took, and a new one fails the last test here.
+
+use azlin_proto::creds::{self, Perms};
+use serde_json::{json, Value as J};
+
+use crate::ban::Ban;
+use crate::drives::pending_tests::{body_of, call, logged_actions, rows_of, writes, T};
+use crate::policy::{self, GRACE_SECS};
+use crate::tests::{ready, scripted_sent};
+
+const DAY: i64 = 86_400;
+
+fn kinds(n: &[policy::Notice]) -> Vec<(u32, &'static str)> {
+    n.iter().map(|x| (x.n, x.kind)).collect()
+}
+
+/// An expired plan and a failed payment are the same path: the period is not extended. Its
+/// steps come as numbered notices; read-only comes only after the grace, and nothing after it
+/// but a payment.
+#[test]
+fn an_unpaid_drive_meets_numbered_notices_then_read_only_and_never_a_deletion() {
+    let p = T;
+    let at = |now: i64| kinds(&policy::notices("active", Some(p), None, now));
+    assert!(at(p - 8 * DAY).is_empty(), "nothing to say yet");
+    assert_eq!(at(p - 3 * DAY), vec![(1, "period_ends_soon")]);
+    assert_eq!(at(p + DAY), vec![(1, "period_ends_soon"), (2, "period_ended")]);
+    let ended = policy::notices("active", Some(p), None, p + DAY);
+    assert_eq!(ended[1].next, Some(("read_only", p + GRACE_SECS)), "it says when");
+    assert!(!policy::read_only_due("active", Some(p), p + GRACE_SECS));
+    assert!(policy::read_only_due("active", Some(p), p + GRACE_SECS + 1));
+    let late = policy::notices("read_only", Some(p), None, p + 400 * DAY);
+    assert_eq!(
+        kinds(&late),
+        vec![(1, "period_ends_soon"), (2, "period_ended"), (3, "read_only")]
+    );
+    assert_eq!(late[2].next, None, "read-only waits for a payment, never for a deletion");
+    // a paid drive says nothing; a drive already read-only is not turned again
+    assert!(at(p - 30 * DAY).is_empty());
+    assert!(!policy::read_only_due("read_only", Some(p), p + 400 * DAY));
+    assert!(!policy::read_only_due("pool", Some(p), p + 400 * DAY));
+}
+
+/// A ban is an operator's decision with a reason and a grace: read-only, then locked, and the
+/// purge 30 days after that is the next step the notice names, so the customer sees it coming.
+#[test]
+fn a_ban_names_its_steps_and_the_purge_it_leads_to() {
+    let ban = Ban {
+        reason: "reported".into(),
+        until: T + DAY,
+    };
+    let during = policy::notices("active", Some(T + 30 * DAY), Some(&ban), T);
+    assert_eq!(kinds(&during), vec![(1, "banned")]);
+    let after = policy::notices("active", Some(T + 30 * DAY), Some(&ban), T + 2 * DAY);
+    assert_eq!(kinds(&after), vec![(1, "banned"), (2, "ban_locked")]);
+    assert_eq!(
+        after[1].next,
+        Some(("purged", T + DAY + policy::BAN_PURGE_SECS))
+    );
+}
+
+/// The drive of `rows_of` with its period ended `ago` seconds before [`T`].
+fn unpaid(ago: i64) -> Vec<(&'static str, Vec<crate::tests::Row>)> {
+    let mut a = rows_of("owner", false, "active");
+    for (needle, found) in a.iter_mut() {
+        if *needle == "from drives d" {
+            for (col, v) in found[0].iter_mut() {
+                if *col == "period_until" {
+                    *v = json!(T - ago);
+                }
+            }
+        }
+    }
+    a
+}
+
+fn perms_of(credentials: &J) -> Perms {
+    let master = azlin_proto::master::MasterKey::new(0, [7; 32]);
+    let akid = credentials["access_key_id"].as_str().unwrap_or("");
+    let token = credentials["session_token"].as_str().unwrap_or("");
+    let (block, word, _) = creds::parse_access_key_id(akid).expect("an access key id");
+    let secret = creds::derive_block_secret(&master.key, block, word);
+    creds::verify(&secret, akid, token, T).expect("credentials a node takes").perms
+}
+
+/// Past the grace a refresh turns the drive read-only: the bucket's row read-only (never marked
+/// deleted), read-only credentials, the step in the drive's log, the notices numbered.
+#[test]
+fn a_refresh_past_the_grace_makes_the_drive_read_only_logs_it_and_deletes_nothing() {
+    let (svc, seen, sent) = scripted_sent(unpaid(GRACE_SECS + DAY));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert_eq!(body["read_only"], true, "{body}");
+    assert_eq!(perms_of(&body["credentials"]), Perms::Ro, "reads only");
+    let n: Vec<(i64, String)> = body["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| (x["n"].as_i64().unwrap(), x["kind"].as_str().unwrap().to_string()))
+        .collect();
+    assert_eq!(n.last(), Some(&(3, "read_only".to_string())), "{body}");
+    let written = writes(&seen);
+    assert!(
+        written.iter().any(|w| w.contains("set status = 'read_only'")),
+        "{written:#?}"
+    );
+    assert!(logged_actions(&sent).iter().any(|a| a == "read_only"), "the drive's log");
+    let sent = sent.lock().unwrap().clone();
+    let bucket = sent
+        .iter()
+        .find(|s| s["sql"].as_str().is_some_and(|q| q.starts_with("update buckets set")))
+        .expect("the bucket turns read-only");
+    // update_bucket's arguments: block, quota, read_only, canary, retention, lockdown, deleted_at
+    assert_eq!(bucket["args"][2]["value"], "1", "read-only: {bucket}");
+    assert_eq!(bucket["args"][6]["type"], "null", "never marked deleted: {bucket}");
+    assert!(
+        sent.iter().all(|s| {
+            let q = s["sql"].as_str().unwrap_or("");
+            !q.starts_with("delete from drives ") && !q.starts_with("delete from buckets ")
+        }),
+        "nothing deleted"
+    );
+}
+
+/// Within the grace the drive stays writable: the notices say what comes and when.
+#[test]
+fn within_the_grace_the_drive_stays_writable_and_is_told_when_it_turns_read_only() {
+    let (svc, seen, _) = scripted_sent(unpaid(DAY));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    let body = body_of(&r);
+    assert_eq!(r.status, 200, "{body}");
+    assert_eq!(perms_of(&body["credentials"]), Perms::Rw);
+    let ended = &body["notices"][1];
+    assert_eq!(ended["kind"], "period_ended", "{body}");
+    assert_eq!(
+        ended["next"]["at"],
+        azlin_proto::time::rfc3339(T - DAY + GRACE_SECS),
+        "{body}"
+    );
+    assert!(writes(&seen).iter().all(|w| !w.contains("'read_only'")));
+}
+
+/// Inactivity forgets an idle device's token family, never the drive: the tick's retention
+/// touches no drive, bucket or member row.
+#[test]
+fn inactivity_forgets_devices_never_drives() {
+    let stmts = crate::retention(T);
+    let idle = stmts
+        .iter()
+        .any(|s| s.sql.starts_with("delete from drive_tokens ") && s.sql.contains("last_used_at"));
+    assert!(idle, "idle families are forgotten");
+    for s in &stmts {
+        let q = s.sql.to_ascii_lowercase();
+        for table in ["drives", "buckets", "drive_members", "recovery_keys"] {
+            assert!(
+                !q.starts_with(&format!("delete from {table} ")) && !q.starts_with(&format!("update {table} ")),
+                "{}",
+                s.sql
+            );
+        }
+    }
+}
+
+/// Every place in the token server that can mark data deleted, lower a quota or turn a drive
+/// read-only. Today: an operator's ban at the end of its grace, a pool drive nobody took, the
+/// unpaid refresh above, and a share's cap taken from the grantee's quota. A new one fails here until it is shown to keep V7 and listed.
+#[test]
+fn no_policy_path_deletes_an_active_drive_s_data() {
+    const SOURCES: &[(&str, &str)] = &[
+        ("ban.rs", include_str!("../ban.rs")),
+        ("blind.rs", include_str!("../blind.rs")),
+        ("cash.rs", include_str!("../cash.rs")),
+        ("drives.rs", include_str!("../drives.rs")),
+        ("lib.rs", include_str!("../lib.rs")),
+        ("payments.rs", include_str!("../payments.rs")),
+        ("policy.rs", include_str!("../policy.rs")),
+        ("pool.rs", include_str!("../pool.rs")),
+        ("providers/dlocal.rs", include_str!("../providers/dlocal.rs")),
+        ("providers/ebanx.rs", include_str!("../providers/ebanx.rs")),
+        ("providers/fake.rs", include_str!("../providers/fake.rs")),
+        ("providers/gocardless.rs", include_str!("../providers/gocardless.rs")),
+        ("providers/komoju.rs", include_str!("../providers/komoju.rs")),
+        ("providers/mod.rs", include_str!("../providers/mod.rs")),
+        ("providers/offer.rs", include_str!("../providers/offer.rs")),
+        ("providers/routes.rs", include_str!("../providers/routes.rs")),
+        ("providers/stripe.rs", include_str!("../providers/stripe.rs")),
+        ("recovery.rs", include_str!("../recovery.rs")),
+        ("renew.rs", include_str!("../renew.rs")),
+        ("shares.rs", include_str!("../shares.rs")),
+        ("tax.rs", include_str!("../tax.rs")),
+        ("tiers.rs", include_str!("../tiers.rs")),
+        ("upkeep.rs", include_str!("../upkeep.rs")),
+    ];
+    // what marks data deleted, purges it, lowers a quota or takes writes away
+    const SIGNS: &[&str] = &[
+        "deleted_at = Some(",
+        "deleted_at = ?",
+        "delete from drives ",
+        "delete from buckets ",
+        "status = 'deleted'",
+        "status = 'retired'",
+        "BucketPurge",
+        "quota_bytes = ",
+        "status = 'read_only'",
+    ];
+    // (file, what the line says): each one checked by a test of its own
+    const KNOWN: &[(&str, &str)] = &[
+        // an operator's ban, MAC'd by a token master, at the end of its grace (ban_tests)
+        ("ban.rs", "b.deleted_at = Some(ban.until)"),
+        // a pool drive nobody took: it never held data (pool.rs's own tests)
+        ("pool.rs", "status = 'retired', deleted_at = ? where id = ? and status = 'pool'"),
+        ("pool.rs", "b.deleted_at = Some(at)"),
+        // unpaid past the grace: read-only, never deleted (the tests above)
+        ("drives.rs", "set status = 'read_only' where id = ? and status = 'active'"),
+        // a share the grantee accepted takes its cap from the grantee's own quota, and gives it
+        // back when it ends: the grantee's choice, never a deletion (share_tests)
+        ("shares.rs", "b.quota_bytes = left"),
+    ];
+    let mut found: Vec<(String, String)> = Vec::new();
+    for (file, text) in SOURCES {
+        for line in text.lines() {
+            if SIGNS.iter().any(|s| line.contains(s)) {
+                found.push((file.to_string(), line.trim().to_string()));
+            }
+        }
+    }
+    let unknown: Vec<&(String, String)> = found
+        .iter()
+        .filter(|(f, l)| !KNOWN.iter().any(|(kf, kl)| f == kf && l.contains(kl)))
+        .collect();
+    assert!(unknown.is_empty(), "a new path that can delete data or take writes away: {unknown:#?}");
+    for (kf, kl) in KNOWN {
+        assert!(
+            found.iter().any(|(f, l)| f == kf && l.contains(kl)),
+            "{kf}: {kl} is gone; update this list"
+        );
+    }
+}

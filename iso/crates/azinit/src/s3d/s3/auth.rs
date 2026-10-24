@@ -41,6 +41,36 @@ impl Caller {
     pub fn prefix(&self) -> Option<&str> {
         self.principal.as_ref().and_then(|p| p.prefix.as_deref())
     }
+
+    /// The share whose credential this is (S14): its writes are charged to it.
+    pub fn share(&self) -> Option<&str> {
+        self.principal
+            .as_ref()
+            .and_then(|p| azlin_proto::control::share_of_member(p.member.as_deref()))
+    }
+}
+
+/// Why a share's credential is refused (S14), if it is: its grant (only signed ones reach the
+/// snapshot) must be accepted and not revoked, for the credential's bucket and prefix, and
+/// writable for a read-write credential. A revoked share reads nothing from then on, whatever
+/// its credentials' lifetime.
+pub fn share_refusal(
+    grant: Option<&azlin_proto::control::ShareGrant>,
+    p: &Principal,
+) -> Option<&'static str> {
+    let Some(g) = grant else {
+        return Some("no such share");
+    };
+    if !g.live() {
+        return Some("this share was revoked");
+    }
+    if g.bucket != p.bucket || p.prefix.as_deref() != Some(g.prefix.as_str()) {
+        return Some("the credential does not match its share");
+    }
+    if p.perms.can_write() && !g.writable() {
+        return Some("this share is read-only");
+    }
+    None
 }
 
 /// Whether `key` is inside the granted prefix (`None`: the whole bucket).
@@ -451,6 +481,11 @@ impl S3Access for Auth {
                     &alt,
                     &rid,
                 ));
+            }
+            if let Some(id) = azlin_proto::control::share_of_member(principal.member.as_deref()) {
+                if let Some(why) = share_refusal(st.share_grant(id), &principal) {
+                    return Err(errors::azlin(AzlinError::CredentialsRevoked, why, &alt, &rid));
+                }
             }
             Caller {
                 bucket: principal.bucket.clone(),

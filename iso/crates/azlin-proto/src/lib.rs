@@ -25,6 +25,7 @@
 
 pub mod acme;
 pub mod alerts;
+pub mod announce;
 #[cfg(feature = "approvals")]
 pub mod approval;
 pub mod claim;

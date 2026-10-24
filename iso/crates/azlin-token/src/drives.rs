@@ -1097,6 +1097,11 @@ pub async fn signup_response<H: HttpPost>(
         crate::ban::add_fields(&mut out, b);
         out["read_only"] = json!(true);
     }
+    // the newest restore of the bucket: the client takes an older index as it, once (V3)
+    out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
+    // the policy's steps this drive has reached, numbered (V7)
+    let notices = crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
+    out["notices"] = crate::policy::notices_json(&notices);
     Ok(out)
 }
 
@@ -1117,6 +1122,19 @@ fn read_only_reason(
         _ if status == "read_only" => Some(ReadOnlyWhy::Unpaid.as_str()),
         _ => None,
     }
+}
+
+/// The newest restore announcement of `bucket` a token master signed, as clients get it, or
+/// null (azlin_proto::announce).
+pub async fn restore_answer<H: HttpPost>(
+    svc: &Service<H>,
+    bucket: &str,
+    now: i64,
+) -> Result<J, Response> {
+    let masters = svc.verifying_masters(now).await?;
+    azlin_proto::announce::answer_for(&svc.db, bucket, &masters)
+        .await
+        .map_err(db_err)
 }
 
 /// Creates the drive, its bucket and the first token family on the spot: the dev signup
@@ -1264,19 +1282,22 @@ async fn refresh_checks<H: HttpPost>(
             .map_err(db_err)?;
         d.status = "active".into();
     }
-    // Unpaid past the grace period: read-only credentials (§4.9).
-    if d.status == "active"
-        && d.period_until
-            .map(|p| now > p + READ_ONLY_GRACE_SECS)
-            .unwrap_or(false)
-    {
-        svc.db
+    // Unpaid past the grace period: read-only credentials (§4.9), never a deletion (V7). The
+    // step is in the drive's log once, whichever device's refresh made it.
+    if crate::policy::read_only_due(&d.status, d.period_until, now) {
+        let changed = svc
+            .db
             .execute(
-                "update drives set status = 'read_only' where id = ?",
+                "update drives set status = 'read_only' where id = ? and status = 'active'",
                 args![id],
             )
             .await
             .map_err(db_err)?;
+        if changed > 0 {
+            let detail = crate::policy::read_only_detail(d.period_until.unwrap_or(0));
+            let log = azlin_proto::stmts::lockdown_log(id, now, "read_only", "policy", Some(&*detail));
+            svc.db.execute_many(&[log]).await.map_err(db_err)?;
+        }
         change_bucket(svc, &d.bucket, |b| {
             b.set_read_only(Some(ReadOnlyWhy::Unpaid))
         })
@@ -1347,6 +1368,9 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
     if let Some(ban) = &drive.ban {
         crate::ban::add_fields(&mut out, ban);
     }
+    out["restore"] = restore_answer(svc, &drive.bucket, now).await?;
+    let notices = crate::policy::notices(&drive.status, drive.period_until, drive.ban.as_ref(), now);
+    out["notices"] = crate::policy::notices_json(&notices);
     Ok(Response::json(200, out))
 }
 
@@ -2397,6 +2421,24 @@ pub async fn restore<H: HttpPost>(
     let rid = azlin_proto::random_id("r_");
     // signed (AZLINSEC17 fix 5): the leader applies no request a generation did not sign
     let master = svc.current_master().await?;
+    // announced before it is queued: the older index the restore brings back is then taken as
+    // this restore by every device, not refused as a rollback (V3)
+    svc.db
+        .execute(&crate::schema_table("restore_announcements"), vec![])
+        .await
+        .map_err(db_err)?;
+    azlin_proto::announce::announce(
+        &svc.db,
+        &master,
+        &drive.bucket,
+        azlin_proto::announce::KIND_POINT_IN_TIME,
+        Some(as_of),
+        &prefix,
+        "device",
+        now,
+    )
+    .await
+    .map_err(db_err)?;
     let queue = vec![
         Stmt::new(crate::schema_table("restore_requests"), vec![]),
         rowsig::restore_insert(&master, &rid, &drive.bucket, &prefix, as_of, now),
@@ -2852,3 +2894,7 @@ mod refresh_tests;
 #[cfg(test)]
 #[path = "tests/expiry_tests.rs"]
 mod expiry_tests;
+
+#[cfg(test)]
+#[path = "tests/announce_tests.rs"]
+mod announce_tests;

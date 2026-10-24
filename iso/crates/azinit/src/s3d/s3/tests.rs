@@ -588,3 +588,85 @@ fn a_hello_below_the_minimum_is_answered_426_and_no_hello_goes_on() {
     assert!(client_too_old(None).is_none());
     assert_eq!(AzlinError::ClientTooOld.s3(), (426, "AzlinClientTooOld"));
 }
+
+/// A share's credential counts only while its signed grant is accepted and not revoked, for its
+/// own bucket and prefix, and writes only through a read-write share (S14).
+#[test]
+fn a_share_s_credential_counts_only_with_its_live_grant() {
+    use azlin_proto::control::ShareGrant;
+    use azlin_proto::creds::{Perms, Principal};
+    let grant = ShareGrant {
+        id: "s1".into(),
+        bucket: "d-x".into(),
+        prefix: "shared/".into(),
+        owner_drive: "d_x".into(),
+        grantee_drive: "d_y".into(),
+        perms: "rw".into(),
+        cap_bytes: 1000,
+        created_at: 1,
+        accepted_at: Some(2),
+        revoked_at: None,
+    };
+    let principal = |perms: Perms, prefix: Option<&str>| Principal {
+        v: 1,
+        drive: "d_x".into(),
+        bucket: "d-x".into(),
+        perms,
+        prefix: prefix.map(String::from),
+        member: Some("share:s1".into()),
+        issued_at: 1,
+        expires_at: 10,
+        block_id: 1,
+        epoch: 1,
+        nonce: [0; 8],
+    };
+    let rw = principal(Perms::Rw, Some("shared/"));
+    assert_eq!(auth::share_refusal(Some(&grant), &rw), None);
+    assert!(auth::share_refusal(None, &rw).is_some(), "no grant");
+    let revoked = ShareGrant {
+        revoked_at: Some(3),
+        ..grant.clone()
+    };
+    assert!(auth::share_refusal(Some(&revoked), &rw).is_some());
+    let pending = ShareGrant {
+        accepted_at: None,
+        ..grant.clone()
+    };
+    assert!(auth::share_refusal(Some(&pending), &rw).is_some(), "not accepted yet");
+    let elsewhere = principal(Perms::Rw, Some("other/"));
+    assert!(auth::share_refusal(Some(&grant), &elsewhere).is_some());
+    let whole = principal(Perms::Rw, None);
+    assert!(auth::share_refusal(Some(&grant), &whole).is_some(), "never the whole bucket");
+    let ro = ShareGrant {
+        perms: "ro".into(),
+        ..grant.clone()
+    };
+    assert!(auth::share_refusal(Some(&ro), &rw).is_some(), "a read-only share writes nothing");
+    let reader = principal(Perms::Ro, Some("shared/"));
+    assert_eq!(auth::share_refusal(Some(&ro), &reader), None);
+}
+
+/// Only a share's writes are charged to it; the owner's and every other entry go as they are.
+#[test]
+fn only_a_share_s_writes_are_charged() {
+    let put = RaftRequest::Put {
+        bucket: "d-x".into(),
+        key: "shared/a".into(),
+        meta: ObjectMeta::default(),
+        if_match: None,
+        if_none_match_any: false,
+        quota: QuotaCheck::of_quota(None),
+    };
+    assert!(matches!(
+        charged(Some("s1"), put.clone()),
+        RaftRequest::Charged { ref share, .. } if share == "s1"
+    ));
+    assert_eq!(charged(None, put.clone()), put);
+    let del = RaftRequest::Delete {
+        bucket: "d-x".into(),
+        key: "shared/a".into(),
+        at: 0,
+        if_match: None,
+    };
+    assert_eq!(charged(Some("s1"), del.clone()), del, "a delete frees, it is not charged");
+}

@@ -64,6 +64,10 @@ impl Unsealed {
     pub fn bucket(&self, name: &str) -> Option<&Bucket> {
         self.snap.bucket(name)
     }
+    /// Share grant `id` (S14), as verified.
+    pub fn share_grant(&self, id: &str) -> Option<&azlin_proto::control::ShareGrant> {
+        self.snap.share_grant(id)
+    }
     /// Whether credentials of generation `gen` count at `at`: trusted and not retired (every
     /// generation while none is known).
     fn generation_live(&self, gen: u32, at: i64) -> bool {
@@ -968,6 +972,36 @@ impl Control {
                 last.snap.tls_domain_certs.clone()
             }
         };
+        // The shares of this block's buckets (S14), asked for on their own as the certificates
+        // above: a database before the table keeps the poll whole and what the last poll saw.
+        let mut sigs_shares: Vec<(String, rowsig::RowSig)> = Vec::new();
+        let share_grants = match c
+            .query(
+                "select share_grants.* from share_grants join buckets on buckets.name = share_grants.bucket where buckets.block_id = ?",
+                args![block_id],
+            )
+            .await
+        {
+            Ok(rows) => rows
+                .iter()
+                .map(|r| {
+                    let g = rows::row_share_grant(r);
+                    sigs_shares.push((rowsig::share_grant_key(&g.id), rows::row_sig(r)));
+                    g
+                })
+                .collect(),
+            Err(e) => {
+                log::debug!("control: share_grants: {e}");
+                let last = self.get();
+                for g in &last.snap.share_grants {
+                    let key = rowsig::share_grant_key(&g.id);
+                    if let Some(sig) = last.snap.sigs.get(&key) {
+                        sigs_shares.push((key, sig.clone()));
+                    }
+                }
+                last.snap.share_grants.clone()
+            }
+        };
         // the generations once more, read after the rows: a row re-signed by a new generation right
         // after its activation is never judged by a list from before that activation
         let again = c
@@ -1068,6 +1102,8 @@ impl Control {
         });
         snap.tls_domain_certs = domain_certs;
         snap.sigs.extend(sigs_tls);
+        snap.share_grants = share_grants;
+        snap.sigs.extend(sigs_shares);
         snap.node_config = res(9)
             .iter()
             .map(|r| (r.str("key"), r.str("value")))

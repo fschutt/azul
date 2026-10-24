@@ -1172,7 +1172,7 @@ Options:
       --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --no-up        Run against an already running environment (no up/down)
       --keep         Keep the environment running afterwards
-      --only <ONLY>  Only these suites (azdrive, metadata, multipart, token, aws, rclone)
+      --only <ONLY>  Only these suites (azdrive, metadata, multipart, token, shares, aws, rclone, images)
   -h, --help         Print help
 ```
 
@@ -5584,9 +5584,10 @@ The one-server stage's off-site copy: its state, an object's repair from it, a s
 azctl offsite [OPTIONS] <COMMAND>
 
 Commands:
-  status   The copier's state on a node: the lag, what it copied, the last error, a restore's progress
-  repair   Puts back the chunks of an object that no longer read, from their range in the copy
-  restore  Writes every live object of the copy into a new server through its normal write path
+  status    The copier's state on a node: the lag, what it copied, the last error, a restore's progress
+  repair    Puts back the chunks of an object that no longer read, from their range in the copy
+  restore   Writes every live object of the copy into a new server through its normal write path. With --wait, every bucket it wrote is announced to its devices when it is done (see `offsite announce`)
+  announce  Announces a restore to the devices of the buckets it covered (signed, one epoch up): they take the older index they meet as this restore and send again what it lacks, instead of refusing it as a rollback. `restore --wait` does it itself
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -5630,7 +5631,7 @@ Options:
 
 #### `azctl offsite restore`
 
-Writes every live object of the copy into a new server through its normal write path
+Writes every live object of the copy into a new server through its normal write path. With --wait, every bucket it wrote is announced to its devices when it is done (see `offsite announce`)
 
 ```
 azctl offsite restore [OPTIONS] --node <NODE>
@@ -5638,11 +5639,33 @@ azctl offsite restore [OPTIONS] --node <NODE>
 Options:
       --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
       --node <NODE>  
-      --wait         Wait until the restore is done and show its totals
+      --wait         Wait until the restore is done, show its totals and announce it
       --yes          Answer yes to confirmations (scripted tests against a test account only)
       --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help         Print help
 ```
+
+#### `azctl offsite announce`
+
+Announces a restore to the devices of the buckets it covered (signed, one epoch up): they take the older index they meet as this restore and send again what it lacks, instead of refusing it as a rollback. `restore --wait` does it itself
+
+```
+azctl offsite announce [OPTIONS]
+
+Options:
+      --env <ENV>      Environment: trial | live (dev commands use their own `dev` environment)
+      --bucket <BUCKET>  A bucket (repeat for more)
+      --node <NODE>    Every bucket of this server's block
+      --as-of <AS_OF>  The moment the restored data is from (RFC 3339 or unix seconds), when known
+      --dry-run        The plan only: the buckets it would announce
+      --yes            Answer yes to confirmations (scripted tests against a test account only)
+      --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help           Print help
+```
+
+A restore without `--wait` is announced afterwards with `azctl offsite announce --node <node>`. Until a
+bucket is announced its devices refuse the older index as a rollback (the problem `remote-rollback`) and
+change nothing; once announced they heal from what they hold.
 
 ### `azctl backup`
 

@@ -28,7 +28,7 @@ use std::time::Instant;
 
 use azlin_proto::errors::AzlinError;
 use azlin_proto::raft::{
-    ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, MAX_OBJECT_SIZE, MAX_PARTS,
+    ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, StoredBytes, MAX_OBJECT_SIZE, MAX_PARTS,
 };
 use azlin_proto::rpc::UploadMeta;
 use bytes::Bytes;
@@ -196,7 +196,7 @@ impl AzlinS3 {
 
     async fn propose(&self, cx: &Ctx, req: RaftRequest) -> S3Result<RaftResponse> {
         self.node
-            .propose(req)
+            .propose(charged(cx.caller.share(), req))
             .await
             .map_err(|e| self.node_err(cx, e))
     }
@@ -233,10 +233,11 @@ impl AzlinS3 {
     }
 
     /// The early answer, before the body is read: `incoming` more bytes against what the bucket
-    /// holds (its stored bytes and the parts of its unfinished uploads). The state machine checks
-    /// again when the write applies, with the leader's quota and in log order.
-    /// Refuses early a write of `incoming` bytes that cannot fit, net of the object it replaces
-    /// (`replaces`: its key): a full drive still rewrites an object of the same size.
+    /// holds for its owner (the owner's stored bytes and the parts of the unfinished uploads),
+    /// net of the object it replaces (`replaces`: its key), so a full drive still rewrites an
+    /// object of the same size. A share's write is held against the share's cap instead (S14),
+    /// and the owner's quota never counts it. The state machine checks again when the write
+    /// applies, with the leader's quota and in log order.
     fn quota_precheck(
         &self,
         cx: &Ctx,
@@ -244,6 +245,18 @@ impl AzlinS3 {
         replaces: Option<&str>,
         incoming: u64,
     ) -> S3Result<()> {
+        if let Some(share) = cx.caller.share() {
+            let st = self.node.control.get();
+            let cap = st
+                .share_grant(share)
+                .filter(|g| g.writable())
+                .map_or(0, |g| g.cap_bytes.max(0) as u64);
+            let used = self.node.share_usage(bucket, share);
+            if QuotaCheck::Enforce(StoredBytes(cap)).refuses(used, incoming, 0) {
+                return Err(self.azlin(cx, AzlinError::QuotaExceeded, "the share is full"));
+            }
+            return Ok(());
+        }
         let freed = replaces.map_or(0, |key| self.node.object_size(bucket, key));
         if self
             .quota_of(bucket)
@@ -565,6 +578,26 @@ pub fn digest_mismatch(
     None
 }
 
+/// A write through a share's credential, charged to the share (S14): its Put, Commit,
+/// CompleteMultipartUpload or upload session goes in a `Charged` entry, whose cap the leader
+/// fills from the grant. Everything else is proposed as it is.
+pub fn charged(share: Option<&str>, req: RaftRequest) -> RaftRequest {
+    match (share, &req) {
+        (
+            Some(s),
+            RaftRequest::Put { .. }
+            | RaftRequest::Commit { .. }
+            | RaftRequest::MultipartComplete { .. }
+            | RaftRequest::SessionOpen { .. },
+        ) => RaftRequest::Charged {
+            share: s.to_string(),
+            cap_bytes: 0,
+            inner: Box::new(req),
+        },
+        _ => req,
+    }
+}
+
 /// What a request body's read error is to the data path: s3s's size limit is `TooLarge`
 /// (`EntityTooLarge`), anything else a broken body.
 pub fn body_error(e: Box<dyn std::error::Error + Send + Sync>) -> NodeError {
@@ -795,6 +828,7 @@ impl S3 for AzlinS3 {
                 quota,
                 &mut body,
                 MAX_OBJECT_SIZE,
+                cx.caller.share(),
             )
             .await
             {
@@ -1354,16 +1388,27 @@ impl S3 for AzlinS3 {
             bucket_region: Some("us-east-1".into()),
             ..Default::default()
         });
-        // What the quota holds (the stored bytes and the unfinished uploads' parts), the quota,
-        // and the node's signed word on the bytes.
+        // What the quota counts and the quota: for the owner the bytes the drive holds (the
+        // stored bytes and the unfinished uploads' parts) with the node's signed word on them;
+        // for a share's credential its share's bytes and cap (S14), with no word on the drive.
         let bucket = req.input.bucket.to_string();
-        let held = self.node.held(&bucket);
         let st = self.node.control.get();
-        let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
-        let node_id = i64::try_from(self.node.cfg.node_id).unwrap_or(i64::MAX);
-        let now = crate::util::now();
-        let proof = usage_proof(node_id, &bucket, held, &self.node.cfg.seed, now);
-        for (name, value) in usage_headers(held, quota, Some(proof)) {
+        let (used, quota, proof) = match cx.caller.share() {
+            Some(share) => (
+                self.node.share_usage(&bucket, share),
+                st.share_grant(share).map_or(0, |g| g.cap_bytes),
+                None,
+            ),
+            None => {
+                let held = self.node.held(&bucket);
+                let node_id = i64::try_from(self.node.cfg.node_id).unwrap_or(i64::MAX);
+                let now = crate::util::now();
+                let proof = usage_proof(node_id, &bucket, held, &self.node.cfg.seed, now);
+                let quota = st.bucket(&bucket).map(|b| b.quota_bytes).unwrap_or(0);
+                (held, quota, Some(proof))
+            }
+        };
+        for (name, value) in usage_headers(used, quota, proof) {
             if let Ok(v) = http::HeaderValue::from_str(&value) {
                 resp.headers.insert(name, v);
             }
@@ -1454,6 +1499,7 @@ impl S3 for AzlinS3 {
                 quota,
                 &mut body,
                 MAX_OBJECT_SIZE,
+                cx.caller.share(),
             )
             .await
             {

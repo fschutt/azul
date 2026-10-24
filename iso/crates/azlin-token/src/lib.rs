@@ -29,10 +29,12 @@ pub mod cash;
 pub mod drives;
 pub mod idempotent;
 pub mod payments;
+pub mod policy;
 pub mod pool;
 pub mod providers;
 pub mod recovery;
 pub mod renew;
+pub mod shares;
 pub mod tax;
 pub mod tiers;
 pub mod upkeep;
@@ -1093,6 +1095,17 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "drives", id, "lockdown", "cancel"]) => {
                 drives::lockdown_cancel(self, id, &req, now).await
             }
+            ("POST", ["v1", "drives", id, "shares"]) => shares::create(self, id, &req, now).await,
+            ("GET", ["v1", "drives", id, "shares"]) => shares::list(self, id, &req, now).await,
+            ("POST", ["v1", "drives", id, "shares", sid, "accept"]) => {
+                shares::accept(self, id, sid, &req, now).await
+            }
+            ("POST", ["v1", "drives", id, "shares", sid, "credentials"]) => {
+                shares::credentials(self, id, sid, &req, now).await
+            }
+            ("DELETE", ["v1", "drives", id, "shares", sid]) => {
+                shares::end(self, id, sid, &req, now).await
+            }
             ("POST", ["v1", "drives", id, "restore"]) => drives::restore(self, id, &req, now).await,
             ("GET", ["v1", "drives", id, "restore", rid]) => {
                 drives::restore_status(self, id, rid, &req, now).await
@@ -1249,6 +1262,10 @@ pub(crate) mod price_tests;
 #[cfg(test)]
 #[path = "tests/provider_tests.rs"]
 mod provider_tests;
+
+#[cfg(test)]
+#[path = "tests/policy_tests.rs"]
+mod policy_tests;
 
 #[cfg(test)]
 mod tests {

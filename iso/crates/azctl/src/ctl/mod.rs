@@ -1271,12 +1271,31 @@ pub enum OffsiteCmd {
         dry_run: bool,
     },
     /// Writes every live object of the copy into a new server through its normal write path.
+    /// With --wait, every bucket it wrote is announced to its devices when it is done (see
+    /// `offsite announce`).
     Restore {
         #[arg(long)]
         node: String,
-        /// Wait until the restore is done and show its totals.
+        /// Wait until the restore is done, show its totals and announce it.
         #[arg(long)]
         wait: bool,
+    },
+    /// Announces a restore to the devices of the buckets it covered (signed, one epoch up): they
+    /// take the older index they meet as this restore and send again what it lacks, instead of
+    /// refusing it as a rollback. `restore --wait` does it itself.
+    Announce {
+        /// A bucket (repeat for more).
+        #[arg(long)]
+        bucket: Vec<String>,
+        /// Every bucket of this server's block.
+        #[arg(long)]
+        node: Option<String>,
+        /// The moment the restored data is from (RFC 3339 or unix seconds), when known.
+        #[arg(long)]
+        as_of: Option<String>,
+        /// The plan only: the buckets it would announce.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -3084,7 +3103,7 @@ pub enum TestCmd {
         /// Keep the environment running afterwards.
         #[arg(long)]
         keep: bool,
-        /// Only these suites (azdrive, metadata, multipart, token, aws, rclone, images).
+        /// Only these suites (azdrive, metadata, multipart, token, shares, aws, rclone, images).
         #[arg(long)]
         only: Vec<String>,
     },
@@ -5794,15 +5813,67 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                 }
                 OffsiteCmd::Restore { node, wait } => {
                     live_guard(&e, yes)?;
-                    let v = offsite::restore(&ops, &node, wait).await?;
+                    let mut v = offsite::restore(&ops, &node, wait).await?;
                     let failed = v
                         .get("failed")
                         .and_then(|f| f.as_array())
                         .is_some_and(|f| !f.is_empty());
+                    if wait {
+                        // the devices of every restored bucket take its older index as this
+                        // restore (V3); a failed restore is announced too, its files are older
+                        let buckets = offsite::restored_buckets(&v);
+                        let t = azinit::util::now();
+                        v["announced"] = offsite::announce(
+                            &ops.ctl,
+                            &buckets,
+                            azlin_proto::announce::KIND_OFFSITE,
+                            t,
+                        )
+                        .await?;
+                    }
                     out::emit(&v, |v| format!("{v}\n"))?;
                     if wait {
                         return Ok(finding(!failed && v.get("error").is_none()));
                     }
+                }
+                OffsiteCmd::Announce {
+                    bucket,
+                    node,
+                    as_of,
+                    dry_run,
+                } => {
+                    live_guard_unless(dry_run, &e, yes)?;
+                    let at = match as_of.as_deref() {
+                        None => None,
+                        Some(s) => Some(
+                            s.trim()
+                                .parse::<i64>()
+                                .ok()
+                                .or_else(|| azlin_proto::time::parse_iso(s))
+                                .ok_or_else(|| {
+                                    out::err(out::USAGE, format!("--as-of {s}: RFC 3339 or unix seconds"))
+                                })?,
+                        ),
+                    };
+                    let mut buckets: Vec<(String, Option<i64>)> =
+                        bucket.into_iter().map(|b| (b, at)).collect();
+                    if let Some(n) = &node {
+                        for (b, _) in offsite::block_buckets(&ops, n).await? {
+                            if !buckets.iter().any(|(have, _)| *have == b) {
+                                buckets.push((b, at));
+                            }
+                        }
+                    }
+                    if buckets.is_empty() {
+                        return Err(out::err(out::USAGE, "name a --bucket or a --node"));
+                    }
+                    let v = if dry_run {
+                        json!({ "dry_run": true, "buckets": buckets.iter().map(|(b, _)| b).collect::<Vec<_>>() })
+                    } else {
+                        let t = azinit::util::now();
+                        json!({ "announced": offsite::announce(&ops.ctl, &buckets, azlin_proto::announce::KIND_OFFSITE, t).await? })
+                    };
+                    out::emit(&v, |v| format!("{v}\n"))?;
                 }
             }
         }
@@ -8083,6 +8154,11 @@ async fn test_e2e(
     if want("token") {
         if let Some(u) = &t.token_url {
             suites.push(testing::e2e::token_flow(&t, u).await);
+        }
+    }
+    if want("shares") {
+        if let Some(u) = &t.token_url {
+            suites.push(testing::e2e::share_flow(&t, u).await);
         }
     }
     if want("aws") {

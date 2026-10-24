@@ -317,6 +317,41 @@ What the app must know besides the format:
   stop uploads and shares, keep downloading; members, keys and restores answer 403
   `drive_banned`. After `ban_until` the refresh answers 403 `drive_banned` (no credentials): show
   the reason; the drive is gone 30 days later unless the operator lifts the ban.
+- **The account policy's notices** (V7, `azlin-token` policy.rs): every refresh and `GET
+  /v1/drives/{id}` carry `"notices"`, the steps the drive has reached, oldest first: `[{"n", "kind",
+  "since", "next": {"kind", "at"} | null}]`. Unpaid: 1 `period_ends_soon` (7 days before the
+  period ends), 2 `period_ended` (next: `read_only` at the end of the 14-day grace), 3 `read_only`
+  (next: none; reads and deletes go on, writes wait for a payment). Banned: 1 `banned`, 2
+  `ban_locked` (next: `purged` 30 days later unless the operator lifts the ban). Show the newest
+  as "notice <n>" with its next step and date. No policy deletes a drive's files: over quota or on
+  a smaller plan only the writes that do not fit are refused, an idle device signs in again.
+- **Shared folders** (S14, `azlin-token` shares.rs): `POST /v1/drives/{owner}/shares {"prefix":
+  "<folder>/", "grantee": "<drive id>", "perms": "ro" | "rw", "cap_bytes"}` (201 `{"share"}`; a
+  read-write share needs a cap), `GET /v1/drives/{id}/shares` (`{"given", "received"}`), `POST
+  .../shares/{sid}/accept` by the grantee (409 `quota_too_small` when the cap does not fit what is
+  left of its quota), `DELETE .../shares/{sid}` (the owner revokes, the grantee leaves), `POST
+  /v1/drives/{grantee}/shares/{sid}/credentials` (`{"location": {"endpoint", "bucket", "prefix"},
+  "credentials"}`, read-only unless the share is read-write and the grantee's drive writes). An
+  accepted read-write share's cap comes off the grantee's quota (its `HeadBucket` shows the smaller
+  quota); with the share's credentials `HeadBucket` on the owner's bucket answers the share's own
+  `x-azlin-used-bytes` and its cap as `x-azlin-quota-bytes`, and a write past the cap is refused
+  `quota_exceeded` ("the share is full"). The owner's quota never counts what the grantee writes;
+  once the share ends, those files are the owner's and count for it. A revoked share's credentials
+  stop at once (`credentials_revoked`). Downloads of other people's files keep the disk reserve on
+  the device (the sync's E3).
+- **A restore is announced** (V3, `azlin_proto::announce`): every refresh and `GET /v1/drives/{id}`
+  carry `"restore"`: null, or the newest restore of the drive's bucket a token master signed,
+  `{"epoch", "kind": "offsite" | "point_in_time", "as_of", "prefix", "announced_at", "generation",
+  "sig"}` (times RFC 3339; `sig` is the generation's Ed25519 over the fields as the module's doc
+  gives them). The sync keeps the newest epoch it has acted on in its base. An index older than the
+  one it saw before is a rollback and is refused (nothing changes, the problem `remote-rollback`)
+  unless the answer's `epoch` is above the base's: then it is that restore (the problem
+  `server-restored`): files the restored index lacks are sent again from here, never deleted, and
+  the base takes the epoch, so the same announcement never excuses a second rollback. On an older
+  index, ask `GET /v1/drives/{id}` before deciding (a refresh may be an hour old). The operator
+  announces after `azctl offsite restore --wait` (or `offsite announce`); a drive's own
+  point-in-time restore is announced when it is queued, so the epoch may arrive before the older
+  index does.
 - **The quota counts stored bytes** (D28): `HeadBucket` on the drive's bucket answers
   `x-azlin-used-bytes` (what the node counts: each object's size as uploaded, after compression and
   encryption) and `x-azlin-quota-bytes`. Show these; a sum of plaintext sizes is not the quota.
