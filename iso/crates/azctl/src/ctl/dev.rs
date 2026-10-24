@@ -524,29 +524,33 @@ pub enum WaitEnd {
 /// Waits until `url` answers with a success, while `alive` says the process that serves it
 /// runs: a process that ended never answers, so its wait ends at once.
 pub async fn wait_http_while(url: &str, timeout: Duration, alive: impl Fn() -> bool) -> WaitEnd {
-    let _ = alive;
-    if wait_http(url, timeout).await {
-        WaitEnd::Answered
-    } else {
-        WaitEnd::TimedOut
-    }
-}
-
-pub async fn wait_http(url: &str, timeout: Duration) -> bool {
     let client = super::http::shared();
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let probe = client.get(url).timeout(Duration::from_secs(2));
         if let Ok(r) = probe.send().await {
             if r.status().is_success() {
-                return true;
+                return WaitEnd::Answered;
             }
         }
+        if !alive() {
+            return WaitEnd::Ended;
+        }
         if tokio::time::Instant::now() >= deadline {
-            return false;
+            return WaitEnd::TimedOut;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+}
+
+pub async fn wait_http(url: &str, timeout: Duration) -> bool {
+    wait_http_while(url, timeout, || true).await == WaitEnd::Answered
+}
+
+/// Whether the process `what` of `dir` runs; one without a pid file counts as running (there
+/// is nothing to watch, so a wait for it waits its time).
+pub fn process_runs(dir: &Path, what: &str) -> bool {
+    read_pid(dir, what).is_none_or(pid_alive)
 }
 
 #[derive(Debug, Clone)]
