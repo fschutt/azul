@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use azlin_proto::args;
 use azlin_proto::image::{Artifact, Channel, ImageManifest};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::control::Ctl;
@@ -737,29 +737,146 @@ pub async fn media(ctl: &Ctl, image_slug: &str, version: &str, artifact: &str) -
     Ok(path)
 }
 
+// ---- image list: the documents the CLI prints and AzCtl gets typed (`azctl::api::images`) ----
+//
+// Missing fields read as their default, so a document of another azctl still reads.
+
+/// `image list`: every image in Turso, newest first, and the one being prepared here.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ImagesDoc {
+    pub images: Vec<ImageRow>,
+    /// The image staged last on this computer (import, reproduce, sign, upload); `None` before
+    /// the first import.
+    pub prepared: Option<PreparedImage>,
+}
+
 /// One image as `image list` shows it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct ImageRow {
     pub image_slug: String,
     pub version: String,
     pub arch: String,
+    /// The CPU level the userspace was built for (`v1` .. `v4` on x86).
+    pub cpu_baseline: String,
+    /// `uploaded` | `verified` | `active` | `retired`.
     pub state: String,
     pub kernel_size: i64,
+    /// The signing key's id (no personal data).
     pub uploaded_by: String,
     pub uploaded_at: Option<i64>,
     pub verified_at: Option<i64>,
     pub activated_at: Option<i64>,
     pub retired_at: Option<i64>,
+    /// The paired phone's approvals of its activation.
     pub approvals: i64,
+    /// The hardware profiles it covers (`image_profiles`).
+    pub profiles: Vec<String>,
 }
 
-/// `image list`: every image, newest first, with its state and approvals.
+/// The image being prepared on this computer, each step read from its staging folder: never a
+/// cached verdict.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PreparedImage {
+    pub image_slug: String,
+    pub version: String,
+    /// Its staging folder (`~/.cache/azlin/images/<image_slug>/<version>`).
+    pub staging: String,
+    /// When its manifest was staged.
+    pub imported_at: Option<i64>,
+    /// Whether the local build made CI's bytes (`reproduced.json`); `None` before `image
+    /// reproduce`.
+    pub reproduced: Option<bool>,
+    /// `manifest.sig` is there (`image sign`).
+    pub signed: bool,
+    /// Turso has it (`image upload`).
+    pub uploaded: bool,
+    /// What it changes against the active image of its line.
+    pub differences: Vec<String>,
+    /// The checks of its files it fails, by name.
+    pub errors: Vec<String>,
+}
+
+/// Where every image is staged on this computer.
+fn staging_root() -> PathBuf {
+    let home = crate::ctx::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".cache/azlin/images")
+}
+
+/// The image staged last under `root` (by its manifest's time): its slug, version and folder.
+pub fn newest_staged(root: &Path) -> Option<(String, String, PathBuf)> {
+    let mut newest: Option<(std::time::SystemTime, String, String, PathBuf)> = None;
+    for slug in std::fs::read_dir(root).ok()?.flatten() {
+        let Ok(versions) = std::fs::read_dir(slug.path()) else { continue };
+        for version in versions.flatten() {
+            let dir = version.path();
+            let Ok(at) = std::fs::metadata(dir.join("manifest.json")).and_then(|m| m.modified()) else {
+                continue;
+            };
+            if newest.as_ref().is_none_or(|(t, ..)| at > *t) {
+                newest = Some((
+                    at,
+                    slug.file_name().to_string_lossy().into_owned(),
+                    version.file_name().to_string_lossy().into_owned(),
+                    dir,
+                ));
+            }
+        }
+    }
+    newest.map(|(_, slug, version, dir)| (slug, version, dir))
+}
+
+/// The prepared image staged in `dir`, its steps from the files there; `images` says whether
+/// Turso has it, `active` is its line's active manifest (the differences).
+pub fn prepared_of(dir: &Path, image_slug: &str, version: &str, images: &[ImageRow], active: Option<&ImageManifest>) -> PreparedImage {
+    let (m, checks) = local_checks(dir, image_slug, version);
+    let imported_at = std::fs::metadata(dir.join("manifest.json"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_secs()).ok());
+    let reproduced = std::fs::read(dir.join("reproduced.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<Reproduced>>(&b).ok())
+        .map(|r| self::reproduced(&r).is_ok());
+    PreparedImage {
+        image_slug: image_slug.to_string(),
+        version: version.to_string(),
+        staging: dir.display().to_string(),
+        imported_at,
+        reproduced,
+        signed: dir.join("manifest.sig").is_file(),
+        uploaded: images.iter().any(|i| i.image_slug == image_slug && i.version == version),
+        differences: m.as_ref().map(|m| manifest_diff(active, m)).unwrap_or_default(),
+        errors: checks.iter().filter(|c| !c.ok).map(|c| c.name.clone()).collect(),
+    }
+}
+
+/// `image list`'s prepared image: the one staged last on this computer, if any.
+pub async fn prepared(ctl: &Ctl, images: &[ImageRow]) -> Option<PreparedImage> {
+    let (slug, version, dir) = newest_staged(&staging_root())?;
+    let active = active_of(ctl, &slug).await;
+    Some(prepared_of(&dir, &slug, &version, images, active.as_ref()))
+}
+
+/// `image list`: every image, newest first, with its state, approvals and profiles, and the one
+/// being prepared here.
+pub async fn list_doc(ctl: &Ctl) -> anyhow::Result<ImagesDoc> {
+    let images = list(ctl).await?;
+    let prepared = prepared(ctl, &images).await;
+    Ok(ImagesDoc { images, prepared })
+}
+
+/// The images in Turso, newest first, with their state, approvals and profiles.
 pub async fn list(ctl: &Ctl) -> anyhow::Result<Vec<ImageRow>> {
     let rows = ctl
         .rows(
-            "select i.image_slug, i.version, i.arch, i.state, i.kernel_size, i.uploaded_by, i.uploaded_at, \
-             i.verified_at, i.activated_at, i.retired_at, (select count(*) from image_approvals a where \
-             a.image_id = i.id) as approvals from images i order by i.uploaded_at desc",
+            "select i.image_slug, i.version, i.arch, i.cpu_baseline, i.state, i.kernel_size, i.uploaded_by, \
+             i.uploaded_at, i.verified_at, i.activated_at, i.retired_at, (select count(*) from image_approvals a \
+             where a.image_id = i.id) as approvals, (select group_concat(p.slug, ' ') from image_profiles p \
+             where p.image_id = i.id) as profiles from images i order by i.uploaded_at desc",
             vec![],
         )
         .await?;
@@ -770,6 +887,7 @@ pub async fn list(ctl: &Ctl) -> anyhow::Result<Vec<ImageRow>> {
             image_slug: r.get("image_slug").cloned().unwrap_or_default(),
             version: r.get("version").cloned().unwrap_or_default(),
             arch: r.get("arch").cloned().unwrap_or_default(),
+            cpu_baseline: r.get("cpu_baseline").cloned().unwrap_or_default(),
             state: r.get("state").cloned().unwrap_or_default(),
             kernel_size: num(r, "kernel_size").unwrap_or(0),
             uploaded_by: r.get("uploaded_by").cloned().unwrap_or_default(),
@@ -778,6 +896,10 @@ pub async fn list(ctl: &Ctl) -> anyhow::Result<Vec<ImageRow>> {
             activated_at: num(r, "activated_at"),
             retired_at: num(r, "retired_at"),
             approvals: num(r, "approvals").unwrap_or(0),
+            profiles: r
+                .get("profiles")
+                .map(|p| p.split_whitespace().map(String::from).collect())
+                .unwrap_or_default(),
         })
         .collect())
 }

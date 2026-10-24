@@ -277,6 +277,8 @@ pub struct Job {
     pub progress: Tail,
     /// Shows its progress and a Cancel on its page.
     pub long: bool,
+    /// A typed call's command path and environment, for the envelope of its answer.
+    pub typed: Option<(&'static str, Option<String>)>,
 }
 
 /// A plan waiting for the operator.
@@ -696,6 +698,11 @@ pub enum Act {
     ImageImport,
     /// Capacity / Buckets: `offsite repair` of the object typed, planned.
     PlanOffsiteRepair,
+    /// Alerts: a silence's Expire (`alerts silence expire <id>`, no confirm: it ends the
+    /// silence, what it held back pages).
+    SilenceExpire(i64),
+    /// A planned map change a row offers (a disk's next step).
+    PlanRequest(ActionRequest),
     /// Images: reproduce the prepared image locally.
     ImageReproduce { slug: String, version: String },
     /// Images: sign the prepared image (the passphrase typed goes to azctl's stdin).
@@ -896,13 +903,22 @@ fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec
     s.next_job += 1;
     let cancel = Arc::new(AtomicBool::new(false));
     println!("AZCTL_RUN {id} {}", args.join(" "));
+    // the commands the library answers typed run as typed calls, the rest as command lines
+    let work = match runner::Call::of_args(&spec.args) {
+        Some(call) if spec.stdin.is_none() => runner::Work::Call { call, env },
+        _ => runner::Work::Args(args),
+    };
+    let typed = match &work {
+        runner::Work::Call { call, env } => Some((call.command(), env.clone())),
+        runner::Work::Args(_) => None,
+    };
     info.add_thread(
         ThreadId::unique(),
         Thread::create(
             RefAny::new(JobInit {
                 id,
                 backend: s.backend.clone(),
-                args,
+                work,
                 stream: matches!(spec.purpose, Purpose::Follow),
                 stdin: spec.stdin.clone(),
                 vars: spec.vars,
@@ -922,6 +938,7 @@ fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec
         cancel,
         progress: Tail::new(runner::TAIL_LINES),
         long: spec.long,
+        typed,
     });
     id
 }
@@ -1260,7 +1277,11 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
             message: format!("the command did not run to its end: {e}"),
             ..Failure::default()
         }),
-        None => with_stderr(model::parse(&done.stdout, done.exit), &done.stderr_tail),
+        None => match (done.answer.clone(), job.typed.clone()) {
+            // a typed call: the library's struct, no JSON in between
+            (Some(answer), Some((command, env))) => model::of_answer(answer, env.as_deref(), command),
+            _ => with_stderr(model::parse(&done.stdout, done.exit), &done.stderr_tail),
+        },
     };
     match job.purpose {
         Purpose::Fetch { key } => {
@@ -2276,6 +2297,8 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             Page::Health,
         ),
         Act::AlertTest => submit_on(app, s, info, alerts::test_args(), "alerts test", Page::Alerts),
+        Act::SilenceExpire(id) => submit_on(app, s, info, alerts::expire_args(id), "alerts silence expire", Page::Alerts),
+        Act::PlanRequest(request) => plan(app, s, info, Ok(request)),
         Act::AlertMute { class, node, block } => submit_on(
             app,
             s,

@@ -505,21 +505,23 @@ fn runtime(run: &Arc<Run>) -> std::io::Result<tokio::runtime::Runtime> {
         .build()
 }
 
-/// Runs `f` to its end on a runtime of its own, or until the run is cancelled ([`CANCELLED`]).
-/// No signal handler is installed: the CLI stops at ctrl-c because the process does, a
-/// program that links azctl stops a run with its cancel flag.
-pub(crate) fn block_on<F>(f: F) -> i32
+/// How a run's future ended when it did not answer.
+pub(crate) enum Halt {
+    /// The run's cancel flag stopped it.
+    Cancelled,
+    /// Its error.
+    Failed(anyhow::Error),
+}
+
+/// Runs `f` to its end on a runtime of its own, or until the run is cancelled: its answer, or
+/// why there is none. No signal handler is installed: the CLI stops at ctrl-c because the
+/// process does, a program that links azctl stops a run with its cancel flag.
+pub(crate) fn block_on_value<T, F>(f: F) -> Result<T, Halt>
 where
-    F: std::future::Future<Output = anyhow::Result<i32>>,
+    F: std::future::Future<Output = anyhow::Result<T>>,
 {
     let run = current();
-    let rt = match runtime(&run) {
-        Ok(rt) => rt,
-        Err(e) => {
-            err_line(&format!("tokio runtime: {e}"));
-            return 1;
-        }
-    };
+    let rt = runtime(&run).map_err(|e| Halt::Failed(anyhow::anyhow!("tokio runtime: {e}")))?;
     let cancel = run.cancel.clone();
     let watch = async move {
         while !cancel.load(Ordering::Relaxed) {
@@ -536,9 +538,21 @@ where
     // blocking work that does not stop (a read that never returns) is left behind, not waited for
     rt.shutdown_timeout(SHUTDOWN);
     match result {
-        None => CANCELLED,
-        Some(Ok(code)) => code,
-        Some(Err(e)) => {
+        None => Err(Halt::Cancelled),
+        Some(r) => r.map_err(Halt::Failed),
+    }
+}
+
+/// [`block_on_value`] of a command: its exit code, [`CANCELLED`], or 1 with its error on the
+/// run's stderr.
+pub(crate) fn block_on<F>(f: F) -> i32
+where
+    F: std::future::Future<Output = anyhow::Result<i32>>,
+{
+    match block_on_value(f) {
+        Ok(code) => code,
+        Err(Halt::Cancelled) => CANCELLED,
+        Err(Halt::Failed(e)) => {
             err_line(&format!("error: {e:#}"));
             1
         }

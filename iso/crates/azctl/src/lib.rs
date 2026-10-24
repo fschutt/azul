@@ -85,6 +85,10 @@ mod token_native;
 
 pub use ctx::{Io, SelfCommand, CANCELLED};
 
+/// Typed calls (`status`, `images`, `silences`): the CLI's own structs instead of its JSON.
+#[cfg(feature = "host")]
+pub use ctl::api;
+
 /// The roles that are servers of their own: they install a process-wide logger and run until
 /// their process ends, so they run only in a process of their own ([`Io::owns_process`]).
 const SERVER_ROLES: [&str; 5] = ["token", "lb", "proxy", "acme-mock", "pay-sandbox"];

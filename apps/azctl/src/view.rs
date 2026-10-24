@@ -192,21 +192,6 @@ fn images_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         col.add_child(pending(s, "images", "azctl-images-slot"));
         return;
     };
-    if let Some(a) = &d.activation {
-        let (key, tone) = match a.status.as_str() {
-            "approved" => ("azctl-images-wait-approved", Tone::Ok),
-            "connected" => ("azctl-images-wait-connected", Tone::Warn),
-            "refused" => ("azctl-images-wait-refused", Tone::Bad),
-            "timed_out" => ("azctl-images-wait-timed-out", Tone::Bad),
-            _ => ("azctl-images-wait-waiting", Tone::Warn),
-        };
-        col.add_child(ui::card_help(
-            "azctl-images-activation",
-            "azctl-images-activation-tip",
-            vec![badge(format!("{} {}", a.slug, a.version), Tone::Muted)],
-            ui::note(tr(key), tone),
-        ));
-    }
     prepared_card(col, s, app, d);
     let rows = d
         .images
@@ -228,15 +213,16 @@ fn images_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         table(
             "images-table",
             &[
-                ("azctl-images-col-line", 16.0),
-                ("azctl-images-col-version", 8.0),
+                ("azctl-images-col-line", 14.0),
+                ("azctl-images-col-version", 7.0),
                 ("azctl-images-col-arch", 6.0),
-                ("azctl-images-col-profiles", 18.0),
+                ("azctl-images-col-profiles", 16.0),
                 ("azctl-overview-col-state", 9.0),
-                ("azctl-images-col-size", 8.0),
+                ("azctl-images-col-kernel", 8.0),
                 ("azctl-images-col-key", 9.0),
-                ("azctl-images-col-when", 14.0),
-                ("", 12.0),
+                ("azctl-images-col-approvals", 8.0),
+                ("azctl-images-col-when", 12.0),
+                ("", 10.0),
             ],
             rows,
             app,
@@ -259,7 +245,7 @@ fn images_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 /// One image's row: its facts, and the button of its next step (Verify, Activate, Roll out,
 /// Retire), also in its menu.
 fn image_row(_s: &AzCtl, app: &RefAny, i: usize, img: &ImageRow) -> Row {
-    let (slug, version) = (img.slug.clone(), img.version.clone());
+    let (slug, version) = (img.image_slug.clone(), img.version.clone());
     // the next step: its words, the id's word, the act
     let next: Option<(&str, &str, Act)> = match img.state.as_str() {
         "uploaded" => Some((
@@ -311,29 +297,32 @@ fn image_row(_s: &AzCtl, app: &RefAny, i: usize, img: &ImageRow) -> Row {
         }
         None => text(String::new()),
     };
+    let approvals = t_args("azctl-images-approvals-n", &[("n", Arg::from(img.approvals))]);
     Row {
-        label: format!("{} {} {}", img.slug, img.version, img.state),
+        label: format!("{} {} {}", img.image_slug, img.version, img.state),
         cells: vec![
-            text(img.slug.clone()),
+            text(img.image_slug.clone()),
             text(img.version.clone()),
-            text(format!("{} {}", img.arch, img.cpu_level)),
+            text(format!("{} {}", img.arch, img.cpu_baseline)),
             text(img.profiles.join(", ")),
             badge(img.state.clone(), image_tone(&img.state)),
-            text(format::bytes(img.size_bytes)),
-            text(img.key_id.clone()),
+            text(format::bytes(img.kernel_size)),
+            text(img.uploaded_by.clone()),
+            text(approvals.clone()),
             text(when_or_dash(when)),
             action,
         ],
         pick: None,
         picked: false,
         values: vec![
-            img.slug.clone(),
+            img.image_slug.clone(),
             img.version.clone(),
-            format!("{} {}", img.arch, img.cpu_level),
+            format!("{} {}", img.arch, img.cpu_baseline),
             img.profiles.join(", "),
             img.state.clone(),
-            format::bytes(img.size_bytes),
-            img.key_id.clone(),
+            format::bytes(img.kernel_size),
+            img.uploaded_by.clone(),
+            approvals,
             when_or_dash(when),
         ],
         menu,
@@ -360,16 +349,24 @@ fn prepared_card(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &ImagesDoc) {
                 badge(tr("azctl-images-step-open"), Tone::Muted)
             }
         };
+        let reproduced = p.reproduced == Some(true);
         body.add_child(ui::facts_dom(vec![
-            ("azctl-images-prepared-image", text(format!("{} {}", p.slug, p.version))),
+            ("azctl-images-prepared-image", text(format!("{} {}", p.image_slug, p.version))),
             (
                 "azctl-images-imported",
                 text(t_args(
                     "azctl-images-imported-value",
-                    &[("from", Arg::from(&p.imported_from)), ("when", Arg::from(when_or_dash(p.imported_at)))],
+                    &[("from", Arg::from(format::home(&p.staging))), ("when", Arg::from(when_or_dash(p.imported_at)))],
                 )),
             ),
-            ("azctl-images-reproduced", step(p.reproduced)),
+            (
+                "azctl-images-reproduced",
+                if p.reproduced == Some(false) {
+                    badge(tr("azctl-images-step-differs"), Tone::Bad)
+                } else {
+                    step(reproduced)
+                },
+            ),
             ("azctl-images-signed", step(p.signed)),
             ("azctl-images-uploaded", step(p.uploaded)),
         ]));
@@ -382,9 +379,9 @@ fn prepared_card(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &ImagesDoc) {
         for e in &p.errors {
             body.add_child(ui::note(e.clone(), Tone::Bad));
         }
-        let (slug, version) = (p.slug.clone(), p.version.clone());
+        let (slug, version) = (p.image_slug.clone(), p.version.clone());
         let mut actions = Vec::new();
-        if !p.reproduced {
+        if !reproduced {
             actions.push(ui::tip(
                 primary(
                     "azctl-images-reproduce",
@@ -888,8 +885,8 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                         n.name.clone(),
                         format::duration(l.uptime_secs),
                         l.objects.to_string(),
-                        format::bytes(l.stored_bytes),
-                        format::bytes(l.garbage_bytes),
+                        format::bytes(i64::try_from(l.stored_bytes).unwrap_or(i64::MAX)),
+                        format::bytes(i64::try_from(l.garbage_bytes).unwrap_or(i64::MAX)),
                         l.requests.to_string(),
                         l.errors.to_string(),
                         l.s3_connections.map_or_else(|| "-".to_string(), |c| c.to_string()),

@@ -945,9 +945,9 @@ def fake_body(args, logs, out):
         # Images: the lines and versions with their state, Verify on the uploaded one, the
         # profiles, the key and the approvers (the GUI never holds the key)
         page(app, "images", "LOADED images", "LOADED profiles", "LOADED release-key", "LOADED approvers")
-        must_show(app, "generic-x86-v1", "verified", "t640-x86-v4-xfs12disk", "run 1234")
+        must_show(app, "generic-x86-v1", "verified", "t640-x86-v4-xfs12disk", "v0.6.0")
         app.screenshot(os.path.join(out, "14j-images.png"))
-        app.click(selector=P + "image-verify-2")
+        app.click(selector=P + "image-verify-0")
         app.until("the verification", lambda: app.last("AZCTL_ACTION") == "image verify done")
         if not called(fake_log, "image", "verify", "generic-x86-v1", "v0.5.0"):
             raise Failure("Verify did not run `image verify generic-x86-v1 v0.5.0`")

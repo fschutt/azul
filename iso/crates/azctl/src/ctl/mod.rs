@@ -16,6 +16,7 @@ macro_rules! say {
 pub mod abroad;
 pub mod acme;
 pub mod alerts;
+pub mod api;
 pub mod audit;
 pub mod authority;
 pub mod backup;
@@ -5371,11 +5372,24 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     match cmd {
                         ImageCmd::Reproduce { .. } => {}
                         ImageCmd::List => {
-                            let v = image::list(&ctl).await?;
-                            out::emit(&json!({ "images": v }), |_| {
-                                v.iter()
+                            let d = image::list_doc(&ctl).await?;
+                            out::emit(&d, |d| {
+                                let mut t: String = d
+                                    .images
+                                    .iter()
                                     .map(|i| format!("{:<20} {:<12} {:<6} {:<9} {} approval(s)\n", i.image_slug, i.version, i.arch, i.state, i.approvals))
-                                    .collect()
+                                    .collect();
+                                if let Some(p) = &d.prepared {
+                                    t.push_str(&format!(
+                                        "prepared here: {} {} (reproduced: {}, signed: {}, uploaded: {})\n",
+                                        p.image_slug,
+                                        p.version,
+                                        p.reproduced.map_or("not yet", |r| if r { "yes" } else { "NO" }),
+                                        p.signed,
+                                        p.uploaded
+                                    ));
+                                }
+                                t
                             })?;
                         }
                         ImageCmd::ImportCi { image_slug, version, run, dir } => {

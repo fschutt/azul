@@ -99,6 +99,10 @@ pub enum ActionKind {
     /// `offsite repair --node <n> --bucket <b> --key <k>`: an object's lost chunks back from
     /// the off-site copy.
     OffsiteRepair,
+    /// `disk weight <disk> <weight_milli>`: a suspect disk gets less to hold, in the map draft.
+    DiskWeight,
+    /// `disk state <disk> <state>`: a disk drains or goes out, in the map draft.
+    DiskState,
 }
 
 impl ActionKind {
@@ -159,6 +163,8 @@ impl ActionKind {
             ActionKind::ImageRetire => "image retire",
             ActionKind::ImageGc => "image gc",
             ActionKind::OffsiteRepair => "offsite repair",
+            ActionKind::DiskWeight => "disk weight",
+            ActionKind::DiskState => "disk state",
         }
     }
 

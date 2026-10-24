@@ -17,6 +17,10 @@
 //! The E2E (apps/azctl/e2e/azctl_gui_e2e.py) has no infrastructure behind it: it names its fake
 //! azctl in [`FAKE_VAR`], and only then a job spawns that program instead ([`Backend::Fake`]).
 //!
+//! A job is either a command line (its document read from what azctl writes) or a typed call
+//! of the library ([`Call`]: `status`, `image list`, `alerts silence list`), whose answer is the
+//! CLI's own struct ([`Answer`]) with no JSON in between.
+//!
 //! The pure half (tested without a window): bytes become lines across reads ([`LineBuffer`]),
 //! the last lines of a stream are kept ([`Tail`]), a job from start to end ([`drive`]).
 
@@ -188,8 +192,84 @@ pub fn self_command() -> azctl::SelfCommand {
 
 // ==== the job ====
 
+/// A command the library answers typed ([`azctl::api`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    /// `status [<block>]`.
+    Status { block: Option<String> },
+    /// `image list`.
+    Images,
+    /// `alerts silence list`.
+    Silences,
+}
+
+impl Call {
+    /// The typed call a page's command line is, if the library answers it typed.
+    #[must_use]
+    pub fn of_args(args: &[String]) -> Option<Call> {
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["status"] => Some(Call::Status { block: None }),
+            ["status", block] if !block.starts_with('-') => Some(Call::Status {
+                block: Some((*block).to_string()),
+            }),
+            ["image", "list"] => Some(Call::Images),
+            ["alerts" | "alert", "silence", "list"] => Some(Call::Silences),
+            _ => None,
+        }
+    }
+
+    /// Its command line: what the E2E's fake runs instead, and what the markers name.
+    #[must_use]
+    pub fn args(&self) -> Vec<String> {
+        let words: Vec<&str> = match self {
+            Call::Status { block: None } => vec!["status"],
+            Call::Status { block: Some(b) } => vec!["status", b.as_str()],
+            Call::Images => vec!["image", "list"],
+            Call::Silences => vec!["alerts", "silence", "list"],
+        };
+        words.into_iter().map(String::from).collect()
+    }
+
+    /// The command path its document's envelope names.
+    #[must_use]
+    pub fn command(&self) -> &'static str {
+        match self {
+            Call::Status { .. } => "status",
+            Call::Images => "image list",
+            Call::Silences => "alerts silence list",
+        }
+    }
+
+    /// The call on the library, as one run with `io`.
+    fn run(&self, io: azctl::Io, env: Option<&str>) -> Result<Answer, azctl::api::Failure> {
+        match self {
+            Call::Status { block } => azctl::api::status(io, env, block.as_deref()).map(Answer::Status),
+            Call::Images => azctl::api::images(io, env).map(Answer::Images),
+            Call::Silences => azctl::api::silences(io, env).map(Answer::Silences),
+        }
+    }
+}
+
+/// What a typed call answered: the CLI's own struct.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    Status(azctl::api::StatusDoc),
+    Images(azctl::api::ImagesDoc),
+    Silences(azctl::api::SilencesDoc),
+}
+
+/// What a job runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Work {
+    /// `azctl <args>`: the document is what it writes on stdout.
+    Args(Vec<String>),
+    /// A typed call on `env` (the E2E's fake runs its command line instead).
+    Call { call: Call, env: Option<String> },
+}
+
 /// How a job ended.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct JobDone {
     /// The exit code; `None` when the job was cancelled (or azctl never ran, or panicked).
     pub exit: Option<i32>,
@@ -201,10 +281,12 @@ pub struct JobDone {
     pub cancelled: bool,
     /// azctl could not be started: its thread (or the E2E's fake) did not start, or it panicked.
     pub spawn_error: Option<String>,
+    /// A typed call's answer (none for a command line, whose document is `stdout`).
+    pub answer: Option<Result<Answer, azctl::api::Failure>>,
 }
 
 /// What happened in a job since its last write-back.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum JobEvent {
     /// stderr lines: what the command says it is doing.
     Progress(Vec<String>),
@@ -273,19 +355,23 @@ fn read_pipe<R: Read + Send + 'static>(mut reader: R, pipe: Pipe, tx: mpsc::Send
 
 /// A job's azctl while it runs.
 enum Running {
-    /// `azctl::run` on its own thread: its exit code arrives on `done` (`None`: it panicked).
+    /// `azctl::run` (or a typed call) on its own thread: its exit code, and a typed call's
+    /// answer, arrive on `done` (`None`: it panicked).
     Library {
-        done: mpsc::Receiver<Option<i32>>,
+        done: mpsc::Receiver<Option<Finished>>,
         cancel: Arc<AtomicBool>,
     },
     /// The E2E's fake as a child process.
     Fake(std::process::Child),
 }
 
+/// What the library's thread hands back: the exit code, and a typed call's answer.
+type Finished = (i32, Option<Result<Answer, azctl::api::Failure>>);
+
 /// How a running job ended, once it did.
 enum Ended {
-    /// With this exit code (`None`: killed by a signal).
-    Exit(Option<i32>),
+    /// With this exit code (`None`: killed by a signal) and a typed call's answer.
+    Exit(Option<i32>, Option<Result<Answer, azctl::api::Failure>>),
     /// azctl panicked; the message went to AzCtl's stderr.
     Panicked,
 }
@@ -294,7 +380,7 @@ impl Running {
     /// Starts `args` on `backend`; its output goes to `tx`.
     fn start(
         backend: &Backend,
-        args: Vec<String>,
+        work: Work,
         stdin: Option<String>,
         vars: Vec<(String, String)>,
         cancel: &Arc<AtomicBool>,
@@ -324,11 +410,21 @@ impl Running {
                     .name("azctl job".to_string())
                     .stack_size(RUN_STACK)
                     .spawn(move || {
-                        let code = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            azctl::run(args, io)
+                        let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match work {
+                            Work::Args(args) => (azctl::run(args, io), None),
+                            Work::Call { call, env } => {
+                                let answer = call.run(io, env.as_deref());
+                                let code = match &answer {
+                                    Ok(_) => 0,
+                                    Err(f) if f.kind == azctl::api::CANCELLED_KIND => azctl::CANCELLED,
+                                    Err(f) if f.kind == "usage" => 2,
+                                    Err(_) => 1,
+                                };
+                                (code, Some(answer))
+                            }
                         }))
                         .ok();
-                        let _ = done_tx.send(code);
+                        let _ = done_tx.send(finished);
                     })
                     .map_err(|e| format!("azctl's thread: {e}"))?;
                 Ok(Running::Library {
@@ -337,6 +433,18 @@ impl Running {
                 })
             }
             Backend::Fake(program) => {
+                // the fake knows command lines only: a typed call runs as its own
+                let args = match work {
+                    Work::Args(args) => args,
+                    Work::Call { call, env } => {
+                        let mut args = vec!["--json".to_string()];
+                        if let Some(e) = env {
+                            args.extend(["--env".to_string(), e]);
+                        }
+                        args.extend(call.args());
+                        args
+                    }
+                };
                 let mut child = Command::new(program)
                     .args(&args)
                     .envs(vars)
@@ -370,14 +478,14 @@ impl Running {
     fn try_wait(&mut self) -> Option<Ended> {
         match self {
             Running::Library { done, .. } => match done.try_recv() {
-                Ok(Some(code)) => Some(Ended::Exit(Some(code))),
+                Ok(Some((code, answer))) => Some(Ended::Exit(Some(code), answer)),
                 Ok(None) | Err(mpsc::TryRecvError::Disconnected) => Some(Ended::Panicked),
                 Err(mpsc::TryRecvError::Empty) => None,
             },
             Running::Fake(child) => match child.try_wait() {
-                Ok(Some(status)) => Some(Ended::Exit(status.code())),
+                Ok(Some(status)) => Some(Ended::Exit(status.code(), None)),
                 Ok(None) => None,
-                Err(_) => Some(Ended::Exit(None)),
+                Err(_) => Some(Ended::Exit(None, None)),
             },
         }
     }
@@ -401,7 +509,7 @@ impl Running {
 #[allow(clippy::too_many_arguments)]
 pub fn drive(
     backend: &Backend,
-    args: Vec<String>,
+    work: Work,
     stream: bool,
     stdin: Option<String>,
     vars: Vec<(String, String)>,
@@ -412,7 +520,7 @@ pub fn drive(
     let started = Instant::now();
     let elapsed = |at: Instant| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (tx, rx) = mpsc::channel::<Chunk>();
-    let mut running = match Running::start(backend, args, stdin, vars, cancel, &tx) {
+    let mut running = match Running::start(backend, work, stdin, vars, cancel, &tx) {
         Ok(r) => r,
         Err(why) => {
             let done = JobDone {
@@ -436,6 +544,7 @@ pub fn drive(
     let mut cancelled_at: Option<Instant> = None;
     let mut ended = (false, false);
     let mut exit: Option<i32> = None;
+    let mut answer: Option<Result<Answer, azctl::api::Failure>> = None;
     let mut panicked = false;
     let mut exited_at: Option<Instant> = None;
 
@@ -469,8 +578,9 @@ pub fn drive(
         // the command
         if exited_at.is_none() {
             match running.try_wait() {
-                Some(Ended::Exit(code)) => {
+                Some(Ended::Exit(code, typed)) => {
                     exit = code;
+                    answer = typed;
                     exited_at = Some(Instant::now());
                 }
                 Some(Ended::Panicked) => {
@@ -530,6 +640,7 @@ pub fn drive(
         millis: elapsed(started),
         cancelled,
         spawn_error: (panicked && !cancelled).then(|| "azctl panicked".to_string()),
+        answer: if cancelled { None } else { answer },
     }));
     let _ = deliver(events);
 }
@@ -541,7 +652,8 @@ pub struct JobInit {
     pub id: u64,
     /// Where azctl runs: the linked library (the E2E's fake only under the E2E).
     pub backend: Backend,
-    pub args: Vec<String>,
+    /// The command line, or the typed call.
+    pub work: Work,
     /// Hand stdout over line by line (JSON lines) instead of whole at the end.
     pub stream: bool,
     /// Text azctl reads as its stdin (a passphrase; never logged).
@@ -556,7 +668,7 @@ pub struct JobInit {
 }
 
 /// One write-back: a job's events, oldest first.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct JobMsg {
     pub id: u64,
     pub events: Vec<JobEvent>,
@@ -588,12 +700,12 @@ fn terminate_asked(receiver: &mut ThreadReceiver) -> bool {
 
 /// The job thread: [`drive`] with azul's sender and receiver.
 pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
-    let Some((id, backend, args, stream, stdin, vars, cancel, on_event)) =
+    let Some((id, backend, work, stream, stdin, vars, cancel, on_event)) =
         init.downcast_mut::<JobInit>().map(|mut i| {
             (
                 i.id,
                 i.backend.clone(),
-                std::mem::take(&mut i.args),
+                std::mem::replace(&mut i.work, Work::Args(Vec::new())),
                 i.stream,
                 std::mem::take(&mut i.stdin),
                 std::mem::take(&mut i.vars),
@@ -606,7 +718,7 @@ pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut rec
     };
     drive(
         &backend,
-        args,
+        work,
         stream,
         stdin,
         vars,

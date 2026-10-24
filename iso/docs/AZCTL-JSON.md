@@ -1356,16 +1356,25 @@ a key, writes Turso itself or offers a way around a failed check. A check that f
 or a `refused` error, never a prompt. Passphrases (phase A's dev key) go to stdin with `--passphrase-stdin`;
 the Touch ID prompt of phase B is the OS's own.
 
-`image list`:
+`image list` (the serialization of `azctl::api::ImagesDoc`, which the AzCtl GUI gets typed):
 
 ```json
 {"contract":1,"command":"image list","env":"trial","at":1792000000,
- "images":[{"image_slug":"generic-x86-v1","version":"v1.2.0","arch":"x86","state":"active","kernel_size":12582912,
-            "uploaded_by":"5c1e0a77","uploaded_at":1792000000,"verified_at":1792000100,"activated_at":1792000200,
-            "retired_at":null,"approvals":1}]}
+ "images":[{"image_slug":"generic-x86-v1","version":"v1.2.0","arch":"x86","cpu_baseline":"v1","state":"active",
+            "kernel_size":12582912,"uploaded_by":"5c1e0a77","uploaded_at":1792000000,"verified_at":1792000100,
+            "activated_at":1792000200,"retired_at":null,"approvals":1,
+            "profiles":["qemu-x86-v1-virtio","t640-x86-v4-xfs12disk"]}],
+ "prepared":{"image_slug":"generic-x86-v1","version":"v1.3.0","staging":"/Users/op/.cache/azlin/images/generic-x86-v1/v1.3.0",
+             "imported_at":1792100000,"reproduced":true,"signed":false,"uploaded":false,
+             "differences":["input kernel: 7.2.12 -> 7.2.13"],"errors":[]}}
 ```
 
-`state`: `uploaded` | `verified` | `active` | `retired`; `uploaded_by` is the signing key's id.
+`images`, newest first: `state` is `uploaded` | `verified` | `active` | `retired`; `uploaded_by` is the signing
+key's id; `approvals` counts the paired phone's approvals of its activation; `profiles` are the hardware
+profiles it covers. `prepared` is the image staged last on this computer (`~/.cache/azlin/images/<slug>/<version>`,
+null before the first import), each step read from its staging folder: `reproduced` from `reproduced.json`
+(null before `image reproduce`), `signed` from `manifest.sig`, `uploaded` from Turso, `differences` against the
+active image of its line, `errors` the names of the file checks it fails.
 
 `image import-ci <image_slug> <version> --run <id> | --dir <path>` (a finding exits 1):
 

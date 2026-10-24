@@ -117,8 +117,10 @@ pub enum Body {
     DnsCheck(crate::netops::DnsCheckDoc),
     /// `firewall status`: what stands in front of every node.
     Firewall(crate::netops::FirewallDoc),
-    /// `image list`.
+    /// `image list` (the library's struct, azctl::api).
     Images(ImagesDoc),
+    /// `alerts silence list` (the library's struct, azctl::api).
+    Silences(azctl::api::SilencesDoc),
     /// `profile list`.
     Profiles(ProfilesDoc),
     /// `release key status`.
@@ -146,77 +148,9 @@ pub enum Body {
 
 // ==== status ====
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct StatusDoc {
-    pub control_url: String,
-    pub blocks: Vec<BlockStatus>,
-    pub open_pages: Vec<OpenPage>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct BlockStatus {
-    pub name: String,
-    pub id: i64,
-    pub k: u32,
-    pub m: u32,
-    pub endpoint: String,
-    pub backend: String,
-    /// `healthy` | `degraded` | `cannot_serve` | `unknown`.
-    pub health: String,
-    pub page: Option<String>,
-    pub fill: f64,
-    pub used_bytes: i64,
-    pub total_bytes: i64,
-    pub nodes: Vec<NodeStatus>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct NodeStatus {
-    pub name: String,
-    pub id: i64,
-    pub slot: u32,
-    /// `up` | `down` | `not_ready`.
-    pub state: String,
-    pub role: Option<String>,
-    pub term: Option<i64>,
-    pub applied_index: Option<i64>,
-    pub release: Option<String>,
-    pub desired_release: Option<String>,
-    pub heartbeat_age_secs: Option<i64>,
-    pub disk_used: i64,
-    pub disk_total: i64,
-    pub missing_pieces: i64,
-    pub repair_bytes_left: i64,
-    pub repair_rate: i64,
-    pub repair_eta_secs: Option<i64>,
-    pub failed_disks: Vec<String>,
-    pub live: Option<NodeLive>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct NodeLive {
-    pub uptime_secs: i64,
-    pub objects: i64,
-    pub stored_bytes: i64,
-    pub garbage_bytes: i64,
-    pub tombstones: i64,
-    pub requests: i64,
-    pub errors: i64,
-    pub control_fresh: bool,
-    pub s3_connections: Option<i64>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct OpenPage {
-    pub kind: String,
-    pub message: String,
-    pub sent_at: i64,
-}
+// `status` is the library's own struct (azctl::api), the same the CLI prints as JSON: the
+// Overview gets it typed from `azctl::api::status`, or reads it from a document.
+pub use azctl::api::{BlockStatus, LiveStatus as NodeLive, NodeRow as NodeStatus, OpenPage, StatusDoc};
 
 // ==== connections ====
 
@@ -1923,6 +1857,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
         "authority show" => Body::AuthorityShow(read(v)?),
         "rollout status" => Body::RolloutStatus(read(v)?),
         "image list" => Body::Images(read(v)?),
+        "alerts silence list" => Body::Silences(read(v)?),
         "profile list" => Body::Profiles(read(v)?),
         "release key status" => Body::ReleaseKey(read(v)?),
         "approvers list" => Body::Approvers(read(v)?),
@@ -1999,6 +1934,52 @@ pub fn parse(stdout: &str, exit: Option<i32>) -> Parsed {
     }
 }
 
+/// `d` as the window shows it: through the same command stripping a document's JSON gets
+/// ([`strip_commands`]), so a typed answer and a document read the same.
+fn shown<T: serde::Serialize + serde::de::DeserializeOwned>(d: T) -> T {
+    let Ok(mut v) = serde_json::to_value(&d) else {
+        return d;
+    };
+    strip_commands(&mut v);
+    serde_json::from_value(v).unwrap_or(d)
+}
+
+/// A typed call's answer (`runner::Answer`, the library's own structs) as the document its JSON
+/// would be: the struct in an envelope of this call (`command`, the environment it ran on, now);
+/// its error as an error document's failure, without the commands it quotes.
+#[must_use]
+pub fn of_answer(
+    answer: Result<crate::runner::Answer, azctl::api::Failure>,
+    env: Option<&str>,
+    command: &str,
+) -> Parsed {
+    use crate::runner::Answer;
+    let head = Head {
+        contract: CONTRACT,
+        command: Some(command.to_string()),
+        env: env.map(str::to_string),
+        at: crate::format::now(),
+    };
+    match answer {
+        Ok(a) => Parsed::Doc(Document {
+            head,
+            body: match a {
+                Answer::Status(d) => Body::Status(shown(d)),
+                Answer::Images(d) => Body::Images(shown(d)),
+                Answer::Silences(d) => Body::Silences(shown(d)),
+            },
+            findings: false,
+        }),
+        Err(f) => Parsed::Error(Failure {
+            head,
+            kind: f.kind,
+            message: without_commands(&f.message),
+            completed: f.completed.iter().map(|c| without_commands(c)).collect(),
+            next: f.next,
+        }),
+    }
+}
+
 /// A `logs --follow` event line: the event's fields, its time as `event_at`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -2066,65 +2047,8 @@ pub fn hint(kind: &str) -> &'static str {
 
 // ==== images (release images in Turso, signed in AzCtl) ====
 
-/// One image: a line and version, its state on the way to active.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct ImageRow {
-    pub slug: String,
-    pub version: String,
-    pub arch: String,
-    pub line: String,
-    pub cpu_level: String,
-    /// `uploaded`, `verified`, `active`, `retired`.
-    pub state: String,
-    pub size_bytes: i64,
-    pub kernel_size: i64,
-    pub key_id: String,
-    /// The hardware profiles it covers.
-    pub profiles: Vec<String>,
-    /// The servers whose profile it covers.
-    pub servers: Vec<String>,
-    pub uploaded_at: Option<i64>,
-    pub verified_at: Option<i64>,
-    pub activated_at: Option<i64>,
-    pub retired_at: Option<i64>,
-}
-
-/// The image being prepared on this computer: imported, reproduced, signed; what it changes.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct PreparedImage {
-    pub slug: String,
-    pub version: String,
-    pub imported_from: String,
-    pub imported_at: Option<i64>,
-    pub reproduced: bool,
-    pub signed: bool,
-    pub uploaded: bool,
-    /// The manifest's differences from the active image.
-    pub differences: Vec<String>,
-    pub errors: Vec<String>,
-}
-
-/// An activation waiting for the paired phone.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct ActivationWait {
-    pub slug: String,
-    pub version: String,
-    /// `waiting`, `connected`, `approved`, `refused`, `timed_out`.
-    pub status: String,
-    pub since: Option<i64>,
-}
-
-/// `image list`.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct ImagesDoc {
-    pub images: Vec<ImageRow>,
-    pub prepared: Option<PreparedImage>,
-    pub activation: Option<ActivationWait>,
-}
+// `image list` is the library's own struct (azctl::api), the same the CLI prints as JSON.
+pub use azctl::api::{ImageRow, ImagesDoc, PreparedImage};
 
 /// A hardware profile: the slug, what it is built for, which servers run it.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -2451,8 +2375,57 @@ fn command_name(quoted: &str) -> String {
         .join(" ")
 }
 
-/// `s` without the quoted command at `open..=close`, the words around it kept as they read.
-fn drop_command(s: &str, spans: &[(usize, usize)], open: usize, close: usize) -> String {
+/// azctl's commands, as they follow its name on a command line: `azctl <one of these>` is a
+/// command to type, `azctl prepares ...` is a sentence about azctl.
+pub const AZCTL_COMMANDS: [&str; 40] = [
+    "alert", "alerts", "authority", "backup", "block", "build", "cert", "check", "config", "dev",
+    "disk", "dns", "drives", "finance", "firewall", "hetzner", "image", "init", "logs", "map",
+    "net", "node", "offsite", "overflow", "payments", "prices", "release", "repair", "reports",
+    "rollout", "schema", "scrub", "secrets", "selftest", "server", "speed", "status", "test",
+    "trial", "vswitch",
+];
+
+/// Whether `text` at byte `at` names an azctl command (`azctl ` and one of [`AZCTL_COMMANDS`])
+/// as a word of its own.
+fn command_at(text: &str, at: usize) -> bool {
+    let at_word = at == 0 || matches!(text.as_bytes()[at - 1], b' ' | b'(' | b'"' | b'\n');
+    let next = text[at..].strip_prefix("azctl ").and_then(|rest| rest.split_whitespace().next());
+    at_word && next.is_some_and(|w| AZCTL_COMMANDS.contains(&w))
+}
+
+/// The first unquoted `azctl <command> ...` of `s` (outside the quoted spans), as the byte
+/// range of the command: from `azctl` to the clause's end or a bracket that opens after it.
+fn unquoted_command(s: &str, spans: &[(usize, usize)]) -> Option<(usize, usize)> {
+    let b = s.as_bytes();
+    let mut from = 0;
+    while let Some(at) = s[from..].find("azctl ").map(|i| i + from) {
+        let quoted = spans.iter().any(|(open, close)| *open < at && at < *close);
+        if !quoted && command_at(s, at) {
+            let followed_by_space = |i: usize| b.get(i + 1).is_none_or(|c| matches!(*c, b' ' | b'\n'));
+            let mut end = at + "azctl ".len();
+            while end < b.len() {
+                let stop = match b[end] {
+                    b')' | b';' | b'\n' => true,
+                    b',' | b'.' | b':' => followed_by_space(end),
+                    b'(' => end > 0 && b[end - 1] == b' ',
+                    _ => false,
+                };
+                if stop {
+                    break;
+                }
+                end += 1;
+            }
+            let close = at + s[at..end].trim_end().len() - 1;
+            return Some((at, close));
+        }
+        from = at + "azctl ".len();
+    }
+    None
+}
+
+/// `s` without the command at `open..=close` (`inner` is its text without the backticks), the
+/// words around it kept as they read.
+fn drop_command(s: &str, spans: &[(usize, usize)], open: usize, close: usize, inner: &str) -> String {
     let (left, sep, clause_start) = left_edge(s, spans, open);
     let (right, clause_end) = right_edge(s, spans, close + 1);
     let prefix = s[clause_start..open].trim();
@@ -2486,7 +2459,7 @@ fn drop_command(s: &str, spans: &[(usize, usize)], open: usize, close: usize) ->
         }
     }
     // the sentence cannot lose it: its name, never a command to type
-    format!("{}{}{}", &s[..open], command_name(&s[open + 1..close]), &s[close + 1..])
+    format!("{}{}{}", &s[..open], command_name(inner), &s[close + 1..])
 }
 
 /// `left` and `right` where a command was cut out between them, the seam tidied: a bracket
@@ -2554,8 +2527,21 @@ pub fn without_commands(text: &str) -> String {
             // the name alone is no command: it loses its backticks
             format!("{}azctl{}", &s[..open], &s[close + 1..])
         } else {
-            drop_command(&s, &spans, open, close)
+            let inner = s[open + 1..close].to_string();
+            drop_command(&s, &spans, open, close, &inner)
         };
+    }
+    // azctl does not always quote its commands: a text that is nothing but one goes whole (a
+    // disk's advice "azctl disk weight 4 500"), one inside a sentence goes as a quoted one does
+    if command_at(s.trim_start(), 0) {
+        return String::new();
+    }
+    loop {
+        let spans = quoted_spans(&s);
+        let Some((open, close)) = unquoted_command(&s, &spans) else { break };
+        changed = true;
+        let inner = s[open..=close].to_string();
+        s = drop_command(&s, &spans, open, close, &inner);
     }
     if changed {
         finish(&s)
@@ -2583,10 +2569,10 @@ pub fn next_words(next: &str) -> Option<String> {
 /// the moves; `azctl map apply` publishes them") leaves the list.
 pub fn strip_commands(v: &mut Value) {
     match v {
-        Value::String(s) if s.contains("`azctl") => *s = without_commands(s),
+        Value::String(s) if s.contains("azctl") => *s = without_commands(s),
         Value::Array(items) => {
             items.retain_mut(|x| {
-                let quoted = matches!(x, Value::String(s) if s.contains("`azctl"));
+                let quoted = matches!(x, Value::String(s) if s.contains("azctl"));
                 strip_commands(x);
                 !(quoted && matches!(x, Value::String(s) if s.is_empty()))
             });

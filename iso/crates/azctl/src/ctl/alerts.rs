@@ -213,8 +213,10 @@ pub struct MuteRow {
     pub until: i64,
 }
 
-/// A silence in force (`azctl alert silence list`, AzCtl's Alerts page).
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+/// A silence in force (`azctl alert silence list`, AzCtl's Alerts page, which gets it typed from
+/// `azctl::api::silences`).
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct SilenceRow {
     /// Its id, for `alert silence expire <id>`.
     pub id: i64,
@@ -244,7 +246,8 @@ impl SilenceRow {
 }
 
 /// `azctl alert silence list`: the silences in force.
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct SilencesDoc {
     /// The silences in force, the newest first.
     pub silences: Vec<SilenceRow>,
