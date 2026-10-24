@@ -111,6 +111,11 @@ deny = [
     { crate = "openssl", reason = "the node and the CLI use rustls with aws-lc-rs only" },
     { crate = "openssl-sys", reason = "the node and the CLI use rustls with aws-lc-rs only" },
     { crate = "native-tls", reason = "the node and the CLI use rustls with aws-lc-rs only" },
+    # AzDrive's compression rebuilds deflate streams with the vendored crates/azlin-preflate
+    # (preflate-rs 0.7.6 with its own range coder). Every published preflate-rs version depends on
+    # cabac, and every cabac release is LGPL-3.0-or-later, which this project does not link.
+    { crate = "cabac", reason = "LGPL-3.0-or-later; azlin-compress uses the vendored azlin-preflate, which does not need it" },
+    { crate = "preflate-rs", reason = "every published version depends on cabac (LGPL-3.0-or-later); azlin-compress uses the vendored azlin-preflate instead" },
     # `ring` is NOT banned, though an earlier draft of this file did ban it. It is in the tree
     # through rustls, rustls-webpki, noq-proto and tokio-websockets (the iroh stack), so a ban
     # here only makes the gate unpassable. The property that actually matters is a runtime one —
