@@ -34,6 +34,9 @@ audit-as-crates-io = false
 [policy.azlin-compress]
 audit-as-crates-io = false
 
+[policy.azlin-pair]
+audit-as-crates-io = false
+
 [policy.azlin-preflate]
 audit-as-crates-io = false
 

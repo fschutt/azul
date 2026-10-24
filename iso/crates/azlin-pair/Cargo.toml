@@ -1,0 +1,43 @@
+[package]
+name = "azlin-pair"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+rust-version.workspace = true
+description = "Pairing a phone in person and asking it for approvals: the protocol AzCtl, the azctl CLI and the phone app share"
+
+# No GUI, no azctl: AzCtl and the azctl CLI link it through the azctl library, and the phone app
+# (an Azul app) links it by path, as AzDrive links azlin-client.
+[dependencies]
+# the activation statement, the approver lists and the P-256 check the nodes run (check 7)
+azlin-proto = { path = "../azlin-proto", features = ["approvals"] }
+# a phone's approval key: ECDSA P-256 (the Secure Enclave's only curve); already in Cargo.lock
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "pkcs8"] }
+# the pairing's ephemeral key agreement and the sealed approval frames, the same versions
+# azlin-proto's claim seal uses (already in Cargo.lock; nothing new is resolved)
+x25519-dalek-v2 = { package = "x25519-dalek", version = "=2.0.1" }
+hkdf = "=0.12.4"
+sha2-v010 = { package = "sha2", version = "=0.10.9" }
+chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
+# the pairing secret and the pair key are wiped when dropped; already in Cargo.lock
+zeroize = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+# the QR code's modules for a screen or a terminal (already in Cargo.lock, azctl prints shares with it)
+qrcode = { workspace = true, optional = true }
+# the transport the devices really use; the tests run on the in-memory one
+iroh = { version = "=1.3.0", default-features = false, features = ["tls-aws-lc-rs"], optional = true }
+rustls = { workspace = true, optional = true }
+
+[dev-dependencies]
+# the release keys of the tests' approver lists
+ed25519-dalek = { workspace = true }
+
+[features]
+default = ["qr"]
+qr = ["dep:qrcode"]
+iroh = ["dep:iroh", "dep:rustls"]
