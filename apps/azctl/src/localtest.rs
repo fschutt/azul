@@ -23,8 +23,7 @@ use crate::forms::{Field, Forms, Toggle};
 use crate::l10n::{t, t_args, tr, Arg};
 use crate::model::Body;
 use crate::ui::{
-    badge, button, card_help, field, form_row, hrow, info, note, pick, primary, quiet, tip,
-    toggle, vcol, Tone,
+    badge, button, card_help, field, form_row, hrow, info, note, pick, primary, quiet, toggle, vcol, Tone,
 };
 use crate::{Act, AzCtl};
 
@@ -355,18 +354,9 @@ pub fn page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         problems.extend(r.problems.iter().filter(|p| !s.lt_problems.contains(p)));
     }
     col.add_child(form_row(vec![
-        tip(
-            primary("azctl-lt-save", "lt-save", app, Act::LocalSettingsSave),
-            "azctl-lt-save-tip",
-        ),
-        tip(
-            button("azctl-lt-look-again", "lt-look", app, Act::LocalSettingsLook),
-            "azctl-lt-look-again-tip",
-        ),
-        tip(
-            button("azctl-lt-reset", "lt-reset", app, Act::LocalSettingsReset),
-            "azctl-lt-reset-tip",
-        ),
+        primary("azctl-lt-save", "lt-save", app, Act::LocalSettingsSave),
+        button("azctl-lt-look-again", "lt-look", app, Act::LocalSettingsLook),
+        button("azctl-lt-reset", "lt-reset", app, Act::LocalSettingsReset),
     ]));
     for p in problems {
         col.add_child(note(
@@ -421,17 +411,14 @@ fn paths_card(s: &AzCtl, app: &RefAny, report: Option<&LocalReport>) -> Dom {
         let stem = format!("lt-path-{}", tool.key());
         let mut row = vec![
             field(tool_label(tool), f, s, app, &stem, "azctl-lt-found-by-itself", 360.0),
-            tip(
-                button(
-                    "azctl-lt-browse",
-                    &format!("{stem}-browse"),
-                    app,
-                    Act::LocalSettingsBrowse {
-                        field: f,
-                        folder: is_folder(tool),
-                    },
-                ),
-                "azctl-lt-browse-tip",
+            button(
+                "azctl-lt-browse",
+                &format!("{stem}-browse"),
+                app,
+                Act::LocalSettingsBrowse {
+                    field: f,
+                    folder: is_folder(tool),
+                },
             ),
             info(tool_tip(tool)),
         ];
@@ -462,17 +449,14 @@ fn paths_card(s: &AzCtl, app: &RefAny, report: Option<&LocalReport>) -> Dom {
                             "azctl-lt-also-found",
                             &[("what", Arg::from(candidate_words(c)))],
                         )),
-                        tip(
-                            button(
-                                "azctl-lt-use",
-                                &format!("{stem}-use-{}", source_words(c.source)),
-                                app,
-                                Act::LocalSettingsUse {
-                                    field: f,
-                                    path: c.path.display().to_string(),
-                                },
-                            ),
-                            "azctl-lt-use-tip",
+                        button(
+                            "azctl-lt-use",
+                            &format!("{stem}-use-{}", source_words(c.source)),
+                            app,
+                            Act::LocalSettingsUse {
+                                field: f,
+                                path: c.path.display().to_string(),
+                            },
                         ),
                     ],
                 ));

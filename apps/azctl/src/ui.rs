@@ -8,7 +8,7 @@ use azul::{
         DropDownOnChoiceChangeCallbackType, ModalOnCloseCallbackType, SegmentedOnChangeCallbackType,
         StandardDialogOnEventCallbackType, TextInputOnTextInputCallbackType,
     },
-    dom::TabIndex,
+    dom::{AttributeType, TabIndex},
     menu::{Menu, MenuItem, StringMenuItem},
     prelude::*,
     str::String as AzString,
@@ -42,43 +42,35 @@ pub fn text(s: impl Into<AzString>) -> Dom {
     Dom::create_span_with_text(s)
 }
 
-/// What a tooltip says, carried by its hover handlers.
-struct TipText(String);
-
-/// The pointer entered a tipped node: the OS tooltip window opens under it with the words.
-extern "C" fn on_tip_enter(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let Some(words) = data.downcast_ref::<TipText>().map(|x| x.0.clone()) else {
-        return Update::DoNothing;
-    };
-    match info.get_hit_node_rect().into_option() {
-        Some(rect) => info.show_tooltip_at(
-            words,
-            LogicalPosition::create(rect.origin.x, rect.origin.y + rect.size.height + 4.0),
-        ),
-        None => info.show_tooltip(words),
-    }
-    Update::DoNothing
-}
-
-/// The pointer left: the tooltip window closes.
-extern "C" fn on_tip_leave(_data: RefAny, mut info: CallbackInfo) -> Update {
-    info.hide_tooltip();
-    Update::DoNothing
-}
-
-/// `anchor` with a tooltip in the words of `key`: the OS tooltip window on hover, nothing in
-/// the page.
+/// `anchor` with a tooltip in `words`: the node's title, which azul shows in the OS tooltip
+/// window once the pointer has rested on it for the system's hover time (as a browser shows a
+/// title), and hides when the pointer leaves.
 #[must_use]
 pub fn tip_words(anchor: Dom, words: String) -> Dom {
-    let words = RefAny::new(TipText(words));
     div(look::TIP_WRAP)
         .with_child(anchor)
-        .with_callback(
-            EventFilter::Hover(HoverEventFilter::MouseEnter),
-            words.clone(),
-            on_tip_enter,
-        )
-        .with_callback(EventFilter::Hover(HoverEventFilter::MouseLeave), words, on_tip_leave)
+        .with_attribute(AttributeType::Title(words.into()))
+}
+
+/// `dom` with `words` as its tooltip, when there are any.
+fn titled(dom: Dom, words: Option<String>) -> Dom {
+    match words {
+        Some(w) => dom.with_attribute(AttributeType::Title(w.into())),
+        None => dom,
+    }
+}
+
+/// The words of a button's tooltip: the message `<label>-tip`, one sentence on what a click
+/// does. A name, or a key the resources hold no tip for, has none.
+#[must_use]
+pub fn button_tip(label: &str) -> Option<String> {
+    if !label.starts_with("azctl-") {
+        return None;
+    }
+    let key = format!("{label}-tip");
+    let words = t(&key);
+    // a message the resources lack comes back as its key
+    (words != key).then_some(words)
 }
 
 /// A tooltip (`key`: a key of the resources) on `anchor`.
@@ -293,33 +285,54 @@ pub fn or_dash(v: Option<&str>) -> String {
 
 // ==== Buttons, toggles, fields, segmented controls ====
 
-/// A button doing `act` (`label`: a key of the resources, or a name).
+/// A button doing `act` (`label`: a key of the resources, or a name), its tooltip the
+/// label's tip ([`button_tip`]).
 #[must_use]
 pub fn button(label: &str, id_stem: &str, app: &RefAny, act: Act) -> Dom {
-    Button::create(l10n::label(label))
-        .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
-        .dom()
-        .with_id(ids::id(id_stem))
+    command(label, ButtonType::Default, id_stem, app, act, button_tip(label))
 }
 
-/// The page's main button.
+/// [`button`] with tooltip words of its own (a tip that names the row it acts on).
+#[must_use]
+pub fn button_with_tip(label: &str, id_stem: &str, app: &RefAny, act: Act, words: String) -> Dom {
+    command(label, ButtonType::Default, id_stem, app, act, Some(words))
+}
+
+/// The page's main button, its tooltip the label's tip.
 #[must_use]
 pub fn primary(label: &str, id_stem: &str, app: &RefAny, act: Act) -> Dom {
-    Button::create(l10n::label(label))
-        .with_button_type(ButtonType::Primary)
-        .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
-        .dom()
-        .with_id(ids::id(id_stem))
+    command(label, ButtonType::Primary, id_stem, app, act, button_tip(label))
 }
 
-/// A button with an icon before its label.
+/// [`primary`] with tooltip words of its own.
+#[must_use]
+pub fn primary_with_tip(label: &str, id_stem: &str, app: &RefAny, act: Act, words: String) -> Dom {
+    command(label, ButtonType::Primary, id_stem, app, act, Some(words))
+}
+
+/// A button with an icon before its label, its tooltip the label's tip.
 #[must_use]
 pub fn icon_button(label: &str, icon: &str, id_stem: &str, app: &RefAny, act: Act) -> Dom {
-    Button::create(l10n::label(label))
-        .with_icon(icon)
-        .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
-        .dom()
-        .with_id(ids::id(id_stem))
+    titled(
+        Button::create(l10n::label(label))
+            .with_icon(icon)
+            .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
+            .dom()
+            .with_id(ids::id(id_stem)),
+        button_tip(label),
+    )
+}
+
+/// A button of `kind` doing `act`, with `tip` as its tooltip.
+fn command(label: &str, kind: ButtonType, id_stem: &str, app: &RefAny, act: Act, tip: Option<String>) -> Dom {
+    titled(
+        Button::create(l10n::label(label))
+            .with_button_type(kind)
+            .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
+            .dom()
+            .with_id(ids::id(id_stem)),
+        tip,
+    )
 }
 
 /// One of a row of choices doing `act`, shown pressed when it is the `picked` one (the Start's
@@ -1224,14 +1237,8 @@ pub fn recovery_dom(r: &RecoveryStep, app: &RefAny) -> Dom {
             )),
             para(r.key.expose().to_string(), look::MONO).with_id(ids::id(ids::RECOVERY_KEY)),
             form_row(vec![
-                tip(
-                    icon_button("azctl-recovery-copy", "content_copy", ids::RECOVERY_COPY, app, Act::RecoveryCopy),
-                    "azctl-recovery-copy-tip",
-                ),
-                tip(
-                    icon_button("azctl-recovery-save", "save", ids::RECOVERY_SAVE, app, Act::RecoverySave),
-                    "azctl-recovery-save-tip",
-                ),
+                icon_button("azctl-recovery-copy", "content_copy", ids::RECOVERY_COPY, app, Act::RecoveryCopy),
+                icon_button("azctl-recovery-save", "save", ids::RECOVERY_SAVE, app, Act::RecoverySave),
             ]),
             form_row(vec![
                 choice("azctl-recovery-stored", r.stored, ids::RECOVERY_STORED, app, Act::RecoveryStored),

@@ -362,16 +362,13 @@ pub fn settings_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         row.push(if current == api {
             unable(&label, "azctl-network-api-in-use", &stem)
         } else {
-            button(&label, &stem, app, Act::SetDnsApi(api))
+            crate::ui::button_with_tip(&label, &stem, app, Act::SetDnsApi(api), t("azctl-network-use-api-tip"))
         });
     }
     row.push(if s.fetching("dns-check") {
         unable("azctl-network-check-api", "azctl-network-check-runs", id::DNS_CHECK_RUN)
     } else {
-        crate::ui::tip(
-            primary("azctl-network-check-api", id::DNS_CHECK_RUN, app, Act::DnsCheck),
-            "azctl-network-check-api-tip",
-        )
+        primary("azctl-network-check-api", id::DNS_CHECK_RUN, app, Act::DnsCheck)
     });
     body.add_child(form_row(row));
     if s.doc("dns-api-set").is_some() {
@@ -429,10 +426,7 @@ fn firewall_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     body.add_child(form_row(vec![if s.fetching("firewall") {
         unable("azctl-network-check-firewalls", "azctl-network-check-runs", id::FIREWALL_RUN)
     } else {
-        crate::ui::tip(
-            primary("azctl-network-check-firewalls", id::FIREWALL_RUN, app, Act::FirewallCheck),
-            "azctl-network-check-firewalls-tip",
-        )
+        primary("azctl-network-check-firewalls", id::FIREWALL_RUN, app, Act::FirewallCheck)
     }]));
     let mut head = Vec::new();
     if let Some(Body::Firewall(d)) = slot(s, "firewall", "azctl-network-firewalls-slot", &mut body).map(|d| &d.body) {
@@ -525,10 +519,7 @@ fn vswitch_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         field("azctl-network-block", Field::VswitchBlock, s, app, id::VSWITCH_BLOCK, "b1", 90.0),
     ]));
     body.add_child(form_row(vec![
-        crate::ui::tip(
-            primary("azctl-network-onto-vswitch", id::VSWITCH_PLAN, app, Act::PlanVswitch(false)),
-            "azctl-network-onto-vswitch-tip",
-        ),
+        primary("azctl-network-onto-vswitch", id::VSWITCH_PLAN, app, Act::PlanVswitch(false)),
         button("azctl-network-off-vswitch", id::VSWITCH_OFF, app, Act::PlanVswitch(true)),
     ]));
     let mut head = Vec::new();
@@ -614,17 +605,14 @@ fn stale_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                             text(x.name.clone()),
                             text(x.addrs.join(", ")),
                             text(since),
-                            crate::ui::tip(
-                                button(
-                                    "azctl-network-forget",
-                                    &stem,
-                                    app,
-                                    Act::PlanForget {
-                                        name: x.name.clone(),
-                                        node: n.node.clone(),
-                                    },
-                                ),
-                                "azctl-network-forget-tip",
+                            button(
+                                "azctl-network-forget",
+                                &stem,
+                                app,
+                                Act::PlanForget {
+                                    name: x.name.clone(),
+                                    node: n.node.clone(),
+                                },
                             ),
                         ],
                         pick: None,

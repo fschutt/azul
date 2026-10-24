@@ -205,10 +205,7 @@ fn images_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         "azctl-images-list-tip",
         vec![
             badge(t_args("azctl-images-active-count", &[("n", Arg::from(active))]), Tone::Ok),
-            ui::tip(
-                button("azctl-images-gc", ids::IMAGE_GC, app, Act::PlanImageGc),
-                "azctl-images-gc-tip",
-            ),
+            button("azctl-images-gc", ids::IMAGE_GC, app, Act::PlanImageGc),
         ],
         table(
             "images-table",
@@ -336,10 +333,7 @@ fn prepared_card(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &ImagesDoc) {
     body.add_child(form_row(vec![
         field("azctl-images-run", Field::ImageRun, s, app, ids::IMAGE_RUN, "1234", 100.0),
         field("azctl-images-dir", Field::ImageDir, s, app, ids::IMAGE_DIR, "~/Downloads/image-generic-x86-v1-v0.5.0", 300.0),
-        ui::tip(
-            button("azctl-images-import", ids::IMAGE_IMPORT, app, Act::ImageImport),
-            "azctl-images-import-tip",
-        ),
+        button("azctl-images-import", ids::IMAGE_IMPORT, app, Act::ImageImport),
     ]));
     if let Some(p) = &d.prepared {
         let step = |done: bool| {
@@ -382,17 +376,14 @@ fn prepared_card(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &ImagesDoc) {
         let (slug, version) = (p.image_slug.clone(), p.version.clone());
         let mut actions = Vec::new();
         if !reproduced {
-            actions.push(ui::tip(
-                primary(
-                    "azctl-images-reproduce",
-                    ids::IMAGE_REPRODUCE,
-                    app,
-                    Act::ImageReproduce {
-                        slug: slug.clone(),
-                        version: version.clone(),
-                    },
-                ),
-                "azctl-images-reproduce-tip",
+            actions.push(primary(
+                "azctl-images-reproduce",
+                ids::IMAGE_REPRODUCE,
+                app,
+                Act::ImageReproduce {
+                    slug: slug.clone(),
+                    version: version.clone(),
+                },
             ));
         } else if !p.signed {
             let passphrase_phase = matches!(
@@ -410,34 +401,29 @@ fn prepared_card(col: &mut Dom, s: &AzCtl, app: &RefAny, d: &ImagesDoc) {
                     200.0,
                 ));
             }
-            actions.push(ui::tip(
-                primary(
-                    "azctl-images-sign",
-                    ids::IMAGE_SIGN,
-                    app,
-                    Act::ImageSign {
-                        slug: slug.clone(),
-                        version: version.clone(),
-                    },
-                ),
-                if passphrase_phase {
+            actions.push(ui::primary_with_tip(
+                "azctl-images-sign",
+                ids::IMAGE_SIGN,
+                app,
+                Act::ImageSign {
+                    slug: slug.clone(),
+                    version: version.clone(),
+                },
+                t(if passphrase_phase {
                     "azctl-images-sign-passphrase-tip"
                 } else {
                     "azctl-images-sign-tip"
-                },
+                }),
             ));
         } else if !p.uploaded {
-            actions.push(ui::tip(
-                primary(
-                    "azctl-images-upload",
-                    ids::IMAGE_UPLOAD,
-                    app,
-                    Act::ImageUpload {
-                        slug: slug.clone(),
-                        version: version.clone(),
-                    },
-                ),
-                "azctl-images-upload-tip",
+            actions.push(primary(
+                "azctl-images-upload",
+                ids::IMAGE_UPLOAD,
+                app,
+                Act::ImageUpload {
+                    slug: slug.clone(),
+                    version: version.clone(),
+                },
             ));
         } else {
             actions.push(quiet(tr("azctl-images-prepared-uploaded")));
@@ -917,14 +903,11 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
     let live_button = if s.fetching(&live_key) {
         unable("azctl-overview-live", "azctl-word-fetching", &format!("live-{}", b.name))
     } else {
-        ui::tip(
-            button(
-                "azctl-overview-live",
-                &format!("live-{}", b.name),
-                app,
-                Act::Live(b.name.clone()),
-            ),
-            "azctl-overview-live-tip",
+        button(
+            "azctl-overview-live",
+            &format!("live-{}", b.name),
+            app,
+            Act::Live(b.name.clone()),
         )
     };
     let mut head = vec![health_badge(&b.health)];
@@ -1263,10 +1246,7 @@ fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     140.0,
                 ),
                 toggle("azctl-capacity-uplink", f.order_uplink, ids::ORDER_UPLINK, app, Toggle::OrderUplink),
-                ui::tip(
-                    primary("azctl-capacity-order-button", ids::ORDER_PLAN, app, Act::PlanOrder),
-                    "azctl-capacity-order-button-tip",
-                ),
+                primary("azctl-capacity-order-button", ids::ORDER_PLAN, app, Act::PlanOrder),
             ])],
         ),
     ));
@@ -1284,10 +1264,7 @@ fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                     field("azctl-capacity-cloud-type", Field::ProvCloud, s, app, ids::PROV_CLOUD, "cx32", 150.0),
                     field("azctl-capacity-location", Field::ProvLocation, s, app, ids::PROV_LOCATION, "fsn1", 80.0),
                     field("azctl-capacity-ipv4", Field::ProvIp, s, app, ids::PROV_IP, "", 130.0),
-                    ui::tip(
-                        primary("azctl-capacity-provision-button", ids::PROV_PLAN, app, Act::PlanProvision),
-                        "azctl-capacity-provision-button-tip",
-                    ),
+                    primary("azctl-capacity-provision-button", ids::PROV_PLAN, app, Act::PlanProvision),
                 ]),
                 quiet(tr("azctl-capacity-provision-note")),
             ],
@@ -1312,10 +1289,7 @@ fn capacity_orders(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 field("azctl-capacity-bucket", Field::OvfBucket, s, app, ids::OVF_BUCKET, "azlin-overflow", 150.0),
                 field("azctl-capacity-block-name", Field::OvfName, s, app, ids::OVF_NAME, "b-overflow", 110.0),
                 field("azctl-capacity-layout", Field::OvfLayout, s, app, ids::OVF_LAYOUT, "2+1", 60.0),
-                ui::tip(
-                    primary("azctl-capacity-overflow-button", ids::OVF_PLAN, app, Act::PlanOverflow),
-                    "azctl-capacity-overflow-button-tip",
-                ),
+                primary("azctl-capacity-overflow-button", ids::OVF_PLAN, app, Act::PlanOverflow),
             ])],
         ),
     ));
@@ -1576,16 +1550,10 @@ fn log_events(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         if following {
             icon_button("azctl-logs-stop", "stop", ids::FOLLOW, app, Act::FollowStop)
         } else {
-            ui::tip(
-                icon_button("azctl-logs-follow", "play_arrow", ids::FOLLOW, app, Act::FollowStart),
-                "azctl-logs-follow-tip",
-            )
+            icon_button("azctl-logs-follow", "play_arrow", ids::FOLLOW, app, Act::FollowStart)
         },
         field("azctl-logs-request-id", Field::TraceId, s, app, ids::TRACE_ID, "n1-4711", 120.0),
-        ui::tip(
-            button("azctl-logs-trace", ids::TRACE_RUN, app, Act::Trace),
-            "azctl-logs-trace-tip",
-        ),
+        button("azctl-logs-trace", ids::TRACE_RUN, app, Act::Trace),
     ]));
     if let Some(f) = &s.follow.error {
         col.add_child(ui::error_banner("azctl-logs-following", f));
@@ -1875,20 +1843,11 @@ fn disks(s: &AzCtl, app: &RefAny) -> Dom {
         actions.push(unable("azctl-disks-show", "azctl-disks-pick-or-type", ids::DISK_STATUS));
         actions.push(unable("azctl-disks-rebalance", "azctl-disks-pick-or-type", ids::DISK_REBALANCE));
     } else {
-        actions.push(ui::tip(
-            button("azctl-disks-show", ids::DISK_STATUS, app, Act::DiskStatus),
-            "azctl-disks-show-tip",
-        ));
-        actions.push(ui::tip(
-            button("azctl-disks-rebalance", ids::DISK_REBALANCE, app, Act::PlanRebalance),
-            "azctl-disks-rebalance-tip",
-        ));
+        actions.push(button("azctl-disks-show", ids::DISK_STATUS, app, Act::DiskStatus));
+        actions.push(button("azctl-disks-rebalance", ids::DISK_REBALANCE, app, Act::PlanRebalance));
     }
     match &picked {
-        Some(_) => actions.push(ui::tip(
-            primary("azctl-disks-evacuate", ids::DISK_EVACUATE, app, Act::PlanEvacuate),
-            "azctl-disks-evacuate-tip",
-        )),
+        Some(_) => actions.push(primary("azctl-disks-evacuate", ids::DISK_EVACUATE, app, Act::PlanEvacuate)),
         None => actions.push(unable("azctl-disks-evacuate", "azctl-disks-pick-first", ids::DISK_EVACUATE)),
     }
     col.add_child(ui::card_help(
@@ -1926,10 +1885,7 @@ fn locate_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let run = if s.fetching("locate") {
         unable("azctl-locate-run", "azctl-network-check-runs", ids::LOCATE_RUN)
     } else {
-        ui::tip(
-            primary("azctl-locate-run", ids::LOCATE_RUN, app, Act::LocateObject),
-            "azctl-locate-run-tip",
-        )
+        primary("azctl-locate-run", ids::LOCATE_RUN, app, Act::LocateObject)
     };
     col.add_child(ui::card_help(
         "azctl-locate-object",
@@ -1945,10 +1901,7 @@ fn locate_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ]),
                 form_row(vec![
                     field("azctl-locate-chunk", Field::LocateChunk, s, app, ids::LOCATE_CHUNK, "", 300.0),
-                    ui::tip(
-                        button("azctl-locate-chunk-run", ids::LOCATE_CHUNK_RUN, app, Act::LocateChunk(String::new())),
-                        "azctl-locate-chunk-run-tip",
-                    ),
+                    button("azctl-locate-chunk-run", ids::LOCATE_CHUNK_RUN, app, Act::LocateChunk(String::new())),
                 ]),
             ],
         ),
@@ -2931,23 +2884,17 @@ fn repo_setup(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                         "git@host:azlin-secrets.git",
                         340.0,
                     ),
-                    ui::tip(
-                        primary("azctl-keys-repo-use", ids::SECRETS_REPO_USE, app, Act::SetSecretsRepo),
-                        "azctl-keys-repo-use-tip",
-                    ),
+                    primary("azctl-keys-repo-use", ids::SECRETS_REPO_USE, app, Act::SetSecretsRepo),
                 ]),
                 hrow(
                     "gap: 8px; align-items: center; padding-top: 6px;",
                     vec![
                         quiet(tr("azctl-keys-repo-or")),
-                        ui::tip(
-                            button(
-                                "azctl-keys-repo-create-local",
-                                ids::SECRETS_REPO_INIT,
-                                app,
-                                Act::PlanSecretsInit,
-                            ),
-                            "azctl-keys-repo-create-local-tip",
+                        button(
+                            "azctl-keys-repo-create-local",
+                            ids::SECRETS_REPO_INIT,
+                            app,
+                            Act::PlanSecretsInit,
                         ),
                     ],
                 ),
@@ -3030,10 +2977,7 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
             ],
         ));
     }
-    master.add_child(form_row(vec![ui::tip(
-        primary("azctl-keys-rotate", ids::ROTATE_MASTER, app, Act::PlanRotate),
-        "azctl-keys-rotate-tip",
-    )]));
+    master.add_child(form_row(vec![primary("azctl-keys-rotate", ids::ROTATE_MASTER, app, Act::PlanRotate)]));
     let blocks = st
         .block_secrets
         .iter()
@@ -3222,14 +3166,8 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
                         app,
                     ),
                     form_row(vec![
-                        ui::tip(
-                            primary("azctl-keys-rotate-all", ids::ADMIN_ROTATE_ALL, app, Act::PlanAdminRotateAll),
-                            "azctl-keys-rotate-all-tip",
-                        ),
-                        ui::tip(
-                            button("azctl-keys-anchor-all", ids::ANCHOR_ALL, app, Act::PlanAnchorAll),
-                            "azctl-keys-anchor-all-tip",
-                        ),
+                        primary("azctl-keys-rotate-all", ids::ADMIN_ROTATE_ALL, app, Act::PlanAdminRotateAll),
+                        button("azctl-keys-anchor-all", ids::ANCHOR_ALL, app, Act::PlanAnchorAll),
                     ]),
                 ],
             ),
@@ -3253,10 +3191,7 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
                     ),
                     form_row(vec![
                         field("azctl-keys-year", Field::IssuerYear, s, app, ids::ISSUER_YEAR, "azctl-keys-this-year", 90.0),
-                        ui::tip(
-                            primary("azctl-keys-issue", ids::ISSUER_PLAN, app, Act::PlanIssuerKeys),
-                            "azctl-keys-issue-tip",
-                        ),
+                        primary("azctl-keys-issue", ids::ISSUER_PLAN, app, Act::PlanIssuerKeys),
                     ]),
                 ],
             ),
@@ -3501,10 +3436,7 @@ fn report_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, r: &ReportShowDoc) {
             app,
             Toggle::DecideBlock,
         ),
-        ui::tip(
-            primary("azctl-customers-decide", ids::DECIDE_PLAN, app, Act::PlanDecide),
-            "azctl-customers-decide-tip",
-        ),
+        primary("azctl-customers-decide", ids::DECIDE_PLAN, app, Act::PlanDecide),
     ]));
 }
 
@@ -3530,10 +3462,7 @@ fn incidents(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 field("azctl-customers-drive-id", Field::DriveId, s, app, ids::DRIVE_ID, "d_...", 160.0),
                 button("azctl-customers-show", ids::DRIVE_SHOW, app, Act::ShowDriveField),
                 field("azctl-customers-member", Field::RevokeMember, s, app, ids::REVOKE_MEMBER, "", 180.0),
-                ui::tip(
-                    primary("azctl-customers-revoke", ids::REVOKE_PLAN, app, Act::PlanRevoke),
-                    "azctl-customers-revoke-tip",
-                ),
+                primary("azctl-customers-revoke", ids::REVOKE_PLAN, app, Act::PlanRevoke),
             ])],
         ),
     ));
@@ -3820,9 +3749,12 @@ fn drive_ban_forms(col: &mut Dom, s: &AzCtl, app: &RefAny, banned: bool) {
                 360.0,
             ),
             field("azctl-customers-grace", Field::BanGrace, s, app, ids::BAN_GRACE, "48", 90.0),
-            ui::tip(
-                button("azctl-customers-ban-button", ids::BAN_PLAN, app, Act::PlanBan),
-                "azctl-customers-ban-tip",
+            ui::button_with_tip(
+                "azctl-customers-ban-button",
+                ids::BAN_PLAN,
+                app,
+                Act::PlanBan,
+                t("azctl-customers-ban-tip"),
             ),
         ]));
     }
@@ -3838,10 +3770,7 @@ fn drive_ban_forms(col: &mut Dom, s: &AzCtl, app: &RefAny, banned: bool) {
         ),
         field("azctl-customers-object-keys", Field::DeleteKeys, s, app, ids::DELETE_KEYS, "data/ab/...", 200.0),
         field("azctl-customers-delete-reason", Field::DeleteReason, s, app, ids::DELETE_REASON, "", 220.0),
-        ui::tip(
-            button("azctl-customers-delete-objects", ids::DELETE_PLAN, app, Act::PlanDeleteObjects),
-            "azctl-customers-delete-objects-tip",
-        ),
+        button("azctl-customers-delete-objects", ids::DELETE_PLAN, app, Act::PlanDeleteObjects),
     ]));
 }
 
@@ -4109,16 +4038,10 @@ fn payment_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, p: &PaymentShowDoc) {
             "azctl-customers-note-placeholder",
             240.0,
         ));
-        row.push(ui::tip(
-            primary("azctl-customers-accept", ids::ACCEPT_PLAN, app, Act::PlanAccept),
-            "azctl-customers-accept-tip",
-        ));
+        row.push(primary("azctl-customers-accept", ids::ACCEPT_PLAN, app, Act::PlanAccept));
     }
     if p.actions.iter().any(|a| a == "stop-mandate") {
-        row.push(ui::tip(
-            button("azctl-customers-stop-mandate", ids::STOP_MANDATE_PLAN, app, Act::PlanStopMandate),
-            "azctl-customers-stop-mandate-tip",
-        ));
+        row.push(button("azctl-customers-stop-mandate", ids::STOP_MANDATE_PLAN, app, Act::PlanStopMandate));
     }
     if row.is_empty() {
         col.add_child(quiet(tr("azctl-customers-handled")));
@@ -4220,10 +4143,7 @@ fn cash_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, c: &CashShowDoc) {
                 app,
                 Toggle::CashAcceptShort,
             ),
-            ui::tip(
-                primary("azctl-customers-activate", ids::CASH_ACTIVATE, app, Act::PlanCashActivate),
-                "azctl-customers-activate-tip",
-            ),
+            primary("azctl-customers-activate", ids::CASH_ACTIVATE, app, Act::PlanCashActivate),
         ]));
     }
     let rejectable = c.mac == "ok"
@@ -4239,10 +4159,7 @@ fn cash_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, c: &CashShowDoc) {
                 "azctl-customers-reject-reason-placeholder",
                 420.0,
             ),
-            ui::tip(
-                button("azctl-customers-reject", ids::CASH_REJECT, app, Act::PlanCashReject),
-                "azctl-customers-reject-tip",
-            ),
+            button("azctl-customers-reject", ids::CASH_REJECT, app, Act::PlanCashReject),
         ]));
     }
 }
@@ -4506,10 +4423,7 @@ fn authority_detail(col: &mut Dom, s: &AzCtl, app: &RefAny, a: &AuthorityShowDoc
     ]));
     col.add_child(form_row(vec![
         field("azctl-customers-note", Field::RespondNotes, s, app, ids::RESPOND_NOTES, "", 300.0),
-        ui::tip(
-            primary("azctl-customers-respond", ids::RESPOND_PLAN, app, Act::PlanRespond),
-            "azctl-customers-respond-tip",
-        ),
+        primary("azctl-customers-respond", ids::RESPOND_PLAN, app, Act::PlanRespond),
     ]));
 }
 
@@ -4530,10 +4444,7 @@ fn releases(s: &AzCtl, app: &RefAny) -> Dom {
         form_row(vec![
             field("azctl-releases-version", Field::RolloutVersion, s, app, ids::RELEASE_VERSION, "v0.2.0", 120.0),
             field("azctl-releases-block", Field::RolloutBlock, s, app, ids::RELEASE_BLOCK, "b1", 100.0),
-            ui::tip(
-                primary("azctl-releases-roll-out-button", ids::ROLLOUT_PLAN, app, Act::PlanRollout),
-                "azctl-releases-roll-out-button-tip",
-            ),
+            primary("azctl-releases-roll-out-button", ids::ROLLOUT_PLAN, app, Act::PlanRollout),
         ]),
     ));
     col.add_child(ui::card_help(
@@ -4550,10 +4461,7 @@ fn releases(s: &AzCtl, app: &RefAny) -> Dom {
                 ]),
                 form_row(vec![
                     field("azctl-releases-roll-back-to", Field::RollbackVersion, s, app, ids::ROLLBACK_VERSION, "v0.1.0", 120.0),
-                    ui::tip(
-                        primary("azctl-releases-roll-back", ids::ROLLBACK_PLAN, app, Act::PlanRollback),
-                        "azctl-releases-roll-back-tip",
-                    ),
+                    primary("azctl-releases-roll-back", ids::ROLLBACK_PLAN, app, Act::PlanRollback),
                 ]),
             ],
         ),
@@ -4773,10 +4681,7 @@ fn local_state(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
     }
     body.add_child(local_start(s, app, light));
     let teardown = if light.state.runs() || light.state == LocalState::Failed {
-        ui::tip(
-            button("azctl-local-teardown", ids::LOCAL_TEARDOWN, app, Act::LocalTeardown),
-            "azctl-local-teardown-tip",
-        )
+        button("azctl-local-teardown", ids::LOCAL_TEARDOWN, app, Act::LocalTeardown)
     } else {
         unable("azctl-local-teardown", "azctl-local-nothing-runs", ids::LOCAL_TEARDOWN)
     };
@@ -4842,10 +4747,7 @@ fn local_start(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
             o.why.as_deref().unwrap_or_default(),
             ids::LOCAL_CREATE,
         ),
-        _ => ui::tip(
-            primary("azctl-local-create", ids::LOCAL_CREATE, app, Act::LocalUp),
-            "azctl-local-create-tip",
-        ),
+        _ => primary("azctl-local-create", ids::LOCAL_CREATE, app, Act::LocalUp),
     };
     let mut row = vec![div(look::FIELD)
         .with_child(para(tr("azctl-local-nodes-run-as"), look::FIELD_LABEL))
@@ -4897,10 +4799,7 @@ fn local_storage(s: &AzCtl, app: &RefAny) -> Dom {
     let adding = s.jobs.iter().any(|j| local::is_add(&j.label));
     if let Some(q) = s.quick() {
         let node_add = match local::node_add_blocked(q, adding, s.host_mb) {
-            None => ui::tip(
-                button("azctl-local-add-node", ids::LOCAL_ADD_NODE, app, Act::LocalNodeAdd),
-                "azctl-local-add-node-tip",
-            ),
+            None => button("azctl-local-add-node", ids::LOCAL_ADD_NODE, app, Act::LocalNodeAdd),
             Some(why) => unable("azctl-local-add-node", &why, ids::LOCAL_ADD_NODE),
         };
         let mut head = Vec::new();
@@ -4953,8 +4852,11 @@ fn node_storage(n: &azctl::api::NodeFill, disk_blocked: Option<&'static str>, ap
     } else if let Some(why) = disk_blocked {
         unable("azctl-local-add-disk", why, &add_id)
     } else {
-        ui::tip_words(
-            button("azctl-local-add-disk", &add_id, app, Act::LocalDiskAdd(n.name.clone())),
+        ui::button_with_tip(
+            "azctl-local-add-disk",
+            &add_id,
+            app,
+            Act::LocalDiskAdd(n.name.clone()),
             t_args("azctl-local-add-disk-tip", &[("node", Arg::from(&n.name))]),
         )
     };
@@ -4980,17 +4882,14 @@ fn node_storage(n: &azctl::api::NodeFill, disk_blocked: Option<&'static str>, ap
         .map(|d| {
             let evacuate_id = format!("local-evacuate-{}-{}", slug(&d.node), slug(&d.label));
             let evacuate = if d.can_evacuate {
-                ui::tip(
-                    button(
-                        "azctl-local-evacuate",
-                        &evacuate_id,
-                        app,
-                        Act::PlanDevEvacuate {
-                            node: d.node.clone(),
-                            disk: d.label.clone(),
-                        },
-                    ),
-                    "azctl-local-evacuate-tip",
+                button(
+                    "azctl-local-evacuate",
+                    &evacuate_id,
+                    app,
+                    Act::PlanDevEvacuate {
+                        node: d.node.clone(),
+                        disk: d.label.clone(),
+                    },
                 )
             } else {
                 unable("azctl-local-evacuate", "azctl-local-evacuate-not-now", &evacuate_id)
@@ -5150,10 +5049,7 @@ fn local_keys(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
         drives.add_child(drive_card(d, app));
     }
     let create = if keys.token_url.is_some() {
-        ui::tip(
-            primary("azctl-local-create-drive", ids::DRIVE_CREATE, app, Act::CreateDrive),
-            "azctl-local-create-drive-tip",
-        )
+        primary("azctl-local-create-drive", ids::DRIVE_CREATE, app, Act::CreateDrive)
     } else {
         unable("azctl-local-create-drive", "azctl-local-no-token-server", ids::DRIVE_CREATE)
     };
@@ -5248,14 +5144,11 @@ fn drive_card(d: &TestDrive, app: &RefAny) -> Dom {
         secret("Secret key", "azctl-local-secret-key", &d.secret_access_key),
         secret("Drive token", "azctl-local-drive-token", &d.drive_token),
     ];
-    let delete = ui::tip(
-        button(
-            "azctl-local-delete",
-            &format!("{}-{}", ids::DRIVE_DELETE, d.id),
-            app,
-            Act::PlanDeleteDrive(d.id.clone()),
-        ),
-        "azctl-local-delete-tip",
+    let delete = button(
+        "azctl-local-delete",
+        &format!("{}-{}", ids::DRIVE_DELETE, d.id),
+        app,
+        Act::PlanDeleteDrive(d.id.clone()),
     );
     card_with(
         &format!("{} - {} ({})", d.name, d.id, d.tier),
@@ -5296,15 +5189,9 @@ fn local_apps(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
         buttons.push(if s.local_everywhere() {
             button("azctl-light-default", ids::LOCAL_PAGE_DEFAULT, app, Act::PlanUseDefault)
         } else {
-            ui::tip(
-                primary("azctl-local-use-in-apps", ids::LOCAL_PAGE_EVERYWHERE, app, Act::PlanUseLocal),
-                "azctl-local-use-in-apps-tip",
-            )
+            primary("azctl-local-use-in-apps", ids::LOCAL_PAGE_EVERYWHERE, app, Act::PlanUseLocal)
         });
-        buttons.push(ui::tip(
-            button("azctl-local-open-azdrive", ids::OPEN_AZDRIVE, app, Act::OpenAzDrive),
-            "azctl-local-open-azdrive-tip",
-        ));
+        buttons.push(button("azctl-local-open-azdrive", ids::OPEN_AZDRIVE, app, Act::OpenAzDrive));
     } else {
         buttons.push(unable("azctl-local-use-in-apps", "azctl-local-start-first", ids::LOCAL_PAGE_EVERYWHERE));
         if apps.is_some_and(|a| a.names_local || a.backup.is_some()) {

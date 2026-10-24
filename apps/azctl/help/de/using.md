@@ -40,11 +40,11 @@ bringt sie als Prozesse hoch, Stoppen beendet sie. Die Seite Lokale Umgebung hat
 und Logs, ihre Zugangsdaten und Testlaufwerke, und den Schalter, der jede Azlin-App auf diesem
 Rechner auf sie richtet.
 
-## Die (i)-Symbole
+## Tooltips und die (i)-Symbole
 
-Ein (i) neben einem Titel oder einem Bedienelement erklärt es beim Darüberfahren: was die
-Karte zeigt, was ein Knopf ausführt, was eine Zahl bedeutet. Die Erklärungen, die früher auf
-den Seiten standen, leben jetzt dort.
+Lassen Sie den Mauszeiger einen Moment auf einem Knopf ruhen, und ein Tooltip sagt in einem Satz,
+was ein Klick tut. Ein (i) neben einem Titel oder einem Bedienelement erklärt mehr: was die Karte
+zeigt, was eine Zahl bedeutet und warum sie wichtig ist.
 
 ## azctl ist eingebaut
 

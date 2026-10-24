@@ -7,7 +7,8 @@ dark mode. Beneath each picture: what the page shows, what you do there, and wha
 
 Every page is built the same way: a title, the sub-pages under the page's row in the sidebar,
 cards with a short title band, an (i) at the band's far edge whose tooltip (an OS tooltip window)
-explains the card, short verbs on the buttons, and a context menu on every table row (Open, the
+explains the card, short verbs on the buttons, each with a one-sentence tooltip of what a click
+does (a node's title: it shows after the system's hover delay), and a context menu on every table row (Open, the
 row's own actions, Copy row, Copy a cell). Anything that costs money, deletes something or changes
 the fleet shows its plan first and runs only after Confirm.
 

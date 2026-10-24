@@ -14,7 +14,7 @@ use crate::{
     l10n::{t, t_args, tr, Arg},
     ids,
     model::Body,
-    ui::{badge, button, card, card_help, facts, primary, quiet, table, text, tip, vcol, Row, Tone},
+    ui::{badge, button, card, card_help, facts, primary, quiet, table, text, vcol, Row, Tone},
     view::{pending, slot},
     Act, AzCtl,
 };
@@ -229,18 +229,15 @@ fn open_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
                     ),
                     text(crate::format::utc(a.opened_at)),
                     text(sent),
-                    tip(
-                        button(
-                            "azctl-alerts-mute",
-                            &stem,
-                            app,
-                            Act::AlertMute {
-                                class: a.class.clone(),
-                                node: a.node,
-                                block: a.block,
-                            },
-                        ),
-                        "azctl-alerts-mute-tip",
+                    button(
+                        "azctl-alerts-mute",
+                        &stem,
+                        app,
+                        Act::AlertMute {
+                            class: a.class.clone(),
+                            node: a.node,
+                            block: a.block,
+                        },
                     ),
                 ],
                 pick: None,
@@ -420,10 +417,7 @@ fn delivery_card(col: &mut Dom, d: &AlertsDoc, app: &RefAny) {
             ("azctl-alerts-ping", yes(d.channels.ping)),
         ])],
     );
-    body.add_child(tip(
-        primary("azctl-alerts-test", id::TEST, app, Act::AlertTest),
-        "azctl-alerts-test-tip",
-    ));
+    body.add_child(primary("azctl-alerts-test", id::TEST, app, Act::AlertTest));
     col.add_child(card_help("azctl-alerts-delivery", "azctl-alerts-delivery-tip", Vec::new(), body).with_id(ids::id(id::DELIVERY)));
 }
 

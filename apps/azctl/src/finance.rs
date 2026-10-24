@@ -39,7 +39,7 @@ use crate::pages::{Fetch, Filters, Page};
 use crate::l10n::{decimal, t, t_args, tr, Arg};
 use crate::ui::{
     badge, big, button, card, card_help, card_row, facts, field, form_row, hrow, info, meter,
-    note, para, primary, quiet, table, text, tip, vcol, Row, Tone,
+    note, para, primary, quiet, table, text, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{format, ids, look, model::Body, Act, AzCtl};
@@ -1500,10 +1500,7 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         field("azctl-finance-ustva-month", Field::FinanceMonth, s, app, ids::FIN_MONTH, "2026-09", 110.0),
         field("azctl-finance-oss-quarter", Field::FinanceQuarter, s, app, ids::FIN_QUARTER, "2026-Q3", 110.0),
         primary("azctl-finance-show", ids::FIN_APPLY, app, Act::FinanceApply),
-        tip(
-            button("azctl-finance-post", ids::FIN_POST, app, Act::PlanFinancePost),
-            "azctl-finance-post-tip",
-        ),
+        button("azctl-finance-post", ids::FIN_POST, app, Act::PlanFinancePost),
     ]));
     let mut ustva = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_USTVA));
     let mut title = t_args("azctl-finance-ustva-title", &[("period", Arg::from(&s.filters.finance_month))]);
@@ -1546,14 +1543,8 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ustva.add_child(quiet(n.clone()));
             }
             ustva.add_child(form_row(vec![
-                tip(
-                    button("azctl-finance-ustva-xml", ids::FIN_USTVA_XML, app, Act::FinanceUstvaXml),
-                    "azctl-finance-ustva-xml-tip",
-                ),
-                tip(
-                    button("azctl-finance-record-filed", ids::FIN_FILED_USTVA, app, Act::PlanFiledUstva),
-                    "azctl-finance-record-filed-tip",
-                ),
+                button("azctl-finance-ustva-xml", ids::FIN_USTVA_XML, app, Act::FinanceUstvaXml),
+                button("azctl-finance-record-filed", ids::FIN_FILED_USTVA, app, Act::PlanFiledUstva),
             ]));
         }
         _ => ustva.add_child(pending(s, "finance-ustva", "azctl-finance-ustva-slot")),
@@ -1573,13 +1564,10 @@ fn returns(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     }
     oss.add_child(form_row(vec![
         field("azctl-finance-reference", Field::FinanceReference, s, app, ids::FIN_REFERENCE, "azctl-finance-reference-placeholder", 220.0),
-        tip(button("azctl-finance-bzst-csv", ids::FIN_CSV, app, Act::FinanceCsv), "azctl-finance-bzst-csv-tip"),
-        tip(button("azctl-finance-zm-csv", ids::FIN_ZM, app, Act::FinanceZm), "azctl-finance-zm-csv-tip"),
-        tip(button("azctl-finance-datev", ids::FIN_DATEV, app, Act::FinanceDatev), "azctl-finance-datev-tip"),
-        tip(
-            button("azctl-finance-record-filed", ids::FIN_FILED_OSS, app, Act::PlanFiledOss),
-            "azctl-finance-record-filed-tip",
-        ),
+        button("azctl-finance-bzst-csv", ids::FIN_CSV, app, Act::FinanceCsv),
+        button("azctl-finance-zm-csv", ids::FIN_ZM, app, Act::FinanceZm),
+        button("azctl-finance-datev", ids::FIN_DATEV, app, Act::FinanceDatev),
+        button("azctl-finance-record-filed", ids::FIN_FILED_OSS, app, Act::PlanFiledOss),
     ]));
     if let Some(FinanceBody::Zm(z)) = finance_doc(s, "finance-zm", "azctl-finance-zm-slot", &mut oss) {
         let what = t_args(
@@ -2265,10 +2253,10 @@ fn books(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     col.add_child(form_row(vec![
         field("azctl-finance-year", Field::FinanceYear, s, app, ids::FIN_BOOKS_YEAR, "2025", 70.0),
         primary("azctl-finance-show", ids::FIN_BOOKS_SHOW, app, Act::FinanceBooksYear),
-        tip(button("azctl-finance-export", ids::FIN_EXPORT, app, Act::FinanceExport), "azctl-finance-export-tip"),
-        tip(button("azctl-finance-ebilanz", ids::FIN_EBILANZ, app, Act::FinanceEbilanz), "azctl-finance-ebilanz-tip"),
-        tip(button("azctl-finance-deposit", ids::FIN_DEPOSIT, app, Act::FinanceDeposit), "azctl-finance-deposit-tip"),
-        tip(button("azctl-finance-close-year", ids::FIN_CLOSE, app, Act::PlanYearend), "azctl-finance-close-year-tip"),
+        button("azctl-finance-export", ids::FIN_EXPORT, app, Act::FinanceExport),
+        button("azctl-finance-ebilanz", ids::FIN_EBILANZ, app, Act::FinanceEbilanz),
+        button("azctl-finance-deposit", ids::FIN_DEPOSIT, app, Act::FinanceDeposit),
+        button("azctl-finance-close-year", ids::FIN_CLOSE, app, Act::PlanYearend),
     ]));
     let mut files = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_FILES));
     files_result(&mut files, s);
@@ -2442,10 +2430,7 @@ fn level_badge(level: &str) -> Dom {
 fn abroad(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     col.add_child(form_row(vec![
         field("azctl-finance-jurisdiction", Field::FinanceCode, s, app, ids::FIN_CODE, "GB, US-TX", 110.0),
-        tip(
-            primary("azctl-finance-checklist", ids::FIN_CODE_SHOW, app, Act::FinanceAbroadCode),
-            "azctl-finance-checklist-tip",
-        ),
+        primary("azctl-finance-checklist", ids::FIN_CODE_SHOW, app, Act::FinanceAbroadCode),
     ]));
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::FIN_ABROAD));
     match finance_doc(s, "finance-jurisdictions", "azctl-finance-jurisdictions-slot", &mut body) {

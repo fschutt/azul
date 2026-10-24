@@ -32,7 +32,7 @@ use crate::pages::{Fetch, Filters, Page};
 use crate::l10n::{decimal, t, t_args, tr, Arg};
 use crate::ui::{
     badge, button, card, card_help, card_row, facts, field, form_row, hrow, info, meter, note,
-    para, primary, quiet, table, tip, vcol, Row, Tone,
+    para, primary, quiet, table, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{format, ids, model::Body, Act, AzCtl};
@@ -800,10 +800,7 @@ fn drafts_card(d: &ShowDoc, s: &AzCtl, app: &RefAny) -> Dom {
         ("azctl-prices-col-changed", 30.0),
     ];
     body.add_child(table("prices-drafts-table", &cols, rows, app));
-    let mut buttons = vec![tip(
-        button("azctl-prices-seed", ids::PRICES_SEED, app, Act::PlanPricesSeed),
-        "azctl-prices-seed-tip",
-    )];
+    let mut buttons = vec![button("azctl-prices-seed", ids::PRICES_SEED, app, Act::PlanPricesSeed)];
     if let Some(name) = pick {
         buttons.push(field(
             "azctl-prices-sold-from",
@@ -814,14 +811,12 @@ fn drafts_card(d: &ShowDoc, s: &AzCtl, app: &RefAny) -> Dom {
             "2026-11-01",
             130.0,
         ));
-        buttons.push(tip(
-            primary(
-                &t_args("azctl-prices-apply", &[("draft", Arg::from(name))]),
-                ids::PRICES_APPLY,
-                app,
-                Act::PlanPricesApply(name.to_string()),
-            ),
-            "azctl-prices-apply-tip",
+        buttons.push(crate::ui::primary_with_tip(
+            &t_args("azctl-prices-apply", &[("draft", Arg::from(name))]),
+            ids::PRICES_APPLY,
+            app,
+            Act::PlanPricesApply(name.to_string()),
+            t("azctl-prices-apply-tip"),
         ));
     }
     body.add_child(form_row(buttons));
@@ -908,10 +903,7 @@ fn compute(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     ]));
     col.add_child(form_row(vec![
         field("azctl-prices-draft-name", Field::PriceDraftName, s, app, ids::PRICES_DRAFT_NAME, "computed", 120.0),
-        tip(
-            button("azctl-prices-save-draft", ids::PRICES_SAVE, app, Act::PlanPricesDraftCompute),
-            "azctl-prices-save-draft-tip",
-        ),
+        button("azctl-prices-save-draft", ids::PRICES_SAVE, app, Act::PlanPricesDraftCompute),
     ]));
     let mut body = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PRICES_RESULT));
     let Some(d) = compute_doc(s, &mut body) else {
@@ -1080,10 +1072,7 @@ fn changes(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         field("azctl-prices-from-version", Field::PriceChangeFrom, s, app, ids::PRICES_CHANGE_FROM, "1", 90.0),
         field("azctl-prices-to-version", Field::PriceChangeTo, s, app, ids::PRICES_CHANGE_TO, "2", 90.0),
         field("azctl-prices-effective", Field::PriceChangeEffective, s, app, ids::PRICES_CHANGE_EFFECTIVE, "2026-12-20", 120.0),
-        tip(
-            primary("azctl-prices-schedule", ids::PRICES_SCHEDULE, app, Act::PlanPricesSchedule),
-            "azctl-prices-schedule-tip",
-        ),
+        primary("azctl-prices-schedule", ids::PRICES_SCHEDULE, app, Act::PlanPricesSchedule),
     ]));
     col.add_child(card_help("azctl-prices-changes-card", "azctl-prices-changes-tip", Vec::new(), body));
 }

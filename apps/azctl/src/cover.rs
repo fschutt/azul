@@ -528,10 +528,7 @@ pub fn certs(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 }
                 Some(_) => {
                     job.push(badge(tr("azctl-keys-no-renewal"), Tone::Warn));
-                    job.push(crate::ui::tip(
-                        primary("azctl-keys-schedule", ids::CERT_SCHEDULE, app, Act::PlanCertSchedule),
-                        "azctl-keys-schedule-tip",
-                    ));
+                    job.push(primary("azctl-keys-schedule", ids::CERT_SCHEDULE, app, Act::PlanCertSchedule));
                 }
                 None => job.push(quiet(tr("azctl-keys-renewal-unknown"))),
             }
@@ -620,14 +617,20 @@ pub fn failover(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ),
             ]));
             let switch = if f.on {
-                crate::ui::tip(
-                    button("azctl-network-switch-off-button", ids::FAILOVER_DISABLE, app, Act::PlanFailover(false)),
-                    "azctl-network-failover-switch-tip",
+                crate::ui::button_with_tip(
+                    "azctl-network-switch-off-button",
+                    ids::FAILOVER_DISABLE,
+                    app,
+                    Act::PlanFailover(false),
+                    t("azctl-network-failover-switch-tip"),
                 )
             } else if configured {
-                crate::ui::tip(
-                    primary("azctl-network-switch-on-button", ids::FAILOVER_ENABLE, app, Act::PlanFailover(true)),
-                    "azctl-network-failover-switch-tip",
+                crate::ui::primary_with_tip(
+                    "azctl-network-switch-on-button",
+                    ids::FAILOVER_ENABLE,
+                    app,
+                    Act::PlanFailover(true),
+                    t("azctl-network-failover-switch-tip"),
                 )
             } else {
                 crate::ui::unable(

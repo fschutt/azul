@@ -29,8 +29,7 @@ use crate::pages::{Fetch, Filters};
 use crate::servers::{check_rows, CheckRow};
 use crate::l10n::{count, t, t_args, tr, Arg};
 use crate::ui::{
-    badge, button, card_help, card_with, facts, hrow, meter, note, primary, quiet, table, text, tip,
-    unable, vcol, Row, Tone,
+    badge, button, card_help, card_with, facts, hrow, meter, note, primary, quiet, table, text, unable, vcol, Row, Tone,
 };
 use crate::view::{pending, slot};
 use crate::{ids, Act, AzCtl};
@@ -498,7 +497,7 @@ fn check_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let run = if running {
         unable("azctl-health-run", "azctl-health-running", id::RUN)
     } else {
-        tip(primary("azctl-health-run", id::RUN, app, Act::HealthCheck), "azctl-health-run-tip")
+        primary("azctl-health-run", id::RUN, app, Act::HealthCheck)
     };
     body.add_child(hrow("gap: 8px;", vec![run]));
     if running {
@@ -641,10 +640,7 @@ fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
             };
             let actions = if l.condition == "compacting" {
                 let stem = format!("health-abort-{}", l.disk);
-                tip(
-                    button("azctl-health-abort", &stem, app, Act::CompactAbort(l.disk)),
-                    "azctl-health-abort-tip",
-                )
+                button("azctl-health-abort", &stem, app, Act::CompactAbort(l.disk))
             } else if l.condition == "in" {
                 let (compact, scrub) = (
                     format!("health-compact-{}", l.disk),
@@ -653,14 +649,8 @@ fn disks_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, now: i64, app: &RefAny) {
                 hrow(
                     "gap: 4px;",
                     vec![
-                        tip(
-                            button("azctl-health-compact", &compact, app, Act::PlanDiskCompact(l.disk)),
-                            "azctl-health-compact-tip",
-                        ),
-                        tip(
-                            button("azctl-health-scrub", &scrub, app, Act::ScrubDeep(l.disk)),
-                            "azctl-health-scrub-tip",
-                        ),
+                        button("azctl-health-compact", &compact, app, Act::PlanDiskCompact(l.disk)),
+                        button("azctl-health-scrub", &scrub, app, Act::ScrubDeep(l.disk)),
                     ],
                 )
             } else {
@@ -800,14 +790,8 @@ fn repair_card(col: &mut Dom, d: &RepairDoc, app: &RefAny) {
     body.add_child(hrow(
         "gap: 8px; padding-top: 6px;",
         vec![
-            tip(
-                button("azctl-health-repair-now", id::REPAIR_NOW, app, Act::RepairNow),
-                "azctl-health-repair-now-tip",
-            ),
-            tip(
-                button("azctl-health-pause", id::PAUSE, app, Act::RepairPause),
-                "azctl-health-pause-tip",
-            ),
+            button("azctl-health-repair-now", id::REPAIR_NOW, app, Act::RepairNow),
+            button("azctl-health-pause", id::PAUSE, app, Act::RepairPause),
             button("azctl-health-resume", id::RESUME, app, Act::RepairResume),
         ],
     ));

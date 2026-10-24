@@ -853,32 +853,23 @@ fn tree_card(col: &mut Dom, d: &MapDoc, life: Option<&LifeDoc>, app: &RefAny) {
                 line.push(badge(tr("azctl-servers-waiting"), Tone::Warn));
             }
             let stem = format!("server-{}", srv.id);
-            line.push(tip(
-                button(
-                    "azctl-servers-check",
-                    &format!("{stem}-check"),
-                    app,
-                    Act::ServerWatch(srv.id.to_string()),
-                ),
-                "azctl-servers-check-tip",
+            line.push(button(
+                "azctl-servers-check",
+                &format!("{stem}-check"),
+                app,
+                Act::ServerWatch(srv.id.to_string()),
             ));
-            line.push(tip(
-                button(
-                    "azctl-servers-drain",
-                    &format!("{stem}-drain"),
-                    app,
-                    Act::PlanServerDrain(srv.id),
-                ),
-                "azctl-servers-drain-tip",
+            line.push(button(
+                "azctl-servers-drain",
+                &format!("{stem}-drain"),
+                app,
+                Act::PlanServerDrain(srv.id),
             ));
-            line.push(tip(
-                button(
-                    "azctl-servers-remove",
-                    &format!("{stem}-remove"),
-                    app,
-                    Act::PlanServerRemove(srv.id),
-                ),
-                "azctl-servers-remove-tip",
+            line.push(button(
+                "azctl-servers-remove",
+                &format!("{stem}-remove"),
+                app,
+                Act::PlanServerRemove(srv.id),
             ));
             body.add_child(crate::ui::hrow("gap: 6px; min-width: 0px; flex-wrap: wrap;", line));
             let rows = map
@@ -1036,10 +1027,7 @@ fn pending_card(col: &mut Dom, p: &PlanDoc, app: &RefAny) {
     for w in &p.warnings {
         body.add_child(note(w.clone(), Tone::Warn));
     }
-    body.add_child(form_row(vec![tip(
-        primary("azctl-servers-apply", id::APPLY, app, Act::PlanMapApply),
-        "azctl-servers-apply-tip",
-    )]));
+    body.add_child(form_row(vec![primary("azctl-servers-apply", id::APPLY, app, Act::PlanMapApply)]));
     col.add_child(
         card_help("azctl-servers-pending", "azctl-servers-pending-tip", head, body)
             .with_id(ids::id(id::PENDING)),
@@ -1220,10 +1208,7 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             ));
         }
         2 => {
-            body.add_child(form_row(vec![tip(
-                primary("azctl-servers-register", id::REGISTER, app, Act::PlanServerAdd),
-                "azctl-servers-register-tip",
-            )]));
+            body.add_child(form_row(vec![primary("azctl-servers-register", id::REGISTER, app, Act::PlanServerAdd)]));
             if let Some(Body::Action(a)) = s.doc(ADDED_KEY).map(|d| &d.body) {
                 if let Some((sid, boot)) = added(&a.result) {
                     body.add_child(para(
@@ -1237,10 +1222,7 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         _ => {
             body.add_child(form_row(vec![
                 f("azctl-servers-id", Field::SrvWatchId, "srv-watch-id", "4"),
-                tip(
-                    button("azctl-servers-watch", id::WATCH, app, Act::ServerWatch(String::new())),
-                    "azctl-servers-watch-tip",
-                ),
+                button("azctl-servers-watch", id::WATCH, app, Act::ServerWatch(String::new())),
             ]));
             match s.doc(SERVER_KEY).map(|d| &d.body) {
                 Some(Body::Servers(b)) => {
@@ -1267,14 +1249,11 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                                 Tone::Ok,
                             ));
                             check_rows(&mut body, &d.check, id::CHECK, app);
-                            body.add_child(form_row(vec![tip(
-                                primary(
-                                    "azctl-servers-confirm",
-                                    id::CONFIRM,
-                                    app,
-                                    Act::ServerConfirm(d.server.to_string()),
-                                ),
-                                "azctl-servers-confirm-tip",
+                            body.add_child(form_row(vec![primary(
+                                "azctl-servers-confirm",
+                                id::CONFIRM,
+                                app,
+                                Act::ServerConfirm(d.server.to_string()),
                             )]));
                         }
                     }
@@ -1543,10 +1522,7 @@ fn life_card(col: &mut Dom, s: &AzCtl, d: &LifeDoc, app: &RefAny) {
             "ZL2ABC05",
             220.0,
         ),
-        tip(
-            button("azctl-servers-replace", id::REPLACE, app, Act::PlanDiskReplace),
-            "azctl-servers-replace-tip",
-        ),
+        button("azctl-servers-replace", id::REPLACE, app, Act::PlanDiskReplace),
     ]));
     col.add_child(
         card_help("azctl-servers-life", "azctl-servers-life-tip", head, body)

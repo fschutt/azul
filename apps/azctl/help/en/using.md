@@ -38,10 +38,11 @@ The light in the sidebar shows the local test environment on this computer: Star
 as processes, Stop ends it. The Local environment page has its processes and logs, its access
 keys and test drives, and the switch that points every Azlin app on this computer at it.
 
-## The (i) icons
+## Tooltips and the (i) icons
 
-An (i) beside a title or a control explains it on hover: what the card shows, what a button
-runs, what a number means. The explanations that used to be on the pages live there now.
+Rest the pointer on a button for a moment and a tooltip says in one sentence what a click does.
+An (i) beside a title or a control explains more: what the card shows, what a number means, and
+why you would care.
 
 ## azctl is built in
 
