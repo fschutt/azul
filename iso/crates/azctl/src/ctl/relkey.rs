@@ -585,4 +585,60 @@ mod tests {
         assert!(offline_export(&p, "offline pass", TEST_COST).is_err());
         assert_eq!(open("offline pass", &std::fs::read(&p).unwrap()).unwrap().len(), 32);
     }
+
+    /// A pseudo-terminal's two ends, as a terminal window holds them: (the window's, the shell's).
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    fn pty() -> (i32, i32) {
+        // SAFETY: plain POSIX calls on descriptors this test owns; ptsname's buffer is read at
+        // once, before anything else could call it on this thread.
+        unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            assert!(master >= 0, "no pseudo-terminal");
+            assert_eq!(libc::grantpt(master), 0);
+            assert_eq!(libc::unlockpt(master), 0);
+            let name = libc::ptsname(master);
+            assert!(!name.is_null());
+            let slave = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
+            assert!(slave >= 0, "the terminal end of the pseudo-terminal");
+            (master, slave)
+        }
+    }
+
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    fn echoes(fd: i32) -> bool {
+        // SAFETY: termios is plain data that tcgetattr fills for the terminal `fd`.
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(fd, &mut t) }, 0);
+        t.c_lflag & libc::ECHO != 0
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn the_passphrase_prompt_turns_the_terminals_echo_off_and_back_on() {
+        let (master, slave) = pty();
+        assert!(echoes(slave), "a terminal echoes what is typed");
+        {
+            let _quiet = EchoOff::on(slave).expect("echo off");
+            assert!(!echoes(slave), "nothing typed is shown while the passphrase is read");
+        }
+        assert!(echoes(slave), "the terminal is as it was afterwards");
+        // SAFETY: closing the descriptors pty() opened.
+        unsafe {
+            libc::close(slave);
+            libc::close(master);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_a_terminal_whose_echo_can_be_turned_off_there_is_no_prompt_at_all() {
+        // a file is no terminal: echo cannot be turned off, so the passphrase is not asked for
+        // (it would be shown); the caller says to pass it on stdin instead
+        let f = tempfile::tempfile().unwrap();
+        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&f);
+        assert!(EchoOff::on(fd).is_err());
+    }
 }
