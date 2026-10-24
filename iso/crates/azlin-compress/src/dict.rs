@@ -27,8 +27,33 @@ pub struct Dictionary {
     pub bytes: &'static [u8],
 }
 
-/// Every dictionary ever shipped, oldest first.
-const DICTIONARIES: &[Dictionary] = &[];
+/// Every dictionary ever shipped, oldest first. Trained by `tools/train_dicts.py`.
+const DICTIONARIES: &[Dictionary] = &[
+    Dictionary {
+        id: 1,
+        kind: Kind::Json,
+        name: "json-1.zdict",
+        bytes: include_bytes!("../dicts/json-1.zdict"),
+    },
+    Dictionary {
+        id: 2,
+        kind: Kind::Markup,
+        name: "markup-1.zdict",
+        bytes: include_bytes!("../dicts/markup-1.zdict"),
+    },
+    Dictionary {
+        id: 3,
+        kind: Kind::Text,
+        name: "text-1.zdict",
+        bytes: include_bytes!("../dicts/text-1.zdict"),
+    },
+    Dictionary {
+        id: 4,
+        kind: Kind::Code,
+        name: "code-1.zdict",
+        bytes: include_bytes!("../dicts/code-1.zdict"),
+    },
+];
 
 /// Every dictionary ever shipped.
 #[must_use]
