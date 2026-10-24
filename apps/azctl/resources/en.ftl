@@ -3003,3 +3003,52 @@ azctl-golive-pay-status-none = No payment provider is switched on: one is needed
 azctl-golive-pay-status-keys = { $provider } still lacks some of its keys.
 azctl-golive-pay-status-test = { $provider } is still in test mode on the live environment.
 azctl-golive-pay-status-done = Takes payments through { $providers }.
+
+## setup-b-backups: Go-live > Backups (golive_backups.rs)
+azctl-golive-backups-intro = Your own copy of the control database, independent of the company that hosts it: every table, encrypted with your keys, kept on this computer and in the off-site copy.
+azctl-golive-backups-list = Backups
+azctl-golive-backups-list-tip = Every backup this computer and the off-site copy hold, newest first. Old ones are deleted after the days you keep.
+azctl-golive-backups-col-date = Made on
+azctl-golive-backups-col-size = Size
+azctl-golive-backups-col-here = Here
+azctl-golive-backups-col-offsite = Off site
+azctl-golive-backups-no-offsite = No off-site copy is set up: backups stay on this computer only.
+azctl-golive-backups-offsite-problem = The off-site copy could not be listed: { $why }
+azctl-golive-backups-now = Back up now
+azctl-golive-backups-now-tip = Makes a backup now, here and off site.
+azctl-golive-backups-now-help = A backup takes a moment; you can keep working while it runs.
+azctl-golive-backups-saved-at = Saved to
+azctl-golive-backups-holds = Holds
+azctl-golive-backups-holds-words = { $tables } tables, { $rows } rows
+azctl-golive-backups-schedule-title = Daily backup
+azctl-golive-backups-schedule-help = This computer makes a backup every day at the time you choose, as long as it is switched on.
+azctl-golive-backups-at = Time of day
+azctl-golive-backups-at-tip = When the daily backup runs, as hours and minutes on this computer's clock, like 03:30.
+azctl-golive-backups-keep = Days kept
+azctl-golive-backups-keep-tip = How many days of backups are kept here and off site; the newest always stays.
+azctl-golive-backups-schedule = Schedule
+azctl-golive-backups-schedule-tip = Sets up the daily backup on this computer, after showing what is written.
+azctl-golive-backups-scheduled = scheduled daily at { $at }
+azctl-golive-backups-not-scheduled = not scheduled on this computer
+azctl-golive-backups-drill-title = Test restore
+azctl-golive-backups-drill-help = A backup is only worth something if it restores: this opens the newest one and checks every table against what was recorded when it was made.
+azctl-golive-backups-drill = Test the newest backup
+azctl-golive-backups-drill-tip = Opens the newest backup and checks that every table restores.
+azctl-golive-backups-drill-why = Nothing is changed: the backup is opened in memory only.
+azctl-golive-backups-drill-ok = Tested on { $when }: the backup of { $made } restores ({ $tables } tables).
+azctl-golive-backups-drill-bad = Tested on { $when }: the backup of { $made } does NOT restore.
+azctl-golive-backups-table-ok = restores
+azctl-golive-backups-table-bad = differs
+azctl-golive-backups-rows = { $n ->
+    [one] 1 row
+   *[other] { $n } rows
+    }
+azctl-golive-backups-err-time = "{ $time }" is no time of day: type hours and minutes, like 03:30.
+azctl-golive-backups-err-days = "{ $days }" is no number of days from 1 to { $max }.
+azctl-golive-backups-status-local = The local test environment needs no backups.
+azctl-golive-backups-status-no-schedule = No daily backup is scheduled on this computer.
+azctl-golive-backups-status-none = There is no backup yet.
+azctl-golive-backups-status-old = The newest backup is from { $date }: the daily backup does not run.
+azctl-golive-backups-status-no-drill = No backup has been test-restored yet.
+azctl-golive-backups-status-drill-failed = The last test restore failed.
+azctl-golive-backups-status-done = Daily at { $at }; the newest, from { $date }, restores.

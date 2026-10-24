@@ -3001,3 +3001,52 @@ azctl-golive-pay-status-none = Kein Zahlungsanbieter ist eingeschaltet: Vor dem 
 azctl-golive-pay-status-keys = { $provider } fehlen noch einige Schlüssel.
 azctl-golive-pay-status-test = { $provider } ist in der Live-Umgebung noch im Testmodus.
 azctl-golive-pay-status-done = Nimmt Zahlungen über { $providers } an.
+
+## setup-b-backups: Inbetriebnahme > Sicherungen (golive_backups.rs)
+azctl-golive-backups-intro = Ihre eigene Kopie der Steuerdatenbank, unabhängig von dem Unternehmen, das sie betreibt: jede Tabelle, mit Ihren Schlüsseln verschlüsselt, auf diesem Computer und in der externen Kopie.
+azctl-golive-backups-list = Sicherungen
+azctl-golive-backups-list-tip = Jede Sicherung auf diesem Computer und in der externen Kopie, die neueste zuerst. Alte werden nach den behaltenen Tagen gelöscht.
+azctl-golive-backups-col-date = Erstellt am
+azctl-golive-backups-col-size = Größe
+azctl-golive-backups-col-here = Hier
+azctl-golive-backups-col-offsite = Extern
+azctl-golive-backups-no-offsite = Keine externe Kopie eingerichtet: Sicherungen bleiben nur auf diesem Computer.
+azctl-golive-backups-offsite-problem = Die externe Kopie ließ sich nicht auflisten: { $why }
+azctl-golive-backups-now = Jetzt sichern
+azctl-golive-backups-now-tip = Erstellt jetzt eine Sicherung, hier und extern.
+azctl-golive-backups-now-help = Eine Sicherung dauert einen Moment; Sie können währenddessen weiterarbeiten.
+azctl-golive-backups-saved-at = Gespeichert unter
+azctl-golive-backups-holds = Enthält
+azctl-golive-backups-holds-words = { $tables } Tabellen, { $rows } Zeilen
+azctl-golive-backups-schedule-title = Tägliche Sicherung
+azctl-golive-backups-schedule-help = Dieser Computer erstellt jeden Tag zur gewählten Uhrzeit eine Sicherung, solange er eingeschaltet ist.
+azctl-golive-backups-at = Uhrzeit
+azctl-golive-backups-at-tip = Wann die tägliche Sicherung läuft, als Stunden und Minuten nach der Uhr dieses Computers, etwa 03:30.
+azctl-golive-backups-keep = Tage behalten
+azctl-golive-backups-keep-tip = Wie viele Tage Sicherungen hier und extern behalten werden; die neueste bleibt immer.
+azctl-golive-backups-schedule = Einplanen
+azctl-golive-backups-schedule-tip = Richtet die tägliche Sicherung auf diesem Computer ein, nachdem es zeigt, was geschrieben wird.
+azctl-golive-backups-scheduled = täglich um { $at } eingeplant
+azctl-golive-backups-not-scheduled = auf diesem Computer nicht eingeplant
+azctl-golive-backups-drill-title = Probewiederherstellung
+azctl-golive-backups-drill-help = Eine Sicherung ist nur etwas wert, wenn sie sich wiederherstellen lässt: Dies öffnet die neueste und prüft jede Tabelle gegen das, was bei ihrer Erstellung festgehalten wurde.
+azctl-golive-backups-drill = Neueste Sicherung prüfen
+azctl-golive-backups-drill-tip = Öffnet die neueste Sicherung und prüft, dass sich jede Tabelle wiederherstellen lässt.
+azctl-golive-backups-drill-why = Nichts wird geändert: Die Sicherung wird nur im Arbeitsspeicher geöffnet.
+azctl-golive-backups-drill-ok = Geprüft am { $when }: Die Sicherung vom { $made } lässt sich wiederherstellen ({ $tables } Tabellen).
+azctl-golive-backups-drill-bad = Geprüft am { $when }: Die Sicherung vom { $made } lässt sich NICHT wiederherstellen.
+azctl-golive-backups-table-ok = stellt wieder her
+azctl-golive-backups-table-bad = weicht ab
+azctl-golive-backups-rows = { $n ->
+    [one] 1 Zeile
+   *[other] { $n } Zeilen
+    }
+azctl-golive-backups-err-time = „{ $time }“ ist keine Uhrzeit: Geben Sie Stunden und Minuten ein, etwa 03:30.
+azctl-golive-backups-err-days = „{ $days }“ ist keine Anzahl Tage von 1 bis { $max }.
+azctl-golive-backups-status-local = Die lokale Testumgebung braucht keine Sicherungen.
+azctl-golive-backups-status-no-schedule = Auf diesem Computer ist keine tägliche Sicherung eingeplant.
+azctl-golive-backups-status-none = Es gibt noch keine Sicherung.
+azctl-golive-backups-status-old = Die neueste Sicherung ist vom { $date }: Die tägliche Sicherung läuft nicht.
+azctl-golive-backups-status-no-drill = Noch keine Sicherung wurde probeweise wiederhergestellt.
+azctl-golive-backups-status-drill-failed = Die letzte Probewiederherstellung ist fehlgeschlagen.
+azctl-golive-backups-status-done = Täglich um { $at }; die neueste vom { $date } lässt sich wiederherstellen.
