@@ -71,6 +71,9 @@ macro_rules! err_text {
 }
 
 mod ctx;
+/// The local test environment's settings (paths, services, VMs, the presets' shapes) and where
+/// discovery finds what is not set.
+pub mod localcfg;
 
 #[cfg(feature = "host")]
 mod ctl;
