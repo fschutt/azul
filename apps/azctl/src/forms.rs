@@ -157,8 +157,11 @@ pub enum Field {
     SrvPrivateIp,
     /// `--ipmi-addr`.
     SrvIpmiAddr,
-    /// `--ipmi-user` (the password goes to the secrets repo in a terminal).
+    /// `--ipmi-user`.
     SrvIpmiUser,
+    /// The IPMI password: handed to azctl as the run's AZLIN_IPMI_PASSWORD (never an argument:
+    /// AzCtl prints its jobs' arguments), cleared once `server add` runs.
+    SrvIpmiPassword,
     /// `--link-gbit`.
     SrvLinkGbit,
     /// `--notes`.

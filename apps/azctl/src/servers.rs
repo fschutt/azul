@@ -519,6 +519,22 @@ pub fn add_request(f: &Forms) -> Result<ActionRequest, String> {
     })
 }
 
+/// The variable `server add` reads the IPMI password from (azctl stores it in the secrets repo
+/// with the server's IPMI user).
+pub const IPMI_PASSWORD_VAR: &str = "AZLIN_IPMI_PASSWORD";
+
+/// The variables the plan and the run of `server add` get: the IPMI password typed in the
+/// wizard, if any. A variable of the run, never an argument: AzCtl prints its jobs' arguments
+/// (`AZCTL_RUN`), and a password must never be in them.
+#[must_use]
+pub fn add_vars(f: &Forms) -> Vec<(String, String)> {
+    let password = f.get(Field::SrvIpmiPassword).trim();
+    if password.is_empty() {
+        return Vec::new();
+    }
+    vec![(IPMI_PASSWORD_VAR.to_string(), password.to_string())]
+}
+
 /// `server drain <id>`.
 #[must_use]
 pub fn drain_request(server: u32) -> ActionRequest {
@@ -1079,6 +1095,7 @@ fn wizard_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             body.add_child(form_row(vec![
                 f("azctl-servers-ipmi-addr", Field::SrvIpmiAddr, "srv-ipmi-addr", "10.1.2.4"),
                 f("azctl-servers-ipmi-user", Field::SrvIpmiUser, "srv-ipmi-user", "root"),
+                f("azctl-servers-ipmi-password", Field::SrvIpmiPassword, "srv-ipmi-password", ""),
                 f("azctl-servers-notes", Field::SrvNotes, "srv-notes", ""),
             ]));
             body.add_child(crate::ui::hrow(

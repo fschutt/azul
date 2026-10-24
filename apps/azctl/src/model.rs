@@ -1965,7 +1965,7 @@ fn body_of(command: &str, v: Value) -> Result<Body, String> {
 /// A command's stdout and exit code (`None`: killed) as what it printed.
 #[must_use]
 pub fn parse(stdout: &str, exit: Option<i32>) -> Parsed {
-    let Some(v) = document_value(stdout) else {
+    let Some(mut v) = document_value(stdout) else {
         let shown: String = stdout.trim().chars().take(300).collect();
         return Parsed::Bad(if shown.is_empty() {
             "azctl printed nothing".to_string()
@@ -1973,6 +1973,8 @@ pub fn parse(stdout: &str, exit: Option<i32>) -> Parsed {
             format!("azctl printed no document: {shown}")
         });
     };
+    // the window shows azctl's words, never the commands it quotes for a terminal
+    strip_commands(&mut v);
     let head: Head = match read(v.clone()) {
         Ok(h) => h,
         Err(e) => return Parsed::Bad(format!("no envelope: {e}")),
@@ -2018,7 +2020,8 @@ pub fn parse_line(line: &str) -> Option<FollowLine> {
     if !line.starts_with('{') {
         return None;
     }
-    let v: Value = serde_json::from_str(line).ok()?;
+    let mut v: Value = serde_json::from_str(line).ok()?;
+    strip_commands(&mut v);
     let head: Head = read(v.clone()).ok()?;
     if head.contract != CONTRACT {
         return None;
@@ -2331,39 +2334,265 @@ pub struct LocateDiskDoc {
     pub errors: Vec<String>,
 }
 
-/// azctl's message without the commands it quotes: the words before the first quoted command
-/// ("no secrets repo: `azctl ...` or `azctl ...`" is "no secrets repo"), or, when nothing stands
-/// before it, the message with its backticks dropped. The GUI offers the action itself; the full
-/// text stays in a tooltip.
-#[must_use]
-pub fn plain_message(message: &str) -> String {
-    let Some(first) = message.find('`') else {
-        return message.to_string();
-    };
-    // the words before the command, less the punctuation and the lead word ("run", "or") that
-    // introduced it, as often as they stack ("missing (run `x`)")
-    let mut before = message[..first].trim_end();
-    loop {
-        let trimmed = before
-            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | ';' | '(' | '-'));
-        let mut next = trimmed;
-        for lead in ["run", "use", "try", "with", "see", "or"] {
-            if let Some(stem) = trimmed.strip_suffix(lead) {
-                if !stem.ends_with(|c: char| c.is_alphanumeric()) {
-                    next = stem.trim_end();
-                    break;
-                }
-            }
+// ==== azctl's prose without its commands ====
+//
+// azctl writes its prose for a person at a terminal and quotes the commands to type there
+// ("reset it (`azctl node reset`)", "no secrets repo: `azctl secrets init --local`"). AzCtl
+// shows the same prose without them: every action is a button or a form on its page. Every
+// document is read through [`strip_commands`] (`parse`, `parse_line`), so no page has to.
+
+/// Words that only introduce a command ("run `azctl x`", "or `azctl y`"): they go with it.
+const LEADS: [&str; 15] = [
+    "run", "use", "try", "see", "with", "via", "then", "or", "and", "by", "using", "e.g.", "i.e.",
+    "first", "again",
+];
+
+/// Words before a command inside a clause that only say how to do it ("reset it with
+/// `azctl node reset` if it hangs"): they go with the command, the clause stays.
+const HOW: [&str; 7] = ["with", "run", "using", "via", "by", "see", "use"];
+
+/// What stands at the edge of the clause around a quoted command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// The start or the end of the text.
+    Text,
+    /// `(` before, `)` after.
+    Paren,
+    /// `;`.
+    Semi,
+    /// `: `.
+    Colon,
+    /// `, `.
+    Comma,
+    /// `. ` (a sentence's end).
+    Stop,
+    /// A line break.
+    Line,
+}
+
+/// The backtick pairs of `s`, as (open, close) byte offsets; an unpaired last backtick is text.
+fn quoted_spans(s: &str) -> Vec<(usize, usize)> {
+    let ticks: Vec<usize> = s.match_indices('`').map(|(i, _)| i).collect();
+    ticks.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+}
+
+/// The clause's left edge before byte `from` (quoted spans skipped): its kind, where its
+/// separator starts and where the clause starts.
+fn left_edge(s: &str, spans: &[(usize, usize)], from: usize) -> (Edge, usize, usize) {
+    let b = s.as_bytes();
+    let followed_by_space = |i: usize| b.get(i + 1).is_none_or(|c| *c == b' ');
+    let mut i = from;
+    while i > 0 {
+        i -= 1;
+        if let Some((open, _)) = spans.iter().find(|(_, close)| *close == i) {
+            i = *open;
+            continue;
         }
-        if next == before {
-            break;
+        let edge = match b[i] {
+            b'(' => Some(Edge::Paren),
+            b';' => Some(Edge::Semi),
+            b':' if followed_by_space(i) => Some(Edge::Colon),
+            b',' if followed_by_space(i) => Some(Edge::Comma),
+            b'.' if followed_by_space(i) => Some(Edge::Stop),
+            b'\n' => Some(Edge::Line),
+            _ => None,
+        };
+        if let Some(e) = edge {
+            return (e, i, i + 1);
         }
-        before = next;
     }
-    if before.chars().any(char::is_alphanumeric) {
-        before.to_string()
+    (Edge::Text, 0, 0)
+}
+
+/// The clause's right edge from byte `from` on (quoted spans skipped): its kind and where the
+/// clause ends (the edge's own byte, or the text's length).
+fn right_edge(s: &str, spans: &[(usize, usize)], from: usize) -> (Edge, usize) {
+    let b = s.as_bytes();
+    let followed_by_space = |i: usize| b.get(i + 1).is_none_or(|c| matches!(*c, b' ' | b'\n'));
+    let mut i = from;
+    while i < b.len() {
+        if let Some((_, close)) = spans.iter().find(|(open, _)| *open == i) {
+            i = close + 1;
+            continue;
+        }
+        let edge = match b[i] {
+            b')' => Some(Edge::Paren),
+            b';' => Some(Edge::Semi),
+            b':' if followed_by_space(i) => Some(Edge::Colon),
+            b',' if followed_by_space(i) => Some(Edge::Comma),
+            b'.' if followed_by_space(i) => Some(Edge::Stop),
+            b'\n' => Some(Edge::Line),
+            _ => None,
+        };
+        if let Some(e) = edge {
+            return (e, i);
+        }
+        i += 1;
+    }
+    (Edge::Text, b.len())
+}
+
+/// Byte `at` past the spaces that follow it.
+fn past_spaces(s: &str, mut at: usize) -> usize {
+    while s.as_bytes().get(at) == Some(&b' ') {
+        at += 1;
+    }
+    at
+}
+
+/// The name of a command, for a sentence that cannot lose it: its subcommand words without
+/// `azctl`, the switches and the values (`azctl prices schedule --from 2` is "prices schedule").
+fn command_name(quoted: &str) -> String {
+    quoted
+        .split_whitespace()
+        .skip(1)
+        .take_while(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c == '-') && !w.starts_with('-'))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `s` without the quoted command at `open..=close`, the words around it kept as they read.
+fn drop_command(s: &str, spans: &[(usize, usize)], open: usize, close: usize) -> String {
+    let (left, sep, clause_start) = left_edge(s, spans, open);
+    let (right, clause_end) = right_edge(s, spans, close + 1);
+    let prefix = s[clause_start..open].trim();
+    let lead_only = prefix
+        .split_whitespace()
+        .all(|w| LEADS.contains(&w.to_ascii_lowercase().as_str()));
+    let cut = |from: usize, to: usize| join(&s[..from], &s[to..]);
+    if lead_only {
+        // the clause is about the command: it goes, with one of its separators
+        return match (left, right) {
+            (Edge::Semi | Edge::Colon | Edge::Comma, _) => cut(sep, clause_end),
+            (Edge::Paren, Edge::Paren) => {
+                let from = if sep > 0 && s.as_bytes()[sep - 1] == b' ' { sep - 1 } else { sep };
+                cut(from, clause_end + 1)
+            }
+            _ => {
+                let from = past_spaces(s, clause_start);
+                let to = match right {
+                    Edge::Semi | Edge::Comma | Edge::Colon | Edge::Stop => past_spaces(s, clause_end + 1),
+                    Edge::Paren | Edge::Line | Edge::Text => clause_end,
+                };
+                cut(from, to)
+            }
+        };
+    }
+    // a word that only said how ("with", "run") goes with the command
+    let before = s[..open].trim_end();
+    if let Some(word_start) = before.rfind(' ').map(|i| i + 1) {
+        if HOW.contains(&before[word_start..].to_ascii_lowercase().as_str()) {
+            return cut(word_start, past_spaces(s, close + 1));
+        }
+    }
+    // the sentence cannot lose it: its name, never a command to type
+    format!("{}{}{}", &s[..open], command_name(&s[open + 1..close]), &s[close + 1..])
+}
+
+/// `left` and `right` where a command was cut out between them, the seam tidied: a bracket
+/// left empty goes, no space before the punctuation that follows, one space where two met, and a
+/// separator before the sentence's end gives way to it. Only the seam: text elsewhere keeps its
+/// spacing (boot instructions are laid out with it).
+fn join(left: &str, right: &str) -> String {
+    let mut l = left.to_string();
+    let mut r = right;
+    if l.ends_with('(') && r.starts_with(')') {
+        l.pop();
+        r = &r[1..];
+        if l.ends_with(' ') {
+            l.pop();
+        }
+    }
+    if r.starts_with([',', ';', '.', ':', ')']) {
+        while l.ends_with(' ') {
+            l.pop();
+        }
+    }
+    if l.ends_with(' ') {
+        r = r.trim_start_matches(' ');
+    }
+    if l.ends_with([',', ';', ':']) && r.starts_with(['.', ')', ',', ';']) {
+        l.pop();
+    }
+    format!("{l}{r}")
+}
+
+/// The text once its commands are out: no separator or space left at its ends, and no line
+/// left with nothing but its list number ("4." of a step that was only commands).
+fn finish(s: &str) -> String {
+    let lines: Vec<&str> = s
+        .split('\n')
+        .filter(|line| {
+            let t = line.trim();
+            let marker = t.strip_suffix('.').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            !(marker || t == "-" || t == "*" || t == "\u{2022}")
+        })
+        .collect();
+    lines
+        .join("\n")
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':'))
+        .to_string()
+}
+
+/// `text` without the azctl commands it quotes (backticks around `azctl ...`): a clause about
+/// the command goes with it, a bracket around it too, a word that only introduced it as well; a
+/// sentence that cannot lose it names it without `azctl`. Other quoted words stay. Text that
+/// quotes no command comes back as it was.
+#[must_use]
+pub fn without_commands(text: &str) -> String {
+    let mut s = text.to_string();
+    let mut changed = false;
+    loop {
+        let spans = quoted_spans(&s);
+        let found = spans.iter().copied().find(|(open, close)| {
+            let inner = &s[open + 1..*close];
+            inner == "azctl" || inner.starts_with("azctl ")
+        });
+        let Some((open, close)) = found else { break };
+        changed = true;
+        s = if &s[open + 1..close] == "azctl" {
+            // the name alone is no command: it loses its backticks
+            format!("{}azctl{}", &s[..open], &s[close + 1..])
+        } else {
+            drop_command(&s, &spans, open, close)
+        };
+    }
+    if changed {
+        finish(&s)
     } else {
-        message.replace('`', "")
+        s
+    }
+}
+
+/// What finishes a run that stopped halfway (the error's `next`), as words a person acts on:
+/// azctl names the command to run (`azctl status b1`), which AzCtl shows nowhere; `None` when the
+/// command was all.
+#[must_use]
+pub fn next_words(next: &str) -> Option<String> {
+    let kept: Vec<&str> = next
+        .split("; ")
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && !c.starts_with("azctl ") && *c != "azctl")
+        .collect();
+    let words = without_commands(&kept.join("; "));
+    (!words.is_empty()).then_some(words)
+}
+
+/// Every string of `v` through [`without_commands`] (only those that quote a command change);
+/// an element of a list that was nothing but commands (a plan's step "`azctl map plan` shows
+/// the moves; `azctl map apply` publishes them") leaves the list.
+pub fn strip_commands(v: &mut Value) {
+    match v {
+        Value::String(s) if s.contains("`azctl") => *s = without_commands(s),
+        Value::Array(items) => {
+            items.retain_mut(|x| {
+                let quoted = matches!(x, Value::String(s) if s.contains("`azctl"));
+                strip_commands(x);
+                !(quoted && matches!(x, Value::String(s) if s.is_empty()))
+            });
+        }
+        Value::Object(map) => map.values_mut().for_each(strip_commands),
+        _ => {}
     }
 }
 

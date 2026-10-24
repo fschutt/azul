@@ -253,8 +253,10 @@ pub fn input_rows(d: &InputsDoc) -> Vec<InputLine> {
     } else if d.kernel_update {
         (
             "red",
+            // the daily inputs job opens the bump's pull request; building and booting it
+            // follows, as for every image
             format!(
-                "behind its series: `azctl build bump-kernel {}`, then build and boot",
+                "behind its series: {} is out; the daily job proposes the bump, then build and boot",
                 latest(&d.kernel_latest)
             ),
         )

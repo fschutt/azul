@@ -693,33 +693,27 @@ pub fn kind_words(kind: &str) -> &'static str {
     }
 }
 
-/// An error document as a banner: what failed, azctl's message, AzCtl's hint. A stopped local
-/// environment shows the hint alone (azctl's message names the command a person would type; the
-/// light's Start does it here).
+/// An error document as a banner: what failed, azctl's message, AzCtl's hint. azctl's message
+/// comes without the commands it quotes for a terminal (`model::strip_commands`): the page
+/// offers the action. A stopped local environment shows the hint alone (the light's Start
+/// starts it here).
 #[must_use]
 pub fn error_banner(what: &str, f: &Failure) -> Dom {
     let mut lines = vec![para(
         format!("{}: {}", t(kind_words(&f.kind)), t_label(what)),
         look::BANNER_TITLE,
     )];
-    if f.kind != "no_environment" {
-        // the commands azctl quotes stay out of the line: the page offers the action
-        let plain = crate::model::plain_message(&f.message);
-        let line = para(plain.clone(), "overflow-wrap: anywhere;");
-        lines.push(if plain == f.message {
-            line
-        } else {
-            tip_words(line, f.message.clone())
-        });
+    if f.kind != "no_environment" && !f.message.is_empty() {
+        lines.push(para(f.message.clone(), "overflow-wrap: anywhere;"));
     }
-    // a run that stopped halfway: what it had changed, and what finishes it
+    // a run that stopped halfway: what it had changed, and what is left to do by hand
     if !f.completed.is_empty() {
         let mut done = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::HALFWAY));
         done.add_child(para(tr("azctl-frame-halfway"), "font-weight: 600;"));
         for c in &f.completed {
             done.add_child(para(format!("\u{2022} {c}"), "overflow-wrap: anywhere;"));
         }
-        if let Some(n) = &f.next {
+        if let Some(n) = f.next.as_deref().and_then(crate::model::next_words) {
             done.add_child(para(
                 t_args("azctl-frame-finishes", &[("next", Arg::from(n))]),
                 "overflow-wrap: anywhere;",
@@ -1120,8 +1114,15 @@ pub fn confirm_warning(plan: &ActionDoc, live: bool) -> Option<String> {
     }
 }
 
+/// The confirm's last line: where the action runs (never the command line it would be in a
+/// terminal: AzCtl runs it itself).
+#[must_use]
+pub fn confirm_detail(env: &str) -> String {
+    t_args("azctl-confirm-env", &[("env", Arg::from(env))])
+}
+
 /// The plan's confirm: azul's MessageBox in a Modal - the summary (LIVE: when it is), what it
-/// costs or destroys, the warnings, the steps numbered, the command it runs. Confirm runs it with
+/// costs or destroys, the warnings, the steps numbered, the environment it runs on. Confirm runs it with
 /// `--yes` (in the danger face when it costs money, cannot be undone or runs on LIVE); Cancel (and
 /// Escape, and the close button) runs nothing.
 #[must_use]
@@ -1142,13 +1143,7 @@ pub fn confirm_dom(s: &AzCtl, c: &Confirm, app: &RefAny) -> Dom {
     let steps: Vec<AzString> = plan.steps.iter().map(|x| AzString::from(x.as_str())).collect();
     let mut message = MessageBox::create(kind, title, confirm_text(plan, live))
         .with_steps(StringVec::from_vec(steps))
-        .with_detail(t_args(
-            "azctl-confirm-command",
-            &[
-                ("args", Arg::from(c.request.args.join(" "))),
-                ("env", Arg::from(s.env_or_dev())),
-            ],
-        ))
+        .with_detail(confirm_detail(s.env_or_dev()))
         .with_buttons(l10n::labels(&CONFIRM_BUTTONS), CONFIRM_BUTTON)
         .with_on_event(app.clone(), on_confirm_answer as StandardDialogOnEventCallbackType);
     if let Some(w) = warning {

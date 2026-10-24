@@ -296,6 +296,7 @@ impl Running {
         backend: &Backend,
         args: Vec<String>,
         stdin: Option<String>,
+        vars: Vec<(String, String)>,
         cancel: &Arc<AtomicBool>,
         tx: &mpsc::Sender<Chunk>,
     ) -> Result<Running, String> {
@@ -314,6 +315,9 @@ impl Running {
                     .with_self_command(self_command());
                 if let Some(text) = stdin {
                     io = io.with_stdin(std::io::Cursor::new(text.into_bytes()));
+                }
+                for (name, value) in vars {
+                    io = io.with_var(name, value);
                 }
                 let (done_tx, done) = mpsc::channel();
                 std::thread::Builder::new()
@@ -335,6 +339,7 @@ impl Running {
             Backend::Fake(program) => {
                 let mut child = Command::new(program)
                     .args(&args)
+                    .envs(vars)
                     .stdin(if stdin.is_some() {
                         Stdio::piped()
                     } else {
@@ -390,13 +395,16 @@ impl Running {
 
 /// Runs `args` on `backend` from start to end: hands the events to `deliver` in batches (at most
 /// every [`BATCH_MS`], `false` back: the window is gone, the job stops), the last batch ending in
-/// [`JobEvent::Done`]. `terminate` says whether azul asked the thread to end; `cancel` is set from
-/// outside (the window's Cancel) and by this when the window goes.
+/// [`JobEvent::Done`]. `vars` are the run's own variables (a secret a form hands azctl, never an
+/// argument). `terminate` says whether azul asked the thread to end; `cancel` is set from outside
+/// (the window's Cancel) and by this when the window goes.
+#[allow(clippy::too_many_arguments)]
 pub fn drive(
     backend: &Backend,
     args: Vec<String>,
     stream: bool,
     stdin: Option<String>,
+    vars: Vec<(String, String)>,
     cancel: &Arc<AtomicBool>,
     mut deliver: impl FnMut(Vec<JobEvent>) -> bool,
     mut terminate: impl FnMut() -> bool,
@@ -404,7 +412,7 @@ pub fn drive(
     let started = Instant::now();
     let elapsed = |at: Instant| u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (tx, rx) = mpsc::channel::<Chunk>();
-    let mut running = match Running::start(backend, args, stdin, cancel, &tx) {
+    let mut running = match Running::start(backend, args, stdin, vars, cancel, &tx) {
         Ok(r) => r,
         Err(why) => {
             let done = JobDone {
@@ -538,6 +546,9 @@ pub struct JobInit {
     pub stream: bool,
     /// Text azctl reads as its stdin (a passphrase; never logged).
     pub stdin: Option<String>,
+    /// The run's own variables (the IPMI password of `server add`; never logged, never an
+    /// argument).
+    pub vars: Vec<(String, String)>,
     /// Set by the window to cancel the job: the run's own cancel flag.
     pub cancel: Arc<AtomicBool>,
     /// The window's write-back for every [`JobMsg`].
@@ -577,7 +588,7 @@ fn terminate_asked(receiver: &mut ThreadReceiver) -> bool {
 
 /// The job thread: [`drive`] with azul's sender and receiver.
 pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
-    let Some((id, backend, args, stream, stdin, cancel, on_event)) =
+    let Some((id, backend, args, stream, stdin, vars, cancel, on_event)) =
         init.downcast_mut::<JobInit>().map(|mut i| {
             (
                 i.id,
@@ -585,6 +596,7 @@ pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut rec
                 std::mem::take(&mut i.args),
                 i.stream,
                 std::mem::take(&mut i.stdin),
+                std::mem::take(&mut i.vars),
                 i.cancel.clone(),
                 i.on_event,
             )
@@ -597,6 +609,7 @@ pub extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, mut rec
         args,
         stream,
         stdin,
+        vars,
         &cancel,
         |events| deliver(&mut sender, on_event, id, events),
         || terminate_asked(&mut receiver),

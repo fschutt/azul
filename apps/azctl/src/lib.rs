@@ -882,6 +882,8 @@ struct JobSpec {
     with_env: bool,
     /// Text azctl reads as its stdin (a passphrase): never printed, never kept.
     stdin: Option<String>,
+    /// The run's own variables (a secret a form hands azctl): never printed, never arguments.
+    vars: Vec<(String, String)>,
 }
 
 /// Runs `spec` on the linked azctl on a Thread of its own; the job's id.
@@ -901,6 +903,7 @@ fn start_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, spec: JobSpec
                 args,
                 stream: matches!(spec.purpose, Purpose::Follow),
                 stdin: spec.stdin.clone(),
+                vars: spec.vars,
                 cancel: cancel.clone(),
                 on_event: on_job as WriteBackCallbackType,
             }),
@@ -934,6 +937,7 @@ fn fetch(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, f: Fetch, page: P
         long,
         with_env: true,
         stdin: None,
+        vars: Vec::new(),
     };
     let id = start_job(app, s, info, spec);
     s.slots.entry(f.key).or_default().begin(id, f.args);
@@ -1073,6 +1077,7 @@ fn plan(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, request: Result<Ac
         long: false,
         with_env: true,
         stdin: None,
+        vars: request_vars(s, &request),
     };
     start_job(app, s, info, spec);
 }
@@ -1091,8 +1096,22 @@ fn run_confirmed(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         long: c.request.long_running(),
         with_env: true,
         stdin: None,
+        vars: request_vars(s, &c.request),
     };
     start_job(app, s, info, spec);
+    if c.request.kind == ActionKind::ServerAdd {
+        // handed to the run: AzCtl keeps no copy
+        s.forms.clear(Field::SrvIpmiPassword);
+    }
+}
+
+/// The variables an action's plan and run get: the secrets its form holds, which never go on
+/// the command line (`server add`'s IPMI password).
+fn request_vars(s: &AzCtl, request: &ActionRequest) -> Vec<(String, String)> {
+    match request.kind {
+        ActionKind::ServerAdd => servers::add_vars(&s.forms),
+        _ => Vec::new(),
+    }
 }
 
 /// The confirm's Cancel (and Escape, and its close button): nothing runs.
@@ -1131,6 +1150,7 @@ fn start_follow(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
         long: true,
         with_env: true,
         stdin: None,
+        vars: Vec::new(),
     };
     let id = start_job(app, s, info, spec);
     s.follow = Follow {
@@ -1150,11 +1170,11 @@ fn stop_follow(s: &mut AzCtl) {
 fn with_stderr(parsed: Parsed, stderr_tail: &[String]) -> Parsed {
     match parsed {
         Parsed::Bad(why) if !stderr_tail.is_empty() => {
-            let said: Vec<&str> = stderr_tail
+            let said: Vec<String> = stderr_tail
                 .iter()
                 .rev()
                 .take(3)
-                .map(String::as_str)
+                .map(|l| model::without_commands(l))
                 .collect::<Vec<_>>()
                 .into_iter()
                 .rev()
@@ -1284,7 +1304,7 @@ fn finish_job(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: u64, don
                 Parsed::Error(f) => Some(f),
                 Parsed::Bad(why) => Some(bad(why)),
                 Parsed::Doc(_) => Some(bad(
-                    "azctl answered with no plan (is it older than AzCtl?)".to_string(),
+                    "azctl answered with no plan".to_string(),
                 )),
             };
             if let Some(f) = failure {
@@ -1399,6 +1419,7 @@ fn submit(
         long,
         with_env: true,
         stdin: None,
+        vars: Vec::new(),
     };
     start_job(app, s, info, spec);
 }
@@ -1423,6 +1444,7 @@ fn submit_on(
         long: false,
         with_env: true,
         stdin: None,
+        vars: Vec::new(),
     };
     start_job(app, s, info, spec);
 }
@@ -1448,6 +1470,7 @@ fn submit_stdin(
         long: true,
         with_env: true,
         stdin: Some(stdin),
+        vars: Vec::new(),
     };
     start_job(app, s, info, spec);
 }
@@ -1597,8 +1620,12 @@ pub extern "C" fn on_job(mut app: RefAny, mut msg: RefAny, mut info: CallbackInf
         match event {
             JobEvent::Progress(lines) => {
                 if let Some(job) = s.jobs.iter_mut().find(|j| j.id == m.id) {
+                    // what azctl says on its way, without the commands it quotes for a terminal
                     for l in lines {
-                        job.progress.push(l);
+                        let shown = model::without_commands(&l);
+                        if !shown.is_empty() {
+                            job.progress.push(shown);
+                        }
                     }
                 }
             }
@@ -1840,6 +1867,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                     long: false,
                     with_env: true,
                     stdin: None,
+                    vars: Vec::new(),
                 };
                 start_job(app, s, info, spec);
                 for f in [Field::AddUrl, Field::AddReason, Field::AddEmail] {
@@ -2101,6 +2129,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                     long: false,
                     with_env: true,
                     stdin: None,
+                    vars: Vec::new(),
                 };
                 start_job(app, s, info, spec);
                 for f in [
@@ -2761,6 +2790,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         long: false,
         with_env: s.env.is_some(),
         stdin: None,
+        vars: Vec::new(),
     };
     let args = config.args.clone();
     let id = start_job(&handle, s, &mut info, config);
