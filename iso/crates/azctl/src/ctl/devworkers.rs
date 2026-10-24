@@ -103,9 +103,8 @@ impl Runner {
     /// The runner of this computer: the run's PATH, then the usual places (Homebrew's folders:
     /// AzCtl started from Finder has a PATH without them), as [`tools::find`] looks.
     pub fn find() -> Option<Runner> {
-        tools::find(Program::Wrangler)
-            .map(Runner::Wrangler)
-            .or_else(|| tools::find(Program::Npx).map(Runner::Npx))
+        // wrangler and npx are looked for in the same places (Node.js's)
+        Runner::find_in(&tools::search_dirs(Program::Wrangler), &|p: &Path| p.is_file())
     }
 
     /// Its folder: node is beside npx (and usually beside wrangler), and wrangler, a Node.js

@@ -82,7 +82,7 @@ fn a_program_on_the_runs_own_path_is_found_and_one_nowhere_is_the_named_error() 
     let (_run, _entered) = crate::ctx::begin(io);
     let usual_has_it = Program::Scp.usual_dirs().iter().any(|d| d.join(Program::Scp.file_name()).is_file());
     if !usual_has_it {
-        let e = command(Program::Scp, "copy node.toml").err().expect("scp is nowhere");
+        let e = command(Program::Scp, "copy node.toml").expect_err("scp is nowhere");
         assert!(format!("{e:#}").contains("scp"), "{e:#}");
     }
 }
@@ -92,7 +92,7 @@ fn a_program_that_cannot_be_started_is_reported_with_its_name_and_purpose() {
     let dir = tempfile::tempdir().unwrap();
     let gone = dir.path().join("git-that-was-removed");
     let mut c = crate::ctx::command(&gone);
-    let e = output(&mut c, Program::Git, "fetch the secrets store").err().expect("nothing to start");
+    let e = output(&mut c, Program::Git, "fetch the secrets store").expect_err("nothing to start");
     let text = format!("{e:#}");
     assert!(text.contains("git") && text.contains("fetch the secrets store"), "{text}");
 }

@@ -1069,6 +1069,7 @@ pub struct Launch {
 
 /// The shared Azlin config a test profile reads (and writes its look into): the stack's
 /// endpoints, nothing of the person's own config.
+#[cfg(test)]
 pub fn profile_config(ends: &Endpoints) -> Value {
     json!({ "endpoints": endpoints_section(ends) })
 }
@@ -1494,7 +1495,7 @@ pub async fn run(cmd: StackCmd, cfg: &CtlConfig, yes: bool) -> anyhow::Result<i3
             let mut a = Action::new("dev stack up", false, up_summary(&st));
             if let Some(c) = st.check.as_ref().filter(|_| req.check) {
                 a.warnings
-                    .extend(c.first_failure().map(|f| check_summary_of(f)));
+                    .extend(c.first_failure().map(check_summary_of));
             }
             a.finish(json!({ "stack": st }));
             out::emit(&a, |a| {

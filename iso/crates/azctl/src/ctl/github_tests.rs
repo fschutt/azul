@@ -61,7 +61,7 @@ async fn a_repository_github_does_not_show_to_the_token_is_an_error_not_a_missin
     // GitHub answers 404 for a private repository the token may not read, so the tag's 404
     // alone says nothing
     let server = StubServer::start(|_: &Seen| Reply::json(404, json!({"message": "Not Found"})));
-    let e = client(&server.base).tag_commit("v1").await.err().expect("an error");
+    let e = client(&server.base).tag_commit("v1").await.expect_err("an error");
     let text = format!("{e:#}");
     assert!(text.contains("acme/azul-apps"), "{text}");
 }
@@ -69,7 +69,7 @@ async fn a_repository_github_does_not_show_to_the_token_is_an_error_not_a_missin
 #[tokio::test]
 async fn a_refused_token_is_the_error_it_is() {
     let server = StubServer::start(|_: &Seen| Reply::json(401, json!({"message": "Bad credentials"})));
-    let e = client(&server.base).tag_commit("v1").await.err().expect("an error");
+    let e = client(&server.base).tag_commit("v1").await.expect_err("an error");
     let body = super::super::out::error_body(&e).error;
     assert_eq!(body.kind, super::super::out::DENIED);
     assert!(body.message.contains("Bad credentials"), "{}", body.message);
@@ -119,11 +119,11 @@ async fn a_missing_or_expired_artifact_is_named() {
         }
     });
     let gh = client(&server.base);
-    let e = gh.run_artifact("78", "image-x").await.err().expect("none");
+    let e = gh.run_artifact("78", "image-x").await.expect_err("none");
     let body = super::super::out::error_body(&e).error;
     assert_eq!(body.kind, super::super::out::NOT_FOUND);
     assert!(body.message.contains("78") && body.message.contains("image-x"), "{}", body.message);
-    let e = gh.run_artifact("79", "image-x").await.err().expect("expired");
+    let e = gh.run_artifact("79", "image-x").await.expect_err("expired");
     assert!(format!("{e:#}").contains("expired"), "{e:#}");
 }
 
@@ -134,7 +134,7 @@ fn a_zip_member_that_would_land_outside_the_staging_folder_is_refused() {
     std::fs::create_dir_all(&stage).unwrap();
     let zip_path = dir.path().join("evil.zip");
     std::fs::write(&zip_path, zip_of(&[("kernel", b"k"), ("../outside", b"x")])).unwrap();
-    let e = unzip(&zip_path, &stage).err().expect("refused");
+    let e = unzip(&zip_path, &stage).expect_err("refused");
     assert!(format!("{e:#}").contains("../outside"), "{e:#}");
     assert!(!dir.path().join("outside").exists());
 }

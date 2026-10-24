@@ -11,8 +11,7 @@
 /// The volume label init looks for.
 pub const LABEL: &str = "AZLINESP";
 
-/// The folder and the file init reads (`azlin/node.toml`).
-pub const FOLDER: &str = "azlin";
+/// The file init reads, in the image's folder `azlin` (`azlin/node.toml`).
 pub const FILE: &str = "node.toml";
 
 /// The image's size: 4 MiB, small enough to attach anywhere, large enough for FAT12's minimum.
@@ -141,7 +140,7 @@ fn boot_sector(bs: &mut [u8], serial: u32) {
 fn fat12_set(fat: &mut [u8], n: u32, value: u32) {
     let at = (n as usize * 3) / 2;
     let v = (value & 0xFFF) as u16;
-    if n % 2 == 0 {
+    if n.is_multiple_of(2) {
         fat[at] = (v & 0xFF) as u8;
         fat[at + 1] = (fat[at + 1] & 0xF0) | ((v >> 8) as u8 & 0x0F);
     } else {
@@ -155,7 +154,7 @@ fn fat12_set(fat: &mut [u8], n: u32, value: u32) {
 pub(crate) fn fat12_get(fat: &[u8], n: u32) -> u32 {
     let at = (n as usize * 3) / 2;
     let pair = u16::from_le_bytes([fat[at], fat[at + 1]]);
-    u32::from(if n % 2 == 0 { pair & 0x0FFF } else { pair >> 4 })
+    u32::from(if n.is_multiple_of(2) { pair & 0x0FFF } else { pair >> 4 })
 }
 
 /// Where cluster `c` starts in the image.

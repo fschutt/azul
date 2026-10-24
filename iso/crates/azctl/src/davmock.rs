@@ -322,7 +322,7 @@ impl Dav {
             match f.drop_puts {
                 Some(every) if every > 0 => {
                     f.puts += 1;
-                    let drop = f.puts % every == 0;
+                    let drop = f.puts.is_multiple_of(every);
                     if drop {
                         f.dropped.push(url_path(target));
                     }

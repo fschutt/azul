@@ -393,4 +393,3 @@ fn a_disks_smart_counters_are_named_not_numbered() {
         "Replaced sectors 0, waiting 2, unreadable 0 (in the offline scan: 1), 34 °C, 812 h in use"
     );
 }
-

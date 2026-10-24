@@ -341,7 +341,7 @@ pub fn capacity(map: &ClusterMap, used: u64) -> Capacity {
     let bytes = |state: &dyn Fn(&Disk) -> bool| -> u64 {
         map.disks
             .iter()
-            .filter(|k| state(*k))
+            .filter(|k| state(k))
             .map(|k| u64::from(k.capacity_gb).saturating_mul(GB))
             .fold(0u64, u64::saturating_add)
     };
@@ -681,7 +681,7 @@ pub fn changes(published: Option<&ClusterMap>, draft: &ClusterMap) -> Vec<Change
             .collect();
         let after_live: Vec<&&Disk> = disks.iter().filter(|k| k.state != DiskState::Out).collect();
         let changed = |k: &Disk| old.disk(k.id).is_none_or(|o| o.state != k.state || o.weight_milli != k.weight_milli);
-        if !before.is_empty() && after_live.is_empty() && disks.iter().any(|k| changed(*k)) {
+        if !before.is_empty() && after_live.is_empty() && disks.iter().any(|k| changed(k)) {
             out.push(Change::ServerLeaves {
                 name: s.name.clone(),
             });

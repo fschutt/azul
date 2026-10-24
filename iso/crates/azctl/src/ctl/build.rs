@@ -1808,7 +1808,7 @@ mod tests {
         let io = crate::Io::new(std::io::sink(), std::io::sink());
         let (_run, _entered) = crate::ctx::begin(io);
         let plain = tempfile::tempdir().unwrap();
-        let e = super::head_commit(plain.path()).err().expect("no commit outside a checkout");
+        let e = super::head_commit(plain.path()).expect_err("no commit outside a checkout");
         assert!(format!("{e:#}").contains("git"), "{e:#}");
     }
 }

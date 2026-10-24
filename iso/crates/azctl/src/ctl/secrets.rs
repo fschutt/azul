@@ -2131,8 +2131,7 @@ mod tests {
         let (cfg, _entered) = store_for_push(dir.path(), &server.base, &out);
         let e = push(&cfg, "trial", push_target("token-server").unwrap(), false)
             .await
-            .err()
-            .expect("refused");
+            .expect_err("refused");
         let body = super::super::out::error_body(&e).error;
         assert_eq!(body.kind, super::super::out::DENIED);
         assert_eq!(body.completed.len(), 1, "{:?}", body.completed);
@@ -2147,7 +2146,7 @@ mod tests {
         assert_eq!(worker_script("watcher", "trial").unwrap(), "azlin-watcher-trial");
         assert_eq!(worker_script("watcher", "live").unwrap(), "azlin-watcher");
         // an environment without a section of its own would get the top-level (live) script
-        let e = worker_script("token", "staging").err().expect("no section");
+        let e = worker_script("token", "staging").expect_err("no section");
         let body = super::super::out::error_body(&e).error;
         assert_eq!(body.kind, super::super::out::NOT_CONFIGURED);
         assert!(body.message.contains("staging"), "{}", body.message);
@@ -2157,8 +2156,7 @@ mod tests {
     async fn the_local_environment_has_nothing_to_send_to_cloudflare() {
         let e = push(&CtlConfig::default(), "dev", push_target("watcher").unwrap(), false)
             .await
-            .err()
-            .expect("refused");
+            .expect_err("refused");
         assert_eq!(super::super::out::error_body(&e).error.kind, super::super::out::REFUSED);
     }
 

@@ -45,8 +45,6 @@ pub struct GitHub {
 pub struct Artifact {
     pub id: u64,
     pub name: String,
-    #[serde(default)]
-    pub size_in_bytes: u64,
     /// GitHub deleted its files (they are kept for a limited time).
     #[serde(default)]
     pub expired: bool,
@@ -165,11 +163,6 @@ impl GitHub {
         let cfg = CtlConfig::load()?;
         let source = super::build::iso_dir().ok();
         GitHub::from_config(&cfg, source.as_deref())
-    }
-
-    /// The repository, `owner/name`.
-    pub fn repo(&self) -> &str {
-        &self.repo
     }
 
     fn get(&self, path: &str, accept: &str) -> reqwest::RequestBuilder {

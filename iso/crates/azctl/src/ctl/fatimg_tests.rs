@@ -74,7 +74,7 @@ fn the_config_disk_carries_the_label_init_looks_for() {
     assert_eq!(img.len(), SECTORS as usize * 512);
     assert_eq!(label_of(&img[..512]).as_deref(), Some(LABEL));
     // FAT12 by its cluster count, as Linux tells the type
-    assert!(CLUSTERS < 4085, "{CLUSTERS}");
+    const { assert!(CLUSTERS < 4085) };
     // the root directory's volume label says the same
     let root = entries(&img, root_offset(), 512);
     assert!(root.iter().any(|e| e[11] == 0x08 && &e[0..8] == b"AZLINESP"));

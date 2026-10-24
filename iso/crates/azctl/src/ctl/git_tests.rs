@@ -123,7 +123,7 @@ fn a_store_without_a_commit_has_no_dates_and_a_folder_that_is_no_repository_is_a
     init(dir.path()).unwrap();
     assert!(last_changes(dir.path(), &["trial/a.yaml.age".to_string()]).unwrap().is_empty());
     let plain = tempfile::tempdir().unwrap();
-    let e = last_changes(plain.path(), &["trial/a.yaml.age".to_string()]).err().expect("no repository");
+    let e = last_changes(plain.path(), &["trial/a.yaml.age".to_string()]).expect_err("no repository");
     assert!(format!("{e:#}").contains(&plain.path().display().to_string()), "{e:#}");
 }
 
