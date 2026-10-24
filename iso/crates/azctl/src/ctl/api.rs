@@ -512,10 +512,28 @@ pub fn dev_disk_evacuate(io: Io, node: &str, disk: &str, dry_run: bool) -> Resul
 // ---- the approvers, pairing a phone, asking it --------------------------------------------------
 
 pub use super::approvers::{
-    ApprovalSession, ApproverChange, ApproverEdit, ApproverEntry, ApproverList, ApproverOutcome,
-    ApproverPlan, ApproversDoc, AskFor, AskOutcome, Cosign, PairCode, PairOptions, PairSession,
-    PairStart, PairedView,
+    ApprovalSession, ApproverChange, ApproverEdit, ApproverEntry, ApproverOp, ApproverOutcome,
+    ApproverPlan, ApproversDoc, AskFor, AskOutcome, Cosign, ListView, PairCode, PairOptions,
+    PairSession, PairStart, PairedView,
 };
+
+/// The Setup page's change of the approver list: its plan (`dry_run`) or its run; the
+/// development key's passphrase comes in the run's [`SECRET_VAR`].
+pub fn setup_approver_change(
+    io: Io,
+    env: Option<&str>,
+    op: &ApproverOp,
+    ask_phone: bool,
+    dry_run: bool,
+) -> Result<Action, Failure> {
+    let op = op.clone();
+    call(io, env, move |cfg, env| async move {
+        let ctl = super::ctl_for(&cfg, &env)?;
+        let given = crate::ctx::var(SECRET_VAR).ok();
+        super::approvers::change_action(&ctl, &env, &op, ask_phone, given.as_deref(), dry_run)
+            .await
+    })
+}
 /// The pending request and the waiting screen's status; a paired phone's record.
 pub use azlin_pair::approve::{DeskStatus, PendingView};
 pub use azlin_pair::DeviceRecord;

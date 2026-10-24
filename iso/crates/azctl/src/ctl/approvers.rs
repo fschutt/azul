@@ -63,7 +63,7 @@ pub struct ApproverEntry {
 
 /// An approver list as the chain reaches it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApproverList {
+pub struct ListView {
     pub seq: u64,
     /// The SHA-256 of its document (what the next list names).
     pub sha256: String,
@@ -89,7 +89,7 @@ pub struct PairedView {
 pub struct ApproversDoc {
     /// The newest list the chain reaches from the genesis under this azctl's release keys; none
     /// before the genesis.
-    pub current: Option<ApproverList>,
+    pub current: Option<ListView>,
     /// Why stored lists do not count (a list not on top of the one before, signed by one group
     /// only, a genesis without both release keys), if any.
     pub problem: Option<String>,
@@ -124,12 +124,14 @@ pub struct ApproverPlan {
 }
 
 /// Which signatures a change gathers.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Cosign {
     /// Sign with this computer's release key (Touch ID; with `dev`, the dev key's passphrase).
     pub release: bool,
     pub dev: bool,
     pub pass: Passphrase,
+    /// The dev key's passphrase as a window handed it over; none: read from `pass`.
+    pub passphrase: Option<zeroize::Zeroizing<String>>,
     /// Signature lines made elsewhere: the offline next key's (`approvers sign-next`), or the
     /// ones an earlier run kept.
     pub lines: Vec<String>,
@@ -146,10 +148,24 @@ impl Default for Cosign {
             release: true,
             dev: false,
             pass: Passphrase::Terminal,
+            passphrase: None,
             lines: Vec::new(),
             ask_phone: false,
             doc: None,
         }
+    }
+}
+
+/// Never shows the passphrase.
+impl std::fmt::Debug for Cosign {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cosign")
+            .field("release", &self.release)
+            .field("dev", &self.dev)
+            .field("lines", &self.lines.len())
+            .field("ask_phone", &self.ask_phone)
+            .field("doc", &self.doc.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -403,7 +419,7 @@ pub fn view(rows: &[ListRow], keys: &[String], phones: &[PairedPhone], me: (Stri
         Err(e) => (None, Some(e)),
     };
     ApproversDoc {
-        current: cur.as_ref().map(|s| ApproverList {
+        current: cur.as_ref().map(|s| ListView {
             seq: s.seq,
             sha256: s.sha256(),
             approvers: s.approvers.iter().map(|a| entry(a, phones)).collect(),
@@ -593,7 +609,12 @@ pub async fn change(ctl: &Ctl, env: &str, edit: &ApproverEdit, cosign: Cosign) -
         }
     }
     if cosign.release {
-        let key = super::relkey::signer(&super::dev::state_dir(), cosign.dev, cosign.pass)?;
+        let key = super::relkey::signer_with(
+            &super::dev::state_dir(),
+            cosign.dev,
+            cosign.pass,
+            cosign.passphrase.as_deref().map(String::as_str),
+        )?;
         let line = approval::sign_approvers_release(&key, &plan.doc);
         if !sigs.contains(&line) {
             sigs.push_str(&line);
@@ -655,6 +676,106 @@ pub async fn change(ctl: &Ctl, env: &str, edit: &ApproverEdit, cosign: Cosign) -
             .unwrap_or_default(),
         after: head.approvers.iter().map(|a| entry(a, &phones)).collect(),
     }))
+}
+
+/// A change of the approver list by device ids, as a window names it: the records come from
+/// the phones paired with this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApproverOp {
+    Add { device: String },
+    Remove { device: String },
+    Replace { remove: String, add: String },
+}
+
+impl ApproverOp {
+    /// The edit, the paired phones' records looked up.
+    pub fn edit(&self) -> anyhow::Result<ApproverEdit> {
+        let record = |id: &str| {
+            paired()
+                .into_iter()
+                .find(|p| p.record.device_id == id)
+                .map(|p| p.record)
+                .ok_or_else(|| out::err(out::NOT_FOUND, format!("{id} is not paired with this computer")))
+        };
+        Ok(match self {
+            ApproverOp::Add { device } => ApproverEdit::Add(record(device)?),
+            ApproverOp::Remove { device } => ApproverEdit::Remove(device.clone()),
+            ApproverOp::Replace { remove, add } => ApproverEdit::Replace {
+                remove: remove.clone(),
+                add: record(add)?,
+            },
+        })
+    }
+}
+
+/// The Setup page's change of the approver list as an action document: its plan (`dry_run`:
+/// the list before and after, who signs) or its run. This computer's release key signs (the
+/// production key behind Touch ID; without it, in a development build, the development key,
+/// its passphrase `given` by the window), and with `ask_phone` a current approver on its phone.
+/// Signed by one group only, the list is kept for the offline machine's next key.
+pub async fn change_action(
+    ctl: &Ctl,
+    env: &str,
+    op: &ApproverOp,
+    ask_phone: bool,
+    given: Option<&str>,
+    dry_run: bool,
+) -> anyhow::Result<out::Action> {
+    let edit = op.edit()?;
+    let rows = lists(ctl).await?;
+    let keys = super::release::trusted_pubkeys();
+    let cur = current(&rows, &keys)
+        .map_err(|e| out::err(out::REFUSED, format!("the approver chain does not hold: {e}")))?;
+    let p = plan(cur.as_ref(), &edit, azinit::util::now()).map_err(|e| out::err(out::REFUSED, e))?;
+    let dev = !super::relkey::KEYCHAIN_SIGNER;
+    let mut a = out::Action::new(
+        "setup approver-change",
+        dry_run,
+        format!("change the approver list to list {}", p.seq),
+    );
+    a.steps.push(if dev {
+        "sign the list with the development key (its passphrase)".to_string()
+    } else {
+        "sign the list with the release key (Touch ID)".to_string()
+    });
+    if ask_phone {
+        a.steps
+            .push("ask a current approver to confirm on its phone (two minutes)".to_string());
+    }
+    a.steps.push(format!("store list {} and read the chain back", p.seq));
+    let names = |l: &[ApproverEntry]| l.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    a.details = serde_json::json!({
+        "seq": p.seq,
+        "before": names(&p.before),
+        "after": names(&p.after),
+        "doc": p.doc,
+    });
+    if cur.is_none() {
+        a.warnings.push(
+            "the first list is signed by both release keys: the next key signs it on the offline machine before it is stored"
+                .to_string(),
+        );
+    } else if !ask_phone {
+        a.warnings.push(
+            "without a phone's confirmation the list waits for the next key's signature from the offline machine"
+                .to_string(),
+        );
+    }
+    if dry_run {
+        return Ok(a);
+    }
+    let cosign = Cosign {
+        release: true,
+        dev,
+        pass: Passphrase::Stdin,
+        passphrase: given.map(|g| zeroize::Zeroizing::new(g.to_string())),
+        ask_phone: ask_phone && cur.is_some(),
+        ..Cosign::default()
+    };
+    let outcome = change(ctl, env, &edit, cosign).await?;
+    a.finish(serde_json::to_value(&outcome)?);
+    Ok(a)
 }
 
 /// The offline next key's signature line over the list in `doc` (`approvers sign-next`, on the

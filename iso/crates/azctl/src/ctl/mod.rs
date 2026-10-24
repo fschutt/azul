@@ -3610,6 +3610,7 @@ fn cosign_of(a: CosignArgs) -> anyhow::Result<approvers::Cosign> {
         release: !a.no_release,
         dev: a.dev,
         pass: passphrase_of(a.passphrase_stdin),
+        passphrase: None,
         lines,
         ask_phone: a.ask_phone,
         doc,

@@ -73,6 +73,28 @@ pub enum SetupCall {
     ReleaseKeyNew { share_b: String, share_c: String, dry_run: bool },
     /// The secrets store's files and when each last changed.
     SecretsList,
+    /// The approver list, the phones paired with this computer, this computer.
+    Approvers,
+    /// A pairing begins: the code to show, the name the phone shows for this computer.
+    PairStart { name: String },
+    /// Waits for the phone that scanned the code: the six digits to compare.
+    PairWait,
+    /// The owner compared the digits (`same`): the phone paired, or the pairing stopped.
+    PairConfirm { same: bool },
+    /// A change of the approver list (the development key's passphrase in the secret);
+    /// `ask_phone`: a current approver confirms on its phone.
+    ApproverChange { op: api::ApproverOp, ask_phone: bool, dry_run: bool },
+}
+
+/// Where a pairing stands, as its calls answer it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairStep {
+    /// The code to show.
+    Started(api::PairStart),
+    /// A phone scanned it: the digits to compare.
+    Code(api::PairCode),
+    /// Paired.
+    Paired(api::PairedView),
 }
 
 /// What a setup call that is no change answered (a change answers an action document).
@@ -83,6 +105,8 @@ pub enum SetupBody {
     Profiles(Vec<api::ProfileView>),
     ReleaseKeys(api::ReleaseKeysDoc),
     SecretsList(api::SecretsListDoc),
+    Approvers(api::ApproversDoc),
+    Pair(PairStep),
 }
 
 /// The words after `setup <what>` as `--name value` pairs and lone switches; none when a word is
@@ -225,6 +249,29 @@ impl SetupCall {
             "alert-test" if rest.is_empty() => SetupCall::AlertTest,
             "release-keys" if rest.is_empty() => SetupCall::ReleaseKeys,
             "secrets-list" if rest.is_empty() => SetupCall::SecretsList,
+            "approvers" if rest.is_empty() => SetupCall::Approvers,
+            "pair-start" => SetupCall::PairStart { name: f(&["--name"], &[])?.value("--name")?.to_string() },
+            "pair-wait" if rest.is_empty() => SetupCall::PairWait,
+            "pair-confirm" => {
+                let same = match f(&["--same"], &[])?.value("--same")? {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return None,
+                };
+                SetupCall::PairConfirm { same }
+            }
+            "approver-change" => {
+                let f = f(&["--add", "--remove", "--replace-with"], &["--ask-phone", "--dry-run", "--yes"])?;
+                let op = match (f.value("--add"), f.value("--remove"), f.value("--replace-with")) {
+                    (Some(d), None, None) => api::ApproverOp::Add { device: d.to_string() },
+                    (None, Some(d), None) => api::ApproverOp::Remove { device: d.to_string() },
+                    (None, Some(old), Some(new)) => {
+                        api::ApproverOp::Replace { remove: old.to_string(), add: new.to_string() }
+                    }
+                    _ => return None,
+                };
+                SetupCall::ApproverChange { op, ask_phone: f.has("--ask-phone"), dry_run: f.dry_run()? }
+            }
             "release-key-new" => {
                 let f = f(&["--share-b", "--share-c"], &PLANNED)?;
                 SetupCall::ReleaseKeyNew {
@@ -308,6 +355,22 @@ impl SetupCall {
                 return planned(w, *dry_run);
             }
             SetupCall::SchemaApply { dry_run } | SetupCall::MapKeyInit { dry_run } => return planned(w, *dry_run),
+            SetupCall::PairStart { name } => add(&mut w, "--name", name),
+            SetupCall::PairConfirm { same } => add(&mut w, "--same", if *same { "yes" } else { "no" }),
+            SetupCall::ApproverChange { op, ask_phone, dry_run } => {
+                match op {
+                    api::ApproverOp::Add { device } => add(&mut w, "--add", device),
+                    api::ApproverOp::Remove { device } => add(&mut w, "--remove", device),
+                    api::ApproverOp::Replace { remove, add: new } => {
+                        add(&mut w, "--remove", remove);
+                        add(&mut w, "--replace-with", new);
+                    }
+                }
+                if *ask_phone {
+                    w.push("--ask-phone".to_string());
+                }
+                return planned(w, *dry_run);
+            }
             SetupCall::Status
             | SetupCall::SecretsSet
             | SetupCall::Encryption
@@ -315,7 +378,9 @@ impl SetupCall {
             | SetupCall::Profiles
             | SetupCall::AlertTest
             | SetupCall::ReleaseKeys
-            | SetupCall::SecretsList => {}
+            | SetupCall::SecretsList
+            | SetupCall::Approvers
+            | SetupCall::PairWait => {}
         }
         w
     }
@@ -345,6 +410,11 @@ impl SetupCall {
             SetupCall::ReleaseKeys => "release-keys",
             SetupCall::ReleaseKeyNew { .. } => "release-key-new",
             SetupCall::SecretsList => "secrets-list",
+            SetupCall::Approvers => "approvers",
+            SetupCall::PairStart { .. } => "pair-start",
+            SetupCall::PairWait => "pair-wait",
+            SetupCall::PairConfirm { .. } => "pair-confirm",
+            SetupCall::ApproverChange { .. } => "approver-change",
         }
     }
 
@@ -374,6 +444,11 @@ impl SetupCall {
             SetupCall::ReleaseKeys => "setup release-keys",
             SetupCall::ReleaseKeyNew { .. } => "setup release-key-new",
             SetupCall::SecretsList => "setup secrets-list",
+            SetupCall::Approvers => "setup approvers",
+            SetupCall::PairStart { .. } => "setup pair-start",
+            SetupCall::PairWait => "setup pair-wait",
+            SetupCall::PairConfirm { .. } => "setup pair-confirm",
+            SetupCall::ApproverChange { .. } => "setup approver-change",
         }
     }
 
@@ -428,6 +503,17 @@ impl SetupCall {
                 api::release_key_new(io, share_b, share_c, *dry_run).map(Answer::Action)
             }
             SetupCall::SecretsList => api::secrets_list(io, env).map(|d| body(SetupBody::SecretsList(d))),
+            SetupCall::Approvers => api::approvers(io, env).map(|d| body(SetupBody::Approvers(d))),
+            SetupCall::PairStart { name } => {
+                super::pairing::start(io, name).map(|p| body(SetupBody::Pair(PairStep::Started(p))))
+            }
+            SetupCall::PairWait => super::pairing::wait().map(|c| body(SetupBody::Pair(PairStep::Code(c)))),
+            SetupCall::PairConfirm { same } => {
+                super::pairing::confirm(io, *same).map(|v| body(SetupBody::Pair(PairStep::Paired(v))))
+            }
+            SetupCall::ApproverChange { op, ask_phone, dry_run } => {
+                api::setup_approver_change(io, env, op, *ask_phone, *dry_run).map(Answer::Action)
+            }
         }
     }
 }
@@ -437,7 +523,12 @@ impl SetupCall {
 pub fn handles(command: &str) -> bool {
     matches!(
         command,
-        "setup status" | "setup encryption" | "setup profiles" | "setup release-keys" | "setup secrets-list"
+        "setup status"
+            | "setup encryption"
+            | "setup profiles"
+            | "setup release-keys"
+            | "setup secrets-list"
+            | "setup approvers"
     )
 }
 
@@ -452,6 +543,7 @@ pub fn read_body(command: &str, v: Value) -> Result<SetupBody, String> {
         "setup encryption" => serde_json::from_value(v).map(SetupBody::Encryption).map_err(e),
         "setup release-keys" => serde_json::from_value(v).map(SetupBody::ReleaseKeys).map_err(e),
         "setup secrets-list" => serde_json::from_value(v).map(SetupBody::SecretsList).map_err(e),
+        "setup approvers" => serde_json::from_value(v).map(SetupBody::Approvers).map_err(e),
         "setup profiles" => {
             let rows = v.get("profiles").cloned().unwrap_or(Value::Array(Vec::new()));
             serde_json::from_value(rows).map(SetupBody::Profiles).map_err(e)
