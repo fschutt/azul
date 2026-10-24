@@ -215,3 +215,83 @@ fn reading_checks_with_public_halves_and_only_signing_unlocks() {
     assert!(super::super::map::map_key("trial").is_some());
     assert_eq!(store.confirms(), 1, "one signing operation, one unlock");
 }
+
+// ---- the OS keychains: a missing secret is not a failed read -----------------------------------
+
+#[test]
+fn the_macos_keychain_tells_an_item_that_is_not_there_from_a_read_that_failed() {
+    assert_eq!(macos_answer("trial/x", Ok(b"value".to_vec())), Ok(Some("value".to_string())));
+    let missing = (MACOS_NOT_FOUND, "The specified item could not be found in the keychain.".to_string());
+    assert_eq!(macos_answer("trial/x", Err(missing)), Ok(None));
+    // a locked keychain whose password was refused, a cancelled prompt: errors, not "no secret"
+    for (code, why) in [
+        (-25293, "The user name or passphrase you entered is not correct."),
+        (-128, "User canceled the operation."),
+    ] {
+        let e = macos_answer("trial/x", Err((code, why.to_string()))).unwrap_err();
+        assert!(e.contains("trial/x") && e.contains(why), "{e}");
+    }
+    assert!(macos_answer("trial/x", Ok(vec![0xff, 0xfe])).is_err(), "not text");
+}
+
+#[test]
+fn the_secret_service_tells_an_item_that_is_not_there_from_a_read_that_failed() {
+    assert_eq!(secret_tool_answer("trial/x", true, b"value", b""), Ok(Some("value".to_string())));
+    // secret-tool says nothing and exits 1 when nothing matches
+    assert_eq!(secret_tool_answer("trial/x", false, b"", b""), Ok(None));
+    let e = secret_tool_answer("trial/x", false, b"", b"secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY\n")
+        .unwrap_err();
+    assert!(e.contains("trial/x") && e.contains("D-Bus"), "{e}");
+}
+
+#[test]
+fn the_windows_vault_tells_an_item_that_is_not_there_from_a_read_that_failed() {
+    assert_eq!(powershell_answer("trial/x", Some(0), b"value", b""), Ok(Some("value".to_string())));
+    assert_eq!(powershell_answer("trial/x", Some(VAULT_NOT_FOUND_EXIT), b"", b""), Ok(None));
+    let e = powershell_answer("trial/x", Some(1), b"", b"Access is denied.").unwrap_err();
+    assert!(e.contains("trial/x") && e.contains("Access is denied"), "{e}");
+    assert!(windows_get_script("it's").contains("'it''s'"), "a quote in a name is escaped");
+}
+
+#[test]
+fn the_backend_is_the_one_azlin_keychain_names() {
+    for (name, b) in [
+        ("macos", Backend::MacOs),
+        ("secret-tool", Backend::SecretTool),
+        ("windows", Backend::Windows),
+        ("file", Backend::File),
+    ] {
+        let io = crate::Io::new(std::io::sink(), std::io::sink()).with_var("AZLIN_KEYCHAIN", name);
+        let (_run, _entered) = crate::ctx::begin(io);
+        assert_eq!(backend(), b, "{name}");
+    }
+}
+
+/// A writer the test reads back.
+#[derive(Clone, Default)]
+struct Said(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Said {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_keychain_that_cannot_be_read_is_said_and_named_never_taken_for_a_missing_secret() {
+    let empty = tempfile::tempdir().unwrap();
+    let said = Said::default();
+    let io = crate::Io::new(said.clone(), said.clone())
+        .with_var("AZLIN_KEYCHAIN", "secret-tool")
+        .with_var("PATH", empty.path());
+    let (_run, _entered) = crate::ctx::begin(io);
+    let e = backend_read("trial/x").unwrap_err();
+    assert!(e.contains("secret-tool") && e.contains("libsecret"), "{e}");
+    assert_eq!(super::get("trial/plain-token"), None);
+    let text = String::from_utf8_lossy(&said.0.lock().unwrap()).into_owned();
+    assert!(text.contains("trial/plain-token") && text.contains("secret-tool"), "{text}");
+}
