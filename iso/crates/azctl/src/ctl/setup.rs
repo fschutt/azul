@@ -930,12 +930,53 @@ fn ci_repo(cfg: &CtlConfig, source: Option<&std::path::Path>) -> Option<String> 
     if let Some(r) = cfg.ci.repo.as_deref().filter(|r| !r.trim().is_empty()) {
         return Some(r.trim().to_string());
     }
-    let out = crate::ctx::command("git")
-        .args(["remote", "get-url", "origin"])
-        .current_dir(source?)
-        .output()
-        .ok()?;
-    github_repo_of(&String::from_utf8_lossy(&out.stdout))
+    github_repo_of(&origin_url(source?)?)
+}
+
+/// The `url` of the remote `remote` in a git configuration file's text.
+#[must_use]
+pub fn remote_url(config: &str, remote: &str) -> Option<String> {
+    let header = format!("[remote \"{remote}\"]");
+    let mut inside = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == header;
+            continue;
+        }
+        if inside {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == "url" {
+                    return Some(v.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The `origin` remote of the repository whose `iso` folder is `source`, read from its git
+/// configuration as a file (a worktree's `.git` file names its git folder, whose `commondir`
+/// holds the configuration): no git program runs for a status.
+#[must_use]
+pub fn origin_url(source: &std::path::Path) -> Option<String> {
+    use std::path::PathBuf;
+    let root = source.parent()?;
+    let dotgit = root.join(".git");
+    let gitdir = if dotgit.is_dir() {
+        dotgit
+    } else {
+        let text = std::fs::read_to_string(&dotgit).ok()?;
+        let p = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+        if p.is_absolute() { p } else { root.join(p) }
+    };
+    let common = match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(c) => {
+            let c = PathBuf::from(c.trim());
+            if c.is_absolute() { c } else { gitdir.join(c) }
+        }
+        Err(_) => gitdir,
+    };
+    remote_url(&std::fs::read_to_string(common.join("config")).ok()?, "origin")
 }
 
 fn ci_workflow(cfg: &CtlConfig) -> String {
