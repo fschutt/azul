@@ -1025,10 +1025,7 @@ async fn a_stray_on_another_positions_home_after_the_full_scan_goes_home_on_the_
     write(&s, &first, &[]).await;
     let r = s.pass(NOW).await;
     assert!(r.histogram.complete());
-    let c = chunks(40)
-        .into_iter()
-        .find(|c| c.pg != first.pg)
-        .unwrap();
+    let c = chunks(40).into_iter().find(|c| c.pg != first.pg).unwrap();
     write(&s, &c, &[2]).await;
     let p = s.placement(c.pg);
     let member = p.disks[0];

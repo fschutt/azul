@@ -407,6 +407,10 @@ async fn a_read_nobody_waits_for_any_more_is_not_read_from_the_disk() {
     assert!(given_up.await.unwrap_err().is_cancelled());
     r.pause(false);
     assert_eq!(&wanted.await.unwrap().unwrap()[..], &payloads[1][..]);
-    assert_eq!(r.served(), vec![(1, offsets[1])], "only the read still awaited");
+    assert_eq!(
+        r.served(),
+        vec![(1, offsets[1])],
+        "only the read still awaited"
+    );
     assert_eq!(r.stats().queued, 0);
 }

@@ -1961,7 +1961,10 @@ mod tests {
     async fn settle_waits_for_the_requests_being_answered() {
         let s = Stats::default();
         s.in_flight.fetch_add(1, Ordering::Relaxed);
-        assert!(!s.settle(Duration::from_millis(60)).await, "one is still answered");
+        assert!(
+            !s.settle(Duration::from_millis(60)).await,
+            "one is still answered"
+        );
         s.in_flight.fetch_sub(1, Ordering::Relaxed);
         assert!(s.settle(Duration::from_millis(60)).await);
     }

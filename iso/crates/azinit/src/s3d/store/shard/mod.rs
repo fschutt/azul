@@ -389,11 +389,7 @@ impl ShardDisk {
     }
 
     /// The probe's reads; the error says whether every failed read was a read error (EIO).
-    async fn probe_reads(
-        &self,
-        faults: Arc<Faults>,
-        wait: Duration,
-    ) -> Result<(), (String, bool)> {
+    async fn probe_reads(&self, faults: Arc<Faults>, wait: Duration) -> Result<(), (String, bool)> {
         if self.probing.swap(true, Ordering::Relaxed) {
             return Err(("an earlier probe still waits for the disk".into(), false));
         }

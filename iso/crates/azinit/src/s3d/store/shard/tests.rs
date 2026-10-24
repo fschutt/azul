@@ -1244,7 +1244,11 @@ async fn a_disk_with_read_errors_is_failed_only_when_probes_in_a_row_cannot_read
         );
     }
     let failed: Vec<u32> = store.probe(wait).await.iter().map(|(d, _)| *d).collect();
-    assert_eq!(failed, vec![2], "unreadable for {PROBE_STREAK} probes in a row");
+    assert_eq!(
+        failed,
+        vec![2],
+        "unreadable for {PROBE_STREAK} probes in a row"
+    );
     assert!(store.is_failed(2));
 }
 
