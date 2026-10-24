@@ -941,7 +941,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
     .await;
 
     s.run(
-        "credential refresh rotates the drive token; reusing the old one revokes the family",
+        "credential refresh rotates the drive token; a lost answer is retried with the old one; reusing it after the new one was used revokes the family",
         || async {
             let v = signup.lock().unwrap().clone();
             let id = v["drive"]["id"].as_str().unwrap_or("").to_string();
@@ -966,6 +966,31 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                     && !r1["drive"]["location"]["endpoint"].is_null(),
                 "no node list / endpoint".into(),
             )?;
+            // the answer was lost: until the token it answered is presented, the old token
+            // refreshes again (AZDRIVE-INTEGRATION 4)
+            let (st_again, r_again) = post(
+                format!("/v1/drives/{id}/credentials"),
+                json!({}),
+                Some(old.clone()),
+            )
+            .await?;
+            let answered = r_again["drive_token"].as_str().unwrap_or("").to_string();
+            expect(
+                st_again == 200 && !answered.is_empty(),
+                format!("lost-answer retry {st_again} {r_again}"),
+            )?;
+            // the answered token's first use ends that grace
+            let (st_used, r_used) = post(
+                format!("/v1/drives/{id}/credentials"),
+                json!({}),
+                Some(answered),
+            )
+            .await?;
+            let newest = r_used["drive_token"].as_str().unwrap_or("").to_string();
+            expect(
+                st_used == 200 && !newest.is_empty(),
+                format!("refresh with the answered token {st_used} {r_used}"),
+            )?;
             let (st2, r2) =
                 post(format!("/v1/drives/{id}/credentials"), json!({}), Some(old)).await?;
             expect(
@@ -973,7 +998,7 @@ pub async fn token_flow(t: &Target, token_url: &str) -> Suite {
                 format!("reuse {st2} {r2}"),
             )?;
             let (st3, _) =
-                post(format!("/v1/drives/{id}/credentials"), json!({}), Some(new)).await?;
+                post(format!("/v1/drives/{id}/credentials"), json!({}), Some(newest)).await?;
             expect(st3 == 401, format!("family should be revoked, got {st3}"))?;
             // nodes pick the revocation up on their next poll
             let c = s3_from(&r1);
