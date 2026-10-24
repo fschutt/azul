@@ -187,7 +187,7 @@ pub fn found_here(local: &LocalConfig) -> Found {
     let has = |t: Tool| localcfg::resolve(t, local, &places, &OnDisk).is_ok();
     Found {
         checkout: checkout().is_some(),
-        workers_runner: runner(local).is_some(),
+        workers_runner: Runner::find().is_some(),
         relay: has(Tool::IrohRelay),
         sqld: has(Tool::Sqld),
     }
@@ -198,17 +198,6 @@ fn checkout() -> Option<PathBuf> {
     dev::workspace_root().filter(|r| Worker::Token.dir(r).join("wrangler.toml").is_file())
 }
 
-/// What runs the Workers under the settings `local`.
-fn runner(local: &LocalConfig) -> Option<Runner> {
-    let places = super::localrun::places();
-    let path = |t: Tool| {
-        localcfg::resolve(t, local, &places, &OnDisk)
-            .ok()
-            .map(|c| c.path)
-    };
-    let (wrangler, node) = (path(Tool::Wrangler), path(Tool::Node));
-    Runner::of(wrangler.as_deref(), node.as_deref())
-}
 
 /// The problems of a plan as the run's error: what to change, part by part.
 fn refused(problems: &[StackProblem]) -> anyhow::Error {
@@ -703,21 +692,19 @@ async fn start_workers(s: &LocalStack, dir: &Path, p: &StackPaths, ws: &[Worker]
     if ws.is_empty() {
         return Ok(());
     }
-    let local = super::localrun::settings();
     let checkout = checkout().ok_or_else(|| {
         out::err(
             out::NOT_CONFIGURED,
             "the Workers' sources are in the azul-apps checkout, and AzCtl does not run from one",
         )
     })?;
-    let runner = runner(&local).ok_or_else(|| {
-        super::localrun::missing(&localcfg::Missing::NotFound(Tool::Node))
+    let runner = Runner::find().ok_or_else(|| {
+        out::err(
+            out::NOT_CONFIGURED,
+            "Node.js is not installed, and the Workers run with it: get it from nodejs.org or with Homebrew (brew install node)",
+        )
     })?;
-    let places = super::localrun::places();
-    let node_dir = localcfg::resolve(Tool::Node, &local, &places, &OnDisk)
-        .ok()
-        .and_then(|c| c.path.parent().map(Path::to_path_buf));
-    let path = path_with(&node_dir.into_iter().collect::<Vec<_>>());
+    let path = path_with(&runner.dir().map(Path::to_path_buf).into_iter().collect::<Vec<_>>());
     let i = inputs(s, dir, p).await?;
     for w in ws {
         say!("the {} Worker: starting with {}", w.name(), runner.words().0.display());
@@ -954,6 +941,8 @@ pub fn outcome_of(suite: &super::testing::Suite, at: i64) -> CheckOutcome {
 /// # Errors
 /// No stack runs.
 pub async fn check() -> anyhow::Result<CheckOutcome> {
+    // the stack's secrets are in its files, never the OS keychain
+    dev::dev_secret_env_public();
     let view = super::testing::dev_helpers::DevView::load().map_err(|_| {
         out::err(
             out::NO_ENVIRONMENT,

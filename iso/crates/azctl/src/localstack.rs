@@ -271,7 +271,7 @@ fn unavailable(c: Component, cfg: &LocalConfig, token_worker: bool, found: &Foun
             ))
         } else if !found.workers_runner {
             Some(format!(
-                "{what} needs Node.js or wrangler, which runs the Workers: choose it under Local testing"
+                "{what} needs Node.js, which runs the Workers: get it from nodejs.org or with Homebrew (brew install node)"
             ))
         } else {
             None

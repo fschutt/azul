@@ -267,6 +267,11 @@ pub fn backend() -> Backend {
             _ => Backend::File,
         };
     }
+    // a debug build never asks the OS keychain: every rebuild is a new code signature, and macOS
+    // would ask again for each entry it reads; its secrets live in the encrypted test file
+    if cfg!(debug_assertions) {
+        return Backend::File;
+    }
     if cfg!(target_os = "macos") {
         Backend::MacOs
     } else if cfg!(target_os = "windows") {
@@ -283,6 +288,10 @@ pub fn describe() -> String {
         Backend::MacOs => "macOS Keychain".into(),
         Backend::SecretTool => "Secret Service (secret-tool)".into(),
         Backend::Windows => "Windows Credential Manager".into(),
+        Backend::File if cfg!(debug_assertions) => format!(
+            "encrypted test file {} (a debug build never asks the OS keychain; passphrase from AZLIN_KEYCHAIN_PASSPHRASE, else the debug builds' own)",
+            file_path().display()
+        ),
         Backend::File => format!(
             "encrypted file {} (no OS keychain found; passphrase from AZLIN_KEYCHAIN_PASSPHRASE)",
             file_path().display()
@@ -477,8 +486,16 @@ mod file {
     use crypto_secretbox::aead::{Aead, KeyInit};
     use crypto_secretbox::XSalsa20Poly1305;
 
+    /// The debug builds' passphrase when none is set: their file is a test store (a debug build
+    /// never asks the OS keychain), and asking for a passphrase is the prompt it avoids.
+    const DEBUG_PASSPHRASE: &str = "azctl-debug-build";
+
     fn passphrase() -> Result<String, String> {
-        crate::ctx::var("AZLIN_KEYCHAIN_PASSPHRASE").map_err(|_| "no OS keychain available: set AZLIN_KEYCHAIN_PASSPHRASE to use the encrypted file instead".to_string())
+        match crate::ctx::var("AZLIN_KEYCHAIN_PASSPHRASE") {
+            Ok(p) => Ok(p),
+            Err(_) if cfg!(debug_assertions) => Ok(DEBUG_PASSPHRASE.to_string()),
+            Err(_) => Err("no OS keychain available: set AZLIN_KEYCHAIN_PASSPHRASE to use the encrypted file instead".to_string()),
+        }
     }
 
     /// The file's key: the derivation the release keys' sealed files use too (ctl/relkey.rs).

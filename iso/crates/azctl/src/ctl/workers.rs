@@ -9,7 +9,7 @@
 //! - watcher: iso/azworker/watcher, the paging rules (wasm), paging the stack's test webhook;
 //! - meet: cf-workers/meet, AzMeet's rendezvous (JS), on the apps' database.
 //!
-//! wrangler runs as the program the settings name or discovery finds, else as Node.js's npx
+//! wrangler runs as the one on the PATH or in Homebrew's folders, else as Node.js's npx there,
 //! fetching the pinned version. Each Worker is its process group's leader, so a stop ends the
 //! workerd it started too.
 
@@ -89,14 +89,36 @@ pub enum Runner {
 }
 
 impl Runner {
-    /// wrangler (`wrangler`: the settings' or the one found), else the npx beside the node
-    /// program `node`.
-    pub fn of(wrangler: Option<&Path>, node: Option<&Path>) -> Option<Runner> {
-        if let Some(w) = wrangler {
-            return Some(Runner::Wrangler(w.to_path_buf()));
+    /// A wrangler in one of `dirs` (in their order), else an npx in one of them; `exists` looks
+    /// at the disk.
+    pub fn find_in(dirs: &[PathBuf], exists: &dyn Fn(&Path) -> bool) -> Option<Runner> {
+        let first = |name: &str| dirs.iter().map(|d| d.join(name)).find(|p| exists(p));
+        let (wrangler, npx) = if cfg!(windows) {
+            ("wrangler.cmd", "npx.cmd")
+        } else {
+            ("wrangler", "npx")
+        };
+        first(wrangler)
+            .map(Runner::Wrangler)
+            .or_else(|| first(npx).map(Runner::Npx))
+    }
+
+    /// The runner of this computer: the run's PATH, then Homebrew's folders (AzCtl started from
+    /// Finder has a PATH without them).
+    pub fn find() -> Option<Runner> {
+        let mut dirs: Vec<PathBuf> = crate::ctx::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        dirs.extend(crate::localcfg::HOMEBREW_BINS.iter().map(PathBuf::from));
+        Runner::find_in(&dirs, &|p: &Path| p.is_file())
+    }
+
+    /// Its folder: node is beside npx (and usually beside wrangler), and wrangler, a Node.js
+    /// program, finds it on the PATH.
+    pub fn dir(&self) -> Option<&Path> {
+        match self {
+            Runner::Wrangler(p) | Runner::Npx(p) => p.parent(),
         }
-        let npx = node?.with_file_name(if cfg!(windows) { "npx.cmd" } else { "npx" });
-        npx.is_file().then_some(Runner::Npx(npx))
     }
 
     /// The program and the words before the Worker's own arguments.
