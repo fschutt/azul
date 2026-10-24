@@ -29,7 +29,10 @@ fn token() -> J {
 fn answers(until: i64) -> Vec<(&'static str, Vec<Row>)> {
     let mut a = rows("m_owner", false);
     let pem = issuer().public_pem().unwrap();
-    a.push(("from issuer_keys where", vec![vec![("pubkey_pem", json!(pem))]]));
+    a.push((
+        "from issuer_keys where",
+        vec![vec![("pubkey_pem", json!(pem))]],
+    ));
     a.push((
         "select period_until from drives where id",
         vec![vec![("period_until", json!(until))]],
@@ -153,7 +156,10 @@ fn the_same_token_again_from_the_same_drive_answers_the_same_200() {
     let body = token();
     // the nonce is already spent: the insert meets its primary key
     let mut a = answers(until);
-    a.insert(0, ("from period_tokens where nonce_hash", vec![earlier("d_x")]));
+    a.insert(
+        0,
+        ("from period_tokens where nonce_hash", vec![earlier("d_x")]),
+    );
     let (svc, _, _, committed) = scripted_failing(a, vec!["into period_tokens"]);
     let r = ready(svc.handle(redeem(&body), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
@@ -164,7 +170,13 @@ fn the_same_token_again_from_the_same_drive_answers_the_same_200() {
     assert!(!extended(&committed), "the month is not added twice");
 
     let mut a = answers(T);
-    a.insert(0, ("from period_tokens where nonce_hash", vec![earlier("d_other")]));
+    a.insert(
+        0,
+        (
+            "from period_tokens where nonce_hash",
+            vec![earlier("d_other")],
+        ),
+    );
     let (svc, _, _, _) = scripted_failing(a, vec!["into period_tokens"]);
     let r = ready(svc.handle(redeem(&body), T));
     assert_eq!(r.status, 409, "{}", body_of(&r));

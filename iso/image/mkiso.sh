@@ -12,8 +12,8 @@ trap 'rm -rf "$ROOT"' EXIT
 mkdir -p "$ROOT/azlin/slot-a" "$ROOT/EFI/BOOT" "$ROOT/boot/limine"
 cp "$KERNEL" "$ROOT/azlin/slot-a/kernel"
 # t640: iDRAC's virtual console (VGA), then its serial-over-LAN on COM2 last (/dev/console)
-EXTRA_CMD=""; [ "$TARGET" = t640 ] && EXTRA_CMD=" console=tty0 console=ttyS1,115200"
-sed "s|init=/init|init=/init$EXTRA_CMD azlin.target=$TARGET|" "$(dirname "$0")/limine.conf" | sed '/^\/Azlin slot B/,$d' > "$ROOT/boot/limine/limine.conf"
+SX_CMD=""; [ "$TARGET" = t640 ] && SX_CMD=" console=tty0 console=ttyS1,115200"
+sed "s|init=/init|init=/init$SX_CMD azlin.target=$TARGET|" "$(dirname "$0")/limine.conf" | sed '/^\/Azlin slot B/,$d' > "$ROOT/boot/limine/limine.conf"
 cp "$LIMINE/share/limine/limine-bios.sys" "$LIMINE/share/limine/limine-bios-cd.bin" "$LIMINE/share/limine/limine-uefi-cd.bin" "$ROOT/boot/limine/"
 cp "$LIMINE/share/limine/BOOTX64.EFI" "$ROOT/EFI/BOOT/"
 # reproducible: fixed mtimes, sorted entries, no build paths

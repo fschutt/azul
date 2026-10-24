@@ -1249,7 +1249,10 @@ fn a_node_without_an_off_site_copy_pages_the_operator() {
     assert_eq!(rule.severity, Severity::Critical);
     assert!(rule.todo.contains("[offsite]"), "{}", rule.todo);
     f.nodes[0].offsite_missing_at = Some(NOW - 25 * HOUR);
-    assert!(keys(&f).is_empty(), "an event the node repeats hourly: it closes when they stop");
+    assert!(
+        keys(&f).is_empty(),
+        "an event the node repeats hourly: it closes when they stop"
+    );
 }
 
 /// A certificate for our names that we did not issue, in the CT logs, pages at once: it is the

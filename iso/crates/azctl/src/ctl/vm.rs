@@ -21,7 +21,8 @@ pub enum Target {
 
 impl Target {
     /// Every target's name, in one list: the help of every `--target` and [`Target::parse`] read
-    /// it, so the help never offers what the code refuses.
+    /// it, so the help never offers what the code refuses. The one bare-metal target is the
+    /// stage-0 server's (`t640`); others come with the hardware profiles of the servers rented.
     pub const NAMES: [&'static str; 3] = ["cloud-x86", "qemu-arm64", "t640"];
 
     /// Every target, in [`Target::NAMES`]' order: every list of targets (the build, the CVE
@@ -40,9 +41,7 @@ impl Target {
         Target::ALL
             .into_iter()
             .find(|t| t.name() == s)
-            .ok_or_else(|| {
-                anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", "))
-            })
+            .ok_or_else(|| anyhow::anyhow!("unknown target {s} ({})", Target::NAMES.join(", ")))
     }
     pub fn name(&self) -> &'static str {
         match self {
@@ -395,9 +394,8 @@ mod tests {
                 .chain(["--target".to_string(), t.to_string()])
                 .collect()
         };
-        let refs = |v: &Vec<String>| -> bool {
-            parse(&v.iter().map(String::as_str).collect::<Vec<_>>())
-        };
+        let refs =
+            |v: &Vec<String>| -> bool { parse(&v.iter().map(String::as_str).collect::<Vec<_>>()) };
         assert!(!refs(&with("generic-x86")), "refused at parse time");
         assert!(!parse(&create), "site create needs --target");
         assert!(refs(&with("cloud-x86")));

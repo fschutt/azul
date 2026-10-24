@@ -5075,7 +5075,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     let kid = release::allow_downgrade(&cfg, &e, &version, &file, offline, dev)?;
                     let a = done(
                         "release allow-downgrade",
-                        format!("{version}: permission signed with key {kid}, in {}", file.display()),
+                        format!(
+                            "{version}: permission signed with key {kid}, in {}",
+                            file.display()
+                        ),
                         json!({ "version": version, "key_id": kid, "file": file }),
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
@@ -5153,9 +5156,10 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
             live_guard_unless(dry_run, &e, yes)?;
             let ops = ops::Ops::new(cfg.clone(), e.clone())?;
             let permission = match permission {
-                Some(p) => Some(std::fs::read_to_string(&p).map_err(|err| {
-                    anyhow::anyhow!("{}: {err}", p.display())
-                })?),
+                Some(p) => Some(
+                    std::fs::read_to_string(&p)
+                        .map_err(|err| anyhow::anyhow!("{}: {err}", p.display()))?,
+                ),
                 None => None,
             };
             let a = release::rollback(
@@ -7343,7 +7347,8 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     cluster,
                 } => {
                     let d = locate::object(&ops, &cluster, &bucket, &key).await?;
-                    let copy_missing = matches!(d.offsite.as_ref().map(|o| o.present), Some(Some(false)));
+                    let copy_missing =
+                        matches!(d.offsite.as_ref().map(|o| o.present), Some(Some(false)));
                     let ok = d.summary.ok() && !copy_missing;
                     out::emit(&d, locate::object_text)?;
                     return Ok(finding(ok));

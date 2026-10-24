@@ -1249,7 +1249,8 @@ fn save_local(node: &Node, st: &CopyState) {
 /// copy is the only backup (the watcher pages `offsite-missing`).
 async fn missing_loop(node: Arc<Node>) {
     loop {
-        if !node.draining.load(std::sync::atomic::Ordering::Relaxed) && node.raft.is_leader().await {
+        if !node.draining.load(std::sync::atomic::Ordering::Relaxed) && node.raft.is_leader().await
+        {
             crate::event!(
                 log::Level::Error,
                 "offsite_missing",

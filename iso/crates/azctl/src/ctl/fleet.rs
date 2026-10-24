@@ -1216,13 +1216,8 @@ async fn provision_steps(
         .filter(|n| n.id != node.id)
         .filter_map(|n| n.ipv4)
         .collect();
-    toml.firewall = provision_firewall(
-        env,
-        env_cfg.node_firewall_on(),
-        &env_cfg.admin_from,
-        peers,
-    )
-    .map_err(|e| anyhow::anyhow!(e))?;
+    toml.firewall = provision_firewall(env, env_cfg.node_firewall_on(), &env_cfg.admin_from, peers)
+        .map_err(|e| anyhow::anyhow!(e))?;
     toml.ntp = env_cfg.ntp;
     // the building the server stands in, from the provider (the failure domain of `block
     // placement`); a provider that does not answer leaves it for `node sync-datacenters`
@@ -2409,8 +2404,8 @@ mod move_tests {
         let peers = vec!["203.0.113.11".to_string()];
         let err = provision_firewall("trial", true, &[], peers.clone()).unwrap_err();
         assert!(err.contains("admin_from"), "{err}");
-        let fw = provision_firewall("trial", true, &["198.51.100.7/32".into()], peers.clone())
-            .unwrap();
+        let fw =
+            provision_firewall("trial", true, &["198.51.100.7/32".into()], peers.clone()).unwrap();
         assert!(fw.enabled);
         assert_eq!(fw.admin_from, ["198.51.100.7/32"]);
         assert_eq!(fw.peers, peers);

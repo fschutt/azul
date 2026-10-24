@@ -56,11 +56,11 @@ pub fn pg_of(chunk_id: &[u8; 16]) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "tests/place_tests.rs"]
-mod place_tests;
-#[cfg(test)]
 #[path = "tests/locate_tests.rs"]
 mod locate_tests;
+#[cfg(test)]
+#[path = "tests/place_tests.rs"]
+mod place_tests;
 #[cfg(test)]
 #[path = "tests/sign_tests.rs"]
 mod sign_tests;

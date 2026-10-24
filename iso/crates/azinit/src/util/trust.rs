@@ -124,13 +124,15 @@ pub fn apply(b: reqwest::ClientBuilder, policy: &TrustPolicy) -> reqwest::Client
         TrustPolicy::Pinned(certs) => (b.tls_built_in_root_certs(false), certs.as_slice()),
         TrustPolicy::WebPkiPlus(certs) => (b, certs.as_slice()),
     };
-    extra.iter().fold(b, |b, c| match reqwest::Certificate::from_der(c.as_ref()) {
-        Ok(cert) => b.add_root_certificate(cert),
-        Err(e) => {
-            log::warn!(target: "azlin::tls", "a trusted root does not load: {e}");
-            b
-        }
-    })
+    extra
+        .iter()
+        .fold(b, |b, c| match reqwest::Certificate::from_der(c.as_ref()) {
+            Ok(cert) => b.add_root_certificate(cert),
+            Err(e) => {
+                log::warn!(target: "azlin::tls", "a trusted root does not load: {e}");
+                b
+            }
+        })
 }
 
 /// The control plane's policy, or one that trusts nothing when the roots do not load (a broken
@@ -229,7 +231,10 @@ mod tests {
     fn a_pinned_policy_trusts_its_roots_and_nothing_else() {
         let a = ca("pinned");
         let public = webpki_roots::TLS_SERVER_ROOTS.len();
-        assert_eq!(roots_for(&TrustPolicy::Pinned(vec![a.der.clone()])).len(), 1);
+        assert_eq!(
+            roots_for(&TrustPolicy::Pinned(vec![a.der.clone()])).len(),
+            1
+        );
         assert_eq!(
             roots_for(&TrustPolicy::WebPkiPlus(vec![a.der.clone()])).len(),
             public + 1
@@ -302,8 +307,12 @@ mod tests {
         let v = cfg.server_cert_verifier(provider).unwrap();
         let name = ServerName::try_from("relay.example").unwrap();
         let now = UnixTime::now();
-        assert!(v.verify_server_cert(&leaf(&pinned), &[], &name, &[], now).is_ok());
-        assert!(v.verify_server_cert(&leaf(&other), &[], &name, &[], now).is_err());
+        assert!(v
+            .verify_server_cert(&leaf(&pinned), &[], &name, &[], now)
+            .is_ok());
+        assert!(v
+            .verify_server_cert(&leaf(&other), &[], &name, &[], now)
+            .is_err());
     }
 
     /// A server whose certificate chains to a root outside the pinned set is refused, even when

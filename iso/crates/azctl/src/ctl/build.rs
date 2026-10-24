@@ -607,7 +607,10 @@ pub fn image_rustflags(triple: &str, remap: &str) -> String {
 /// type `ET_DYN` with no `PT_INTERP` (no dynamic loader). `azctl build` refuses the binary
 /// otherwise, so a toolchain that quietly links a fixed-address or dynamic binary fails the build.
 pub fn static_pie_check(elf: &[u8]) -> Result<(), String> {
-    let u16_at = |at: usize| elf.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u16_at = |at: usize| {
+        elf.get(at..at + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    };
     let u32_at = |at: usize| {
         elf.get(at..at + 4)
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -619,7 +622,10 @@ pub fn static_pie_check(elf: &[u8]) -> Result<(), String> {
             u64::from_le_bytes(a)
         })
     };
-    if elf.get(..4) != Some(b"\x7fELF".as_slice()) || elf.get(4) != Some(&2) || elf.get(5) != Some(&1) {
+    if elf.get(..4) != Some(b"\x7fELF".as_slice())
+        || elf.get(4) != Some(&2)
+        || elf.get(5) != Some(&1)
+    {
         return Err("not a 64-bit little-endian ELF".into());
     }
     match u16_at(16) {
@@ -657,8 +663,9 @@ pub fn release_keys_ok(pubkeys: Option<&str>, release_build: bool) -> Result<(),
         if k.is_empty() {
             continue;
         }
-        azlin_proto::keys::ed::verifying_key_from_b64(k)
-            .map_err(|e| format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}"))?;
+        azlin_proto::keys::ed::verifying_key_from_b64(k).map_err(|e| {
+            format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}")
+        })?;
         if !keys.contains(&k) {
             keys.push(k);
         }
@@ -834,9 +841,9 @@ pub fn write_sums(out: &Path, iso: &Path, sde: i64) -> anyhow::Result<()> {
 }
 
 fn target_of(file: &str) -> String {
-    for t in super::vm::Target::ALL {
-        if file.starts_with(t.name()) {
-            return t.name().into();
+    for t in super::vm::Target::NAMES {
+        if file.starts_with(t) {
+            return t.into();
         }
     }
     if file.contains("aarch64") {
@@ -937,7 +944,8 @@ mod tests {
             from.starts_with(&format!("{DEBIAN_IMAGE}@sha256:")),
             "image/Dockerfile builds FROM {from}, the table pins {DEBIAN_IMAGE} (with its digest)"
         );
-        let toolchain = std::fs::read_to_string(iso.join("rust-toolchain.toml")).expect("toolchain");
+        let toolchain =
+            std::fs::read_to_string(iso.join("rust-toolchain.toml")).expect("toolchain");
         assert!(
             toolchain
                 .lines()
@@ -1031,7 +1039,10 @@ mod tests {
         const PT_INTERP: u32 = 3;
         const PT_DYNAMIC: u32 = 2;
         assert_eq!(static_pie_check(&elf(3, &[PT_LOAD, PT_DYNAMIC])), Ok(()));
-        assert!(static_pie_check(&elf(2, &[PT_LOAD])).is_err(), "ET_EXEC: a fixed address");
+        assert!(
+            static_pie_check(&elf(2, &[PT_LOAD])).is_err(),
+            "ET_EXEC: a fixed address"
+        );
         assert!(
             static_pie_check(&elf(3, &[PT_INTERP, PT_LOAD])).is_err(),
             "an interpreter: dynamically linked"

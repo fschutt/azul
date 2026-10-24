@@ -5,7 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{pg_of, ClusterMap, DcId, DiskId, PlaceError, Placement, Placer, ServerId, DATA_SHARDS, SHARDS};
+use super::{
+    pg_of, ClusterMap, DcId, DiskId, PlaceError, Placement, Placer, ServerId, DATA_SHARDS, SHARDS,
+};
 
 /// One shard position of a chunk as the map places it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,7 +149,11 @@ pub fn shards_of(map: &ClusterMap, placement: &Placement) -> Vec<ShardPlace> {
 ///
 /// # Errors
 /// The map cannot place its group (too few live disks).
-pub fn locate(map: &ClusterMap, placer: &Placer, chunk: &[u8; 16]) -> Result<ChunkPlace, PlaceError> {
+pub fn locate(
+    map: &ClusterMap,
+    placer: &Placer,
+    chunk: &[u8; 16],
+) -> Result<ChunkPlace, PlaceError> {
     let pg = pg_of(chunk);
     let p = placer.place(pg)?;
     Ok(ChunkPlace {

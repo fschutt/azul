@@ -766,11 +766,15 @@ impl PgEngine {
                 }
                 match members.peek(d, vec![key]).await {
                     Ok(held) => {
-                        if let Some(Held::Live { len, written_at, .. }) = held.first() {
+                        if let Some(Held::Live {
+                            len, written_at, ..
+                        }) = held.first()
+                        {
                             found.at = Some(d);
                             found.len = Some(*len);
                             found.written_at = Some(*written_at);
-                            found.state = if Some(d) == home { "ok" } else { "substitute" }.to_string();
+                            found.state =
+                                if Some(d) == home { "ok" } else { "substitute" }.to_string();
                             break;
                         }
                     }
