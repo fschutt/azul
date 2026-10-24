@@ -273,3 +273,24 @@ fn a_typed_start_with_a_preset_and_a_layout_beside_it_is_a_usage_error() {
     assert_eq!(f.kind, "usage", "{f:?}");
     assert!(out.text().is_empty());
 }
+
+/// Adding a disk or a server needs a running environment: without one the typed calls answer the
+/// error the CLI's documents carry, and nothing is created.
+#[test]
+fn adding_storage_without_a_running_environment_says_there_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let io = || {
+        let mut io = azctl::Io::new(Sink::default(), Sink::default());
+        for (k, v) in isolated(dir.path()) {
+            io = io.with_var(k, v);
+        }
+        io
+    };
+    let f = azctl::api::dev_disk_add(io(), "n1", None).expect_err("nothing runs");
+    assert_eq!(f.kind, "no_environment", "{f:?}");
+    let f = azctl::api::dev_node_add(io(), None).expect_err("nothing runs");
+    assert_eq!(f.kind, "no_environment", "{f:?}");
+    let f = azctl::api::dev_disk_evacuate(io(), "n1", "azlin-data0", true).expect_err("nothing runs");
+    assert_eq!(f.kind, "no_environment", "{f:?}");
+    assert!(!dir.path().join("dev").join("nodes").exists(), "no disk was made");
+}

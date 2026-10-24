@@ -228,3 +228,262 @@ fn the_plan_of_a_preset_names_it_and_the_memory_it_needs() {
     let a = crate::ctl::devenv::up_plan_sized(&opts, &c.sizing, &fits, false, None).unwrap();
     assert!(a.warnings.is_empty(), "{:?}", a.warnings);
 }
+
+// ---- add storage while running ------------------------------------------------------------------
+
+use std::path::{Path, PathBuf};
+
+use azlin_proto::placement::map::{ClusterMap, DcId, Disk, DiskState, Rule, Server};
+
+use crate::ctl::out::kind_of;
+
+/// A running environment of one node `n1` in `mode` (`processes` | `vms`) on `store`.
+fn running(mode: &str, store: &str, hotplug: bool) -> DevJson {
+    DevJson {
+        mode: mode.into(),
+        layout: "4+2".into(),
+        store: store.into(),
+        hotplug,
+        disks_per_node: 12,
+        nodes: vec![DevNode {
+            id: 1,
+            name: "n1".into(),
+            dir: "/dev-state/nodes/n1".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+fn server(id: u32, dc: DcId) -> Server {
+    Server {
+        id,
+        dc,
+        name: format!("n{id}"),
+        sign_pubkey: format!("key-{id}"),
+        cluster_addr: format!("127.0.0.1:{}", 17_000 + id),
+        public_url: String::new(),
+    }
+}
+
+/// Stage 0's first map: server 1 with `disks` disks in, tagged `tag-<i>`.
+fn stage0_map(disks: u32) -> ClusterMap {
+    let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, 1_700_000_000);
+    let dc = crate::ctl::map::ensure_dc(&mut m, "dev1", "dev");
+    m.servers.push(server(1, dc));
+    for i in 0..disks {
+        let id = m.next_disk_id();
+        m.disks.push(Disk {
+            id,
+            server: 1,
+            tag: format!("tag-{i}"),
+            capacity_gb: 16_000,
+            state: DiskState::In,
+            weight_milli: 1000,
+        });
+    }
+    m
+}
+
+#[test]
+fn a_vm_takes_a_blank_disk_in_its_next_bay_through_its_monitor() {
+    let p = disk_add_plan(&running("vms", "v1", true), "n1", None, 12, &[]).unwrap();
+    assert_eq!(p.bay, 12);
+    assert_eq!(p.label, "azlin-data12");
+    assert_eq!(p.serial.as_deref(), Some("azlin-blank12"));
+    assert_eq!(p.size_bytes, Some(NEW_VM_DISK_BYTES));
+    assert_eq!(p.image, Some(PathBuf::from("/dev-state/nodes/n1/disk12.img")));
+    assert_eq!(p.monitor, Some(PathBuf::from("/dev-state/nodes/n1/monitor.sock")));
+    assert_eq!(
+        p.monitor_commands,
+        vec![
+            "drive_add 0 if=none,id=d12,file=/dev-state/nodes/n1/disk12.img,format=raw,cache=unsafe,discard=unmap".to_string(),
+            "device_add scsi-hd,drive=d12,id=sd12,bus=scsi0.0,scsi-id=12,lun=0,serial=azlin-blank12".to_string(),
+        ],
+        "what local/drills/disk.sh new sends"
+    );
+    assert_eq!(p.dir, None);
+}
+
+#[test]
+fn the_monitor_commands_name_the_drive_and_the_device_as_the_vms_own_disks_are_named() {
+    let args = crate::ctl::vm::disk_args(Path::new("/x"), &[PathBuf::from("/x/disk0.img")], true);
+    assert!(args.iter().any(|a| a.starts_with("if=none,id=d0,")), "{args:?}");
+    assert!(args.contains(&"scsi-hd,drive=d0,id=sd0,bus=scsi0.0,scsi-id=0,lun=0".to_string()));
+    let p = disk_add_plan(&running("vms", "block", true), "n1", None, 1, &[]).unwrap();
+    assert!(
+        p.monitor_commands[1]
+            .starts_with("device_add scsi-hd,drive=d1,id=sd1,bus=scsi0.0,scsi-id=1,lun=0"),
+        "{:?}",
+        p.monitor_commands
+    );
+}
+
+#[test]
+fn a_vm_started_without_the_hot_plug_controller_is_refused_with_the_reason() {
+    let e = disk_add_plan(&running("vms", "v1", false), "n1", None, 12, &[]).unwrap_err();
+    assert_eq!(kind_of(&e), "refused");
+    assert!(e.to_string().contains("preset"), "{e}");
+    assert!(!e.to_string().contains('`'), "no command in it: {e}");
+}
+
+#[test]
+fn a_process_node_takes_a_new_directory_after_its_highest() {
+    let dev = running("processes", "block", false);
+    let labels: Vec<String> = ["azlin-data0", "azlin-data2", "azlin-data1", "ssd"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let p = disk_add_plan(&dev, "n1", None, 0, &labels).unwrap();
+    assert_eq!((p.bay, p.label.as_str()), (3, "azlin-data3"));
+    assert_eq!(p.dir, Some(PathBuf::from("/dev-state/nodes/n1/azlin-data3")));
+    assert!(p.monitor_commands.is_empty() && p.image.is_none() && p.serial.is_none());
+    // an evacuated disk keeps its directory: its number is not handed out again
+    let p = disk_add_plan(&dev, "n1", None, 0, &["azlin-data0".into(), "azlin-data5".into()])
+        .unwrap();
+    assert_eq!(p.bay, 6);
+}
+
+#[test]
+fn a_directory_disk_takes_no_size_and_a_vm_disk_at_least_one_gib() {
+    let e = disk_add_plan(&running("processes", "block", false), "n1", Some(4 << 30), 0, &[])
+        .unwrap_err();
+    assert_eq!(kind_of(&e), "usage");
+    let e = disk_add_plan(&running("vms", "v1", true), "n1", Some(100 << 20), 12, &[]).unwrap_err();
+    assert_eq!(kind_of(&e), "usage");
+    let p = disk_add_plan(&running("vms", "v1", true), "n1", Some(8 << 30), 12, &[]).unwrap();
+    assert_eq!(p.size_bytes, Some(8 << 30));
+}
+
+#[test]
+fn a_disk_for_a_node_the_environment_lacks_is_not_found() {
+    let e = disk_add_plan(&running("processes", "block", false), "n9", None, 0, &[]).unwrap_err();
+    assert_eq!(kind_of(&e), "not_found");
+    assert!(e.to_string().contains("n1"), "it names the nodes there are: {e}");
+}
+
+#[test]
+fn the_plan_says_how_each_store_takes_the_disk_in() {
+    let block = disk_add_plan(&running("processes", "block", false), "n1", None, 0, &[]).unwrap();
+    assert!(block.steps.iter().any(|s| s.contains("spreads")), "{:?}", block.steps);
+    let v1 = disk_add_plan(&running("processes", "v1", false), "n1", None, 0, &[]).unwrap();
+    assert!(v1.steps.iter().any(|s| s.contains("burns")), "{:?}", v1.steps);
+    assert!(v1.steps.iter().any(|s| s.contains("map epoch")), "{:?}", v1.steps);
+    let vm = disk_add_plan(&running("vms", "v1", true), "n1", None, 12, &[]).unwrap();
+    assert!(vm.steps.iter().any(|s| s.contains("formats")), "{:?}", vm.steps);
+}
+
+#[test]
+fn the_next_epoch_takes_the_new_disk_in_at_full_weight() {
+    let m = stage0_map(12);
+    let next = with_disk(&m, 1, "tag-new", 16_000, 1_700_000_100).unwrap();
+    assert_eq!(next.epoch, m.epoch + 1);
+    assert_eq!(next.prev, azlin_proto::placement::sign::map_hash_hex(&m));
+    let d = next.disks.last().unwrap();
+    assert_eq!(
+        (d.id, d.server, d.tag.as_str(), d.state, d.weight_milli),
+        (13, 1, "tag-new", DiskState::In, 1000)
+    );
+    assert!(next.validate().is_ok(), "{:?}", next.validate());
+    // the disk is there already, or the server is not
+    assert_eq!(kind_of(&with_disk(&next, 1, "tag-new", 16_000, 0).unwrap_err()), "refused");
+    assert_eq!(kind_of(&with_disk(&m, 7, "x", 16_000, 0).unwrap_err()), "not_found");
+}
+
+#[test]
+fn a_server_joins_the_next_epoch_with_its_disks_in() {
+    let m = stage0_map(12);
+    let tags: Vec<String> = (0..12).map(|i| format!("s2-{i}")).collect();
+    let next = with_server(&m, "dev1", |dc| server(2, dc), &tags, 16_000, 1_700_000_100).unwrap();
+    assert_eq!(next.epoch, m.epoch + 1);
+    assert_eq!(next.servers.len(), 2);
+    assert_eq!(next.dcs.len(), 1, "it stands in the first server's datacenter");
+    assert_eq!(next.disks_of(2).filter(|d| d.state == DiskState::In).count(), 12);
+    assert_eq!(next.rule, m.rule, "the rule stays: a group's six shards may spread over both");
+    assert!(next.validate().is_ok(), "{:?}", next.validate());
+    let again = with_server(&next, "dev1", |dc| server(2, dc), &tags, 16_000, 0).unwrap_err();
+    assert_eq!(kind_of(&again), "refused", "a server joins once");
+}
+
+#[test]
+fn evacuating_a_v1_disk_is_the_next_epoch_with_it_draining_and_six_disks_left() {
+    let m = stage0_map(12);
+    let next = with_draining(&m, 1, "tag-3", 1_700_000_100).unwrap();
+    assert_eq!(next.epoch, m.epoch + 1);
+    let d = next.disks.iter().find(|d| d.tag == "tag-3").unwrap();
+    assert_eq!(d.state, DiskState::Draining);
+    let e = with_draining(&stage0_map(6), 1, "tag-0", 0).unwrap_err();
+    assert_eq!(kind_of(&e), "refused");
+    assert!(e.to_string().contains("six disks"), "{e}");
+    assert_eq!(kind_of(&with_draining(&m, 1, "nope", 0).unwrap_err()), "not_found");
+}
+
+#[test]
+fn the_block_store_keeps_its_nodes_and_says_where_a_server_joins() {
+    let e = node_add_check(&running("processes", "block", false), None).unwrap_err();
+    assert_eq!(kind_of(&e), "refused");
+    assert!(e.to_string().contains("stage0"), "{e}");
+}
+
+#[test]
+fn one_more_server_is_refused_when_it_does_not_fit_beside_what_runs() {
+    let mut dev = running("vms", "v1", true);
+    dev.vm_memory_mb = Some(2560);
+    let e = node_add_check(&dev, Some(8192)).unwrap_err();
+    assert_eq!(kind_of(&e), "refused");
+    assert!(e.to_string().starts_with("one more server needs about 2.5 GB"), "{e}");
+    assert!(node_add_check(&dev, Some(15_872)).is_ok());
+    assert!(node_add_check(&running("processes", "v1", false), Some(8192)).is_ok());
+}
+
+#[test]
+fn an_hmp_answer_is_its_lines_without_the_prompt_the_echo_and_the_escapes() {
+    use crate::ctl::vm::{hmp_answer, hmp_error};
+    let cmd = "drive_add 0 if=none,id=d12,file=/x/disk12.img";
+    let raw = format!("{cmd}\r\n\u{1b}[K\u{1b}[DOK\r\n(qemu) ");
+    assert_eq!(hmp_answer(&raw, cmd), "OK");
+    assert_eq!(hmp_error("OK"), None);
+    assert_eq!(hmp_error(""), None, "device_add says nothing when it works");
+    let dup = hmp_answer(
+        "(qemu) device_add scsi-hd,drive=d12\r\nDuplicate ID 'sd12' for device\r\n(qemu) ",
+        "device_add scsi-hd,drive=d12",
+    );
+    assert_eq!(hmp_error(&dup).as_deref(), Some("Duplicate ID 'sd12' for device"));
+    assert!(hmp_error("Error: Bus 'scsi0.0' not found").is_some());
+    assert!(hmp_error("unknown command: 'drive_ad'").is_some());
+}
+
+#[test]
+fn a_new_disk_and_a_new_server_say_what_happens_next() {
+    let block = DiskAdded {
+        node: "n1".into(),
+        label: "azlin-data3".into(),
+        bay: 3,
+        tag: None,
+        size_bytes: None,
+        store: StoreKind::Block,
+        rebalancing: true,
+        map_epoch: None,
+    };
+    assert!(block.summary().contains("spreads"), "{}", block.summary());
+    let v1 = DiskAdded {
+        tag: Some("t".into()),
+        store: StoreKind::V1,
+        rebalancing: false,
+        map_epoch: Some(4),
+        ..block
+    };
+    assert!(v1.summary().contains("epoch 4"), "{}", v1.summary());
+    let n = NodeAdded {
+        name: "server-dev1-2".into(),
+        id: 2,
+        dc: "dev1".into(),
+        disks: 12,
+        map_epoch: 5,
+    };
+    assert!(
+        n.summary().contains("server-dev1-2") && n.summary().contains("epoch 5"),
+        "{}",
+        n.summary()
+    );
+}
