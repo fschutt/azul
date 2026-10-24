@@ -558,11 +558,24 @@ pub async fn push_secrets(cfg: &CtlConfig, env: &str, worker: Worker, dry_run: b
         a.warnings.push(format!("not stored, not sent: {}", missing.join(", ")));
     }
     a.details = json!({ "worker": worker.name(), "script": c.script, "sent": values.iter().map(|(v, _)| v).collect::<Vec<_>>() });
+    let api = Api::new(cfg.clone(), env.to_string(), false);
+    // Cloudflare keeps secrets only for a script it has: a first deploy comes before them
+    let listed = api
+        .call(Provider::Cloudflare, "GET", &format!("/accounts/{acct}/workers/scripts"), None)
+        .await
+        .ok()
+        .and_then(|v| result(&v).as_array().cloned());
+    let exists = listed.map(|l| l.iter().any(|r| r.get("id").and_then(Value::as_str) == Some(c.script.as_str())));
+    if exists == Some(false) {
+        return Err(out::err(
+            out::REFUSED,
+            format!("{} is not deployed yet: deploy it first, then send its secrets", c.script),
+        ));
+    }
     if dry_run {
         return Ok(a);
     }
     anyhow::ensure!(!values.is_empty(), "the secrets store holds no secret for {}", worker.name());
-    let api = Api::new(cfg.clone(), env.to_string(), false);
     let path = format!("/accounts/{acct}/workers/scripts/{}/secrets", c.script);
     let mut sent = Vec::new();
     for (var, v) in values {
