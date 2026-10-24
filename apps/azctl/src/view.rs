@@ -3018,6 +3018,9 @@ fn secrets_repo(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     match slot(s, "secrets-list", "azctl-keys-repo-slot", &mut repo).map(|d| &d.body) {
         Some(Body::SecretsList(l)) => {
             repo.add_child(quiet(t_args("azctl-keys-repository", &[("path", Arg::from(&l.repo))])));
+            if let Some(why) = &l.history_error {
+                repo.add_child(quiet(t_args("azctl-keys-history-error", &[("why", Arg::from(why))])));
+            }
             let rows = l
                 .files
                 .iter()

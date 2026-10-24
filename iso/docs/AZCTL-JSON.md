@@ -720,6 +720,7 @@ The age and presence of everything azctl can rotate or must renew - never a valu
 - `issuer_keys`: the tiers and years Turso holds public issuer keys for; `issuer_year_complete` says
   whether every tier has one for the current UTC year.
 - `repo` / `repo_files`: the secrets repo (null and `repo_error` when none is configured, as in dev).
+  `repo_error` beside a `repo`: its history could not be read, and no file has a `changed_at`.
 - `node_tokens`: `[{"node","in_use_until","next_until","days_left"}]`: when each node's Turso token
   ends (its heartbeat's `token_until`) and the renewal sealed for it (`node_tokens`); `days_left`
   of the one in use.
@@ -731,7 +732,10 @@ The age and presence of everything azctl can rotate or must renew - never a valu
  "files":[{"path":"trial/hetzner.yaml.age","env":"trial","changed_at":1759000000}]}
 ```
 
-Fails with `not_configured` when there is no secrets repo.
+Fails with `not_configured` when there is no secrets repo. `changed_at`: when the newest commit
+that changed the file was made, null for a file no commit holds yet. `history_error` (only when it
+happened): why the store's history could not be read (a folder that is no git repository, a
+broken one); the files are listed, every `changed_at` null.
 
 ### `hetzner status [--dry-run]`
 

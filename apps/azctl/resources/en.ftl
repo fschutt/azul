@@ -1599,6 +1599,7 @@ azctl-keys-keychain = This computer's key store: { $path }
 azctl-keys-repo = Secrets store
 azctl-keys-repo-tip = The encrypted store of azctl's passwords and keys, one folder per environment. AzCtl shows only which files exist and when they changed, never a value.
 azctl-keys-repository = Repository: { $path }
+azctl-keys-history-error = When the files changed is not known: { $why }
 azctl-keys-col-file = File
 azctl-keys-col-env = Env
 azctl-keys-col-changed = Changed

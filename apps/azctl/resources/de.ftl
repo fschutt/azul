@@ -1597,6 +1597,7 @@ azctl-keys-keychain = Schlüsselspeicher dieses Computers: { $path }
 azctl-keys-repo = Geheimnisspeicher
 azctl-keys-repo-tip = Der verschlüsselte Speicher für die Passwörter und Schlüssel von azctl, ein Ordner je Umgebung. AzCtl zeigt nur, welche Dateien es gibt und wann sie sich änderten, nie einen Wert.
 azctl-keys-repository = Repository: { $path }
+azctl-keys-history-error = Wann sich die Dateien änderten, ist nicht bekannt: { $why }
 azctl-keys-col-file = Datei
 azctl-keys-col-env = Umgebung
 azctl-keys-col-changed = Geändert

@@ -1,7 +1,9 @@
 //! The secrets repo (D26, D60): a private git repository (any remote, a local path or a USB stick) of
 //! age-encrypted YAML files, one per concern and environment (`trial/hetzner.yaml.age`,
 //! `live/cloudflare.yaml.age`, ...). Your age identity lives in the OS keychain, its backup with you;
-//! `ctl` keeps a local clone and works from it when the remote is unreachable.
+//! `ctl` keeps a local clone and works from it when the remote is unreachable. Its commits and
+//! history are worked on in-process (ctl/localgit.rs); only the exchange with a remote (clone,
+//! pull, push) runs the git program, which a store without a remote never needs.
 //!
 //! Files are standard age files (the `age` CLI reads them with the same identity); `sops` is not
 //! required (X16).
@@ -17,7 +19,9 @@ use serde_json::{json, Value};
 
 use super::config::{self, config_dir, CtlConfig};
 use super::keychain;
+use super::localgit;
 use super::out::{self, Action};
+use super::tools::{self, Program};
 
 pub const IDENTITY_SECRET: &str = "secrets/age-identity";
 
@@ -83,22 +87,32 @@ pub fn decrypt_with(id: &age::x25519::Identity, data: &[u8]) -> anyhow::Result<V
     Ok(out)
 }
 
-fn git(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = crate::ctx::command("git").args(args).current_dir(repo).output()?;
-    anyhow::ensure!(
-        out.status.success(),
-        "git {}: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+/// The git program, run in the store `dir` (none: where it is started) for what the store
+/// exchanges with its remote (`purpose`). A run without a terminal (the GUI's) never waits for a
+/// password prompt: git fails at once and says why.
+fn remote_git(dir: Option<&Path>, args: &[&str], purpose: &str) -> anyhow::Result<()> {
+    let mut c = tools::command(Program::Git, purpose)?;
+    c.args(args).stdin(std::process::Stdio::null());
+    if let Some(dir) = dir {
+        c.current_dir(dir);
+    }
+    if !crate::ctx::terminal() {
+        c.env("GIT_TERMINAL_PROMPT", "0");
+    }
+    let o = tools::output(&mut c, Program::Git, purpose)?;
+    if !o.status.success() {
+        return Err(tools::failure(Program::Git, &args.join(" "), &o));
+    }
+    Ok(())
 }
 
 /// Names a secrets repo (a local path) that takes the place of the configured one: the local
 /// environment points it at its own throwaway repo, so nothing it does reaches the operator's.
 pub const REPO_ENV: &str = "AZLIN_SECRETS_REPO";
 
-/// The local clone, cloning or pulling first when a remote is configured (failures are tolerated: D60).
+/// The local clone, cloning first when a remote is configured and, with `sync`, brought up to
+/// date with it. A pull that fails is said and the local copy is used (D60: the store works
+/// offline); a clone that fails is the error, since there is no local copy yet.
 pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
     if let Some(dir) = crate::ctx::var_os(REPO_ENV) {
         let dir = PathBuf::from(dir);
@@ -114,8 +128,11 @@ pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
         match cfg.secrets.repo.as_deref() {
             Some(remote) if !Path::new(remote).is_dir() || Path::new(remote).join("HEAD").exists() => {
                 std::fs::create_dir_all(dir.parent().unwrap_or(&dir))?;
-                let st = crate::ctx::command("git").args(["clone", "-q", remote]).arg(&dir).status()?;
-                anyhow::ensure!(st.success(), "git clone {remote} failed (offline? `azctl secrets init --local` creates a repo without a remote)");
+                let target = dir.to_string_lossy().into_owned();
+                remote_git(None, &["clone", "-q", remote, &target], &format!("copy the secrets store from {remote}"))
+                    .map_err(|e| {
+                        anyhow::anyhow!("{e:#} (offline? `azctl secrets init --local` creates a repo without a remote)")
+                    })?;
             }
             Some(local) => {
                 // a local path or a USB stick: use it in place
@@ -124,47 +141,39 @@ pub fn repo(cfg: &CtlConfig, sync: bool) -> anyhow::Result<PathBuf> {
             None => return Err(out::err(out::NOT_CONFIGURED, "no secrets repo: `azctl config set secrets.repo <git-url|path>` or `azctl secrets init --local`")),
         }
     } else if sync && cfg.secrets.repo.is_some() {
-        if let Err(e) = git(&dir, &["pull", "-q", "--ff-only"]) {
-            errln!("secrets: working from the local clone ({e})");
+        if let Err(e) = remote_git(Some(&dir), &["pull", "-q", "--ff-only"], "bring the secrets store up to date with its remote") {
+            errln!(
+                "warning: the secrets store was not brought up to date with its remote, so this works from the local copy in {}, which may be behind: {e:#}",
+                dir.display()
+            );
         }
     }
     Ok(dir)
 }
 
-/// Commits every change in the repo, if there is any; true when it made a commit.
+/// Whether `path` (relative to the store, `/`-separated) is one of the files the store keeps:
+/// its recipients, its README and the encrypted files. A commit adds these; any other file
+/// beside them stays out unless the history holds it already (ctl/localgit.rs).
+pub fn is_store_file(path: &str) -> bool {
+    path == ".age-recipients" || path == "README.md" || path.ends_with(".age")
+}
+
+/// Commits every change of the store's files in the repo, if there is any, without a git
+/// program; true when it made a commit.
 pub fn commit(repo: &Path, msg: &str) -> anyhow::Result<bool> {
-    git(repo, &["add", "-A"])?;
-    let status = git(repo, &["status", "--porcelain"])?;
-    if status.trim().is_empty() {
-        return Ok(false);
-    }
-    git(
-        repo,
-        &[
-            "-c",
-            "user.name=azctl",
-            "-c",
-            "user.email=azctl@localhost",
-            "commit",
-            "-q",
-            "-m",
-            msg,
-        ],
-    )?;
-    Ok(true)
+    localgit::commit(repo, msg, &is_store_file)
 }
 
 fn commit_and_push(cfg: &CtlConfig, repo: &Path, msg: &str) -> anyhow::Result<()> {
     if !commit(repo, msg)? {
         return Ok(());
     }
-    if cfg.secrets.repo.is_some()
-        && git(repo, &["remote"])
-            .map(|r| !r.trim().is_empty())
-            .unwrap_or(false)
-    {
-        if let Err(e) = git(repo, &["push", "-q"]) {
-            errln!("secrets: committed locally; push later ({e})");
+    if cfg.secrets.repo.is_some() && localgit::has_remote(repo)? {
+        if let Err(e) = remote_git(Some(repo), &["push", "-q"], "send the secrets store to its remote") {
+            errln!(
+                "warning: the change is committed in the local copy {}, but did not reach the remote: {e:#}. It goes with the next change, or `git push` there sends it now",
+                repo.display()
+            );
         }
     }
     Ok(())
@@ -277,14 +286,7 @@ pub fn init(cfg: &mut CtlConfig, local: bool) -> anyhow::Result<SecretsInit> {
     };
     let dir = clone_dir(cfg);
     if local && cfg.secrets.repo.is_none() {
-        std::fs::create_dir_all(&dir)?;
-        if !dir.join(".git").exists() {
-            let st = crate::ctx::command("git")
-                .args(["init", "-q"])
-                .arg(&dir)
-                .status()?;
-            anyhow::ensure!(st.success(), "git init");
-        }
+        localgit::init(&dir)?;
     }
     let repo = repo(cfg, false)?;
     let pubkey = id.to_public().to_string();
@@ -783,50 +785,57 @@ fn token_worker_dir(iso: &Path) -> PathBuf {
 pub struct ListDoc {
     pub repo: String,
     pub files: Vec<RepoFile>,
+    /// Why the history could not be read, when it could not: then no file has a `changed_at`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RepoFile {
     pub path: String,
     pub env: String,
+    /// When the newest commit that changed it was made; none for a file no commit holds yet.
     pub changed_at: Option<i64>,
 }
 
-/// When `file` (relative to the repo) last changed, from git; `None` outside a git repository.
-fn changed_at(repo: &Path, file: &Path) -> Option<i64> {
-    git(
-        repo,
-        &["log", "-1", "--format=%ct", "--", &file.to_string_lossy()],
-    )
-    .ok()?
-    .trim()
-    .parse()
-    .ok()
-}
-
-fn repo_files(repo: &Path) -> Vec<RepoFile> {
-    walk(repo)
+/// The store's encrypted files with when each last changed, and why the history could not be
+/// read when it could not (the files are listed all the same, without their dates).
+fn repo_files(repo: &Path) -> (Vec<RepoFile>, Option<String>) {
+    let rels: Vec<PathBuf> = walk(repo)
         .into_iter()
-        .map(|p| {
-            let rel = p.strip_prefix(repo).unwrap_or(&p).to_path_buf();
-            RepoFile {
-                path: rel.display().to_string(),
-                env: rel
-                    .components()
-                    .next()
-                    .map(|c| c.as_os_str().to_string_lossy().to_string())
-                    .unwrap_or_default(),
-                changed_at: changed_at(repo, &rel),
-            }
+        .map(|p| p.strip_prefix(repo).unwrap_or(&p).to_path_buf())
+        .collect();
+    let names: Vec<String> = rels.iter().map(|r| localgit::to_slashes(r)).collect();
+    let (changes, error) = match localgit::last_changes(repo, &names) {
+        Ok(c) => (c, None),
+        Err(e) => (
+            BTreeMap::new(),
+            Some(format!("the history of the secrets store could not be read: {e:#}")),
+        ),
+    };
+    let files = rels
+        .iter()
+        .zip(&names)
+        .map(|(rel, name)| RepoFile {
+            path: rel.display().to_string(),
+            env: rel
+                .components()
+                .next()
+                .map(|c| c.as_os_str().to_string_lossy().to_string())
+                .unwrap_or_default(),
+            changed_at: changes.get(name).copied(),
         })
-        .collect()
+        .collect();
+    (files, error)
 }
 
 pub fn list_doc(cfg: &CtlConfig) -> anyhow::Result<ListDoc> {
     let repo = repo(cfg, false)?;
+    let (files, history_error) = repo_files(&repo);
     Ok(ListDoc {
         repo: repo.display().to_string(),
-        files: repo_files(&repo),
+        files,
+        history_error,
     })
 }
 
@@ -835,6 +844,9 @@ pub fn list_text(doc: &ListDoc) -> String {
     for f in &doc.files {
         out.push_str(&f.path);
         out.push('\n');
+    }
+    if let Some(e) = &doc.history_error {
+        out.push_str(&format!("({e})\n"));
     }
     out
 }
@@ -846,6 +858,8 @@ pub fn list_text(doc: &ListDoc) -> String {
 pub struct StatusDoc {
     pub keychain: String,
     pub repo: Option<String>,
+    /// Why there is no repo; beside a repo, why its history could not be read (the files then
+    /// have no `changed_at`).
     pub repo_error: Option<String>,
     pub token_master: TokenMaster,
     /// `master_generations` as the chain judges them (§4.9).
@@ -1137,7 +1151,11 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
         )
     } else {
         match repo(cfg, false) {
-            Ok(r) => (Some(r.display().to_string()), None, repo_files(&r)),
+            Ok(r) => {
+                // a history that does not read leaves the repo shown, with the reason beside it
+                let (files, history_error) = repo_files(&r);
+                (Some(r.display().to_string()), history_error, files)
+            }
             Err(e) => (None, Some(e.to_string()), Vec::new()),
         }
     };
@@ -1183,6 +1201,9 @@ pub fn status_text(d: &StatusDoc) -> String {
             .or_else(|| d.repo_error.clone())
             .unwrap_or_default()
     ));
+    if let (Some(_), Some(e)) = (&d.repo, &d.repo_error) {
+        out.push_str(&format!("  ({e})\n"));
+    }
     out.push_str(&format!(
         "token master: {}, last rotated {}\n",
         match d.token_master.generation {
