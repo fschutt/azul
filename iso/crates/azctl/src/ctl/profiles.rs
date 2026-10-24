@@ -8,7 +8,7 @@
 
 use azlin_proto::args;
 use azlin_proto::control::{Node, Site};
-use azlin_proto::profile::{image_line, Arch, Device, DriverTable, Profile};
+use azlin_proto::profile::{Arch, Device, DriverTable, Profile};
 use serde::Serialize;
 use serde_json::json;
 
@@ -167,13 +167,6 @@ pub fn merge_parts(
         }
     }
     Ok((text, seen.into_iter().map(|(k, (v, _))| (k, v)).collect()))
-}
-
-/// The image line a server of `slug` runs: the generic image of its arch, built for the arch's
-/// baseline (one image per arch, until a profile needs an image of its own).
-pub fn image_of(slug: &str) -> anyhow::Result<String> {
-    let p = get(slug)?;
-    Ok(image_line(p.arch, p.arch.baseline()))
 }
 
 /// The profile a server gets: the one named, else its site's, else what its node row names.
@@ -685,7 +678,5 @@ flags\t\t: fpu cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c f
         // nothing named, no site profile, no node profile: refused, never guessed
         assert!(resolve(None, None, None).is_err());
         assert_eq!(resolve(Some("qemu-x86-v1-virtio"), None, None).unwrap(), "qemu-x86-v1-virtio");
-        assert_eq!(image_of("t640-x86-v4-xfs12disk").unwrap(), "generic-x86-v1");
-        assert_eq!(image_of("qemu-arm64-v80-virtio").unwrap(), "generic-arm64-v80");
     }
 }
