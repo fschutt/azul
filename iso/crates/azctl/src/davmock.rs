@@ -15,6 +15,7 @@
 //! - `POST /_fault {}`: healthy again;
 //! - `POST /_damage {"path": "/a/b", "mode": "delete" | "flip"}` or `{"suffix": ".obj", "nth": K,
 //!   "mode": ...}`: a stored file lost or rotted at the provider after the copier wrote it;
+//!   `"mode": "find"` names the file and changes nothing (to damage a file beside it);
 //! - `GET /_stats`: requests by method, files, bytes stored, the faults.
 //!
 //! It runs on a thread of the stack's mock host (`azctl mock-host`, `crate::mocks`).
@@ -487,7 +488,7 @@ impl Dav {
         f.puts = 0;
     }
 
-    /// Deletes or flips a byte of stored files: the paths of those it touched.
+    /// Deletes or flips a byte of stored files, or only finds them: the paths of those it touched.
     fn damage(&self, v: &Value) -> Vec<String> {
         let targets: Vec<PathBuf> = match v.get("path").and_then(Value::as_str) {
             Some(p) => self.local(p).into_iter().collect(),
@@ -509,11 +510,14 @@ impl Dav {
                     .collect()
             }
         };
-        let flip = v.get("mode").and_then(Value::as_str) != Some("delete");
+        let mode = v.get("mode").and_then(Value::as_str).unwrap_or("flip");
         let _held = self.faults();
         let mut done = Vec::new();
         for path in targets.into_iter().filter(|p| p.is_file()) {
-            let changed = if flip {
+            let changed = if mode == "find" {
+                // named, not changed: a test damages a file beside it (its sidecar)
+                Ok(())
+            } else if mode != "delete" {
                 std::fs::read(&path).and_then(|mut data| {
                     if let Some(b) = data.get_mut(data.len() / 2) {
                         *b ^= 0x01;
