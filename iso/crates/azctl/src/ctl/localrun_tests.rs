@@ -5,7 +5,7 @@ use super::*;
 use crate::ctl::dev::{self, UpOpts};
 use crate::ctl::out::kind_of;
 use crate::ctx::{begin, Io};
-use crate::localcfg::{LocalConfig, Role};
+use crate::localcfg::{LocalConfig, Need, Role, Tool};
 
 fn io() -> Io {
     Io::new(Vec::new(), Vec::new())
@@ -121,6 +121,44 @@ fn a_start_runs_the_services_that_are_on_and_its_own_flags_still_count() {
     assert!(!s.token, "--no-token");
     assert!(s.proxy, "--fault-proxy");
     assert!(cfg.services.on(Role::LoadBalancer));
+}
+
+#[test]
+fn the_report_lists_every_path_with_what_is_used_its_version_and_the_problems() {
+    let dir = tempfile::tempdir().unwrap();
+    let sqld = dir.path().join("sqld");
+    // a program that answers --version as sqld does
+    std::fs::write(&sqld, "#!/bin/sh\necho 'sqld 0.24.32'\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sqld, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut cfg = in_dir(dir.path());
+    cfg.paths.sqld = Some(sqld.clone());
+    cfg.paths.azinit = Some(dir.path().join("gone"));
+    cfg.services.relay.enabled = Some(true);
+    cfg.services.relay.port = Some(9001);
+    let (_run, entered) = begin(io().with_local(cfg));
+    let r = report();
+    drop(entered);
+    let tools: Vec<Tool> = r.items.iter().map(|i| i.tool).collect();
+    assert_eq!(tools, Tool::ALL);
+    let s = r.items.iter().find(|i| i.tool == Tool::Sqld).unwrap();
+    assert_eq!(s.used.as_ref().map(|c| c.path.clone()), Some(sqld));
+    if cfg!(unix) {
+        assert_eq!(s.version.as_deref(), Some("sqld 0.24.32"));
+    }
+    assert_eq!(s.need, Need::Always);
+    let a = r.items.iter().find(|i| i.tool == Tool::Azinit).unwrap();
+    assert!(a.used.is_none(), "the chosen one is gone: nothing is used in its place");
+    assert_eq!(a.need, Need::Processes);
+    let relay = r.items.iter().find(|i| i.tool == Tool::IrohRelay).unwrap();
+    assert_eq!(relay.need, Need::Always, "the relay is on");
+    let fields: Vec<&str> = r.problems.iter().map(|p| p.field.as_str()).collect();
+    assert!(fields.contains(&"paths.azinit"), "{fields:?}");
+    assert!(fields.contains(&"services.relay.port"), "{fields:?}");
+    assert!(!r.vm_profiles.is_empty());
 }
 
 #[test]
