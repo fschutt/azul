@@ -203,9 +203,12 @@ The local test environment on this computer: Start / Stop, the processes with th
 and logs, the access keys (Reveal, copy), the test drives (Create, Delete), and the switch that
 points every Azlin app on this computer at it (Use locally / Back to default, planned).
 
-Start as: Single node (one node, three small disks), Stage 0 (4+2) (one server, 4+2 across twelve
-disks, the cluster map's store), Cluster (6 nodes) (4+2 across six nodes) or Custom (nodes and
-layout as typed), as processes or VMs. Under the row the picked preset says what it starts; a
+Start as: Quick test (one server, three small disks, the block store), one server with twelve
+disks (4+2 across them, the cluster map's store, as the first rented server runs), a cluster of
+six servers on the cluster map (one piece of every chunk per server; Add node works there too),
+or Custom (nodes and layout as typed, the block store), as processes or VMs. A preset is a
+starting map: each button says its numbers, and Settings > Local testing changes them. Under the
+row the picked preset says what it starts; a
 preset this computer's memory cannot hold is greyed out, its reason under the row and in its
 tooltip ("too little RAM", with what it needs and what the machine has). The facts of a running environment name its
 preset and its store.
@@ -244,8 +247,20 @@ Schedule).
 azctl (its configuration: the Turso URL, the domain, the default environment, its files; azctl
 is built into AzCtl, so there is no binary to find), the
 Environment (dev / trial / live, the configuration per environment), DNS (the API in use), Node
-config and Appearance (theme and the language: English or German, every word of the GUI
-follows).
+config, Appearance (theme and the language: English or German, every word of the GUI
+follows) and Local testing.
+
+Local testing configures the local test environment, with no fixed paths: the programs and
+folders it uses (the server program for process mode, the VMs' system image and blank disks,
+QEMU for Intel/AMD and Arm, the database server, Node.js, wrangler, the relay program, the data
+folder), each with what AzCtl found and where (next to AzCtl, inside its app, built in the source
+folder, a folder of programs, Homebrew, its downloads), its version, Found / Missing / Not needed,
+Browse and Use for another place it was found; the services (the first port, each service on or
+off with its own port); the VMs (memory, cores, which kind of machine, a new disk's size); and the
+starts' shapes (servers, disks per server, data and spare pieces). An empty field is found by
+itself or the default. Save keeps them in AzCtl's settings when every field reads and passes the
+checks (else it says what is wrong); every command AzCtl runs from then on, the Local page's
+Start among them, uses them.
 
 ## Runbooks
 

@@ -41,12 +41,28 @@ with 1 GiB directory disks), or their own `dev up`, which is the block store unl
 
 `azctl dev up --preset <name> [--vms]` starts the local environment in one of three shapes sized
 for this computer; the AzCtl GUI's Local page offers the same and greys out one that does not fit.
+A preset is only a starting map: the table is its defaults, and AzCtl's Settings > Local testing
+changes a preset's servers, disks per server and layout (checked against what its store runs).
 
 | Preset | Nodes | Layout | Disks per node | Store | Memory per VM | A directory disk (processes) |
 |---|---|---|---|---|---|---|
 | `single` | 1 | 1+0 | 3 | block | 1 GB | 1 GiB |
 | `stage0` | 1 | 4+2 across its disks | 12 | v1 (cluster map) | 2.5 GB | 1 GiB |
-| `cluster` | 6 | 4+2 across the nodes | 2 | block | 1 GB | 1 GiB |
+| `cluster` | 6 | 4+2 across the servers, one piece each | 2 | v1 (cluster map) | 1 GB | 1 GiB |
+
+The `cluster` servers form one metadata group from their start (a block of one slot per server,
+6+0) and the first map lists them all, so `dev node add` grows it as it grows stage 0. The block
+store with more than one node runs only from a custom start (`--nodes N --layout k+m`).
+
+What the environment runs comes from the local settings, never from fixed paths: the server
+program (azinit, process mode), the VM image and its blank disks, QEMU, sqld, the state folder,
+the services on or off and their ports, the VMs' memory and cores. AzCtl keeps them on its
+Settings > Local testing page and hands them to every command; the CLI takes them from its
+variables (`AZLIN_AZINIT`, `AZLIN_SQLD`, `AZLIN_DEV_STATE`, `AZLIN_DEV_PORT_BASE`,
+`AZLIN_PAY_SANDBOX_PORT`, `AZLIN_VM_MEMORY_MB`, `AZLIN_VM_CPUS`). What is not set is found:
+beside the program, in its app bundle, in the checkout's `iso/target/{release,debug}`, in PATH,
+in Homebrew, in azctl's downloads, in the checkout's `iso/out`. `azctl dev settings` lists what
+each resolves to, where it was found, its version, and what the checks refuse.
 
 The memory check: each VM's guest memory and about 150 MB of QEMU beside it (or about 384 MB per
 node process), and 512 MB for the local services, against the machine's total less the 2.5 GB it
@@ -57,7 +73,7 @@ RAM", with what it needs and what the machine has) before anything starts.
 While it runs, `azctl dev disk add --node n1 [--size 8GiB]` gives a node one more disk (a new
 directory, or a blank disk hot-plugged into its VM through the QEMU monitor): the block store
 spreads the node's pieces over its disks, the v1 store burns the disk in and publishes the next
-map epoch with it. `azctl dev node add` (the v1 store only) adds a server with its disks burned
+map epoch with it. `azctl dev node add` (the v1 store: stage0 and cluster) adds a server with its disks burned
 in, and the epoch that takes it in. `azctl dev rebalance --watch` shows the moves - per disk and
 per node the fill, what moved and what is left, the rate, the time to go, the state - until they
 rest; `azctl dev disk evacuate --node n1 --disk azlin-data0` empties a disk after its plan.

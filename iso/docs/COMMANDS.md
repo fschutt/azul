@@ -788,6 +788,7 @@ The local environment: `dev up --processes`, `dev down`, `dev status`, `dev logs
 azctl dev [OPTIONS] <COMMAND>
 
 Commands:
+  settings      What the local settings use: every program and folder, where it was found, its version, and what the checks refuse (the CLI's settings are its variables: AZLIN_AZINIT, ...)
   up            
   down          
   status        
@@ -835,7 +836,7 @@ Options:
       --json
           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --preset <PRESET>
-          A shape sized for this machine: `single` (one node, 1+0, three small disks), `stage0` (one server, 4+2 across twelve disks), `cluster` (six nodes, 4+2 across them). It sets the nodes, the layout and the disks; one this machine's memory cannot hold is refused
+          A starting shape sized for this machine: `single` (one node on the block store), `stage0` (one server whose disks the cluster map places 4+2 over), `cluster` (several servers on the cluster map); the local settings may change their numbers. It sets the nodes, the layout and the disks; one this machine's memory cannot hold is refused
       --nodes <NODES>
           Default: as many as the layout has slots
       --layout <LAYOUT>
@@ -920,7 +921,7 @@ Options:
   -h, --help       Print help
 ```
 
-`dev node add` works on the v1 store (the `stage0` preset) and is refused on the block store (a node
+`dev node add` works on the v1 store (the `stage0` and `cluster` presets) and is refused on the block store (a node
 never joins a block) and when one more server does not fit this machine's memory beside what runs.
 
 #### `azctl dev disk`

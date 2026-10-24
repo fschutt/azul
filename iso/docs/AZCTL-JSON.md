@@ -987,6 +987,30 @@ left, the rate, the time to go, and the state. The library answers the same stru
   rate and time to go; under `--json` one document per look (JSON lines), each the look under
   `doc` with `rate`, `eta_secs`, `moved_run_bytes` (what this run moved) and `done_permille`.
 
+### `dev settings`
+
+What the local settings resolve to on this computer (AzCtl's Settings > Local testing reads it):
+
+```json
+{"contract":1,"command":"dev settings","env":"dev","at":1759900000,
+ "items":[{"tool":"azinit","used":{"path":"/src/azul-apps/iso/target/debug/azinit","source":"repo_debug","found":true},
+           "candidates":[{"path":"/src/azul-apps/target/release/azinit","source":"beside_program","found":false},
+                         {"path":"/src/azul-apps/iso/target/debug/azinit","source":"repo_debug","found":true}],
+           "version":"azinit 0.1.0","need":"processes"}],
+ "problems":[{"field":"services.relay.port","message":"port 9001 is kept for the servers' S3 ports"}],
+ "vm_profiles":["qemu-arm64-v80-virtio","qemu-x86-v1-virtio"]}
+```
+
+- `items`: every program and folder (`tool`: `azinit`, `vm_image`, `vm_disks`, `qemu_x86`,
+  `qemu_arm`, `sqld`, `node`, `wrangler`, `iroh_relay`, `state_dir`), in that order: `used` the
+  one the environment uses (the setting, else the first found; null: nothing, also when the chosen
+  one is gone), `candidates` every place looked at (`source`: `setting`, `beside_program`,
+  `app_bundle`, `repo_release`, `repo_debug`, `path`, `homebrew`, `download`, `repo_out`, `repo`,
+  `home`), `version` what the used one reports, `need` when a start needs it (`always`,
+  `processes`, `vms`, `optional`).
+- `problems`: what the checks refuse, by setting (`paths.<tool>`, `services.port_base`,
+  `services.<role>.port`, `vms.<field>`, `shapes.<preset>`).
+
 ### `dev keys [--show-secrets]`
 
 What a person needs to point a client at the running environment.
@@ -1569,7 +1593,7 @@ answer with an action document with `done` true (`--dry-run` plans each but `dev
 
 | command | details | result |
 |---|---|---|
-| `dev up [--processes \| --vms] [--preset single\|stage0\|cluster \| --nodes N --layout k+m] [--no-token] ...` | `{"mode","nodes","layout","token_server","state_dir","preset","memory":{"total_mb","budget_mb","nodes_mb","need_mb","fits","reason"}}` | `{"already_up":bool,"environment":<the dev status --quick document's body>}` |
+| `dev up [--processes \| --vms] [--preset single\|stage0\|cluster \| --nodes N --layout k+m] [--no-token] ...` | `{"mode","nodes","layout","token_server","load_balancer","store","state_dir","preset","memory":{"total_mb","budget_mb","nodes_mb","need_mb","fits","reason"}}` | `{"already_up":bool,"environment":<the dev status --quick document's body>}` |
 | `dev disk add --node <n> [--size 4GiB]` | `--dry-run`: the plan's `{"node","bay","label","store","vm","dir","image","size_bytes","serial","monitor","monitor_commands":[..],"steps":[..]}` | `{"node","label","bay","tag","size_bytes","store","rebalancing":bool,"map_epoch"}` |
 | `dev node add [--dc dev1]` | - | `{"name","id","dc","disks","map_epoch"}` |
 | `dev down` (without `--wipe`) | `{"wipe":false,"state_dir","processes":[{"name","pid"}]}` | `{"stopped":[names],"wiped":false,"state_dir"}` |
